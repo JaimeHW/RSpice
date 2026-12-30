@@ -268,6 +268,9 @@ pub struct PlotPointer {
     pub y: f64,
     /// The curve nearest the pointer, on whichever axis it is read.
     pub trace: Option<WaveformPresentationKey>,
+    /// The nearest of every curve drawn, of another run and of an
+    /// expression too, which a marker placed here stands on.
+    pub marked: Option<WaveformPresentationKey>,
 }
 
 /// One marker to draw or list.

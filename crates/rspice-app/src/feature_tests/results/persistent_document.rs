@@ -633,7 +633,7 @@ fn projecting_a_pane_draws_its_retained_marker() {
             revision,
             vec![DocumentEdit::AddTypedMarker {
                 pane_id: pane.id,
-                trace_id,
+                on: rspice_app_state::results::visualization_document::MarkerCurve::Trace(trace_id),
                 coordinate: TypedValue::Real(0.5),
                 label: "retained".to_owned(),
                 kind: rspice_app_state::results::visualization_document::PlotMarkerKind::PointNote,

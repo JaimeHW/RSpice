@@ -92,7 +92,7 @@ pub(super) fn lay_out(
                 model
                     .traces
                     .iter()
-                    .position(|trace| !trace.overlay && anchor_key(model, trace) == *anchor)
+                    .position(|trace| anchor_key(model, trace) == *anchor)
             });
             // A trace that turns back on itself has a row for each branch,
             // and the marker's own line reads one of them.

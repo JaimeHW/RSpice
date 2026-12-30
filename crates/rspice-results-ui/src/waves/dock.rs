@@ -143,6 +143,8 @@ pub fn marker_label(marker: MarkerView<'_>) -> String {
 ///
 /// A persistent pane's retained markers are listed here beside the dataset's
 /// quick markers so the reader has exactly one marker list, not one per owner.
+/// A marker on an expression or on another run is listed while its curve is
+/// drawn, as one on a signal is.
 pub fn visible_markers<'a>(
     state: &'a ResultViewerState,
     source: ReadoutInput<'_>,
@@ -152,6 +154,18 @@ pub fn visible_markers<'a>(
         .iter()
         .copied()
         .flat_map(|analysis| state.strip_markers(analysis))
+        .filter(|marker| {
+            let (anchor, analysis) = (marker.anchor(), marker.analysis());
+            let own = anchor.analysis == analysis && !anchor.trace.is_expression();
+            let mut models = source.models.iter();
+            own || !marker.kind().rides_a_trace()
+                || models
+                    .find(|model| model.analysis_key == analysis)
+                    .is_some_and(|model| {
+                        let curves = super::StripCurves::from(model);
+                        curves.anchored(anchor).is_some_and(|curve| curve.visible)
+                    })
+        })
         .collect()
 }
 

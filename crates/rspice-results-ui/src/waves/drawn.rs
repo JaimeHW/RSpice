@@ -13,7 +13,8 @@ use super::stack::{
     model_is_visible, pane_trace_extremes, reads_on_another_axis, shared_x_view, strips_of,
 };
 use super::{
-    DisplayName, SHARED_X_SLOT, StripModel, StripTrace, UnitPane, anchor_key, cursor_interpolation,
+    DisplayName, SHARED_X_SLOT, StripCurves, StripModel, StripTrace, UnitPane, anchor_key,
+    cursor_interpolation,
 };
 use crate::session::{NoteAnchor, ResultViewerState, XyCurveOf};
 use rspice_results::display_preferences::CursorInterpolation;
@@ -21,7 +22,7 @@ use rspice_results::drawn_strip::{
     DrawnAbscissa, DrawnAxis, DrawnCurve, DrawnJoin, DrawnLane, DrawnLevel, DrawnMarker, DrawnNote,
     DrawnNoteAnchor, DrawnPane, DrawnSpan, DrawnStrip,
 };
-use rspice_results::result_presentation::{MarkerKind, ResultViewer};
+use rspice_results::result_presentation::{MarkerKind, ResultViewer, WaveformPresentationKey};
 use rspice_results::visualization_document::TraceDraw;
 use rspice_ui_kit::plot::{CursorPair, XScale};
 use std::collections::HashMap;
@@ -77,7 +78,7 @@ pub fn drawn_strip(
         lanes,
         interpolation: with.interpolation,
         cursors: [cursors.a, cursors.b],
-        markers: drawn_markers(model, session, &panes),
+        markers: drawn_markers(model, session, &with.expressions, &panes),
         notes: drawn_notes(model, session, &unit_panes, with.interpolation),
         panes,
     })
@@ -372,10 +373,7 @@ fn drawn_curves(
         }
         .look(false);
         DrawnCurve {
-            identity: format!(
-                "expression:{}:{}:{}",
-                expression.slot, expression.presentation_key, expression.label
-            ),
+            identity: expression_identity(expression),
             label: expression.label.clone(),
             family: (expression.slot != usize::MAX)
                 .then(|| named(&expression.label, members))
@@ -395,6 +393,13 @@ fn curve_identity(index: usize, trace: &StripTrace) -> String {
     format!("{index}:{}", trace.name)
 }
 
+fn expression_identity(expression: &ResolvedExpr) -> String {
+    format!(
+        "expression:{}:{}:{}",
+        expression.slot, expression.presentation_key, expression.label
+    )
+}
+
 /// `color` as it lies on white paper.
 fn on_paper(color: egui::Color32) -> [u8; 3] {
     let ground = 255 - color.a();
@@ -404,8 +409,34 @@ fn on_paper(color: egui::Color32) -> [u8; 3] {
 fn drawn_markers(
     model: &StripModel,
     session: &ResultViewerState,
+    expressions: &[ResolvedExpr],
     panes: &[DrawnPane],
 ) -> Vec<DrawnMarker> {
+    let rows = session
+        .analysis_exprs
+        .get(&model.analysis_key)
+        .map_or_else(Vec::new, |list| {
+            model.expression_rows(list, expressions.iter().cloned())
+        });
+    let curves = StripCurves {
+        model,
+        expressions: &rows,
+    };
+    let identities = (model.traces.iter().enumerate())
+        .map(|(index, trace)| (trace, None::<&ResolvedExpr>, index))
+        .chain(
+            rows.iter()
+                .zip(expressions)
+                .map(|(row, drawn)| (row, Some(drawn), 0)),
+        );
+    let identity = |anchor: &WaveformPresentationKey| {
+        let (trace, expression, index) =
+            (identities.clone()).find(|(trace, ..)| anchor_key(model, trace) == *anchor)?;
+        Some(match expression {
+            Some(expression) => expression_identity(expression),
+            None => curve_identity(index, trace),
+        })
+    };
     session
         .strip_markers(model.analysis_key)
         .filter_map(|marker| {
@@ -413,14 +444,7 @@ fn drawn_markers(
                 None
             } else {
                 // One whose curve is off the plot is not drawn.
-                let curve = model
-                    .traces
-                    .iter()
-                    .enumerate()
-                    .find(|(_, trace)| {
-                        !trace.overlay && anchor_key(model, trace) == *marker.anchor()
-                    })
-                    .map(|(index, trace)| curve_identity(index, trace))?;
+                let curve = identity(marker.anchor())?;
                 panes
                     .iter()
                     .flat_map(|pane| &pane.axes)
@@ -432,7 +456,7 @@ fn drawn_markers(
             Some(DrawnMarker {
                 label: marker_label(marker),
                 kind: marker.kind(),
-                x: marker_x(model, session, marker).unwrap_or_else(|seed| seed),
+                x: marker_x(curves, session, marker).unwrap_or_else(|seed| seed),
                 curve,
             })
         })

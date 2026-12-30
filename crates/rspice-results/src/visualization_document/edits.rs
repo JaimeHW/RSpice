@@ -218,7 +218,7 @@ pub enum DocumentEdit {
     },
     AddTypedMarker {
         pane_id: PaneId,
-        trace_id: TraceId,
+        on: MarkerCurve,
         coordinate: TypedValue,
         label: String,
         kind: PlotMarkerKind,

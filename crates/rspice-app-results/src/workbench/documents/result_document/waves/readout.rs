@@ -124,51 +124,21 @@ fn with_expression_rows(
     (models, digest)
 }
 
-/// The expressions `model`'s strip draws, each as a row: named as its
-/// legend names it, in the unit of the pane it is drawn on, and kept by
-/// its text, which is what a measurement of it reads.
+/// The expressions `model`'s strip draws, each as a row.
 fn expression_rows(
     state: &mut ResultsParts<'_>,
     model: &StripModel,
     tokens: &Tokens,
 ) -> Vec<StripTrace> {
-    let texts: Vec<String> = match state
-        .results
-        .session
-        .analysis_exprs
+    let lists = &state.results.session.analysis_exprs;
+    if lists.get(&model.analysis_key).is_none_or(Vec::is_empty) {
+        return Vec::new();
+    }
+    let drawn = super::expressions::resolve_strip_exprs(state, model, tokens);
+    let lists = &state.results.session.analysis_exprs;
+    lists
         .get(&model.analysis_key)
-    {
-        Some(list) if !list.is_empty() => list.iter().map(|expr| expr.text.clone()).collect(),
-        _ => return Vec::new(),
-    };
-    let run_id = model
-        .traces
-        .iter()
-        .find(|trace| !trace.overlay)
-        .map_or(0, |trace| trace.run_id);
-    super::expressions::resolve_strip_exprs(state, model, tokens)
-        .into_iter()
-        .map(|expr| {
-            // A unit no pane can state reads as a plain number; an
-            // expression no pane routed reads its signals' unit.
-            let unit = model
-                .expression_panes
-                .iter()
-                .find(|pane| pane.slot == expr.slot)
-                .map(|pane| {
-                    if pane.unknown.is_some() {
-                        String::new()
-                    } else {
-                        pane.unit.clone()
-                    }
-                });
-            let text = texts
-                .get(expr.slot)
-                .cloned()
-                .unwrap_or_else(|| expr.label.clone());
-            StripTrace::of_expression(expr, text, unit, run_id)
-        })
-        .collect()
+        .map_or_else(Vec::new, |list| model.expression_rows(list, drawn))
 }
 
 fn apply_marker_actions(state: &mut ResultsParts<'_>, actions: MarkerActions) {

@@ -42,6 +42,26 @@ fn reads_alike(before: &Trace, now: &Trace) -> bool {
         && before.missing == now.missing
 }
 
+/// A marker at `coordinate` of the curve `on` of the pane `pane_id`. A trace
+/// holds the coordinate among its samples; an expression and another run's
+/// curve are read where the marker stands.
+fn validate_marked_curve(
+    entities: &dyn Entities,
+    pane_id: PaneId,
+    on: &MarkerCurve,
+    coordinate: &TypedValue,
+) -> Result<(), VisualizationError> {
+    coordinate.validate("marker.coordinate")?;
+    let Some(trace_id) = on.trace() else {
+        return entities.require_pane(pane_id);
+    };
+    entities.require_trace_in_pane(trace_id, pane_id)?;
+    if !trace_contains_exact_coordinate(entities, trace_id, coordinate)? {
+        return Err(VisualizationError::InterpolationRequired);
+    }
+    Ok(())
+}
+
 /// A family policy's dimensions, each a coordinate of the dataset
 /// `binding` names, of the type the policy declares.
 pub(super) fn validate_family_source(
@@ -903,16 +923,13 @@ impl VisualizationDocument {
                 label,
             } => {
                 validate_label("marker.label", &label)?;
-                coordinate.validate("marker.coordinate")?;
-                self.require_trace_in_pane(trace_id, pane_id)?;
-                if !trace_contains_exact_coordinate(&*self, trace_id, &coordinate)? {
-                    return Err(VisualizationError::InterpolationRequired);
-                }
+                let on = MarkerCurve::Trace(trace_id);
+                validate_marked_curve(&*self, pane_id, &on, &coordinate)?;
                 let id = self.allocate_marker_number()?;
                 self.markers.push(Marker {
                     id,
                     pane_id,
-                    trace_id,
+                    on,
                     coordinate,
                     label,
                     kind: PlotMarkerKind::PointNote,
@@ -924,7 +941,7 @@ impl VisualizationDocument {
             }
             DocumentEdit::AddTypedMarker {
                 pane_id,
-                trace_id,
+                on,
                 coordinate,
                 label,
                 kind,
@@ -935,16 +952,12 @@ impl VisualizationDocument {
                 if let Some(source) = source_specification.as_deref() {
                     validate_label("marker.source-specification", source)?;
                 }
-                coordinate.validate("marker.coordinate")?;
-                self.require_trace_in_pane(trace_id, pane_id)?;
-                if !trace_contains_exact_coordinate(&*self, trace_id, &coordinate)? {
-                    return Err(VisualizationError::InterpolationRequired);
-                }
+                validate_marked_curve(&*self, pane_id, &on, &coordinate)?;
                 let id = self.allocate_marker_number()?;
                 self.markers.push(Marker {
                     id,
                     pane_id,
-                    trace_id,
+                    on,
                     coordinate,
                     label,
                     kind,
@@ -1098,7 +1111,17 @@ impl VisualizationDocument {
                         message: format!("pane {} plots no expression {text:?}", pane_id.get()),
                     });
                 }
-                Ok(())
+                let stood = |on: &MarkerCurve| match on {
+                    MarkerCurve::Expression { text: read, .. } => *read == text,
+                    MarkerCurve::Trace(_) | MarkerCurve::OtherRun(_) => false,
+                };
+                let markers: Vec<_> = self
+                    .markers
+                    .iter()
+                    .filter(|marker| marker.pane_id == pane_id && stood(&marker.on))
+                    .map(|marker| EntityRef::Marker(marker.id))
+                    .collect();
+                self.remove_all(markers, revision, tombstoned)
             }
             DocumentEdit::SetXyPlots { pane_id, plots } => {
                 self.require_pane(pane_id)?;
@@ -1200,11 +1223,9 @@ impl VisualizationDocument {
                 marker_id,
                 coordinate,
             } => {
-                coordinate.validate("marker.coordinate")?;
-                let trace_id = self.marker_mut(marker_id)?.trace_id;
-                if !trace_contains_exact_coordinate(&*self, trace_id, &coordinate)? {
-                    return Err(VisualizationError::InterpolationRequired);
-                }
+                let marker = self.marker_mut(marker_id)?;
+                let (pane_id, on) = (marker.pane_id, marker.on.clone());
+                validate_marked_curve(&*self, pane_id, &on, &coordinate)?;
                 self.marker_mut(marker_id)?.coordinate = coordinate;
                 Ok(())
             }
@@ -1281,11 +1302,9 @@ impl VisualizationDocument {
                 if let Some(source) = source_specification.as_deref() {
                     validate_label("marker.source-specification", source)?;
                 }
-                coordinate.validate("marker.coordinate")?;
-                let trace_id = self.marker_mut(marker_id)?.trace_id;
-                if !trace_contains_exact_coordinate(&*self, trace_id, &coordinate)? {
-                    return Err(VisualizationError::InterpolationRequired);
-                }
+                let marker = self.marker_mut(marker_id)?;
+                let (pane_id, on) = (marker.pane_id, marker.on.clone());
+                validate_marked_curve(&*self, pane_id, &on, &coordinate)?;
                 let marker = self.marker_mut(marker_id)?;
                 marker.coordinate = coordinate;
                 marker.label = label;
@@ -1914,10 +1933,12 @@ impl VisualizationDocument {
     fn trace_dependents(&self) -> HashMap<TraceId, Vec<EntityRef>> {
         let mut dependents: HashMap<TraceId, Vec<EntityRef>> = HashMap::new();
         for marker in &self.markers {
-            dependents
-                .entry(marker.trace_id)
-                .or_default()
-                .push(EntityRef::Marker(marker.id));
+            if let Some(trace) = marker.on.trace() {
+                dependents
+                    .entry(trace)
+                    .or_default()
+                    .push(EntityRef::Marker(marker.id));
+            }
         }
         for measurement in &self.measurements {
             for trace_id in &measurement.trace_ids {
@@ -2296,7 +2317,10 @@ impl VisualizationDocument {
             let touched: HashSet<MarkerId> = markers.iter().map(|marker| marker.id).collect();
             self.markers
                 .iter()
-                .filter(|marker| touched.contains(&marker.id) || reread.contains(&marker.trace_id))
+                .filter(|marker| {
+                    let trace = marker.on.trace();
+                    touched.contains(&marker.id) || trace.is_some_and(|id| reread.contains(&id))
+                })
                 .collect()
         };
         for marker in markers {
@@ -2522,18 +2546,13 @@ impl VisualizationDocument {
         Ok(())
     }
 
-    /// One marker on its own: its names, and a coordinate its trace holds.
+    /// One marker on its own: its names, and a coordinate its curve holds.
     fn validate_marker(entities: &dyn Entities, marker: &Marker) -> Result<(), VisualizationError> {
         validate_label("marker.label", &marker.label)?;
         if let Some(source) = marker.source_specification.as_deref() {
             validate_label("marker.source-specification", source)?;
         }
-        marker.coordinate.validate("marker.coordinate")?;
-        entities.require_trace_in_pane(marker.trace_id, marker.pane_id)?;
-        if !trace_contains_exact_coordinate(entities, marker.trace_id, &marker.coordinate)? {
-            return Err(VisualizationError::InterpolationRequired);
-        }
-        Ok(())
+        validate_marked_curve(entities, marker.pane_id, &marker.on, &marker.coordinate)
     }
 
     /// One measurement on its own: what it evaluates, on its pane's traces.

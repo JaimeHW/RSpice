@@ -408,7 +408,7 @@ pub fn pane_auto_log_y(
     Some((lo / factor, hi * factor))
 }
 
-/// The active-run trace whose drawn curve passes closest to the pointer,
+/// The trace of `pane_traces` whose drawn curve passes closest to the pointer,
 /// and how far from the pointer it passes on screen.
 ///
 /// Two things make this the trace the reader is pointing at rather than an
@@ -419,7 +419,7 @@ pub fn pane_auto_log_y(
 /// leg of a hysteresis curve anchors to that curve rather than to whichever
 /// neighbour happened to sit near its forward leg.
 fn nearest_with_distance<'a>(
-    pane_traces: &[(usize, &'a StripTrace)],
+    pane_traces: impl IntoIterator<Item = &'a StripTrace>,
     x: f64,
     pointer_y: Option<f32>,
     plot_rect: egui::Rect,
@@ -434,7 +434,7 @@ fn nearest_with_distance<'a>(
     };
     let mut samples: Vec<BranchSample> = Vec::new();
     let mut best: Option<(&StripTrace, f32)> = None;
-    for (_, trace) in pane_traces.iter().filter(|(_, trace)| !trace.overlay) {
+    for trace in pane_traces {
         // The ordinary sweep has one answer here and is spared the branch
         // walk; anything else is measured on every leg that reaches this
         // abscissa, so clicking the return leg of a loop finds that curve.
@@ -472,7 +472,7 @@ pub fn nearest_drawn_trace<'a>(
     interpolation: SampleInterpolation,
 ) -> Option<&'a StripTrace> {
     nearest_with_distance(
-        pane_traces,
+        own(pane_traces),
         x,
         pointer_y,
         plot_rect,
@@ -481,6 +481,12 @@ pub fn nearest_drawn_trace<'a>(
         interpolation,
     )
     .map(|(trace, _)| trace)
+}
+
+/// Those of `traces` the run shown gave.
+fn own<'a>(traces: &[(usize, &'a StripTrace)]) -> impl Iterator<Item = &'a StripTrace> {
+    let traces = traces.iter().map(|(_, trace)| *trace);
+    traces.filter(|trace| !trace.overlay)
 }
 
 /// The curves read on one added axis of a pane, by their index in the strip,
@@ -498,7 +504,7 @@ pub(crate) fn nearest_on_axes<'a>(
     interpolation: SampleInterpolation,
 ) -> Option<&'a StripTrace> {
     std::iter::once(nearest_with_distance(
-        first,
+        own(first),
         x,
         pointer_y,
         plot_rect,
@@ -508,7 +514,7 @@ pub(crate) fn nearest_on_axes<'a>(
     ))
     .chain(others.iter().map(|(traces, range)| {
         nearest_with_distance(
-            traces,
+            own(traces),
             x,
             pointer_y,
             plot_rect,
@@ -522,6 +528,53 @@ pub(crate) fn nearest_on_axes<'a>(
     .map(|(trace, _)| trace)
 }
 
+/// The curve nearest the pointer of everything a pane draws, which is what a
+/// marker can stand on: the traces of the run shown and of the others, and
+/// the expressions, each on the axis it is read on. `rows` are the strip's
+/// expressions.
+fn nearest_marked<'a>(
+    model: &'a StripModel,
+    rows: &'a [StripTrace],
+    axes: &[(&[usize], &[ResolvedExpr], (f64, f64), XScale)],
+    (x, pointer_y): (f64, Option<f32>),
+    plot_rect: egui::Rect,
+    interpolation: SampleInterpolation,
+) -> Option<&'a StripTrace> {
+    axes.iter()
+        .filter_map(|&(traces, expressions, range, scale)| {
+            nearest_with_distance(
+                axis_curves(model, traces, rows, expressions).filter(|trace| trace.visible),
+                x,
+                pointer_y,
+                plot_rect,
+                scale,
+                range,
+                interpolation,
+            )
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(trace, _)| trace)
+}
+
+/// The curves one axis of a pane reads: the strip's `traces`, and those of
+/// `rows`, the strip's expressions, that are among the `expressions` drawn on
+/// it.
+fn axis_curves<'a, 'b>(
+    model: &'a StripModel,
+    traces: &'b [usize],
+    rows: &'a [StripTrace],
+    expressions: &'b [ResolvedExpr],
+) -> impl Iterator<Item = &'a StripTrace> + use<'a, 'b> {
+    let drawn = |row: &&StripTrace| {
+        let mut drawn = expressions.iter();
+        drawn.any(|expression| expression.cache_key.value() == row.presentation_key)
+    };
+    traces
+        .iter()
+        .filter_map(|&index| model.traces.get(index))
+        .chain(rows.iter().filter(drawn))
+}
+
 /// A marker already selected by the host from its quick or retained store.
 #[derive(Clone)]
 pub struct MarkerPresentation<'a> {
@@ -533,12 +586,13 @@ pub struct MarkerPresentation<'a> {
 }
 
 /// Project source-anchored marker positions onto the exact sweep branches of
-/// `traces`, the curves one axis of a pane reads, each at its value on that
-/// axis. The limit lines of markers that ride no curve come with them when
-/// `limits` asks.
+/// the curves one axis of a pane reads, its `traces` and its `expressions`,
+/// each at its value on that axis. `rows` are the strip's expressions as
+/// their readouts read them. The limit lines of markers that ride no curve
+/// come with them when `limits` asks.
 pub fn plot_markers<'a>(
     model: &StripModel,
-    traces: &[usize],
+    (traces, rows, expressions): (&[usize], &[StripTrace], &[ResolvedExpr]),
     interpolation: SampleInterpolation,
     markers: impl IntoIterator<Item = MarkerPresentation<'a>>,
     limits: bool,
@@ -559,11 +613,9 @@ pub fn plot_markers<'a>(
         }
         // A marker belongs to the pane that owns its trace's unit; the
         // other panes are a different scale and would misplace it.
-        let anchored = traces
-            .iter()
-            .filter_map(|&index| model.traces.get(index).map(|trace| (index, trace)))
-            .find(|(_, trace)| !trace.overlay && anchor_key(model, trace) == *marker.anchor);
-        let Some((_, trace)) = anchored else {
+        let Some(trace) = axis_curves(model, traces, rows, expressions)
+            .find(|trace| anchor_key(model, trace) == *marker.anchor)
+        else {
             continue;
         };
         // A loop has a value on each branch that reaches this X, and a tag on
@@ -907,6 +959,9 @@ pub struct PanePlot<'a> {
     /// What the comparison that last answered marks on the pane.
     pub comparison: ComparisonMarks,
     pub expressions: &'a [ResolvedExpr],
+    /// The strip's expressions as their readouts read them, which a marker
+    /// can be placed on.
+    pub expression_rows: &'a [StripTrace],
     pub family_envelopes: &'a [FamilyEnvelopeSeries],
     /// Hit testing is only needed for marker placement or a newly anchored cursor A.
     pub find_nearest: bool,
@@ -1062,6 +1117,9 @@ pub struct PanePlotResponse<'a> {
     /// outside which an axis on the left stands.
     pub y_labels_width: f32,
     pub nearest_trace: Option<&'a StripTrace>,
+    /// What a click placed a marker on: the nearest of every curve drawn, of
+    /// another run and of an expression too.
+    pub nearest_marked: Option<&'a StripTrace>,
     /// What a right click on the plot found this frame.
     pub context: Option<PlotContext<'a>>,
     /// Where the pointer stands over the plot this frame, if it does.
@@ -1074,6 +1132,9 @@ pub struct PlotHover<'a> {
     pub x: f64,
     pub y: f64,
     pub trace: Option<&'a StripTrace>,
+    /// The nearest of every curve drawn, which a marker placed here stands
+    /// on.
+    pub marked: Option<&'a StripTrace>,
 }
 
 /// Where a right click on the plot landed and what it found there: what the
@@ -1094,7 +1155,7 @@ pub fn show_plot<'a>(
     cache: &mut plot::DecimationCache,
     model: &'a StripModel,
     pane: &UnitPane,
-    input: PanePlot<'_>,
+    input: PanePlot<'a>,
 ) -> PanePlotResponse<'a> {
     let (x0, x1) = input.x_range;
     let (auto_y0, auto_y1) = input.auto_y;
@@ -1848,6 +1909,25 @@ pub fn show_plot<'a>(
             .collect()
     };
     let pointer_y = response.response.interact_pointer_pos().map(|pos| pos.y);
+    // A marker is placed on the nearest of all the pane draws.
+    let nearest_marked_at = |at: (f64, Option<f32>)| {
+        let first = (&*pane.traces, exprs, (y0, y1), y_scale);
+        let others = input
+            .secondary
+            .iter()
+            .map(|axis| (axis.traces, axis.expressions, axis.range, XScale::Linear));
+        let axes: Vec<_> = std::iter::once(first).chain(others).collect();
+        nearest_marked(
+            model,
+            input.expression_rows,
+            &axes,
+            at,
+            response.plot_rect,
+            interpolation,
+        )
+    };
+    let clicked_x = response.clicked_x.filter(|_| input.find_nearest);
+    let nearest_marked = clicked_x.and_then(|x| nearest_marked_at((x, pointer_y)));
     let nearest_trace = response
         .clicked_x
         .filter(|_| input.find_nearest)
@@ -1900,12 +1980,14 @@ pub fn show_plot<'a>(
                     (y_scale, (y0, y1)),
                     interpolation,
                 ),
+                marked: nearest_marked_at((x, Some(at.y))),
             }
         });
     PanePlotResponse {
         response,
         y_labels_width,
         nearest_trace,
+        nearest_marked,
         context,
         hover,
     }

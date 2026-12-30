@@ -1,7 +1,7 @@
 //! Waveform stack layout and local viewer interaction over host-qualified sources.
 use super::{
-    CursorDomain, ReadoutPolicy, SHARED_X_SLOT, StripModel, StripTrace, UnitPane, anchor_key,
-    cursor_interpolation,
+    CursorDomain, ReadoutPolicy, SHARED_X_SLOT, StripCurves, StripModel, StripTrace, UnitPane,
+    anchor_key, cursor_interpolation,
     cursor_values::marker_x,
     dock::{marker_color, marker_label},
     extent::{self, FamilyEnvelopePlan},
@@ -1454,6 +1454,9 @@ pub(crate) struct StripFrame<'a> {
     /// The strip's expressions no pane or lane of it names, which this
     /// pane's legend names: the top pane's, and no other's.
     pub(crate) unplaced: &'a [usize],
+    /// The strip's expressions as their readouts read them, on whichever
+    /// pane each is drawn: what a marker on one stands on.
+    pub(crate) expression_rows: &'a [StripTrace],
     /// Whether this is the strip's top pane, whose legend row starts with
     /// the strip's analysis tag.
     pub(crate) top: bool,
@@ -1719,6 +1722,7 @@ fn show_strip_plot(
         exprs.extend(host.real_step_traces(model, pane, &t, view));
     }
     let unplaced = unplaced_expressions(host.session(), model, &panes, &pane_exprs);
+    let expression_rows = marked_expressions(ui, host.session(), model, &pane_exprs);
     // A pane with nothing to show keeps its header row, where its hidden
     // traces wait to be shown again and its plotted ones are named, and gives
     // its height to the others: nothing is plotted on it, or nothing plotted
@@ -1819,6 +1823,7 @@ fn show_strip_plot(
         several,
         strips: Some(strips),
         unplaced: &unplaced,
+        expression_rows: &expression_rows,
         top: false,
     };
     // The strips share what is left by their weights, as the reader sized
@@ -2310,6 +2315,7 @@ fn show_xy_strip(
         several,
         strips: None,
         unplaced: &[],
+        expression_rows: &[],
         top: false,
     };
 
@@ -2571,6 +2577,33 @@ pub(super) fn log_y_drawn(
     pane_log_y(session, model, pane) && available
 }
 
+/// The expressions `drawn` on `model`'s panes as the rows their readouts
+/// read, while something asks for them: a marker stands on one, or the
+/// pointer is over the strip and may place one. Empty otherwise.
+fn marked_expressions(
+    ui: &Ui,
+    session: &ResultViewerState,
+    model: &StripModel,
+    drawn: &[Vec<ResolvedExpr>],
+) -> Vec<StripTrace> {
+    let Some(list) = session.analysis_exprs.get(&model.analysis_key) else {
+        return Vec::new();
+    };
+    let asked = ui.rect_contains_pointer(ui.max_rect())
+        || session
+            .strip_markers(model.analysis_key)
+            .any(|marker| marker.anchor().trace.is_expression());
+    if list.is_empty() || !asked {
+        return Vec::new();
+    }
+    // A digital signal drawn as a step has no expression of its own.
+    let drawn = drawn
+        .iter()
+        .flatten()
+        .filter(|drawn| drawn.slot < list.len());
+    model.expression_rows(list, drawn.cloned())
+}
+
 fn show_unit_pane(
     ui: &mut Ui,
     host: &mut impl StackHost,
@@ -2590,6 +2623,7 @@ fn show_unit_pane(
         several,
         strips,
         unplaced,
+        expression_rows,
         top,
     } = frame;
     let t = Tokens::get(ui.ctx());
@@ -2742,12 +2776,16 @@ fn show_unit_pane(
     // there, so it places A however many cursors stood elsewhere.
     let places_a = cursors.is_none() || host.session().cursor_a_is_next();
     let margins = host.margin_marks(model, pane, &t);
+    let curves = StripCurves {
+        model,
+        expressions: expression_rows,
+    };
     let presented: Vec<pane_view::MarkerPresentation<'_>> = host
         .session()
         .strip_markers(model.analysis_key)
         .map(|marker| pane_view::MarkerPresentation {
             anchor: marker.anchor(),
-            x: marker_x(model, host.session(), marker).unwrap_or_else(|seed| seed),
+            x: marker_x(curves, host.session(), marker).unwrap_or_else(|seed| seed),
             kind: marker.kind(),
             color: marker_color(marker.kind(), &t),
             label: marker_label(marker),
@@ -2755,29 +2793,11 @@ fn show_unit_pane(
         .collect();
     let mut markers = pane_view::plot_markers(
         model,
-        &pane.traces,
+        (&pane.traces, expression_rows, exprs),
         interpolation,
         presented.iter().cloned(),
         true,
     );
-    // The markers on the curves of the strip's other axes, each at its value
-    // on its own axis.
-    let secondary_markers: Vec<Vec<plot::Marker>> = pane
-        .secondary
-        .iter()
-        .map(|axis| {
-            pane_view::plot_markers(
-                model,
-                &axis.traces,
-                interpolation,
-                presented.iter().cloned(),
-                false,
-            )
-        })
-        .collect();
-    markers.extend(margins.markers);
-    // Each axis after the first fits the curves it reads, over the same
-    // window, until the reader pins a range of its own on it.
     let secondary_axis_exprs: Vec<Vec<ResolvedExpr>> = pane
         .secondary
         .iter()
@@ -2789,6 +2809,25 @@ fn show_unit_pane(
                 .collect()
         })
         .collect();
+    // The markers on the curves of the strip's other axes, each at its value
+    // on its own axis.
+    let secondary_markers: Vec<Vec<plot::Marker>> = pane
+        .secondary
+        .iter()
+        .zip(&secondary_axis_exprs)
+        .map(|(axis, drawn)| {
+            pane_view::plot_markers(
+                model,
+                (&axis.traces, expression_rows, drawn),
+                interpolation,
+                presented.iter().cloned(),
+                false,
+            )
+        })
+        .collect();
+    markers.extend(margins.markers);
+    // Each axis after the first fits the curves it reads, over the same
+    // window, until the reader pins a range of its own on it.
     let mut secondary_samples = 0;
     let secondary: Vec<pane_view::SecondaryPlot<'_>> = pane
         .secondary
@@ -2860,6 +2899,7 @@ fn show_unit_pane(
         references: margins.references,
         comparison,
         expressions: exprs,
+        expression_rows,
         family_envelopes,
         find_nearest: host.session().marker_tool.is_armed()
             || host.session().trace_pick.is_armed()
@@ -2934,6 +2974,7 @@ fn show_unit_pane(
             x: hover.x,
             y: hover.y,
             trace: hover.trace.map(|trace| anchor_key(model, trace)),
+            marked: hover.marked.map(|trace| anchor_key(model, trace)),
         });
     }
     super::notes::show(
@@ -2975,8 +3016,7 @@ fn show_unit_pane(
     {
         // The marker tool takes the click when armed: one click cannot both
         // annotate and move a cursor, and the armed chip says which it will do.
-        let nearest = drawn.nearest_trace;
-        if let Some(trace) = nearest {
+        if let Some(trace) = drawn.nearest_marked {
             // The pane being drawn owns the marker, and placing one is the
             // first half of saying what it means, so the dialog opens on it.
             host.place_marker(model, trace, clicked_x);

@@ -74,11 +74,8 @@ impl Places {
                     let x =
                         rspice_results_ui::waves::cursor_values::marker_x(model, session, marker)
                             .ok()?;
-                    let trace = model.traces.iter().find(|trace| {
-                        !trace.overlay
-                            && rspice_results_ui::waves::anchor_key(model, trace)
-                                == *marker.anchor()
-                    })?;
+                    let trace = rspice_results_ui::waves::StripCurves::from(model)
+                        .anchored(marker.anchor())?;
                     let y = model.trace_value(trace, x, interpolation);
                     Some((marker.0.retained_id.get(), x, y))
                 })

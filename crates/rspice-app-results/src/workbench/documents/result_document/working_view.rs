@@ -2237,9 +2237,27 @@ fn project(state: &mut ResultsParts<'_>, view: ResultDocumentId, dataset: Datase
             .iter()
             .filter(|marker| marker.pane_id == pane_id)
         {
-            let (Some(trace), TypedValue::Real(x)) =
-                (document.trace(marker.trace_id), &marker.coordinate)
-            else {
+            let TypedValue::Real(x) = &marker.coordinate else {
+                continue;
+            };
+            if let Some(anchor) = super::marker_curve::anchor(key, &marker.on) {
+                let name = super::marker_curve::name(&state.model.simulation, key, &anchor);
+                markers.push(MarkerAt {
+                    index,
+                    pane_id,
+                    retained_id: marker.id,
+                    drawn: true,
+                    signal: anchor.trace.source_name.clone(),
+                    trace_name: name,
+                    x: *x,
+                    kind: marker.kind,
+                    note: super::marker_note(&marker.label, &anchor.trace.source_name),
+                    sits: Some((key, anchor)),
+                });
+                continue;
+            }
+            let trace = marker.on.trace().and_then(|trace| document.trace(trace));
+            let Some(trace) = trace else {
                 continue;
             };
             if trace.pane_id != pane_id {
@@ -2256,6 +2274,7 @@ fn project(state: &mut ResultsParts<'_>, view: ResultDocumentId, dataset: Datase
                 x: *x,
                 kind: marker.kind,
                 note: super::marker_note(&marker.label, &trace.label),
+                sits: None,
             });
         }
         // A note is taken with the trace it stands on, to be drawn once
@@ -2283,9 +2302,10 @@ fn project(state: &mut ResultsParts<'_>, view: ResultDocumentId, dataset: Datase
     let mut unplaced = false;
     let mut anchored = Vec::with_capacity(markers.len());
     for marker in markers {
-        let held = anchors
-            .get(&marker.retained_id)
-            .filter(|(_, anchor)| anchor.trace.source_name == marker.signal);
+        let held = marker.sits.as_ref().or_else(|| {
+            let held = anchors.get(&marker.retained_id);
+            held.filter(|(_, anchor)| anchor.trace.source_name == marker.signal)
+        });
         let sits = match held {
             Some(held) => marker.drawn.then(|| held.clone()),
             None => {
@@ -2425,6 +2445,8 @@ struct MarkerAt {
     retained_id: crate::results::visualization_document::MarkerId,
     /// Whether the view draws its signal: every trace of it shown.
     drawn: bool,
+    /// Where it stands when its curve is no trace of the pane.
+    sits: Option<(AnalysisPresentationKey, super::WaveformPresentationKey)>,
     signal: String,
     trace_name: String,
     x: f64,

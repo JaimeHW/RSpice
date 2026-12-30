@@ -566,7 +566,7 @@ fn point_row(
             let index = model
                 .traces
                 .iter()
-                .position(|trace| !trace.overlay && anchor_key(model, trace) == *anchor)?;
+                .position(|trace| anchor_key(model, trace) == *anchor)?;
             let trace = &model.traces[index];
             let resolution = super::stack::pane_trace_extremes(
                 &mut state.derived,
@@ -716,7 +716,7 @@ pub fn nearest_sample_x(
             model
                 .traces
                 .iter()
-                .find(|trace| !trace.overlay && anchor_key(model, trace) == *anchor)
+                .find(|trace| anchor_key(model, trace) == *anchor)
         })
         .or_else(|| readout_traces(model).next())?;
     let distance = |left: &f64, right: &f64| (left - x).abs().total_cmp(&(right - x).abs());
@@ -1028,7 +1028,7 @@ fn offset_spot(
     let trace = model
         .traces
         .iter()
-        .find(|trace| !trace.overlay && anchor_key(model, trace) == marker.anchor)?;
+        .find(|trace| anchor_key(model, trace) == marker.anchor)?;
     Some(MarkerSpot {
         analysis: model.analysis_key,
         anchor: marker.anchor.clone(),

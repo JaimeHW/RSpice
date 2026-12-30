@@ -10,7 +10,7 @@ use super::cursor_table::{
 };
 use super::cursor_values::marker_x;
 use super::dock::ReadoutInput;
-use super::{StripModel, StripTrace, anchor_key};
+use super::{StripCurves, StripModel, StripTrace, anchor_key};
 use crate::session::{
     MarkerSelector, NoteAnchor, NoteDraft, PlotPointer, ReadingColumnId, ResultViewerState,
 };
@@ -131,24 +131,18 @@ pub fn marker_spot(state: &ResultViewerState, source: ReadoutInput<'_>) -> Optio
     let Some((model, pointer)) = pointed(state, source) else {
         return page_marker_spot(state, source);
     };
-    let rides = |trace: &&StripTrace| !trace.overlay && !trace.is_expression();
+    let own = |trace: &&StripTrace| !trace.overlay && !trace.is_expression();
     let trace = pointer
-        .trace
+        .marked
         .as_ref()
-        .and_then(|key| {
-            model
-                .traces
-                .iter()
-                .filter(rides)
-                .find(|trace| anchor_key(model, trace) == *key)
-        })
+        .and_then(|key| StripCurves::from(model).anchored(key))
         .or_else(|| {
             let panes = model.unit_panes();
             let pane = panes.iter().find(|pane| pane.unit == pointer.unit)?;
             pane.traces
                 .iter()
                 .filter_map(|index| model.traces.get(*index))
-                .find(rides)
+                .find(own)
         })?;
     let anchor = anchor_key(model, trace);
     Some(MarkerSpot {

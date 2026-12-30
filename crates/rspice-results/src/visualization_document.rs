@@ -42,6 +42,7 @@ use serde::ser::SerializeStruct;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest as _, Sha256};
 
+use crate::result_presentation::WaveformPresentationKey;
 use crate::viewer_catalog::{ViewerArt, viewer_document};
 use rspice_vocabulary::product::{
     AnalysisInstanceId, ContentDigest, DatasetBinding, DatasetId, ObjectRevision, ResultDocumentId,
@@ -1965,11 +1966,41 @@ impl PlotMarkerScope {
     }
 }
 
+/// The curve a marker stands on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MarkerCurve {
+    /// A trace of the marker's pane.
+    Trace(TraceId),
+    /// An expression plotted on the marker's pane, as typed, evaluated on
+    /// one member of the family the pane shows when it shows one.
+    Expression {
+        #[serde(deserialize_with = "deserialize_source_text_string")]
+        text: String,
+        #[serde(default)]
+        member: u64,
+    },
+    /// A curve of another run, drawn over the pane's own. The marker is
+    /// drawn while that curve is.
+    OtherRun(WaveformPresentationKey),
+}
+
+impl MarkerCurve {
+    /// The trace of the pane it is, when it is one.
+    #[must_use]
+    pub const fn trace(&self) -> Option<TraceId> {
+        match self {
+            Self::Trace(id) => Some(*id),
+            Self::Expression { .. } | Self::OtherRun(_) => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Marker {
     pub id: MarkerId,
     pub pane_id: PaneId,
-    pub trace_id: TraceId,
+    pub on: MarkerCurve,
     pub coordinate: TypedValue,
     #[serde(deserialize_with = "deserialize_label_string")]
     pub label: String,

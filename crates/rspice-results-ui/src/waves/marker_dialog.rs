@@ -19,7 +19,7 @@ use rspice_ui_kit::widgets::{CommandForm, DialogChoice, FormRows};
 use rspice_vocabulary::quantity::QuantityPresentationPolicy;
 
 use super::cursor_values::{marker_position, offset_position};
-use super::{ReadoutPolicy, StripModel, StripTrace, anchor_key, cursor_interpolation};
+use super::{ReadoutPolicy, StripCurves, StripModel, StripTrace, cursor_interpolation};
 
 /// Open the dialog for one marker, seeding the draft from its current state.
 pub fn open(state: &mut ResultViewerState, selector: MarkerSelector) {
@@ -185,12 +185,7 @@ pub fn show(
     let strip = models
         .iter()
         .find(|model| model.analysis_key == marker.analysis);
-    let trace = strip.and_then(|model| {
-        model
-            .traces
-            .iter()
-            .find(|trace| !trace.overlay && anchor_key(model, trace) == marker.anchor)
-    });
+    let trace = strip.and_then(|model| StripCurves::from(model).anchored(&marker.anchor));
     let unit = strip
         .zip(trace)
         .map_or("", |(model, trace)| model.trace_unit(trace))
@@ -467,10 +462,7 @@ pub(super) fn level_at(
     presentation: ReadoutPolicy,
 ) -> Option<f64> {
     let model = strip?;
-    let trace = model
-        .traces
-        .iter()
-        .find(|trace| !trace.overlay && anchor_key(model, trace) == *anchor)?;
+    let trace = StripCurves::from(model).anchored(anchor)?;
     let value = model.trace_value(
         trace,
         x,

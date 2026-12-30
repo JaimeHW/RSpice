@@ -169,11 +169,16 @@ pub struct StripTrace {
     /// Overlay traces come from a non-active run: same signal hue, reduced
     /// weight, visibility slaved to the active run's matching signal.
     pub overlay: bool,
+    /// The analysis of another run an overlay trace is a curve of.
+    pub other_run: Option<AnalysisPresentationKey>,
     /// The signal of another run the curve draws by itself, when it is one:
     /// drawn whether or not the active run has a matching signal.
     pub picked: Option<Arc<Picked>>,
     /// Stable family-group identity mixed into all derived/cache keys.
     pub presentation_key: u64,
+    /// The family member an expression's row was evaluated on; 0 for any
+    /// other trace.
+    pub expression_member: u64,
     pub family_group_ordinal: Option<usize>,
     pub family_style: Option<FamilyTraceStyle>,
     pub family_visibility_key: Option<FamilyTraceVisibilityKey>,
@@ -192,6 +197,7 @@ impl StripTrace {
         run_id: u64,
     ) -> Self {
         Self {
+            expression_member: expression.presentation_key,
             waveform_index: EXPRESSION_ROW,
             source_waveform_name: expression.label.clone(),
             base_name: text,
@@ -207,6 +213,7 @@ impl StripTrace {
             visible: true,
             run_id,
             overlay: false,
+            other_run: None,
             picked: None,
             // Its evaluation's key, so a reading cached for one evaluation
             // is never served for the next.
@@ -218,9 +225,8 @@ impl StripTrace {
         }
     }
 
-    /// Whether the row is a plotted expression the readout reads, which no
-    /// marker anchors to: the stack draws it from the expression, not from a
-    /// trace of the strip.
+    /// Whether the row is a plotted expression the readout reads: the stack
+    /// draws it from the expression, not from a trace of the strip.
     pub const fn is_expression(&self) -> bool {
         self.waveform_index == EXPRESSION_ROW
     }
@@ -303,13 +309,15 @@ pub struct LaneTrace {
     pub visible: bool,
 }
 
-/// The search markers found on a strip: each placement's trace, X bits and kind, with where
-/// the search found it, or `Err` with where it was put. Shared by a copy of the strip, so the
-/// readout's copy reads where the stack found each.
+/// The search markers found on a strip: each placement's trace, the evaluation it was searched
+/// in when it is an expression's, X bits and kind, with where the search found it, or `Err` with
+/// where it was put. Shared by a copy of the strip, so the readout's copy reads where the stack
+/// found each.
 pub type MarkerPositions = std::sync::Arc<
     std::sync::Mutex<
         Vec<(
             WaveformPresentationKey,
+            u64,
             u64,
             rspice_results::result_presentation::MarkerKind,
             Result<f64, f64>,
@@ -717,6 +725,37 @@ impl StripModel {
 
     pub fn analysis_key(&self) -> AnalysisPresentationKey {
         self.analysis_key
+    }
+
+    /// The expressions `drawn` on this strip, each as a row: named as its
+    /// legend names it, in the unit of the pane it is drawn on, and kept by
+    /// its text in `list`, the expressions of the strip as typed.
+    pub fn expression_rows(
+        &self,
+        list: &[rspice_results::result_presentation::ExprTrace],
+        drawn: impl IntoIterator<Item = pane::ResolvedExpr>,
+    ) -> Vec<StripTrace> {
+        let run = self.traces.iter().find(|trace| !trace.overlay);
+        let run_id = run.map_or(0, |trace| trace.run_id);
+        drawn
+            .into_iter()
+            .map(|expression| {
+                // A unit no pane can state reads as a plain number; an
+                // expression no pane routed reads its signals' unit.
+                let unit = self
+                    .expression_panes
+                    .iter()
+                    .find(|pane| pane.slot == expression.slot)
+                    .map(|pane| match pane.unknown {
+                        Some(_) => String::new(),
+                        None => pane.unit.clone(),
+                    });
+                let text = list
+                    .get(expression.slot)
+                    .map_or_else(|| expression.label.clone(), |typed| typed.text.clone());
+                StripTrace::of_expression(expression, text, unit, run_id)
+            })
+            .collect()
     }
 
     pub fn trace_presentation_key(&self, index: usize) -> Option<TracePresentationKey> {
@@ -1347,6 +1386,12 @@ pub fn trace_key(model: &StripModel, trace: &StripTrace) -> ResultPart {
 /// but includes the immutable dataset so an annotation can never silently
 /// migrate to a later solve that happens to reuse the same signal name.
 pub fn trace_presentation_key(trace: &StripTrace) -> TracePresentationKey {
+    if trace.is_expression() {
+        return TracePresentationKey::of_expression(
+            trace.base_name.clone(),
+            trace.expression_member,
+        );
+    }
     TracePresentationKey {
         source_name: trace.source_waveform_name.clone(),
         kind: trace.kind as u8,
@@ -1356,8 +1401,38 @@ pub fn trace_presentation_key(trace: &StripTrace) -> TracePresentationKey {
 
 pub fn anchor_key(model: &StripModel, trace: &StripTrace) -> WaveformPresentationKey {
     WaveformPresentationKey {
-        analysis: model.analysis_key,
+        analysis: trace.other_run.unwrap_or(model.analysis_key),
         trace: trace_presentation_key(trace),
+    }
+}
+
+/// The curves a strip draws that a marker can stand on: the traces of its
+/// model and, beside them, expressions it draws, each as the row its readouts
+/// read. A model that holds those rows itself has none beside it.
+#[derive(Clone, Copy)]
+pub struct StripCurves<'a> {
+    pub model: &'a StripModel,
+    pub expressions: &'a [StripTrace],
+}
+
+impl<'a> From<&'a StripModel> for StripCurves<'a> {
+    fn from(model: &'a StripModel) -> Self {
+        Self {
+            model,
+            expressions: &[],
+        }
+    }
+}
+
+impl<'a> StripCurves<'a> {
+    /// The curve `anchor` names, when the strip draws it.
+    #[must_use]
+    pub fn anchored(self, anchor: &WaveformPresentationKey) -> Option<&'a StripTrace> {
+        self.model
+            .traces
+            .iter()
+            .chain(self.expressions)
+            .find(|trace| anchor_key(self.model, trace) == *anchor)
     }
 }
 

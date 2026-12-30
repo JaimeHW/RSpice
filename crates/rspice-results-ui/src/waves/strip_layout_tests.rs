@@ -372,6 +372,7 @@ fn every_curve_a_strip_draws_reads_out_on_hover() {
                 x_range: (x0, x1),
                 x_bounds: None,
                 auto_y: (0.0, 12.0),
+                expression_rows: &[],
                 y_view: None,
                 log_y: false,
                 left_margin: 64.0,

@@ -277,7 +277,9 @@ fn projected_trace(
             && family_visibility_key.is_none_or(|key| !context.hidden_family_traces.contains(&key)),
         run_id: context.run_id,
         overlay: false,
+        other_run: None,
         picked: None,
+        expression_member: 0,
         presentation_key: group.map_or(0, |group| group.stable_key),
         family_group_ordinal: group.map(|group| group.ordinal),
         family_style,
@@ -950,6 +952,8 @@ pub fn build_models_over<A: AsRef<AnalysisResult<RetainedTrace>>, R: AsRef<Simul
                 continue;
             }
 
+            let other_analysis =
+                AnalysisPresentationKey::new(overlay_run.dataset_id, overlay_analysis);
             let overlay_family_plan = match sample_selection
                 .map(|selection| {
                     selection.overlay_render_plan(
@@ -1108,7 +1112,9 @@ pub fn build_models_over<A: AsRef<AnalysisResult<RetainedTrace>>, R: AsRef<Simul
                     visible: *signal_visible,
                     run_id: overlay_run.id,
                     overlay: true,
+                    other_run: Some(other_analysis),
                     picked: None,
+                    expression_member: 0,
                     presentation_key: *presentation_key,
                     family_group_ordinal: *family_group_ordinal,
                     family_style: *family_style,

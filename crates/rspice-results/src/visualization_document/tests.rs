@@ -2535,7 +2535,8 @@ fn a_hostile_view_file_is_refused_quickly_and_reserves_nothing_it_claims() {
         .map(|index| {
             let mut marker = one_marker.clone();
             marker["id"] = serde_json::json!(first + COUNT + index);
-            marker["trace_id"] = serde_json::json!(first + index + u64::from(index + 1 == COUNT));
+            let trace = first + index + u64::from(index + 1 == COUNT);
+            marker["on"] = serde_json::json!({ "trace": trace });
             marker
         })
         .collect();

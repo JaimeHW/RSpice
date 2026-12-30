@@ -498,6 +498,30 @@ pub struct TracePresentationKey {
     pub family_group: u64,
 }
 
+impl TracePresentationKey {
+    /// The kind of a curve worked out from an expression, which no curve of
+    /// a retained signal has.
+    const EXPRESSION: u8 = u8::MAX;
+
+    /// The curve of the expression `text`, evaluated on the family member
+    /// `member`, or on no family when that is 0.
+    #[must_use]
+    pub fn of_expression(text: impl Into<String>, member: u64) -> Self {
+        Self {
+            source_name: text.into(),
+            kind: Self::EXPRESSION,
+            family_group: member,
+        }
+    }
+
+    /// Whether the curve is worked out from an expression, which
+    /// `source_name` then is.
+    #[must_use]
+    pub const fn is_expression(&self) -> bool {
+        self.kind == Self::EXPRESSION
+    }
+}
+
 /// Fully dataset-bound identity of one presented waveform.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct WaveformPresentationKey {

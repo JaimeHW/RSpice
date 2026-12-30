@@ -1496,7 +1496,7 @@ fn save_project_to_path_round_trips_canonical_result_document_entities() {
             vec![
                 DocumentEdit::AddTypedMarker {
                     pane_id,
-                    trace_id,
+                    on: rspice_app_state::results::visualization_document::MarkerCurve::Trace(trace_id),
                     coordinate: TypedValue::Real(1.0),
                     label: "M1".to_owned(),
                     kind: rspice_app_state::results::visualization_document::PlotMarkerKind::PointNote,

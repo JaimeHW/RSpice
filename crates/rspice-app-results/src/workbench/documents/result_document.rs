@@ -25,6 +25,7 @@ mod hist;
 pub mod import;
 mod instrument;
 pub mod manifest;
+mod marker_curve;
 pub(crate) mod network_matrix;
 mod noise_contrib;
 pub mod notes;
@@ -1296,13 +1297,15 @@ pub fn set_trace_color(
     Ok(())
 }
 
-/// A marker sits at a finite X on a trace of its own strip.
+/// A marker sits at a finite X on a curve of its own strip, or of another run
+/// drawn over it.
 fn validate_marker_placement(placement: &MarkerPlacement<'_>) -> Result<(), &'static str> {
     if !placement.x.is_finite() {
         return Err("marker position must be finite");
     }
-    if placement.anchor.analysis != placement.analysis {
-        return Err("marker anchor belongs to a different analysis or dataset");
+    let (anchor, analysis) = (placement.anchor.analysis, placement.analysis);
+    if anchor != analysis && anchor.dataset_id() == analysis.dataset_id() {
+        return Err("the curve belongs to another analysis of the run");
     }
     Ok(())
 }
@@ -1369,11 +1372,8 @@ pub fn try_place_marker(
         .content
         .visualization_document(context.document_id)
         .and_then(|document| {
-            let trace = document.traces().iter().find(|trace| {
-                trace.pane_id == context.pane_id
-                    && (trace.label == trace_name
-                        || trace.source_signal() == Some(anchor.trace.source_name.as_str()))
-            })?;
+            let curve = (&anchor, trace_name.as_str());
+            let on = marker_curve::kept(document, context.pane_id, analysis, curve)?;
             // A working view reads the run itself, so its marker stays where
             // it was put, as the quick view's always has; a saved document
             // names a retained sample.
@@ -1382,12 +1382,23 @@ pub fn try_place_marker(
             } else {
                 retained_x
             };
-            Some((document.revision(), trace.id, at))
+            Some((document.revision(), on, at))
         });
-    let Some((revision, trace_id, at)) = retained else {
+    let Some((revision, on, at)) = retained else {
         return Err(MarkerRefusal::Refused(format!(
             "'{trace_name}' is not a trace this view keeps, so the marker was not placed."
         )));
+    };
+    // A marker of the pane's own trace is called what the strip calls the
+    // trace; one on any other curve, what its next projection calls it.
+    let (label, trace_name) = match &on {
+        crate::results::visualization_document::MarkerCurve::Trace(_) => {
+            (trace_name.clone(), trace_name)
+        }
+        _ => (
+            anchor.trace.source_name.clone(),
+            marker_curve::name(&state.model.simulation, analysis, &anchor),
+        ),
     };
 
     let receipt = match view_edits::apply(
@@ -1397,9 +1408,9 @@ pub fn try_place_marker(
         vec![
             crate::results::visualization_document::DocumentEdit::AddTypedMarker {
                 pane_id: context.pane_id,
-                trace_id,
+                on,
                 coordinate: crate::results::visualization_document::TypedValue::Real(at),
-                label: trace_name.clone(),
+                label,
                 kind: crate::results::visualization_document::PlotMarkerKind::PointNote,
                 scope: crate::results::visualization_document::PlotMarkerScope::Pane,
                 source_specification: None,
@@ -1583,7 +1594,14 @@ pub fn commit_marker_edit(
         .results
         .session
         .document_marker(marker_id)
-        .map(|marker| marker.trace_name.clone())
+        .map(|marker| {
+            if marker.anchor.analysis == marker.analysis {
+                marker.trace_name.clone()
+            } else {
+                // The run a curve is of is named apart from its signal.
+                marker.anchor.trace.source_name.clone()
+            }
+        })
         .unwrap_or_default();
     let label = retained_marker_label(note, &trace_name).to_owned();
     let retained = state

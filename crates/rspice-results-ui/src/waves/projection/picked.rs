@@ -192,6 +192,7 @@ impl<'r, A: AsRef<AnalysisResult<RetainedTrace>>> Picks<'r, A> {
                     .map_or(pick.analysis, |member| member.analysis);
                 StripTrace {
                     overlay: true,
+                    other_run: Some(pick.key.analysis()),
                     family_visibility_key: None,
                     picked: Some(Arc::new(Picked {
                         key: pick.key.clone(),

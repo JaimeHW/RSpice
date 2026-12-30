@@ -1001,12 +1001,30 @@ pub fn project_pane_presentation(
     // quick-marker list or its id allocator.
     let mut markers = Vec::with_capacity(pane.markers.len());
     for marker in &pane.markers {
+        if let (Some(anchor), TypedValue::Real(x)) = (
+            super::marker_curve::anchor(analysis_key, &marker.on),
+            &marker.coordinate,
+        ) {
+            let simulation = &state.model.simulation;
+            markers.push(super::DocumentMarker {
+                document_id: pane.document_id,
+                pane_id: pane.id,
+                retained_id: marker.id,
+                analysis: analysis_key,
+                trace_name: super::marker_curve::name(simulation, analysis_key, &anchor),
+                x: *x,
+                kind: super::marker_kind_of_retained(marker.kind),
+                note: super::marker_note(&marker.label, &anchor.trace.source_name),
+                anchor,
+            });
+            continue;
+        }
         // A marker whose trace is hidden or gone has nothing to sit on, and
         // is drawn again with it.
         let trace = pane
             .traces
             .iter()
-            .find(|trace| trace.id == marker.trace_id && trace.visible);
+            .find(|trace| marker.on.trace() == Some(trace.id) && trace.visible);
         let (Some(trace), TypedValue::Real(x)) = (trace, &marker.coordinate) else {
             continue;
         };

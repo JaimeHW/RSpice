@@ -3,7 +3,7 @@
 //! the reader's number format, and where a search marker stands on its
 //! trace as the trace is now.
 
-use super::{StripModel, anchor_key};
+use super::{StripCurves, StripModel};
 use crate::session::{MarkerView, ResultViewerState};
 use rspice_results::feature_search;
 use rspice_results::result_presentation::{CrossingLevel, MarkerKind, WaveformPresentationKey};
@@ -21,8 +21,8 @@ mod tests;
 /// it with its feature; `Err` carries where it was put when its trace no
 /// longer has that feature there. Any other marker stays where it was put.
 /// The search is made once per placement and kept on the strip model.
-pub fn marker_position(
-    model: &StripModel,
+pub fn marker_position<'a>(
+    curves: impl Into<StripCurves<'a>>,
     anchor: &WaveformPresentationKey,
     x: f64,
     kind: MarkerKind,
@@ -30,20 +30,23 @@ pub fn marker_position(
     let Some(search) = kind.search() else {
         return Ok(x);
     };
+    let curves = curves.into();
+    let model = curves.model;
+    let trace = curves.anchored(anchor);
+    // An expression is evaluated again under the same name.
+    let evaluation = trace
+        .filter(|trace| trace.is_expression())
+        .map_or(0, |trace| trace.presentation_key);
     let mut positions = model
         .marker_positions
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some((.., found)) = positions
-        .iter()
-        .find(|(key, bits, held, _)| key == anchor && *bits == x.to_bits() && *held == kind)
-    {
+    if let Some((.., found)) = positions.iter().find(|(key, version, bits, held, _)| {
+        key == anchor && *version == evaluation && *bits == x.to_bits() && *held == kind
+    }) {
         return *found;
     }
-    let found = model
-        .traces
-        .iter()
-        .find(|trace| !trace.overlay && anchor_key(model, trace) == *anchor)
+    let found = trace
         .and_then(|trace| {
             // A stored trace is searched a block at a time, never held whole.
             let xs = feature_search::WindowedCurve::new(&trace.x);
@@ -60,7 +63,7 @@ pub fn marker_position(
             }
         })
         .ok_or(x);
-    positions.push((anchor.clone(), x.to_bits(), kind, found));
+    positions.push((anchor.clone(), evaluation, x.to_bits(), kind, found));
     found
 }
 
@@ -88,13 +91,14 @@ impl feature_search::Curve for LogX<'_> {
 /// below a peak follows the peak. `Err` carries where it was put when its
 /// marker is gone, is itself an offset, stands on no trace, or its level is
 /// never crossed.
-pub fn marker_x(
-    model: &StripModel,
+pub fn marker_x<'a>(
+    curves: impl Into<StripCurves<'a>>,
     session: &ResultViewerState,
     marker: MarkerView<'_>,
 ) -> Result<f64, f64> {
+    let curves = curves.into();
     let MarkerKind::Offset(offset) = marker.kind() else {
-        return marker_position(model, marker.anchor(), marker.x(), marker.kind());
+        return marker_position(curves, marker.anchor(), marker.x(), marker.kind());
     };
     let Some(from) = session.strip_markers(marker.analysis()).find(|other| {
         other.0.retained_id.get() == offset.from && other.0.document_id == marker.0.document_id
@@ -102,7 +106,7 @@ pub fn marker_x(
         return Err(marker.x());
     };
     offset_position(
-        model,
+        curves,
         (from.anchor(), from.x(), from.kind()),
         (marker.anchor(), marker.x()),
         offset.by.0,
@@ -114,8 +118,8 @@ pub fn marker_x(
 /// where it was put and its kind) found first wherever it now stands. `Err`
 /// carries `x` when that marker is itself an offset, stands on no trace, or
 /// the level is never crossed.
-pub fn offset_position(
-    model: &StripModel,
+pub fn offset_position<'a>(
+    curves: impl Into<StripCurves<'a>>,
     (from_anchor, from_x, from_kind): (&WaveformPresentationKey, f64, MarkerKind),
     (anchor, x): (&WaveformPresentationKey, f64),
     by: f64,
@@ -123,20 +127,25 @@ pub fn offset_position(
     if matches!(from_kind, MarkerKind::Offset(_)) {
         return Err(x);
     }
-    let Some(trace) = model
-        .traces
-        .iter()
-        .find(|trace| !trace.overlay && anchor_key(model, trace) == *from_anchor)
-    else {
+    let curves = curves.into();
+    let Some(trace) = curves.anchored(from_anchor) else {
         return Err(x);
     };
-    let stands = marker_position(model, from_anchor, from_x, from_kind).map_err(|_| x)?;
+    let stands = marker_position(curves, from_anchor, from_x, from_kind).map_err(|_| x)?;
     // The level is read off the drawn line, as the marker's own Y is.
-    let level = model.trace_value(trace, stands, SampleInterpolation::Linear) + by;
+    let level = curves
+        .model
+        .trace_value(trace, stands, SampleInterpolation::Linear)
+        + by;
     if !level.is_finite() {
         return Err(x);
     }
-    marker_position(model, anchor, x, MarkerKind::Crossing(CrossingLevel(level)))
+    marker_position(
+        curves,
+        anchor,
+        x,
+        MarkerKind::Crossing(CrossingLevel(level)),
+    )
 }
 
 /// The separation between the cursors, named the way the X axis reads: a
