@@ -282,8 +282,9 @@ fn turning_or_mirroring_a_selection_carries_each_pins_side() {
     }
 }
 
-/// A pasted or duplicated pin takes the next free name, counting up from
-/// the number its name ends in, and never `<name>_copy`.
+/// A pasted or duplicated pin whose name is taken takes the next free one,
+/// counting up from the number its name ends in, and never `<name>_copy`. A
+/// name that is free is kept.
 #[test]
 fn a_copied_pin_takes_the_next_free_name() {
     let document = SymbolDocument {
@@ -298,10 +299,39 @@ fn a_copied_pin_takes_the_next_free_name() {
         ("CLK", "CLK1"),
         ("A0[7:0]", "A1[7:0]"),
         ("Q09", "Q10"),
-        ("IN", "IN2"),
+        ("IN1", "IN2"),
+        ("IN", "IN"),
+        ("D0", "D0"),
+        ("A2[7:0]", "A2[7:0]"),
+        ("A0[3]", "A1[3]"),
+        ("A0[8]", "A0[8]"),
     ] {
         assert_eq!(next_free_pin_name(&document, copied), named, "{copied}");
     }
+}
+
+/// A pin cut and pasted back is the pin it was, and a row of pins pasted
+/// into a symbol without them arrives under its own names.
+#[test]
+fn a_pasted_pin_keeps_a_name_that_is_free() {
+    let row = SymbolClipboard {
+        pins: ["CLK", "D0", "D1", "D2"]
+            .into_iter()
+            .zip((0..).step_by(20))
+            .map(|(name, y)| SymbolPin::new(name, PortDirection::In, Some(Point::new(0, y))))
+            .collect(),
+        shapes: Vec::new(),
+    };
+    let names = |document: &SymbolDocument| {
+        let names = document.pins.iter().map(|pin| pin.name.clone());
+        names.collect::<Vec<_>>()
+    };
+    let session = SymbolEditorSession::default();
+    let mut document = SymbolDocument::default();
+    put_copy(&session, &mut document, &row, Point::new(0, 40));
+    assert_eq!(names(&document), ["CLK", "D0", "D1", "D2"]);
+    put_copy(&session, &mut document, &row, Point::new(100, 40));
+    assert_eq!(names(&document)[4..], ["CLK1", "D3", "D4", "D5"]);
 }
 
 /// A pin cannot be named for a bit another pin's bus already carries, so

@@ -310,11 +310,16 @@ pub fn clipboard_from_selection(
     SymbolClipboard { pins, shapes }
 }
 
-/// The name a pasted or duplicated pin takes: the first free one counting
-/// up from the number `base` ends in, ahead of any bus range, its digits as
-/// wide as they were. `D3` gives `D4`, `CLK` gives `CLK1` and `A0[7:0]`
-/// gives `A1[7:0]`.
+/// The name a pasted or duplicated pin takes: its own where the symbol has
+/// no pin of it, as after Cut or in another symbol, and else the first free
+/// one counting up from the number `base` ends in, ahead of any bus range,
+/// its digits as wide as they were. Where they are taken, `D3` gives `D4`,
+/// `CLK` gives `CLK1` and `A0[7:0]` gives `A1[7:0]`.
 fn next_free_pin_name(document: &SymbolDocument, base: &str) -> String {
+    let free = |name: &str| document.pin(name).is_none() && !bus_bit_taken(document, "", name);
+    if free(base) {
+        return base.to_owned();
+    }
     let (stem, range) = match base.find('[') {
         Some(at) if base.ends_with(']') => base.split_at(at),
         _ => (base, ""),
@@ -327,14 +332,15 @@ fn next_free_pin_name(document: &SymbolDocument, base: &str) -> String {
         .map_or(1, |number| number.saturating_add(1));
     (first..)
         .map(|number| format!("{prefix}{number:0width$}{range}"))
-        .find(|candidate| document.pin(candidate).is_none())
+        .find(|candidate| free(candidate))
         .unwrap_or_else(|| base.to_owned())
 }
 
 /// Put `items` into `document` with their middle on `at`, both snapped as
 /// the copy moves (see [`carry_snap`]), so art on the body grid lands on it
 /// and every pin lands on the terminal grid, where a parent schematic's wire
-/// reaches it. Each pin takes the next free name. What it put in, to select.
+/// reaches it. A pin keeps its name where that is free and else takes the
+/// next free one. What it put in, to select.
 pub fn put_copy(
     session: &SymbolEditorSession,
     document: &mut SymbolDocument,
