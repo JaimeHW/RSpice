@@ -82,8 +82,8 @@ struct Work {
     /// The page as it was made last, until the form changes.
     built: Option<Ready>,
     sending: Option<Sending>,
-    /// Whether the project was told to keep the request on its way.
-    keeping: bool,
+    /// The key of the request on its way that the project was told to keep.
+    keeping: Option<String>,
     /// What the project has to keep.
     tell: Vec<Fact>,
 }
@@ -225,7 +225,7 @@ impl Work {
             trouble: None,
             built: None,
             sending: None,
-            keeping: false,
+            keeping: None,
             tell: Vec::new(),
         }
     }
@@ -448,6 +448,10 @@ fn poll_work(
     let account = &cx.own.account;
     if is_open && work.kept != cx.model.workspace.content.publication {
         work.kept = cx.model.workspace.content.publication.clone();
+        // What the project is still to be told holds already.
+        for fact in &work.tell {
+            fact.clone().write(&mut work.kept);
+        }
     }
     work.ask(account);
     let was_under_way = work.is_under_way();
@@ -518,6 +522,12 @@ fn say_end(cx: &mut Cx<'_, CloudFeature>, ctx: &Context, id: &str, is_open: bool
 }
 
 impl Work {
+    /// Have the project keep `fact`, now or when it is open again.
+    fn tell(&mut self, fact: Fact) {
+        fact.clone().write(&mut self.kept);
+        self.tell.push(fact);
+    }
+
     /// What notices call the page.
     fn title(&self) -> String {
         (self.form.as_ref()).map_or_else(String::new, |form| form.choices.title.trim().to_owned())
@@ -575,7 +585,7 @@ impl Work {
                 if let Some(outcome) = answer.take() {
                     match (outcome, self.kept.pending.clone()) {
                         (Ok(Some(sent)), Some(pending)) => {
-                            self.tell.push(Fact::Published(PublishedVersion {
+                            self.tell(Fact::Published(PublishedVersion {
                                 number: sent.version,
                                 entries: pending.entries,
                             }));
@@ -584,8 +594,7 @@ impl Work {
                             self.step = Step::Published(sent);
                         }
                         (Ok(_), _) => {
-                            self.tell.push(Fact::NotPublished);
-                            // Asked again once the project has forgotten it.
+                            self.tell(Fact::NotPublished);
                             self.page = Known::NotAsked;
                         }
                         (Err(failure), _) => self.page = Known::Unreachable(failure),
@@ -827,12 +836,12 @@ impl Work {
         if built.slug != slug {
             return self.make(ctx, Then::Send);
         }
-        self.tell.push(Fact::Chosen {
+        let chosen = Fact::Chosen {
             slug: slug.clone(),
             is_new: after.is_none(),
             choices: form.choices.clone(),
-        });
-        self.keeping = false;
+        };
+        self.keeping = None;
         self.sending = Some(Sending::start(
             server.clone(),
             Order {
@@ -847,6 +856,7 @@ impl Work {
                 entries: built.entries.clone(),
             },
         ));
+        self.tell(chosen);
         self.step = Step::Sending;
     }
 
@@ -855,15 +865,16 @@ impl Work {
         match sending.stage() {
             Stage::Uploading { .. } | Stage::LastStep => {}
             Stage::Keep(pending) => {
-                if !self.keeping {
-                    self.keeping = true;
-                    self.tell.push(Fact::Pending(pending));
+                // Files that the server lost make a new request.
+                if self.keeping.as_ref() != Some(&pending.key) {
+                    self.keeping = Some(pending.key.clone());
+                    self.tell(Fact::Pending(pending));
                 } else if !is_open || (self.tell.is_empty() && !saving) {
                     sending.kept();
                 }
             }
             Stage::Published(sent) => {
-                self.tell.push(Fact::Published(PublishedVersion {
+                self.tell(Fact::Published(PublishedVersion {
                     number: sent.version,
                     entries: sending.order().entries.clone(),
                 }));
@@ -877,9 +888,8 @@ impl Work {
                 self.step = Step::Published(sent);
             }
             Stage::Failed(failure) => {
-                if self.keeping {
-                    self.keeping = false;
-                    self.tell.push(Fact::NotPublished);
+                if self.keeping.take().is_some() {
+                    self.tell(Fact::NotPublished);
                 }
                 // The page is looked at again before the next attempt.
                 if matches!(failure, Failure::NewerVersion { .. } | Failure::NotFound) {
@@ -962,5 +972,38 @@ fn share(part: u64, whole: u64) -> f32 {
         0.0
     } else {
         (part as f64 / whole as f64) as f32
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A project that is closed cannot be told that its last request came to
+    /// nothing, and the server is not asked about it again and again.
+    #[test]
+    fn a_lost_request_of_a_closed_project_is_asked_about_once() {
+        let pending = PendingVersion {
+            key: "a-key".to_owned(),
+            after: Some(2),
+            listed: false,
+            what_changed: String::new(),
+            description: uuid::Uuid::new_v4(),
+            parts: Vec::new(),
+            entries: BTreeMap::new(),
+        };
+        let mut work = Work::new(Step::Form);
+        work.kept.slug = Some("k7m2p9wr4tsx".to_owned());
+        work.kept.pending = Some(pending);
+        let answer = Answer::of(None, || async { Ok(None) });
+        work.page = Known::AskingOutcome(answer);
+        let account = CloudAccountService::unconfigured();
+        while matches!(work.page, Known::AskingOutcome(_)) {
+            work.ask(&account);
+            std::thread::yield_now();
+        }
+        assert_eq!(work.tell, [Fact::NotPublished]);
+        assert_eq!(work.kept.pending, None);
+        assert_eq!(work.kept.slug.as_deref(), Some("k7m2p9wr4tsx"));
     }
 }

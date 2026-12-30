@@ -170,7 +170,9 @@ impl Server {
         }
         match ask_for(self, address, pending).await {
             Ok(sent) => Ok(Some(sent)),
-            Err(failure @ (Failure::NoConnection | Failure::SignedOut)) => Err(failure),
+            Err(failure @ (Failure::NoConnection | Failure::SignedOut | Failure::Server)) => {
+                Err(failure)
+            }
             Err(_) => Ok(None),
         }
     }
