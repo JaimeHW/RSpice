@@ -437,11 +437,11 @@ fn draw_dialog(ctx: &egui::Context, app: &mut RSpiceApp) {
 }
 
 /// The next export of a drawing starts from the page of the last one, which
-/// the project keeps without counting as changed by it. A print has a page of
-/// its own.
+/// the project keeps: a page other than the kept one is left to save, and the
+/// same page again is not. A print has a page of its own.
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
-fn the_next_export_opens_with_the_page_of_the_last_and_leaves_nothing_to_save() {
+fn the_next_export_opens_with_the_page_of_the_last_and_only_a_new_page_is_left_to_save() {
     use crate::workbench::app_state::services_access::accept_loaded_project;
     use rspice_app_hardcopy::workbench::app::dialogs::hardcopy::PaperDraft;
     use rspice_app_services::workbench::lifecycle::project_lifecycle::{
@@ -465,6 +465,9 @@ fn the_next_export_opens_with_the_page_of_the_last_and_leaves_nothing_to_save() 
     dialog.refresh_preview();
     let path = start_pdf_export(&mut app);
     assert_export_lands(&ctx, &mut app, &path);
+    assert!(has_unsaved_changes_fresh(&app.state), "the page is new");
+    let saved = snapshot(&app.state).expect("the project snapshots");
+    accept_loaded_project(&mut app.state, saved, None);
     assert!(!has_unsaved_changes_fresh(&app.state));
 
     reopen(&mut app, HardcopyWorkflow::Print);
@@ -473,6 +476,12 @@ fn the_next_export_opens_with_the_page_of_the_last_and_leaves_nothing_to_save() 
     let dialog = &app.state.hardcopy.hardcopy;
     assert_eq!(dialog.paper, PaperDraft::Standard(StandardPaper::A3));
     assert_eq!(dialog.margin_left, "1.25");
+    let path = start_pdf_export(&mut app);
+    assert_export_lands(&ctx, &mut app, &path);
+    assert!(
+        !has_unsaved_changes_fresh(&app.state),
+        "the project keeps this page already"
+    );
 }
 
 /// Draw the dialog until its export ends, and find the file.

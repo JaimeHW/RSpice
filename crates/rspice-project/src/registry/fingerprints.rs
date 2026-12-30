@@ -288,10 +288,14 @@ pub(super) fn stimulus_library_digest(
 }
 
 /// The settings the configuration document holds that no share of their own
-/// is kept for: the preferred-value series and what is chosen for the
-/// published page.
+/// is kept for: the preferred-value series, what is chosen for the
+/// published page, and what each drawing was last printed and exported with.
 pub(super) fn settings_digest(content: &WorkspaceContent<'_>) -> Result<ContentDigest, String> {
-    digest(&(content.standard_value_series, content.publication))
+    digest(&(
+        content.standard_value_series,
+        content.publication,
+        content.last_hardcopy_setups,
+    ))
 }
 
 /// The decks and the project-wide sources, each text a deck keeps named by

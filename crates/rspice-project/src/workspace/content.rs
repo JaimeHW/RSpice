@@ -29,6 +29,9 @@ pub(crate) struct WorkspaceContent<'a> {
     pub decks: &'a [ProjectDeck],
     pub project_sources: &'a ProjectSourceRegistry,
     pub publication: &'a ProjectPublication,
+    /// What each drawing was last printed and written to a file with: the
+    /// next print or export starts from it, so losing it loses a choice.
+    pub last_hardcopy_setups: &'a rspice_hardcopy_contract::LastHardcopySetups,
 }
 
 impl<'a> From<&'a ProjectWorkspace> for WorkspaceContent<'a> {
@@ -46,6 +49,7 @@ impl<'a> From<&'a ProjectWorkspace> for WorkspaceContent<'a> {
             decks,
             project_sources,
             publication,
+            last_hardcopy_setups,
             // The active plan's specifications, which its payload holds.
             specs: _,
             // Where the reader stands. It is saved with the project, and
@@ -57,10 +61,8 @@ impl<'a> From<&'a ProjectWorkspace> for WorkspaceContent<'a> {
             // Whether the schematic the project started with has been opened
             // or drawn on. What was drawn on it is counted as the drawing.
             no_schematic_yet: _,
-            // Records the application keeps by itself: how each drawing was
-            // last printed, and when each view last changed. Printing changes
-            // no design.
-            last_hardcopy_setups: _,
+            // A record the application keeps by itself: when each view last
+            // changed.
             visualization_documents_changed_at: _,
             // What earlier compiles said of the sources of a library that is
             // not read at the moment. Reading the library moves it to the
@@ -87,6 +89,7 @@ impl<'a> From<&'a ProjectWorkspace> for WorkspaceContent<'a> {
             decks,
             project_sources,
             publication,
+            last_hardcopy_setups,
         }
     }
 }

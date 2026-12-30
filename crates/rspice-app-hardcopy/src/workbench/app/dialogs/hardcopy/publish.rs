@@ -46,8 +46,8 @@ use rspice_hardcopy_contract::{
 };
 
 /// Keep what `plan` was printed or written with, for the next time its
-/// document is. The project saves it with its next change: a print alone
-/// leaves nothing to save.
+/// document is. The project is unsaved by it only where it differs from what
+/// was kept.
 fn remember_setup(parts: &mut HardcopyParts<'_>, plan: &HardcopyPlan) {
     parts
         .model
