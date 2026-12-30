@@ -51,7 +51,7 @@ impl CalculatedCurve {
         let session = &state.results.session;
         let work = ExpressionWork::gather(
             &state.model.simulation,
-            (index, pinned(state).0),
+            (index, pinned(state)),
             &expression.text,
             (None, expression.complex_policy),
             session.event_lanes.get(&key),

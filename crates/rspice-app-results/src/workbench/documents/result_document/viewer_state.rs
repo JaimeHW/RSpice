@@ -328,16 +328,15 @@ impl ResultsState {
         // Only a change to the history changes samples. A new selection or
         // overlay moves the data version alone, and the decimated and derived
         // series, each keyed by its run, analysis and trace, still hold.
-        let samples_changed = self
+        let history_changed = self
             .wave_cache_source
             .as_ref()
             .is_none_or(|(revision, _)| *revision != source.0);
         // Selecting another run or analysis, and nothing else, moves the
         // data version by one, as a document's pane on another analysis
         // does each time it is drawn: the strip models are keyed by the run
-        // they show and hold every analysis of it, and each expression is
-        // kept by its analysis, so both still hold.
-        let reselected = !samples_changed
+        // they show and hold every analysis of it, so they still hold.
+        let reselected = !history_changed
             && selection != self.wave_cache_selection
             && self
                 .wave_cache_source
@@ -345,17 +344,29 @@ impl ResultsState {
                 .is_some_and(|(_, version)| version.wrapping_add(1) == source.1);
         self.wave_cache_source = Some(source);
         self.wave_cache_selection = selection;
-        if reselected {
-            return;
+        let drawn = simulation.display_runs();
+        // A change of a run that is not drawn, as one still running makes
+        // many times a second, leaves everything read from the others.
+        let change = if history_changed {
+            self.run_contents
+                .refresh(&simulation.retained.runs, |dataset| {
+                    drawn.iter().any(|run| run.dataset_id == dataset)
+                })
+        } else {
+            run_contents::ContentChange::default()
+        };
+        for run in drawn {
+            self.run_contents.draw(run);
         }
-        self.models.invalidate();
-        if samples_changed {
+        if change.results {
             self.samples_generation = self.samples_generation.wrapping_add(1);
             self.session.cache.invalidate();
             self.session.derived = DerivedSeries::default();
         }
+        if change.results || change.names || !(history_changed || reselected) {
+            self.models.invalidate();
+        }
         self.session.derived.ensure_version(self.samples_generation);
-        self.analysis_expr_cache.clear();
     }
 
     pub(super) fn reconcile_expression_projection(

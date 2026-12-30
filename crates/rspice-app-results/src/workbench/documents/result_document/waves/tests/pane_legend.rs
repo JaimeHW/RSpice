@@ -41,7 +41,7 @@ fn settled(ctx: &egui::Context, state: &mut ResultsTestHost) -> FullOutput {
 
 /// Release every job evaluating an expression and wait for it to end:
 /// whether one was out.
-fn awaited_expressions(state: &ResultsTestHost) -> bool {
+pub(super) fn awaited_expressions(state: &ResultsTestHost) -> bool {
     let jobs = &state.results.results.expression_jobs;
     for evaluating in jobs.values() {
         evaluating.job.release();

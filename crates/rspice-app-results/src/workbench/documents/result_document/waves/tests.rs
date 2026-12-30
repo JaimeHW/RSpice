@@ -11,6 +11,7 @@ mod branches;
 mod conversion;
 mod cursors;
 mod degenerate;
+mod expression_cache;
 mod expression_scope;
 mod expression_units;
 mod extent;

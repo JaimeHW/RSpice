@@ -55,6 +55,17 @@ fn a_digital_expression_is_a_logic_lane_with_its_edges_on_the_threshold() {
     let mut state = host(sar_run(), &ANALOG);
     let key = strip(&mut state)[0].analysis_key;
     add_expression(&mut state, key, CLOCK);
+    // The run is kept in a store, so its lane is read away from the frame.
+    for _ in 0..2 {
+        let models = strip(&mut state);
+        let resolved = super::super::expressions::resolve_strip_exprs(
+            &mut state.results_parts(),
+            &models[0],
+            &Tokens::default(),
+        );
+        assert!(resolved.is_empty(), "a digital() lane is drawn as no curve");
+        super::pane_legend::awaited_expressions(&state);
+    }
     let models = strip(&mut state);
     let model = &models[0];
     let lanes = model.event_lanes.as_deref().expect("the strip has lanes");
@@ -86,12 +97,6 @@ fn a_digital_expression_is_a_logic_lane_with_its_edges_on_the_threshold() {
         .map(|spec| spec.label().to_owned())
         .collect();
     assert_eq!(labels, [CLOCK_LANE]);
-    let resolved = super::super::expressions::resolve_strip_exprs(
-        &mut state.results_parts(),
-        model,
-        &Tokens::default(),
-    );
-    assert!(resolved.is_empty(), "a digital() lane is drawn as no curve");
 
     // The frame draws the row: the panes move down by one logic row.
     let ctx = theme_context();
@@ -333,6 +338,12 @@ fn a_traces_menu_reads_it_as_logic() {
     let add = find(&ctx, &mut state, "Add digital lane");
     click(&ctx, &mut state, add, egui::PointerButton::Primary);
     assert_eq!(expressions(&state, key), [CLOCK]);
+    // The next frame starts reading it; its lane comes with the frame after
+    // the reading ends.
+    frame(&ctx, &mut state, Vec::new());
+    while super::pane_legend::awaited_expressions(&state) {
+        frame(&ctx, &mut state, Vec::new());
+    }
     let models = strip(&mut state);
     assert!(
         models[0]

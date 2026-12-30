@@ -1,7 +1,9 @@
 //! Per-strip expression traces: editing them and evaluating them.
 //!
-//! An expression is re-evaluated only when its text or the data behind it
-//! changes, so the cache key carries both. One evaluated off the frame keeps
+//! An expression is evaluated again only when its text or something it reads
+//! changes: its own analysis's samples, those of a run it names, the family
+//! members, lanes, cursors and markers it reads, or how the comparison that
+//! pinned `@baseline` moved it. One evaluated off the frame keeps
 //! drawing the curve it last landed until the job for the new version lands,
 //! under the identity of the version it was evaluated at. An expression that
 //! fails to resolve is reported on its own row rather than being dropped, so
@@ -17,16 +19,10 @@ use rspice_results_ui::waves::expression_editor::Action;
 use rspice_results_ui::waves::lanes::EventLaneLayout;
 pub(super) use rspice_results_ui::waves::stack::{expr_color, expr_palette_slot, expression_label};
 
-/// The baseline `@baseline` reads over the active run, and a fingerprint of
-/// it to fold into an expression's version, so a new pin evaluates again.
-pub(super) fn pinned(state: ResultsReads<'_>) -> (Option<crate::product::DatasetId>, u64) {
-    let pin = state.model.simulation.active_run().and_then(|run| {
-        super::super::document_edit::compare::pinned_baseline(state, run.dataset_id)
-    });
-    (
-        pin,
-        pin.map_or(0, |pin| rspice_results_ui::waves::stable_hash(&pin)),
-    )
+/// The baseline `@baseline` reads over the active run.
+pub(super) fn pinned(state: ResultsReads<'_>) -> Option<crate::product::DatasetId> {
+    let run = state.model.simulation.active_run()?;
+    super::super::document_edit::compare::pinned_baseline(state, run.dataset_id)
 }
 
 /// The inline expression editor row under a strip header (when open for
@@ -111,9 +107,9 @@ pub(super) fn expr_editor_row(
             let analysis = state.model.simulation.active_run();
             let analysis = analysis.and_then(|run| run.analyses.get(analysis_index));
             let text = written_out(&text, &state.results.kept_expressions, analysis);
-            let sample_selection = state.results.session.sample_selection.clone();
-            let (baseline, pin) = pinned(state.results_reads());
-            let places = Places::of(state.results_reads(), (analysis_key, analysis_index), None);
+            const POLICY: ComplexExpressionPolicy = ComplexExpressionPolicy::Rectangular;
+            let place = (analysis_key, analysis_index);
+            let reading = StripReading::of(state.results_reads(), place, None);
             // An expression over stored samples is only read here: the strip
             // evaluates it off the frame once it is added, and says there
             // why it could not be, as it says for any other.
@@ -122,31 +118,15 @@ pub(super) fn expr_editor_row(
                     .map(|_| None)
                     .map_err(|error| format!("parse error: {error}"))
             } else {
-                evaluate_expression_reading(
-                    &state.model.simulation,
-                    (analysis_index, baseline),
-                    &text,
-                    sample_selection.as_ref(),
-                    ComplexExpressionPolicy::Rectangular,
-                    state.results.session.event_lanes.get(&analysis_key),
-                    &places,
-                )
-                .map(Some)
+                reading
+                    .evaluate(&state.model.simulation, &text, POLICY)
+                    .map(Some)
             };
             match series {
                 Ok(series) => {
                     if let Some(series) = series {
-                        state.results.analysis_expr_cache.insert(
-                            (analysis_key, text.clone()),
-                            ExprSeries {
-                                version: expression_version(
-                                    state.model.simulation.view.data_version,
-                                    sample_selection.as_ref(),
-                                    ComplexExpressionPolicy::Rectangular,
-                                ) ^ pin,
-                                series: Ok(series),
-                            },
-                        );
+                        let version = reading.version(state, &text, POLICY);
+                        keep_series(state, (analysis_key, text.clone()), version, Ok(series));
                     }
                     let declared = state.results.session.expr_editor_unit.trim().to_owned();
                     let units = &mut state.results.session.expression_units;
@@ -177,21 +157,133 @@ pub(super) fn expr_editor_row(
     }
 }
 
-pub(super) fn expression_version(
-    data_version: u64,
-    selection: Option<&SourceSampleSelection>,
-    complex_policy: ComplexExpressionPolicy,
-) -> u64 {
-    data_version
-        ^ selection
-            .map(SourceSampleSelection::fingerprint)
-            .unwrap_or_default()
-            .rotate_left(23)
-        ^ if complex_policy.reads_magnitudes() {
-            0
-        } else {
-            0x5093_00da_9d16_5c37
+/// What one evaluation of an expression read: the samples, and how it read
+/// them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ExpressionVersion {
+    samples: u64,
+    reading: u64,
+}
+
+impl ExpressionVersion {
+    /// The version as one number.
+    fn number(self) -> u64 {
+        rspice_results_ui::waves::stable_hash(&(self.samples, self.reading))
+    }
+}
+
+/// What the expressions of one strip are evaluated with beside their samples:
+/// the family members shown, the strip's lanes, its cursors and markers, and
+/// the pinned baseline.
+pub(super) struct StripReading {
+    analysis_index: usize,
+    selection: Option<SourceSampleSelection>,
+    lanes: Option<EventLaneLayout>,
+    /// `analog()` reads a bus in its radix's signedness and may name the
+    /// reader's own buses, so a change to either evaluates again.
+    bus_reading: u64,
+    baseline: Option<crate::product::DatasetId>,
+    places: Places,
+}
+
+impl StripReading {
+    /// What the strip of the analysis `key` names, at `analysis_index` of the
+    /// run shown, reads its expressions with; `model` is the strip as drawn,
+    /// or as it was drawn last when there is none.
+    pub(super) fn of(
+        state: ResultsReads<'_>,
+        (key, analysis_index): (AnalysisPresentationKey, usize),
+        model: Option<&StripModel>,
+    ) -> Self {
+        let session = &state.results.session;
+        let lanes = session.event_lanes.get(&key).cloned();
+        Self {
+            analysis_index,
+            selection: session.sample_selection.clone(),
+            bus_reading: lanes.as_ref().map_or(0, bus_reading_fingerprint),
+            lanes,
+            baseline: pinned(state),
+            places: Places::of(state, (key, analysis_index), model),
         }
+    }
+
+    /// The version of `text` as it stands now. Everything an evaluation reads
+    /// is in it and nothing else is, so an expression is evaluated again when
+    /// one of those changed and at no other time.
+    pub(super) fn version(
+        &self,
+        state: &mut ResultsParts<'_>,
+        text: &str,
+        complex_policy: ComplexExpressionPolicy,
+    ) -> ExpressionVersion {
+        ExpressionVersion {
+            samples: rspice_results_ui::waves::stable_hash(&self.samples(state, text)),
+            reading: rspice_results_ui::waves::stable_hash(&(
+                self.selection(text).map(SourceSampleSelection::fingerprint),
+                self.bus_reading,
+                complex_policy.reads_magnitudes(),
+                self.places.version_for(text),
+            )),
+        }
+    }
+
+    /// The samples picked that `text` reads. A lane is of its whole analysis,
+    /// as a digital net's is.
+    fn selection(&self, text: &str) -> Option<&SourceSampleSelection> {
+        self.selection.as_ref().filter(|_| !draws_as_logic(text))
+    }
+
+    /// The numbers of the samples `text` reads: its own analysis's, and those
+    /// of each other run it names with `@`.
+    fn samples(
+        &self,
+        state: &mut ResultsParts<'_>,
+        text: &str,
+    ) -> (Option<u64>, Vec<(String, Option<Vec<u64>>)>) {
+        use rspice_results::calculator::datasets::{BASELINE, named_runs};
+        let simulation = &state.model.simulation;
+        let Some(run) = simulation.active_run() else {
+            return (None, Vec::new());
+        };
+        let contents = &mut state.results.run_contents;
+        let own = contents.analysis(run, self.analysis_index);
+        if !text.contains('@') {
+            return (own, Vec::new());
+        }
+        let Ok(expr) = calculator::parser::try_parse(text) else {
+            return (own, Vec::new());
+        };
+        let named = named_runs(&expr).into_iter().map(|(_, name)| {
+            let pinned = self
+                .baseline
+                .filter(|_| name.eq_ignore_ascii_case(BASELINE));
+            let read = simulation.retained.runs.iter().find(|run| {
+                pinned == Some(run.dataset_id)
+                    || name.eq_ignore_ascii_case(&format!("Run {}", run.id))
+            });
+            let held = read.map(|run| contents.run(run));
+            (name, held)
+        });
+        (own, named.collect())
+    }
+
+    /// Evaluate `text` with this reading, here.
+    fn evaluate(
+        &self,
+        simulation: &SimulationState,
+        text: &str,
+        complex_policy: ComplexExpressionPolicy,
+    ) -> ExpressionSeriesResult {
+        evaluate_expression_reading(
+            simulation,
+            (self.analysis_index, self.baseline),
+            text,
+            self.selection(text),
+            complex_policy,
+            self.lanes.as_ref(),
+            &self.places,
+        )
+    }
 }
 
 pub(super) use rspice_results_ui::waves::pane::ResolvedExpr;
@@ -214,45 +306,11 @@ pub(super) fn resolve_strip_exprs(
         return Vec::new();
     }
 
-    let sample_selection = state.results.session.sample_selection.clone();
-    let lanes = state
-        .results
-        .session
-        .event_lanes
-        .get(&model.analysis_key)
-        .cloned();
-    // `analog()` reads a bus in its radix's signedness and may name the
-    // reader's own buses, so a change to either evaluates again.
-    let bus_reading = lanes.as_ref().map_or(0, bus_reading_fingerprint);
-    let (baseline, pin) = pinned(state.results_reads());
-    let places = Places::of(
-        state.results_reads(),
-        (model.analysis_key, model.analysis_index),
-        Some(model),
-    );
+    let place = (model.analysis_key, model.analysis_index);
+    let reading = StripReading::of(state.results_reads(), place, Some(model));
     for (_, expr) in &exprs {
-        let version = expression_version(
-            state.model.simulation.view.data_version,
-            sample_selection.as_ref(),
-            expr.complex_policy,
-        ) ^ bus_reading.rotate_left(41)
-            ^ pin
-            ^ places.version_for(&expr.text).rotate_left(7);
         let key = (model.analysis_key, expr.text.clone());
-        refresh_expression(
-            state,
-            &key,
-            &ExpressionRead {
-                analysis_index: model.analysis_index,
-                baseline,
-                selection: sample_selection.as_ref(),
-                complex_policy: expr.complex_policy,
-                lanes: lanes.as_ref(),
-                places: &places,
-                version,
-                report: true,
-            },
-        );
+        refresh_expression(state, &key, &reading, expr.complex_policy, true);
     }
     landed_strip_exprs(state.results, model, exprs, tokens)
 }
@@ -367,10 +425,9 @@ pub(super) fn drawn_strip_exprs(
         .collect();
     for (_, expr) in &exprs {
         let key = (model.analysis_key, expr.text.clone());
-        let waits = match results.analysis_expr_cache.get(&key) {
-            Some(cached) => cached.series.is_err() && results.expression_jobs.contains_key(&key),
-            None => !draws_as_logic(&expr.text),
-        };
+        let waits = results.analysis_expr_cache.get(&key).is_none_or(|cached| {
+            cached.series.is_err() && results.expression_jobs.contains_key(&key)
+        });
         if waits {
             return Err(format!("{} is still being calculated", expr.text));
         }
@@ -407,84 +464,54 @@ pub(super) fn expression_reads_store(
             .any(|run| run.analyses.iter().any(stored))
 }
 
-/// What a strip, or a pane drawn against an expression, reads one at: the
-/// version it is read at and what it is evaluated with.
-struct ExpressionRead<'a> {
-    analysis_index: usize,
-    baseline: Option<crate::product::DatasetId>,
-    selection: Option<&'a SourceSampleSelection>,
-    complex_policy: ComplexExpressionPolicy,
-    lanes: Option<&'a EventLaneLayout>,
-    places: &'a Places,
-    version: u64,
-    /// Whether a failed evaluation goes to the log.
-    report: bool,
-}
-
-/// Bring the cached series of `key` to `read.version`.
+/// Bring the cached series of `key` to what `reading` reads now. A failed
+/// evaluation goes to the log when `report` says so.
 ///
 /// One that reads only samples held in memory is evaluated here, on the
 /// frame. One that reads a store is evaluated on a Results job, one job at a
-/// time per expression: a job whose version is no longer read is cancelled,
-/// and once it ends it is dropped, never drawn; the next frame then starts a
-/// job for the version read then, so the latest request replaces any made
-/// while the job ran. The series last landed stays cached, and drawn, until
-/// a job lands the version read.
+/// time per expression. A job goes on while a run it reads grows, and what
+/// it evaluated is drawn until the job started after it lands. Once
+/// something else it reads has changed it is cancelled, and never drawn. The
+/// series last landed stays cached, and drawn, until the next one lands.
 fn refresh_expression(
     state: &mut ResultsParts<'_>,
     key: &(AnalysisPresentationKey, String),
-    read: &ExpressionRead<'_>,
+    reading: &StripReading,
+    complex_policy: ComplexExpressionPolicy,
+    report: bool,
 ) {
-    land_expression_job(state, key, read);
+    let text = &key.1;
+    let version = reading.version(state, text, complex_policy);
+    land_expression_job(state, key, version, report);
     let fresh = state
         .results
         .analysis_expr_cache
         .get(key)
-        .is_some_and(|cached| cached.version == read.version);
-    let text = &key.1;
-    if !fresh && expression_reads_store(&state.model.simulation, read.analysis_index, text) {
+        .is_some_and(|cached| cached.version == version.number());
+    if !fresh && expression_reads_store(&state.model.simulation, reading.analysis_index, text) {
         if !state.results.expression_jobs.contains_key(key) {
             let work = ExpressionWork::gather(
                 &state.model.simulation,
-                (read.analysis_index, read.baseline),
+                (reading.analysis_index, reading.baseline),
                 text,
-                (read.selection, read.complex_policy),
-                read.lanes,
-                read.places,
+                (reading.selection(text), complex_policy),
+                reading.lanes.as_ref(),
+                &reading.places,
             );
             if state.results.evaluates_in_place {
                 let stop = std::sync::atomic::AtomicBool::new(false);
-                state.results.analysis_expr_cache.insert(
-                    key.clone(),
-                    ExprSeries {
-                        version: read.version,
-                        series: work.and_then(|work| work.evaluate(&stop)),
-                    },
-                );
+                let series = work.and_then(|work| work.evaluate(&stop));
+                keep_series(state, key.clone(), version, series);
             } else {
-                start_expression_job(state, key.clone(), read, work);
+                start_expression_job(state, key.clone(), version, report, work);
             }
         }
     } else if !fresh {
-        let series = evaluate_expression_reading(
-            &state.model.simulation,
-            (read.analysis_index, read.baseline),
-            text,
-            read.selection,
-            read.complex_policy,
-            read.lanes,
-            read.places,
-        );
+        let series = reading.evaluate(&state.model.simulation, text, complex_policy);
         if let Err(error) = &series {
-            report_failure(state, read, text, error);
+            report_failure(state, report, text, error);
         }
-        state.results.analysis_expr_cache.insert(
-            key.clone(),
-            ExprSeries {
-                version: read.version,
-                series,
-            },
-        );
+        keep_series(state, key.clone(), version, series);
     }
     // A job still out lands on a later frame, so one is due.
     if state.results.expression_jobs.contains_key(key) {
@@ -492,13 +519,23 @@ fn refresh_expression(
     }
 }
 
-fn report_failure(
+/// Keep what evaluating `key` at `version` gave. A `digital()` expression is
+/// a lane of the strips, which take it in as they are next built, so another
+/// frame is due.
+fn keep_series(
     state: &mut ResultsParts<'_>,
-    read: &ExpressionRead<'_>,
-    text: &str,
-    error: &str,
+    key: (AnalysisPresentationKey, String),
+    version: ExpressionVersion,
+    series: ExpressionSeriesResult,
 ) {
-    if read.report {
+    state.results.expression_frame_due |= draws_as_logic(&key.1);
+    let version = version.number();
+    let series = ExprSeries { version, series };
+    state.results.analysis_expr_cache.insert(key, series);
+}
+
+fn report_failure(state: &mut ResultsParts<'_>, report: bool, text: &str, error: &str) {
+    if report {
         state.record(
             crate::diagnostics::LogSeverity::Warning,
             crate::diagnostics::LogSource::Studio,
@@ -507,12 +544,13 @@ fn report_failure(
     }
 }
 
-/// Start the job that evaluates `key` at `read.version`, or cache why it
-/// could not start.
+/// Start the job that evaluates `key` at `version`, or cache why it could
+/// not start.
 fn start_expression_job(
     state: &mut ResultsParts<'_>,
     key: (AnalysisPresentationKey, String),
-    read: &ExpressionRead<'_>,
+    version: ExpressionVersion,
+    report: bool,
     work: Result<super::expression_evaluation::ExpressionWork, String>,
 ) {
     match work {
@@ -521,41 +559,34 @@ fn start_expression_job(
                 "results-expression",
                 move |job| Ok(work.evaluate(job.cancel_flag())),
             );
-            state.results.expression_jobs.insert(
-                key,
-                ExpressionJob {
-                    version: read.version,
-                    job,
-                },
-            );
+            state
+                .results
+                .expression_jobs
+                .insert(key, ExpressionJob { version, job });
         }
         Err(error) => {
-            report_failure(state, read, &key.1, &error);
-            state.results.analysis_expr_cache.insert(
-                key,
-                ExprSeries {
-                    version: read.version,
-                    series: Err(error),
-                },
-            );
+            report_failure(state, report, &key.1, &error);
+            keep_series(state, key, version, Err(error));
         }
     }
 }
 
-/// Settle the job evaluating `key`: one still running for a version no
-/// longer read is cancelled; one that has ended leaves, and lands in the
-/// expression cache only when it evaluated the version read.
+/// Settle the job evaluating `key`, which is read at `version` now. One that
+/// reads it another way is cancelled, and dropped once it has ended. One over
+/// samples that have changed since lands as the curve to draw until they are
+/// evaluated in turn; when it failed, the curve drawn stays.
 fn land_expression_job(
     state: &mut ResultsParts<'_>,
     key: &(AnalysisPresentationKey, String),
-    read: &ExpressionRead<'_>,
+    version: ExpressionVersion,
+    report: bool,
 ) {
     use crate::workbench::results_job::JobOutcome;
     let Some(running) = state.results.expression_jobs.get(key) else {
         return;
     };
     if !running.job.is_finished() {
-        if running.version != read.version {
+        if running.version.reading != version.reading {
             running.job.cancel();
         }
         return;
@@ -563,7 +594,7 @@ fn land_expression_job(
     let Some(ended) = state.results.expression_jobs.remove(key) else {
         return;
     };
-    if ended.version != read.version {
+    if ended.version.reading != version.reading {
         return;
     }
     let series = match ended.job.take_outcome() {
@@ -572,15 +603,12 @@ fn land_expression_job(
         Some(JobOutcome::Cancelled) | None => return,
     };
     if let Err(error) = &series {
-        report_failure(state, read, &key.1, error);
+        if ended.version != version {
+            return;
+        }
+        report_failure(state, report, &key.1, error);
     }
-    state.results.analysis_expr_cache.insert(
-        key.clone(),
-        ExprSeries {
-            version: ended.version,
-            series,
-        },
-    );
+    keep_series(state, key.clone(), ended.version, series);
 }
 
 /// Evaluate `text` as the abscissa a pane is drawn against: once per family
@@ -603,36 +631,10 @@ pub(super) fn resolve_abscissa_expression(
             expr.complex_policy
         });
     let sample_selection = session.sample_selection.clone();
-    let lanes = session.event_lanes.get(&model.analysis_key).cloned();
-    let bus_reading = lanes.as_ref().map_or(0, bus_reading_fingerprint);
-    let (baseline, pin) = pinned(state.results_reads());
-    let places = Places::of(
-        state.results_reads(),
-        (model.analysis_key, model.analysis_index),
-        Some(model),
-    );
-    let version = expression_version(
-        state.model.simulation.view.data_version,
-        sample_selection.as_ref(),
-        complex_policy,
-    ) ^ bus_reading.rotate_left(41)
-        ^ pin
-        ^ places.version_for(text).rotate_left(7);
+    let place = (model.analysis_key, model.analysis_index);
+    let reading = StripReading::of(state.results_reads(), place, Some(model));
     let key = (model.analysis_key, text.to_owned());
-    refresh_expression(
-        state,
-        &key,
-        &ExpressionRead {
-            analysis_index: model.analysis_index,
-            baseline,
-            selection: sample_selection.as_ref(),
-            complex_policy,
-            lanes: lanes.as_ref(),
-            places: &places,
-            version,
-            report: false,
-        },
-    );
+    refresh_expression(state, &key, &reading, complex_policy, false);
     // Until a job lands this version, the pane is drawn against the series
     // it last landed, under that version's identity.
     let (evaluated, outputs) = match state.results.analysis_expr_cache.get(&key) {

@@ -42,6 +42,7 @@ mod population;
 mod pz;
 mod readout_pins;
 mod retained_memo;
+mod run_contents;
 mod s_parameters;
 mod scatter;
 mod sensitivity;
@@ -2090,8 +2091,11 @@ pub struct ResultsState {
     /// What each document on Latest was last followed from. Transient.
     latest_followed: persistent_document::latest::LatestFollowed,
     network_matrix: network_matrix::NetworkMatrixState,
-    /// Exact retained history and display version behind waveform caches.
+    /// The retained history and display version the waveform caches were last
+    /// brought up to date with.
     wave_cache_source: Option<(crate::state::RunHistoryRevision, u64)>,
+    /// The runs the waveform caches read, as they read them. Transient.
+    run_contents: run_contents::RunContents,
     /// The run and analysis shown when the waveform caches were last
     /// brought up to date.
     wave_cache_selection: (Option<crate::product::RunId>, Option<usize>),
@@ -2132,8 +2136,9 @@ pub struct ResultsState {
     /// kept across runs and analyses of one kind, and cleared for another.
     cursor_kind: Option<crate::state::AnalysisType>,
     /// Which retained samples the decimation and derived caches hold. It
-    /// moves when the run history changes, not when the selection does: both
-    /// caches key every entry by its run, analysis and trace.
+    /// moves when a run whose curves were drawn changes, not when the
+    /// selection or another run does: both caches key every entry by its
+    /// run, analysis and trace.
     samples_generation: u64,
     /// The quick view's viewer while a saved document's pane shows its own,
     /// put back when the quick view is shown again.
@@ -2165,8 +2170,9 @@ pub struct ResultsState {
     pub(crate) placement_pending: Option<StripPlacement>,
     /// The output being computed on the reader's request. Transient.
     pub(crate) output_job: Option<output_job::OutputJob>,
-    /// Evaluated expression series, keyed by (stable analysis, expression);
-    /// refreshed when the simulation data version advances.
+    /// Evaluated expression series, keyed by (stable analysis, expression).
+    /// Each is evaluated again when something it reads changes, and the one
+    /// before is drawn until then.
     pub analysis_expr_cache:
         std::collections::HashMap<(AnalysisPresentationKey, String), ExprSeries>,
     /// Whether an expression over stored samples is evaluated where it is
@@ -2252,7 +2258,7 @@ pub struct ResultsState {
 /// One evaluated expression series (owned arrays, cheap to clone).
 #[derive(Debug, Clone)]
 pub struct ExprSeries {
-    /// `simulation.data_version` the series was computed against.
+    /// Everything the evaluation read, as one number.
     pub version: u64,
     /// Evaluation result, or the error to show on the strip.
     pub series: ExpressionSeriesResult,
@@ -2262,7 +2268,7 @@ pub struct ExprSeries {
 /// and the Results job evaluating it.
 #[derive(Debug, Clone)]
 pub(crate) struct ExpressionJob {
-    pub(crate) version: u64,
+    pub(crate) version: waves::ExpressionVersion,
     pub(crate) job: crate::workbench::results_job::ResultsJob<ExpressionSeriesResult>,
 }
 

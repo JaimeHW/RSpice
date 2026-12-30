@@ -678,6 +678,15 @@ impl EventLanes {
         lanes
     }
 
+    /// Add `lane`, one a reader made, after the run's own. The windows of a stored run read
+    /// before it was there do not hold it, so these lanes read theirs anew.
+    pub fn add_logic(&mut self, lane: LogicLane) {
+        self.logic.push(lane);
+        if let Some(stored) = &mut self.stored {
+            stored.windows = Arc::default();
+        }
+    }
+
     /// Whether these lanes are a stored run's, read a window at a time by [`Self::over`].
     pub fn reads_windows(&self) -> bool {
         self.stored.is_some()

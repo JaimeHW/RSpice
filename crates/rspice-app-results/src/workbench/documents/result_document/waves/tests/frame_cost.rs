@@ -747,6 +747,66 @@ fn dragging_a_cursor_an_expression_reads_keeps_its_curve_until_the_last_position
     );
 }
 
+/// While a run grows, a curve calculated over it is drawn from the samples a
+/// job read last until the job for the newer ones lands, however often they
+/// change before it does.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_curve_calculated_over_a_growing_run_stays_until_the_next_lands() {
+    const TEXT: &str = "V(out)*2";
+    let (time, out) = stored_rows();
+    let rows = |rows: usize| stored_run(&time[..rows], &out[..rows]).0.waveforms.clone();
+    let (stored, _) = stored_run(&time[..100], &out[..100]);
+    let (mut state, key) = expression_host(stored, &[TEXT]);
+    let grow = |state: &mut ResultsTestHost, to: usize| {
+        state.model.simulation.retained.runs[0].analyses[0].waveforms = rows(to);
+    };
+    let landed = |state: &mut ResultsTestHost| {
+        let job = released_job(state, key, TEXT).expect("a job evaluates it");
+        assert!(job.wait(std::time::Duration::from_secs(120)));
+        crate::workbench::results_job::hold_jobs_for_tests(true);
+        let curves = expression_curves(state);
+        crate::workbench::results_job::hold_jobs_for_tests(false);
+        assert_eq!(curves.len(), 1);
+        curves[0].y.len()
+    };
+    crate::workbench::results_job::hold_jobs_for_tests(true);
+    assert!(expression_curves(&mut state).is_empty());
+    crate::workbench::results_job::hold_jobs_for_tests(false);
+    assert_eq!(landed(&mut state), 100);
+
+    grow(&mut state, 200);
+    crate::workbench::results_job::hold_jobs_for_tests(true);
+    assert_eq!(expression_curves(&mut state)[0].y.len(), 100);
+    grow(&mut state, 300);
+    assert_eq!(expression_curves(&mut state)[0].y.len(), 100);
+    crate::workbench::results_job::hold_jobs_for_tests(false);
+    assert_eq!(landed(&mut state), 200, "the job goes on as the run grows");
+    assert_eq!(landed(&mut state), 300);
+}
+
+/// A `digital()` lane over a stored run is evaluated by a job, as a curve is:
+/// no frame reads the signal whole, and the lane stands once the job lands.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_digital_lane_over_a_stored_run_is_evaluated_off_the_frame() {
+    const TEXT: &str = "digital(V(out), 0.5)";
+    let (time, out) = stored_rows();
+    let (stored, columns) = stored_run(&time, &out);
+    let (mut state, key) = expression_host(stored, &[TEXT]);
+    let ctx = new_context();
+    painted_frame(&ctx, &mut state, true);
+    let whole: u64 = columns.iter().map(|column| column.whole_reads()).sum();
+    assert_eq!(whole, 0, "the frame read the signal whole");
+    let job = released_job(&state, key, TEXT).expect("a job evaluates the lane");
+    assert!(job.wait(std::time::Duration::from_secs(120)));
+    painted_frame(&ctx, &mut state, false);
+    let painted = painted_frame(&ctx, &mut state, false);
+    let label = rspice_results_ui::waves::logic::convert::digital_label(TEXT);
+
+    assert!(painted.contains(&label), "{label} among {painted:?}");
+}
+
 /// A pane drawn against an expression over a stored run has it evaluated as
 /// a strip's expression is: on a Results job, a block at a time, the frame
 /// that asks reading no operand whole and saying it is being evaluated, and

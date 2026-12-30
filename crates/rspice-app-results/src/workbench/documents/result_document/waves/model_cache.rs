@@ -2,7 +2,7 @@
 use super::{ComplexNumberDisplay, ResultsState, SimulationState, StripModel, Tokens};
 use crate::product::DatasetId;
 use crate::workbench::documents::result_document::{
-    EvidenceReading, PlacedCurve, StripChoice, evidence_reading_over,
+    EvidenceReading, ExprSeries, PlacedCurve, StripChoice, evidence_reading_over,
 };
 use rspice_results::result_presentation::SourceWaveformPresentationKey;
 use rspice_results_ui::derived::DerivedSeries;
@@ -113,7 +113,7 @@ fn built_models(
             .collect();
         routed.sort();
         // The `digital()` ones are logic lanes, coloured by their place.
-        let logic = logic_lanes_fingerprint(&results.session);
+        let logic = logic_lanes_fingerprint(results);
         rspice_results_ui::waves::stable_hash(&(routed, logic))
     };
     let failed_texts: std::collections::HashSet<_> = results
@@ -216,9 +216,8 @@ fn built_models(
             );
             add_logic_lanes(
                 &mut built,
-                simulation,
                 &session.analysis_exprs,
-                &session.event_lanes,
+                &results.analysis_expr_cache,
                 t,
             );
             super::expressions::route_expressions(
@@ -332,9 +331,11 @@ fn sound_runs<'a>(
         .collect()
 }
 
-/// The `digital()` expressions of every strip, with their visibility.
-fn logic_lanes_fingerprint(session: &rspice_results_ui::session::ResultViewerState) -> u64 {
-    session
+/// The `digital()` expressions of every strip, with their visibility and what
+/// each last evaluated to.
+fn logic_lanes_fingerprint(results: &ResultsState) -> u64 {
+    results
+        .session
         .analysis_exprs
         .iter()
         .flat_map(|(analysis, exprs)| {
@@ -343,11 +344,16 @@ fn logic_lanes_fingerprint(session: &rspice_results_ui::session::ResultViewerSta
                 .enumerate()
                 .filter(|(_, expr)| super::expressions::draws_as_logic(&expr.text))
                 .map(move |(slot, expr)| {
+                    let evaluated = results
+                        .analysis_expr_cache
+                        .get(&(*analysis, expr.text.clone()))
+                        .map(|cached| cached.version);
                     rspice_results_ui::waves::stable_hash(&(
                         analysis,
                         slot,
                         &expr.text,
                         expr.visible,
+                        evaluated,
                     ))
                 })
         })
@@ -356,19 +362,17 @@ fn logic_lanes_fingerprint(session: &rspice_results_ui::session::ResultViewerSta
 
 /// Each strip's `digital()` expressions as logic lanes of its event history,
 /// so they are rows of its lane stack like any `D()` net: read at the cursor,
-/// stepped along, grouped into a bus and ordered. An expression that does not
-/// evaluate draws no lane; its strip reports why.
+/// stepped along, grouped into a bus and ordered. Each is taken from
+/// `evaluated`, where its strip had it evaluated: one still being evaluated
+/// draws the lane it drew last, and one that failed draws none, its strip
+/// reporting why.
 fn add_logic_lanes(
     models: &mut [StripModel],
-    simulation: &SimulationState,
     exprs: &std::collections::HashMap<
-        rspice_results::result_presentation::AnalysisPresentationKey,
+        super::AnalysisPresentationKey,
         Vec<rspice_results::result_presentation::ExprTrace>,
     >,
-    layouts: &std::collections::HashMap<
-        rspice_results::result_presentation::AnalysisPresentationKey,
-        rspice_results_ui::waves::lanes::EventLaneLayout,
-    >,
+    evaluated: &std::collections::HashMap<(super::AnalysisPresentationKey, String), ExprSeries>,
     t: &Tokens,
 ) {
     use rspice_results_ui::waves::logic::{EventLanes, LogicLane};
@@ -383,21 +387,13 @@ fn add_logic_lanes(
             if !super::expressions::draws_as_logic(&expr.text) {
                 continue;
             }
-            let Ok(outputs) = super::evaluate_expression_reading(
-                simulation,
-                (model.analysis_index, None),
-                &expr.text,
-                None,
-                expr.complex_policy,
-                layouts.get(&model.analysis_key),
-                &super::Places::default(),
-            ) else {
+            let Some(output) = evaluated
+                .get(&(model.analysis_key, expr.text.clone()))
+                .and_then(|cached| cached.series.as_ref().ok()?.first())
+            else {
                 continue;
             };
-            let Some(output) = outputs.into_iter().next() else {
-                continue;
-            };
-            let x = output.waveform.data.x;
+            let x = output.waveform.data.x.clone();
             // The gutter has room for a short name; the expression's own
             // text stays the row's identity.
             let label = rspice_results_ui::waves::logic::convert::digital_label(&expr.text);
@@ -409,8 +405,7 @@ fn add_logic_lanes(
             );
             lanes
                 .get_or_insert_with(|| model.event_lanes.as_deref().cloned().unwrap_or_default())
-                .logic
-                .push(lane);
+                .add_logic(lane);
             model.lane_traces.push(LaneTrace {
                 waveform_index: None,
                 source_waveform_name: expr.text.clone(),

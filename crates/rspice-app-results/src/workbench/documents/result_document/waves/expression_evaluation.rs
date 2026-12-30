@@ -99,12 +99,14 @@ impl Places {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         for word in text.split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '.'))) {
-            match word {
-                "xA" => self.cursors[0].map(f64::to_bits).hash(&mut hasher),
-                "xB" => self.cursors[1].map(f64::to_bits).hash(&mut hasher),
+            // A function is read whatever the case of its name; `xA` and `xB`
+            // are not.
+            match (word, word.to_ascii_lowercase().as_str()) {
+                ("xA", _) => self.cursors[0].map(f64::to_bits).hash(&mut hasher),
+                ("xB", _) => self.cursors[1].map(f64::to_bits).hash(&mut hasher),
                 // A level measure reads its position or window ends where
                 // the drawn line runs, so the axis scale is part of it.
-                "yval" | "avg" | "average" | "rms" | "min" | "max" | "pp" => {
+                (_, "yval" | "avg" | "average" | "rms" | "min" | "max" | "pp") => {
                     word.hash(&mut hasher);
                     self.x_scale.hash(&mut hasher);
                 }
