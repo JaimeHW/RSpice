@@ -132,10 +132,10 @@ impl GuestsProject {
         }
     }
 
-    /// Ask to edit a sheet. A window edits one at a time.
+    /// Ask to edit a sheet, or go on with it. A window edits one at a time.
     pub fn edit(&mut self, session: &LiveSession, view: &str) {
         for (other, mine) in &mut self.mine {
-            mine.done |= other != view;
+            mine.done = other != view;
         }
         session.with(|state, _| {
             if let Some(guest) = guest(state) {

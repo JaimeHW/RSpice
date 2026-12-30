@@ -42,8 +42,9 @@ struct Shown {
     made: Option<Stamp>,
     /// What that document was.
     digest: Option<Digest>,
-    /// A guest's drawing was put in. The others have it already.
-    installed: bool,
+    /// How the sheet stood once the newest drawing of a guest was put in. The
+    /// others have it already.
+    installed: Option<Stamp>,
 }
 
 /// What of a result shows whether it is another one than before.
@@ -255,6 +256,8 @@ impl HostsProject {
                 None => Err("the drawing was not read".to_owned()),
             };
             let document = documents::sheet_name(&view);
+            let put_in = sheets::settled(open.model, &view)
+                .map(|drawing| sheets::stamp(open.model, &view, drawing));
             session.with(|state, _| {
                 let Some(host) = host(state) else {
                     return;
@@ -265,7 +268,7 @@ impl HostsProject {
                 if put.is_ok() {
                     // Once the guest has gone, their last drawing goes to the
                     // others like the host's own.
-                    self.sheets.entry(view).or_default().installed = edits;
+                    self.sheets.entry(view).or_default().installed = put_in.filter(|_| edits);
                     host.accept(&document);
                 } else {
                     host.refuse(&document);
@@ -324,8 +327,10 @@ impl HostsProject {
                         }
                     };
                     let digest = Digest::of(&sheet.content);
-                    let installed = std::mem::take(&mut shown.installed);
-                    if shown.digest.replace(digest) != Some(digest) && !installed {
+                    // Stamps only grow, so this also leaves out a drawing that
+                    // was put in before the newest one.
+                    let of_a_guest = shown.installed.is_some_and(|put_in| stamp <= put_in);
+                    if shown.digest.replace(digest) != Some(digest) && !of_a_guest {
                         host.share(&sheet.name, sheet.kind, &sheet.title, sheet.content);
                     }
                 }

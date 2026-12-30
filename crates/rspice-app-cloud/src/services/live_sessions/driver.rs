@@ -23,6 +23,9 @@ use crate::services::access::SignedIn;
 
 /// How long a connection may take before it is tried again.
 const CONNECTING: Duration = Duration::from_secs(15);
+/// The server says something every 20 seconds. A connection that is silent for
+/// this long is gone.
+const SILENCE: Duration = Duration::from_secs(60);
 /// How often the engine looks at the time.
 const TICK: Duration = Duration::from_millis(100);
 /// How long the server is waited for when the session is ended or left.
@@ -393,6 +396,16 @@ fn refusal(error: &CloudError) -> String {
     }
 }
 
+/// Whether the plan of this person does not include live sessions any more.
+/// Reading the session does not tell.
+fn without_plan(error: &CloudError) -> bool {
+    matches!(
+        error,
+        CloudError::Problem { details, .. }
+            if details.kind.ends_with("/plan-without-live-sessions")
+    )
+}
+
 fn token(access: &str) -> Result<BearerToken<'_>, String> {
     BearerToken::new(access)
         .map_err(|_| "The server does not know your sign-in any more. Sign in again.".to_owned())
@@ -603,6 +616,7 @@ async fn carry(
             };
             match cloud.issue_live_session_ticket(&token, session, app).await {
                 Ok(ticket) => ticket.into_body(),
+                Err(error) if without_plan(&error) => return Break::Over(refusal(&error)),
                 // Reading the session tells whether it is over.
                 Err(_) => return AGAIN,
             }
@@ -621,7 +635,12 @@ async fn carry(
 
     let reads = async {
         loop {
-            match reader.next().await {
+            let silence = std::pin::pin!(socket::sleep(SILENCE));
+            let Either::Left((heard, _)) = select(std::pin::pin!(reader.next()), silence).await
+            else {
+                return AGAIN;
+            };
+            match heard {
                 Incoming::Message(bytes) => {
                     let now = shared.now();
                     match shared.state().side.as_mut() {
