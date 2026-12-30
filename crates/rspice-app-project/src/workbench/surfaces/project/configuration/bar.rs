@@ -28,7 +28,7 @@ pub(super) enum BarIntent {
     Table(TableAction),
 }
 
-const READ_ONLY: &str = "The project is open read-only.";
+pub(super) const READ_ONLY: &str = "The project is open read-only.";
 const CHECKING: &str = "The edits are being checked.";
 /// The widest the picker shows a configuration's name; a longer one is
 /// shortened, whole on hover and in the list.

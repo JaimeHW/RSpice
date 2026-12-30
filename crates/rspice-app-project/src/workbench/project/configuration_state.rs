@@ -123,6 +123,8 @@ pub enum ConfigurationRow {
 /// is pasted on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CopiedBinding {
+    /// The cell it runs in place of the placed one, if it names one.
+    pub(crate) target: Option<BindingTarget>,
     pub(crate) views: Vec<String>,
     pub(crate) stop: Option<String>,
     /// The platforms an instance or pattern binding is limited to; `None`
@@ -1951,7 +1953,8 @@ pub(crate) fn plain_refusal(error: &ConfigurationSetError) -> String {
 
 mod binding_target;
 pub(crate) use binding_target::{
-    TargetChoice, bound_target, placed_cells, placed_pins, rows_label, target_choices,
+    TargetChoice, bound_target, placed_cells, placed_pins, rows_label, target_choices, target_fit,
+    view_pins,
 };
 
 #[cfg(test)]

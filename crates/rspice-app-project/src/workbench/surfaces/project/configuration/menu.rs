@@ -4,6 +4,9 @@
 //! is refused whole, with the reason, when the configuration cannot hold it.
 //! Bind to cell opens the picker that binds the rows to another cell.
 
+use rspice_design::configuration_set::BindingTarget;
+
+use super::bar::READ_ONLY;
 use super::*;
 
 use crate::state::{
@@ -13,8 +16,10 @@ use crate::state::{
 use crate::workbench::app::dialogs::project::configuration_dialogs::open_bind_to_cell;
 use crate::workbench::project::configuration_state::{
     BindingChange, ConfigurationRow, CopiedBinding, INHERITED, apply_binding_change,
-    apply_cell_binding_change, cell_binding, instance_binding, set_cell_view, set_instance_view,
+    apply_cell_binding_change, cell_binding, instance_binding, placed_cells, placed_pins,
+    set_cell_view, set_instance_view, target_fit, view_pins,
 };
+use rspice_ui_kit::widgets::MenuRowReason as _;
 
 /// Where the open menu is remembered between frames.
 const MENU_ID: &str = "workbench.project.configuration.row-menu";
@@ -29,13 +34,12 @@ struct RowMenu {
     open: Option<(CellViewRef, ViewType)>,
     /// Each view some selected row can be set to, and how many can.
     choices: Vec<(String, usize)>,
-    editable: bool,
+    /// Why nothing here can be changed, when it cannot.
+    fixed: Option<&'static str>,
     /// The first row has a binding of its own.
     copyable: bool,
     /// Some selected row has a binding of its own.
     removable: bool,
-    /// What Copy binding put aside can go on some selected row.
-    pastable: bool,
     /// Every selected row is one instance below the top cell, or a cell:
     /// what a binding to another cell can stand in for.
     bindable: bool,
@@ -46,6 +50,8 @@ struct MenuRow {
     row: ConfigurationRow,
     /// The views it can be set to.
     views: Vec<String>,
+    /// Why what Copy binding put aside cannot go on it, when it cannot.
+    paste_refusal: Option<String>,
 }
 
 /// The item the reader took.
@@ -140,8 +146,8 @@ pub(super) fn row_menu(
         Pick::Paste => {
             if let (Some(id), Some(copied)) = (id, cx.state.configuration.copied_binding.clone()) {
                 edit(cx, id, |definition| {
-                    for row in &rows {
-                        paste(definition, row, &copied);
+                    for row in menu.rows.iter().filter(|row| row.paste_refusal.is_none()) {
+                        paste(definition, resolution, &row.row, &copied);
                     }
                 });
             }
@@ -213,10 +219,15 @@ fn facts(
     let catalog = &cx.model.workspace.content.configuration_sets;
     let definition = id.and_then(|id| cx.state.configuration.definition(catalog, id));
     let own = |row: &ConfigurationRow| definition.is_some_and(|definition| owns(definition, row));
+    let copied = cx.state.configuration.copied_binding.as_ref();
     let rows = rows
         .into_iter()
         .map(|row| MenuRow {
             views: views_for(resolution, &row),
+            paste_refusal: match copied {
+                Some(copied) => paste_refusal(cx, resolution, copied, &row),
+                None => Some("No binding has been copied yet.".to_owned()),
+            },
             row,
         })
         .collect::<Vec<_>>();
@@ -230,17 +241,18 @@ fn facts(
             None => choices.push((view.clone(), 1)),
         }
     }
-    let copied = cx.state.configuration.copied_binding.as_ref();
     RowMenu {
         at,
         open: rows
             .first()
             .and_then(|row| view_to_open(&cx.model.library_manager, resolution, &row.row)),
         choices,
-        editable,
+        fixed: match id {
+            None => Some("Default cannot be changed. Create a configuration first."),
+            Some(_) => (!editable).then_some(READ_ONLY),
+        },
         copyable: rows.first().is_some_and(|row| own(&row.row)),
         removable: rows.iter().any(|row| own(&row.row)),
-        pastable: copied.is_some_and(|copied| rows.iter().any(|row| takes(copied, &row.row))),
         bindable: !rows.is_empty() && rows.iter().all(|row| bindable(&row.row)),
         rows,
     }
@@ -262,13 +274,17 @@ fn show(ui: &Ui, menu_id: egui::Id, menu: &RowMenu, opened: bool) -> Option<Pick
     .open_memory(opened.then_some(egui::SetOpenCommand::Bool(true)))
     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
     .show(|ui| {
-        let edits = menu.editable;
-        if item(ui, "Open view", menu.open.is_some()) {
+        let unless = |allowed: bool, reason| (!allowed).then_some(reason);
+        if item(
+            ui,
+            "Open view",
+            unless(menu.open.is_some(), "This row is bound to no view."),
+        ) {
             pick = Some(Pick::Open);
         }
-        ui.add_enabled_ui(edits, |ui| {
+        let set_view = ui.add_enabled_ui(menu.fixed.is_none(), |ui| {
             rspice_ui_kit::widgets::menu_button(ui, "Set view to", |ui| {
-                if item(ui, INHERITED, true) {
+                if item(ui, INHERITED, None) {
                     pick = Some(Pick::SetView(None));
                 }
                 let rows = menu.rows.len();
@@ -278,32 +294,71 @@ fn show(ui: &Ui, menu_id: egui::Id, menu: &RowMenu, opened: bool) -> Option<Pick
                     } else {
                         format!("{view} ({count} of {rows})")
                     };
-                    if item(ui, &label, true) {
+                    if item(ui, &label, None) {
                         pick = Some(Pick::SetView(Some(view.clone())));
                     }
                 }
-            });
+            })
+            .response
         });
-        if item(ui, "Bind to cell\u{2026}", edits && menu.bindable) {
+        if let Some(reason) = menu.fixed {
+            let _ = set_view.inner.menu_row_reason(reason);
+        }
+        if item(
+            ui,
+            "Bind to cell\u{2026}",
+            menu.fixed.or_else(|| {
+                unless(
+                    menu.bindable,
+                    "Only an instance below the top cell, or a cell, can run another cell.",
+                )
+            }),
+        ) {
             pick = Some(Pick::BindToCell);
         }
-        if item(ui, "Remove binding", edits && menu.removable) {
+        let own = "No selected row has a binding of its own.";
+        if item(
+            ui,
+            "Remove binding",
+            menu.fixed.or_else(|| unless(menu.removable, own)),
+        ) {
             pick = Some(Pick::Remove);
         }
         ui.separator();
-        if item(ui, "Copy binding", menu.copyable) {
+        if item(
+            ui,
+            "Copy binding",
+            unless(menu.copyable, "This row has no binding of its own."),
+        ) {
             pick = Some(Pick::Copy);
         }
-        if item(ui, "Paste binding", edits && menu.pastable) {
+        let taking = menu.rows.iter().filter(|row| row.paste_refusal.is_none());
+        let (taking, rows) = (taking.count(), menu.rows.len());
+        let label = if taking == 0 || taking == rows {
+            "Paste binding".to_owned()
+        } else {
+            format!("Paste binding ({taking} of {rows})")
+        };
+        let refusal = menu
+            .rows
+            .first()
+            .and_then(|row| row.paste_refusal.as_deref());
+        let refusal = refusal.filter(|_| taking == 0);
+        if item(ui, &label, menu.fixed.or(refusal)) {
             pick = Some(Pick::Paste);
         }
     });
     pick
 }
 
-/// One menu item; whether the reader took it.
-fn item(ui: &mut Ui, label: &str, enabled: bool) -> bool {
-    let taken = ui.add_enabled(enabled, egui::Button::new(label)).clicked();
+/// One menu item, greyed while there is a `refusal`, which it gives;
+/// whether the reader took it.
+fn item(ui: &mut Ui, label: &str, refusal: Option<&str>) -> bool {
+    let row = ui.add_enabled(refusal.is_none(), egui::Button::new(label));
+    let taken = row.clicked();
+    if let Some(refusal) = refusal {
+        let _ = row.menu_row_reason(refusal);
+    }
     if taken {
         ui.close();
     }
@@ -441,6 +496,7 @@ fn set_view(
 /// The binding `row` holds of its own, put aside for Paste binding.
 fn copy(definition: &ConfigurationSetDefinition, row: &ConfigurationRow) -> Option<CopiedBinding> {
     let from_override = |binding: &ConfigurationSetOverride| CopiedBinding {
+        target: binding.target.clone(),
         views: binding.executable_views.clone(),
         stop: binding.stop_view.clone(),
         platforms: Some(binding.eligible_platforms.clone()),
@@ -452,6 +508,7 @@ fn copy(definition: &ConfigurationSetDefinition, row: &ConfigurationRow) -> Opti
         }
         ConfigurationRow::Cell { library, cell } => {
             cell_binding(definition, library, cell).map(|binding| CopiedBinding {
+                target: binding.target.clone(),
                 views: binding.executable_views.clone(),
                 stop: binding.stop_view.clone(),
                 platforms: None,
@@ -460,24 +517,73 @@ fn copy(definition: &ConfigurationSetDefinition, row: &ConfigurationRow) -> Opti
     }
 }
 
-/// Whether `copied` can go on `row`: a cell binding holds nothing but views.
-fn takes(copied: &CopiedBinding, row: &ConfigurationRow) -> bool {
-    match row {
-        ConfigurationRow::Cell { .. } => !copied.views.is_empty(),
-        ConfigurationRow::Instance(_) | ConfigurationRow::Pattern(_) => true,
+/// Why `copied` cannot go on `row`, if it cannot: a cell's binding holds
+/// nothing but a cell and views, a pattern's names no one cell, and a cell to
+/// run has to hold the pins the row places.
+fn paste_refusal(
+    cx: &Cx<'_, ProjectFeature>,
+    resolution: &ConfigurationResolution,
+    copied: &CopiedBinding,
+    row: &ConfigurationRow,
+) -> Option<String> {
+    let Some(target) = &copied.target else {
+        let nothing = matches!(row, ConfigurationRow::Cell { .. }) && copied.views.is_empty();
+        return nothing.then(|| "The copied binding names no view for a cell.".to_owned());
+    };
+    if !bindable(row) {
+        return Some(format!(
+            "The copied binding runs {}/{}. Only an instance below the top cell, or a cell, can run another cell.",
+            target.library, target.cell
+        ));
     }
+    let rows = std::slice::from_ref(row);
+    if places(resolution, row, target) {
+        return None;
+    }
+    let view = copied.views.first().map_or("", String::as_str);
+    let reference = CellViewRef::new(&target.library, &target.cell, view);
+    let pins = view_pins(
+        &cx.model.workspace,
+        &cx.model.library_manager,
+        &cx.model.schematic,
+        &reference,
+    );
+    target_fit(&placed_pins(resolution, rows), pins.as_deref())
+        .err()
+        .map(|pins| {
+            format!(
+                "{} does not fit this row: {pins}.",
+                reference.display_path()
+            )
+        })
 }
 
-/// Give `row` the binding `copied` holds in place of its own: the views, the
-/// stop, and on an instance or a pattern the platforms.
+/// Whether `row` places the cell `target` names: running it there takes no
+/// binding to another cell.
+fn places(
+    resolution: &ConfigurationResolution,
+    row: &ConfigurationRow,
+    target: &BindingTarget,
+) -> bool {
+    placed_cells(resolution, std::slice::from_ref(row))
+        .iter()
+        .any(|(library, cell)| {
+            library.eq_ignore_ascii_case(&target.library) && cell.eq_ignore_ascii_case(&target.cell)
+        })
+}
+
+/// Give `row` the binding `copied` holds in place of its own: the cell to
+/// run, the views, the stop, and on an instance or a pattern the platforms.
 fn paste(
     definition: &mut ConfigurationSetDefinition,
+    resolution: &ConfigurationResolution,
     row: &ConfigurationRow,
     copied: &CopiedBinding,
 ) {
-    if !takes(copied, row) {
-        return;
-    }
+    let target = copied
+        .target
+        .clone()
+        .filter(|target| !places(resolution, row, target));
     let platforms = copied
         .platforms
         .clone()
@@ -492,13 +598,12 @@ fn paste(
                 InstancePath::parse(&existing.instance_path)
                     .is_ok_and(|exact| exact.fold_key() == key)
             });
-            // The cell a row is bound to is its own, and stays.
             let binding = ConfigurationSetOverride {
                 instance_path: path.to_string(),
                 executable_views: copied.views.clone(),
                 stop_view: copied.stop.clone(),
                 eligible_platforms: platforms,
-                target: existing.and_then(|index| definition.overrides[index].target.clone()),
+                target,
             };
             match existing {
                 Some(index) => definition.overrides[index] = binding,
@@ -527,7 +632,7 @@ fn paste(
                 cell: cell.clone(),
                 executable_views: copied.views.clone(),
                 stop_view: copied.stop.clone(),
-                target: existing.and_then(|index| definition.cell_bindings[index].target.clone()),
+                target,
             };
             match existing {
                 Some(index) => definition.cell_bindings[index] = binding,

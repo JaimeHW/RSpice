@@ -9,13 +9,14 @@
 use egui::accesskit::Role;
 
 use super::configuration_editing::{
-    click, disabled, nodes, page_app, paint_until_checked, pick, says, settle, shown,
+    click, disabled, nodes, page_app, paint_until_checked, pick, says, secondary_press, settle,
+    shown,
 };
 use super::configuration_tables::{row_at, rows, select, take_from_menu};
 use super::recovery_frames::offscreen;
 use crate::workbench::RSpiceApp;
 use rspice_app_project::workbench::project::configuration_state::{
-    ConfigurationRow, instance_binding,
+    ConfigurationRow, ConfigurationTab, instance_binding,
 };
 use rspice_app_runs::simulation::controller::SimulationController;
 use rspice_app_state::state::{CellViewRef, ConfigurationPlatform, ConfigurationSetOverride};
@@ -78,6 +79,44 @@ fn bound_xf1(app: &mut RSpiceApp) {
         .content
         .replace_configuration_sets(catalog)
         .expect("the catalog publishes");
+}
+
+/// A copied binding carries the cell it runs: pasted on a row that places a
+/// cell with the same pins, that row runs it too, and Paste binding is greyed
+/// on a row whose pins it does not hold.
+#[test]
+fn a_copied_binding_carries_the_cell_it_runs_to_rows_it_fits() {
+    let ctx = offscreen();
+    let mut app = page_app();
+    bound_xf1(&mut app);
+    let output = settle(&ctx, &mut app, Vec::new());
+    let xf1 = row_at(&output, "Instance: XF1,");
+    select(&ctx, &mut app, xf1);
+    take_from_menu(&ctx, &mut app, xf1, "Copy binding", None);
+
+    let output = settle(&ctx, &mut app, Vec::new());
+    let x1 = row_at(&output, "Instance: X1,");
+    select(&ctx, &mut app, x1);
+    let menu = settle(&ctx, &mut app, secondary_press(x1));
+    assert!(
+        disabled(&menu, "Paste binding"),
+        "the filter lacks amp's pins"
+    );
+
+    app.state.project.configuration.tab = ConfigurationTab::Cells;
+    let output = settle(&ctx, &mut app, Vec::new());
+    let filter = row_at(&output, "Library: user, Cell: filter,");
+    select(&ctx, &mut app, filter);
+    take_from_menu(&ctx, &mut app, filter, "Paste binding", None);
+    let definition = shown(&app);
+    let pasted = definition
+        .cell_bindings
+        .iter()
+        .find(|binding| binding.library == "user" && binding.cell == "filter")
+        .expect("the cell has the pasted binding");
+    let target = pasted.target.as_ref().expect("it runs another cell");
+    assert_eq!(target.display_path(), "vendor/filter");
+    assert_eq!(pasted.executable_views, ["schematic"]);
 }
 
 /// XF1 places `user/filter`. Bound from its row to `vendor/filter`, picked
