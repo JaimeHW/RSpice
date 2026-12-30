@@ -82,6 +82,7 @@ pub(super) fn app_with_parts() -> RSpiceApp {
         .collect();
     workspace.content.active_view = top;
     workspace.content.reroot_active_occurrence();
+    workspace.content.no_schematic_yet = false;
     state.model.schematic = top_drawing;
 
     state
