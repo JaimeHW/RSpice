@@ -391,9 +391,9 @@ pub(crate) fn parameter_rows(card: &ReadCard, subcircuit: bool) -> Vec<Parameter
     rows
 }
 
-/// The rows for `card`, a card of the functional part `part`: the settings
-/// the part reads, those the card gives first, then the names the part has no
-/// setting for.
+/// The rows for `card`, a card of the functional part `part`: what the part
+/// reads, its settings and what only a device's card gives, those the card
+/// writes first; then the names the part does not have.
 fn part_rows(
     card: &ReadCard,
     part: &crate::state::FunctionalPartDescriptor,
@@ -443,9 +443,23 @@ fn part_rows(
             problem: written.and_then(&problem_at),
         });
     }
+    for parameter in part.device_parameters() {
+        let written = written_as(parameter.name);
+        rows.push(ParameterRow {
+            name: parameter.name.to_owned(),
+            value: written.map(shown_value),
+            default: read_number(parameter.default).map(card_number),
+            unit: parameter.unit.to_owned(),
+            meaning: parameter.meaning.to_owned(),
+            governs: Governs::Subcircuit,
+            written: written.cloned(),
+            unread: false,
+            problem: written.and_then(&problem_at),
+        });
+    }
     for written in &card.written {
-        let known = |name: &str| name.eq_ignore_ascii_case(&written.name);
-        if part.parameters.iter().any(|setting| known(setting.name)) {
+        let known = |row: &ParameterRow| row.name.eq_ignore_ascii_case(&written.name);
+        if rows.iter().any(known) {
             continue;
         }
         rows.push(ParameterRow {
@@ -498,12 +512,12 @@ mod tests {
         assert_eq!(read_number("2.5.2n"), None);
     }
 
-    /// A card of a functional part lists the part's settings: those it gives
-    /// first, those its type reads after them, and what the part does not
-    /// have last.
+    /// A card of a functional part lists what the part reads: what the card
+    /// gives first, a named device's own parameters with it, then the rest; and
+    /// what the part does not have last.
     #[test]
     fn a_functional_parts_card_lists_the_settings_the_part_reads() {
-        let text = ".model REG1 RSPICE_FN_LINREG(TYPE=1 VREF=1.25 VFOO=2)";
+        let text = ".model REG1 RSPICE_FN_LINREG(TYPE=1 VREF=1.25 TCV2=-1u VFOO=2)";
         let rows = parameter_rows(&read_card(text, false), false);
         let row = |name: &str| rows.iter().find(|row| row.name == name);
         assert_eq!(rows[0].name, "TYPE");
@@ -518,6 +532,9 @@ mod tests {
         );
         assert_eq!(row("VREF").map(|row| row.unit.as_str()), Some("V"));
         assert!(row("BW").is_some_and(|row| row.value.is_none() && row.default.is_some()));
+        let bend = row("TCV2").expect("the circuit reads it");
+        assert_eq!(bend.value.as_deref(), Some("-1u"));
+        assert!(!bend.unread && !bend.meaning.is_empty());
         assert!(
             row("VOUT").is_none(),
             "an adjustable regulator reads no VOUT"

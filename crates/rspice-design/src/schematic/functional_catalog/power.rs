@@ -2,6 +2,7 @@
 
 use rspice_design_model::symbol_pin::SymbolPinSide;
 
+use super::device::{DeviceParameter, device_parameter};
 use super::{
     ComponentCategory, FunctionalArtwork, FunctionalBlock, FunctionalParameter,
     FunctionalPartDescriptor, FunctionalPin, FunctionalPreset, FunctionalPresetChoice, In, InOut,
@@ -273,6 +274,133 @@ const LINEAR_REGULATOR_PARAMETERS: &[FunctionalParameter] = &[
         "Current out of the ADJ pin, through the lower resistor.",
     )
     .when("TYPE", &["Adjustable"]),
+];
+
+/// The parameters from `TCV1` on, which only a named device's card gives.
+pub(super) const LINEAR_REGULATOR_DEVICE: &[DeviceParameter] = &[
+    device_parameter(
+        "TCV1",
+        "Linear temperature coefficient of the reference",
+        "1/K",
+        "0",
+    ),
+    device_parameter(
+        "TCV2",
+        "Quadratic temperature coefficient of the reference",
+        "1/K²",
+        "0",
+    ),
+    device_parameter(
+        "TLREG",
+        "Temperature coefficient of the load regulation",
+        "1/K",
+        "0",
+    ),
+    device_parameter(
+        "TPSRR",
+        "Temperature coefficient of the ripple that comes through",
+        "1/K",
+        "0",
+    ),
+    device_parameter(
+        "TVDOL",
+        "Change of the dropout at light load with temperature",
+        "V/K",
+        "0",
+    ),
+    device_parameter(
+        "TRDO",
+        "Temperature coefficient of the rest of the dropout",
+        "1/K",
+        "0",
+    ),
+    device_parameter(
+        "KTH",
+        "Fall of the reference per watt, first time constant",
+        "1/W",
+        "0",
+    ),
+    device_parameter("TTH1", "First thermal time constant", "s", "200u"),
+    device_parameter(
+        "KTH2",
+        "Fall of the reference per watt, second time constant",
+        "1/W",
+        "0",
+    ),
+    device_parameter("TTH2", "Second thermal time constant", "s", "20m"),
+    device_parameter(
+        "GLL",
+        "Conductance from IN to OUT below the dropout",
+        "A/V",
+        "0",
+    ),
+    device_parameter(
+        "VLL",
+        "Voltage from IN to OUT at which that conductance begins",
+        "V",
+        "0.65",
+    ),
+    device_parameter(
+        "KMIN",
+        "Growth of the minimum load current per volt from IN to OUT",
+        "1/V",
+        "0",
+    ),
+    device_parameter(
+        "VBON",
+        "Voltage from IN to OUT at which the minimum load current begins",
+        "V",
+        "0",
+    ),
+    device_parameter(
+        "KADJ",
+        "Growth of the ADJ pin or quiescent current per volt from IN to OUT",
+        "1/V",
+        "0",
+    ),
+    device_parameter(
+        "KF",
+        "Share of the loop\u{2019}s capacitance that lies at OUT",
+        "",
+        "0",
+    ),
+    device_parameter(
+        "VB",
+        "Largest error of a low output that the loop follows",
+        "V",
+        "0",
+    ),
+    device_parameter("VBR", "Breakdown voltage from IN to OUT", "V", "0"),
+    device_parameter(
+        "VBACK",
+        "Voltage from OUT to IN at which current begins to flow back",
+        "V",
+        "0",
+    ),
+    device_parameter(
+        "RADJ",
+        "Resistance of the path between ADJ and OUT",
+        "Ω",
+        "0",
+    ),
+    device_parameter(
+        "VFE",
+        "Largest move of the output at a fast edge on IN",
+        "V",
+        "0",
+    ),
+    device_parameter(
+        "FFE",
+        "Frequency from which ripple on IN comes through whole",
+        "Hz",
+        "15e6",
+    ),
+    device_parameter(
+        "TFE",
+        "Time constant of the output\u{2019}s return after a fast edge on IN",
+        "s",
+        "300n",
+    ),
 ];
 
 pub(super) const LINEAR_REGULATOR: FunctionalPartDescriptor = FunctionalPartDescriptor {

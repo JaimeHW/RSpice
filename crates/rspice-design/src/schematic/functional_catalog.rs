@@ -34,8 +34,8 @@ mod power;
 mod tubes;
 
 pub use device::{
-    card_values, deck_device, older_card, part_of_card, placed_device, project_card,
-    set_functional_device, shipped_card,
+    DeviceParameter, card_values, deck_device, older_card, part_of_card, placed_device,
+    project_card, set_functional_device, shipped_card,
 };
 
 /// One pin of a functional part, in subcircuit port order.

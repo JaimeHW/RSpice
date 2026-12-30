@@ -14,8 +14,46 @@ use rspice_core_base::builtin_lib::parts::named_part;
 use rspice_core_netlist::netlist::{SourceKind, comment_start};
 
 use super::super::component::{Component, KeptPartText, LibraryCellInstance};
+use super::power::{LINEAR_REGULATOR, LINEAR_REGULATOR_DEVICE};
 use super::{FunctionalPartDescriptor, conform_functional_inputs, functional_parts, own_name};
 use crate::parameters::parse_params_string;
+
+/// A parameter of a part's subcircuit that only a named device's card gives.
+/// It is off by its default, and a placement has no field for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeviceParameter {
+    pub name: &'static str,
+    pub meaning: &'static str,
+    pub unit: &'static str,
+    /// The subcircuit's own default.
+    pub default: &'static str,
+}
+
+pub(super) const fn device_parameter(
+    name: &'static str,
+    meaning: &'static str,
+    unit: &'static str,
+    default: &'static str,
+) -> DeviceParameter {
+    DeviceParameter {
+        name,
+        meaning,
+        unit,
+        default,
+    }
+}
+
+impl FunctionalPartDescriptor {
+    /// The parameters of the part that only a named device's card gives.
+    #[must_use]
+    pub fn device_parameters(&self) -> &'static [DeviceParameter] {
+        if self.subcircuit == LINEAR_REGULATOR.subcircuit {
+            LINEAR_REGULATOR_DEVICE
+        } else {
+            &[]
+        }
+    }
+}
 
 /// The words of the model card in `text` before its values: its name and
 /// its type; and its values, as parameters are written. Comments are no part
@@ -266,6 +304,39 @@ mod tests {
         assert_eq!(commented.len(), 3);
         assert!(part_of_card(".model Q1 NPN(BF=100)").is_none());
         assert!(card_values("* Nothing.").is_empty());
+    }
+
+    /// A part's circuit declares no parameter that neither the part's settings
+    /// nor its device's parameters name, and those have the circuit's default.
+    #[test]
+    fn a_part_describes_every_parameter_its_circuit_reads() {
+        for part in functional_parts() {
+            let Some(text) = rspice_core_netlist::netlist::functional_part_text(part.subcircuit)
+            else {
+                continue;
+            };
+            let mut lines = text.lines();
+            let first = lines.find(|line| line.starts_with(".subckt"));
+            let more = lines.map_while(|line| line.strip_prefix('+'));
+            let declared = (first.into_iter().chain(more))
+                .flat_map(str::split_whitespace)
+                .filter_map(|word| word.split_once('='))
+                .collect::<Vec<_>>();
+            for (name, default) in &declared {
+                let setting = (part.parameters.iter()).any(|setting| setting.name == *name);
+                let device = (part.device_parameters().iter())
+                    .any(|given| given.name == *name && given.default == *default);
+                assert!(setting || device, "{} {name}={default}", part.subcircuit);
+            }
+            for given in part.device_parameters() {
+                assert!(
+                    declared.iter().any(|(name, _)| *name == given.name),
+                    "{} has no {}",
+                    part.subcircuit,
+                    given.name
+                );
+            }
+        }
     }
 
     /// A placement that is a device shows its name and its values, draws the
