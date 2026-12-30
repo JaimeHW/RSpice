@@ -583,7 +583,7 @@ impl Side {
             .iter()
             .all(|(key, shell)| library_records_match(libraries.get_library(key), shell.as_ref()))
             && self.cells.iter().all(|((library, cell), entry)| {
-                cells_match(
+                cell_semantics_match(
                     libraries
                         .get_library(library)
                         .and_then(|library| library.get_cell(cell)),
@@ -776,7 +776,7 @@ fn sides(state: &Model, start: &LibraryOperationStart) -> (Side, Side) {
         for cell in cells {
             let was = was.and_then(|library| library.get_cell(cell));
             let is = is.and_then(|library| library.get_cell(cell));
-            if !cells_match(was, is) {
+            if !cell_semantics_match(was, is) {
                 let key = ((*key).to_owned(), cell.clone());
                 before.cells.insert(key.clone(), was.cloned());
                 after.cells.insert(key, is.cloned());
@@ -1089,29 +1089,6 @@ fn library_records_match(left: Option<&Library>, right: Option<&Library>) -> boo
                 && left.technology == right.technology
                 && left.read_only == right.read_only
                 && left.metadata == right.metadata
-        }
-        _ => false,
-    }
-}
-
-/// Whether two cells hold the same design. Whether a view has unsaved edits
-/// is the editor's to say, not the cell's, so it is not compared.
-fn cells_match(left: Option<&Cell>, right: Option<&Cell>) -> bool {
-    match (left, right) {
-        (None, None) => true,
-        (Some(left), Some(right)) => {
-            left.name == right.name
-                && left.description == right.description
-                && left.metadata == right.metadata
-                && left.views.len() == right.views.len()
-                && left.views.iter().all(|(key, view)| {
-                    right.views.get(key).is_some_and(|other| {
-                        view.name == other.name
-                            && view.view_type == other.view_type
-                            && view.file_path == other.file_path
-                            && view.metadata == other.metadata
-                    })
-                })
         }
         _ => false,
     }

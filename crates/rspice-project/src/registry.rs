@@ -398,7 +398,7 @@ impl<'a> From<&'a SchematicDocument> for SchematicDocumentContent<'a> {
 /// Engineering portion of a library view. View metadata owns document
 /// content; browser/file bindings, open state, timestamps, and dirty state do
 /// not.
-#[derive(Serialize)]
+#[derive(PartialEq, Serialize)]
 pub struct ViewDocumentContent<'a> {
     schema_version: u16,
     name: &'a str,
@@ -425,6 +425,30 @@ impl<'a> From<&'a rspice_design::library::View> for ViewDocumentContent<'a> {
             metadata,
         }
     }
+}
+
+/// Whether two states of one cell hold the same design. A save writes into
+/// its views when it ran and where they are kept, which is no edit.
+pub fn same_cell_content(
+    left: &rspice_design::library::Cell,
+    right: &rspice_design::library::Cell,
+) -> bool {
+    let rspice_design::library::Cell {
+        name,
+        views,
+        description,
+        metadata,
+    } = left;
+    *name == right.name
+        && *description == right.description
+        && *metadata == right.metadata
+        && views.len() == right.views.len()
+        && views.iter().all(|(key, view)| {
+            let other = right.views.get(key);
+            other.is_some_and(|other| {
+                ViewDocumentContent::from(view) == ViewDocumentContent::from(other)
+            })
+        })
 }
 
 /// The project descriptor's share of the configuration document. Its path

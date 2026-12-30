@@ -266,21 +266,6 @@ fn schematic_references_master(
 }
 
 fn target_cell_matches(state: &Model, reference: &CellViewRef, expected: &Cell) -> bool {
-    let Some(actual) = state
-        .library_manager
-        .get_library(&reference.library)
-        .and_then(|library| library.get_cell(&reference.cell))
-    else {
-        return false;
-    };
-    normalized_cell(actual) == normalized_cell(expected)
-}
-
-fn normalized_cell(cell: &Cell) -> Option<serde_json::Value> {
-    let mut cell = cell.clone();
-    for view in cell.views.values_mut() {
-        view.modified = false;
-        view.file_path = None;
-    }
-    serde_json::to_value(cell).ok()
+    let actual = symbol_cell(state, &reference.library, &reference.cell);
+    cell_semantics_match(actual, Some(expected))
 }

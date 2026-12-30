@@ -73,6 +73,7 @@ use crate::state::{
     ModelLibraryManager, OpenCellView, SchematicSnapshot, SchematicState, SymbolDocument,
     UndoSequence,
 };
+use rspice_project::registry::same_cell_content;
 
 use crate::workbench::app_state::model::Model;
 use rspice_design::schematic::history::newest_undo_sequence;
@@ -1986,15 +1987,12 @@ fn symbol_cell<'a>(state: &'a Model, library: &str, cell: &str) -> Option<&'a Ce
         .and_then(|library| library.get_cell(cell))
 }
 
+/// Whether two states of a cell are the same design, for every step that
+/// changes one: what a save writes into a cell is no edit of it.
 fn cell_semantics_match(left: Option<&Cell>, right: Option<&Cell>) -> bool {
     match (left, right) {
         (None, None) => true,
-        (Some(left), Some(right)) => {
-            matches!(
-                (serde_json::to_vec(left), serde_json::to_vec(right)),
-                (Ok(left), Ok(right)) if left == right
-            )
-        }
+        (Some(left), Some(right)) => same_cell_content(left, right),
         _ => false,
     }
 }

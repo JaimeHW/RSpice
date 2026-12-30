@@ -98,7 +98,11 @@ fn commit_publishes_synchronized_cell_and_exact_project_history() {
         .expect("target cell")
         .views
         .values_mut()
-        .for_each(|view| view.modified = false);
+        .for_each(|view| {
+            view.modified = false;
+            view.saved_at = Some(1);
+            view.file_path = Some("project.rspice".into());
+        });
     state.model.schematic.session.is_dirty = false;
     assert!(
         state.model.can_undo_project_design(),

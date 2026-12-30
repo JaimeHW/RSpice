@@ -718,6 +718,10 @@ fn symbol_definition_candidate_is_atomic_and_globally_undoable() {
 
     assert_eq!(state.model.workspace.content.project.revision(), committed);
     assert!(state.model.workspace.content.project_metadata_dirty);
+    // A save writes into the view that and when it was saved, which is no edit.
+    let libraries = &mut state.model.library_manager;
+    libraries.mark_all_views_clean_runtime();
+    libraries.record_writable_views_saved_runtime(1);
     assert!(state.model.can_undo_project_design());
     assert!(state.undo_project_design().expect("undo").is_some());
     assert!(
