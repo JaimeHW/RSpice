@@ -212,10 +212,18 @@ pub const STANDARD_SPICE_DEFAULTS: &str = "SPICE defaults";
 /// What an empty model field says where the device cannot run without one.
 pub const CHOOSE_A_MODEL: &str = "Choose a model";
 
+/// What the empty model field of a functional part says: the part runs on
+/// the values below it.
+pub const OWN_SETTINGS: &str = "Own settings";
+
 /// What the empty model field of `part` shows: the standard defaults its
-/// family runs, or a prompt where it cannot run without a model of its own.
-/// `None` for a part that takes no model, or names one.
+/// family runs, a prompt where it cannot run without a model of its own, or
+/// that a functional part runs on its own settings. `None` for a part that
+/// takes no model, or names one.
 pub fn empty_model_stand_in(part: &Component) -> Option<EmptyStandIn<'static>> {
+    if (part.library_cell.as_ref()).is_some_and(|binding| binding.is_builtin_functional()) {
+        return Some(EmptyStandIn::Default(OWN_SETTINGS));
+    }
     match part.unchosen_model()? {
         UnchosenModel::StandardDefaults(_) => Some(EmptyStandIn::Default(STANDARD_SPICE_DEFAULTS)),
         UnchosenModel::MustBeChosen(_) => Some(EmptyStandIn::Prompt(CHOOSE_A_MODEL)),

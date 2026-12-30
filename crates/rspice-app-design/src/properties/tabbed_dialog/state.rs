@@ -38,6 +38,10 @@ pub struct TabbedPropertyDialogState {
     /// last read for the line under its field.
     pub touchstone_read: Option<String>,
 
+    /// The model and its library that the form of a functional part shows the
+    /// values of, as the draft last named them.
+    pub device_shown: Option<[String; 2]>,
+
     /// Complete durable baseline and document authority captured at open.
     pub component_baseline: Option<Component>,
     pub source: Option<EditorRequestSource>,
@@ -232,6 +236,7 @@ impl TabbedPropertyDialogState {
         self.session_error = None;
         self.browse_error = None;
         self.touchstone_read = None;
+        self.device_shown = None;
         self.component_baseline = Some(component_baseline);
         self.source = source;
         self.view_path = view_path;
@@ -247,6 +252,7 @@ impl TabbedPropertyDialogState {
         self.session_error = None;
         self.browse_error = None;
         self.touchstone_read = None;
+        self.device_shown = None;
         self.component_baseline = None;
         self.source = None;
         self.view_path.clear();

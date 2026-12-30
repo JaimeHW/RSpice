@@ -265,6 +265,31 @@ impl ComponentPropertyDraft {
         }
     }
 
+    /// Show the part that the model the draft names makes, which holds
+    /// `values` in the fields of `sheet`. The edits of its other fields were
+    /// made to what the part was, so they go; the model stays an edit.
+    pub fn show_model(
+        &mut self,
+        mut values: HashMap<String, PropertyValue>,
+        sheet: &PropertySheet,
+        quantity_policy: QuantityPresentationPolicy,
+        number_locale: UiNumberLocale,
+    ) {
+        const KEPT: [&str; 3] = ["name", "model", "model_library"];
+        for name in KEPT {
+            match self.original_values.get(name) {
+                Some(value) => values.insert(name.to_owned(), value.clone()),
+                None => values.remove(name),
+            };
+        }
+        self.modified.retain(|name| KEPT.contains(&name.as_str()));
+        (self.validation_errors).retain(|name, _| KEPT.contains(&name.as_str()));
+        self.conflicts.clear();
+        self.commit_error = None;
+        self.rebase_applied_values(values, sheet, quantity_policy, number_locale);
+        self.refresh_validation_summary();
+    }
+
     /// Hold `text` in the field `name`, with what it comes to where it is a
     /// formula of constants.
     fn hold_text(&mut self, name: &str, text: String) {

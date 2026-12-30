@@ -331,6 +331,7 @@ pub(crate) fn open_choose_model_for(
     };
     let ids = parts.iter().map(|part| part.id).collect::<Vec<_>>();
     state.open_for(model, &ids, first.kind, &named, model_in_common(parts));
+    state.picker.of_functional_part(functional_part_of(parts));
     state.picker.sized(
         parts
             .iter()
@@ -382,6 +383,7 @@ pub(crate) fn open_choose_model_across(
     state
         .picker
         .of_kinds(bare.iter().map(|part| part.kind).collect());
+    state.picker.of_functional_part(functional_part_of(&bare));
     state.picker.sized(
         components
             .iter()
@@ -391,6 +393,21 @@ pub(crate) fn open_choose_model_across(
     state.named = called;
     state.parts = parts;
     state.project_step = true;
+}
+
+/// The functional part that every one of `parts` places, where they are
+/// placements of one.
+fn functional_part_of(
+    parts: &[&Component],
+) -> Option<&'static crate::state::FunctionalPartDescriptor> {
+    let placed = |part: &Component| {
+        let contract = part.library_cell.as_ref()?.builtin_functional.as_ref()?;
+        crate::state::functional_part(&contract.stable_id)
+    };
+    let first = placed(parts.first()?)?;
+    (parts.iter())
+        .all(|part| placed(part).is_some_and(|part| part.stable_id == first.stable_id))
+        .then_some(first)
 }
 
 /// The model every one of `parts` names, with the library it names it from,

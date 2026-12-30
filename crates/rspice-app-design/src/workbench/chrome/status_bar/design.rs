@@ -373,6 +373,9 @@ fn placed_name(editor: &EditorSession, kind: ComponentType) -> String {
                     None => part,
                 };
             }
+            if let Some(device) = pending.binding.functional_device() {
+                return device.to_owned();
+            }
             // A built-in part reads by its name, as its shelf row and its
             // inspector title do, not by the subcircuit or code model it
             // binds. A compact model's name is its own, as written.

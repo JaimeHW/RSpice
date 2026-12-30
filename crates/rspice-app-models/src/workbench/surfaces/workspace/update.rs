@@ -325,7 +325,10 @@ pub(super) fn show(ctx: &Context, cx: &mut Cx<'_, ModelsFeature>, catalog: &Cata
     });
     match choice {
         DialogChoice::Primary if updates => {
-            let updated = if device {
+            let on_a_part = part.text.as_deref().and_then(crate::state::part_of_card);
+            let updated = if device && on_a_part.is_some() {
+                cx.model.update_functional_device(&part.name).map(drop)
+            } else if device {
                 cx.model.update_library_device(&part.name)
             } else {
                 cx.model.update_functional_part(&part.card).map(drop)

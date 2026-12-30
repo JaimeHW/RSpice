@@ -1393,8 +1393,13 @@ impl ProjectFile {
         };
         let mut names = std::collections::BTreeSet::new();
         for schematic in self.workspace.schematic_buffers.values() {
+            // A placement of a functional part keeps its device's card itself.
             names.extend(
                 (schematic.document().components.iter())
+                    .filter(|component| {
+                        (component.library_cell.as_ref())
+                            .is_none_or(|binding| !binding.is_builtin_functional())
+                    })
                     .filter_map(|component| component.named_definition())
                     .filter(|definition| definition.named_as != NamedAs::Subcircuit)
                     .map(|definition| definition.name.to_ascii_uppercase()),

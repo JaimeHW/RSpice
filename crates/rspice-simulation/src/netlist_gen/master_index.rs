@@ -387,6 +387,13 @@ impl<'a> MasterIndex<'a> {
         }
     }
 
+    /// Whether a cell of the design stands in the deck under `name`.
+    pub(super) fn names_one(&self, name: &str) -> bool {
+        self.names
+            .values()
+            .any(|given| given.eq_ignore_ascii_case(name))
+    }
+
     /// Emit every master body once, children first.
     ///
     /// The nested generator is the one that produces the top level, run at the

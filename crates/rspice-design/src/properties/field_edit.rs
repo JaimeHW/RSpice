@@ -12,11 +12,11 @@ use super::component::{
 use super::value::{NumberSource, read_number_source, stored_number_text};
 use super::{PropertyDefinition, PropertySheet, PropertyType, PropertyValue};
 use crate::parameters::{parse_params_string, set_parameter_value, validate_parameter_text};
-use crate::schematic::component::{Component, InstanceMultiplicity};
+use crate::schematic::component::{Component, InstanceMultiplicity, explicit_component_model};
 use crate::schematic::component_type::ComponentType;
 use crate::schematic::functional_catalog::{
-    FunctionalPartDescriptor, apply_functional_preset, conform_functional_inputs,
-    validate_builtin_functional_binding,
+    FunctionalPartDescriptor, apply_functional_preset, conform_functional_inputs, functional_part,
+    set_functional_device, shipped_card, validate_builtin_functional_binding,
 };
 use crate::schematic::ground_glyph::GroundGlyph;
 use crate::schematic::redrawn_pins;
@@ -254,6 +254,8 @@ fn held_text(part: &Component, field: &str) -> String {
         part.multiplicity
             .map(|multiplicity| multiplicity.to_string())
             .unwrap_or_default()
+    } else if names_a_device(part, field) {
+        explicit_component_model(part).unwrap_or_default()
     } else {
         parse_params_string(&part.params)
             .remove(&parameter_key(part.kind, field).to_ascii_lowercase())
@@ -281,6 +283,13 @@ fn functional_preset(
         .filter(|binding| binding.is_builtin_functional())?;
     let descriptor = validate_builtin_functional_binding(binding).ok()?;
     Some((descriptor, descriptor.preset?.name))
+}
+
+/// Whether `field` names the device a functional part is, which its binding
+/// holds.
+fn names_a_device(part: &Component, field: &str) -> bool {
+    field.eq_ignore_ascii_case("model")
+        && (part.library_cell.as_ref()).is_some_and(|binding| binding.is_builtin_functional())
 }
 
 /// On a cell instance `m` is the number of copies, which has a field of its
@@ -379,6 +388,12 @@ fn write_field(
             };
             Some(copies).filter(|copies| copies.value() != 1.0)
         };
+    } else if names_a_device(part, field) {
+        let card = (part.library_cell.as_ref())
+            .and_then(|binding| binding.builtin_functional.as_ref())
+            .and_then(|contract| functional_part(&contract.stable_id))
+            .and_then(|descriptor| shipped_card(descriptor, stored));
+        set_functional_device(part, Some(stored), card)?;
     } else {
         // Position 0 of a port is the document's order, which is no position.
         let document_order = part.kind == ComponentType::Port

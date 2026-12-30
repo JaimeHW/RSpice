@@ -46,6 +46,14 @@ pub fn field_value(component: &Component, field: &InlineEditField) -> String {
         InlineEditField::Parameter(key) if is_symbol_choice(component, key) => {
             component.symbol_variant.clone().unwrap_or_default()
         }
+        // The device a functional part is stands in its binding.
+        InlineEditField::Parameter(key)
+            if key.eq_ignore_ascii_case("model")
+                && (component.library_cell.as_ref())
+                    .is_some_and(|binding| binding.is_builtin_functional()) =>
+        {
+            crate::state::explicit_component_model(component).unwrap_or_default()
+        }
         // Parameter text is keyed case-insensitively, and stored lower-case.
         InlineEditField::Parameter(key) => crate::state::parse_params_string(&component.params)
             .get(&key.to_ascii_lowercase())

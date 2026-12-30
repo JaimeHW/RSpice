@@ -225,6 +225,13 @@ impl Unit {
             Self::Coulomb => "C",
         }
     }
+
+    /// The unit whose symbol is `symbol`.
+    fn written(symbol: &str) -> Option<Self> {
+        [Self::Volt, Self::Ampere, Self::Ohm, Self::Coulomb]
+            .into_iter()
+            .find(|unit| unit.symbol() == symbol)
+    }
 }
 
 /// One rating a card states.
@@ -262,10 +269,16 @@ impl PartRow {
 
     /// The key ratings the part states, in its type's column order, each
     /// under its column's name: `Vceo 40 V`, `Ic 200 mA`. Empty when it
-    /// states none.
+    /// states none. A type with no columns shows every rating it states.
     #[must_use]
     pub fn key_ratings(&self) -> Vec<String> {
-        rating_heads(Some(self.class))
+        let heads = rating_heads(Some(self.class));
+        if heads.is_empty() {
+            return (self.ratings.iter())
+                .map(|rating| format!("{} {}", rating.head, rating.shown()))
+                .collect();
+        }
+        heads
             .iter()
             .filter_map(|head| self.rating(head))
             .map(|rating| format!("{} {}", rating.head, rating.shown()))
@@ -583,6 +596,21 @@ impl PartRow {
         }
     }
 
+    /// Whether the part is a model card of the functional part `descriptor`,
+    /// which a placement of it can be.
+    #[must_use]
+    pub fn runs_on(
+        &self,
+        descriptor: &FunctionalPartDescriptor,
+        manager: &ModelLibraryManager,
+    ) -> bool {
+        self.form == PartForm::Card
+            && (self.file(manager))
+                .and_then(|library| library.get_model(&self.name))
+                .and_then(|card| card.spice_type.as_deref())
+                .is_some_and(|written| written.eq_ignore_ascii_case(descriptor.subcircuit))
+    }
+
     /// Whether the part is a named device of the RSpice library.
     #[must_use]
     pub fn is_library_device(&self) -> bool {
@@ -620,6 +648,9 @@ impl PartRow {
         if let Some(model) = self.built_in_veriloga() {
             return Some(veriloga::placement(model));
         }
+        if let Some(placed) = self.placement_on_a_part() {
+            return Some(placed);
+        }
         let library = self.file(manager)?;
         // A subcircuit written inside a `.lib` section is kept under its
         // section, and placed by its own name, which the section read
@@ -647,6 +678,33 @@ impl PartRow {
                 },
                 other => other,
             }),
+        )
+    }
+}
+
+impl PartRow {
+    /// The functional part a card of one is placed as; None for any other
+    /// part.
+    fn placement_on_a_part(&self) -> Option<Result<PartPlacement, String>> {
+        use rspice_design::schematic::functional_catalog::{
+            placed_device, project_card, shipped_card,
+        };
+        let text = (self.text.as_deref()).filter(|_| self.form == PartForm::Card)?;
+        let descriptor = crate::state::part_of_card(text)?;
+        if let Some(other) = self.also_in.first().filter(|_| !self.runs) {
+            return Some(Err(format!(
+                "A run reads the {name} of {other}. Place that one, then choose this one as its \
+                 model.",
+                name = self.name
+            )));
+        }
+        let card = (self.is_library_device())
+            .then(|| shipped_card(descriptor, &self.name))
+            .flatten()
+            .unwrap_or_else(|| project_card(text));
+        Some(
+            placed_device(descriptor, &self.name, card)
+                .map(|binding| PartPlacement::CellInstance(Box::new(binding))),
         )
     }
 }
@@ -906,18 +964,23 @@ impl DrawingRead {
                     .as_ref()
                     .map(|contract| &contract.model_name)
                     .hash(&mut key);
+                binding.device_card().map(|card| &card.text).hash(&mut key);
                 (&binding.library, &binding.cell, &binding.view).hash(&mut key);
                 (&binding.module_name, &binding.model_card).hash(&mut key);
             }
         }
         super::model::definitions_on_sheet(drawing.document).hash(&mut key);
+        use rspice_design::schematic::functional_catalog::{older_card, older_kept_text};
         let older = components
             .iter()
-            .filter_map(|component| {
-                let binding = component.library_cell.as_ref()?;
-                let kept = rspice_design::schematic::functional_catalog::older_kept_text(binding)?;
-                Some(OlderKeptPlacement {
-                    definition: binding.builtin_functional.as_ref()?.subcircuit.clone(),
+            .filter_map(|component| Some((component, component.library_cell.as_ref()?)))
+            .flat_map(|(component, binding)| {
+                let contract = binding.builtin_functional.as_ref();
+                let part = contract.map(|contract| contract.subcircuit.as_str());
+                let circuit = part.zip(older_kept_text(binding));
+                let card = binding.functional_device().zip(older_card(binding));
+                (circuit.into_iter().chain(card)).map(|(definition, kept)| OlderKeptPlacement {
+                    definition: definition.to_owned(),
                     instance: component.name.clone(),
                     kept: kept.clone(),
                 })
@@ -1376,6 +1439,7 @@ fn named_devices(
     left: &BTreeMap<String, Vec<PartUser>>,
     runs: &dyn Fn(NamedAs, &str) -> bool,
 ) -> Vec<PartRow> {
+    let older = Arc::clone(&drawings_read(model).older);
     let devices = model.model_library_manager.devices();
     let mut parts = library_parts(
         devices.library(),
@@ -1396,6 +1460,26 @@ fn named_devices(
         }
         if let Some(users) = left.get(&part.name.to_ascii_uppercase()) {
             part.used_by.clone_from(users);
+        }
+        if let Some(descriptor) = part.text.as_deref().and_then(crate::state::part_of_card) {
+            part.keywords = descriptor.keywords;
+            // Its card gives settings, so its ratings are the data sheet's.
+            let rated = part.record.map_or(&[][..], |record| &record.ratings);
+            part.ratings = (rated.iter())
+                .filter_map(|rating| {
+                    Some(Rating {
+                        head: &rating.name,
+                        value: rating.value,
+                        unit: Unit::written(&rating.unit)?,
+                    })
+                })
+                .collect();
+            // Each placement keeps the card it was made with.
+            part.older = (older.iter())
+                .filter(|placement| placement.definition.eq_ignore_ascii_case(&part.name))
+                .cloned()
+                .collect();
+            continue;
         }
         if let Some(kept) = devices
             .kept_text(&part.name)
@@ -1944,6 +2028,7 @@ fn class_of_type(spice_type: &str) -> DeviceClass {
 
 fn card_class(card: &DeviceModel) -> DeviceClass {
     match card.model_type {
+        ModelType::Other if part_run_on(card).is_some() => DeviceClass::Subcircuit,
         ModelType::Diode | ModelType::Varactor | ModelType::Esd => DeviceClass::Diode,
         ModelType::Npn | ModelType::Pnp => DeviceClass::Bipolar,
         ModelType::Nmos | ModelType::Pmos | ModelType::NVdmos | ModelType::PVdmos => {
@@ -1957,9 +2042,20 @@ fn card_class(card: &DeviceModel) -> DeviceClass {
     }
 }
 
-/// What a card is, in a reader's words: the engine's own name for its type
-/// and level, with a power MOSFET's channel as its flag states it.
+/// The functional part `card` is one of; None for a card of a device.
+fn part_run_on(card: &DeviceModel) -> Option<&'static FunctionalPartDescriptor> {
+    let written = card.spice_type.as_deref()?;
+    (crate::state::functional_parts().iter())
+        .find(|part| part.subcircuit.eq_ignore_ascii_case(written))
+}
+
+/// What a card is, in a reader's words: the functional part it is one of, or
+/// the engine's own name for its type and level, with a power MOSFET's channel
+/// as its flag states it.
 fn card_kind(card: &DeviceModel) -> String {
+    if let Some(part) = part_run_on(card) {
+        return part.display_name.to_owned();
+    }
     let spice_type = card
         .spice_type
         .clone()

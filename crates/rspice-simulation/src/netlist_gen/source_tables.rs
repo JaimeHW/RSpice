@@ -206,6 +206,15 @@ impl<'a> ModelDefinitions<'a> {
             .collect()
     }
 
+    /// Whether the device `name`, for a functional part that names the source
+    /// `named`, is a card the test reads from a model file.
+    #[must_use]
+    pub(crate) fn has_card(&self, name: &str, named: Option<&str>) -> bool {
+        use rspice_model_library::lookup::{DefinitionKind, ModelSource};
+        let found = self.lookup.find(DefinitionKind::Model, name, named).found;
+        found.is_some_and(|source| source != ModelSource::RSpiceLibrary)
+    }
+
     /// The subcircuit `name` is, for a part that names the source `named`,
     /// as each section the test reads of that source's file defines it: the
     /// one the run's nominal point uses first. Empty when no model file

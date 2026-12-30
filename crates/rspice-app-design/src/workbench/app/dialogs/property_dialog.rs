@@ -9,7 +9,9 @@ use crate::properties::{
     render_tabbed_property_dialog,
 };
 use crate::state::Component;
-use crate::workbench::app::actions::property_edit::{FieldReader, component_property_sheet};
+use crate::workbench::app::actions::property_edit::{
+    FieldReader, authoritative_component_property_sheet, component_property_sheet,
+};
 use crate::workbench::app::actions::workspace::sync_active_schematic;
 use crate::workbench::app::dialogs::design_request::DesignRequest;
 use crate::workbench::app::dialogs::selection::shared_properties::copied_into_project;
@@ -45,6 +47,12 @@ impl PropertyDialog<'_> {
             self.dialog.session_error = component_property_session_error(self.dialog, self.model);
             refresh_source_contract_advisories(self.dialog, self.registry, self.model);
             refresh_nport_notes(self.dialog, self.model);
+            follow_the_device(
+                self.dialog,
+                self.registry,
+                self.model,
+                self.workbench.number_locale,
+            );
         }
         let quantity_policy = self.model.preferences.quantity_presentation_policy();
         let number_locale = self.workbench.number_locale;
@@ -58,6 +66,12 @@ impl PropertyDialog<'_> {
         self.dialog.draft.standard_series = self.model.workspace.content.standard_value_series;
         let editor_context = component_editor_context(self.dialog, self.registry, self.model);
         if self.dialog.choose_model.open {
+            let placed = (self.dialog.component_baseline.as_ref())
+                .and_then(|component| component.library_cell.as_ref())
+                .and_then(|binding| binding.builtin_functional.as_ref());
+            self.dialog.choose_model.of_functional_part(
+                placed.and_then(|contract| crate::state::functional_part(&contract.stable_id)),
+            );
             keep_library_folders_read(ctx, self.model, "workbench.choose_model");
         }
         let parts_index = self.model.parts_index();
@@ -332,6 +346,49 @@ fn validate_component_identity(
         }
     }
     Ok(())
+}
+
+/// Show the values of the device the draft of a functional part names, once
+/// it names another. The values the part had were set for what it was, so
+/// what the draft holds of them goes, as it does when the edit is applied.
+fn follow_the_device(
+    dialog: &mut TabbedPropertyDialogState,
+    registry: &mut PropertyEditorSchema,
+    model: &Model,
+    locale: rspice_vocabulary::quantity::UiNumberLocale,
+) {
+    let Some(baseline) = dialog.component_baseline.as_ref().filter(|component| {
+        (component.library_cell.as_ref()).is_some_and(|binding| binding.is_builtin_functional())
+    }) else {
+        return;
+    };
+    const NAMES: [&str; 2] = ["model", "model_library"];
+    let named = NAMES.map(|name| {
+        (dialog.draft.get_value(name)).map_or_else(String::new, property_value_to_string)
+    });
+    let shown = dialog.device_shown.replace(named.clone());
+    if shown.is_none() || shown.as_ref() == Some(&named) {
+        return;
+    }
+    let edits = [0, 1].map(|index| FieldEdit::new(NAMES[index], named[index].as_str()));
+    let reader = FieldReader { registry, locale };
+    let Ok(device) = reader.edited(model, baseline, &edits) else {
+        return;
+    };
+    let Ok(Some(sheet)) = authoritative_component_property_sheet(registry, model, &device) else {
+        return;
+    };
+    let values =
+        rspice_design::properties::component::collect_properties_with_sheet(&device, Some(&sheet));
+    dialog.draft.show_model(
+        values,
+        &sheet,
+        model.preferences.quantity_presentation_policy(),
+        locale,
+    );
+    if let Err(error) = registry.install_cell_instance_sheet(sheet) {
+        dialog.draft.commit_error = Some(error);
+    }
 }
 
 /// Say under an S-parameter block's file what it holds, or mark it where it

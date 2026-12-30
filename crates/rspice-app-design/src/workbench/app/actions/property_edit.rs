@@ -17,10 +17,12 @@ use crate::workbench::app_state::model::{
 };
 use crate::workbench::state::WorkbenchSession;
 use rspice_app_state::veriloga_library::{builtin_parameter_meaning, builtin_parameter_range};
+use rspice_app_state::workbench::app_state::parts_index::card_number;
 use rspice_design::library::metadata::CellParameter;
 use rspice_design::properties::field_edit::{
     FieldEdit, NumberInput, edited_part, part_with_parameters, refused_field,
 };
+use rspice_design::schematic::functional_catalog::{project_card, set_functional_device};
 use rspice_vocabulary::quantity::UiNumberLocale;
 use std::borrow::Cow;
 
@@ -39,7 +41,19 @@ fn authoritative_cell_instance_sheet(
         return Ok(None);
     };
     if binding.is_builtin_functional() {
-        return functional_property_sheet(binding).map(Some);
+        // Where a run reads the project's own card of the device, its values
+        // are the ones the placement leaves in force.
+        return match model.project_card(component) {
+            Some(card) => {
+                let mut read = binding.clone();
+                if let Some(contract) = read.builtin_functional.as_mut() {
+                    contract.card = Some(project_card(&card));
+                }
+                functional_property_sheet(&read)
+            }
+            None => functional_property_sheet(binding),
+        }
+        .map(Some);
     }
     if binding.is_builtin_converter() {
         return converter_property_sheet(binding).map(Some);
@@ -263,6 +277,13 @@ impl FieldReader<'_> {
         let sheet = sheet_of(self.registry, model, part)?;
         let mut edited = edited_part(part, sheet.as_deref(), edits, self.input(model))?;
         model.read_nport_ports(&mut edited)?;
+        // A device the project defines is drawn as its card asks.
+        if let Some(card) = model.project_card(&edited) {
+            let name = (edited.library_cell.as_ref())
+                .and_then(|binding| binding.functional_device())
+                .map(str::to_owned);
+            set_functional_device(&mut edited, name.as_deref(), Some(project_card(&card)))?;
+        }
         Ok(edited)
     }
 
@@ -322,6 +343,19 @@ fn functional_property_sheet(
     use rspice_vocabulary::property::VisibilityCondition;
     let descriptor = crate::state::validate_builtin_functional_binding(binding)?;
     let mut sheet = cell_instance_identity_sheet();
+    sheet.add(
+        PropertyDefinition::new("model")
+            .with_display_name("Model")
+            .with_description(
+                "The named device this part is. Its values are shown below. Leave it empty to \
+                 use the part's own settings.",
+            )
+            .with_type(PropertyType::String)
+            .with_default(PropertyValue::string(""))
+            .with_default_hint(rspice_schematic_editor::property_values::OWN_SETTINGS)
+            .with_order(-3)
+            .with_category("Model"),
+    );
     if let Some(inputs) = descriptor.inputs {
         let counts = (inputs.fewest..=inputs.most)
             .map(|count| count.to_string())
@@ -379,7 +413,14 @@ fn functional_property_sheet(
                 .with_category("Parameters"),
         );
     }
-    for (index, parameter) in parameters.into_iter().enumerate() {
+    for (index, mut parameter) in parameters.into_iter().enumerate() {
+        // A card may write its number with an exponent, which a field does
+        // not show.
+        if parameter.default.contains(['e', 'E'])
+            && let Ok(number) = parameter.default.parse::<f64>()
+        {
+            parameter.default = card_number(number);
+        }
         let choices = parameter
             .described
             .map_or(&[][..], |described| described.choices)

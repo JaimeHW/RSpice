@@ -576,6 +576,12 @@ impl ShelfEntry {
     /// generated Verilog-A placement also carries a library/cell pair, but that pair
     /// names a synthesized master, not a row a reader can find again.
     fn from_binding(binding: &LibraryCellInstance) -> Self {
+        if let Some(device) = binding.functional_device() {
+            return Self::LibraryPart {
+                library: String::new(),
+                part: device.to_owned(),
+            };
+        }
         if let Some(functional) = binding.builtin_functional.as_ref() {
             return Self::Functional(functional.stable_id.clone());
         }
@@ -1774,6 +1780,7 @@ fn functional_armed(
     descriptor: &FunctionalPartDescriptor,
 ) -> bool {
     pending
+        .filter(|binding| binding.functional_device().is_none())
         .and_then(|binding| binding.builtin_functional.as_ref())
         .is_some_and(|binding| binding.stable_id == descriptor.stable_id)
 }

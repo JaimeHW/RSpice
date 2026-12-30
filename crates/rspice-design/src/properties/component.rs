@@ -236,6 +236,13 @@ pub fn collect_properties_with_sheet(
         PropertyValue::String(component.name.clone()),
     );
 
+    // The device a functional part is stands in its binding.
+    if let Some(device) =
+        (component.library_cell.as_ref()).and_then(|binding| binding.functional_device())
+    {
+        properties.insert("model".to_owned(), PropertyValue::String(device.to_owned()));
+    }
+
     if component.kind != ComponentType::CellInstance
         && let Some(sheet) = sheet
         && let Some(def) = sheet.iter().find(|def| def.name == "symbol")

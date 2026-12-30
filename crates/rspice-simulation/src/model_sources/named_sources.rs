@@ -6,6 +6,7 @@ use rspice_design::library::LibraryCatalog;
 use rspice_design::model_bound_symbol::symbol_model_library;
 use rspice_model_library::NamedModelSources;
 use rspice_model_library::lookup::DefinitionKind;
+use rspice_model_library::shipped::RSPICE_LIBRARY;
 
 /// What the parts of a design name for their models, as
 /// [`named_model_sources`] gathers it. Empty for a run with no drawing.
@@ -57,7 +58,11 @@ pub fn named_model_sources(
             let model_file_part = component.library_cell.as_ref().filter(|binding| {
                 rspice_design::hierarchy::placed_from_a_model_file(libraries, binding)
             });
-            let (kind, definition) = if let Some(binding) = model_bound_cell {
+            let device =
+                (component.library_cell.as_ref()).and_then(|binding| binding.functional_device());
+            let (kind, definition) = if let Some(device) = device {
+                (DefinitionKind::Model, device.to_owned())
+            } else if let Some(binding) = model_bound_cell {
                 let Some(definition) = binding
                     .module_name
                     .as_deref()
@@ -94,7 +99,8 @@ pub fn named_model_sources(
             } else {
                 continue;
             };
-            if kind == DefinitionKind::Model {
+            // A functional part brings its device's card itself.
+            if kind == DefinitionKind::Model && device.is_none() {
                 cards.insert(definition.to_ascii_lowercase());
             }
             let symbol_library = model_bound_cell
@@ -123,6 +129,9 @@ pub fn named_model_sources(
             else {
                 continue;
             };
+            if device.is_some() && source.eq_ignore_ascii_case(RSPICE_LIBRARY) {
+                continue;
+            }
             // A built-in transistor names a kit's subcircuit as readily as a
             // card, and is written as an instance of the one its name is.
             let kinds = if kind == DefinitionKind::Model

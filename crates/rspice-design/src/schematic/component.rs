@@ -156,6 +156,11 @@ pub struct BuiltinFunctionalInstance {
     /// the running build's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kept: Option<KeptPartText>,
+    /// The model card of the named device the placement is, whose name
+    /// [`LibraryCellInstance::model_card`] holds, as the project keeps it.
+    /// The version is empty for a card the project itself defines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card: Option<KeptPartText>,
 }
 
 impl BuiltinFunctionalInstance {
@@ -172,7 +177,7 @@ impl BuiltinFunctionalInstance {
 /// library wrote it.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct KeptPartText {
-    /// The part's `.subckt` … `.ends` block.
+    /// The part's `.subckt` … `.ends` block, or its model card.
     pub text: String,
     /// The version of RSpice whose library wrote `text`.
     pub version: String,

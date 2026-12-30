@@ -44,7 +44,10 @@ impl PartPlacement {
     pub fn armed_label(&self) -> String {
         match self {
             Self::NativeDevice { model, .. } => model.clone(),
-            Self::CellInstance(binding) => format!("{}/{}", binding.library, binding.cell),
+            Self::CellInstance(binding) => binding.functional_device().map_or_else(
+                || format!("{}/{}", binding.library, binding.cell),
+                str::to_owned,
+            ),
         }
     }
 }

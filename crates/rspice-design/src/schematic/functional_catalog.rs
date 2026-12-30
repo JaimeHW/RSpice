@@ -24,6 +24,7 @@ use super::{
 use crate::symbol_generation::{GENERATED_WIDTH, GeneratedPin, GeneratedSymbol};
 
 mod coupler;
+mod device;
 mod discrete;
 mod logic;
 mod microstrip;
@@ -31,6 +32,11 @@ mod modules;
 mod oscillator;
 mod power;
 mod tubes;
+
+pub use device::{
+    card_values, deck_device, older_card, part_of_card, placed_device, project_card,
+    set_functional_device, shipped_card,
+};
 
 /// One pin of a functional part, in subcircuit port order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1374,6 +1380,7 @@ fn placed_binding(
         subcircuit: descriptor.subcircuit.to_owned(),
         symbol_asset,
         kept: library_text(descriptor),
+        card: None,
     });
     binding
 }
@@ -1571,20 +1578,27 @@ pub fn pin_change(kept: &str, library: &str) -> Option<PinChange> {
     })
 }
 
-/// `component` running the text this build's library writes for its part:
-/// placed again as this build places the part, drawing as many inputs as it
-/// drew, with the values of the parameters the part no longer has taken off.
-/// A placement that keeps no older text is returned as it is. Refused when
-/// this build's part has other pins than the text the placement keeps: that
-/// part is placed anew and rewired, never rebound in place.
+/// `component` running the text this build's library writes for its part, and
+/// the card it ships of the named device the placement is: placed again as
+/// this build places the part, drawing as many inputs as it drew, with the
+/// values of the parameters the part no longer has taken off. A placement
+/// that keeps no older text is returned as it is. Refused when this build's
+/// part has other pins than the text the placement keeps: that part is placed
+/// anew and rewired, never rebound in place.
 pub fn updated_to_library(component: &Component) -> Result<Component, String> {
     let binding = component
         .library_cell
         .as_ref()
         .ok_or_else(|| format!("{} is not a functional part.", component.name))?;
     let descriptor = validate_builtin_functional_binding(binding)?;
+    let device = binding.functional_device();
+    let card = (older_card(binding).zip(device))
+        .and_then(|(_, name)| shipped_card(descriptor, name))
+        .or_else(|| binding.device_card().cloned());
     let Some(kept) = older_kept_text(binding) else {
-        return Ok(component.clone());
+        let mut updated = component.clone();
+        set_functional_device(&mut updated, device, card)?;
+        return Ok(updated);
     };
     let library = library_text(descriptor).ok_or_else(|| {
         format!(
@@ -1605,11 +1619,12 @@ pub fn updated_to_library(component: &Component) -> Result<Component, String> {
             .clamp(range.fewest, range.most)
     });
     let mut updated = component.clone();
-    updated.library_cell = Some(placed_binding(
-        descriptor,
-        inputs,
-        setting_artwork(descriptor, &component.params),
-    ));
+    let mut placed = placed_binding(descriptor, inputs, drawn_artwork(descriptor, binding));
+    placed.model_card.clone_from(&binding.model_card);
+    if let Some(contract) = placed.builtin_functional.as_mut() {
+        contract.card = card;
+    }
+    updated.library_cell = Some(placed);
     for name in declared_interface(&kept.text).parameters {
         if !descriptor
             .parameters
@@ -1619,6 +1634,7 @@ pub fn updated_to_library(component: &Component) -> Result<Component, String> {
             updated.params = crate::parameters::set_parameter_value(&updated.params, &name, "")?;
         }
     }
+    conform_functional_inputs(&mut updated)?;
     Ok(updated)
 }
 
@@ -1635,10 +1651,11 @@ pub fn deck_subcircuit(
     params: &str,
 ) -> (String, Option<String>) {
     let parsed = crate::parameters::parse_params_string(params);
+    let held = device::held_settings(binding, &parsed);
     let subcircuit = descriptor
         .parameters
         .iter()
-        .find_map(|parameter| held_choice(&parsed, parameter)?.subcircuit)
+        .find_map(|parameter| held_choice(&held, parameter)?.subcircuit)
         .unwrap_or(descriptor.subcircuit);
     let Some(kept) = older_kept_text(binding) else {
         return (subcircuit.to_owned(), None);
@@ -1649,14 +1666,7 @@ pub fn deck_subcircuit(
     let text = subcircuit_blocks(&kept.text)
         .find(|block| names(block))
         .unwrap_or(&kept.text);
-    use sha2::{Digest, Sha256};
-    let digest = Sha256::digest(kept.text.as_bytes());
-    let suffix = digest
-        .iter()
-        .take(4)
-        .map(|byte| format!("{byte:02X}"))
-        .collect::<String>();
-    let name = format!("{subcircuit}_{suffix}");
+    let name = own_name(subcircuit, &kept.text);
     let last = text.lines().count().saturating_sub(1);
     let block = text
         .lines()
@@ -1680,6 +1690,19 @@ pub fn deck_subcircuit(
         .collect::<Vec<_>>()
         .join("\n");
     (name, Some(block))
+}
+
+/// The name a deck gives `text`, a text of `name` that a placement keeps: its
+/// own, so two texts of one name never meet in a deck.
+fn own_name(name: &str, text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(text.as_bytes());
+    let suffix = digest
+        .iter()
+        .take(4)
+        .map(|byte| format!("{byte:02X}"))
+        .collect::<String>();
+    format!("{name}_{suffix}")
 }
 
 /// A gate's inputs down its left edge, on the grid: three fit the 40-tall
@@ -1737,10 +1760,12 @@ pub fn functional_block_symbol(binding: &LibraryCellInstance) -> Option<Generate
     })
 }
 
-/// The value a new placement of `binding` shows: a functional part's or a
-/// built-in model's name, else the cell it places.
+/// The value a new placement of `binding` shows: a named device's name, a
+/// functional part's or a built-in model's, else the cell it places.
 pub fn placement_value(binding: &LibraryCellInstance) -> String {
-    if binding.is_builtin_functional() || binding.is_generated_veriloga() {
+    if let Some(device) = binding.functional_device() {
+        device.to_owned()
+    } else if binding.is_builtin_functional() || binding.is_generated_veriloga() {
         binding.master_name().to_owned()
     } else {
         binding.cell.clone()
@@ -1831,7 +1856,7 @@ pub fn functional_instance_parameters(
         .iter()
         .map(|parameter| parameter.name)
         .collect::<Vec<_>>();
-    instance_parameters(descriptor, &declared, raw, |key| {
+    instance_parameters(descriptor, None, &declared, raw, |key| {
         format!("{} has no parameter '{key}'", descriptor.display_name)
     })
 }
@@ -1846,11 +1871,18 @@ pub fn functional_card_parameters(
     raw: &str,
 ) -> Result<String, String> {
     let Some(kept) = older_kept_text(binding) else {
-        return functional_instance_parameters(descriptor, raw);
+        let declared = (descriptor.parameters.iter()).map(|parameter| parameter.name);
+        return instance_parameters(
+            descriptor,
+            Some(binding),
+            &declared.collect::<Vec<_>>(),
+            raw,
+            |key| format!("{} has no parameter '{key}'", descriptor.display_name),
+        );
     };
     let declared = declared_interface(&kept.text).parameters;
     let declared = declared.iter().map(String::as_str).collect::<Vec<_>>();
-    instance_parameters(descriptor, &declared, raw, |key| {
+    instance_parameters(descriptor, Some(binding), &declared, raw, |key| {
         format!(
             "the {} text it keeps, from RSpice {}, has no parameter '{key}'",
             descriptor.display_name, kept.version
@@ -1863,8 +1895,9 @@ pub fn functional_card_parameters(
 pub struct PlacementParameter {
     /// The subcircuit parameter, as the text the placement runs spells it.
     pub name: String,
-    /// The value that text gives it: for a selector, the label of the
-    /// choice that has the value.
+    /// The value the placement has for it without one of its own: its named
+    /// device's, else the one that text gives it. For a selector, the label
+    /// of the choice that has the value.
     pub default: String,
     /// The parameter as this build's part describes it; `None` for one only
     /// the older text a placement keeps declares.
@@ -1873,8 +1906,32 @@ pub struct PlacementParameter {
 
 /// The parameters a placement of `binding` takes, in the order its text
 /// declares them: this build's, or those of the older text it keeps, each
-/// with the default that text gives it.
+/// with the default its named device or that text gives it.
 pub fn placement_parameters(
+    descriptor: &FunctionalPartDescriptor,
+    binding: &LibraryCellInstance,
+) -> Vec<PlacementParameter> {
+    let card = binding.device_card().map(|card| card_values(&card.text));
+    let card = card.unwrap_or_default();
+    let mut parameters = part_parameters(descriptor, binding);
+    for parameter in &mut parameters {
+        let Some(value) = card.get(&parameter.name.to_ascii_lowercase()) else {
+            continue;
+        };
+        parameter.default = (parameter.described)
+            .and_then(|described| {
+                described
+                    .choices
+                    .iter()
+                    .find(|choice| choice.value == value)
+            })
+            .map_or_else(|| value.clone(), |choice| choice.label.to_owned());
+    }
+    parameters
+}
+
+/// [`placement_parameters`] with the defaults of the text alone.
+fn part_parameters(
     descriptor: &FunctionalPartDescriptor,
     binding: &LibraryCellInstance,
 ) -> Vec<PlacementParameter> {
@@ -1920,9 +1977,11 @@ pub fn placement_parameters(
 
 /// The parameters of `declared` that `raw` sets, in that order, each
 /// selector's label replaced by the value the subcircuit reads; `undeclared`
-/// says why a value for any other parameter is refused.
+/// says why a value for any other parameter is refused. The settings of the
+/// device that `placed` is say which parameters are read where `raw` does not.
 fn instance_parameters(
     descriptor: &FunctionalPartDescriptor,
+    placed: Option<&LibraryCellInstance>,
     declared: &[&str],
     raw: &str,
     undeclared: impl FnOnce(&str) -> String,
@@ -1935,6 +1994,7 @@ fn instance_parameters(
     }
     let parsed = super::replacement::parse_replacement_parameters_strict(raw)
         .map_err(|error| error.to_string())?;
+    let held = placed.map_or_else(|| parsed.clone(), |it| device::held_settings(it, &parsed));
     let mut written = Vec::new();
     for &name in declared {
         let Some((_, value)) = parsed
@@ -1947,7 +2007,7 @@ fn instance_parameters(
             .parameters
             .iter()
             .find(|parameter| parameter.name.eq_ignore_ascii_case(name));
-        if parameter.is_some_and(|parameter| !parameter_applies(descriptor, &parsed, parameter)) {
+        if parameter.is_some_and(|parameter| !parameter_applies(descriptor, &held, parameter)) {
             continue;
         }
         let label = parameter.map_or(name, |parameter| parameter.label);
@@ -2017,6 +2077,7 @@ fn instance_parameters(
                 .preset
                 .is_none_or(|preset| !preset.name.eq_ignore_ascii_case(key))
             && (descriptor.inputs.is_none() || !key.eq_ignore_ascii_case(FUNCTIONAL_INPUTS_SETTING))
+            && (placed.is_none() || !key.eq_ignore_ascii_case("model_library"))
     }) {
         return Err(undeclared(&key.to_ascii_uppercase()));
     }
@@ -2145,14 +2206,16 @@ fn drives_both_ways(descriptor: &FunctionalPartDescriptor, params: &str) -> bool
         })
 }
 
-/// The artwork a placement of `descriptor` whose parameters are `params`
-/// asks for, when a setting it holds draws its own; None for the part's.
+/// The artwork a placement of `binding` whose parameters are `params` asks
+/// for, when a setting it holds draws its own; None for the part's.
 fn setting_artwork(
     descriptor: &FunctionalPartDescriptor,
+    binding: &LibraryCellInstance,
     params: &str,
 ) -> Option<&'static SettingArtwork> {
     let artwork = descriptor.artwork?;
     let parsed = crate::parameters::parse_params_string(params);
+    let parsed = device::held_settings(binding, &parsed);
     if !parsed.contains_key(&artwork.parameter.to_ascii_lowercase()) {
         return None;
     }
@@ -2200,7 +2263,7 @@ pub fn conform_functional_inputs(component: &mut Component) -> Result<(), String
             artwork.map_or(&[][..], |artwork| artwork.renamed_pins)
         };
         let before = renamed(drawn_artwork(descriptor, binding));
-        let artwork = setting_artwork(descriptor, &component.params);
+        let artwork = setting_artwork(descriptor, binding, &component.params);
         let shown_as = |pin: &str| {
             let name = (before.iter())
                 .find(|(_, shown)| pin.eq_ignore_ascii_case(shown))
@@ -2246,14 +2309,14 @@ pub fn conform_functional_inputs(component: &mut Component) -> Result<(), String
                 part = descriptor.display_name
             ));
         }
-        // The redrawn placement keeps the text the old one kept.
-        let kept = binding
-            .builtin_functional
-            .as_ref()
-            .and_then(|contract| contract.kept.clone());
+        // The redrawn placement keeps the texts the old one kept.
         let mut redrawn = placed_binding(descriptor, wanted, None);
-        if let Some(contract) = redrawn.builtin_functional.as_mut() {
-            contract.kept = kept;
+        redrawn.model_card.clone_from(&binding.model_card);
+        if let (Some(contract), Some(old)) =
+            (&mut redrawn.builtin_functional, &binding.builtin_functional)
+        {
+            contract.kept.clone_from(&old.kept);
+            contract.card.clone_from(&old.card);
         }
         component.library_cell = Some(redrawn);
     }

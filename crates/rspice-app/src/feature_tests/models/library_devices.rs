@@ -47,6 +47,121 @@ fn said(app: &RSpiceApp) -> Vec<String> {
         .collect()
 }
 
+/// `field` of the part `name` typed as `text`, as the Inspector takes it.
+fn type_into(app: &mut RSpiceApp, name: &str, field: &str, text: &str) {
+    use rspice_app_design::workbench::design::inspector::inline_instance::prepare_field_edit;
+    use rspice_app_workbench::workbench::state::console_views::InlineEditField;
+    let edited = prepare_field_edit(
+        &app.state.design,
+        &app.state.model,
+        &app.state.workbench,
+        &part(app, name),
+        &InlineEditField::Parameter(field.to_owned()),
+        text,
+    )
+    .unwrap_or_else(|refusal| panic!("{field} = {text}: {refusal}"));
+    let schematic = &mut app.state.model.schematic;
+    let held = (schematic.document_mut_for_test().components.iter_mut())
+        .find(|component| component.name == name)
+        .expect("the part is drawn");
+    *held = edited;
+    app.state.sync_active_schematic_to_workspace();
+}
+
+/// The part `name` of the design.
+fn part(app: &RSpiceApp, name: &str) -> rspice_app_state::state::Component {
+    (app.state.model.schematic.document().components.iter())
+        .find(|component| component.name == name)
+        .cloned()
+        .expect("the part is drawn")
+}
+
+/// The line of the deck that places `name`.
+fn line_of(deck: &str, name: &str) -> String {
+    (deck.lines())
+        .find(|line| line.split_whitespace().next() == Some(name))
+        .unwrap_or_else(|| panic!("no line for {name}\n{deck}"))
+        .to_owned()
+}
+
+/// A regulator becomes the project's own device by the name typed in its
+/// Model row: the sheet shows the device's values as the defaults, a value
+/// typed over one goes on the part's line and nothing else does, and an
+/// emptied row makes it the part again. A name that only a `.subckt` has is
+/// no model of it.
+#[test]
+fn a_functional_part_runs_as_the_projects_own_device() {
+    use rspice_app_design::workbench::app::actions::property_edit::authoritative_component_property_sheet;
+    use rspice_app_state::state::{functional_library_binding, functional_part};
+    let mut app = RSpiceApp::test_instance();
+    app.state.open_project_session();
+    let manager = &mut app.state.model.model_library_manager;
+    manager.clear();
+    let text = ".model REG1 RSPICE_FN_LINREG(TYPE=1 VREF=2.5 IOUT=1)\n\
+                .subckt REG2 a b c\nR1 a c 1\n.ends\n";
+    manager
+        .load_library_bytes("regulators.lib", text.as_bytes().to_vec(), None)
+        .expect("the model file reads");
+    let regulator = functional_part("rspice.functional.linear_regulator").expect("the part");
+    let schematic = &mut app.state.model.schematic;
+    let id = schematic
+        .add_library_cell_component(Point::new(0, 0), functional_library_binding(regulator));
+    (schematic.document_mut_for_test().components.iter_mut())
+        .find(|component| component.id == id)
+        .expect("the regulator is placed")
+        .name = "X1".to_owned();
+    app.state.sync_active_schematic_to_workspace();
+    let generic = part(&app, "X1");
+    assert!(line_of(&deck(&app), "X1").ends_with(" RSPICE_FN_LINREG"));
+
+    type_into(&mut app, "X1", "VOUT", "3.3");
+    type_into(&mut app, "X1", "model", "REG1");
+    let device = part(&app, "X1");
+    assert_eq!(
+        (device.value.as_str(), device.params.as_str()),
+        ("REG1", "")
+    );
+    let binding = device.library_cell.as_ref().expect("a placed part");
+    assert_eq!(binding.terminal_order, ["IN", "ADJ", "OUT"]);
+    let registry = &app.state.design.property_registry;
+    let sheet = authoritative_component_property_sheet(registry, &app.state.model, &device)
+        .expect("the sheet reads")
+        .expect("the part has one");
+    let shown = |name: &str| {
+        sheet
+            .get(name)
+            .map(|field| field.default_value.display_string())
+    };
+    assert_eq!(shown("VREF").as_deref(), Some("{2.5}"));
+    assert_eq!(shown("TYPE").as_deref(), Some("Adjustable"));
+    let shipped = deck(&app);
+    assert!(line_of(&shipped, "X1").ends_with(" REG1"), "{shipped}");
+    assert!(app.state.model.finds_functional_device(&device));
+
+    type_into(&mut app, "X1", "VREF", "2.4");
+    assert!(line_of(&deck(&app), "X1").ends_with(" REG1 VREF=2.4"));
+
+    type_into(&mut app, "X1", "model", "REG2");
+    assert!(!app.state.model.finds_functional_device(&part(&app, "X1")));
+    type_into(&mut app, "X1", "model", "");
+    assert_eq!(part(&app, "X1").library_cell, generic.library_cell);
+    assert_eq!(part(&app, "X1").value, generic.value);
+
+    // The file's row places the device, and says what it is.
+    let index = app.state.model.parts_index();
+    let row = index
+        .part_named("regulators", "REG1")
+        .expect("REG1 is listed");
+    assert_eq!(row.kind, regulator.display_name);
+    let manager = &app.state.model.model_library_manager;
+    assert!(row.runs_on(regulator, manager));
+    let placed = row
+        .placement(manager)
+        .expect("a row that places")
+        .expect("a device");
+    assert_eq!(placed.armed_label(), "REG1");
+}
+
 #[test]
 fn a_project_keeps_the_text_of_the_devices_its_drawings_name() {
     let folder = Folder::new();

@@ -20,8 +20,9 @@ impl Component {
     /// The definition the part gives a run to look up among the project's
     /// model files: a built-in device's model, the card a Verilog-A instance
     /// is bound to, or the subcircuit or card a part placed from a model file
-    /// is an instance of. `None` for a part that names none, a schematic or
-    /// Verilog-A cell, and a part that ships with RSpice.
+    /// is an instance of, or the card of the device a functional part is.
+    /// `None` for a part that names none, a schematic or Verilog-A cell, and
+    /// a part that ships with RSpice and is no named device.
     #[must_use]
     pub fn named_definition(&self) -> Option<NamedDefinition> {
         let (name, named_as) = match self.library_cell.as_ref() {
@@ -66,6 +67,9 @@ impl LibraryCellInstance {
     }
 
     fn named_definition(&self) -> Option<(String, NamedAs)> {
+        if let Some(device) = self.functional_device() {
+            return Some((device.to_owned(), NamedAs::Model));
+        }
         if self.is_executable_builtin() {
             return None;
         }

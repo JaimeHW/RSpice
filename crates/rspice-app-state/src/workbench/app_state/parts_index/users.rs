@@ -18,6 +18,8 @@ pub struct PartUser {
     /// Its identity in its drawing.
     pub id: u64,
     pub kind: ComponentType,
+    /// Whether it is a functional part, which may be a named device.
+    pub on_a_part: bool,
     pub drawn_in: Arc<DrawnIn>,
 }
 
@@ -40,6 +42,8 @@ impl PartUser {
             name: component.name.clone(),
             id: component.id,
             kind: component.kind,
+            on_a_part: (component.library_cell.as_ref())
+                .is_some_and(|binding| binding.is_builtin_functional()),
             drawn_in: Arc::clone(drawn_in),
         }
     }
@@ -55,10 +59,11 @@ impl PartUser {
     }
 
     /// Whether it names the model it runs, so it can be given another. A
-    /// placed cell runs what its symbol was made for.
+    /// placed cell runs what its symbol was made for, unless it is a
+    /// functional part.
     #[must_use]
     pub fn takes_a_model(&self) -> bool {
-        self.kind != ComponentType::CellInstance
+        self.kind != ComponentType::CellInstance || self.on_a_part
     }
 }
 
@@ -118,6 +123,10 @@ impl BuiltInPlacements {
             let Some(binding) = component.library_cell.as_ref() else {
                 continue;
             };
+            // A named device's placements are the device's users.
+            if binding.functional_device().is_some() {
+                continue;
+            }
             let users = if let Some(contract) = &binding.builtin_functional {
                 (placed.functional).entry(contract.subcircuit.to_ascii_uppercase())
             } else if let Some(contract) = &binding.generated_veriloga {

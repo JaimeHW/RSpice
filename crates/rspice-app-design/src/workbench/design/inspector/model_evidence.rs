@@ -169,7 +169,21 @@ pub fn component_model_evidence(model: &Model, component: &Component) -> Compone
         }
         if binding.is_builtin_functional() {
             return match crate::state::validate_builtin_functional_binding(binding) {
-                Ok(descriptor) => ComponentModelEvidence::resolved(descriptor.display_name),
+                Ok(descriptor) => match binding.functional_device() {
+                    None => ComponentModelEvidence::resolved(descriptor.display_name),
+                    Some(device) if model.finds_functional_device(component) => {
+                        ComponentModelEvidence::resolved(device)
+                    }
+                    Some(device) => ComponentModelEvidence::failed(
+                        device,
+                        Problem::Failure,
+                        format!(
+                            "No {} called {device} is in the project's model files or the RSpice \
+                             library.",
+                            descriptor.display_name
+                        ),
+                    ),
+                },
                 Err(error) => ComponentModelEvidence::failed(
                     binding.master_name(),
                     Problem::Failure,

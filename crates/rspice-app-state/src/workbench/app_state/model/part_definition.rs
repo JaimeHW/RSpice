@@ -279,6 +279,40 @@ impl Model {
         })
     }
 
+    /// The card of `component`, a functional part that is a named device, as
+    /// the project defines it, when a run of the open test reads one of the
+    /// project's own. None when the run reads the card the placement keeps.
+    #[must_use]
+    pub fn project_card(&self, component: &Component) -> Option<String> {
+        let binding = component.library_cell.as_ref()?;
+        binding.functional_device()?;
+        let definition = self.part_definition(component)?;
+        let library = self
+            .model_library_manager
+            .library_found(&definition.lookup)?;
+        let index = self.parts_index();
+        let text = (index.part_named(&library.name, &definition.name)?.text).clone()?;
+        let part = &binding.builtin_functional.as_ref()?.stable_id;
+        crate::state::part_of_card(&text)
+            .is_some_and(|of| of.stable_id == *part)
+            .then_some(text)
+    }
+
+    /// Whether anything a run reads defines the device `component`, a
+    /// functional part, names: the project, or the card it keeps.
+    #[must_use]
+    pub fn finds_functional_device(&self, component: &Component) -> bool {
+        let Some(definition) = self.part_definition(component) else {
+            return false;
+        };
+        match definition.lookup.found {
+            Some(ModelSource::RSpiceLibrary) | None => (component.library_cell.as_ref())
+                .and_then(LibraryCellInstance::device_card)
+                .is_some_and(|card| !card.version.is_empty()),
+            Some(_) => self.project_card(component).is_some(),
+        }
+    }
+
     /// The subcircuit `definition` is, when a run finds it as one.
     #[must_use]
     pub fn subcircuit_defining(

@@ -243,6 +243,44 @@ fn a_placement_runs_the_text_it_keeps_when_the_part_changed_its_pins_and_paramet
     assert!((new - 0.5).abs() < 1e-3, "{new}");
 }
 
+/// A regulator that is a named device runs by the card it keeps, with a value
+/// of its own over the card's, and only what the placement sets is on its
+/// line.
+#[test]
+fn a_placed_device_runs_by_the_card_it_keeps() {
+    use rspice_design::schematic::component::KeptPartText;
+    use rspice_design::schematic::functional_catalog::placed_device;
+    let regulator = functional_part("rspice.functional.linear_regulator").expect("the part");
+    let card = KeptPartText {
+        text: ".model REG1 RSPICE_FN_LINREG(TYPE=1 VREF=2.5\n+ IOUT=1)\n".to_owned(),
+        version: "0.0.9".to_owned(),
+    };
+    let mut bench = Bench::default();
+    bench.primitive(ComponentType::VoltageSource, "V1", "12", &["in", "0"]);
+    bench.primitive(ComponentType::Resistor, "R1", "100", &["a", "0"]);
+    bench.primitive(ComponentType::Resistor, "R2", "100", &["b", "0"]);
+    for (name, params, out) in [("X1", "", "a"), ("X2", "VREF=3", "b")] {
+        let binding = placed_device(regulator, "REG1", card.clone()).expect("the device");
+        let mut component =
+            Component::new(bench.next_id, ComponentType::CellInstance, bench.origin())
+                .with_library_cell(binding);
+        component.name = name.to_owned();
+        component.params = params.to_owned();
+        bench.place(component, &["in", "0", out]);
+    }
+    let text = bench.text();
+    assert_eq!(text.matches("\n.model REG1_").count(), 1, "{text}");
+    let line = bench.card("X2");
+    assert!(
+        line.ends_with(" VREF=3") && line.contains(" REG1_"),
+        "{line}"
+    );
+    let [a, b] = bench.operating_points(&["a", "b"])[..] else {
+        unreachable!()
+    };
+    assert!((a - 2.5).abs() < 0.05 && (b - 3.0).abs() < 0.05, "{a} {b}");
+}
+
 #[test]
 fn a_placed_open_collector_comparator_releases_its_output_to_the_pull_up() {
     // The selector's label reaches the subcircuit as its value: an open

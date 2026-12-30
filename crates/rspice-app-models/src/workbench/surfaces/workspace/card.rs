@@ -330,6 +330,12 @@ pub(crate) fn parameter_rows(card: &ReadCard, subcircuit: bool) -> Vec<Parameter
             })
             .collect();
     }
+    if let Some(part) = (card.spice_type.as_deref()).and_then(|kind| {
+        (crate::state::functional_parts().iter())
+            .find(|part| part.subcircuit.eq_ignore_ascii_case(kind))
+    }) {
+        return part_rows(card, part, problem_at);
+    }
     let reference = card
         .spice_type
         .as_deref()
@@ -385,6 +391,79 @@ pub(crate) fn parameter_rows(card: &ReadCard, subcircuit: bool) -> Vec<Parameter
     rows
 }
 
+/// The rows for `card`, a card of the functional part `part`: the settings
+/// the part reads, those the card gives first, then the names the part has no
+/// setting for.
+fn part_rows(
+    card: &ReadCard,
+    part: &crate::state::FunctionalPartDescriptor,
+    problem_at: impl Fn(&Written) -> Option<String>,
+) -> Vec<ParameterRow> {
+    let written_as =
+        |name: &str| (card.written.iter()).find(|written| written.name.eq_ignore_ascii_case(name));
+    // What a selector holds, by its label.
+    let held = |name: &str| {
+        let setting = (part.parameters.iter()).find(|setting| setting.name == name)?;
+        let Some(written) = written_as(name) else {
+            return Some(setting.default);
+        };
+        (setting.choices.iter())
+            .find(|choice| choice.value == written.text)
+            .map(|choice| choice.label)
+    };
+    let mut rows = Vec::new();
+    for setting in part.parameters {
+        let written = written_as(setting.name);
+        let read = setting.shown_when.is_none_or(|(selector, labels)| {
+            held(selector).is_none_or(|label| labels.contains(&label))
+        });
+        if written.is_none() && !read {
+            continue;
+        }
+        let choice = Some(setting.name)
+            .filter(|_| !setting.choices.is_empty())
+            .and_then(held);
+        rows.push(ParameterRow {
+            name: setting.name.to_owned(),
+            value: written.map(shown_value),
+            default: Some(
+                (setting.choices.iter())
+                    .find(|choice| choice.label == setting.default)
+                    .map_or(setting.default, |choice| choice.value)
+                    .to_owned(),
+            ),
+            unit: setting.unit.to_owned(),
+            meaning: match choice {
+                Some(choice) => format!("{}: {choice}", setting.label),
+                None => setting.label.to_owned(),
+            },
+            governs: Governs::Subcircuit,
+            written: written.cloned(),
+            unread: false,
+            problem: written.and_then(&problem_at),
+        });
+    }
+    for written in &card.written {
+        let known = |name: &str| name.eq_ignore_ascii_case(&written.name);
+        if part.parameters.iter().any(|setting| known(setting.name)) {
+            continue;
+        }
+        rows.push(ParameterRow {
+            name: written.name.to_ascii_uppercase(),
+            value: Some(shown_value(written)),
+            default: None,
+            unit: String::new(),
+            meaning: format!("The {} has no such setting.", part.display_name),
+            governs: Governs::Unread,
+            written: Some(written.clone()),
+            unread: true,
+            problem: problem_at(written),
+        });
+    }
+    rows.sort_by_key(|row| (row.governs, row.written.is_none()));
+    rows
+}
+
 /// A written value as the table shows it: a number in engineering
 /// notation, anything else as written.
 fn shown_value(written: &Written) -> String {
@@ -417,6 +496,36 @@ mod tests {
         assert_eq!(read_number("4n"), Some(4e-9));
         assert_eq!(read_number("1meg"), Some(1e6));
         assert_eq!(read_number("2.5.2n"), None);
+    }
+
+    /// A card of a functional part lists the part's settings: those it gives
+    /// first, those its type reads after them, and what the part does not
+    /// have last.
+    #[test]
+    fn a_functional_parts_card_lists_the_settings_the_part_reads() {
+        let text = ".model REG1 RSPICE_FN_LINREG(TYPE=1 VREF=1.25 VFOO=2)";
+        let rows = parameter_rows(&read_card(text, false), false);
+        let row = |name: &str| rows.iter().find(|row| row.name == name);
+        assert_eq!(rows[0].name, "TYPE");
+        assert!(
+            rows[0].meaning.ends_with(": Adjustable"),
+            "{}",
+            rows[0].meaning
+        );
+        assert_eq!(
+            row("VREF").and_then(|row| row.value.as_deref()),
+            Some("1.25")
+        );
+        assert_eq!(row("VREF").map(|row| row.unit.as_str()), Some("V"));
+        assert!(row("BW").is_some_and(|row| row.value.is_none() && row.default.is_some()));
+        assert!(
+            row("VOUT").is_none(),
+            "an adjustable regulator reads no VOUT"
+        );
+        assert!(
+            rows.last()
+                .is_some_and(|row| row.name == "VFOO" && row.unread)
+        );
     }
 
     #[test]

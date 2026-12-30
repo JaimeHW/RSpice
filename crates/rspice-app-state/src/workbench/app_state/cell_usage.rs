@@ -319,17 +319,46 @@ impl Model {
     /// changing nothing, when any of them keeps text with other pins than
     /// this build's part: that placement is placed anew and rewired.
     pub fn update_functional_part(&mut self, subcircuit: &str) -> Result<usize, String> {
-        use rspice_design::schematic::functional_catalog::{older_kept_text, updated_to_library};
+        use rspice_design::schematic::functional_catalog::{functional_parts, older_kept_text};
+        let part = (functional_parts().iter())
+            .find(|part| part.subcircuit.eq_ignore_ascii_case(subcircuit))
+            .map_or(subcircuit, |part| part.display_name);
+        self.update_placements(subcircuit, part, |binding| {
+            older_kept_text(binding).is_some()
+        })
+    }
+
+    /// Give every placement of the named device `name`, which runs on a
+    /// functional part, that keeps an older card the one this build ships, as
+    /// one step of the project's history, as [`Self::update_functional_part`]
+    /// does for a part.
+    pub fn update_functional_device(&mut self, name: &str) -> Result<usize, String> {
+        use rspice_design::schematic::functional_catalog::{older_card, part_of_card};
+        let Some(part) = rspice_core::builtin_lib::parts::named_part(name)
+            .and_then(|device| part_of_card(device.text))
+        else {
+            return Err(format!("The RSpice library has no {name}."));
+        };
+        self.update_placements(part.subcircuit, name, |binding| {
+            (binding.functional_device()).is_some_and(|device| device.eq_ignore_ascii_case(name))
+                && older_card(binding).is_some()
+        })
+    }
+
+    /// Give each placement of the functional part `subcircuit` that `older`
+    /// picks this build's texts, as one step called after `called`.
+    fn update_placements(
+        &mut self,
+        subcircuit: &str,
+        called: &str,
+        older: impl Fn(&crate::state::LibraryCellInstance) -> bool,
+    ) -> Result<usize, String> {
+        use rspice_design::schematic::functional_catalog::updated_to_library;
         let mut edits: Vec<(CellViewRef, Vec<(Component, Component)>)> = Vec::new();
         for usage in self.cell_instances("rspice", subcircuit, Some("functional")) {
             let Some(component) = self
                 .component_drawn_in(&usage.schematic, usage.component_id)
-                .filter(|component| {
-                    component
-                        .library_cell
-                        .as_ref()
-                        .is_some_and(|binding| older_kept_text(binding).is_some())
-                })
+                .filter(|component| component.library_cell.as_ref().is_some_and(&older))
             else {
                 continue;
             };
@@ -346,11 +375,7 @@ impl Model {
         if edits.is_empty() {
             return Ok(0);
         }
-        let part = rspice_design::schematic::functional_catalog::functional_parts()
-            .iter()
-            .find(|part| part.subcircuit.eq_ignore_ascii_case(subcircuit))
-            .map_or(subcircuit, |part| part.display_name);
-        self.replace_components_across_cell_views(&edits, &format!("Update {part}"))
+        self.replace_components_across_cell_views(&edits, &format!("Update {called}"))
     }
 
     /// The drawing of `cell_view`, when the project has it: read from the

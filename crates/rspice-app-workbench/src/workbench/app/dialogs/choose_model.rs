@@ -16,8 +16,8 @@ use egui::{Context, Ui, vec2};
 
 use rspice_app_state::workbench::app_state::parts_index::{Catalog, PartQuery, PartRow, SourceKey};
 
-use crate::state::ComponentType;
 use crate::state::model_library::ModelLibraryManager;
+use crate::state::{ComponentType, FunctionalPartDescriptor};
 use crate::ui::widgets::table::TableState;
 use crate::ui::widgets::{
     Button, Dialog, DialogChoice, DialogHintTone, DialogInitialFocus, DialogSize, PageBar,
@@ -69,6 +69,8 @@ struct Target {
     named: String,
     /// The kinds the parts are of: a model fits when it fits every one.
     kinds: Vec<ComponentType>,
+    /// The functional part they are placements of, whose devices fit them.
+    functional: Option<&'static FunctionalPartDescriptor>,
     /// The model the parts name now, where they agree, with the file it
     /// was bound from where it was bound from one.
     current: Option<(String, Option<String>)>,
@@ -102,6 +104,7 @@ impl ChooseModelState {
             target: Some(Target {
                 named: named.to_owned(),
                 kinds: vec![kind],
+                functional: None,
                 current: model.map(|model| (model, library)),
                 sizes: Vec::new(),
             }),
@@ -116,6 +119,18 @@ impl ChooseModelState {
         kinds.dedup();
         if let Some(target) = &mut self.target {
             target.kinds = kinds;
+        }
+    }
+
+    /// Say that the parts are all placements of `part`: the devices that run
+    /// on it are listed.
+    pub fn of_functional_part(&mut self, part: Option<&'static FunctionalPartDescriptor>) {
+        if let Some(target) = &mut self.target {
+            let named = |part: Option<&FunctionalPartDescriptor>| part.map(|part| part.stable_id);
+            if named(target.functional) != named(part) {
+                target.functional = part;
+                (self.listed, self.seeded) = (None, false);
+            }
         }
     }
 
@@ -160,7 +175,10 @@ pub enum ChooseModelResult {
 impl Target {
     /// Whether every one of the parts can take `part` as its model.
     fn takes(&self, part: &PartRow, manager: &ModelLibraryManager) -> bool {
-        self.kinds.iter().all(|kind| part.fits(*kind, manager))
+        match self.functional {
+            Some(functional) => part.runs_on(functional, manager),
+            None => self.kinds.iter().all(|kind| part.fits(*kind, manager)),
+        }
     }
 }
 
@@ -500,8 +518,9 @@ fn empty(
     clear: &mut bool,
 ) {
     let typed = filter.trim();
-    let device = in_a_sentence(rspice_design::schematic::component_palette::primitive_name(
-        target.kinds[0],
+    let device = in_a_sentence(target.functional.map_or_else(
+        || rspice_design::schematic::component_palette::primitive_name(target.kinds[0]),
+        |part| part.display_name,
     ));
     let article = rspice_design::schematic::component_palette::indefinite_article(&device);
     let (title, words) = if any {
@@ -592,6 +611,7 @@ mod tests {
         let target = Target {
             named: "D1".to_owned(),
             kinds: vec![ComponentType::Diode],
+            functional: None,
             current: None,
             sizes: Vec::new(),
         };

@@ -1062,8 +1062,8 @@ impl<'a> NetlistGenerator<'a> {
         instance_name: &str,
     ) -> Option<String> {
         use rspice_design::schematic::functional_catalog::{
-            deck_subcircuit, functional_card_nodes, functional_card_parameters, grounded_inputs,
-            validate_builtin_functional_binding,
+            deck_device, deck_subcircuit, functional_card_nodes, functional_card_parameters,
+            grounded_inputs, validate_builtin_functional_binding,
         };
         let descriptor = match validate_builtin_functional_binding(binding) {
             Ok(descriptor) => descriptor,
@@ -1114,9 +1114,48 @@ impl<'a> NetlistGenerator<'a> {
         };
         // A placement that keeps older text than this build's library writes
         // runs that text, defined in the deck under a name of its own.
-        let (subcircuit, block) = deck_subcircuit(descriptor, binding, &component.params);
+        let (mut subcircuit, block) = deck_subcircuit(descriptor, binding, &component.params);
         if let Some(block) = block {
             self.kept_parts.entry(subcircuit.clone()).or_insert(block);
+        }
+        if let Some(name) = binding.functional_device() {
+            let named = rspice_design::parameters::parse_params_string(&component.params)
+                .remove("model_library")
+                .filter(|library| !library.trim().is_empty());
+            let files = self.source_data.model_definitions;
+            let of_a_file =
+                files.is_some_and(|files| files.has_card(name, named.as_deref().map(str::trim)));
+            // The deck gives the name to one thing. Where that is another
+            // than the device's card, the card goes in under its own name.
+            let taken = files.is_some_and(|files| {
+                files.has_card(name, None)
+                    || files
+                        .subcircuit_names()
+                        .contains(&name.to_ascii_lowercase())
+            }) || (self.masters.as_ref())
+                .is_some_and(|masters| masters.names_one(name));
+            let ships = rspice_core::builtin_lib::parts::named_part(name).is_some();
+            if of_a_file {
+                name.clone_into(&mut subcircuit);
+            } else if ships && binding.device_card().is_none() {
+                self.refuse(
+                    component,
+                    format!(
+                        "{} is {} {}, and the RSpice library's {name} is not one.",
+                        component.name,
+                        rspice_design::schematic::component_palette::indefinite_article(
+                            descriptor.display_name
+                        ),
+                        descriptor.display_name
+                    ),
+                );
+                return None;
+            } else if let Some((device, card)) = deck_device(binding, &subcircuit, taken) {
+                if let Some(card) = card {
+                    self.kept_parts.entry(device.clone()).or_insert(card);
+                }
+                subcircuit = device;
+            }
         }
         if let Some(source) = component.ground_source_name()
             && !grounded.is_empty()

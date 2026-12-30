@@ -400,7 +400,12 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
     if let Some(not_yet) = not_yet.as_deref() {
         facts.push(Fact::new("In the project", not_yet));
     }
+    let on_a_part = part.form == PartForm::Card
+        && (part.text.as_deref()).is_some_and(|text| crate::state::part_of_card(text).is_some());
     let instead = |held: &str| {
+        if on_a_part {
+            return format!("A run uses the copy in {held}.");
+        }
         format!(
             "A run uses the copy in {held}. A part placed from here names this copy, and a run \
              then uses it for every {} that names no file.",
@@ -468,14 +473,17 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
         .iter()
         .filter(|row| row.written.is_some())
         .count();
-    // A part that takes no parameters has no Parameters view.
+    // A part that takes no parameters has no Parameters view, and no bench
+    // draws the curves of a device that runs on a functional part.
     let views: &[DetailTab] = if parameters.is_empty() {
         &[DetailTab::Curves, DetailTab::Text]
+    } else if on_a_part {
+        &[DetailTab::Parameters, DetailTab::Text]
     } else {
         &[DetailTab::Curves, DetailTab::Parameters, DetailTab::Text]
     };
     if !views.contains(&cx.state.workspace.tab) {
-        cx.state.workspace.tab = DetailTab::Curves;
+        cx.state.workspace.tab = views[0];
     }
     let tabs = views
         .iter()
