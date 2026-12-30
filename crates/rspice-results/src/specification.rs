@@ -5,7 +5,9 @@ use std::collections::{HashMap, HashSet};
 mod prepared;
 pub use prepared::{PreparedSpecification, PreparedSpecificationPolicy};
 
-use crate::provenance::AnalysisResultPvtPoint;
+use crate::analysis_result::AnalysisResult;
+use crate::provenance::{AnalysisResultProvenance, AnalysisResultPvtPoint};
+use crate::waveform::RetainedWaveform;
 use rspice_vocabulary::product::{
     AnalysisInstanceId, ContentDigest, SavedOutputId, SimulationPlanId, SpecificationId,
 };
@@ -21,7 +23,9 @@ use rspice_vocabulary::text_validation::{
 /// scope is part of the requirement rather than a view filter over it. A
 /// narrowed scope admits nothing that the executor could not attribute to a
 /// point: an unattributed measurement is not proof about a corner, and
-/// answering with it would make the limit pass on a fiction.
+/// answering with it would make the limit pass on a fiction. The one result
+/// of a run without points is solved at the test's own conditions, which are
+/// the nominal ones ([`Self::admits_analysis`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SpecPointScope {
@@ -57,6 +61,31 @@ impl SpecPointScope {
                     }) || corner.eq_ignore_ascii_case(point.sections())
                 })
             }),
+        }
+    }
+
+    /// Whether a solve made at `point`, or at the test's own conditions where
+    /// it names none, answers this scope.
+    #[must_use]
+    pub(crate) fn admits_solve(&self, point: Option<&AnalysisResultPvtPoint>) -> bool {
+        self.admits(point) || (point.is_none() && *self == Self::Nominal)
+    }
+
+    /// Whether what `analysis` gave answers this scope. One point of a deck's
+    /// own sweep or study, and a family of points solved in one analysis, are
+    /// not the nominal one, though neither names a point of the run set.
+    #[must_use]
+    pub fn admits_analysis<W: AsRef<RetainedWaveform>>(
+        &self,
+        analysis: &AnalysisResult<W>,
+    ) -> bool {
+        let point = analysis
+            .provenance()
+            .and_then(AnalysisResultProvenance::pvt_point);
+        if analysis.family_member().is_some() || analysis.family_metadata.is_some() {
+            self.admits(point)
+        } else {
+            self.admits_solve(point)
         }
     }
 

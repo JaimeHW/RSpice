@@ -1451,24 +1451,25 @@ fn coverage_counts_only_the_points_inside_the_specification_scope() {
     assert_eq!(slow.value, 10.5, "the worst of the two SS points");
 }
 
-/// A result the executor could not attribute is not proof about a corner. It
-/// still answers an unscoped limit, because that limit asked about every point
-/// the dataset holds.
+/// A run's only result, with no point of its own, is not proof about a
+/// corner. It answers a limit on the nominal point, whose conditions it was
+/// solved at, and an unscoped one, which asked about every point the dataset
+/// holds.
 #[test]
-fn an_unattributed_measurement_never_answers_a_narrowed_specification() {
+fn a_run_of_one_point_answers_for_the_nominal_point_and_for_no_corner() {
     let mut run = SimulationRun::new(1);
     run.add_analysis(attributed(
         AnalysisResult::new(1, AnalysisType::Transient, "TRAN")
             .with_measurements(vec![rspice_core::MeasureResult::success("gain", 4.0)]),
     ));
 
-    assert_eq!(
+    assert!(
         judged(
             &run,
             &scoped("gain", Some(10.0), crate::state::SpecPointScope::Nominal),
-        ),
-        None,
-        "an unattributed result must not be read as the nominal point"
+        )
+        .is_some(),
+        "the only point of a run is the nominal one"
     );
     assert_eq!(
         judged(

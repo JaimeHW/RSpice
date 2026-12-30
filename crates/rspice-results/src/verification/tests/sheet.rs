@@ -418,6 +418,55 @@ fn a_point_outside_the_scope_is_excluded_never_failed() {
     assert_eq!(sheet.rows[0].status, Some(RowStatus::Pass));
 }
 
+/// A single run is solved at the test's own conditions, so it answers a
+/// limit on the nominal point; a run whose corners leave that point out does
+/// not.
+#[test]
+fn a_limit_on_the_nominal_point_is_judged_in_a_run_of_one_point() {
+    let mut nominal_only = entry("vout", Some(0.3), None, "V");
+    nominal_only.scope = SpecPointScope::Nominal;
+    let specifications = vec![PreparedSpecification::new(nominal_only).expect("a valid limit")];
+    let policy = SpecificationPolicy::default();
+    let judged = |point: Option<AnalysisResultPvtPoint>| {
+        let run = history(vec![measured(
+            AnalysisType::DcOp,
+            point,
+            &[("vout", 0.7746)],
+        )]);
+        let sheet = build(&specifications, &policy, &run, None);
+        assert_rows_agree(&sheet, &specifications, &policy, &run);
+        (cell_statuses(&sheet, 0), sheet.rows[0].status)
+    };
+    assert_eq!(
+        judged(None),
+        (vec![CellStatus::Pass], Some(RowStatus::Pass))
+    );
+    assert_eq!(
+        judged(Some(at("TT", 1.8, 27.0, true))),
+        (vec![CellStatus::Pass], Some(RowStatus::Pass))
+    );
+    let (cells, row) = judged(Some(at("SS", 1.62, 125.0, false)));
+    assert_eq!(cells, [CellStatus::Excluded]);
+    assert_ne!(row, Some(RowStatus::Pass));
+
+    // A point of the deck's own `.STEP` names no point of the run set either,
+    // and is not the nominal one.
+    let step = crate::provenance::AnalysisResultFamilyMember::StepPoint {
+        index: 0,
+        coordinate: vec![crate::provenance::AnalysisResultStepCoordinate {
+            name: "r".into(),
+            value: 1000.0,
+            unit: String::new(),
+        }],
+    };
+    let run = history(vec![
+        measured(AnalysisType::DcOp, None, &[("vout", 0.7746)])
+            .with_provenance(provenance(None).with_family_member(Some(step)).unwrap()),
+    ]);
+    let sheet = build(&specifications, &policy, &run, None);
+    assert_eq!(cell_statuses(&sheet, 0), [CellStatus::Excluded]);
+}
+
 #[test]
 fn a_guard_band_turns_a_narrow_pass_into_a_fail() {
     let gain = entry("gain", Some(40.0), None, "dB");

@@ -491,11 +491,7 @@ fn applicable_requirements<W: AsRef<RetainedWaveform>>(
         if !names.insert(entry.measurement.to_ascii_lowercase()) {
             return Err(format!("duplicate measurement '{}'", entry.measurement));
         }
-        if entry.scope.admits(
-            analysis
-                .provenance()
-                .and_then(|provenance| provenance.pvt_point()),
-        ) {
+        if entry.scope.admits_analysis(analysis) {
             applicable.push(spec);
         }
     }

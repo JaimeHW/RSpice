@@ -272,21 +272,16 @@ impl PreparedSpecification {
         analysis: &AnalysisResult<W>,
     ) -> bool {
         analysis.provenance().is_some_and(|provenance| {
-            self.admits(
-                provenance.authored_source_instance_id(),
-                provenance.pvt_point(),
-            )
+            self.entry().scope.admits_analysis(analysis)
+                && self.is_read_from(provenance.authored_source_instance_id())
         })
     }
 
-    /// Whether a solve of the test's `analysis` at `point` is evidence for
-    /// the requirement.
-    fn admits(&self, analysis: AnalysisInstanceId, point: Option<&AnalysisResultPvtPoint>) -> bool {
-        self.entry().scope.admits(point)
-            && self
-                .definition()
-                .and_then(|definition| definition.producing_analysis)
-                .is_none_or(|expected| expected == analysis)
+    /// Whether the requirement reads the test's `analysis`.
+    fn is_read_from(&self, analysis: AnalysisInstanceId) -> bool {
+        self.definition()
+            .and_then(|definition| definition.producing_analysis)
+            .is_none_or(|expected| expected == analysis)
     }
 
     pub fn guard_band(&self) -> f64 {
@@ -536,7 +531,10 @@ pub(crate) fn candidates_for<'a, W: AsRef<RetainedWaveform> + 'a>(
     let unrun = unrun
         .iter()
         .enumerate()
-        .filter(|(_, solve)| specification.admits(solve.analysis, solve.pvt_point))
+        .filter(|(_, solve)| {
+            specification.entry().scope.admits_solve(solve.pvt_point)
+                && specification.is_read_from(solve.analysis)
+        })
         .collect::<Vec<_>>();
     if unrun.is_empty() && evidence.iter().all(|given| !given.is_empty()) {
         return evidence.into_iter().flatten().collect();

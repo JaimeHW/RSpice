@@ -473,13 +473,10 @@ fn row<W: AsRef<RetainedWaveform>>(
             let solved = points.analyses_at(point);
             let admitted = solved
                 .iter()
-                .map(|position| {
-                    analyses[*position]
-                        .provenance()
-                        .and_then(|provenance| provenance.pvt_point())
-                })
-                .chain(points.unrun_at(point).map(|solve| unrun[solve].pvt_point))
-                .any(|record| entry.scope.admits(record));
+                .any(|position| entry.scope.admits_analysis(analyses[*position]))
+                || points
+                    .unrun_at(point)
+                    .any(|solve| entry.scope.admits_solve(unrun[solve].pvt_point));
             return Cell {
                 status: match (admitted, solved.is_empty()) {
                     (false, _) => CellStatus::Excluded,
