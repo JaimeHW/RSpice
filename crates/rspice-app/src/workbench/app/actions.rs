@@ -28,8 +28,9 @@ use rspice_app_workbench::workbench::app_state::session::shortcuts::{
 };
 use rspice_app_workbench::workbench::framework::command_registry::ids;
 use rspice_app_workbench::workbench::framework::system_clipboard;
-use rspice_app_workbench::workbench::text_editor::virtual_text_editor::paste_refused_text;
+use rspice_app_workbench::workbench::text_editor::text_editor_commands::has_search;
 use rspice_app_workbench::workbench::text_editor::virtual_text_editor::find_field_id;
+use rspice_app_workbench::workbench::text_editor::virtual_text_editor::paste_refused_text;
 use rspice_ui_kit::input::{CommandKeys, command_keys_claimed, paste_was_requested};
 
 fn shortcut_dispatch_blocked(state: &AppState, ctx: &Context) -> bool {
@@ -94,9 +95,10 @@ fn key_focus(
     }
 }
 
-/// Whether the search field of a source editor's find bar leaves the key of
-/// `command` to it: the editor's own keys act on its text, and only those
-/// that step through the matches act from the field too.
+/// Whether the search field of a source editor's find bar, or whatever else
+/// has the keyboard beside the editor, leaves the key of `command` to it: the
+/// editor's own keys act on its text, and only those that step through the
+/// matches act from elsewhere too.
 fn search_field_leaves(command: CommandKey) -> bool {
     CommandRegistry.context(command) != Some(ShortcutContext::SourceEditor)
         || SourceCommand::from_key(command).is_some_and(SourceCommand::steps_through_matches)
@@ -171,6 +173,10 @@ impl RSpiceApp {
         let has_focus = |id| ctx.memory(|memory| memory.has_focus(id));
         let search_focus = editor.is_some_and(|editor| has_focus(find_field_id(editor)));
         let source_editor_focus = search_focus || editor.is_some_and(has_focus);
+        // A search that stands in the page's text is stepped through from
+        // wherever the keyboard is, as in other editors.
+        let steps_a_search =
+            !source_editor_focus && editor.is_some_and(|editor| has_search(ctx, editor));
         let focus = key_focus(&self.state, ctx, canvas_focus, source_editor_focus);
         let mut snapshot = ctx.input(|input| ShortcutInputSnapshot::from_input_state(input, focus));
         // Text selected in a readout is what Copy and Cut take, and a Paste
@@ -195,7 +201,7 @@ impl RSpiceApp {
             workspace,
             active_view,
             canvas_focus,
-            source_editor_focus,
+            source_editor_focus: source_editor_focus || steps_a_search,
         };
         let ends_full_screen = self.escape_ends_full_screen(ctx);
         let mut resolver = std::mem::take(&mut self.state.shortcut_resolver);
@@ -210,7 +216,7 @@ impl RSpiceApp {
                 self.command_key_answers(command)
                     && (!plot || self.plot_takes(command))
                     && !(ends_full_screen && command == ids::CANCEL)
-                    && (!search_focus || search_field_leaves(command))
+                    && (!(search_focus || steps_a_search) || search_field_leaves(command))
             },
         );
         self.state.shortcut_resolver = resolver;

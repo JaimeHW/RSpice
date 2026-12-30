@@ -231,6 +231,12 @@ impl FindBar {
         }
     }
 
+    /// Whether there is a search to step through, with the bar open or
+    /// closed.
+    pub(super) fn has_search(&self) -> bool {
+        !self.query.is_empty()
+    }
+
     /// The matches, as character ranges in text order.
     pub(super) fn matches(&self) -> &[Range<usize>] {
         if self.open { &self.found.chars } else { &[] }

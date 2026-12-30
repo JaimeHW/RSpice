@@ -19,12 +19,14 @@ pub mod veriloga_blocks;
 pub mod veriloga_syntax;
 
 /// Whether an editor's own history, as it was last drawn, has a step to
-/// undo and one to redo, and whether any of its text was selected.
+/// undo and one to redo, whether any of its text was selected, and whether
+/// its find bar has a search, open or closed.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct HistorySteps {
     undo: bool,
     redo: bool,
     selection: bool,
+    search: bool,
 }
 
 fn history_steps_id(editor_id: Id) -> Id {
@@ -33,11 +35,12 @@ fn history_steps_id(editor_id: Id) -> Id {
 
 /// Record whether the history of the editor `editor_id`, drawn this frame
 /// over `model`, has a step to undo and one to redo, and whether text is
-/// selected in it, for the page that puts it in front.
+/// selected in it and it has a `search`, for the page that puts it in front.
 pub(crate) fn publish_history_steps(
     ctx: &egui::Context,
     editor_id: Id,
     model: &super::text_document_model::TextDocumentModel,
+    search: bool,
 ) {
     let steps = HistorySteps {
         undo: model.can_undo(),
@@ -46,8 +49,17 @@ pub(crate) fn publish_history_steps(
             .selections()
             .iter()
             .any(|selection| !selection.range().is_empty()),
+        search,
     };
     ctx.data_mut(|data| data.insert_temp(history_steps_id(editor_id), steps));
+}
+
+/// Whether the editor `editor_id` had a search when it was last drawn, whose
+/// matches the keys that step through them go to.
+#[must_use]
+pub fn has_search(ctx: &egui::Context, editor_id: Id) -> bool {
+    ctx.data(|data| data.get_temp::<HistorySteps>(history_steps_id(editor_id)))
+        .is_some_and(|steps| steps.search)
 }
 
 /// `editor` as Edit > Undo and Redo address it: with a step to undo or to

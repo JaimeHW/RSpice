@@ -1564,6 +1564,7 @@ pub fn show_virtual_text_editor(
         ui.ctx(),
         editor_id,
         &session.model,
+        session.find.has_search(),
     );
     let find_in_files = session.find.take_files_request();
     ui.ctx()

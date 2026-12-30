@@ -348,6 +348,52 @@ fn edit_toggle_line_comment_comments_the_caret_line_and_source_items_hide_elsewh
         "and Shift+F3 in the text went back to the one before"
     );
 
+    // With the keyboard nowhere, the same keys step through the search that
+    // stands; the editor's other keys are still not its own then.
+    ctx.memory_mut(|memory| memory.surrender_focus(editor));
+    frame(&ctx, &mut app, DESKTOP);
+    let text = root_text(&app, bundle_id);
+    stroke(
+        &ctx,
+        &mut app,
+        egui::Key::D,
+        egui::Modifiers::CTRL | egui::Modifiers::COMMAND,
+    );
+    assert_eq!(root_text(&app, bundle_id), text, "Ctrl+D beside the text");
+    stroke(&ctx, &mut app, egui::Key::F3, egui::Modifiers::NONE);
+    assert_eq!(selected(&app), second, "F3 beside the text");
+
+    // Chosen in the menu, the command leaves the keyboard where it was.
+    ctx.memory_mut(|memory| memory.request_focus(editor));
+    let mut output = frame(&ctx, &mut app, DESKTOP);
+    let next = SourceCommand::FindNextInCode.declared_spec().label;
+    for label in ["Edit", next] {
+        let (at, enabled) = menu_item(&output, label).expect(label);
+        assert!(enabled, "{label}");
+        press(&ctx, &mut app, at.center(), egui::PointerButton::Primary);
+        for _ in 0..4 {
+            output = frame(&ctx, &mut app, DESKTOP);
+        }
+    }
+    assert_ne!(selected(&app), second, "Edit > {next}");
+    assert_eq!(ctx.memory(|memory| memory.focused()), Some(editor));
+
+    // One that asks for text puts the keyboard where it is typed.
+    for label in [
+        "Edit",
+        SourceCommand::ReplaceInCodeDocument.declared_spec().label,
+    ] {
+        let (at, enabled) = menu_item(&output, label).expect(label);
+        assert!(enabled, "{label}");
+        press(&ctx, &mut app, at.center(), egui::PointerButton::Primary);
+        for _ in 0..4 {
+            output = frame(&ctx, &mut app, DESKTOP);
+        }
+    }
+    let search =
+        rspice_app_workbench::workbench::text_editor::virtual_text_editor::find_field_id(editor);
+    assert_eq!(ctx.memory(|memory| memory.focused()), Some(search));
+
     // On a drawing there is no source editor: the source commands are not
     // offered at all, rather than offered disabled.
     app.state.workbench.activate(Workspace::Project);
