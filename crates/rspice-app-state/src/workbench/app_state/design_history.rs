@@ -634,6 +634,14 @@ impl Model {
         }
         self.project_design_history.redo.clear();
         self.settle_history_horizon();
+        let history = &mut self.project_design_history;
+        let (undo, redo) = (&history.undo, &history.redo);
+        history.setup.forget_unreachable(|test, revision| {
+            undo.iter().chain(redo).any(|record| match &record.body {
+                ProjectDesignBody::ComponentRename(rename) => rename.leads_back_to(test, revision),
+                _ => false,
+            })
+        });
     }
 
     /// Give the one ordered history one horizon. A step dropped from the

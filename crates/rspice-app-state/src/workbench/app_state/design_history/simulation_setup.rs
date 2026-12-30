@@ -138,10 +138,35 @@ pub struct SimulationSetupRecord {
 #[derive(Debug, Clone, Default)]
 pub(super) struct SetupHistories {
     tests: HashMap<SimulationPlanId, SetupHistory>,
+    /// The steps a rename of the design set aside, which hold a test's names
+    /// as they are on the rename's other side.
+    aside: Vec<SetAside>,
     /// The tests list's own steps.
     pub(super) catalog: TestCatalogHistory,
     /// How many steps were recorded: the order of the next.
     pub(super) recorded: u64,
+}
+
+/// The steps of `test` set aside where its setup was the one that revision
+/// `left` first held.
+#[derive(Debug, Clone)]
+struct SetAside {
+    test: SimulationPlanId,
+    left: ObjectRevision,
+    history: SetupHistory,
+}
+
+/// Where a rename of the design, its undo or its redo took one test: from
+/// revision `from` to `reached`.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct SetupCrossing {
+    pub(super) test: SimulationPlanId,
+    pub(super) from: ObjectRevision,
+    pub(super) reached: ObjectRevision,
+    /// The setup it left, by the revision that first held it.
+    pub(super) left: ObjectRevision,
+    /// The setup it holds again, when this took back the crossing before it.
+    pub(super) back_to: Option<ObjectRevision>,
 }
 
 /// One test's setup steps.
@@ -192,15 +217,78 @@ impl SetupHistories {
         }
     }
 
+    /// The revision that first held the setup `plan` holds at `revision`:
+    /// Undo and Redo bring a setup back at a revision of its own.
+    pub(super) fn standing(
+        &self,
+        plan: SimulationPlanId,
+        revision: ObjectRevision,
+    ) -> ObjectRevision {
+        let history = self
+            .tests
+            .get(&plan)
+            .filter(|history| history.at == Some(revision));
+        history
+            .and_then(|history| match history.undo.back() {
+                Some(done) => done.after.plan,
+                None => history.redo.last()?.before.plan,
+            })
+            .map_or(revision, |(_, revision)| revision)
+    }
+
+    /// Follow a rename over to its other side: the steps that stand on the
+    /// setup a test left are set aside, and those set aside on the setup it
+    /// holds again are its own.
+    pub(super) fn cross(&mut self, crossings: Vec<SetupCrossing>) {
+        for crossing in crossings {
+            let test = crossing.test;
+            if self.at(test) == Some(crossing.from)
+                && let Some(history) = self.tests.remove(&test)
+            {
+                self.aside.push(SetAside {
+                    test,
+                    left: crossing.left,
+                    history,
+                });
+            }
+            let waiting = self
+                .aside
+                .iter()
+                .position(|aside| aside.test == test && Some(aside.left) == crossing.back_to);
+            if let Some(waiting) = waiting {
+                let mut history = self.aside.swap_remove(waiting).history;
+                history.at = Some(crossing.reached);
+                self.tests.insert(test, history);
+            }
+        }
+    }
+
+    /// Forget the steps set aside that no rename `leads_back` to.
+    pub(super) fn forget_unreachable(
+        &mut self,
+        leads_back: impl Fn(SimulationPlanId, ObjectRevision) -> bool,
+    ) {
+        self.aside
+            .retain(|aside| leads_back(aside.test, aside.left));
+    }
+
     /// Drop the oldest steps, whichever test holds them, until every test's
     /// steps together hold no more than `budget` bytes. The newest step is
     /// kept whatever it holds. An undo step is dropped from the oldest end of
     /// its test's list and a redo step from the far end of its, the last it
     /// would redo, so what is left still steps in order.
     pub(super) fn trim(&mut self, budget: usize) {
+        /// Who holds a step.
+        #[derive(Clone, Copy)]
+        enum Holder {
+            Test(SimulationPlanId),
+            Aside(usize),
+            List,
+        }
         let mut held: usize = self
             .tests
             .values()
+            .chain(self.aside.iter().map(|aside| &aside.history))
             .flat_map(|history| history.undo.iter().chain(&history.redo))
             .map(|record| record.bytes)
             .chain(
@@ -213,49 +301,44 @@ impl SetupHistories {
             .sum();
         let newest = self.recorded;
         while held > budget {
-            // `None` names the tests list's steps.
+            let aside = self.aside.iter().enumerate();
             let oldest = self
                 .tests
                 .iter()
-                .flat_map(|(plan, history)| {
+                .map(|(plan, history)| (Holder::Test(*plan), history))
+                .chain(aside.map(|(at, aside)| (Holder::Aside(at), &aside.history)))
+                .flat_map(|(holder, history)| {
                     [
-                        history
-                            .undo
-                            .front()
-                            .map(|step| (step.order, Some(*plan), false)),
-                        history
-                            .redo
-                            .first()
-                            .map(|step| (step.order, Some(*plan), true)),
+                        history.undo.front().map(|step| (step.order, holder, false)),
+                        history.redo.first().map(|step| (step.order, holder, true)),
                     ]
                 })
                 .chain([
                     self.catalog
                         .undo
                         .front()
-                        .map(|step| (step.order, None, false)),
+                        .map(|step| (step.order, Holder::List, false)),
                     self.catalog
                         .redo
                         .first()
-                        .map(|step| (step.order, None, true)),
+                        .map(|step| (step.order, Holder::List, true)),
                 ])
                 .flatten()
                 .filter(|(order, ..)| *order != newest)
                 .min_by_key(|(order, ..)| *order);
-            let Some((_, plan, redo)) = oldest else {
+            let Some((_, holder, redo)) = oldest else {
                 break;
             };
-            let dropped = match plan {
-                Some(plan) => {
-                    let Some(history) = self.tests.get_mut(&plan) else {
-                        break;
-                    };
-                    if redo {
-                        (!history.redo.is_empty()).then(|| history.redo.remove(0).bytes)
-                    } else {
-                        history.undo.pop_front().map(|step| step.bytes)
-                    }
+            let history = match holder {
+                Holder::Test(plan) => self.tests.get_mut(&plan),
+                Holder::Aside(at) => self.aside.get_mut(at).map(|aside| &mut aside.history),
+                Holder::List => None,
+            };
+            let dropped = match history {
+                Some(history) if redo => {
+                    (!history.redo.is_empty()).then(|| history.redo.remove(0).bytes)
                 }
+                Some(history) => history.undo.pop_front().map(|step| step.bytes),
                 None if redo => {
                     (!self.catalog.redo.is_empty()).then(|| self.catalog.redo.remove(0).bytes)
                 }
@@ -266,8 +349,9 @@ impl SetupHistories {
             };
             held = held.saturating_sub(dropped);
         }
-        self.tests
-            .retain(|_, history| !history.undo.is_empty() || !history.redo.is_empty());
+        let holds = |history: &SetupHistory| !history.undo.is_empty() || !history.redo.is_empty();
+        self.tests.retain(|_, history| holds(history));
+        self.aside.retain(|aside| holds(&aside.history));
     }
 }
 

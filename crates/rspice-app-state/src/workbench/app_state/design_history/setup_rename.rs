@@ -11,6 +11,12 @@
 //! test is left naming an instance that is gone. Undo moves them back and
 //! Redo forward again, whichever test is open then, each test through a
 //! plan transaction of its own, so a plan's revision only moves forward.
+//!
+//! A test's own setup steps hold its names as they were, so they stand only
+//! while those names do. The rename keeps what it moved in each test, and
+//! moving back puts exactly that back: the steps made before the rename wait
+//! while it stands and are the test's again once it is undone, and those made
+//! after it wait until it is redone.
 
 use rspice_design::references::{PathMappings, remap_instance_probes_many};
 use rspice_simulation_contract::analysis_draft::AnalysisDraft;
@@ -23,7 +29,9 @@ use rspice_simulation_contract::soa_draft::SoaDialogState;
 use rspice_vocabulary::hierarchy_path::ProbeTarget;
 use rspice_vocabulary::raw_probe::{device_trace_probe, validate_raw_probe};
 
+use super::simulation_setup::{SetupCrossing, SetupHistories};
 use super::*;
+use crate::product::SimulationPlanId;
 use crate::simulation::plan::OptionsDialogState;
 use crate::workbench::app_state::sim_setup::SimSetupState;
 
@@ -31,6 +39,23 @@ use crate::workbench::app_state::sim_setup::SimSetupState;
 #[derive(Debug, Clone)]
 pub(super) struct SetupRename {
     paths: PathMappings,
+    /// Where the rename, or the last Undo or Redo of it, took each test
+    /// whose names it moves.
+    crossed: Vec<Crossing>,
+}
+
+/// One test taken from one side of a rename to the other. A setup that
+/// Undo and Redo brought back is told by the revision that first held it.
+#[derive(Debug, Clone)]
+struct Crossing {
+    test: SimulationPlanId,
+    /// The setup the test left, and the parts that moved as it held them.
+    left: ObjectRevision,
+    names: MovedNames,
+    /// The revision the crossing committed, and the setup it brought: an
+    /// older one when it took back the crossing before it.
+    reached: ObjectRevision,
+    brought: ObjectRevision,
 }
 
 /// The tests' setup with the rename's names moved, ready to adopt.
@@ -38,10 +63,13 @@ pub(super) struct RenamedSetup {
     setup: SimSetupState,
     /// The open test's plan receipt, when its own names moved.
     receipt: Option<String>,
+    /// Where each test whose names moved went.
+    crossings: Vec<SetupCrossing>,
 }
 
 /// What a rename moves in one test's setup, each part `None` when no name
 /// in it moves.
+#[derive(Debug, Clone)]
 struct MovedNames {
     analyses: Option<SimulationPlan>,
     run_set: Option<RunSetState>,
@@ -54,7 +82,10 @@ impl SetupRename {
     /// instance under the simulated design.
     pub(super) fn new(state: &Model, paths: PathMappings) -> Option<Self> {
         state.active_plan_revision()?;
-        (!paths.is_empty()).then_some(Self { paths })
+        (!paths.is_empty()).then_some(Self {
+            paths,
+            crossed: Vec::new(),
+        })
     }
 
     /// Every test's setup with each name the rename reaches moved, `forward`
@@ -62,7 +93,7 @@ impl SetupRename {
     /// committed as one plan change named `detail`. `None` when no name
     /// moves in any test.
     pub(super) fn prepare(
-        &self,
+        &mut self,
         state: &Model,
         forward: bool,
         detail: &str,
@@ -80,32 +111,36 @@ impl SetupRename {
         let open = setup.stable_analysis_plan().map_err(refused)?;
         let open_id = open.id();
         let mut receipt = None;
-        if let Some(names) = moved_names(
-            open,
-            &setup.run_set,
-            &setup.options,
-            setup.soa_checks.as_ref(),
-            &paths,
-        )
-        .map_err(refused)?
-        {
+        let mut crossings = Vec::new();
+        let histories = &state.project_design_history.setup;
+        let held = HeldNames {
+            plan: open,
+            run_set: &setup.run_set,
+            options: &setup.options,
+            soa_checks: setup.soa_checks.as_ref(),
+        };
+        let from = open.revision();
+        if let Some((names, crossing)) = self.crossing(held, &paths, histories).map_err(refused)? {
             if let Some(options) = &names.options {
                 setup.session.options_draft = OptionsDialogState::from_options(options);
             }
             receipt = Some(adopt_names(&mut setup.setup, names, detail).map_err(refused)?);
+            let reached = setup.stable_analysis_plan().map_err(refused)?.revision();
+            crossings.push(self.crossed(crossing, from, reached));
         }
 
         let mut stored_moved = false;
         for stored in state.sim_setup.inactive_plans() {
             let document = stored.to_document();
-            let Some(names) = moved_names(
-                &document.analysis_plan,
-                &document.run_set,
-                &document.options,
-                document.soa_checks.as_ref(),
-                &paths,
-            )
-            .map_err(refused)?
+            let held = HeldNames {
+                plan: &document.analysis_plan,
+                run_set: &document.run_set,
+                options: &document.options,
+                soa_checks: document.soa_checks.as_ref(),
+            };
+            let from = document.analysis_plan.revision();
+            let Some((names, crossing)) =
+                self.crossing(held, &paths, histories).map_err(refused)?
             else {
                 continue;
             };
@@ -116,17 +151,107 @@ impl SetupRename {
                 .activate_plan(stored.id())
                 .map_err(|error| refused(error.to_string()))?;
             adopt_names(&mut candidate, names, detail).map_err(refused)?;
+            let reached = candidate
+                .stable_analysis_plan()
+                .map_err(refused)?
+                .revision();
             candidate
                 .activate_plan(open_id)
                 .map_err(|error| refused(error.to_string()))?;
             setup.setup = candidate;
             stored_moved = true;
+            crossings.push(self.crossed(crossing, from, reached));
         }
 
         if receipt.is_none() && !stored_moved {
             return Ok(None);
         }
-        Ok(Some(RenamedSetup { setup, receipt }))
+        Ok(Some(RenamedSetup {
+            setup,
+            receipt,
+            crossings,
+        }))
+    }
+
+    /// The names the test holding `held` takes by `paths`, and the crossing
+    /// that gives them, not yet made; `None` when no name of it moves. A test
+    /// that holds what the last crossing brought takes back what it left
+    /// then, letter for letter.
+    fn crossing(
+        &self,
+        held: HeldNames<'_>,
+        paths: &PathMappings,
+        histories: &SetupHistories,
+    ) -> Result<Option<(MovedNames, Crossing)>, String> {
+        let test = held.plan.id();
+        let standing = histories.standing(test, held.plan.revision());
+        let last = self.crossed.iter().find(|last| last.test == test);
+        let left = match last {
+            Some(last) if last.reached == standing => last.brought,
+            _ => standing,
+        };
+        let names = match last.filter(|last| last.brought == left) {
+            Some(last) => {
+                let mut names = last.names.clone();
+                // The run set counts its own changes, so only the axes that
+                // hold the names go back.
+                if let Some(run_set) = &mut names.run_set {
+                    let dimensions = std::mem::take(&mut run_set.dimensions);
+                    *run_set = held.run_set.clone();
+                    run_set.dimensions = dimensions;
+                }
+                names
+            }
+            None => match moved_names(held, paths)? {
+                Some(names) => names,
+                None => return Ok(None),
+            },
+        };
+        let crossing = Crossing {
+            test,
+            left,
+            names: held.like(&names),
+            reached: left,
+            brought: left,
+        };
+        Ok(Some((names, crossing)))
+    }
+
+    /// Keep `crossing`, which took its test from revision `from` to `reached`,
+    /// as the test's last, and say where it took the test.
+    fn crossed(
+        &mut self,
+        mut crossing: Crossing,
+        from: ObjectRevision,
+        reached: ObjectRevision,
+    ) -> SetupCrossing {
+        let last = self
+            .crossed
+            .iter()
+            .position(|last| last.test == crossing.test)
+            .map(|last| self.crossed.swap_remove(last));
+        let back_to = last
+            .filter(|last| last.brought == crossing.left)
+            .map(|last| last.left);
+        crossing.reached = reached;
+        crossing.brought = back_to.unwrap_or(reached);
+        let taken = SetupCrossing {
+            test: crossing.test,
+            from,
+            left: crossing.left,
+            reached,
+            back_to,
+        };
+        self.crossed.push(crossing);
+        taken
+    }
+
+    /// Whether undoing or redoing the rename takes `test` back to the setup
+    /// that `revision` first held.
+    pub(super) fn leads_back_to(&self, test: SimulationPlanId, revision: ObjectRevision) -> bool {
+        self.crossed
+            .iter()
+            .any(|last| last.test == test && last.left == revision)
     }
 }
 
@@ -137,18 +262,42 @@ impl RenamedSetup {
         if let Some(receipt) = self.receipt {
             state.record_plan_receipt(receipt);
         }
+        state.project_design_history.setup.cross(self.crossings);
     }
 }
 
-/// What the rename moves in one test's analyses `plan`, `run_set`, `options`
-/// and safe operating area limits; `None` when it moves no name there.
-fn moved_names(
-    plan: &SimulationPlan,
-    run_set: &RunSetState,
-    options: &SimulationOptions,
-    soa_checks: Option<&SoaDialogState>,
-    paths: &PathMappings,
-) -> Result<Option<MovedNames>, String> {
+/// The parts of one test's setup that name parts of the design.
+#[derive(Clone, Copy)]
+struct HeldNames<'a> {
+    plan: &'a SimulationPlan,
+    run_set: &'a RunSetState,
+    options: &'a SimulationOptions,
+    soa_checks: Option<&'a SoaDialogState>,
+}
+
+impl HeldNames<'_> {
+    /// The parts `names` moves, as the test holds them now.
+    fn like(self, names: &MovedNames) -> MovedNames {
+        MovedNames {
+            analyses: names.analyses.is_some().then(|| self.plan.clone()),
+            run_set: names.run_set.is_some().then(|| self.run_set.clone()),
+            options: names.options.is_some().then(|| self.options.clone()),
+            soa_checks: (names.soa_checks.is_some())
+                .then(|| self.soa_checks.cloned())
+                .flatten(),
+        }
+    }
+}
+
+/// What the rename moves in one test's setup; `None` when it moves no name
+/// there.
+fn moved_names(held: HeldNames<'_>, paths: &PathMappings) -> Result<Option<MovedNames>, String> {
+    let HeldNames {
+        plan,
+        run_set,
+        options,
+        soa_checks,
+    } = held;
     let mut analyses = plan.clone();
     let mut analyses_moved = false;
     for instance in plan.instances() {

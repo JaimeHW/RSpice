@@ -5,6 +5,7 @@
 use super::reference_preparation::{reference_from_key, validate_reference_document};
 use super::setup_rename::{RenamedSetup, SetupRename};
 use super::*;
+use crate::product::SimulationPlanId;
 use crate::state::Component;
 use crate::state::workspace::{PreparedReferences, ReferenceEdit};
 use rspice_design::schematic::find_replace::Replacement;
@@ -275,9 +276,9 @@ impl Model {
     ) -> Result<bool, String> {
         let transaction =
             self.prepare_schematic_reference_transaction(before, after, ReferenceEdit::New)?;
-        let setup = SetupRename::new(self, transaction.simulation_paths);
+        let mut setup = SetupRename::new(self, transaction.simulation_paths);
         let renamed_setup = setup
-            .as_ref()
+            .as_mut()
             .map(|setup| setup.prepare(self, true, description))
             .transpose()?
             .flatten();
@@ -377,9 +378,9 @@ impl ComponentRenameRecord {
             if forward { "Redid" } else { "Undid" },
             self.description
         );
-        let setup = self
-            .setup
-            .as_ref()
+        let mut names = self.setup.clone();
+        let setup = names
+            .as_mut()
             .map(|setup| setup.prepare(state, forward, &detail))
             .transpose()?
             .flatten();
@@ -390,7 +391,7 @@ impl ComponentRenameRecord {
             before: history.before,
             after: history.after,
             references: history.changes,
-            setup: self.setup.clone(),
+            setup: names,
         };
         Ok(PreparedComponentRename {
             references: history.references,
@@ -401,6 +402,14 @@ impl ComponentRenameRecord {
 
     pub(super) fn reference_schematics(&self) -> &BTreeMap<String, SchematicSnapshot> {
         &self.after
+    }
+
+    /// Whether undoing or redoing the rename takes `test` back to the setup
+    /// that `revision` first held.
+    pub(super) fn leads_back_to(&self, test: SimulationPlanId, revision: ObjectRevision) -> bool {
+        self.setup
+            .as_ref()
+            .is_some_and(|setup| setup.leads_back_to(test, revision))
     }
 }
 

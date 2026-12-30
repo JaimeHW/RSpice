@@ -260,6 +260,81 @@ fn local_edit_and_project_rename_follow_one_global_history_order() {
     assert_reference(&app, configuration, plan, "V9");
 }
 
+/// A setup step holds the names the test gave when it was made. The steps
+/// made before a rename of the part a test sweeps wait while the rename
+/// stands, are undone in their order once it is undone, the name as it was
+/// typed, and Redo makes every step again on both sides of the rename.
+#[test]
+fn undo_goes_on_through_a_rename_to_the_setup_steps_before_it() {
+    use rspice_app_state::workbench::app_state::design_history::SetupParts;
+    use rspice_simulation_contract::analysis_draft::AnalysisDraft;
+    use rspice_simulation_contract::analysis_kind::AnalysisKind;
+
+    let (mut app, expected, ..) = fixture();
+    let sweep = |app: &mut RSpiceApp, change: &dyn Fn(&mut String, &mut String)| {
+        let plan = app.state.model.sim_setup.stable_analysis_plan_mut();
+        let plan = plan.expect("a test is open");
+        let dc = plan
+            .instances()
+            .iter()
+            .find(|instance| matches!(instance.draft(), AnalysisDraft::DcSweep(_)))
+            .expect("the test sweeps V1")
+            .id();
+        plan.edit(dc, |draft| {
+            if let AnalysisDraft::DcSweep(sweep) = draft {
+                change(&mut sweep.source, &mut sweep.stop);
+            }
+        })
+        .expect("the sweep takes its fields");
+    };
+    let shown = |app: &RSpiceApp| {
+        let plan = app.state.model.sim_setup.stable_analysis_plan();
+        plan.expect("a test is open")
+            .instances()
+            .iter()
+            .find_map(|instance| match instance.draft() {
+                AnalysisDraft::DcSweep(sweep) => {
+                    Some(format!("{} to {}", sweep.source, sweep.stop))
+                }
+                _ => None,
+            })
+            .expect("the test sweeps V1")
+    };
+    let set_stop = |app: &mut RSpiceApp, to: &str| {
+        let step = app.state.model.setup_snapshot(SetupParts::ANALYSES);
+        sweep(app, &|_, stop| to.clone_into(stop));
+        app.state.model.record_setup_change("Analyses", step);
+    };
+    app.state
+        .model
+        .sim_setup
+        .stable_analysis_plan_mut()
+        .expect("a test is open")
+        .insert(AnalysisKind::DcSweep)
+        .expect("the test takes a sweep");
+    sweep(&mut app, &|source, stop| {
+        "v1".clone_into(source);
+        "1".clone_into(stop);
+    });
+    set_stop(&mut app, "2");
+    set_stop(&mut app, "3");
+    app.state
+        .model
+        .rename_component_transaction(&expected, "V9".to_owned())
+        .unwrap();
+    set_stop(&mut app, "4");
+    let made = ["v1 to 1", "v1 to 2", "v1 to 3", "V9 to 3", "V9 to 4"];
+    assert_eq!(shown(&app), made[4]);
+    for held in made[..4].iter().rev() {
+        app.execute_command_key(ids::UNDO);
+        assert_eq!(shown(&app), *held);
+    }
+    for held in &made[1..] {
+        app.execute_command_key(ids::REDO);
+        assert_eq!(shown(&app), *held);
+    }
+}
+
 #[test]
 fn rename_starts_a_new_history_branch_without_stale_local_redo() {
     let (mut app, expected, configuration, plan) = fixture();
