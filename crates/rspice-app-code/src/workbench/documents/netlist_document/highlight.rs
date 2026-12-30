@@ -377,7 +377,9 @@ fn highlight_fields(
         let start = i;
         i = run_end(text, i, |t| !(t.is_whitespace() || t == '=' || t == '{'));
         let token = &text[start..i];
-        let next_is_assign = text[i..].starts_with('=');
+        // A name that is given a value, `gain=2` or `gain = 2`. What names a
+        // quantity, `vdb(out)`, is one wherever it stands in a condition.
+        let next_is_assign = !token.contains('(') && text[i..].trim_start().starts_with('=');
 
         let color = if field_index == 0 && first_is_element {
             c.traces[0]
@@ -464,6 +466,26 @@ mod tests {
             FontId::monospace(12.0),
             &INSTRUMENT_DARK,
         )
+    }
+
+    /// A probe reads in one colour whether or not a condition compares it, and
+    /// a name in another whether or not a space stands before its `=`.
+    #[test]
+    fn a_probe_and_a_name_keep_their_colour_whatever_follows() {
+        let c = &INSTRUMENT_DARK;
+        for (line, word, color) in [
+            (".meas ac gmax MAX vdb(out)", "vdb(out)", c.syntax.port_name),
+            (
+                ".meas ac fhi WHEN vdb(out)=3",
+                "vdb(out)",
+                c.syntax.port_name,
+            ),
+            (".param gain=2", "gain", c.net_label),
+            (".param gain = 2", "gain", c.net_label),
+        ] {
+            let job = highlight(line);
+            assert!(tokens(&job).contains(&(word, color)), "{line}");
+        }
     }
 
     #[test]
