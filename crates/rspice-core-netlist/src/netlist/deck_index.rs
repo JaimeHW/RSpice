@@ -88,6 +88,12 @@ pub struct DeckIndexSource<'a> {
     /// How the engine reads the file: whether its first line is a title,
     /// and whether it is SPICE or Spectre.
     pub kind: SourceKind,
+    /// The files the file's include lines read: each the path as a line
+    /// writes it, without its quotes, and the file's position among the
+    /// sources. It gives every definition its place in the deck: that of
+    /// its line, with each file read where the line that includes it
+    /// stands. A file no line reads stands after all those that are.
+    pub includes: Vec<(String, usize)>,
 }
 
 impl<'a> DeckIndexSource<'a> {
@@ -98,7 +104,15 @@ impl<'a> DeckIndexSource<'a> {
             identity,
             text,
             kind,
+            includes: Vec::new(),
         }
+    }
+
+    /// This source, with the files its include lines read.
+    #[must_use]
+    pub fn including(mut self, includes: Vec<(String, usize)>) -> Self {
+        self.includes = includes;
+        self
     }
 
     /// A source of a text copied for the index: what a small text with no
@@ -453,13 +467,14 @@ struct Carry {
 }
 
 impl Carry {
-    fn at_start(spectre: bool) -> Self {
+    /// What a file starts with when a line in `scope` includes it.
+    fn at_start(spectre: bool, scope: u32) -> Self {
         Self {
             comments: SourceComments::new(spectre),
             lines_spectre: spectre,
             spectre,
             braces: 0,
-            scopes: Vec::new(),
+            scopes: (scope != 0).then_some(scope).into_iter().collect(),
             section: NONE,
             ended: false,
             control: false,
@@ -470,7 +485,7 @@ impl Carry {
 
 impl Default for Carry {
     fn default() -> Self {
-        Self::at_start(false)
+        Self::at_start(false, 0)
     }
 }
 
@@ -554,6 +569,12 @@ impl Page {
         first..first + self.symbols[first..].partition_point(|symbol| symbol.card == card)
     }
 
+    /// How many of the page's definitions stand before card `card`.
+    fn definitions_before(&self, card: u32) -> u32 {
+        self.definitions
+            .partition_point(|symbol| self.symbols[*symbol as usize].card < card) as u32
+    }
+
     fn shrink(&mut self) {
         self.line_starts.shrink_to_fit();
         self.cards.shrink_to_fit();
@@ -594,6 +615,16 @@ struct ScopeRec {
     opener: u32,
 }
 
+/// A definition as the names of one scope hold it. A file included inside
+/// two subcircuits gives both what it defines, so a definition may stand in
+/// more scopes than the one it was read in.
+#[derive(Debug, Clone, Copy)]
+struct Named {
+    /// Its position among the index's definitions.
+    definition: u32,
+    scope: u32,
+}
+
 /// What every page reads the same: the files, scopes and sections, and the
 /// definitions with their order by name. An edit that leaves them as they
 /// were shares them with the index before it.
@@ -607,9 +638,12 @@ struct Shared {
     /// Every definition, by the slot of its page and its place among the
     /// page's, in source order.
     definitions: Vec<(u32, u32)>,
-    /// Positions in `definitions` ordered by kind, scope and name ignoring
-    /// case, then in source order.
-    by_name: Vec<u32>,
+    /// The definitions ordered by kind, scope and name ignoring case, then
+    /// by their place in the deck as a run reads it.
+    by_name: Vec<Named>,
+    /// The scope each file's cards outside every subcircuit of it are in:
+    /// that of the line that includes it.
+    file_scopes: Vec<u32>,
     /// `.global` names, by slot and place among the page's, ordered by name
     /// ignoring case.
     globals: Vec<(u32, u32)>,
@@ -1376,15 +1410,14 @@ impl DeckIndex {
 // Reading the index.
 
 impl DeckIndex {
-    /// Index `sources`: the deck first, then the files it includes. Every
-    /// file is read at the top level of the deck.
+    /// Index `sources`: the deck first, then the files it includes. A file
+    /// is read in the scope of the line that includes it, and at the top
+    /// level of the deck when no line does.
     #[must_use]
     pub fn build(sources: &[DeckIndexSource<'_>]) -> Self {
         let mut builder = Builder::new();
-        for (file, source) in sources.iter().enumerate() {
-            builder.read_file(file, source);
-        }
-        builder.finish()
+        builder.read_files(sources);
+        builder.finish(sources)
     }
 
     #[must_use]
@@ -1934,6 +1967,16 @@ impl DeckIndex {
         }
     }
 
+    /// The scope the cards of `file` outside every subcircuit of it are in:
+    /// the deck's top level, or the subcircuit whose body includes it.
+    #[must_use]
+    pub fn file_scope(&self, file: usize) -> usize {
+        self.shared
+            .file_scopes
+            .get(file)
+            .map_or(0, |scope| *scope as usize)
+    }
+
     /// The scope a reader at one-based `line` of `file` is in.
     #[must_use]
     pub fn scope_on_line(&self, file: usize, line: usize) -> usize {
@@ -1941,7 +1984,7 @@ impl DeckIndex {
             .card_on_line(file, line)
             .and_then(|card| self.card(card))
         else {
-            return 0;
+            return self.file_scope(file);
         };
         // A subcircuit's header reads its defaults inside the subcircuit.
         card.symbols()
@@ -1973,62 +2016,48 @@ impl DeckIndex {
                     .map(|symbol| symbol.id())
             });
         }
-        let selected = self.selected_sections();
         self.scope_chain(scope)
-            .find_map(|level| self.bound_in_scope(kind, name, level, &selected))
+            .find_map(|level| self.bound_in_scope(kind, name, level))
             .map(|definition| self.definition(definition as usize).id())
-    }
-
-    /// The sections the deck's `.lib file section` cards select, in capitals.
-    fn selected_sections(&self) -> HashSet<String> {
-        self.includes()
-            .filter_map(|include| include.section())
-            .map(|section| section.to_ascii_uppercase())
-            .collect()
     }
 
     /// The definition, by its position among the index's, of kind `kind`
     /// named `name` that binds in `scope` itself.
-    fn bound_in_scope(
-        &self,
-        kind: DeckSymbolKind,
-        name: &str,
-        scope: usize,
-        selected: &HashSet<String>,
-    ) -> Option<u32> {
+    fn bound_in_scope(&self, kind: DeckSymbolKind, name: &str, scope: usize) -> Option<u32> {
         let by_name = &self.shared.by_name;
-        let order = |at: &u32| {
-            let symbol = self.definition(*at as usize);
-            (symbol.kind(), symbol.scope())
+        let order = |named: &Named| {
+            let symbol = self.definition(named.definition as usize);
+            (symbol.kind(), named.scope as usize)
                 .cmp(&(kind, scope))
                 .then_with(|| by_case(&symbol.name(), name))
         };
-        let first = by_name.partition_point(|at| order(at).is_lt());
-        let end = first + by_name[first..].partition_point(|at| order(at).is_eq());
-        binding(kind, &by_name[first..end], |definition| {
-            self.definition(definition as usize)
-                .section()
-                .is_none_or(|section| selected.contains(&section.to_ascii_uppercase()))
-        })
+        let first = by_name.partition_point(|named| order(named).is_lt());
+        let end = first + by_name[first..].partition_point(|named| order(named).is_eq());
+        let named = &by_name[first..end];
+        if binds_last(kind) {
+            named.last()
+        } else {
+            named.first()
+        }
+        .map(|named| named.definition)
     }
 
     /// Where in the order of the definitions' names those of `kind` written
     /// in `scope` stand whose names start with `prefix`, ignoring case.
     fn named_in_scope(&self, kind: DeckSymbolKind, scope: usize, prefix: &str) -> Range<usize> {
         let by_name = &self.shared.by_name;
-        let kind_and_scope = |symbol: &DeckSymbol<'_>| {
-            let place = (symbol.kind(), symbol.scope());
-            place.cmp(&(kind, scope))
+        let kind_and_scope = |symbol: &DeckSymbol<'_>, named: &Named| {
+            (symbol.kind(), named.scope as usize).cmp(&(kind, scope))
         };
-        let first = by_name.partition_point(|at| {
-            let symbol = self.definition(*at as usize);
-            kind_and_scope(&symbol)
+        let first = by_name.partition_point(|named| {
+            let symbol = self.definition(named.definition as usize);
+            kind_and_scope(&symbol, named)
                 .then_with(|| by_case(&symbol.name(), prefix))
                 .is_lt()
         });
-        let count = by_name[first..].partition_point(|at| {
-            let symbol = self.definition(*at as usize);
-            kind_and_scope(&symbol).is_eq()
+        let count = by_name[first..].partition_point(|named| {
+            let symbol = self.definition(named.definition as usize);
+            kind_and_scope(&symbol, named).is_eq()
                 && symbol
                     .name()
                     .as_bytes()
@@ -2055,9 +2084,10 @@ impl DeckIndex {
             .flat_map(|(kind, level)| {
                 self.shared.by_name[self.named_in_scope(kind, level, prefix)].iter()
             })
-            .copied()
+            .map(|named| named.definition)
             .collect::<Vec<_>>();
         found.sort_unstable();
+        found.dedup();
         found
             .into_iter()
             .map(|definition| self.definition(definition as usize))
@@ -2071,11 +2101,12 @@ impl DeckIndex {
     pub fn parameters_visible_in(&self, scope: usize, prefix: &str) -> Vec<usize> {
         let mut seen = HashSet::new();
         let mut visible = Vec::new();
-        let selected = self.selected_sections();
         for level in self.scope_chain(scope) {
             let mut names = self.shared.by_name
                 [self.named_in_scope(DeckSymbolKind::Parameter, level, prefix)]
-            .to_vec();
+            .iter()
+            .map(|named| named.definition)
+            .collect::<Vec<_>>();
             names.sort_unstable();
             for definition in names {
                 let name = self
@@ -2084,7 +2115,7 @@ impl DeckIndex {
                     .to_ascii_uppercase();
                 if !seen.contains(&name)
                     && let Some(bound) =
-                        self.bound_in_scope(DeckSymbolKind::Parameter, &name, level, &selected)
+                        self.bound_in_scope(DeckSymbolKind::Parameter, &name, level)
                 {
                     seen.insert(name);
                     visible.push(self.definition(bound as usize).id());
@@ -2176,29 +2207,12 @@ fn by_case(left: &str, right: &str) -> std::cmp::Ordering {
         .cmp(right.bytes().map(|byte| byte.to_ascii_lowercase()))
 }
 
-/// The definition among `candidates`, all of one name in one scope in source
-/// order, that binds it: for a parameter or function the one the engine's
-/// redefinition policy selects, for a model or subcircuit the first in a
-/// library section a `.lib` card selects (or in none), else the first.
-fn binding(
-    kind: DeckSymbolKind,
-    candidates: &[u32],
-    selected: impl Fn(u32) -> bool,
-) -> Option<u32> {
-    if candidates.is_empty() {
-        return None;
-    }
-    match kind {
-        DeckSymbolKind::Parameter | DeckSymbolKind::Function => candidates
-            .get(ParameterRedefinitionPolicy::default().binding_definition(candidates.len()))
-            .copied(),
-        DeckSymbolKind::Model | DeckSymbolKind::Subcircuit => candidates
-            .iter()
-            .copied()
-            .find(|candidate| selected(*candidate))
-            .or_else(|| candidates.first().copied()),
-        DeckSymbolKind::Instance => candidates.first().copied(),
-    }
+/// Whether the last of the definitions one scope makes of a name binds it,
+/// as the engine's redefinition policy has a parameter and a function; the
+/// first of two models or subcircuits of one name does.
+fn binds_last(kind: DeckSymbolKind) -> bool {
+    matches!(kind, DeckSymbolKind::Parameter | DeckSymbolKind::Function)
+        && ParameterRedefinitionPolicy::default() == ParameterRedefinitionPolicy::UseLast
 }
 
 /// The tokens of one logical card, each with its range of the file from
@@ -2769,7 +2783,10 @@ impl<'a> FileReader<'a> {
                     && let Some(written) = line.original_span(path.clone())
                     && let Some(path) = span_of(path)
                 {
-                    let section = arguments.get(1).and_then(span_of);
+                    let section = arguments
+                        .get(1)
+                        .map(|range| section_named(&line.text, range.clone()))
+                        .and_then(|range| span_of(&range));
                     self.reading.page.includes.push(IncludeRec {
                         kind: if kind == DeckCardKind::Library {
                             DeckIncludeKind::Library
@@ -3502,96 +3519,233 @@ fn probe_arguments(tokens: &[super::lexer::Token], open: usize) -> (Vec<Range<us
     (names, index)
 }
 
+/// One file as read, before the reads are resolved.
+struct FileReading {
+    /// Its pages, each with the byte it starts at.
+    pages: Vec<(usize, PageReading)>,
+    /// Each scope a subcircuit opens, with the page of the file and the
+    /// place among the page's definitions of the subcircuit.
+    openers: Vec<(u32, u32, u32)>,
+    /// The scope its cards outside every subcircuit of it are in.
+    scope: u32,
+    /// The lines that bring other files in, in order.
+    includes: Vec<IncludedAt>,
+}
+
+/// A line that brings a file of the deck in.
+struct IncludedAt {
+    /// The file, by its position among the sources.
+    file: usize,
+    /// The scope and the library section the line is in.
+    scope: u32,
+    section: u32,
+    /// The section it selects of the file; with `None` the file is read for
+    /// the section the line's own file is.
+    selects: Option<String>,
+    /// How many of the definitions of the line's file stand before it.
+    before: u32,
+}
+
+/// A reading of a file: the scope its cards are read in, and the library
+/// section it is read for.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct FileAt {
+    file: usize,
+    scope: u32,
+    section: Option<String>,
+}
+
+impl FileAt {
+    /// The deck itself, read for no section.
+    const DECK: Self = Self {
+        file: 0,
+        scope: 0,
+        section: None,
+    };
+
+    /// The reading `line` brings in, a line of a file whose own cards are in
+    /// `home` and which is read as `self`.
+    fn through(&self, line: &IncludedAt, home: u32) -> Self {
+        Self {
+            file: line.file,
+            scope: if line.scope == home {
+                self.scope
+            } else {
+                line.scope
+            },
+            section: line.selects.clone().or_else(|| self.section.clone()),
+        }
+    }
+}
+
 struct Builder {
-    texts: Vec<SharedDeckText>,
-    files: Vec<String>,
-    /// Each page read: its file, the byte it starts at, and the reading.
-    readings: Vec<(u32, usize, PageReading)>,
+    /// Each file, once read.
+    files: Vec<Option<FileReading>>,
     scopes: Vec<ScopeRec>,
     sections: Vec<(u32, u32)>,
-    /// Each scope a subcircuit opens, with the slot of the page and the
-    /// place among the page's definitions of the subcircuit.
-    scope_openers: Vec<(u32, u32, u32)>,
-    file_pages: Vec<u32>,
+    /// The name of each section, as [`Self::sections`] numbers them.
+    section_names: Vec<String>,
 }
 
 impl Builder {
     fn new() -> Self {
         Self {
-            texts: Vec::new(),
             files: Vec::new(),
-            readings: Vec::new(),
             scopes: vec![ScopeRec {
                 parent: NONE,
                 opener: NONE,
             }],
             sections: Vec::new(),
-            scope_openers: Vec::new(),
-            file_pages: vec![0],
+            section_names: Vec::new(),
         }
     }
 
-    fn read_file(&mut self, file: usize, source: &DeckIndexSource<'_>) {
-        self.files.push(source.identity.to_owned());
-        self.texts.push(Arc::clone(&source.text));
+    /// Read every source, each in the scope of the first line of the deck
+    /// that includes it, and those no line includes after them.
+    fn read_files(&mut self, sources: &[DeckIndexSource<'_>]) {
+        self.files.resize_with(sources.len(), || None);
+        let mut seen = HashSet::new();
+        let mut waiting = vec![FileAt::DECK];
+        while let Some(at) = waiting.pop() {
+            let Some(source) = sources.get(at.file) else {
+                continue;
+            };
+            if !seen.insert(at.clone()) {
+                continue;
+            }
+            if self.files[at.file].is_none() {
+                let reading = self.read_file(source, at.scope);
+                self.files[at.file] = Some(reading);
+            }
+            if let Some(read) = &self.files[at.file] {
+                let brings = read
+                    .includes
+                    .iter()
+                    .filter(|line| in_section(&self.section_names, line.section, &at.section))
+                    .map(|line| at.through(line, read.scope));
+                waiting.extend(brings.collect::<Vec<_>>().into_iter().rev());
+            }
+        }
+        for (file, source) in sources.iter().enumerate() {
+            if self.files[file].is_none() {
+                let reading = self.read_file(source, 0);
+                self.files[file] = Some(reading);
+            }
+        }
+    }
+
+    fn read_file(&mut self, source: &DeckIndexSource<'_>, scope: u32) -> FileReading {
         let text = &*source.text;
         let titled = source.kind == SourceKind::DeckRoot && !text.is_empty();
-        let first_slot = self.readings.len() as u32;
-        let mut pages = Vec::new();
+        let mut read = Vec::new();
         {
             let mut openings = Openings::New {
                 scopes: &mut self.scopes,
                 sections: &mut self.sections,
             };
-            let carry = Carry::at_start(source.kind == SourceKind::Spectre);
+            let carry = Carry::at_start(source.kind == SourceKind::Spectre, scope);
             let mut reader = FileReader::new(text, 0, carry, titled);
             reader.read(
                 0,
                 text.len(),
                 &mut openings,
                 true,
-                &mut |reading, start, openers| pages.push((reading, start, openers)),
+                &mut |reading, start, openers| read.push((reading, start, openers)),
             );
         }
-        for (offset, (reading, start, openers)) in pages.into_iter().enumerate() {
-            let slot = first_slot + offset as u32;
-            for (scope, local) in openers {
-                if let Ok(ordinal) = reading.page.definitions.binary_search(&local) {
-                    self.scope_openers.push((scope, slot, ordinal as u32));
-                }
+        let brought = source
+            .includes
+            .iter()
+            .map(|(path, file)| (path.as_str(), *file))
+            .collect::<HashMap<_, _>>();
+        let mut pages = Vec::with_capacity(read.len());
+        let mut openers = Vec::new();
+        let mut includes = Vec::new();
+        let mut definitions = 0;
+        for (at, (reading, start, opened)) in read.into_iter().enumerate() {
+            let page = &reading.page;
+            openers.extend(opened.into_iter().filter_map(|(scope, local)| {
+                let ordinal = page.definitions.binary_search(&local).ok()?;
+                Some((scope, at as u32, ordinal as u32))
+            }));
+            let written = |span: Span| text.slice(span.at(start));
+            self.section_names.extend(
+                page.section_openers
+                    .iter()
+                    .map(|(_, name)| written(*name).into_owned()),
+            );
+            for include in &page.includes {
+                let Some(file) = brought.get(&*written(include.path)) else {
+                    continue;
+                };
+                let card = &page.cards[include.card as usize];
+                includes.push(IncludedAt {
+                    file: *file,
+                    scope: card.scope,
+                    section: card.section,
+                    selects: include.section.map(|name| written(name).into_owned()),
+                    before: definitions + page.definitions_before(include.card),
+                });
             }
-            for id in &reading.page.opened_sections {
-                if let Some(section) = self.sections.get_mut(*id as usize) {
-                    section.0 = slot;
-                }
-            }
-            self.readings.push((file as u32, start, reading));
+            definitions += page.definitions.len() as u32;
+            pages.push((start, reading));
         }
-        self.file_pages.push(self.readings.len() as u32);
+        FileReading {
+            pages,
+            openers,
+            scope,
+            includes,
+        }
     }
 
-    fn finish(self) -> DeckIndex {
-        let mut pages = Vec::with_capacity(self.readings.len());
-        let mut pending = Vec::with_capacity(self.readings.len());
-        for (file, start, reading) in self.readings {
-            pages.push(PageSlot {
-                page: Arc::new(reading.page),
-                file,
-                start,
-                first_line: 0,
-                card_base: 0,
-                symbol_base: 0,
-                read_base: 0,
-                node_base: 0,
-            });
-            pending.push((reading.reads, reading.transistors));
-        }
+    fn finish(self, sources: &[DeckIndexSource<'_>]) -> DeckIndex {
+        let mut pages = Vec::new();
+        let mut pending = Vec::new();
+        let mut file_pages = vec![0];
         let mut definitions = Vec::new();
-        for (slot, page) in pages.iter().enumerate() {
-            definitions.extend((0..page.page.definitions.len() as u32).map(|at| (slot as u32, at)));
+        let mut scope_openers = Vec::new();
+        let mut sections = self.sections;
+        // Where each file's definitions start among all, then one past the
+        // last, and its lines that bring other files in.
+        let mut places = Vec::with_capacity(self.files.len());
+        for (file, read) in self.files.into_iter().flatten().enumerate() {
+            let first_slot = pages.len() as u32;
+            let first_definition = definitions.len() as u32;
+            for (at, (start, reading)) in read.pages.into_iter().enumerate() {
+                let slot = first_slot + at as u32;
+                let page = &reading.page;
+                definitions.extend((0..page.definitions.len() as u32).map(|at| (slot, at)));
+                for id in &page.opened_sections {
+                    if let Some(section) = sections.get_mut(*id as usize) {
+                        section.0 = slot;
+                    }
+                }
+                pages.push(PageSlot {
+                    page: Arc::new(reading.page),
+                    file: file as u32,
+                    start,
+                    first_line: 0,
+                    card_base: 0,
+                    symbol_base: 0,
+                    read_base: 0,
+                    node_base: 0,
+                });
+                pending.push((reading.reads, reading.transistors));
+            }
+            scope_openers.extend(
+                read.openers
+                    .into_iter()
+                    .map(|(scope, page, ordinal)| (scope, first_slot + page, ordinal)),
+            );
+            file_pages.push(pages.len() as u32);
+            places.push(FileDefinitions {
+                definitions: first_definition..definitions.len() as u32,
+                scope: read.scope,
+                includes: read.includes,
+            });
         }
         let mut scopes = self.scopes;
-        for (scope, slot, ordinal) in self.scope_openers {
+        for (scope, slot, ordinal) in scope_openers {
             if let (Some(rec), Ok(at)) = (
                 scopes.get_mut(scope as usize),
                 definitions.binary_search(&(slot, ordinal)),
@@ -3600,20 +3754,28 @@ impl Builder {
             }
         }
         let mut index = DeckIndex {
-            texts: self.texts,
+            texts: sources
+                .iter()
+                .map(|source| Arc::clone(&source.text))
+                .collect(),
             pages,
-            file_pages: self.file_pages,
+            file_pages,
             shared: Arc::new(Shared {
-                files: self.files,
+                files: sources
+                    .iter()
+                    .map(|source| source.identity.to_owned())
+                    .collect(),
                 scopes,
-                sections: self.sections,
+                sections,
                 definitions,
                 by_name: Vec::new(),
+                file_scopes: places.iter().map(|file| file.scope).collect(),
                 globals: Vec::new(),
             }),
         };
         index.place_pages();
-        index.order_shared();
+        let named = DeckOrder::of(&index, &places, &self.section_names);
+        index.order_shared(named);
         let resolver = Resolver::new(&index, pending.iter().map(|(reads, _)| reads));
         for (at, (reads, transistors)) in pending.into_iter().enumerate() {
             let settled = resolver.settle(&index, at, reads, transistors);
@@ -3624,11 +3786,156 @@ impl Builder {
     }
 }
 
-/// What the reads of a page are resolved with: the sections the deck's
-/// `.lib` cards select, and the first instance of each name the reads of an
-/// instance name, in each scope.
+/// The definitions of one file, among the index's, and the lines that bring
+/// other files in between them.
+struct FileDefinitions {
+    definitions: Range<u32>,
+    scope: u32,
+    includes: Vec<IncludedAt>,
+}
+
+/// Whether a card in the library section `section` is read when its file is
+/// read for `selected`: one outside every section is, whichever that is.
+fn in_section(names: &[String], section: u32, selected: &Option<String>) -> bool {
+    section == NONE
+        || names
+            .get(section as usize)
+            .zip(selected.as_ref())
+            .is_some_and(|(name, selected)| name.eq_ignore_ascii_case(selected))
+}
+
+/// The deck walked as a run reads it, each file where the line that includes
+/// it stands, to give every definition its place in each scope it is read in.
+///
+/// Of a file read many times only the readings that decide what binds are
+/// walked: the first for what the first definition of a name binds, and from
+/// the end of the deck back, the last for what the last one does.
+struct DeckOrder<'a> {
+    index: &'a DeckIndex,
+    files: &'a [FileDefinitions],
+    sections: &'a [String],
+    from_end: bool,
+    seen: HashSet<FileAt>,
+    /// The scope each definition was last placed in.
+    placed: Vec<u32>,
+    named: Vec<(Named, u32)>,
+}
+
+impl<'a> DeckOrder<'a> {
+    /// Each definition of `index` in each scope it stands in, with its place
+    /// among the others of its name there.
+    fn of(
+        index: &'a DeckIndex,
+        files: &'a [FileDefinitions],
+        sections: &'a [String],
+    ) -> Vec<(Named, u32)> {
+        let count = index.shared.definitions.len();
+        let mut order = Self {
+            index,
+            files,
+            sections,
+            from_end: false,
+            seen: HashSet::new(),
+            placed: vec![NONE; count],
+            named: Vec::with_capacity(count),
+        };
+        order.walk(FileAt::DECK);
+        order.from_end = true;
+        order.seen.clear();
+        order.walk(FileAt::DECK);
+        // What no line of the deck reads binds only where nothing it reads
+        // does.
+        for definition in 0..count as u32 {
+            if order.placed[definition as usize] == NONE {
+                let symbol = index.definition(definition as usize);
+                let place = if binds_last(symbol.kind()) {
+                    0
+                } else {
+                    u32::MAX
+                };
+                let scope = symbol.scope() as u32;
+                order.named.push((Named { definition, scope }, place));
+            }
+        }
+        order.named
+    }
+
+    fn walk(&mut self, at: FileAt) {
+        let files = self.files;
+        let Some(file) = files.get(at.file) else {
+            return;
+        };
+        if !self.seen.insert(at.clone()) {
+            return;
+        }
+        let mut from = file.definitions.start;
+        let mut parts = Vec::with_capacity(file.includes.len() + 1);
+        for line in file.includes.iter().map(Some).chain([None]) {
+            let to = line.map_or(file.definitions.end, |line| {
+                file.definitions.start + line.before
+            });
+            parts.push((from..to, line));
+            from = to;
+        }
+        if self.from_end {
+            parts.reverse();
+        }
+        for (definitions, line) in parts {
+            if !self.from_end {
+                self.place(definitions.clone(), file.scope, &at);
+            }
+            if let Some(line) = line
+                && in_section(self.sections, line.section, &at.section)
+            {
+                self.walk(at.through(line, file.scope));
+            }
+            if self.from_end {
+                self.place(definitions, file.scope, &at);
+            }
+        }
+    }
+
+    /// Give `definitions` of a file read as `at`, whose own cards are in
+    /// `home`, their places.
+    fn place(&mut self, definitions: Range<u32>, home: u32, at: &FileAt) {
+        let mut give = |definition: u32| {
+            let symbol = self.index.definition(definition as usize);
+            if binds_last(symbol.kind()) != self.from_end
+                || !in_section(self.sections, symbol.rec.section, &at.section)
+            {
+                return;
+            }
+            let written = symbol.scope() as u32;
+            let global = symbol.card_view().kind() == DeckCardKind::Global;
+            let scope = if written == home && !global {
+                at.scope
+            } else {
+                written
+            };
+            let placed = &mut self.placed[definition as usize];
+            if *placed == scope {
+                return;
+            }
+            *placed = scope;
+            let given = self.named.len() as u32;
+            let place = if self.from_end {
+                u32::MAX - 1 - given
+            } else {
+                given + 1
+            };
+            self.named.push((Named { definition, scope }, place));
+        };
+        if self.from_end {
+            definitions.rev().for_each(&mut give);
+        } else {
+            definitions.for_each(&mut give);
+        }
+    }
+}
+
+/// What the reads of a page are resolved with: the first instance of each
+/// name the reads of an instance name, in each scope.
 struct Resolver {
-    selected: HashSet<String>,
     instances: HashMap<(u32, String), (u32, u32)>,
 }
 
@@ -3673,10 +3980,7 @@ impl Resolver {
                 }
             }
         }
-        Self {
-            selected: index.selected_sections(),
-            instances,
-        }
+        Self { instances }
     }
 
     /// The device `name` a reader in `scope` sees, by its page and its place
@@ -3691,7 +3995,7 @@ impl Resolver {
     fn resolve(&self, index: &DeckIndex, kind: DeckSymbolKind, name: &str, scope: u32) -> u32 {
         index
             .scope_chain(scope as usize)
-            .find_map(|level| index.bound_in_scope(kind, name, level, &self.selected))
+            .find_map(|level| index.bound_in_scope(kind, name, level))
             .unwrap_or(NONE)
     }
 
@@ -3923,8 +4227,9 @@ impl Settled {
 }
 
 impl DeckIndex {
-    /// Order the definitions and the `.global` names by name.
-    fn order_shared(&mut self) {
+    /// Order the definitions, `named` with the place of each, and the
+    /// `.global` names by name.
+    fn order_shared(&mut self, mut named: Vec<(Named, u32)>) {
         let mut globals = Vec::new();
         for (slot, page) in self.pages.iter().enumerate() {
             globals.extend((0..page.page.globals.len() as u32).map(|at| (slot as u32, at)));
@@ -3934,17 +4239,18 @@ impl DeckIndex {
             self.text_at(slot, slot.page.globals[at as usize])
         };
         globals.sort_by(|one, two| by_case(&global(one), &global(two)));
-        let mut by_name = (0..self.shared.definitions.len() as u32).collect::<Vec<_>>();
-        by_name.sort_by(|one, two| {
+        named.sort_by(|(one, first), (two, second)| {
             let (left, right) = (
-                self.definition(*one as usize),
-                self.definition(*two as usize),
+                self.definition(one.definition as usize),
+                self.definition(two.definition as usize),
             );
-            (left.kind(), left.scope())
-                .cmp(&(right.kind(), right.scope()))
+            (left.kind(), one.scope)
+                .cmp(&(right.kind(), two.scope))
                 .then_with(|| by_case(&left.name(), &right.name()))
-                .then(one.cmp(two))
+                .then(first.cmp(second))
+                .then(one.definition.cmp(&two.definition))
         });
+        let by_name = named.into_iter().map(|(named, _)| named).collect();
         let shared = Arc::get_mut(&mut self.shared).expect("a new index holds its own tables");
         shared.globals = globals;
         shared.by_name = by_name;
@@ -4138,7 +4444,13 @@ impl DeckIndex {
                 .all(|(one, two)| old_name(one.1) == new_name(two.1))
             && old.includes.len() == new.includes.len()
             && old.includes.iter().zip(&new.includes).all(|(one, two)| {
+                let place = |page: &Page, include: &IncludeRec| {
+                    let card = &page.cards[include.card as usize];
+                    let before = page.definitions_before(include.card);
+                    (card.scope, card.section, before)
+                };
                 one.kind == two.kind
+                    && place(old, one) == place(new, two)
                     && old_name(one.path) == new_name(two.path)
                     && one.section.map(old_name) == two.section.map(new_name)
             })
@@ -4235,6 +4547,20 @@ fn unquoted(text: &str, range: Range<usize>) -> Range<usize> {
         start..end
     } else {
         range.start..range.start
+    }
+}
+
+/// The section `range` of an include line names: Spectre writes it
+/// `section=tt`.
+fn section_named(text: &str, range: Range<usize>) -> Range<usize> {
+    const WORD: &str = "section=";
+    let named = text[range.clone()]
+        .get(..WORD.len())
+        .is_some_and(|word| word.eq_ignore_ascii_case(WORD));
+    if named {
+        range.start + WORD.len()..range.end
+    } else {
+        range
     }
 }
 

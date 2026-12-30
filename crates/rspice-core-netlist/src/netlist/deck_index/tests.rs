@@ -275,7 +275,8 @@ fn a_model_defined_in_a_selected_library_section_binds_first() {
     let library =
         ".lib TT\n.model nch nmos vto=0.5\n.endl TT\n.lib SS\n.model nch nmos vto=0.6\n.endl SS\n";
     let index = DeckIndex::build(&[
-        DeckIndexSource::copied("deck.cir", deck, SourceKind::DeckRoot),
+        DeckIndexSource::copied("deck.cir", deck, SourceKind::DeckRoot)
+            .including(vec![("models.lib".to_owned(), 1)]),
         DeckIndexSource::copied("models.lib", library, SourceKind::Included),
     ]);
     let target = reads(&index, "nch")[0].target().expect("nch is defined");
@@ -288,6 +289,239 @@ fn a_model_defined_in_a_selected_library_section_binds_first() {
         index.includes().next().unwrap().section().as_deref(),
         Some("SS")
     );
+}
+
+/// The index of `files`, the deck first, each include line reading the file
+/// of the name it writes.
+fn index_of_files(files: &[(&str, &str)]) -> DeckIndex {
+    let sources = files
+        .iter()
+        .enumerate()
+        .map(|(position, (name, text))| {
+            let kind = if position == 0 {
+                SourceKind::DeckRoot
+            } else {
+                SourceKind::Included
+            };
+            let includes = files.iter().enumerate().skip(1);
+            DeckIndexSource::copied(name, text, kind).including(
+                includes
+                    .map(|(file, (name, _))| ((*name).to_owned(), file))
+                    .collect(),
+            )
+        })
+        .collect::<Vec<_>>();
+    DeckIndex::build(&sources)
+}
+
+/// The value the engine gives the one resistor of `files`, the deck first,
+/// read from disk.
+fn resistance_the_engine_reads(files: &[(&str, &str)]) -> f64 {
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("a clock after 1970")
+        .as_nanos();
+    let folder =
+        std::env::temp_dir().join(format!("rspice-deck-index-{}-{unique}", std::process::id()));
+    std::fs::create_dir_all(&folder).expect("a folder for the deck");
+    for (name, text) in files {
+        std::fs::write(folder.join(name), text).expect("a file of the deck");
+    }
+    let (root, deck) = files[0];
+    let netlist = crate::netlist::Netlist::parse_with_path(deck, &folder.join(root));
+    std::fs::remove_dir_all(&folder).expect("the folder goes");
+    let netlist = netlist.expect("the deck reads");
+    let resistances = crate::netlist::flatten_netlist(&netlist)
+        .expect("the deck flattens")
+        .into_iter()
+        .filter_map(|element| match element.kind {
+            crate::netlist::ElementKind::Resistor { value, .. } => Some(value),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(resistances.len(), 1, "{files:?}");
+    resistances[0]
+}
+
+#[test]
+fn a_definition_stands_where_the_line_that_includes_its_file_does() {
+    let cases: &[&[(&str, &str)]] = &[
+        // The include before the deck's own definition, and after it.
+        &[
+            (
+                "deck.cir",
+                "t\n.include m.inc\n.param gain=2\nR1 a 0 {gain}\n.end\n",
+            ),
+            ("m.inc", ".param gain=5\n"),
+        ],
+        &[
+            (
+                "deck.cir",
+                "t\n.param gain=2\n.include m.inc\nR1 a 0 {gain}\n.end\n",
+            ),
+            ("m.inc", ".param gain=5\n"),
+        ],
+        // Two includes, listed in the other order than the deck reads them.
+        &[
+            (
+                "deck.cir",
+                "t\n.include b.inc\n.include a.inc\nR1 a 0 {gain}\n.end\n",
+            ),
+            ("a.inc", ".param gain=3\n"),
+            ("b.inc", ".param gain=4\n"),
+        ],
+        // An include between two definitions of the file that includes it.
+        &[
+            (
+                "deck.cir",
+                "t\n.param gain=1\n.include outer.inc\nR1 a 0 {gain}\n.end\n",
+            ),
+            ("inner.inc", ".param gain=7\n"),
+            (
+                "outer.inc",
+                ".param gain=6\n.include inner.inc\n.param other=1\n",
+            ),
+        ],
+        &[
+            ("deck.cir", "t\n.include outer.inc\nR1 a 0 {gain}\n.end\n"),
+            ("inner.inc", ".param gain=7\n"),
+            ("outer.inc", ".include inner.inc\n.param gain=6\n"),
+        ],
+        // The same file twice: its last reading is the one that counts.
+        &[
+            (
+                "deck.cir",
+                "t\n.include m.inc\n.param gain=2\n.include m.inc\nR1 a 0 {gain}\n.end\n",
+            ),
+            ("m.inc", ".param gain=5\n"),
+        ],
+        // Inside a subcircuit, where the deck's own is outside it.
+        &[
+            (
+                "deck.cir",
+                "t\n.param gain=2\n.subckt amp a\n.include m.inc\nR1 a 0 {gain}\n.ends\nX1 a amp\n.end\n",
+            ),
+            ("m.inc", ".param gain=5\n"),
+        ],
+        &[
+            (
+                "deck.cir",
+                "t\n.subckt amp a\n.include m.inc\n.param gain=3\nR1 a 0 {gain}\n.ends\nX1 a amp\n.end\n",
+            ),
+            ("m.inc", ".param gain=5\n"),
+        ],
+        // The reader in the file the subcircuit includes.
+        &[
+            (
+                "deck.cir",
+                "t\n.param gain=2\n.subckt amp a\n.param gain=3\n.include body.inc\n.ends\nX1 a amp\n.end\n",
+            ),
+            ("body.inc", "R1 a 0 {gain}\n"),
+        ],
+        // One file in two subcircuits, only the second instantiated.
+        &[
+            (
+                "deck.cir",
+                "t\n.param gain=2\n.subckt one a\n.include m.inc\n.ends\n.subckt two a\n.param gain=3\n.include m.inc\nR1 a 0 {gain}\n.ends\nX1 a two\n.end\n",
+            ),
+            ("m.inc", ".param gain=5\n"),
+        ],
+        // The section a `.lib` line selects, and the file that section reads.
+        &[
+            ("deck.cir", "t\n.lib corners.lib tt\nR1 a 0 {gain}\n.end\n"),
+            ("tt.inc", ".param gain=8\n"),
+            (
+                "corners.lib",
+                ".lib tt\n.include tt.inc\n.endl\n.lib ff\n.param gain=9\n.endl\n",
+            ),
+        ],
+    ];
+    for files in cases {
+        let index = index_of_files(files);
+        let read = reads(&index, "gain")
+            .into_iter()
+            .find(|read| {
+                let card = index.card(read.card()).expect("a read is on a card");
+                card.head() == "R1"
+            })
+            .expect("R1 reads gain");
+        let binding = index
+            .symbol(read.target().expect("gain is defined"))
+            .expect("a definition");
+        let value = binding.detail().parse::<f64>().expect("a number");
+        assert_eq!(value, resistance_the_engine_reads(files), "{files:?}");
+    }
+}
+
+#[test]
+fn the_first_model_of_a_name_the_deck_reads_binds_it() {
+    let index = index_of_files(&[
+        (
+            "deck.cir",
+            "t\n.include b.inc\n.include a.inc\n.model dx d is=3e-14\nD1 a 0 dx\n.end\n",
+        ),
+        ("a.inc", ".model dx d is=1e-14\n"),
+        ("b.inc", ".model dx d is=2e-14\n"),
+    ]);
+    let binding = index
+        .symbol(reads(&index, "dx")[0].target().expect("dx is defined"))
+        .expect("a definition");
+    assert_eq!(index.file_identity(binding.file()), Some("b.inc"));
+}
+
+#[test]
+fn an_edit_that_moves_an_include_past_a_definition_takes_a_new_build() {
+    let before = "t\n.include m.inc\n.param gain=2\nR1 a 0 {gain}\n.end\n";
+    let after = "t\n.param gain=2\n.include m.inc\nR1 a 0 {gain}\n.end\n";
+    let index = index_of_files(&[("deck.cir", before), ("m.inc", ".param gain=5\n")]);
+    let text = Arc::new(after.to_owned());
+    let change = DeckTextChange::between(&before.to_owned(), &*text).expect("two texts");
+    assert!(index.edited(0, change, text).is_none());
+}
+
+#[test]
+fn a_file_a_subcircuit_includes_is_read_in_the_subcircuit() {
+    let index = index_of_files(&[
+        (
+            "deck.cir",
+            "t\n.subckt amp in out\n.include body.inc\n.ends\nX1 a b amp\n.end\n",
+        ),
+        ("body.inc", "* a stage\n\nR1 in out 1k\n"),
+    ]);
+    let amp = index.symbol(symbol(&index, DeckSymbolKind::Subcircuit, "amp")[0].id());
+    let body = amp.and_then(|amp| amp.opens()).expect("amp has a body");
+    assert_eq!(index.file_scope(1), body);
+    assert_eq!(index.scope_on_line(1, 1), body);
+    assert_eq!(
+        symbol(&index, DeckSymbolKind::Instance, "R1")[0].scope(),
+        body
+    );
+    assert!(
+        index
+            .nodes()
+            .filter(|node| node.file() == 1)
+            .all(|node| node.scope() == body)
+    );
+}
+
+#[test]
+fn a_spectre_include_selects_the_section_it_names() {
+    let deck =
+        "simulator lang=spectre\ninclude \"corners.scs\" section=ff\nR1 (a 0) resistor r=gain\n";
+    let corners = "section tt\nparameters gain=1\nendsection tt\nsection ff\nparameters gain=2\nendsection ff\n";
+    let index = DeckIndex::build(&[
+        DeckIndexSource::copied("deck.scs", deck, SourceKind::Spectre)
+            .including(vec![("corners.scs".to_owned(), 1)]),
+        DeckIndexSource::copied("corners.scs", corners, SourceKind::Spectre),
+    ]);
+    assert_eq!(
+        index.includes().next().unwrap().section().as_deref(),
+        Some("ff")
+    );
+    let gain = index
+        .symbol(reads(&index, "gain")[0].target().expect("gain is defined"))
+        .expect("a definition");
+    assert_eq!(gain.detail(), "2");
 }
 
 #[test]
