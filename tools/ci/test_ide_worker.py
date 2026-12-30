@@ -381,16 +381,33 @@ class IdeWorkerRoutingTests(unittest.TestCase):
         self.assertIn('{ type: "hardcopy-result", id: message.id, response }', worker)
         self.assertIn('type: "hardcopy-error"', worker)
         self.assertIn("hardcopyResponseTransferList(response)", worker)
-        self.assertIn('"epoch"', bridge)
-        self.assertIn('"generation"', bridge)
-        self.assertIn('"operation"', bridge)
-        self.assertIn("stale outer response id", bridge)
-        self.assertIn("stale outer error id", bridge)
-        self.assertIn("stale response id", bridge)
-        self.assertIn("stale epoch", bridge)
-        self.assertIn("stale generation", bridge)
-        self.assertIn("returned the wrong operation", bridge)
-        self.assertIn("exceeded its bounded execution deadline", bridge)
+        # The comparisons, not the sentences they refuse with: several share one.
+        bridge = " ".join(bridge.split())
+        for refused, comparison in (
+            ("an answer to another request", 'if numeric_property(&data, "id") != Some(id) {'),
+            ("an error of another request", "if response_id != id && response_id != 0 {"),
+            ("another request id", 'if numeric_property(response, "id") != Some(expected.id) {'),
+            (
+                "another epoch",
+                'if string_property(response, "epoch") != Some(expected.epoch.to_string()) {',
+            ),
+            (
+                "another generation",
+                'if string_property(response, "generation") '
+                "!= Some(expected.generation.to_string()) {",
+            ),
+            (
+                "another operation",
+                'if string_property(response, "operation").as_deref() '
+                "!= Some(expected.operation.as_str()) {",
+            ),
+            (
+                "an answer past the deadline",
+                "crate::time_compat::Instant::now() >= worker.deadline",
+            ),
+        ):
+            with self.subTest(refused=refused):
+                self.assertIn(comparison, bridge)
 
     def test_browser_executable_assets_share_one_version_identity(self) -> None:
         for ide in IDE_DIRS:
