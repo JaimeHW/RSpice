@@ -4,7 +4,9 @@
 use std::collections::BTreeSet;
 
 use egui::{Context, Id, Ui};
+use rspice_cloud_client::contract::MAX_REMOVAL_ANSWER;
 
+use super::form::keep_within;
 use super::window::{SMALL, removal_words, sentence};
 use super::{can_publish, is_signed_in, words};
 use crate::services::cloud_account::{CloudAccountService, CloudSessionPhase};
@@ -702,5 +704,6 @@ fn ask_answer(ctx: &Context, text: &mut String, failed: bool, is_asked: bool) ->
         let id = Id::new("rspice.published-pages.answer");
         let mut rows = FormRows::in_ui(ui);
         rows.text_multiline("Answer", id, text, "", 6);
+        keep_within(text, MAX_REMOVAL_ANSWER);
     })
 }

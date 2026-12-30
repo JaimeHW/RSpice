@@ -346,10 +346,15 @@ impl Form {
             (&mut self.choices.summary, MAX_SUMMARY),
             (&mut self.what_changed, MAX_WHAT_CHANGED),
         ] {
-            if let Some((end, _)) = text.char_indices().nth(most) {
-                text.truncate(end);
-            }
+            keep_within(text, most);
         }
+    }
+}
+
+/// Cut `text` after `most` characters.
+pub(super) fn keep_within(text: &mut String, most: usize) {
+    if let Some((end, _)) = text.char_indices().nth(most) {
+        text.truncate(end);
     }
 }
 

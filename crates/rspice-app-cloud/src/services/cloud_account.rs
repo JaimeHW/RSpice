@@ -354,8 +354,9 @@ pub(crate) enum CloudAccountEvent {
 /// Fixed-size, coalescing executor-to-UI mailbox. Only the newest value of
 /// each event class can be useful to the application: snapshots supersede
 /// snapshots, a later browser request replaces an unopened predecessor, and
-/// the service itself exposes only the newest unconsumed storage failure. Keeping one slot per class here prevents a
-/// paused/minimized UI from growing an unbounded cross-thread queue.
+/// the service itself exposes only the newest unconsumed storage failure.
+/// Keeping one slot per class here prevents a paused/minimized UI from growing
+/// an unbounded cross-thread queue.
 #[derive(Default)]
 struct CloudAccountEventSlots {
     snapshot: Option<Box<CloudSessionSnapshot>>,
