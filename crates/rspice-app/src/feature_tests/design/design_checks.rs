@@ -196,7 +196,8 @@ fn a_check_marks_its_findings_over_the_operating_point() {
     assert_eq!(badges(&user), 0, "Hidden hides them");
 }
 
-/// A finding's card answers the select tool. A tool that routes aims at pins,
+/// A finding's card answers the select tool once the pointer rests on the
+/// mark; one that passes over it opens none. A tool that routes aims at pins,
 /// so with the wire tool over an open pin the pin's target tag shows and the
 /// card, which would cover the part being wired, does not.
 #[test]
@@ -250,8 +251,20 @@ fn a_rule_card_shows_to_the_select_tool_and_not_while_wiring() {
             .any(|text| text.contains("is not connected") || text.starts_with("Fix:"))
     };
 
+    // Longer than a card waits.
+    let rested = |fixture: &mut Fixture| {
+        for _ in 0..30 {
+            fixture.frame(vec![], true);
+        }
+        painted(fixture.frame_output(vec![], true))
+    };
     fixture.frame(vec![over_pin.clone()], true);
-    let selecting = painted(fixture.frame_output(vec![over_pin.clone()], true));
+    let passing = painted(fixture.frame_output(vec![], true));
+    assert!(
+        !card(&passing),
+        "no card for a passing pointer: {passing:?}"
+    );
+    let selecting = rested(&mut fixture);
     assert!(
         card(&selecting),
         "the select tool shows the card: {selecting:?}"
@@ -278,8 +291,8 @@ fn a_rule_card_shows_to_the_select_tool_and_not_while_wiring() {
             .active,
         "the click started a wire"
     );
-    fixture.frame(vec![over_pin.clone()], true);
-    let wiring = painted(fixture.frame_output(vec![over_pin], true));
+    fixture.frame(vec![over_pin], true);
+    let wiring = rested(&mut fixture);
     assert!(
         wiring.contains(&format!("Pin {}.{pin}", resistor.name)),
         "the pin's target tag: {wiring:?}"

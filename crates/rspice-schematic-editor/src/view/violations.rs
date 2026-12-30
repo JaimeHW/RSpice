@@ -20,9 +20,23 @@ use std::collections::HashMap;
 /// are annotations, not geometry).
 const HALF: f32 = 7.0;
 
-/// Draw `badges`, those of `violations`, and the hover card for the closest
-/// hovered one. The app supplies only check results current for this design
-/// view, and holds the badges while the results and the drawing stand.
+/// The same of the mark of a pin that is not wired yet.
+const OPEN_HALF: f32 = 3.5;
+
+/// Badges to draw and the findings they stand for.
+#[derive(Debug, Clone, Copy)]
+pub struct Marks<'a> {
+    pub findings: &'a [DrcViolation],
+    pub badges: &'a [BadgeGroup],
+    /// Each is a pin nothing is wired to yet, which is no finding: it has a
+    /// small open square and no severity.
+    pub open_pins: bool,
+}
+
+/// Draw `marks`, and, with `card`, the hover card for the closest hovered
+/// one. Says whether the pointer is on one. The app supplies only check
+/// results current for this design view, and holds the badges while the
+/// results and the drawing stand.
 ///
 /// Every finding at one place shares one badge, in the colour of the worst
 /// of them, and its hover card lists them all, worst first, as Altium lists
@@ -33,39 +47,55 @@ pub fn draw_violation_markers(
     painter: &Painter,
     viewport: &Viewport,
     view: &DesignView<'_>,
-    violations: &[DrcViolation],
-    badges: &[BadgeGroup],
+    marks: &[Marks<'_>],
     canvas_hover: Option<(f64, f64)>,
-) {
+    card: bool,
+) -> bool {
     let palette = Tokens::get(painter.ctx()).color;
     let cursor = cursor_screen_pos(view, viewport, canvas_hover);
-    let mut hovered: Option<(f32, Pos2, &BadgeGroup)> = None;
+    let mut hovered: Option<(f32, Pos2, &Marks<'_>, &BadgeGroup)> = None;
 
-    for group in badges {
+    for (marks, group) in marks
+        .iter()
+        .flat_map(|marks| marks.badges.iter().map(move |group| (marks, group)))
+    {
         let pos = viewport.schematic_to_screen(group.at);
         if !viewport.bounds.expand(HALF * 2.0).contains(pos) {
             continue;
         }
 
-        let color = severity_color(group.worst, &palette);
-        draw_badge(painter, pos, color, palette.canvas_bg);
+        if marks.open_pins {
+            let square = egui::Rect::from_center_size(pos, vec2(OPEN_HALF, OPEN_HALF) * 2.0);
+            let stroke = Stroke::new(1.25, palette.warn);
+            painter.rect(
+                square,
+                0.0,
+                palette.canvas_bg,
+                stroke,
+                egui::StrokeKind::Middle,
+            );
+        } else {
+            let color = severity_color(group.worst, &palette);
+            draw_badge(painter, pos, color, palette.canvas_bg);
+        }
 
         if let Some(cursor) = cursor {
             let distance = cursor.distance(pos);
             if distance <= HALF + 4.0 && hovered.is_none_or(|(closest, ..)| distance < closest) {
-                hovered = Some((distance, pos, group));
+                hovered = Some((distance, pos, marks, group));
             }
         }
     }
 
-    if let Some((_, pos, group)) = hovered {
+    if card && let Some((_, pos, marks, group)) = hovered {
         let findings = group
             .findings
             .iter()
-            .filter_map(|place| violations.get(*place))
+            .filter_map(|place| marks.findings.get(*place))
             .collect::<Vec<_>>();
-        draw_hover_card(painter, viewport, pos, &findings, &palette);
+        draw_hover_card(painter, viewport, pos, &findings, marks.open_pins, &palette);
     }
+    hovered.is_some()
 }
 
 /// One badge and the findings it stands for: every finding anchored at `at`.
@@ -337,16 +367,29 @@ fn draw_badge(painter: &Painter, center: Pos2, fill: egui::Color32, ink: egui::C
 
 /// The hover card: for each finding at the badge, its severity and type, the
 /// message, and the suggested fix, in an elevated box clamped to the canvas.
+/// A pin that is not wired yet, one of `open_pins`, is only named.
 fn draw_hover_card(
     painter: &Painter,
     viewport: &Viewport,
     marker: Pos2,
     findings: &[&DrcViolation],
+    open_pins: bool,
     palette: &Palette,
 ) {
     let (pad_x, pad_y, line_gap, finding_gap) = (9.0, 7.0, 4.0, 8.0);
     let mut lines = Vec::with_capacity(findings.len() * 3);
     for violation in findings {
+        if open_pins {
+            lines.push((
+                painter.layout_no_wrap(
+                    elide_chars(&violation.message, 78),
+                    theme::sans(11.0, FontWeight::Regular),
+                    palette.text,
+                ),
+                line_gap,
+            ));
+            continue;
+        }
         let title = format!(
             "{} · {}",
             violation.severity.display_name(),
