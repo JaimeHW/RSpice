@@ -33,6 +33,8 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalo
         .selected
         .as_deref()
         .and_then(|key| catalog.part(key))
+        // A model not saved yet is in no file whose page could show.
+        .or_else(|| catalog.draft_in(&cx.state.workspace.scope))
         .cloned();
     if let Some(part) = selected {
         if part.is_undefined() {
@@ -270,15 +272,9 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
     // there; a part of a model file can also be copied into the project.
     let writable = super::editor::writable(catalog, part);
     // The part's own edit, waiting with changes not saved: Edit picks it
-    // up where it was left, a copy in this project or not.
-    let waiting = cx
-        .state
-        .workspace
-        .editing
-        .as_ref()
-        .filter(|edit| edit.key == part.key && edit.unsaved());
-    let waiting_copy = waiting.is_some_and(|edit| edit.new);
-    let waiting = waiting.is_some();
+    // up where it was left.
+    let editing = cx.state.workspace.editing.as_ref();
+    let waiting = editing.is_some_and(|edit| edit.key == part.key && edit.unsaved());
     let mut place = false;
     let mut edit = false;
     let mut edit_copy = false;
@@ -322,7 +318,7 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
                     .show(ui)
                     .clicked();
             }
-            if !project_owned && !waiting_copy {
+            if !project_owned {
                 edit_copy = Button::new("Edit a copy in this project")
                     .unavailable(part.text_refusal().map(str::to_owned))
                     .show(ui)
@@ -522,6 +518,7 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
                 "Of the functional parts, only the op-amp has a bench.",
             );
         }
+        DetailTab::Curves if part.is_draft() => super::draft::show_curves(ui, cx),
         DetailTab::Curves => {
             let kind = if part.form == PartForm::Subcircuit {
                 LibraryPartKind::Subcircuit
@@ -1022,8 +1019,12 @@ fn file_line(source: &SourceRow, catalog: &Catalog, parameters: usize) -> String
         ),
     };
     let order = source.order.map(|order| {
-        let last = catalog.sources.len();
-        if order == last {
+        let last = catalog
+            .sources
+            .iter()
+            .filter_map(|source| source.order)
+            .max();
+        if Some(order) == last {
             "read last".to_owned()
         } else {
             format!("read {}", ordinal(order))

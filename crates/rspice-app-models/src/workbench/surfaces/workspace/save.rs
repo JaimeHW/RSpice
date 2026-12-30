@@ -40,7 +40,7 @@ use crate::workbench::app_state::{Model, PlatformState, SizeBinEdit};
 
 use super::ModelsWorkspace;
 use super::catalog::size_bins;
-use super::editor::ModelEdit;
+use super::editor::{ModelEdit, copied_from};
 
 /// A model file with no more text than this is read again as it is saved, as
 /// that takes no longer than drawing a frame.
@@ -112,7 +112,16 @@ pub fn save_edit(
             create(model, &save.part, save.definitions()?, &edit.points)?
         };
         let said = save.said(edit);
+        let was = edit.key.clone();
         saved(edit, &library, save);
+        super::draft::saved_as(
+            workspace.draft.as_ref(),
+            &mut workspace.selected,
+            &mut workspace.scope,
+            &was,
+            edit,
+            &library,
+        );
         return saved_as(format!(
             "Saved {said} in the project's own models. Undo takes the save back.{left_out}"
         ));
@@ -825,7 +834,7 @@ fn keeps_every_definition(
 fn opened_whole(edit: &ModelEdit, model: &Model, save: &Save) -> Result<(), String> {
     let catalog = model.parts_index();
     let Some((part, library)) = catalog
-        .part(&edit.key)
+        .part(copied_from(&edit.key))
         .filter(|_| !edit.subcircuit)
         .and_then(|part| Some((part, part.file(&model.model_library_manager)?)))
         .filter(|(_, library)| !library.source_authority.is_project_owned())
@@ -1208,7 +1217,7 @@ fn saved(edit: &mut ModelEdit, library: &str, save: Save) {
 
 /// A library name for a model `name` the project does not hold yet: the
 /// model's name and "project", numbered when that is taken.
-fn library_name_for(manager: &ModelLibraryManager, name: &str) -> String {
+pub(super) fn library_name_for(manager: &ModelLibraryManager, name: &str) -> String {
     let stem = name
         .chars()
         .filter(|character| !character.is_control() && !matches!(character, '/' | '\\'))

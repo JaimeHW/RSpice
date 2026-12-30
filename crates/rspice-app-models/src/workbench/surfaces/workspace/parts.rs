@@ -183,7 +183,8 @@ fn hold_first(workspace: &mut ModelsWorkspace, catalog: &Catalog, shown: &PartsL
         .as_deref()
         .is_some_and(|key| catalog.part(key).is_some());
     if !held
-        && matches!(workspace.scope, SourceKey::All | SourceKey::UsedInDesign)
+        && (matches!(workspace.scope, SourceKey::All | SourceKey::UsedInDesign)
+            || catalog.draft_in(&workspace.scope).is_some())
         && has_parts_of_its_own(catalog)
         && let Some(first) = shown.get(0)
     {

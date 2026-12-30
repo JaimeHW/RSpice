@@ -119,7 +119,14 @@ fn save_first(ctx: &Context, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog) 
     }
     let name = edit.name.clone();
     let next = match &switch {
-        Switch::Part { key, .. } => catalog.part(key).map(|part| part.name.clone()),
+        // A model often takes the place of the copy made of it.
+        Switch::Part { key, .. } => catalog.part(key).map(|part| {
+            if part.name.eq_ignore_ascii_case(&name) {
+                format!("{} from {}", part.name, part.source_name)
+            } else {
+                part.name.clone()
+            }
+        }),
         Switch::New { name, .. } => Some(name.clone()),
         Switch::Parts => None,
     };

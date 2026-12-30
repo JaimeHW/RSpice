@@ -16,6 +16,7 @@ pub(crate) use rspice_app_state::workbench::app_state::parts_index as catalog;
 mod datasheet;
 use rspice_app_workbench::workbench::app::parts_table::keep_library_folders_read;
 mod detail;
+mod draft;
 mod editor;
 mod files;
 mod folders;
@@ -110,6 +111,9 @@ pub struct ModelsWorkspace {
     pub updating: Option<String>,
     /// The parts index as the page last drew it.
     catalog: Option<Arc<Catalog>>,
+    /// The copy being edited, while it was never saved, as that index lists
+    /// it.
+    draft: Option<draft::ListedDraft>,
     /// The parts the table last listed.
     shown: Option<parts::Shown>,
     /// The source of the Verilog-A model in hand.
@@ -376,10 +380,10 @@ fn catalog_of(cx: &mut Cx<'_, ModelsFeature>) -> Arc<Catalog> {
     held_catalog(&mut cx.state.workspace, cx.model)
 }
 
-/// The parts index of `model`, which `workspace` keeps as the page last
-/// drew it.
+/// The parts index of `model`, with the copy being edited in it while it was
+/// never saved, which `workspace` keeps as the page last drew it.
 fn held_catalog(workspace: &mut ModelsWorkspace, model: &Model) -> Arc<Catalog> {
-    let catalog = model.parts_index();
+    let catalog = draft::listed(workspace, &model.model_library_manager, model.parts_index());
     workspace.catalog = Some(Arc::clone(&catalog));
     catalog
 }

@@ -7,7 +7,7 @@
 
 use super::*;
 use crate::workbench::app_state::AppState;
-use rspice_app_models::workbench::surfaces::workspace::{open_new_card, save_edit};
+use rspice_app_models::workbench::surfaces::workspace::{SourceKey, open_new_card, save_edit};
 use rspice_app_state::state::TextSnapshot;
 
 /// A folder of its own under the temporary folder, gone when dropped.
@@ -382,7 +382,8 @@ fn a_model_the_project_has_is_opened_in_place_of_a_second() {
     copy_the_vendors(&mut studio, "Open it");
     assert_eq!(opened(&studio), own);
     copy_the_vendors(&mut studio, "Make another copy");
-    assert_eq!(opened(&studio), ("alpha\u{1f}nch".to_owned(), true));
+    let (key, new) = opened(&studio);
+    assert!(new && key != own.0, "another copy is open: {key}");
 
     let workspace = &mut studio.app.state.models.workspace;
     workspace.editing = None;
@@ -434,4 +435,103 @@ fn discard_asks_before_it_lets_a_model_never_saved_go() {
     studio.click(|label| label == "Discard");
     studio.click(|label| label == "Don't save");
     assert!(!open(&studio), "Don't save lets the copy go");
+}
+
+/// The RSpice library's 2N3904 in hand on the page, and its key.
+fn shipped_part_in_hand() -> (ModelsStudio, String) {
+    let mut app = RSpiceApp::test_instance();
+    app.state.open_project_session();
+    app.state.model.model_library_manager.clear();
+    let index = app.state.model.parts_index();
+    let shipped = (index.parts.iter())
+        .find(|part| part.name == "2N3904" && part.is_library_device())
+        .expect("RSpice ships the 2N3904");
+    app.state.models.workspace.selected = Some(shipped.key.clone());
+    (ModelsStudio::open(app), shipped.key.clone())
+}
+
+/// A shipped part stays the library's while a copy of it is not saved: its
+/// row carries no mark, and its page has its own curves and both its
+/// commands. The copy stands in the list as the project's own, marked, and
+/// Edit opens it again from there; once saved it is in hand where it stood.
+#[test]
+fn a_shipped_part_stays_the_librarys_while_a_copy_of_it_is_not_saved() {
+    let (mut studio, shipped) = shipped_part_in_hand();
+    studio.click(|label| label == "Edit a copy in this project");
+    studio.click(|label| label == "Parts");
+    let marked = |studio: &ModelsStudio| {
+        (studio.announcements().into_iter())
+            .filter(|label| label.starts_with("Name: 2N3904,"))
+            .map(|label| label.contains("unsaved changes"))
+            .collect::<Vec<_>>()
+    };
+    let says = |studio: &ModelsStudio, words: &str| {
+        (studio.painted.iter()).any(|(text, _)| text.contains(words))
+    };
+    assert_eq!(marked(&studio), [true, false], "the copy, then the part");
+    let state = &studio.app.state.models;
+    assert_eq!(state.workspace.selected, Some(shipped));
+    let curves = state.curve_model_shown().expect("the curves are shown");
+    let curves = curves.expect("the shipped part has curves");
+    assert!(!curves.libraries[curves.own].project_owned);
+    assert!(!says(&studio, "Not saved yet"));
+    assert!(!studio.announces(|label| label == "Edit"));
+    assert!(studio.announces(|label| label == "Place"));
+
+    // A copy of the part again is the one not saved yet.
+    let edits_the_copy = |studio: &ModelsStudio| {
+        let workspace = &studio.app.state.models.workspace;
+        let edit = workspace.editing.as_ref().filter(|edit| edit.new);
+        workspace.editor_shown && workspace.switching.is_none() && edit.is_some()
+    };
+    studio.click(|label| label == "Edit a copy in this project");
+    assert!(edits_the_copy(&studio));
+    studio.click(|label| label == "Parts");
+
+    let copy = |label: &str| label.starts_with("Name: 2N3904, unsaved changes");
+    studio.click(copy);
+    assert!(says(&studio, "Not saved yet"));
+    assert!(says(&studio, "2N3904 project"));
+    let curves = studio.app.state.models.curve_model_shown();
+    assert!(curves.is_some_and(|curves| curves.is_ok()));
+    studio.click(|label| label == "Edit");
+    assert!(edits_the_copy(&studio));
+    studio.click(|label| label == "Save");
+    studio.click(|label| label == "Parts");
+    let selected = studio.app.state.models.workspace.selected.as_deref();
+    assert_eq!(selected, Some("2N3904 project\u{1f}2N3904"));
+    assert_eq!(marked(&studio), [false, false]);
+}
+
+/// The page stays on a copy that is not saved as its text gives it another
+/// name, and goes back to the part it was made of once it is let go.
+#[test]
+fn the_page_follows_a_copy_that_is_not_saved() {
+    let (mut studio, shipped) = shipped_part_in_hand();
+    studio.click(|label| label == "Edit a copy in this project");
+    studio.click(|label| label == "Parts");
+    let workspace = &mut studio.app.state.models.workspace;
+    workspace.scope = SourceKey::File("2N3904 project".to_owned());
+    studio.pass(Vec::new());
+    studio.click(|label| label.starts_with("Name: 2N3904, unsaved changes"));
+    studio.click(|label| label == "Edit");
+    let workspace = &mut studio.app.state.models.workspace;
+    let edit = workspace.editing.as_mut().expect("the copy is open");
+    let named = edit.text.to_string().replace("2N3904", "Q_BENCH");
+    edit.text = TextSnapshot::from(named);
+    studio.pass(Vec::new());
+    studio.click(|label| label == "Parts");
+    let workspace = &studio.app.state.models.workspace;
+    assert_eq!(
+        workspace.scope,
+        SourceKey::File("Q_BENCH project".to_owned())
+    );
+    assert!(studio.announces(|label| label.starts_with("Name: Q_BENCH, unsaved changes")));
+
+    studio.click(|label| label == "Edit");
+    studio.click(|label| label == "Discard");
+    studio.click(|label| label == "Don't save");
+    let workspace = &studio.app.state.models.workspace;
+    assert_eq!(workspace.scope, SourceKey::All);
+    assert_eq!(workspace.selected, Some(shipped));
 }

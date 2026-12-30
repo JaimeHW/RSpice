@@ -30,11 +30,13 @@ use super::cell_usage::{Drawing, DrawingStamps};
 use super::model::Model;
 
 mod described;
+mod draft;
 mod folders;
 mod search;
 mod users;
 mod veriloga;
 
+pub use draft::DraftPart;
 pub use folders::{
     FolderFile, FolderFileRead, FolderModelFile, FolderParts, FolderState, LibraryFolder,
     LibraryFolderReading, ListedElsewhere,
@@ -357,6 +359,8 @@ pub struct Catalog {
     read_first: Arc<BTreeMap<String, String>>,
     /// The library folders, whose parts stand after the rest.
     folders: folders::Folders,
+    /// The model not saved yet, in the index the Models page lists.
+    draft: Option<draft::ListedDraft>,
 }
 
 impl Catalog {
@@ -423,6 +427,10 @@ impl Catalog {
     /// The place of the part `key` names, which orders it among the others
     /// and reads it back through [`Self::at`].
     pub fn place(&self, key: &str) -> Option<usize> {
+        let draft = self.draft.as_ref();
+        if draft.is_some_and(|draft| draft.part.row().key == key) {
+            return Some(draft::DRAFT);
+        }
         self.places.get(key).copied().or_else(|| {
             let place = self.folders.place(key)?;
             Some(self.undefined.len() + self.parts.len() + place)
@@ -431,6 +439,9 @@ impl Catalog {
 
     /// The part at `place`.
     pub fn at(&self, place: usize) -> Option<&PartRow> {
+        if place == draft::DRAFT {
+            return self.draft.as_ref().map(|draft| draft.part.row());
+        }
         match place.checked_sub(self.undefined.len()) {
             Some(place) => match place.checked_sub(self.parts.len()) {
                 Some(place) => self.folders.at(place),
@@ -443,7 +454,9 @@ impl Catalog {
     /// How many parts there are, from every source.
     pub fn every_part(&self) -> usize {
         let in_folders = self.folders.sources.iter().map(|folder| folder.parts);
-        self.parts.len() - self.unlisted.len() + in_folders.sum::<usize>()
+        self.parts.len() - self.unlisted.len()
+            + in_folders.sum::<usize>()
+            + usize::from(self.draft.is_some())
     }
 
     /// Whether `other` lists the same parts in the same places, outside
@@ -453,6 +466,10 @@ impl Catalog {
         Arc::ptr_eq(&self.places, &other.places)
             && Arc::ptr_eq(&self.folders.parts, &other.folders.parts)
             && self.unlisted == other.unlisted
+            && match (&self.draft, &other.draft) {
+                (Some(draft), Some(other)) => draft.is(other),
+                (draft, other) => draft.is_none() && other.is_none(),
+            }
     }
 
     /// How many parts the design uses, with the names it gives that no
@@ -507,7 +524,8 @@ impl Catalog {
 
     /// The parts `scope` holds, each with its place, in order of place: the
     /// names nothing defines lead what the design uses, and the parts of the
-    /// library folders come after every part a run can read.
+    /// library folders come after every part a run can read. A draft comes
+    /// where it will stand once it is saved.
     pub fn in_scope<'a>(
         &'a self,
         scope: &'a SourceKey,
@@ -517,7 +535,13 @@ impl Catalog {
             .folders
             .listed()
             .map(move |(place, part)| (first + place, part));
-        (self.undefined.iter().chain(&*self.parts).enumerate())
+        let read = || self.undefined.iter().chain(&*self.parts).enumerate();
+        let draft = self.draft.as_ref();
+        let before = draft.map_or(0, |draft| draft.before);
+        let draft = draft.map(|draft| (draft::DRAFT, draft.part.row()));
+        (read().take(before))
+            .chain(draft)
+            .chain(read().skip(before))
             .chain(in_folders)
             .filter(move |(place, part)| match scope {
                 SourceKey::All => *place >= self.undefined.len(),

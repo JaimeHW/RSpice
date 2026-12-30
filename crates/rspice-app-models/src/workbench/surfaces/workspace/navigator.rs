@@ -81,8 +81,10 @@ pub(super) fn show(
             .problem(problem)
             .open(workspace.scope == source.key && !workspace.editor_shown)
             .show(ui);
-        // A right-click chooses the file its menu acts on.
-        let file = matches!(source.key, SourceKey::File(_));
+        // A right-click chooses the file its menu acts on, which a model not
+        // saved yet does not have.
+        let file =
+            matches!(source.key, SourceKey::File(_)) && catalog.draft_in(&source.key).is_none();
         let menu = file && super::menu::asks_for_file_menu(&row.response);
         if row.response.clicked() || menu {
             asked = Some((source.key.clone(), !menu));

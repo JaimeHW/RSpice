@@ -12,8 +12,11 @@ use super::catalog::{Catalog, PartRow, SourceKey};
 impl ModelsWorkspace {
     /// The model file whose parts the page lists, by its library.
     pub(crate) fn file_shown(&self) -> Option<&str> {
+        let draft = |catalog: &Catalog| catalog.draft_in(&self.scope).is_some();
         match &self.scope {
-            SourceKey::File(library) => Some(library),
+            SourceKey::File(library) if !self.catalog.as_deref().is_some_and(draft) => {
+                Some(library)
+            }
             _ => None,
         }
     }
@@ -40,6 +43,12 @@ pub(super) fn placement(part: &PartRow, model: &Model) -> Result<PartPlacement, 
     if part.is_undefined() {
         return Err(format!(
             "No model file of the project defines {}.",
+            part.name
+        ));
+    }
+    if part.is_draft() {
+        return Err(format!(
+            "{} is not saved in this project yet. Save it before you place it.",
             part.name
         ));
     }

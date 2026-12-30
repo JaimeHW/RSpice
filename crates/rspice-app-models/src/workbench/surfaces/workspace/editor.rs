@@ -38,13 +38,29 @@ use rspice_app_workbench::workbench::text_editor::virtual_text_editor::{
 
 use super::super::model_curves::{EditedText, RunReads, TextPart};
 use super::card::{self, ParameterRow};
-use super::catalog::{Catalog, Kept, PartForm, PartRow, size_bins};
+use super::catalog::{Catalog, DraftPart, Kept, PartForm, PartRow, size_bins};
 use super::datasheet::{self, DatasheetView, Sheet};
 use super::{EditSave, ModelsWorkspace, Switch};
 
 /// The key a model written from nothing is held under: the catalog has no
 /// row for it until it is saved.
 const NEW_KEY: &str = "new\u{1f}";
+
+/// What the key of a copy starts with until it is saved, before the key of
+/// the part it was copied from: a model file has a name, so no part of one
+/// has a key like it.
+const COPY_KEY: &str = "\u{1f}copy\u{1f}";
+
+/// The key a copy of the part `key` is held under until it is saved.
+fn copy_key(key: &str) -> String {
+    format!("{COPY_KEY}{}", copied_from(key))
+}
+
+/// The key of the part a copy held under `key` was made of; of any other
+/// model, its own.
+pub(super) fn copied_from(key: &str) -> &str {
+    key.strip_prefix(COPY_KEY).unwrap_or(key)
+}
 
 /// The model being edited.
 #[derive(Debug, Clone)]
@@ -258,6 +274,24 @@ impl ModelEdit {
         self.key.starts_with(NEW_KEY)
     }
 
+    /// Whether it is a copy of `part` that was never saved.
+    fn is_copy_of(&self, part: &PartRow) -> bool {
+        self.new && self.key == copy_key(&part.key)
+    }
+
+    /// The model as the parts list shows it before it is saved: as its text
+    /// writes it, or, where the text writes none, as it was opened.
+    pub(super) fn as_draft(&self, manager: &ModelLibraryManager) -> Option<DraftPart> {
+        let cards = self.cards();
+        let read = |text: fn(&SizeBinEdit) -> &str| {
+            let text = cards.iter().map(text).collect::<Vec<_>>().join("\n");
+            DraftPart::read(&self.key, &text, &self.points, |name| {
+                super::save::library_name_for(manager, name)
+            })
+        };
+        read(|card| &card.text).or_else(|| read(|card| &card.saved))
+    }
+
     /// What of the Datasheet tab a save leaves out, each with why.
     pub(super) fn unread_points(&self) -> &[String] {
         self.sheet.as_ref().map_or(&[], |sheet| sheet.unread())
@@ -433,6 +467,7 @@ impl ModelEdit {
 
     /// Make the model a copy in the project, not yet given a file.
     fn copy_into_project(&mut self) {
+        self.key = copy_key(&self.key);
         self.read_only = false;
         self.new = true;
         self.source_name.clear();
@@ -512,8 +547,13 @@ pub(super) fn recover(
     recovered: UnsavedModelEdit,
 ) {
     let part = catalog.part(&recovered.key).filter(|_| !recovered.new);
+    let new = part.is_none();
     workspace.editing = Some(ModelEdit {
-        key: recovered.key,
+        key: if new && !recovered.key.starts_with(NEW_KEY) {
+            copy_key(&recovered.key)
+        } else {
+            recovered.key
+        },
         name: recovered.name,
         card: recovered.card,
         bins: recovered.bins,
@@ -532,7 +572,7 @@ pub(super) fn recover(
         site: recovered.site,
         subcircuit: recovered.subcircuit,
         read_only: part.is_some_and(|part| !writable(catalog, part)),
-        new: recovered.new || part.is_none(),
+        new,
         saved: recovered.saved,
         text: TextSnapshot::from(recovered.text),
         points: recovered.points.into(),
@@ -593,7 +633,11 @@ fn edit_of(
     let owned = owned(catalog, part);
     let copied = copy && !owned;
     ModelEdit {
-        key: part.key.clone(),
+        key: if copied {
+            copy_key(&part.key)
+        } else {
+            part.key.clone()
+        },
         name: part.name.clone(),
         card: part.card.clone(),
         bins,
@@ -663,8 +707,8 @@ fn new_card(name: &str, spice_type: &str) -> ModelEdit {
 }
 
 /// Edit `part`: as a copy in this project when `copy`. Its own changes are
-/// picked up where they were left; another model's changes not saved are
-/// asked about first.
+/// picked up where they were left, and so is a copy of it that is not saved
+/// yet; another model's changes not saved are asked about first.
 pub fn open_part(
     workspace: &mut ModelsWorkspace,
     catalog: &Catalog,
@@ -673,11 +717,12 @@ pub fn open_part(
     copy: bool,
 ) {
     if let Some(held) = workspace.editing.as_mut()
-        && held.key == part.key
-        && (held.new
-            || owned(catalog, part)
-            || held.site == part.site
-            || held.bins.iter().any(|bin| bin.site == part.site))
+        && (copy && held.is_copy_of(part)
+            || held.key == part.key
+                && (held.new
+                    || owned(catalog, part)
+                    || held.site == part.site
+                    || held.bins.iter().any(|bin| bin.site == part.site)))
     {
         if copy && !held.new && !owned(catalog, part) {
             if workspace.saving.is_some() {

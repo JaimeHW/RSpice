@@ -26,6 +26,7 @@ use std::collections::HashMap;
 
 use rspice_model_library::shipped::DeviceRecord;
 
+use super::draft::DRAFT;
 use super::{Catalog, DeviceClass, PartForm, PartRow, Rating, SourceKey, Unit};
 
 /// What was typed to find a part.
@@ -701,6 +702,12 @@ impl Catalog {
         let (mut first, mut asked) = (0, self.search.asked(query));
         let mut found = Vec::new();
         for (place, part) in self.in_scope(scope) {
+            if place == DRAFT {
+                let rank = (self.draft.as_ref().filter(|_| keep(part)))
+                    .and_then(|draft| draft.part.search.asked(query).rank(0, part));
+                found.extend(rank.map(|rank| Found { rank, place }));
+                continue;
+            }
             // The parts come in order of place, as the lists do.
             while let Some(next) = lists.next_if(|(next, _)| *next <= place) {
                 (first, asked) = next;
