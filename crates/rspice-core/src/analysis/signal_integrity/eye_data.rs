@@ -3,6 +3,8 @@
 //! Core data types for eye diagram construction and analysis.
 //! Supports alignment of transient waveforms to bit period for overlay display.
 
+use std::sync::Arc;
+
 // =============================================================================
 // Eye Trace
 // =============================================================================
@@ -10,16 +12,21 @@
 /// A single trace segment for eye diagram overlay
 #[derive(Debug, Clone, PartialEq)]
 pub struct EyeTrace {
-    /// Normalized time values (0.0 to ui_count as fraction of bit period)
-    pub time: Vec<f64>,
+    /// Normalized time values (0.0 to ui_count as fraction of bit period):
+    /// one list that every bit sampled at the same phases shares, since a
+    /// long record folds into hundreds of thousands of bits.
+    pub time: Arc<[f64]>,
     /// Signal amplitude values
     pub amplitude: Vec<f64>,
 }
 
 impl EyeTrace {
     /// Create new trace
-    pub fn new(time: Vec<f64>, amplitude: Vec<f64>) -> Self {
-        Self { time, amplitude }
+    pub fn new(time: impl Into<Arc<[f64]>>, amplitude: Vec<f64>) -> Self {
+        Self {
+            time: time.into(),
+            amplitude,
+        }
     }
 
     /// Number of points in trace
@@ -251,6 +258,10 @@ impl EyeDataBuilder {
             .saturating_mul(self.points_per_ui)
             .saturating_add(1)
             .max(2);
+        let step = window_duration / (resampled_points - 1) as f64;
+        let phases: Arc<[f64]> = (0..resampled_points)
+            .map(|index| index as f64 * step / self.bit_period)
+            .collect();
 
         // Build traces by slicing waveform into windows and resampling each window
         // to a consistent point count for stable rendering and measurement fidelity.
@@ -299,9 +310,8 @@ impl EyeDataBuilder {
                     interp_end_idx,
                     EyeResampleWindow {
                         window_start,
-                        window_duration,
-                        bit_period: self.bit_period,
-                        sample_count: resampled_points,
+                        step,
+                        phases: &phases,
                     },
                 )
             {
@@ -321,14 +331,13 @@ impl EyeDataBuilder {
     }
 }
 
-/// The window one eye trace is resampled onto: where it starts, how long it
-/// runs, the bit period it is folded against, and how many samples to take.
+/// The window one eye trace is resampled onto: where it starts, how far
+/// apart its samples stand, and the phase of each.
 #[derive(Clone, Copy)]
-struct EyeResampleWindow {
+struct EyeResampleWindow<'a> {
     window_start: f64,
-    window_duration: f64,
-    bit_period: f64,
-    sample_count: usize,
+    step: f64,
+    phases: &'a Arc<[f64]>,
 }
 
 fn resample_window_trace(
@@ -336,15 +345,14 @@ fn resample_window_trace(
     signal: &[f64],
     start_idx: usize,
     end_idx: usize,
-    window: EyeResampleWindow,
+    window: EyeResampleWindow<'_>,
 ) -> Option<EyeTrace> {
     let EyeResampleWindow {
         window_start,
-        window_duration,
-        bit_period,
-        sample_count,
+        step,
+        phases,
     } = window;
-    if end_idx <= start_idx + 1 || sample_count < 2 || !window_duration.is_finite() {
+    if end_idx <= start_idx + 1 || !step.is_finite() {
         return None;
     }
 
@@ -354,12 +362,16 @@ fn resample_window_trace(
         return None;
     }
 
-    let mut trace_time = Vec::with_capacity(sample_count);
-    let mut trace_amp = Vec::with_capacity(sample_count);
-    let step = window_duration / (sample_count - 1) as f64;
+    // The samples taken, and which of the window's they are once one of them
+    // could not be.
+    let mut trace_amp = Vec::with_capacity(phases.len());
+    let mut taken: Option<Vec<f64>> = None;
     let mut segment_idx = start_idx;
 
-    for j in 0..sample_count {
+    for (j, &phase) in phases.iter().enumerate() {
+        if trace_amp.len() < j && taken.is_none() {
+            taken = Some(phases[..trace_amp.len()].to_vec());
+        }
         let target_t = window_start + j as f64 * step;
         if target_t < first_t || target_t > last_t {
             continue;
@@ -387,19 +399,24 @@ fn resample_window_trace(
 
         let alpha = ((target_t - t0) / dt).clamp(0.0, 1.0);
         let amplitude = v0 + alpha * (v1 - v0);
-        let normalized_t = (target_t - window_start) / bit_period;
 
-        if normalized_t.is_finite() && amplitude.is_finite() {
-            trace_time.push(normalized_t);
+        if phase.is_finite() && amplitude.is_finite() {
             trace_amp.push(amplitude);
+            if let Some(taken) = &mut taken {
+                taken.push(phase);
+            }
         }
     }
 
-    if trace_time.len() >= 2 {
-        Some(EyeTrace::new(trace_time, trace_amp))
-    } else {
-        None
+    if trace_amp.len() < 2 {
+        return None;
     }
+    let time = match taken {
+        Some(taken) => taken.into(),
+        None if trace_amp.len() < phases.len() => phases[..trace_amp.len()].into(),
+        None => Arc::clone(phases),
+    };
+    Some(EyeTrace::new(time, trace_amp))
 }
 
 // =============================================================================
@@ -469,3 +486,47 @@ pub fn find_edges(time: &[f64], signal: &[f64], threshold: f64) -> Vec<Edge> {
 // =============================================================================
 // Tests
 // =============================================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The bits of one record are sampled at the same phases, which are kept
+    /// once; a bit with a sample that is no number keeps the phases of those
+    /// it has.
+    #[test]
+    fn the_bits_of_an_eye_share_one_list_of_times() {
+        let time: Vec<f64> = (0..=200).map(|index| f64::from(index) * 0.1).collect();
+        let signal: Vec<f64> = time.iter().map(|t| (t * 3.0).sin()).collect();
+        let builder = EyeDataBuilder::new()
+            .bit_period(1.0)
+            .ui_count(2)
+            .skip_initial(0)
+            .points_per_ui(10);
+
+        let whole = builder.build(&time, &signal);
+        assert!(whole.traces.len() > 10);
+        let phases = &whole.traces[0].time;
+        assert_eq!((phases.len(), phases[20]), (21, 2.0));
+        for bit in &whole.traces {
+            assert!(Arc::ptr_eq(&bit.time, phases));
+            assert_eq!(bit.amplitude.len(), phases.len());
+        }
+
+        let mut holed = signal;
+        holed[55] = f64::NAN;
+        let holed = builder.build(&time, &holed);
+        assert_eq!(holed.traces.len(), whole.traces.len());
+        let short: Vec<_> = holed
+            .traces
+            .iter()
+            .filter(|bit| !Arc::ptr_eq(&bit.time, &holed.traces[0].time))
+            .collect();
+        assert_eq!(short.len(), 2, "the two windows over the hole");
+        for bit in short {
+            assert_eq!(bit.time.len(), bit.amplitude.len());
+            assert!(bit.time.len() < 21);
+            assert!(bit.time.windows(2).all(|pair| pair[0] < pair[1]));
+        }
+    }
+}

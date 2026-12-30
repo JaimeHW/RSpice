@@ -48,7 +48,7 @@ pub(super) async fn eye(
         level.extend_from_slice(&pass.amplitude);
         picture.line(
             ink(0),
-            &pass.time.clone().into(),
+            &pass.time.to_vec().into(),
             &pass.amplitude.clone().into(),
             XScale::Linear,
         );
