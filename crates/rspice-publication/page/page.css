@@ -107,9 +107,7 @@ aside { grid-area: 2 / 1; display: flex; flex-direction: column; background: var
 aside h3 { position: sticky; z-index: 2; top: calc(var(--i) * 30px); bottom: calc((var(--n) - 1 - var(--i)) * 30px); height: 30px; background: var(--raised); border: solid #0e1316; border-width: 1px 0; }
 aside h3 button { width: 100%; height: 100%; text-align: left; padding: 0 14px; font: 600 12.5px/1 var(--sans); color: #b7bfc4; }
 aside h3 button:hover { color: #fff; }
-aside h3 + * { margin-top: 5px; }
 .rows { height: calc(var(--rows) * var(--row)); }
-.end { height: 9px; }
 .nil { padding: 14px; color: var(--dim); }
 .find { display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 12px; background: #12181c; color: var(--dim); flex: none; }
 .find .i { width: 14px; height: 14px; }

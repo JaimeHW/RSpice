@@ -98,7 +98,6 @@ export class List {
         made += some.length;
         this.near.observe(chunk);
       }
-      this.scroll.append(h('div.end'));
     });
     if (!found.length) this.scroll.append(h('p.nil', null, 'Nothing has that name.'));
   }
@@ -116,7 +115,7 @@ export class List {
 
   #goTo(heading, i) {
     const first = heading.nextElementSibling;
-    this.scroll.scrollTop += first.getBoundingClientRect().top - this.scroll.getBoundingClientRect().top - 30 * (i + 1) - 4;
+    this.scroll.scrollTop += first.getBoundingClientRect().top - this.scroll.getBoundingClientRect().top - 30 * (i + 1);
   }
 
   // --------------------------------------------------------------- the rows
