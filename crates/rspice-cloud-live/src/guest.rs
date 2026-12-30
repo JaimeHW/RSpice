@@ -10,8 +10,8 @@ use rspice_cloud_contract::{LiveFrameClass, LiveRole};
 
 use crate::{
     message::{
-        Change, DocumentKind, Entry, HostSays, Point, Refusal, Request, RunState, Seat, Version,
-        Want, decode,
+        Activity, Change, DocumentKind, Entry, HostSays, Point, Refusal, Request, RunState, Seat,
+        Version, View, Want, decode,
     },
     room::{Heard, Outgoing, Person, Room},
     transfer::{Arrived, Content, Digest, Fetcher, INLINE_BYTES, piece},
@@ -365,24 +365,25 @@ impl Guest {
         self.ask_host(&Request::Run);
     }
 
-    /// Say what this app shows. The host's sheet that is on screen comes first.
-    pub fn look_at(&mut self, document: Option<&str>) {
-        if self.looks_at.as_deref() != document {
-            let before = mem::replace(&mut self.looks_at, document.map(str::to_owned));
-            for name in [before.as_deref(), document].into_iter().flatten() {
+    /// Say what this person is at. The document that is on screen comes first.
+    pub fn be_at(&mut self, activity: Activity, now: Duration) {
+        if self.looks_at != activity.looks_at {
+            let before = mem::replace(&mut self.looks_at, activity.looks_at.clone());
+            for name in [&before, &activity.looks_at].into_iter().flatten() {
                 self.fetch(name);
             }
         }
-        self.room.look_at(document);
+        self.room.be_at(activity, now);
     }
 
-    pub fn point_at(&mut self, at: Option<Point>, now: Duration) {
-        self.room.point_at(at, now);
+    /// Say where this person's pointer and screen are.
+    pub fn place(&mut self, pointer: Option<Point>, view: Option<View>, now: Duration) {
+        self.room.place(pointer, view, now);
     }
 
     /// Call this several times a second.
     pub fn tick(&mut self, now: Duration) {
-        self.room.show_cursor(now);
+        self.room.show(now);
     }
 
     /// The connection is gone. Everything goes on once it is back.

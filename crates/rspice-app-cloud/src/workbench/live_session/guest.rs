@@ -208,8 +208,9 @@ impl GuestsProject {
             let view = sheets::in_front(open.model)
                 .filter(|_| self.is_open() && open.shows_design())
                 .map(|view| documents::sheet_name(&view));
-            guest.look_at(view.as_deref());
-            guest.point_at(view.and_then(|view| open.pointer(view)), now);
+            guest.be_at(open.activity(view.as_deref()), now);
+            let (pointer, screen) = open.place(view.as_deref());
+            guest.place(pointer, screen, now);
         });
     }
 

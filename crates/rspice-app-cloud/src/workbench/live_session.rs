@@ -13,12 +13,13 @@ mod host;
 mod sheets;
 #[cfg(any(test, feature = "test-support"))]
 pub mod together;
+mod whereabouts;
 
 use std::collections::{HashSet, VecDeque};
 use std::sync::mpsc;
 
 use rspice_app_services::workbench::platform::spawn_or_inline;
-use rspice_cloud_live::{Point, RunState, Seat, Uuid};
+use rspice_cloud_live::{RunState, Seat, Uuid};
 use rspice_design::schematic::clipboard::ClipboardData;
 
 pub use changed::put_changed;
@@ -75,16 +76,6 @@ impl LifecycleSource for OpenProject<'_> {
 impl OpenProject<'_> {
     fn shows_design(&self) -> bool {
         self.workbench.workspace == Workspace::Design
-    }
-
-    /// Where the pointer is on the sheet that `document` holds.
-    fn pointer(&self, document: String) -> Option<Point> {
-        #[allow(clippy::cast_possible_truncation, reason = "a pixel more or less")]
-        self.design.canvas_hover().map(|(x, y)| Point {
-            document,
-            x: x as f32,
-            y: y as f32,
-        })
     }
 }
 
@@ -386,7 +377,7 @@ impl Live {
             .map(|person| Seen {
                 seat: person.seat,
                 host: person.role == rspice_cloud_live::LiveRole::Hosts,
-                shows: person.looks_at.as_deref().and_then(sheet_title),
+                shows: person.activity.looks_at.as_deref().and_then(sheet_title),
             })
             .collect()
     }
@@ -410,7 +401,7 @@ impl Live {
         people
             .into_iter()
             .filter_map(|person| {
-                let at = person.cursor.as_ref()?;
+                let at = person.pointer.as_ref()?;
                 (at.document == document && at.x.is_finite() && at.y.is_finite()).then(|| {
                     let name = name(person.seat.account).unwrap_or_default();
                     (person.seat.app, name, at.x, at.y)

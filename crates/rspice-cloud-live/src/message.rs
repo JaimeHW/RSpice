@@ -55,14 +55,39 @@ pub struct Point {
     pub y: f32,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
-pub(crate) struct Presence {
-    pub looks_at: Option<String>,
+/// The part of a document that is on somebody's screen.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct View {
+    pub document: String,
+    /// The middle of it.
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
-pub(crate) struct Cursor {
+/// What somebody is at. It is for the others to see, and gives no right.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct Activity {
+    /// The document that they look at.
+    pub looks_at: Option<String>,
+    /// What of it, where the others cannot tell that themselves: the graph of
+    /// a result, or the line of a text.
+    pub detail: Option<String>,
+    /// The objects of a sheet that they selected.
+    pub selected: Vec<u64>,
+    /// The objects of a sheet that they are changing this moment. The others
+    /// leave these alone.
+    pub holds: Vec<u64>,
+}
+
+/// Where somebody's pointer and screen are.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
+pub(crate) struct Place {
     pub at: Option<Point>,
+    pub view: Option<View>,
 }
 
 /// A piece that an app lacks: `PIECE_BYTES` from `offset`, or what is left.

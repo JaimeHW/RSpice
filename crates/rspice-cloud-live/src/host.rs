@@ -10,8 +10,8 @@ use rspice_cloud_contract::{LiveFrameClass, LiveRole};
 
 use crate::{
     message::{
-        Change, DocumentKind, Entry, HostSays, Point, Refusal, Request, RunState, Seat, Version,
-        Want, decode,
+        Activity, Change, DocumentKind, Entry, HostSays, Point, Refusal, Request, RunState, Seat,
+        Version, View, Want, decode,
     },
     room::{Heard, Outgoing, Person, Room},
     transfer::{Arrived, Content, Digest, Fetcher, INLINE_BYTES, piece},
@@ -338,17 +338,19 @@ impl Host {
         self.run = Some(state);
     }
 
-    pub fn look_at(&mut self, document: Option<&str>) {
-        self.room.look_at(document);
+    /// Say what the host is at.
+    pub fn be_at(&mut self, activity: Activity, now: Duration) {
+        self.room.be_at(activity, now);
     }
 
-    pub fn point_at(&mut self, at: Option<Point>, now: Duration) {
-        self.room.point_at(at, now);
+    /// Say where the host's pointer and screen are.
+    pub fn place(&mut self, pointer: Option<Point>, view: Option<View>, now: Duration) {
+        self.room.place(pointer, view, now);
     }
 
     /// Call this several times a second.
     pub fn tick(&mut self, now: Duration) {
-        self.room.show_cursor(now);
+        self.room.show(now);
         let late: Vec<Seat> = self
             .dropped
             .iter()

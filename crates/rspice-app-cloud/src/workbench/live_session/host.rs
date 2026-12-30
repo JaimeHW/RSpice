@@ -172,8 +172,9 @@ impl HostsProject {
                 let drawing = open.model.schematic.has_pending_operation();
                 let sheet = view.as_deref().map(documents::sheet_name);
                 host.hold(sheet.as_deref().filter(|_| drawing));
-                host.look_at(sheet.as_deref());
-                host.point_at(sheet.and_then(|sheet| open.pointer(sheet)), now);
+                host.be_at(open.activity(sheet.as_deref()), now);
+                let (pointer, screen) = open.place(sheet.as_deref());
+                host.place(pointer, screen, now);
             }
             open.model.set_live_editing(live);
         });

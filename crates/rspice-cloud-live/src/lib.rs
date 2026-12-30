@@ -20,7 +20,7 @@ mod transfer;
 
 pub use guest::{AUTOMATIC_BYTES, Guest, GuestEvent};
 pub use host::{COME_BACK, Host, HostEvent};
-pub use message::{DocumentKind, Entry, Point, Refusal, RunState, Seat, Version};
+pub use message::{Activity, DocumentKind, Entry, Point, Refusal, RunState, Seat, Version, View};
 pub use room::{Outgoing, Person};
 pub use rspice_cloud_contract::{LiveRole, Uuid};
 pub use transfer::{Content, Digest, INLINE_BYTES, PIECE_BYTES, PIECES_ON_THE_WAY};

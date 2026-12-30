@@ -8,10 +8,11 @@ use std::{
 use rspice_cloud_contract::{DeliveredLiveFrame, LiveArrival, LiveFrameClass, LiveRole, Uuid};
 use serde::Serialize;
 
-use crate::message::{Cursor, Point, Presence, Seat, decode, encode};
+use crate::message::{Activity, Place, Point, Seat, View, decode, encode};
 
-/// The least time between two positions of the same pointer.
-const CURSOR_INTERVAL: Duration = Duration::from_millis(60);
+/// The least time between two messages of one app about where it is, and
+/// between two about what it is at.
+const INTERVAL: Duration = Duration::from_millis(60);
 
 /// A message for the connection.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -27,9 +28,38 @@ pub struct Outgoing {
 pub struct Person {
     pub seat: Seat,
     pub role: LiveRole,
-    /// The document that they look at.
-    pub looks_at: Option<String>,
-    pub cursor: Option<Point>,
+    pub activity: Activity,
+    pub pointer: Option<Point>,
+    pub view: Option<View>,
+}
+
+/// Something that the others should know the latest state of, and not every
+/// state in between.
+#[derive(Default)]
+struct Latest<T> {
+    value: T,
+    sent: Option<Duration>,
+    waits: bool,
+}
+
+impl<T: PartialEq> Latest<T> {
+    fn set(&mut self, value: T) {
+        if self.value != value {
+            self.value = value;
+            self.waits = true;
+        }
+    }
+
+    /// The value, if it is to be sent now.
+    fn due(&mut self, now: Duration) -> Option<&T> {
+        let early = self.sent.is_some_and(|sent| now < sent + INTERVAL);
+        if !self.waits || early {
+            return None;
+        }
+        self.waits = false;
+        self.sent = Some(now);
+        Some(&self.value)
+    }
 }
 
 pub(crate) struct Room {
@@ -37,10 +67,8 @@ pub(crate) struct Room {
     connected: bool,
     role: LiveRole,
     people: BTreeMap<Seat, Person>,
-    looks_at: Option<String>,
-    cursor: Option<Point>,
-    cursor_sent: Option<Duration>,
-    cursor_waits: bool,
+    activity: Latest<Activity>,
+    place: Latest<Place>,
     outgoing: VecDeque<Outgoing>,
 }
 
@@ -63,10 +91,8 @@ impl Room {
             connected: false,
             role,
             people: BTreeMap::new(),
-            looks_at: None,
-            cursor: None,
-            cursor_sent: None,
-            cursor_waits: false,
+            activity: Latest::default(),
+            place: Latest::default(),
             outgoing: VecDeque::new(),
         }
     }
@@ -96,7 +122,6 @@ impl Room {
         self.connected = false;
         self.people.clear();
         self.outgoing.clear();
-        self.cursor_waits = false;
     }
 
     /// Nothing waits for a connection that is not there. Each side says what
@@ -121,41 +146,33 @@ impl Room {
         self.outgoing.pop_front()
     }
 
-    pub fn look_at(&mut self, document: Option<&str>) {
-        if self.looks_at.as_deref() != document {
-            self.looks_at = document.map(str::to_owned);
-            self.show_presence();
+    pub fn be_at(&mut self, activity: Activity, now: Duration) {
+        self.activity.set(activity);
+        self.show(now);
+    }
+
+    pub fn place(&mut self, at: Option<Point>, view: Option<View>, now: Duration) {
+        self.place.set(Place { at, view });
+        self.show(now);
+    }
+
+    /// Send what changed about this app, once the interval has passed.
+    pub fn show(&mut self, now: Duration) {
+        if !self.connected {
+            return;
+        }
+        if let Some(activity) = self.activity.due(now).cloned() {
+            self.send(LiveFrameClass::Presence, None, &activity, &[]);
+        }
+        if let Some(place) = self.place.due(now).cloned() {
+            self.send(LiveFrameClass::Cursor, None, &place, &[]);
         }
     }
 
-    fn show_presence(&mut self) {
-        let presence = Presence {
-            looks_at: self.looks_at.clone(),
-        };
-        self.send(LiveFrameClass::Presence, None, &presence, &[]);
-    }
-
-    pub fn point_at(&mut self, at: Option<Point>, now: Duration) {
-        if self.cursor != at {
-            self.cursor = at;
-            self.cursor_waits = true;
-            self.show_cursor(now);
-        }
-    }
-
-    /// Send the pointer's last position once the interval has passed.
-    pub fn show_cursor(&mut self, now: Duration) {
-        let early = self
-            .cursor_sent
-            .is_some_and(|sent| now < sent + CURSOR_INTERVAL);
-        if self.cursor_waits && !early {
-            self.cursor_waits = false;
-            self.cursor_sent = Some(now);
-            let cursor = Cursor {
-                at: self.cursor.clone(),
-            };
-            self.send(LiveFrameClass::Cursor, None, &cursor, &[]);
-        }
+    /// Somebody new has not heard yet where this app is.
+    fn show_again(&mut self) {
+        self.activity.waits = true;
+        self.place.waits = true;
     }
 
     pub fn receive<'a>(&mut self, bytes: &'a [u8]) -> Heard<'a> {
@@ -169,18 +186,19 @@ impl Room {
         match frame.class {
             LiveFrameClass::Arrival => self.arrival(seat, frame.content),
             LiveFrameClass::Presence => {
-                if let (Some(person), Some((Presence { looks_at }, _))) =
+                if let (Some(person), Some((activity, _))) =
                     (self.people.get_mut(&seat), decode(frame.content))
                 {
-                    person.looks_at = looks_at;
+                    person.activity = activity;
                 }
                 Heard::Nothing
             }
             LiveFrameClass::Cursor => {
-                if let (Some(person), Some((Cursor { at }, _))) =
+                if let (Some(person), Some((Place { at, view }, _))) =
                     (self.people.get_mut(&seat), decode(frame.content))
                 {
-                    person.cursor = at;
+                    person.pointer = at;
+                    person.view = view;
                 }
                 Heard::Nothing
             }
@@ -201,7 +219,7 @@ impl Room {
             return match how {
                 LiveArrival::Here => {
                     self.connected = true;
-                    self.show_presence();
+                    self.show_again();
                     Heard::Connected
                 }
                 LiveArrival::Role => Heard::RoleChanged(seat),
@@ -215,12 +233,12 @@ impl Room {
                     Person {
                         seat,
                         role,
-                        looks_at: None,
-                        cursor: None,
+                        activity: Activity::default(),
+                        pointer: None,
+                        view: None,
                     },
                 );
-                // The newcomer has not heard yet where this app is.
-                self.show_presence();
+                self.show_again();
                 Heard::Arrived(seat)
             }
             LiveArrival::Role => {
@@ -238,5 +256,77 @@ impl Room {
                 Heard::Left(seat)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const fn seat(number: u128) -> Seat {
+        Seat {
+            account: Uuid::from_u128(number),
+            app: Uuid::from_u128(number + 100),
+        }
+    }
+
+    fn arrives(room: &mut Room, who: Seat) {
+        let content = [LiveArrival::Here as u8, LiveRole::Edits as u8];
+        give(room, LiveFrameClass::Arrival, who, &content);
+    }
+
+    fn give(room: &mut Room, class: LiveFrameClass, from: Seat, content: &[u8]) {
+        let frame = DeliveredLiveFrame {
+            class,
+            account: from.account,
+            app: from.app,
+            content,
+        };
+        room.receive(&frame.encode());
+    }
+
+    #[test]
+    fn the_others_see_the_latest_of_what_somebody_is_at() {
+        let (ada, max) = (seat(1), seat(2));
+        let mut here = Room::new(ada, LiveRole::Hosts);
+        let mut there = Room::new(max, LiveRole::Edits);
+        let millis = Duration::from_millis;
+        let at = |x| {
+            Some(Point {
+                document: "sheet/top".to_owned(),
+                x,
+                y: 0.0,
+            })
+        };
+        let activity = |selected: &[u64]| Activity {
+            looks_at: Some("sheet/top".to_owned()),
+            selected: selected.to_vec(),
+            ..Activity::default()
+        };
+        here.be_at(activity(&[7]), millis(0));
+        assert_eq!(here.next(), None, "nobody is there to hear it");
+
+        arrives(&mut here, ada);
+        arrives(&mut there, max);
+        arrives(&mut there, ada);
+        for x in 0_u8..5 {
+            here.place(at(f32::from(x)), None, millis(u64::from(x)));
+            here.be_at(activity(&[u64::from(x)]), millis(u64::from(x)));
+        }
+        let first = std::iter::from_fn(|| here.next()).count();
+        assert_eq!(first, 2);
+        here.show(millis(60));
+        for message in std::iter::from_fn(|| here.next()) {
+            give(&mut there, message.class, ada, &message.content);
+        }
+        let seen = there.person(ada).expect("Ada is there");
+        assert_eq!(seen.activity, activity(&[4]));
+        assert_eq!(seen.pointer, at(4.0));
+
+        here.show(millis(200));
+        assert_eq!(here.next(), None, "nothing changed");
+        arrives(&mut here, seat(3));
+        here.show(millis(300));
+        assert_eq!(std::iter::from_fn(|| here.next()).count(), 2);
     }
 }
