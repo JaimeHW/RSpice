@@ -334,15 +334,28 @@ impl SchematicState {
         let right = down(area.max_x) - grid * 2 - half;
         let top = up(area.min_y) + grid * 2 - port_top;
         let document = self.design.document();
+        let between = |a: super::Point, b: super::Point| {
+            (a.x.min(b.x), a.y.min(b.y), a.x.max(b.x), a.y.max(b.y))
+        };
+        let lines = document.wires.iter().map(|wire| &wire.points);
+        let lines = lines.chain(document.buses.iter().map(|bus| &bus.points));
         let mut taken = document
             .components
             .iter()
             .map(Component::bounding_box)
-            .chain(document.wires.iter().flat_map(|wire| {
-                wire.points
+            .chain(lines.flat_map(|points| points.windows(2).map(|ends| between(ends[0], ends[1]))))
+            .chain(
+                document
+                    .bus_taps
                     .iter()
-                    .map(|point| (point.x, point.y, point.x, point.y))
-            }))
+                    .map(|tap| between(tap.bus_point, tap.connection_point)),
+            )
+            .chain(
+                document
+                    .net_labels
+                    .iter()
+                    .map(|label| between(label.pos, label.pos)),
+            )
             .collect::<Vec<_>>();
         let mut places = Vec::with_capacity(declared.len());
         for (_, contract) in &declared {
@@ -627,6 +640,34 @@ mod tests {
         );
         assert!(!state.can_undo());
         assert_eq!(existing, before[0].id);
+    }
+
+    /// A pin put down on the length of a wire would join its net.
+    #[test]
+    fn a_pin_made_from_a_symbol_stands_clear_of_a_wire_across_its_column() {
+        use crate::state::SymbolPin;
+        let area = rspice_schematic_editor::view::drawing_sheet::WorldRect {
+            min_x: -60.0,
+            min_y: -60.0,
+            max_x: 600.0,
+            max_y: 400.0,
+        };
+        let pins = [SymbolPin::new("IN", PortDirection::In, None)];
+        let placed = |across: Option<i32>| {
+            let mut state = SchematicState::default();
+            if let Some(y) = across {
+                state.add_wire(vec![Point::new(-400, y), Point::new(900, y)]);
+            }
+            state
+                .declare_ports_for_symbol_pins(&pins, "Create schematic pins from symbol", area)
+                .expect("an editable schematic takes ports");
+            let port = state.design.document().components.last().expect("the pin");
+            (port.pos, port.bounding_box())
+        };
+        let (first, _) = placed(None);
+        let (moved, (_, top, _, _)) = placed(Some(first.y));
+        assert_eq!(moved.x, first.x);
+        assert!(top > first.y, "{moved:?} stands on the wire at {}", first.y);
     }
 
     #[test]
