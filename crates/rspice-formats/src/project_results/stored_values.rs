@@ -492,7 +492,9 @@ impl super::ProjectSimulationResultsData {
             .iter()
             .filter(|run| elsewhere.is_empty() || !is_elsewhere(run))
             .filter_map(|run| {
-                unread_reason(&run.analyses).map(|reason| (run.label.clone(), reason))
+                unread_reason(&run.analyses)
+                    .filter(|reason| !rspice_results::waveform::is_pending_read(reason))
+                    .map(|reason| (run.label.clone(), reason))
             })
             .collect()
     }

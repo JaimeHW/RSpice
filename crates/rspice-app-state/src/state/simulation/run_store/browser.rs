@@ -247,7 +247,21 @@ pub fn follow(
     }
     let stops = apply_cuts(simulation);
     load_unread(simulation);
+    rspice_results::store_reader::look_for_segments(is_searching());
     stops
+}
+
+/// Whether the open project's store may still give the page segments its runs read: until it
+/// has answered, and while it is searched or loads what it found. A read of a segment no reader
+/// holds waits meanwhile, and fails for good after.
+fn is_searching() -> bool {
+    with(|client| match client.standing {
+        Standing::Opening => true,
+        Standing::Held => {
+            client.seeking > 0 || !client.loading.is_empty() || !client.loaded.is_empty()
+        }
+        Standing::Unasked | Standing::HeldElsewhere | Standing::Unavailable(_) => false,
+    })
 }
 
 /// Before a project file is read (`bytes`): open its store and load every segment the file names
@@ -1271,11 +1285,8 @@ fn load_unread(simulation: &mut SimulationState) {
         });
         wasm_bindgen_futures::spawn_local(async move {
             let adopted = adopt_now(&seek).await;
-            with(|client| client.seeking -= 1);
-            if adopted.is_empty() {
-                return;
-            }
             with(|client| {
+                client.seeking -= 1;
                 if client.store == store {
                     client.kept.extend(adopted);
                 }

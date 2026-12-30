@@ -625,6 +625,33 @@ fn a_window_whose_rows_are_on_their_way_reads_them_once_they_arrive() {
     );
 }
 
+/// A segment that nothing holds reads as on its way while the host still looks for it, which
+/// leaves no failure behind, and as missing once the search is over.
+#[test]
+fn a_segment_still_looked_for_is_not_missing_yet() {
+    use crate::waveform::{PENDING_READ, StoredWindow, WaveformValues, WindowLead};
+    let sought = WaveformValues::stored(
+        MissingSegment::column(Digest([7; 32]), 0, 10, true, None, "sought".to_owned()),
+        StoredWindow {
+            first: 0,
+            rows: 10,
+            lead: WindowLead::None,
+        },
+    )
+    .unwrap();
+    let cause = || sought.read_range(0..4).expect_err("nothing holds it").cause;
+
+    look_for_segments(true);
+    assert_eq!(cause(), PENDING_READ);
+    assert!(sought.sample(3).is_some_and(f64::is_nan));
+    assert_eq!(sought.read_failure(), None);
+
+    look_for_segments(false);
+    assert!(cause().contains("is missing"), "{}", cause());
+    assert!(sought.sample(3).is_some_and(f64::is_nan));
+    assert!(sought.read_failure().is_some());
+}
+
 /// Each column a saved result names is named for the signal whose first value slot it reads:
 /// past an event signal, which takes no slot, and never for a complex signal's second slot.
 #[test]

@@ -10,7 +10,7 @@
 //! rows, not whose they are, so another project's folder or another run's segment of the same
 //! rows never stands in for a segment the file's own folder does not hold.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -345,8 +345,19 @@ impl MissingSegment {
     }
 
     fn failure(&self) -> String {
+        if LOOKING.with(Cell::get) {
+            return crate::waveform::PENDING_READ.to_owned();
+        }
         missing(self.digest)
     }
+}
+
+/// Say whether this host is still looking for the segments the open project's runs read and this
+/// thread does not hold, as a browser page is until it has opened the project's store and
+/// searched it. A read of one fails meanwhile as [`crate::waveform::PENDING_READ`], which is not
+/// kept, and says that the segment is missing only once the search is over.
+pub fn look_for_segments(looking: bool) {
+    LOOKING.with(|now| now.set(looking));
 }
 
 /// Why no folder holds a segment of `digest`. A browser keeps a project's runs in its own
@@ -502,6 +513,9 @@ static KEPT: Mutex<KeptSegments> = Mutex::new(KeptSegments {
 thread_local! {
     /// The folders the file being read on this thread keeps its segments in, in order.
     static READING_FROM: RefCell<Option<Arc<[PathBuf]>>> = const { RefCell::new(None) };
+    /// Whether the host still looks for the segments no reader holds ([`look_for_segments`]).
+    /// A browser page starts with the runs of its last session and no store open.
+    static LOOKING: Cell<bool> = const { Cell::new(cfg!(target_arch = "wasm32")) };
 }
 
 /// Run `read`, which reads a file whose kept segments are beside it in `folders`, first to last:

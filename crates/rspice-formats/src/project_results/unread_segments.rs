@@ -2,7 +2,7 @@
 //! damaged. A damaged one says what is wrong with it instead of reading as deleted, and only its
 //! own run goes without samples: the rest of the history opens. The browser reads a segment only
 //! from the page's memory, which loads it from the browser's own storage, so a result whose
-//! segment neither holds says so.
+//! segment neither holds says so once that storage was searched.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -50,13 +50,6 @@ pub(super) fn values(reference: &ColumnReference) -> Result<WaveformValues, Stri
     }
 }
 
-/// Why the browser cannot read a result a session or project names: neither the page's memory
-/// nor the project's store in the browser's own storage holds the samples. A page that kept them
-/// only in memory loses them on a reload, and another tab may hold the store.
-#[cfg(not(any(unix, windows)))]
-const NOT_HELD_HERE: &str =
-    "neither this page's memory nor this browser's storage for RSpice holds these results";
-
 /// The file a folder holds under the kept segment name `name`, from the first folder that holds
 /// one: the file a reader of that segment opens, checked or not.
 #[cfg(any(unix, windows))]
@@ -95,11 +88,11 @@ fn damage(name: &str) -> Option<(PathBuf, String)> {
     Some((path, reason))
 }
 
-/// A build without files has no folder to hold a segment: every segment it names and no reader
-/// has open is one the page cannot read.
+/// A build without files has no folder to hold a damaged segment: one that no reader has open is
+/// missing.
 #[cfg(not(any(unix, windows)))]
-fn damage(name: &str) -> Option<(PathBuf, String)> {
-    Some((PathBuf::from(name), NOT_HELD_HERE.to_owned()))
+fn damage(_name: &str) -> Option<(PathBuf, String)> {
+    None
 }
 
 fn damaged(
@@ -117,10 +110,7 @@ fn damaged(
             Some(LeadReference::Interpolated(fraction)) => WindowLead::Interpolated(fraction),
         },
     };
-    #[cfg(any(unix, windows))]
     let failure = format!("its results store {} is damaged: {reason}", path.display());
-    #[cfg(not(any(unix, windows)))]
-    let failure = reason;
     let source = DamagedSegment {
         name: format!("column {} of a results store", reference.column),
         path,
