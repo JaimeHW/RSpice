@@ -365,8 +365,8 @@ mod tests {
             while known(below_until, total) == Some(YieldKnown::Below) {
                 below_until += 1;
             }
-            for passing in above_from..=total {
-                above += std::mem::take(&mut going[passing]);
+            for count in &mut going[above_from..=total] {
+                above += std::mem::take(count);
             }
             for count in &mut going[..below_until] {
                 below += std::mem::take(count);
