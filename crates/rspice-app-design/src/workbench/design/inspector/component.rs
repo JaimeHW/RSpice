@@ -777,6 +777,9 @@ pub fn parameters_section(
     parameters_section_with(ui, cx, component, evidence, &contract);
 }
 
+/// The heading of the section that holds the instance's parameters.
+const PARAMETERS_SECTION: &str = "Parameters";
+
 /// [`parameters_section`] over the part's parameter rows, read once for the
 /// whole panel.
 fn parameters_section_with(
@@ -824,7 +827,7 @@ fn parameters_section_with(
     let changed = (changed > 0).then(|| format!("{changed} changed"));
     section_header_words(
         ui,
-        "Parameters",
+        PARAMETERS_SECTION,
         if editable {
             changed.as_deref()
         } else {
@@ -891,9 +894,11 @@ fn parameters_section_with(
     // component editor lays them out: opening the fold moves nothing above
     // it. Each headed group folds; a group a part rarely sets is folded while
     // the instance sets none of it, and the reader's choice is remembered.
-    // A module's parameters stand straight under the section's header, which
-    // already counts their changes: no group of its own folds them again.
-    let grouped = module_rows.looks.is_empty();
+    // A module's parameters, and those of a part that has the one group, stand
+    // straight under the section's header: no group folds them again.
+    let grouped = module_rows.looks.is_empty()
+        && (parameter_contract.iter())
+            .any(|row| !row.group.is_empty() && row.group != PARAMETERS_SECTION);
     let (open, folded): (Vec<_>, Vec<_>) = parameter_contract
         .iter()
         .enumerate()
