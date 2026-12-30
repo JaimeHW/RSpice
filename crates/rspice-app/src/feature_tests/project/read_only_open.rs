@@ -49,6 +49,62 @@ fn shown(app: &mut RSpiceApp) -> egui::FullOutput {
     app_frame(&ctx, app, Vec::new())
 }
 
+/// A project a later release saved opens read-only and says so, because a
+/// save here would drop what this one does not know; a copy can be saved. One
+/// whose own parts this release cannot read is named as such, not as damaged.
+#[test]
+fn a_project_saved_by_a_newer_release_opens_read_only_and_says_so() {
+    let root = closed_project("newer-release");
+    let path = root.join(PROJECT);
+    let mut saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    saved["version"]["minor"] = (rspice_project::ProjectVersion::current().minor + 1).into();
+    saved["a_later_setting"] = "kept".into();
+    std::fs::write(&path, serde_json::to_vec_pretty(&saved).unwrap()).unwrap();
+
+    let mut app = RSpiceApp::test_instance();
+    assert!(app.state.load_project_from_path(&path), "it opens");
+    assert_eq!(
+        app.state.model.safe_mode.opened_read_only,
+        Some(OpenedReadOnly::SavedByNewer)
+    );
+    let output = shown(&mut app);
+    assert!(painted(&output).contains("a newer version of RSpice saved this project"));
+    let before = std::fs::read(&path).unwrap();
+    assert!(!app.state.save_project_to_path(&path));
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    let copy = root.join("copy.rsproj");
+    assert!(app.state.save_project_to_path(&copy));
+    assert_eq!(app.state.model.safe_mode.opened_read_only, None);
+
+    saved["workspace"]["open_views"] = "in another form".into();
+    let error = rspice_project::persistence::ProjectRead::read(
+        serde_json::to_vec(&saved).unwrap().as_slice(),
+        None,
+    )
+    .unwrap()
+    .decode()
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        rspice_project::ProjectIoError::ParseError { .. }
+    ));
+    std::fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+    let error = rspice_project::persistence::ProjectRead::read(
+        std::fs::File::open(&path).unwrap(),
+        Some(&path),
+    )
+    .unwrap()
+    .decode()
+    .unwrap_err();
+    assert!(
+        error.to_string().contains("saved by a newer RSpice"),
+        "{error}"
+    );
+    drop(app);
+    let _ = std::fs::remove_dir_all(root);
+}
+
 #[test]
 fn a_project_in_a_folder_that_cannot_be_written_opens_read_only_and_says_why() {
     let root = closed_project("read-only-folder");

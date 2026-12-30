@@ -620,12 +620,13 @@ pub fn bind_restored_project(
                 }
                 match restored {
                     Ok((baseline, binding)) => {
+                        let saved_in = baseline.file.version;
                         state
                             .platform
                             .project_lifecycle
                             .restore_project(baseline, binding);
                         kept_runs::take_runs_of_file(state);
-                        open_access::claim(state);
+                        open_access::claim(state, saved_in);
                         state.platform.browser_project_binding_receipt = None;
                     }
                     Err(error) => {
@@ -838,6 +839,7 @@ pub fn accept_loaded_project(
         .platform
         .project_lifecycle
         .publish_open(&mut state.model.project_open);
+    let saved_in = baseline.file.version;
     state
         .platform
         .project_lifecycle
@@ -845,7 +847,13 @@ pub fn accept_loaded_project(
     #[cfg(not(target_arch = "wasm32"))]
     {
         state.platform.project_lifecycle.unreadable_native_binding = None;
-        open_access::claim(state);
+        open_access::claim(state, saved_in);
+    }
+    #[cfg(target_arch = "wasm32")]
+    if saved_in.is_newer() {
+        state.model.set_opened_read_only(Some(
+            crate::state::write_policy::OpenedReadOnly::SavedByNewer,
+        ));
     }
     #[cfg(not(target_arch = "wasm32"))]
     {

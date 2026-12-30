@@ -40,6 +40,9 @@ pub enum OpenedReadOnly {
     FolderNotWritable { folder: std::path::PathBuf },
     /// The project file is marked read-only.
     FileReadOnly,
+    /// A later RSpice saved the project: a save by this one would leave out
+    /// whatever it does not know.
+    SavedByNewer,
     /// Another RSpice window, or another tab of this browser, has the
     /// project open: who and since when, when that window's record could be
     /// read. A browser tab is never named.
@@ -80,6 +83,10 @@ impl OpenedReadOnly {
             Self::FileReadOnly => {
                 "Opened read-only: the project file is marked read-only.".to_owned()
             }
+            Self::SavedByNewer => "Opened read-only: a newer version of RSpice saved this \
+                 project. A copy saved from here leaves out the settings this version does not \
+                 know."
+                .to_owned(),
             Self::OpenElsewhere {
                 holder: Some(holder),
             } => format!(
@@ -198,6 +205,10 @@ impl LocalSafeModeState {
             ),
             OpenedReadOnly::FileReadOnly => {
                 "the project is open read-only because its file is marked read-only".to_owned()
+            }
+            OpenedReadOnly::SavedByNewer => {
+                "the project is open read-only because a newer version of RSpice saved it"
+                    .to_owned()
             }
             OpenedReadOnly::OpenElsewhere {
                 holder: Some(holder),

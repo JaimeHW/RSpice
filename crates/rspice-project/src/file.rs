@@ -90,6 +90,9 @@ pub struct ProjectVersion {
 }
 
 impl ProjectVersion {
+    /// The version this RSpice saves in. Adding anything a saved project may
+    /// hold raises `minor`, so a release that does not know it opens the file
+    /// read-only instead of saving it without.
     pub const fn current() -> Self {
         Self {
             major: 1,
@@ -100,6 +103,26 @@ impl ProjectVersion {
 
     pub fn is_compatible(self) -> bool {
         self.major == Self::current().major
+    }
+
+    /// Whether a later RSpice than this one saved it, so it may hold what
+    /// this one does not know.
+    pub fn is_newer(self) -> bool {
+        let current = Self::current();
+        (self.major, self.minor) > (current.major, current.minor)
+    }
+
+    /// The version a project file's text states, where a later RSpice than
+    /// this one saved it.
+    fn newer_in(contents: &str) -> Option<Self> {
+        #[derive(Deserialize)]
+        struct Stated {
+            version: ProjectVersion,
+        }
+        serde_json::from_str::<Stated>(contents)
+            .ok()
+            .map(|stated| stated.version)
+            .filter(|version| version.is_newer())
     }
 }
 
@@ -1286,7 +1309,7 @@ impl std::fmt::Display for ProjectIoError {
             Self::IncompatibleVersion {
                 file_version,
                 app_version,
-            } if file_version.major > app_version.major => write!(
+            } if file_version.is_newer() => write!(
                 f,
                 "This project was saved by a newer RSpice (file format {file_version}; this \
                  version reads {app_version}). Update RSpice to open it."
@@ -1313,7 +1336,7 @@ impl std::error::Error for ProjectIoError {}
 
 impl ProjectIoError {
     /// A project file whose JSON did not read, as `error` says why.
-    pub fn unreadable_json(error: &serde_json::Error) -> Self {
+    fn unreadable_json(error: &serde_json::Error) -> Self {
         let damage = match error.classify() {
             serde_json::error::Category::Eof => FileDamage::Truncated,
             serde_json::error::Category::Data => FileDamage::Content,
@@ -1327,12 +1350,24 @@ impl ProjectIoError {
         }
     }
 
-    /// A file `contents` holds that did not read as a project because, as
-    /// its JSON shows, it places parts this RSpice no longer has; None for
-    /// any other file, whose reader's error says what is wrong with it.
-    pub fn removed_parts_in(contents: &str) -> Option<Self> {
-        rspice_design::schematic::removed_parts::removed_parts_refusal(contents)
-            .map(Self::RemovedParts)
+    /// Why the file `contents` holds, where its text could be read again, did
+    /// not read as a project: it places parts this RSpice no longer has, or a
+    /// later one saved it, as its JSON shows; else what `error` says.
+    pub fn unread_project(contents: Option<&str>, error: &serde_json::Error) -> Self {
+        contents
+            .and_then(|contents| {
+                rspice_design::schematic::removed_parts::removed_parts_refusal(contents)
+                    .map(Self::RemovedParts)
+                    .or_else(|| {
+                        ProjectVersion::newer_in(contents).map(|file_version| {
+                            Self::IncompatibleVersion {
+                                file_version,
+                                app_version: ProjectVersion::current(),
+                            }
+                        })
+                    })
+            })
+            .unwrap_or_else(|| Self::unreadable_json(error))
     }
 
     /// The technical cause behind the message, for the log: what the
@@ -1550,10 +1585,7 @@ pub fn decode_project_text(
         Some(folders) => rspice_results::store_reader::reading_segments_from(folders, parse),
         None => parse(),
     }
-    .map_err(|error| {
-        ProjectIoError::removed_parts_in(contents)
-            .unwrap_or_else(|| ProjectIoError::unreadable_json(&error))
-    })?;
+    .map_err(|error| ProjectIoError::unread_project(Some(contents), &error))?;
     finish_decoding(project, source_path)
 }
 

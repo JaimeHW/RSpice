@@ -23,9 +23,10 @@ struct Access {
     warning: Option<String>,
 }
 
-/// Take the open lease of the project just opened or restored, or open it
-/// read-only and say why. A project with no file holds nothing.
-pub(super) fn claim(state: &mut LifecycleParts<'_>) {
+/// Take the open lease of the project just opened or restored, saved in the
+/// version `saved_in`, or open it read-only and say why. A project with no
+/// file holds nothing.
+pub(super) fn claim(state: &mut LifecycleParts<'_>, saved_in: rspice_project::ProjectVersion) {
     let bound = bound_path(state);
     record_open(state, bound.as_deref());
     let Some(path) = bound else {
@@ -39,7 +40,10 @@ pub(super) fn claim(state: &mut LifecycleParts<'_>) {
         .open_lease
         .take()
         .filter(|lease| lease.covers(&path));
-    let access = access_at(&path, held);
+    let mut access = access_at(&path, held);
+    if saved_in.is_newer() {
+        access.read_only = Some(OpenedReadOnly::SavedByNewer);
+    }
     state.platform.project_lifecycle.open_lease = access.lease;
     state.model.set_opened_read_only(access.read_only);
     if let Some(warning) = access.warning {

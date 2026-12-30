@@ -138,9 +138,12 @@ fn answer(
             OpenLock::Anyway
         }
         BrowserOpenLockAttempt::HeldElsewhere => {
-            state
-                .model
-                .set_opened_read_only(Some(OpenedReadOnly::OpenElsewhere { holder: None }));
+            // A project a newer RSpice saved stays read-only for that.
+            if state.model.safe_mode.opened_read_only.is_none() {
+                state
+                    .model
+                    .set_opened_read_only(Some(OpenedReadOnly::OpenElsewhere { holder: None }));
+            }
             OpenLock::Elsewhere
         }
         BrowserOpenLockAttempt::Unavailable => OpenLock::Unavailable,
