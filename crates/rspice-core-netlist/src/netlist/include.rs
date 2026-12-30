@@ -2756,10 +2756,13 @@ fn lib_directive_parts(line: &str) -> Option<(String, Option<String>)> {
 /// (Analog Devices, TI), `.301` (TI's older PSpice macromodels, as
 /// `TL072.301`), `.prm` (the older discretes of NXP, now Nexperia's),
 /// `.model`, `.sp`, `.spi`, `.spice`, `.inc` and `.ckt`; the GF180MCU kit
-/// ships its own as `.ngspice`, and Spectre's are `.scs`.
+/// ships its own as `.ngspice`, and Spectre's are `.scs`. LTspice keeps its
+/// own cards in `standard.bjt`, `.dio`, `.jft` and `.mos`, the PTM cards are
+/// `.pm`, and some vendors write `.mdl`. This is the one list of
+/// them: the pickers, the folders and a drop all read it.
 pub const MODEL_SOURCE_EXTENSIONS: &[&str] = &[
-    "lib", "sub", "mod", "model", "cir", "sp", "spi", "spice", "ngspice", "inc", "txt", "ckt",
-    "301", "prm", "scs",
+    "lib", "sub", "mod", "model", "mdl", "cir", "sp", "spi", "spice", "ngspice", "inc", "txt",
+    "ckt", "301", "prm", "scs", "pm", "bjt", "dio", "jft", "mos",
 ];
 
 /// The file a one-argument `.lib` card includes whole, LTspice's
@@ -2880,6 +2883,8 @@ mod tests {
             ".lib UniversalOpAmp2.lib",
             ".LIB \"vendor models/opamps.sub\"",
             ".lib ../models/opamps",
+            ".lib standard.mos",
+            ".lib 45nm_HP.pm",
         ] {
             assert!(parse_include_directive(card).is_some(), "{card}");
             assert_eq!(parse_lib_directive(card), None, "{card}");
