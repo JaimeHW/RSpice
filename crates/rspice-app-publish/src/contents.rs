@@ -75,19 +75,24 @@ impl Capture {
         let mut reader = self.sheets.as_ref().map(|open| open());
         for result in &mut results {
             let mut why = None;
+            let mut opens = false;
             result.views.retain(|view| {
                 if progress.is_cancelled() || result.refused.is_some() {
                     return false;
                 }
                 progress.advance(1);
                 let read = match &mut reader {
+                if opens && !view.is_wanted {
+                    return false;
+                }
                     Some(reader) => reader.read(view.request).map(|_| ()),
                     None => Err("The results are not open".to_owned()),
                 };
-                if let Err(reason) = &read
-                    && (view.is_main || why.is_none())
-                {
-                    why = Some(reason.trim_end_matches('.').to_owned());
+                match &read {
+                    Ok(()) => opens |= view.is_opening,
+                    Err(reason) => {
+                        why.get_or_insert(reason.trim_end_matches('.').to_owned());
+                    }
                 }
                 read.is_ok()
             });

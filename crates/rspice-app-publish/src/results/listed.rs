@@ -35,9 +35,11 @@ pub(crate) struct View {
     pub name: String,
     pub request: SheetRequest,
     pub is_table: bool,
-    /// The view the result opens on. A page without it says why; any other
-    /// view with nothing to show is left out.
-    pub is_main: bool,
+    /// The result can open on it: on the first of these that has something to
+    /// show, as the results window does.
+    pub is_opening: bool,
+    /// It is on the page whichever view the result opens on.
+    pub is_wanted: bool,
 }
 
 /// Every result, in the order of the tests and of the analyses in them, and
@@ -234,21 +236,23 @@ fn name(run: &SimulationRun, analysis: &AnalysisResult, is_family: bool) -> Stri
 fn views(model: &Model, run: &SimulationRun, result: &Listed, newest: bool) -> Vec<View> {
     let analysis = &run.analyses[result.analysis];
     let kind = analysis.analysis_type;
-    let main = ResultViewer::default_sheet(kind);
+    let openings = ResultViewer::default_sheets(kind);
     let mut views = Vec::new();
     if newest {
-        let mut viewers = vec![main];
+        let mut wanted = vec![openings[0]];
         match kind {
-            AnalysisType::Stb => viewers.push(ResultViewer::Nyquist),
+            AnalysisType::Stb => wanted.push(ResultViewer::Nyquist),
             AnalysisType::SParameter
             | AnalysisType::Hbsp
             | AnalysisType::Psp
-            | AnalysisType::Qpsp => viewers.push(ResultViewer::Smith),
+            | AnalysisType::Qpsp => wanted.push(ResultViewer::Smith),
             _ => {}
         }
-        for viewer in set_up(model, run, analysis) {
-            if !viewers.contains(&viewer) {
-                viewers.push(viewer);
+        wanted.extend(set_up(model, run, analysis));
+        let mut viewers = openings.to_vec();
+        for viewer in &wanted {
+            if !viewers.contains(viewer) {
+                viewers.push(*viewer);
             }
         }
         views.extend(viewers.into_iter().map(|viewer| View {
@@ -260,7 +264,8 @@ fn views(model: &Model, run: &SimulationRun, result: &Listed, newest: bool) -> V
                 viewer,
             },
             is_table: is_table(viewer),
-            is_main: viewer == main,
+            is_opening: openings.contains(&viewer),
+            is_wanted: wanted.contains(&viewer),
         }));
     }
     for document in &model.workspace.content.visualization_documents {
@@ -276,7 +281,8 @@ fn views(model: &Model, run: &SimulationRun, result: &Listed, newest: bool) -> V
                     pane: pane.0,
                 },
                 is_table: pane.2,
-                is_main: false,
+                is_opening: false,
+                is_wanted: true,
             });
         }
     }
