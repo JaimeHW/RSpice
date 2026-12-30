@@ -238,6 +238,17 @@ fn outline_title(parts: &NetlistNavigator<'_>) -> (String, Option<String>, Optio
             )),
         );
     }
+    // A comparison's outline is what changed, not a netlist's.
+    if parts.netlist.front.is_comparison() {
+        let totals = crate::workbench::documents::netlist_document::diff_line_counts(
+            &parts.netlist.generated_diff_source,
+        );
+        return (
+            messages.text(MessageId::NetlistNavigatorChanges),
+            Some(super::diff_totals_text(totals, messages)),
+            None,
+        );
+    }
     (
         super::outline_heading(parts.model, parts.netlist, messages),
         None,

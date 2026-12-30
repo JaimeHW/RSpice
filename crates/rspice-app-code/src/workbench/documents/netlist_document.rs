@@ -44,12 +44,13 @@ pub use value_at_caret::{SayAtCaret, ShowValueAtCaret, say_at_caret};
 
 pub use super::netlist_tabs::{CompareSide, NetlistRoot, NetlistTab};
 
+pub(crate) use comparison::{DiffLine, diff_line_counts, diff_lines};
 pub use comparison::{close_revision_comparison, reveal_executed_deck};
 pub use comparison::{
     close_run_deck_snapshot, compare_run_deck_snapshot_in, open_executed_deck_in,
     open_netlist_comparison, run_input_artifact_name, show_manual_run_input_in,
 };
-pub use comparison::{compare, compare_generated_revision, diff_line_counts, source_file_name};
+pub use comparison::{compare, compare_generated_revision, source_file_name};
 pub use diagnostics::DiagnosticSeverity;
 pub use editor::show as show_editor;
 pub(crate) use editor::{bring_findings_current, is_missing_file_finding, poll_findings};

@@ -433,24 +433,41 @@ fn an_expression_written_with_spaces_is_quoted_whole() {
 
 #[test]
 fn a_comparison_navigator_lists_the_regions_that_changed() {
-    let diff = "--- generated-aaaa\n+++ generated-bbbb\n@@ -1,4 +1,5 @@\n deck\n-R1 in out 1k\n+R1 in out 2k\n+R2 out 0 1k\n .end\n@@ -9,3 +10,3 @@\n .ac dec 10 1 1g\n-.meas ac peak max v(out)\n+.meas ac peak min v(out)\n";
+    let diff = "--- generated-aaaa\n+++ generated-bbbb\n@@ -1,3 +1,4 @@\n deck\n-R1 in out 1k\n+R1 in out 2k\n+R2 out 0 1k\n .end\n@@ -9,2 +10,2 @@\n .ac dec 10 1 1g\n-.meas ac peak max v(out)\n+.meas ac peak min v(out)\n";
     let hunks = diff_hunks(diff, english());
 
     assert_eq!(hunks.len(), 2);
-    assert_eq!(hunks[0].label, "Lines 1\u{2013}5");
+    assert_eq!(hunks[0].label, "Lines 2\u{2013}3");
     assert_eq!(hunks[0].meta, "+2 -1");
     // The row navigates to the header inside the comparison document,
     // because that is the buffer the editor is showing.
     assert_eq!(hunks[0].line, 3);
-    assert_eq!(hunks[1].label, "Lines 10\u{2013}12");
+    assert_eq!(hunks[1].label, "Line 11");
     assert_eq!(hunks[1].meta, "+1 -1");
     assert_eq!(hunks[1].line, 9);
     // A hunk owns the comparison lines up to the next header, so the row
     // can say which region the caret is standing in.
     assert_eq!(hunks[0].end_line, 8);
     assert_eq!(hunks[1].end_line, 12);
-    // The `---`/`+++` header is not a change.
-    assert_eq!(diff_totals(diff), (3, 2));
+}
+
+/// A comparison of several files says which file each change is in, by the
+/// lines that changed rather than those shown around them.
+#[test]
+fn a_change_in_a_comparison_of_several_files_names_its_file_and_line() {
+    let diff = "Index: amp.cir\n--- Run 1 input\n+++ amp.cir\n@@ -1,4 +1,3 @@\n * amp\n .include models.inc\n-.op\n .end\nIndex: models.inc\n--- models.inc as Run 1 read it\n+++ models.inc\n@@ -3,3 +3,4 @@\n .subckt cell a b\n-R1 a b 1k\n+R1 a b 1.5k\n .ends\n+* end\n";
+    let hunks = diff_hunks(diff, english());
+    let labels = hunks
+        .iter()
+        .map(|hunk| (hunk.label.as_str(), hunk.meta.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        labels,
+        [
+            ("amp.cir, removed before line 3", "+0 -1"),
+            ("models.inc, lines 4\u{2013}6", "+2 -1")
+        ]
+    );
 }
 
 #[test]

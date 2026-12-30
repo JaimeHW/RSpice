@@ -28,7 +28,9 @@ use crate::workbench::docks::navigator::rail::{LongRail, RowKeys};
 use crate::workbench::documents::netlist_document::language::{
     NetlistProjectIndex, ProjectSearchFile, ProjectSourceLocation,
 };
-use crate::workbench::documents::netlist_document::{NetlistDocumentState, NetlistRoot};
+use crate::workbench::documents::netlist_document::{
+    DiffLine, NetlistDocumentState, NetlistRoot, diff_lines,
+};
 use crate::workbench::documents::source_editing::SourceEditingState;
 use crate::workbench::{MessageCatalog, MessageId};
 use rspice_app_runs::workbench::slots::runs::RunsState;
@@ -1301,9 +1303,10 @@ pub(crate) fn active_netlist_artifact_name(
                     .map(|deck| deck.name())
             })
             .unwrap_or_else(|| "deck.cir".to_owned()),
-        NetlistRoot::Comparison => "generated.diff".to_owned(),
-        // A synthetic filename, like the comparison's above it: an
-        // identifier, never translated copy.
+        NetlistRoot::Comparison => {
+            crate::workbench::chrome::document_bar::code::comparison_name(model, netlist, messages)
+        }
+        // A synthetic filename: an identifier, never translated copy.
         NetlistRoot::RunInput => {
             crate::workbench::documents::netlist_document::run_input_artifact_name(netlist)
         }
@@ -1827,7 +1830,6 @@ pub(super) fn netlist_diff(ui: &mut Ui, parts: &mut NetlistNavigator<'_>) {
     let messages = parts.messages;
     let query = NetlistNavigatorQuery::new(parts.filter);
     let hunks = diff_hunks(&parts.netlist.generated_diff_source, messages);
-    let (additions, removals) = diff_totals(&parts.netlist.generated_diff_source);
     let matching = hunks
         .iter()
         .filter(|hunk| query.matches_diff_hunk(hunk))
@@ -1842,17 +1844,6 @@ pub(super) fn netlist_diff(ui: &mut Ui, parts: &mut NetlistNavigator<'_>) {
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            section_header(
-                ui,
-                &messages.text(MessageId::NetlistNavigatorRevisionComparison),
-                Some(&messages.format(
-                    MessageId::NetlistNavigatorDiffTotals,
-                    &[
-                        ("added", &additions.to_string()),
-                        ("removed", &removals.to_string()),
-                    ],
-                )),
-            );
             if hunks.is_empty() {
                 muted(ui, &messages.text(MessageId::NetlistNavigatorNoDifference));
                 return;
@@ -1905,82 +1896,124 @@ pub(super) fn netlist_diff(ui: &mut Ui, parts: &mut NetlistNavigator<'_>) {
     }
 }
 
-/// The changed regions of a unified diff, addressed by their position in the
-/// comparison document — that is the buffer the editor is showing, so a hunk
-/// row navigates to the header the engineer can actually see.
+/// The changed regions of the comparison `diff`, addressed by their position
+/// in it, which is what the page's rows are found by.
 pub(super) fn diff_hunks(diff: &str, messages: MessageCatalog) -> Vec<DiffHunk> {
-    let mut hunks = Vec::<DiffHunk>::new();
-    let mut additions = 0usize;
-    let mut removals = 0usize;
-    let mut previous = 0usize;
-    let finish = |hunks: &mut Vec<DiffHunk>, additions: usize, removals: usize, end_line: usize| {
-        if let Some(last) = hunks.last_mut() {
-            last.meta = messages.format(
-                MessageId::NetlistNavigatorDiffTotals,
-                &[
-                    ("added", &additions.to_string()),
-                    ("removed", &removals.to_string()),
-                ],
-            );
-            last.end_line = end_line.max(last.line);
-        }
-    };
-    for (zero_line, line) in diff.lines().enumerate() {
-        previous = zero_line + 1;
-        if let Some(range) = line.strip_prefix("@@") {
-            finish(&mut hunks, additions, removals, zero_line);
-            additions = 0;
-            removals = 0;
-            hunks.push(DiffHunk {
-                label: diff_hunk_label(range, messages),
-                meta: String::new(),
-                line: zero_line + 1,
-                end_line: zero_line + 1,
+    /// A region as it is read.
+    #[derive(Default)]
+    struct Region<'a> {
+        file: Option<&'a str>,
+        line: usize,
+        end_line: usize,
+        /// The first and the last line of the newer text that changed.
+        changed: Option<(usize, usize)>,
+        additions: usize,
+        removals: usize,
+    }
+    let mut regions = Vec::<Region<'_>>::new();
+    let mut file = None;
+    for (line, said) in diff_lines(diff) {
+        if let DiffLine::File(name) = said {
+            file = Some(name);
+        } else if said == DiffLine::Region {
+            regions.push(Region {
+                file,
+                line,
+                end_line: line,
+                ..Region::default()
             });
-        } else if line.starts_with('+') && !line.starts_with("+++") {
-            additions += 1;
-        } else if line.starts_with('-') && !line.starts_with("---") {
-            removals += 1;
+        }
+        let Some(region) = regions.last_mut() else {
+            continue;
+        };
+        let changed = match said {
+            DiffLine::File(_) | DiffLine::Region | DiffLine::Said(_) => continue,
+            DiffLine::Both { .. } => None,
+            DiffLine::Added { right, .. } => {
+                region.additions += 1;
+                Some(right)
+            }
+            DiffLine::Removed { right, .. } => {
+                region.removals += 1;
+                Some(right)
+            }
+        };
+        region.end_line = line;
+        if let Some(at) = changed {
+            region.changed = Some((region.changed.map_or(at, |(first, _)| first), at));
         }
     }
-    finish(&mut hunks, additions, removals, previous);
-    hunks
+    regions
+        .into_iter()
+        .filter_map(|region| {
+            Some(DiffHunk {
+                label: changed_lines_label(
+                    region.file,
+                    region.changed?,
+                    region.additions,
+                    messages,
+                ),
+                meta: diff_totals_text((region.additions, region.removals), messages),
+                line: region.line,
+                end_line: region.end_line,
+            })
+        })
+        .collect()
 }
 
-/// Name a hunk by the lines it occupies in the newer revision, which is the
-/// side an engineer is reading the comparison to understand.
-fn diff_hunk_label(range: &str, messages: MessageCatalog) -> String {
-    let new_side = range
-        .split_whitespace()
-        .find_map(|token| token.strip_prefix('+'));
-    let Some((start, count)) = new_side.map(|side| match side.split_once(',') {
-        Some((start, count)) => (start.parse::<usize>().ok(), count.parse::<usize>().ok()),
-        None => (side.parse::<usize>().ok(), Some(1)),
-    }) else {
-        return messages.text(MessageId::NetlistNavigatorChangedRegion);
+/// Where a region changed: the lines from its first change to its last in
+/// the newer text, which is the side an engineer reads the comparison to
+/// understand, or the line now standing where its lines were removed; in
+/// which file, when the comparison is of several.
+fn changed_lines_label(
+    file: Option<&str>,
+    (first, last): (usize, usize),
+    additions: usize,
+    messages: MessageCatalog,
+) -> String {
+    let (first_text, last_text) = (first.to_string(), last.to_string());
+    let alone = file.is_none();
+    let (message, lines): (_, &[(&str, &str)]) = if additions == 0 {
+        let message = if alone {
+            MessageId::NetlistNavigatorRemovedBeforeLine
+        } else {
+            MessageId::NetlistNavigatorFileRemovedBeforeLine
+        };
+        (message, &[("line", &first_text)])
+    } else if first == last {
+        let message = if alone {
+            MessageId::NetlistNavigatorHunkLine
+        } else {
+            MessageId::NetlistNavigatorFileLine
+        };
+        (message, &[("line", &first_text)])
+    } else {
+        let message = if alone {
+            MessageId::NetlistNavigatorHunkLines
+        } else {
+            MessageId::NetlistNavigatorFileLines
+        };
+        (message, &[("first", &first_text), ("last", &last_text)])
     };
-    match (start, count) {
-        (Some(start), Some(0)) => messages.format(
-            MessageId::NetlistNavigatorRemovedBeforeLine,
-            &[("line", &start.to_string())],
-        ),
-        (Some(start), Some(1)) => messages.format(
-            MessageId::NetlistNavigatorHunkLine,
-            &[("line", &start.to_string())],
-        ),
-        (Some(start), Some(count)) => messages.format(
-            MessageId::NetlistNavigatorHunkLines,
-            &[
-                ("first", &start.to_string()),
-                ("last", &(start + count - 1).to_string()),
-            ],
-        ),
-        _ => messages.text(MessageId::NetlistNavigatorChangedRegion),
-    }
+    let name = file.map(|name| ("name", name));
+    messages.format(
+        message,
+        &lines.iter().copied().chain(name).collect::<Vec<_>>(),
+    )
 }
 
-pub(super) fn diff_totals(diff: &str) -> (usize, usize) {
-    crate::workbench::documents::netlist_document::diff_line_counts(diff)
+/// How many lines a comparison, or a region of it, adds and takes away.
+pub(super) fn diff_totals_text(
+    (additions, removals): (usize, usize),
+    messages: MessageCatalog,
+) -> String {
+    messages.format(
+        MessageId::NetlistNavigatorDiffTotals,
+        &[
+            ("added", &additions.to_string()),
+            ("removed", &removals.to_string()),
+        ],
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

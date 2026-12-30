@@ -2,83 +2,33 @@
 //! marked as both texts' line, the first's only (−) or the second's only
 //! (+), with its number in each text it is in. A quiet row stands for the
 //! lines between two changed regions that neither shows. The tab and the
-//! inspector name the two texts, so the list carries no headers of its own.
+//! inspector name the two texts; where the comparison is of several files, a
+//! heading names each above its lines.
 
 use egui::{Align2, Color32, Rect, Sense, Stroke, Ui, vec2};
 use rspice_ui_kit::arranged::Noted as _;
 
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::Tokens;
+use crate::workbench::documents::netlist_document::{DiffLine, diff_lines};
 use crate::workbench::text_editor::editor_font;
 
-/// One row of a comparison.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DiffRow<'a> {
-    /// A line both texts have, by its number in each.
-    Both {
-        left: usize,
-        right: usize,
-        text: &'a str,
-    },
-    /// A line only the first text has.
-    Removed { left: usize, text: &'a str },
-    /// A line only the second text has.
-    Added { right: usize, text: &'a str },
-    /// The lines between two changed regions, which neither shows.
-    Gap,
-}
-
-/// The rows of `diff`, a unified diff, each with the one-based line of the
-/// diff it was read from: the line the outline's changed regions go to.
-/// The two lines naming the texts are not rows, and a region's header is
-/// a gap between it and the region before.
-pub(crate) fn diff_rows(diff: &str) -> Vec<(usize, DiffRow<'_>)> {
-    let mut rows = Vec::new();
-    let (mut left, mut right) = (1, 1);
-    let mut in_region = false;
-    for (index, line) in diff.lines().enumerate() {
-        let at = index + 1;
-        if let Some(header) = line.strip_prefix("@@") {
-            if in_region {
-                rows.push((at, DiffRow::Gap));
+/// The rows of the comparison `diff`, each with the one-based line of it the
+/// row was read from: the line the outline's changed regions go to. A
+/// region's start is a row, the lines left out before it, only after another
+/// region of the same file.
+pub(crate) fn diff_rows(diff: &str) -> Vec<(usize, DiffLine<'_>)> {
+    let mut after_a_region = false;
+    diff_lines(diff)
+        .filter(|(_, line)| match line {
+            DiffLine::Region => std::mem::replace(&mut after_a_region, true),
+            DiffLine::File(_) => {
+                after_a_region = false;
+                true
             }
-            in_region = true;
-            (left, right) = region_starts(header).unwrap_or((left, right));
-            continue;
-        }
-        // Before the first region are only the lines naming the two texts.
-        if !in_region {
-            continue;
-        }
-        if let Some(text) = line.strip_prefix('+') {
-            rows.push((at, DiffRow::Added { right, text }));
-            right += 1;
-        } else if let Some(text) = line.strip_prefix('-') {
-            rows.push((at, DiffRow::Removed { left, text }));
-            left += 1;
-        } else if line.starts_with('\\') {
-            // "\ No newline at end of file" says nothing a reader needs.
-        } else {
-            let text = line.strip_prefix(' ').unwrap_or(line);
-            rows.push((at, DiffRow::Both { left, right, text }));
-            left += 1;
-            right += 1;
-        }
-    }
-    rows
-}
-
-/// Where a region's lines start in each text: ` -12,4 +13,5 @@` gives
-/// (12, 13). A side the region holds no line of starts at the line before
-/// its place, which is no line at all for the first.
-fn region_starts(header: &str) -> Option<(usize, usize)> {
-    let mut fields = header.split_whitespace();
-    let start = |field: Option<&str>, sign: char| -> Option<usize> {
-        field?.strip_prefix(sign)?.split(',').next()?.parse().ok()
-    };
-    let left = start(fields.next(), '-')?;
-    let right = start(fields.next(), '+')?;
-    Some((left.max(1), right.max(1)))
+            _ => true,
+        })
+        .collect()
 }
 
 /// Draw the comparison `diff` in the rest of `ui`, and bring the row read
@@ -99,10 +49,10 @@ pub(crate) fn show(ui: &mut Ui, diff: &str, reveal: Option<usize>) {
     let highest = rows
         .iter()
         .map(|(_, row)| match *row {
-            DiffRow::Both { left, right, .. } => left.max(right),
-            DiffRow::Removed { left, .. } => left,
-            DiffRow::Added { right, .. } => right,
-            DiffRow::Gap => 0,
+            DiffLine::Both { left, right, .. } => left.max(right),
+            DiffLine::Removed { left, .. } => left,
+            DiffLine::Added { right, .. } => right,
+            DiffLine::File(_) | DiffLine::Region | DiffLine::Said(_) => 0,
         })
         .max()
         .unwrap_or(1);
@@ -112,10 +62,11 @@ pub(crate) fn show(ui: &mut Ui, diff: &str, reveal: Option<usize>) {
     let widest = rows
         .iter()
         .map(|(_, row)| match row {
-            DiffRow::Both { text, .. }
-            | DiffRow::Removed { text, .. }
-            | DiffRow::Added { text, .. } => text.chars().count(),
-            DiffRow::Gap => 0,
+            DiffLine::Both { text, .. }
+            | DiffLine::Removed { text, .. }
+            | DiffLine::Added { text, .. }
+            | DiffLine::Said(text) => text.chars().count(),
+            DiffLine::File(_) | DiffLine::Region => 0,
         })
         .max()
         .unwrap_or(0) as f32;
@@ -140,11 +91,23 @@ pub(crate) fn show(ui: &mut Ui, diff: &str, reveal: Option<usize>) {
                 }
                 let painter = ui.painter();
                 let gutter_right = rect.left() + gutter;
+                // A row between two rules, on the ground of the page's headers.
+                let band = |ground| {
+                    painter.rect_filled(rect, 0.0, ground);
+                    let rule = Stroke::new(1.0, c.border);
+                    painter.hline(rect.x_range(), rect.top() + 0.5, rule);
+                    painter.hline(rect.x_range(), rect.bottom() - 0.5, rule);
+                };
+                let mut colour = c.text;
                 let (left, right, mark, text, wash, ink) = match *row {
-                    DiffRow::Both { left, right, text } => {
+                    DiffLine::Both { left, right, text } => {
                         (Some(left), Some(right), "", text, None, c.text_faint)
                     }
-                    DiffRow::Removed { left, text } => (
+                    DiffLine::Said(text) => {
+                        colour = c.text_dim;
+                        (None, None, "", text, None, c.text_faint)
+                    }
+                    DiffLine::Removed { left, text, .. } => (
                         Some(left),
                         None,
                         "\u{2212}",
@@ -152,7 +115,7 @@ pub(crate) fn show(ui: &mut Ui, diff: &str, reveal: Option<usize>) {
                         Some(c.err.gamma_multiply(WASH)),
                         c.err,
                     ),
-                    DiffRow::Added { right, text } => (
+                    DiffLine::Added { right, text } => (
                         None,
                         Some(right),
                         "+",
@@ -160,11 +123,19 @@ pub(crate) fn show(ui: &mut Ui, diff: &str, reveal: Option<usize>) {
                         Some(c.ok.gamma_multiply(WASH)),
                         c.ok,
                     ),
-                    DiffRow::Gap => {
-                        painter.rect_filled(rect, 0.0, c.bg_panel);
-                        let rule = Stroke::new(1.0, c.border);
-                        painter.hline(rect.x_range(), rect.top() + 0.5, rule);
-                        painter.hline(rect.x_range(), rect.bottom() - 0.5, rule);
+                    DiffLine::File(name) => {
+                        band(c.bg_elevated);
+                        painter.text(
+                            egui::pos2(rect.left() + NUMBER_PADDING, rect.center().y),
+                            Align2::LEFT_CENTER,
+                            name,
+                            theme::sans(crate::ui::tokens::FS_0, FontWeight::SemiBold),
+                            c.text,
+                        );
+                        continue;
+                    }
+                    DiffLine::Region => {
+                        band(c.bg_panel);
                         painter.text(
                             egui::pos2(rect.left() + number_column, rect.center().y),
                             Align2::CENTER_CENTER,
@@ -210,7 +181,7 @@ pub(crate) fn show(ui: &mut Ui, diff: &str, reveal: Option<usize>) {
                         Align2::LEFT_CENTER,
                         text,
                         font.clone(),
-                        c.text,
+                        colour,
                     );
             }
         })
@@ -245,35 +216,36 @@ mod tests {
         assert_eq!(
             rows,
             [
-                DiffRow::Both {
+                DiffLine::Both {
                     left: 1,
                     right: 1,
                     text: "* amp"
                 },
-                DiffRow::Removed {
+                DiffLine::Removed {
                     left: 2,
+                    right: 2,
                     text: "R1 in out 10k"
                 },
-                DiffRow::Added {
+                DiffLine::Added {
                     right: 2,
                     text: "R1 in out 22k"
                 },
-                DiffRow::Both {
+                DiffLine::Both {
                     left: 3,
                     right: 3,
                     text: "C1 out 0 1n"
                 },
-                DiffRow::Gap,
-                DiffRow::Both {
+                DiffLine::Region,
+                DiffLine::Both {
                     left: 10,
                     right: 10,
                     text: ".tran 1u 5m"
                 },
-                DiffRow::Added {
+                DiffLine::Added {
                     right: 11,
                     text: ".probe v(out)"
                 },
-                DiffRow::Both {
+                DiffLine::Both {
                     left: 11,
                     right: 12,
                     text: ".end"

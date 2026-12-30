@@ -11,22 +11,11 @@
 use super::{CompareSide, Model, NetlistDocumentState, NetlistTab, RunInFront};
 use crate::workbench::state::WorkbenchSession;
 use crate::workbench::{MessageCatalog, MessageId};
+use diff_lines::file_line;
+pub use diff_lines::{DiffLine, diff_line_counts, diff_lines};
 use rspice_app_runs::workbench::slots::runs::RunsState;
 
-/// How many lines a comparison's second text adds to the first, and how
-/// many it takes away, read off its unified diff.
-#[must_use]
-pub fn diff_line_counts(diff: &str) -> (usize, usize) {
-    diff.lines().fold((0, 0), |(added, removed), line| {
-        if line.starts_with('+') && !line.starts_with("+++") {
-            (added + 1, removed)
-        } else if line.starts_with('-') && !line.starts_with("---") {
-            (added, removed + 1)
-        } else {
-            (added, removed)
-        }
-    })
-}
+mod diff_lines;
 
 /// Reopen the already-materialized comparison document. Creating a new
 /// comparison remains an explicit revision workflow; a tab switch is only a
@@ -92,7 +81,7 @@ pub fn compare(
     }
     let diff = unified_diff(&before, &after, &before_label, &after_label);
     let files = included_files(netlist, runs, &left, &right, messages);
-    netlist.generated_diff_source = if diff.is_empty() {
+    let mut told = if diff.is_empty() {
         format!(
             "--- {before_label}\n+++ {after_label}\n {}\n",
             messages.text(MessageId::NetlistComparisonNoChanges)
@@ -100,7 +89,15 @@ pub fn compare(
     } else {
         diff
     };
-    netlist.generated_diff_source.push_str(&files);
+    // Once changes of another file follow the deck's, each file is named.
+    if diff_lines(&files).any(|(_, line)| matches!(line, DiffLine::File(_)))
+        && let (CompareSide::Deck(deck), _) | (_, CompareSide::Deck(deck)) = (&left, &right)
+        && let Some(deck) = netlist.decks.get(*deck)
+    {
+        told.insert_str(0, &file_line(&deck.root.name()));
+    }
+    told.push_str(&files);
+    netlist.generated_diff_source = told;
     // Closing the view goes back to the tab it was opened from; a view
     // opened over a run's input goes back to the tab that input was opened
     // over, as the input is no one's working text.
@@ -135,8 +132,8 @@ fn unified_diff(before: &str, after: &str, before_label: &str, after_label: &str
 }
 
 /// The files a deck includes, after its own text in a comparison of the
-/// deck with its last run's input: each by its name, as the run read it
-/// against what it is now, or that nothing in it changed. Nothing for any
+/// deck with its last run's input: each as the run read it against what it
+/// is now, under its name, or that nothing in it changed. Nothing for any
 /// other comparison.
 fn included_files(
     netlist: &NetlistDocumentState,
@@ -177,6 +174,7 @@ fn included_files(
                     unified_diff(&now, &ran, &name, &as_run)
                 };
                 if !diff.is_empty() {
+                    told.push_str(&file_line(&name));
                     told.push_str(&diff);
                     continue;
                 }

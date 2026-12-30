@@ -252,6 +252,19 @@ fn comparison_label(
     )
 }
 
+/// The comparison open now, by the name its tab has.
+pub(crate) fn comparison_name(
+    model: &Model,
+    netlist: &NetlistDocumentState,
+    messages: MessageCatalog,
+) -> String {
+    netlist
+        .comparison_sides
+        .as_ref()
+        .map(|(left, right)| comparison_label(model, netlist, messages, left, right))
+        .unwrap_or_default()
+}
+
 /// One side of a comparison by name, as its tab and the inspector name it:
 /// "amp_tb.cir on disk", "Run 12 input", "Previous build".
 pub fn compare_side_name(
