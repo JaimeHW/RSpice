@@ -19,10 +19,19 @@ impl Schematic {
         }
         split
     }
-    /// `parts` holds each part's pins; see [`wire_edit::split_wires_under_pins`].
-    pub fn split_wires_under_pins(&mut self, parts: &[Vec<Point>]) -> bool {
-        let changed =
-            wire_edit::split_wires_under_pins(&mut self.document, &mut self.identity, parts);
+    /// `parts` holds each part's pins and `laid_with` the wires that are the
+    /// parts' own; see [`wire_edit::split_wires_under_pins`].
+    pub fn split_wires_under_pins(
+        &mut self,
+        parts: &[Vec<Point>],
+        laid_with: &std::collections::HashSet<u64>,
+    ) -> bool {
+        let changed = wire_edit::split_wires_under_pins(
+            &mut self.document,
+            &mut self.identity,
+            parts,
+            laid_with,
+        );
         if changed {
             self.invalidate_topology();
         }

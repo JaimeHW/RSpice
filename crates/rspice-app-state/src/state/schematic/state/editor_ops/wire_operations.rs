@@ -34,10 +34,12 @@ impl SchematicState {
     /// Split the wires that pins of `components` land inside, so each pin
     /// owns a vertex there and the wire follows the part. A pin on an
     /// unmarked crossing of two wires is left for the user to resolve, and a
-    /// part with two pins inside one run of a wire stands in series on it.
+    /// part with two pins on one run of a wire stands in series on it, unless
+    /// the wire is one of `laid_with`, which came with the parts.
     pub fn split_wires_under_pins(
         &mut self,
         components: &std::collections::HashSet<u64>,
+        laid_with: &std::collections::HashSet<u64>,
         mut terminal_points_for: impl FnMut(&Component) -> Vec<Point>,
         _scope: &ActiveSheetTopology,
     ) -> bool {
@@ -49,7 +51,7 @@ impl SchematicState {
             .filter(|component| components.contains(&component.id))
             .map(&mut terminal_points_for)
             .collect::<Vec<_>>();
-        let changed = self.design.split_wires_under_pins(&parts);
+        let changed = self.design.split_wires_under_pins(&parts, laid_with);
         if changed {
             self.session.is_dirty = true;
         }
@@ -121,7 +123,7 @@ impl SchematicState {
         if let Some(change) = self.bridge_and_compare(before, moved, &mut terminal_points_for) {
             return Err(change);
         }
-        self.tidy_moved_parts(moved, terminal_points_for, scope);
+        self.tidy_moved_parts(before, moved, terminal_points_for, scope);
         Ok(())
     }
 
@@ -154,11 +156,18 @@ impl SchematicState {
     /// result as the junction policy says.
     pub(super) fn tidy_moved_parts(
         &mut self,
+        before: &BeforeMove,
         moved: &MovedPins,
         terminal_points_for: impl FnMut(&Component) -> Vec<Point>,
         scope: &ActiveSheetTopology,
     ) {
-        self.split_wires_under_pins(&moved.parts().collect(), terminal_points_for, scope);
+        let laid_with = self.design.wires_laid_with(before, moved);
+        self.split_wires_under_pins(
+            &moved.parts().collect(),
+            &laid_with,
+            terminal_points_for,
+            scope,
+        );
         let automatic_junctions = self.session.editor.automatic_junctions;
         self.cleanup_wire_topology_with_junction_policy(automatic_junctions, scope);
     }

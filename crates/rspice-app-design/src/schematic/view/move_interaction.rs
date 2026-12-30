@@ -127,12 +127,13 @@ pub(super) fn carry_selection(
     if delta != Point::origin() {
         let terminal_points = |component: &Component| symbol_context.terminal_points(component);
         let parts = schematic.session.editor.selection.components.clone();
+        let carried = schematic.session.editor.selection.wires.clone();
         let before = schematic.before_move(terminal_points);
         changed =
             schematic.move_selection_with_mode_resolved(delta, mode, terminal_points, scope)?;
         if changed && mode == MoveSelectionMode::BreakConnections {
             // A pin moved inside a wire is connected there and owns a vertex.
-            schematic.split_wires_under_pins(&parts, terminal_points, scope);
+            schematic.split_wires_under_pins(&parts, &carried, terminal_points, scope);
             let automatic_junctions = schematic.session.editor.automatic_junctions;
             schematic.cleanup_wire_topology_with_junction_policy(automatic_junctions, scope);
         } else if changed {

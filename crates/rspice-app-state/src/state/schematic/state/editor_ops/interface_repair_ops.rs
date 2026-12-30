@@ -162,7 +162,7 @@ impl SchematicState {
                         return Err(InterfaceRefusal::Nets(change));
                     }
                 };
-                schematic.tidy_moved_parts(&settled.moved, now, scope);
+                schematic.tidy_moved_parts(&before, &settled.moved, now, scope);
                 schematic.design.drop_connections_to_lost_pins(&rebound);
                 Ok(RepairedInterface::of(
                     &rebound,

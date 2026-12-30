@@ -731,6 +731,7 @@ pub(super) fn connect_pins_inside_wires(
         let placed = std::collections::HashSet::from([component]);
         schematic.split_wires_under_pins(
             &placed,
+            &std::collections::HashSet::new(),
             |component| symbols.terminal_points(component),
             scope,
         );

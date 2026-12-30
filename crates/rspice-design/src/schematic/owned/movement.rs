@@ -9,6 +9,7 @@ use super::super::movement::{
     MovementImpact, MovementSelection,
 };
 use super::super::stretch::{self, StretchOrthogonalPolicy, StretchSelectionError, StretchTarget};
+use super::super::wire::Wire;
 use super::Schematic;
 use rspice_design_model::Point;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -179,6 +180,25 @@ impl Schematic {
             }
         }
         moved
+    }
+    /// The wires that are the parts of `moved`'s own: each one that ended on
+    /// or ran through a pin of theirs `before`, and each one the edit laid.
+    pub fn wires_laid_with(&self, before: &BeforeMove, moved: &MovedPins) -> HashSet<u64> {
+        let stood = moved
+            .iter()
+            .filter_map(|(_, pin)| pin.before)
+            .collect::<HashSet<_>>();
+        let met = |wire: &Wire| {
+            wire.points.iter().any(|point| stood.contains(point))
+                || stood.iter().any(|pin| wire.contains_point(*pin))
+        };
+        let others = before.records.baseline().wires.iter();
+        let others = others
+            .filter(|wire| !met(wire))
+            .map(|wire| wire.id)
+            .collect::<HashSet<_>>();
+        let wires = self.document.wires.iter().map(|wire| wire.id);
+        wires.filter(|id| !others.contains(id)).collect()
     }
     /// Carry what is connected to the pins of parts redrawn where they stand
     /// to where `moved` says the pins went, laid as a part move lays it.

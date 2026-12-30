@@ -441,6 +441,86 @@ fn a_part_dropped_across_a_wire_stands_in_series_on_it() {
     );
 }
 
+/// It stands in series there too when one of its pins lands on the wire's
+/// corner, on its end at another part's pin, or on a branch. The wire was
+/// only opened with both pins strictly inside one leg, so one grid step
+/// decided whether the resistor counted or was shorted.
+#[test]
+fn a_part_dropped_with_a_pin_on_a_corner_an_end_or_a_branch_stands_in_series() {
+    let parts = |r2: Point| {
+        [
+            ("R1", ComponentType::Resistor, p(100, 100), Rotation::R0),
+            ("R2", ComponentType::Resistor, r2, Rotation::R0),
+        ]
+    };
+    let in_series = super::nets(&[&["R1.-", "R3.+"], &["R2.+", "R3.-"]]);
+
+    let mut corner = Bench::new(&parts(p(320, 200)));
+    corner.draw_wire(&[p(120, 100), p(300, 100), p(300, 200)]);
+    corner.place(ComponentType::Resistor, p(280, 100), Rotation::R0);
+    assert_eq!(corner.nets(), in_series, "corner: {}", corner.describe());
+
+    let mut end = Bench::new(&parts(p(400, 100)));
+    end.draw_wire(&[p(120, 100), p(380, 100)]);
+    end.place(ComponentType::Resistor, p(360, 100), Rotation::R0);
+    assert_eq!(end.nets(), in_series, "end: {}", end.describe());
+
+    let mut branch = Bench::new(&[
+        parts(p(400, 100))[0],
+        parts(p(400, 100))[1],
+        ("C1", ComponentType::Capacitor, p(280, 200), Rotation::R0),
+    ]);
+    branch.draw_wire(&[p(120, 100), p(380, 100)]);
+    branch.draw_wire(&[p(260, 100), p(260, 200)]);
+    branch.place(ComponentType::Resistor, p(240, 100), Rotation::R0);
+    assert_eq!(
+        branch.nets(),
+        super::nets(&[&["R1.-", "R3.+"], &["C1.+", "R2.+", "R3.-"]]),
+        "branch: {}",
+        branch.describe()
+    );
+}
+
+/// A wire drawn across a part to bypass it goes where the part goes: a
+/// Move of both, connected or not, a drag of the part and a paste of both
+/// keep it, although both pins stand on it.
+#[test]
+fn a_wire_that_bypasses_a_part_stays_when_the_part_moves() {
+    let build = || {
+        let mut bench = Bench::new(&[("R1", ComponentType::Resistor, p(250, 300), Rotation::R0)]);
+        bench.draw_wire(&[p(230, 300), p(270, 300)]);
+        let bypass = bench.state().model.schematic.document().wires[0].id;
+        let part = bench.state().model.schematic.document().components[0].id;
+        bench.select(|selection| {
+            selection.select_component(part);
+            selection.select_wire(bypass);
+        });
+        (bench, part)
+    };
+    let bypassed = super::nets(&[&["R1.+", "R1.-"]]);
+    for mode in [
+        MoveSelectionMode::Connected,
+        MoveSelectionMode::BreakConnections,
+    ] {
+        let (mut bench, _) = build();
+        bench.move_selection(p(100, 40), mode);
+        assert_eq!(bench.nets(), bypassed, "{mode:?}: {}", bench.describe());
+    }
+    let (mut dragged, part) = build();
+    dragged.drag_part(part, &[p(100, 40)]);
+    assert_eq!(dragged.nets(), bypassed, "drag: {}", dragged.describe());
+
+    let (mut pasted, _) = build();
+    pasted.copy_selection();
+    pasted.paste_at(p(500, 300));
+    assert_eq!(
+        pasted.nets(),
+        super::nets(&[&["R1.+", "R1.-"], &["R2.+", "R2.-"]]),
+        "paste: {}",
+        pasted.describe()
+    );
+}
+
 /// R1's output wire ends at (200, 100), where the wire on to R2 starts, or
 /// runs on past it so the wire to R2 meets its run in a T. Dragging R1 and
 /// its wire up, or moving them with Move, carried the part and its wire and

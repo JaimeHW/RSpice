@@ -166,7 +166,7 @@ impl SchematicState {
             let settled = schematic
                 .design
                 .settle_redrawn_parts(&before, moved, room, pins)?;
-            schematic.tidy_moved_parts(&settled.moved, pins, scope);
+            schematic.tidy_moved_parts(&before, &settled.moved, pins, scope);
             schematic.design.follow_net_labels_since(
                 stood,
                 |id| sheets.sheet(id) != sheet,
@@ -259,7 +259,7 @@ impl SchematicState {
                 break about.intersection(&parts).copied().collect();
             }
         };
-        self.tidy_moved_parts(moved, pins, scope);
+        self.tidy_moved_parts(before, moved, pins, scope);
         unfollowed.left.extend(left);
         unfollowed.touching.extend(touching);
     }

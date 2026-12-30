@@ -174,10 +174,17 @@ impl SchematicState {
         );
         joints.sort_by_key(|point| (point.x, point.y));
         joints.dedup();
+        // The pins first, while the pasted wires still have the ids the
+        // selection knows them by: a wire pasted with a part stays across it.
+        self.split_wires_under_pins(
+            &selection.components,
+            &selection.wires,
+            &mut terminal_points_for,
+            scope,
+        );
         for joint in joints {
             self.split_wires_at_t_junction(joint, scope);
         }
-        self.split_wires_under_pins(&selection.components, &mut terminal_points_for, scope);
         let automatic_junctions = self.session.editor.automatic_junctions;
         self.cleanup_wire_topology_with_junction_policy(automatic_junctions, scope);
     }
