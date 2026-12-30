@@ -791,13 +791,13 @@ fn push_parasitic_lines(lines: &mut Vec<String>, params: &HashMap<String, String
 }
 
 fn summarize_pwl(data: &str) -> (usize, String, String) {
-    let tokens: Vec<&str> = data.split_whitespace().collect();
+    let tokens = crate::properties::pwl_table::tokens(data);
     if tokens.len() < 2 || !tokens.len().is_multiple_of(2) {
         return (0, "-".to_string(), "-".to_string());
     }
     let points = tokens.len() / 2;
-    let t0 = tokens[0].to_string();
-    let t_last = tokens[tokens.len() - 2].to_string();
+    let t0 = tokens[0].clone();
+    let t_last = tokens[tokens.len() - 2].clone();
     (points, t0, t_last)
 }
 

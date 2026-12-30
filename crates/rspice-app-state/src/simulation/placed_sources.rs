@@ -1677,7 +1677,7 @@ fn key_figure(component: &Component, params: &HashMap<String, String>) -> KeyFig
                 .map(String::as_str)
                 .filter(|data| !data.trim().is_empty())
                 .unwrap_or(component.value.as_str());
-            let points = data.split_whitespace().count() / 2;
+            let points = rspice_design::properties::pwl_table::tokens(data).len() / 2;
             if points == 0 {
                 KeyFigure::None
             } else {

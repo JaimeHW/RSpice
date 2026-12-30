@@ -5,12 +5,13 @@ use crate::workbench::RSpiceApp;
 use egui::{Pos2, Rect, vec2};
 use rspice_app_design::workbench::design::DesignFeature;
 use rspice_app_design::workbench::design::inspector::stimulus as panel;
-use rspice_app_design::workbench::state::stimulus_editor::NAME_FIELD;
+use rspice_app_design::workbench::state::stimulus_editor::{NAME_FIELD, POINTS_FIELD};
 use rspice_app_design::workbench::surfaces::stimulus::tests::stage_size;
 use rspice_app_design::workbench::surfaces::stimulus::*;
 use rspice_app_state::state::stimulus_library::definition::StimulusId;
 use rspice_app_state::state::stimulus_library::fixtures;
 use rspice_app_workbench::workbench::framework::feature::Cx;
+use rspice_design::properties::pwl_table::tokens;
 use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// An application whose project holds the fixture library.
@@ -344,6 +345,55 @@ fn a_pwl_point_dragged_on_the_plot_moves_and_one_undo_puts_it_back() {
         written_points(&app, "vdd_ramp_1ms"),
         written,
         "one Undo did not put the point back"
+    );
+}
+
+/// A point pulled straight up keeps its time as written, however fine it is
+/// beside the grid; one pulled sideways keeps its level. A table separated by
+/// commas offers its points too, and a cell that holds a design variable
+/// keeps it.
+#[test]
+fn a_dragged_point_rewrites_only_the_coordinate_that_moved() {
+    for (table, index, by, moved) in [
+        ("0 0 1m 0 1.0001m 3.3 2m 3.3", 2, vec2(6.0, 60.0), 5),
+        ("0,0 1m,5.0001 6m,5", 1, vec2(-90.0, 6.0), 2),
+        ("0 0 {0.5m+0.5m} 5 6m 5", 1, vec2(-90.0, 60.0), 3),
+    ] {
+        let mut app = seeded("vdd_ramp_1ms");
+        commit(&mut app, "vdd_ramp_1ms", POINTS_FIELD, table);
+        let before = tokens(&written_points(&app, "vdd_ramp_1ms"));
+        let drawn = drag_point(&mut app, index, &|rings| rings[index] + by);
+        assert_eq!(drawn, before.len() / 2, "{table}: not every point is drawn");
+        let after = tokens(&written_points(&app, "vdd_ramp_1ms"));
+        let changed = (0..before.len())
+            .filter(|cell| before[*cell] != after[*cell])
+            .collect::<Vec<_>>();
+        assert_eq!(changed, [moved], "{table}: {before:?} became {after:?}");
+    }
+}
+
+/// A drag in a window zoomed in on a fast edge writes the digits that window
+/// tells apart.
+#[test]
+fn a_point_dragged_in_a_fine_window_is_written_as_finely() {
+    use rspice_app_design::workbench::state::stimulus_editor::PreviewSpan;
+
+    let mut app = seeded("vdd_ramp_1ms");
+    commit(&mut app, "vdd_ramp_1ms", POINTS_FIELD, "0 0 1m 5 6m 5");
+    app.state.design.stimulus_editor.span = PreviewSpan::Window {
+        start: 0.999e-3,
+        stop: 1.001e-3,
+    };
+    assert_eq!(
+        drag_point(&mut app, 0, &|rings| rings[0] + vec2(60.0, 0.0)),
+        1,
+        "only the middle point is in the window"
+    );
+    let moved = tokens(&written_points(&app, "vdd_ramp_1ms"));
+    let time = rspice_app_state::quantity::parse_engineering_value(&moved[2]).expect("a time");
+    assert!(
+        time > 1.00001e-3 && time < 1.0005e-3,
+        "the point is not where it was let go: {moved:?}"
     );
 }
 

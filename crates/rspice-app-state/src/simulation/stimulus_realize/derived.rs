@@ -33,6 +33,7 @@ use super::{
     evaluate_at, preview_defect, sample_trace, transient_part,
 };
 use crate::state::stimulus_library::definition::{StimulusDefinition, StimulusKind};
+use rspice_design::properties::pwl_table;
 use rspice_design::stimulus_library::defaults::played_value;
 use rspice_results::number_format::fmt_reading;
 
@@ -84,6 +85,11 @@ pub struct PwlMarker {
     /// A source time the point must stay after: the repeat time, for the last
     /// point of a table that repeats.
     pub after: Option<f64>,
+    /// Whether the table writes the point's time as a number, which a drag
+    /// may move. A design variable or an expression stays as written.
+    pub time_moves: bool,
+    /// The same of its level.
+    pub level_moves: bool,
 }
 
 /// One figure the strip states about a stimulus.
@@ -1185,17 +1191,24 @@ fn just_before(time: f64) -> f64 {
 
 /// The authored points a PWL table marks on the plot, as `written`.
 ///
-/// Each mark is a handle a drag moves by rewriting its row's two tokens of
-/// the written table, so a table that is not written one token per value (a
-/// braced expression with spaces in it) is marked nowhere: a rewrite would
-/// land on the wrong tokens.
+/// Each mark is a handle a drag moves by rewriting its row's tokens of the
+/// written table, split as the engine's reader splits them, so a table that
+/// is not written one token per value is marked nowhere: a rewrite would land
+/// on the wrong tokens.
 fn markers(spec: &SourceSpec, written: &str) -> Vec<PwlMarker> {
+    let written = pwl_table::tokens(written);
+    let moves = |token: usize| {
+        matches!(
+            pwl_table::reading(&written[token]),
+            pwl_table::Reading::Number(_)
+        )
+    };
     match spec {
         SourceSpec::Pwl {
             points,
             delay,
             repeat_from,
-        } if written.split_whitespace().count() == points.len() * 2 => {
+        } if written.len() == points.len() * 2 => {
             let last = points.len().saturating_sub(1);
             points
                 .iter()
@@ -1211,6 +1224,8 @@ fn markers(spec: &SourceSpec, written: &str) -> Vec<PwlMarker> {
                         after: repeat_from
                             .filter(|_| index == last)
                             .map(|from| delay + from),
+                        time_moves: moves(2 * index),
+                        level_moves: moves(2 * index + 1),
                     }
                 })
                 .collect()
@@ -2506,14 +2521,26 @@ mod tests {
         }
     }
 
-    /// A table written with a spaced braced expression is marked nowhere: a
-    /// drag rewrites a row's two tokens, and there the tokens are not one per
-    /// value, so the rewrite would land on the wrong ones.
+    /// Every table the engine reads one token per value offers its points as
+    /// handles, however it is separated. A cell that holds an expression
+    /// keeps it, so its point has no handle on that axis.
     #[test]
-    fn a_table_not_written_one_token_per_value_offers_no_handles() {
+    fn a_table_offers_a_handle_on_each_number_it_writes() {
         let table = spec_of(ComponentType::VoltageSourcePwl, "0 0 1m 5 6m 5", "");
-        assert_eq!(markers(&table, "0 0 1m 5 6m 5").len(), 3);
-        assert!(markers(&table, "0 0 {0.5m + 0.5m} 5 6m 5").is_empty());
+        let moves = |written: &str| {
+            markers(&table, written)
+                .iter()
+                .map(|marker| (marker.time_moves, marker.level_moves))
+                .collect::<Vec<_>>()
+        };
+        let numbers = vec![(true, true); 3];
+        assert_eq!(moves("0 0 1m 5 6m 5"), numbers);
+        assert_eq!(moves("0,0 1m,5 (6m 5)"), numbers);
+        assert_eq!(
+            moves("0 0 {0.5m + 0.5m} 5 6m vdd"),
+            [(true, true), (false, true), (true, false)]
+        );
+        assert_eq!(moves("0 0 1m 5"), [], "a token is missing");
     }
 
     /// A 10 Gbit/s pattern is drawn over a few dozen bits, not over the whole

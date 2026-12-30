@@ -33,10 +33,16 @@ use crate::workbench::design::DesignFeature;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::localization::MessageCatalog;
 use crate::workbench::state::{NAME_FIELD, POINTS_FIELD, PreviewSpan, read_field};
+use rspice_design::properties::pwl_table;
 use rspice_results::number_format::fmt_reading;
+use rspice_vocabulary::quantity::{EngineeringPrecision, format_engineering_value_with};
 
 use super::{Stage, StageAction};
 
+/// The decimals written past a grid step's own decade: a grid line is a
+/// quarter of a 1, 2 or 5, which takes two more, and a time counted from a
+/// delay off the grid a few again.
+const GRID_DIGITS: f64 = 5.0;
 /// Height of one row of the strip above the plot.
 const STRIP_ROW: f32 = 26.0;
 /// The strip's two rows: the window and what the curve is, then the figures.
@@ -769,6 +775,12 @@ impl Projection {
 #[derive(Debug, Clone, Copy)]
 struct Drag {
     index: usize,
+    /// Where the point stood when it was taken, and where the pointer did.
+    from: (f64, f64),
+    pressed: (f64, f64),
+    /// Which of its two coordinates a drag may move: those the table writes
+    /// as numbers.
+    moves: (bool, bool),
     at: (f64, f64),
     /// The times the point may move between, and the time it must stay
     /// after, as its marker states them.
@@ -777,6 +789,21 @@ struct Drag {
 }
 
 impl Drag {
+    /// Carry the point to where a pointer at `to` takes it, on a grid `snap`
+    /// apart. A coordinate moves once the pointer has gone a whole grid step
+    /// along it, so a point pulled straight up keeps its time as written.
+    fn carry(&mut self, to: (f64, f64), snap: (f64, f64)) {
+        let moved = |moves: bool, to: f64, pressed: f64, step: f64| {
+            (moves && (to - pressed).abs() >= step).then_some(to - pressed)
+        };
+        self.at = (
+            moved(self.moves.0, to.0, self.pressed.0, snap.0)
+                .map_or(self.from.0, |by| self.time(self.from.0 + by, snap.0)),
+            moved(self.moves.1, to.1, self.pressed.1, snap.1)
+                .map_or(self.from.1, |by| snapped(self.from.1 + by, snap.1)),
+        );
+    }
+
     /// The time a drag to `time` puts the point at: on the grid `step` apart,
     /// held between its neighbours' times (an equal time is a step), and past
     /// the repeat time when the table repeats from before it, on the first
@@ -829,11 +856,17 @@ fn markers(
     let pressed_at = ui.input(|input| input.pointer.press_origin());
     if response.drag_started()
         && !stage.read_only
-        && let Some(marker) = pressed_at.or(pointer).and_then(near)
+        && let Some(pressed) = pressed_at.or(pointer)
+        && let Some(marker) = near(pressed)
+        && (marker.time_moves || marker.level_moves)
     {
+        let from = (marker.time, marker.value);
         drag = Some(Drag {
             index: marker.index,
-            at: (marker.time, marker.value),
+            from,
+            pressed: mapper.data(pressed),
+            moves: (marker.time_moves, marker.level_moves),
+            at: from,
             reach: marker.reach,
             after: marker.after,
         });
@@ -843,12 +876,11 @@ fn markers(
         && response.dragged()
         && let Some(at) = pointer
     {
-        let (time, value) = mapper.data(at);
-        held.at = (held.time(time, snap.0), snapped(value, snap.1));
+        held.carry(mapper.data(at), snap);
     }
     let released = drag.filter(|_| response.drag_stopped());
     if let Some(done) = released {
-        if let Some(points) = moved_point(stage, done) {
+        if let Some(points) = moved_point(stage, done, snap) {
             actions.push(StageAction::SetPoints(points));
         }
         drag = None;
@@ -901,23 +933,59 @@ fn snapped(value: f64, step: f64) -> f64 {
 /// The authored table with one point moved, every other token as written.
 ///
 /// The table is the card's own text and the point table edits it token by
-/// token, so a drag does too: the two tokens of the moved row are rewritten,
-/// and a time someone wrote as `1m` elsewhere in the table stays `1m`.
-fn moved_point(stage: &Stage, drag: Drag) -> Option<String> {
-    let text = read_field(&stage.working, POINTS_FIELD);
-    let mut tokens = text
-        .split_whitespace()
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
+/// token, so a drag does too: only the coordinate that moved is rewritten,
+/// and a time someone wrote as `1m` elsewhere in the table stays `1m`. A
+/// point held at a neighbour's time takes that time as the neighbour writes
+/// it, so the two stay one step. `None` when nothing moved.
+fn moved_point(stage: &Stage, drag: Drag, snap: (f64, f64)) -> Option<String> {
+    let mut tokens = pwl_table::tokens(&read_field(&stage.working, POINTS_FIELD));
     let slot = drag.index.checked_mul(2)?;
-    if slot + 1 >= tokens.len() {
+    if slot + 1 >= tokens.len() || drag.at == drag.from {
         return None;
     }
     let (time, value) = drag.at;
-    let time = (time - stage.realization.delay).max(0.0);
-    tokens[slot] = crate::state::format_engineering(time);
-    tokens[slot + 1] = crate::state::format_engineering(value);
+    if time != drag.from.0 {
+        let neighbour = if time <= drag.reach.0 {
+            slot.checked_sub(2)
+        } else if time >= drag.reach.1 {
+            Some(slot + 2)
+        } else {
+            None
+        };
+        let written = neighbour
+            .and_then(|slot| tokens.get(slot))
+            .filter(|token| {
+                // No point is dragged to before the source's delay.
+                !matches!(pwl_table::reading(token), pwl_table::Reading::Number(time) if time < 0.0)
+            })
+            .cloned();
+        tokens[slot] = written
+            .unwrap_or_else(|| on_the_grid((time - stage.realization.delay).max(0.0), snap.0));
+    }
+    if value != drag.from.1 {
+        tokens[slot + 1] = on_the_grid(value, snap.1);
+    }
     Some(tokens.join(" "))
+}
+
+/// `value` in engineering notation, with the digits a grid `step` apart
+/// needs: two lines of the grid never read alike.
+fn on_the_grid(value: f64, step: f64) -> String {
+    let decade = |number: f64| number.abs().log10().floor();
+    let mantissa = if value == 0.0 || !value.is_finite() {
+        0.0
+    } else {
+        (decade(value) / 3.0).floor() * 3.0
+    };
+    let finest = if step.is_finite() && step > 0.0 {
+        mantissa - decade(step) + GRID_DIGITS
+    } else {
+        3.0
+    };
+    format_engineering_value_with(
+        value,
+        EngineeringPrecision::UpTo(finest.clamp(3.0, 12.0) as u8),
+    )
 }
 
 /// A labelled construction line at one time, in the neutral ink.
