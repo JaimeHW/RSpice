@@ -81,7 +81,7 @@ impl WrittenNames {
             })
     }
 
-    /// The first probe call of    /// The first probe call of `expression` that holds a renamed name and
+    /// The first probe call of `expression` that holds a renamed name and
     /// cannot be read: one that never closes, or that holds another call.
     #[must_use]
     pub fn unread_in<'a>(&self, expression: &'a str) -> Option<&'a str> {

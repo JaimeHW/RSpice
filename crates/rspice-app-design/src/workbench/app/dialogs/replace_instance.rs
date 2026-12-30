@@ -847,7 +847,7 @@ impl ReplaceInstance<'_> {
         }
     }
 
-    /// Replace the source and every other instance    /// Replace the source and every other instance of its master as one
+    /// Replace the source and every other instance of its master as one
     /// undo step, each validated as it stands now.
     fn commit_every_instance(&mut self, resolved: &ResolvedReplacement) {
         let master = (resolved.parts.first())
