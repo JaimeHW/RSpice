@@ -1359,6 +1359,18 @@ impl WorkbenchSession {
         self.console_page = ConsolePage::Calculator;
     }
 
+    /// Open the Console on the session's `log` with line `line` selected and in
+    /// view, or at the end of the log when the line has since been dropped.
+    pub fn show_log_line(&mut self, log: &crate::diagnostics::LogBuffer, line: u64) {
+        match log.entry(line) {
+            Some(entry) => self.console_view.show_session_line(line, entry.severity),
+            None => (self.console_view).open(super::console_views::ConsoleChannel::Session),
+        }
+        // Opening the dock alone shows whichever page was last shown.
+        self.open_console();
+        self.console_page = ConsolePage::Console;
+    }
+
     /// Open the dock on Runs with `task` selected, its failure in view: a
     /// state filter that hides failures goes back to every state.
     pub fn show_failed_task(&mut self, task: RunTask) {

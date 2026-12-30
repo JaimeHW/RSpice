@@ -20,8 +20,10 @@ use crate::product::ProjectId;
 use crate::services::live_sessions::{LiveSession, Side, State};
 use crate::state::SimulationRun;
 use crate::state::write_policy::{LiveEditing, OpenedReadOnly};
+use crate::workbench::app_state::Model;
 use crate::workbench::framework::feature::HostsResult;
 use rspice_app_services::io::restore_project_run;
+use rspice_app_state::diagnostics::{LogSeverity, LogSource};
 
 /// Several documents often change together. The project is read again once no
 /// more arrive for this long.
@@ -65,6 +67,10 @@ pub(crate) struct GuestsProject {
     reading_result: Option<Work<Result<SimulationRun, String>>>,
     /// How the host's run stands, or how the last one ended.
     pub run: Option<RunState>,
+    /// What that run is called, once it is under way: "Run 42".
+    pub run_name: Option<String>,
+    /// The Console line that says why it did not finish.
+    pub run_line: Option<u64>,
     /// The guest asked the host to run, and has no answer yet.
     pub asked_to_run: bool,
     /// Why the host's project cannot be shown.
@@ -92,6 +98,8 @@ impl GuestsProject {
             results: VecDeque::new(),
             reading_result: None,
             run: None,
+            run_name: None,
+            run_line: None,
             asked_to_run: false,
             problem: None,
         }
@@ -260,26 +268,27 @@ impl GuestsProject {
                     // Somebody who joins hears of the last run too, and it is
                     // no news.
                     let news = self.run.as_ref().is_some_and(|run| !run.is_over());
-                    match &state {
-                        RunState::Failed { reason } if news => open.model.report_warning(
+                    let why = match &state {
+                        RunState::Failed { reason } => Some((
                             "The run failed",
                             format!("The run on {host}\u{2019}s computer failed: {reason}"),
-                        ),
-                        RunState::NotStarted { reason } if news => {
+                        )),
+                        RunState::NotStarted { reason } => {
                             let why = reason.clone().unwrap_or_else(|| {
                                 format!("RSpice on {host}\u{2019}s computer did not start it.")
                             });
-                            open.model.report_warning("The run did not start", why);
+                            Some(("The run did not start", why))
                         }
-                        _ => {}
-                    }
+                        _ => None,
+                    };
                     self.asked_to_run = false;
-                    self.run = Some(state);
+                    self.run_stands(state);
+                    self.run_line = why.map(|(title, why)| say_why(open.model, title, why, news));
                 }
                 GuestEvent::RunAnswered { yes } => {
                     self.asked_to_run = false;
                     if yes {
-                        self.run = Some(RunState::Checking);
+                        self.run_stands(RunState::Checking);
                     } else {
                         let host = session.host();
                         open.workbench
@@ -289,6 +298,20 @@ impl GuestsProject {
                 GuestEvent::PeopleChanged => {}
             }
         }
+    }
+
+    /// The host's run stands so now.
+    fn run_stands(&mut self, state: RunState) {
+        match &state {
+            RunState::Running { doing, .. } => {
+                let name = doing.split(" \u{b7} ").next();
+                self.run_name = (name.filter(|name| name.starts_with("Run "))).map(str::to_owned);
+            }
+            state if !state.is_over() => self.run_name = None,
+            _ => {}
+        }
+        self.run_line = None;
+        self.run = Some(state);
     }
 
     fn hear_of_sheet(&mut self, document: &str, heard: Heard) {
@@ -541,6 +564,17 @@ pub(crate) fn hosts_results(state: &State) -> Vec<HostsResult> {
         .collect()
 }
 
+/// Say in the Console why the host's run did not finish, and in a notice too
+/// when it is `news`. The line it is said on.
+fn say_why(model: &mut Model, title: &str, why: String, news: bool) -> u64 {
+    if news {
+        model.report_warning(title, why);
+        return model.log_buffer.revision() - 1;
+    }
+    let line = format!("{title}: {why}");
+    model.record(LogSeverity::Warning, LogSource::Studio, line)
+}
+
 /// Add a run of the host to the runs here, or put it in the place of its
 /// earlier state.
 fn take_run(open: &mut OpenProject<'_>, mut run: SimulationRun, host: &str) {
@@ -566,4 +600,23 @@ fn take_run(open: &mut OpenProject<'_>, mut run: SimulationRun, host: &str) {
     }
     open.workbench
         .prompt(format!("{name} from {host} is in the results."));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_run_that_failed_goes_by_its_own_name() {
+        let mut project = GuestsProject::new();
+        project.run_stands(RunState::Running {
+            fraction: 0.5,
+            doing: "Run 42 \u{b7} Transient".to_owned(),
+        });
+        let reason = "No operating point".to_owned();
+        project.run_stands(RunState::Failed { reason });
+        assert_eq!(project.run_name.as_deref(), Some("Run 42"));
+        project.run_stands(RunState::Checking);
+        assert_eq!(project.run_name, None, "another run");
+    }
 }

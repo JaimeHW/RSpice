@@ -195,7 +195,7 @@ pub(crate) fn follow_notification_action(
             true
         }
         NotificationAction::ShowInConsole { log_id } => {
-            show_session_line(model, workbench, log_id);
+            workbench.show_log_line(&model.log_buffer, log_id);
             false
         }
         // The first file missing now: one located since the notice was
@@ -226,22 +226,6 @@ pub(crate) fn follow_notification_action(
             false
         }
     }
-}
-
-/// Open the Console on the session's log with line `log_id` selected and in
-/// view, or at the end of the log when the line has since been dropped.
-fn show_session_line(model: &Model, workbench: &mut WorkbenchSession, log_id: u64) {
-    let severity = model
-        .log_buffer
-        .entries()
-        .find(|entry| entry.id == log_id)
-        .map(|entry| entry.severity);
-    let view = &mut workbench.console_view;
-    match severity {
-        Some(severity) => view.show_session_line(log_id, severity),
-        None => view.open(ConsoleChannel::Session),
-    }
-    open_console_page(workbench);
 }
 
 /// Open the Console on one run's own log, from its latest line.

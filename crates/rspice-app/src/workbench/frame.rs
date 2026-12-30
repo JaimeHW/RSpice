@@ -573,7 +573,7 @@ fn follow_pressed_run(
             true
         }
         RunLanding::RunLog => {
-            if let Some(log_id) = run_end_line(&app.state, sequence) {
+            if let Some(log_id) = app.state.model.log_buffer.end_of_run(sequence) {
                 ResultsFeature::perform_notification_action(
                     &mut features::cx(app),
                     NotificationAction::ShowInConsole { log_id },
@@ -690,20 +690,6 @@ fn mark_failure_on_the_drawing(app: &mut RSpiceApp, run_sequence: u64, stayed: b
     ) {
         ResultsFeature::mark_failure_run(&mut features::cx(app), Some(run_sequence));
     }
-}
-
-/// The line the run wrote in the session's log as it ended.
-fn run_end_line(state: &AppState, run_sequence: u64) -> Option<u64> {
-    state
-        .model
-        .log_buffer
-        .entries()
-        .filter(|entry| {
-            entry.anchor
-                == Some(rspice_app_state::diagnostics::LogAnchor::ResultRun { run_sequence })
-        })
-        .last()
-        .map(|entry| entry.id)
 }
 
 fn announce_run_completion(ctx: &Context, app: &mut RSpiceApp) {
@@ -1002,7 +988,8 @@ fn run_notice(state: &AppState, run_id: rspice_app_state::product::RunId) -> Opt
         // that arrives at an empty dataset would be worse than none. A
         // failure still has an account of itself, and it starts at the
         // run's line in the session's log, which the run wrote as it ended.
-        run_end_line(state, sequence).map(|log_id| NotificationAction::ShowInConsole { log_id })
+        (state.model.log_buffer.end_of_run(sequence))
+            .map(|log_id| NotificationAction::ShowInConsole { log_id })
     } else {
         None
     };

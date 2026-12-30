@@ -21,6 +21,7 @@ use crate::ui::panels::elide_text;
 use crate::ui::people::{PersonColor, Standing, paint_initials};
 use crate::ui::theme::{self, FontWeight, mix};
 use crate::ui::tokens::{self, Tokens};
+use crate::ui::widgets::notice::offer_link;
 use crate::ui::widgets::{
     Button, IconButton, Problem, SegmentedWidth, busy_mark, menu_popup, menu_separator,
     menu_was_open, name_control, segmented, text_field,
@@ -45,8 +46,6 @@ const HEAD: f32 = 40.0;
 const ROW: f32 = 42.0;
 const AVATAR: f32 = 24.0;
 const RUN_ROW: f32 = 32.0;
-/// A longer reason why a run failed is in the hint of its first rows.
-const REASON_ROWS: usize = 4;
 const CONTROL: f32 = 26.0;
 const FOLLOW: f32 = 24.0;
 const TOUCH_CONTROL: f32 = 40.0;
@@ -135,6 +134,10 @@ struct GuestShown {
     result: Option<HostsResult>,
     /// What the newest result is called.
     newest: Option<String>,
+    /// What the run is called that [`Shown::run`] is about.
+    run: Option<String>,
+    /// The Console line that says why that run did not finish.
+    why: Option<u64>,
 }
 
 /// What a press in the panel asks for, done once it is drawn.
@@ -143,6 +146,8 @@ enum Press {
     Ask(Ask),
     AnswerRun(Seat, bool),
     AskToRun,
+    /// Show the Console line that says why the run did not finish.
+    Why(u64),
     /// Show what somebody looks at from now on, or no longer.
     Follow(Option<Uuid>),
     Get(String),
@@ -180,6 +185,8 @@ fn shown(live: &Live) -> Option<Shown> {
             problem: project.problem.clone(),
             result: results.pop(),
             newest: titles.pop().map(|title| format!("Run {}", number(title))),
+            run: project.run_name.clone(),
+            why: project.run_line,
         }
     });
     Some(Shown {
@@ -299,6 +306,7 @@ fn act(parts: &mut LivePanelParts<'_>, ctx: &egui::Context, press: Press) {
             }
         }
         Press::AskToRun => parts.live.ask_to_run(),
+        Press::Why(line) => parts.workbench.show_log_line(&parts.model.log_buffer, line),
         Press::Follow(Some(account)) => parts.live.follow(account),
         Press::Follow(None) => parts.live.stop_following(),
         Press::Get(document) => parts.live.get(&document),
@@ -359,17 +367,13 @@ fn contents(ui: &mut Ui, parts: &mut LivePanelParts<'_>, room: f32) -> Option<Pr
                 session_facts(ui, facts, people, press)
             });
             // The run stays in sight however many people there are.
-            let id = ui.id().with("run-height");
-            let run = ui.data(|data| data.get_temp(id)).unwrap_or(RUN_ROW);
-            body(ui, run + foot_height, &mut |ui| {
+            body(ui, RUN_ROW + foot_height, &mut |ui| {
                 session(ui, parts.live, shown, facts, &mut press);
             });
             let top = ui.cursor().top();
             let edge = Stroke::new(1.0, Tokens::get(ui.ctx()).color.border);
             ui.painter().hline(ui.max_rect().x_range(), top - 0.5, edge);
             run_line(ui, parts.model, shown, facts, &mut press);
-            let run = ui.cursor().top() - top;
-            ui.data_mut(|data| data.insert_temp(id, run));
             session_foot(ui, shown, &mut press);
         }
         Some(shown) => {
@@ -1065,7 +1069,11 @@ fn run_words(model: &Model, shown: &Shown) -> (String, Option<f32>) {
     }
     let newest = model.simulation.retained.runs.first();
     let name = match guest {
-        Some(guest) => guest.newest.clone(),
+        // A run that failed may have left no result to be named after.
+        Some(guest) => (guest.run.clone()).or_else(|| {
+            let finished = matches!(shown.run, None | Some(RunState::Finished));
+            guest.newest.clone().filter(|_| finished)
+        }),
         None => newest.map(|run| format!("Run {}", run.id)),
     };
     let ended = |how: &str| match &name {
@@ -1112,6 +1120,19 @@ fn run_words(model: &Model, shown: &Shown) -> (String, Option<f32>) {
     (says, None)
 }
 
+/// The Console line that says why the last run did not finish.
+fn why_it_did_not_finish(model: &Model, shown: &Shown) -> Option<u64> {
+    let line = match (&shown.run, &shown.guest) {
+        (Some(RunState::Failed { .. } | RunState::NotStarted { .. }), Some(guest)) => {
+            guest.why.filter(|_| !guest.asked_to_run)
+        }
+        (Some(RunState::Failed { .. }), None) => (model.simulation.retained.runs.first())
+            .and_then(|run| model.log_buffer.end_of_run(run.id)),
+        _ => None,
+    };
+    line.filter(|line| model.log_buffer.entry(*line).is_some())
+}
+
 /// The run: how it stands, and a result that is too large to come by itself.
 /// Beside it, since when the session lasts.
 fn run_line(ui: &mut Ui, model: &Model, shown: &Shown, facts: &Facts, press: &mut Option<Press>) {
@@ -1129,23 +1150,9 @@ fn run_line(ui: &mut Ui, model: &Model, shown: &Shown, facts: &Facts, press: &mu
         says = format!("{title} \u{b7} arriving \u{b7} {:.0} %", part * 100.0);
         done = Some(part as f32);
     }
-    let why = match &shown.run {
-        Some(
-            RunState::Failed { reason }
-            | RunState::NotStarted {
-                reason: Some(reason),
-            },
-        ) if shown
-            .guest
-            .as_ref()
-            .is_some_and(|guest| !guest.asked_to_run) =>
-        {
-            Some(reason)
-        }
-        _ => None,
-    };
+    let why = why_it_did_not_finish(model, shown).filter(|_| done.is_none());
     let font = theme::mono(tokens::FS_0, FontWeight::Regular);
-    line(ui, RUN_ROW, None, why.is_none(), |ui, inner| {
+    line(ui, RUN_ROW, None, true, |ui, inner| {
         if let Some(HostsResult {
             document,
             size,
@@ -1166,6 +1173,15 @@ fn run_line(ui: &mut Ui, model: &Model, shown: &Shown, facts: &Facts, press: &mu
             ui.add(egui::Label::new(text).selectable(false));
         }
         let room = Rect::from_min_max(inner.min, pos2(ui.cursor().right() - 10.0, inner.bottom()));
+        if let Some(why) = why {
+            let layout = Layout::left_to_right(Align::Center);
+            let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(room).layout(layout));
+            let link = offer_link(&mut ui, &says, "Show in Console", false);
+            if link.on_hover_text("Show in Console").clicked() {
+                *press = Some(Press::Why(why));
+            }
+            return;
+        }
         let response = ui.interact(room, ui.id().with("run"), Sense::hover());
         response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, &says));
         let text = elide_text(ui, &says, &font, room.width());
@@ -1190,28 +1206,6 @@ fn run_line(ui: &mut Ui, model: &Model, shown: &Shown, facts: &Facts, press: &mu
                 .rect_filled(bar, 0.0, c.accent);
         }
     });
-    if let Some(why) = why {
-        egui::Frame::NONE
-            .inner_margin(egui::Margin {
-                left: INSET as i8,
-                right: INSET as i8,
-                top: 0,
-                bottom: 10,
-            })
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                let font = theme::sans(tokens::FS_2, FontWeight::Regular);
-                let mut says =
-                    egui::text::LayoutJob::simple(why.clone(), font, c.text, ui.available_width());
-                says.wrap.max_rows = REASON_ROWS;
-                ui.add(egui::Label::new(says));
-            });
-        ui.painter().hline(
-            ui.max_rect().x_range(),
-            ui.cursor().top() - 0.5,
-            Stroke::new(1.0, c.border),
-        );
-    }
 }
 
 fn session_foot(ui: &mut Ui, shown: &Shown, press: &mut Option<Press>) {

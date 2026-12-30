@@ -211,6 +211,19 @@ impl LogBuffer {
         self.entries.range(skip.min(self.entries.len())..)
     }
 
+    /// The entry with id `id`, while the buffer holds it.
+    pub fn entry(&self, id: u64) -> Option<&LogEntry> {
+        self.entries_from(id).next().filter(|entry| entry.id == id)
+    }
+
+    /// The line that the run `run_sequence` wrote as it ended.
+    pub fn end_of_run(&self, run_sequence: u64) -> Option<u64> {
+        self.entries
+            .iter()
+            .rfind(|entry| entry.anchor == Some(LogAnchor::ResultRun { run_sequence }))
+            .map(|entry| entry.id)
+    }
+
     /// Monotonic revision: changes whenever the buffer contents change
     /// (paired with `len()` to also detect `clear`).
     pub fn revision(&self) -> u64 {
