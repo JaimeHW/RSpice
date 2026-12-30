@@ -590,11 +590,17 @@ fn menu_trigger(
         });
     let popup_shown = popup.is_some();
     if let Some(choice) = popup.and_then(|shown| shown.inner) {
-        choice.run(app);
-        // The keyboard goes back to the canvas for its single keys, not to
-        // the menu's title.
+        // The keyboard goes back to what had it before the menu, a text or
+        // a field, or to the canvas for its single keys, and not to the
+        // menu's title. The command runs after, so one that puts the
+        // keyboard somewhere, as Find does, has the last word.
         response.surrender_focus();
+        keyboard::return_keyboard_after_click(ui.ctx());
         crate::workbench::app_state::session::shortcuts::return_engineering_canvas_focus(ui.ctx());
+        choice.run(app);
+    } else if was_open && keyboard_focus.is_none() && response.clicked() {
+        // A press on the title of the open menu closes it.
+        keyboard::return_keyboard_after_click(ui.ctx());
     }
     if keyboard_focus.is_some() || (response.hovered() && another_application_menu_is_open) {
         // Opening after `Popup::show` keeps egui's toggle policy from closing a

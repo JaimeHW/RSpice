@@ -1714,6 +1714,47 @@ fn a_menu_of_greyed_rows_still_answers_its_keys() {
     assert!(!Popup::is_id_open(&ctx, popup), "Escape closes {menu:?}");
 }
 
+/// Escape in an open menu gives the keyboard back to the field that had it
+/// before the menu was opened with the pointer. It went to the menu's title.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn escape_in_a_menu_gives_the_keyboard_back_to_the_field_that_had_it() {
+    let ctx = title_test_ctx();
+    ctx.enable_accesskit();
+    let mut app = title_test_app();
+    let field = Id::new("a field under the title bar");
+    let mut text = String::new();
+    let mut frame = |events| {
+        let _ = menu_items_after_frame(&ctx, events, |ui| {
+            menus(ui, &mut app, MenuProjection::All, 35.0);
+            ui.add(egui::TextEdit::singleline(&mut text).id(field));
+        });
+        ctx.read_response(Id::new((
+            "workbench.title_menu.trigger",
+            MenuTriggerKey::Application(ApplicationMenu::File),
+        )))
+        .expect("File is drawn")
+        .rect
+        .center()
+    };
+    let at = frame(Vec::new());
+    ctx.memory_mut(|memory| memory.request_focus(field));
+    let _ = frame(Vec::new());
+    let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    let _ = frame(vec![egui::Event::PointerMoved(at), button(true)]);
+    let _ = frame(vec![button(false)]);
+    let _ = frame(vec![title_key_event(Key::ArrowDown)]);
+    assert_ne!(ctx.memory(|memory| memory.focused()), Some(field));
+    let _ = frame(vec![title_key_event(Key::Escape)]);
+    let _ = frame(Vec::new());
+    assert_eq!(ctx.memory(|memory| memory.focused()), Some(field));
+}
+
 /// The title bar in a window of `size`, laid out as the shell lays it out.
 #[cfg(not(target_arch = "wasm32"))]
 struct TitleBarWindow {

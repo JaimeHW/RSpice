@@ -14,6 +14,7 @@ use super::*;
 
 pub(super) const MENU_RENDER_STATE_ID: &str = "workbench.title_menu.render_state";
 const MENU_RETURN_FOCUS_ID: &str = "workbench.title_menu.return_focus";
+const MENU_RETURN_DUE_ID: &str = "workbench.title_menu.return_due";
 const MENU_TYPEAHEAD_ID: &str = "workbench.title_menu.typeahead";
 const ACCESS_CUES_ID: &str = "workbench.title_menu.access_cues";
 const ALT_TAP_ID: &str = "workbench.title_menu.alt_tap";
@@ -133,6 +134,62 @@ fn request_focus(ctx: &Context, id: Id) {
     ctx.memory_mut(|memory| memory.request_focus(id));
 }
 
+/// Remember what holds the keyboard while it is outside the menus and no
+/// press on the bar is under way, for the menus to give it back to. While it
+/// is still to be given back, what holds it is no news.
+fn note_keyboard_owner(ctx: &Context, triggers: &[MenuTriggerResponse], in_bar: bool) {
+    let pressed = ctx.input(|input| input.pointer.press_origin());
+    let on_bar = |at| {
+        triggers
+            .iter()
+            .any(|trigger| trigger.response.rect.contains(at))
+    };
+    let due = ctx.data(|data| data.get_temp::<u64>(Id::new(MENU_RETURN_DUE_ID)));
+    if !in_bar && due.is_none() && !pressed.is_some_and(on_bar) {
+        let focused = ctx.memory(|memory| memory.focused());
+        ctx.data_mut(|data| data.insert_temp(Id::new(MENU_RETURN_FOCUS_ID), focused));
+    }
+}
+
+/// Give the keyboard back to what held it before it came into the menus;
+/// `false` when nothing did.
+pub(super) fn return_keyboard(ctx: &Context) -> bool {
+    let owner = ctx.data(|data| {
+        data.get_temp::<Option<Id>>(Id::new(MENU_RETURN_FOCUS_ID))
+            .flatten()
+    });
+    if let Some(id) = owner {
+        request_focus(ctx, id);
+    }
+    owner.is_some()
+}
+
+/// [`return_keyboard`] for a menu a click may have closed: that click takes
+/// the keyboard from whatever is drawn after the bar in the same pass, so it
+/// is given again on the next one, unless something has it by then, as the
+/// field a command opened does.
+pub(super) fn return_keyboard_after_click(ctx: &Context) {
+    return_keyboard(ctx);
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|data| data.insert_temp(Id::new(MENU_RETURN_DUE_ID), pass));
+    ctx.request_repaint();
+}
+
+/// Give the keyboard again where an earlier pass left it due.
+fn settle_return(ctx: &Context) {
+    let id = Id::new(MENU_RETURN_DUE_ID);
+    let now = ctx.cumulative_pass_nr();
+    if ctx
+        .data(|data| data.get_temp::<u64>(id))
+        .is_some_and(|asked| asked < now)
+    {
+        ctx.data_mut(|data| data.remove::<u64>(id));
+        if ctx.memory(|memory| memory.focused()).is_none() {
+            return_keyboard(ctx);
+        }
+    }
+}
+
 /// Keep egui's own focus moves off the keys a menu row answers itself: an
 /// arrow would hop the focus on from the row the menu just moved it to, to
 /// whatever widget lies that way, under the menu or beside it, and Escape
@@ -171,7 +228,9 @@ pub(super) fn handle_popup_keyboard(
 
     if ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) {
         Popup::close_id(ctx, popup_id);
-        trigger.request_focus();
+        if !return_keyboard(ctx) {
+            trigger.request_focus();
+        }
         return None;
     }
     if ctx.input(|input| input.key_pressed(Key::Tab)) {
@@ -470,19 +529,8 @@ pub(super) fn handle_menu_bar_keyboard(
 }
 
 /// Open the menu of `triggers[index]` from the keyboard, its first row
-/// focused, keeping where the focus was if it came from outside the bar.
-fn open_menu_from_keyboard(
-    ctx: &Context,
-    triggers: &[MenuTriggerResponse],
-    index: usize,
-    focused: Option<Id>,
-    in_bar: bool,
-) {
-    if !in_bar {
-        ctx.data_mut(|data| {
-            data.insert_temp(Id::new(MENU_RETURN_FOCUS_ID), focused);
-        });
-    }
+/// focused.
+fn open_menu_from_keyboard(ctx: &Context, triggers: &[MenuTriggerResponse], index: usize) {
     Popup::open_id(ctx, triggers[index].popup_id);
     ctx.data_mut(|data| {
         data.insert_temp(
@@ -497,6 +545,7 @@ fn open_menu_from_keyboard(
 /// one of the keys that show the access keys: F10, a tap of Alt or an Alt
 /// chord.
 fn bar_keys(ctx: &Context, triggers: &[MenuTriggerResponse], access: bool, tapped: bool) -> bool {
+    settle_return(ctx);
     let focused = ctx.memory(|memory| memory.focused());
     let focused_trigger = focused.and_then(|id| {
         triggers
@@ -508,6 +557,7 @@ fn bar_keys(ctx: &Context, triggers: &[MenuTriggerResponse], access: bool, tappe
         .position(|trigger| Popup::is_id_open(ctx, trigger.popup_id));
 
     let in_bar = focused_trigger.is_some() || open_trigger.is_some();
+    note_keyboard_owner(ctx, triggers, in_bar);
     // F10, and on Windows and Linux a tap of Alt, takes the focus to the
     // bar, or gives it back.
     // Shift+F10 is the focused control's context-menu key, not this one.
@@ -523,20 +573,13 @@ fn bar_keys(ctx: &Context, triggers: &[MenuTriggerResponse], access: bool, tappe
     if f10 || tapped {
         if in_bar {
             Popup::close_all(ctx);
-            let return_focus = ctx.data_mut(|data| {
-                data.get_temp::<Option<Id>>(Id::new(MENU_RETURN_FOCUS_ID))
-                    .flatten()
-            });
-            if let Some(id) = return_focus {
-                request_focus(ctx, id);
-            } else if let Some(index) = focused_trigger {
+            if !return_keyboard(ctx)
+                && let Some(index) = focused_trigger
+            {
                 // Nothing held the focus before: the bar lets it go.
                 ctx.memory_mut(|memory| memory.surrender_focus(triggers[index].response.id));
             }
         } else {
-            ctx.data_mut(|data| {
-                data.insert_temp(Id::new(MENU_RETURN_FOCUS_ID), focused);
-            });
             triggers[0].response.request_focus();
             return true;
         }
@@ -551,7 +594,7 @@ fn bar_keys(ctx: &Context, triggers: &[MenuTriggerResponse], access: bool, tappe
                 .position(|trigger| trigger.key.access().and_then(access_key_of) == Some(key))
         })
     {
-        open_menu_from_keyboard(ctx, triggers, index, focused, in_bar);
+        open_menu_from_keyboard(ctx, triggers, index);
         return true;
     }
 
@@ -595,7 +638,7 @@ fn bar_keys(ctx: &Context, triggers: &[MenuTriggerResponse], access: bool, tappe
                 .position(|trigger| trigger.key.access().and_then(access_key_of) == Some(key))
         })
     {
-        open_menu_from_keyboard(ctx, triggers, index, focused, in_bar);
+        open_menu_from_keyboard(ctx, triggers, index);
         return false;
     }
     let destination = if ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::ArrowRight))
@@ -616,13 +659,7 @@ fn bar_keys(ctx: &Context, triggers: &[MenuTriggerResponse], access: bool, tappe
     }
 
     if ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) {
-        let return_focus = ctx.data_mut(|data| {
-            data.get_temp::<Option<Id>>(Id::new(MENU_RETURN_FOCUS_ID))
-                .flatten()
-        });
-        if let Some(id) = return_focus {
-            request_focus(ctx, id);
-        } else {
+        if !return_keyboard(ctx) {
             ctx.memory_mut(|memory| {
                 memory.surrender_focus(focused.unwrap_or(triggers[current].response.id))
             });
