@@ -83,10 +83,10 @@ impl EditorView {
         self.folds.len()
     }
 
-    /// What the find bar searches for, while it is open.
+    /// What the find bar last searched for.
     #[must_use]
-    pub fn searching_for(&self) -> Option<&str> {
-        self.find.open.then_some(self.find.query.as_str())
+    pub fn last_search(&self) -> &str {
+        &self.find.query
     }
 }
 

@@ -41,7 +41,7 @@ fn deck_on_disk() -> (PathBuf, PathBuf) {
     let include = folder.join("models.inc");
     std::fs::write(&include, ".model nch nmos\n").expect("include written");
     let mut deck = String::from("long deck\n.include models.inc\nV1 n1 0 1\n");
-    for n in 1..=150 {
+    for n in 1..=200 {
         deck.push_str(&format!("R{n} n{n} n{} 1k\n", n + 1));
     }
     deck.push_str(".op\n.end\n");
@@ -52,7 +52,7 @@ fn deck_on_disk() -> (PathBuf, PathBuf) {
 
 /// The application with the deck open in front on the Netlist workspace,
 /// its include open on a tab beside it, the editor gone to line 140 and
-/// searching for "R14", and word wrap on.
+/// from there to the "R14" of line 143 by searching for it, and word wrap on.
 fn working_app(deck: &Path, include: &Path) -> RSpiceApp {
     let mut app = RSpiceApp::test_instance();
     let source = std::fs::read_to_string(deck).expect("deck read");
@@ -149,14 +149,14 @@ fn a_launch_reopens_the_netlist_workspace_as_the_last_one_left_it() {
     let view = left.view(&front).expect("the deck's view is kept");
     assert!(view.caret().is_some_and(|caret| caret > 0), "{view:?}");
     assert!(view.scrolled_down() > 0.0, "{view:?}");
-    assert_eq!(view.searching_for(), Some("R14"));
+    assert_eq!(view.last_search(), "R14");
 
     let reopened = relaunch(&mut app);
 
     let state = &reopened.state;
     assert_eq!(state.workbench.workspace, Workspace::Netlist);
     assert_eq!(state.code.netlist.front, front);
-    assert_eq!(state.code.netlist.cursor_line, 139);
+    assert_eq!(state.code.netlist.cursor_line, 142);
     assert_eq!(
         state.code.netlist.decks.first().map(|deck| deck.id),
         Some(deck_id)
@@ -208,7 +208,7 @@ fn a_launch_reading_its_deck_away_from_the_frame_reopens_the_workspace_over_it()
     }
 
     let state = &reopened.state;
-    assert_eq!(state.code.netlist.cursor_line, 139);
+    assert_eq!(state.code.netlist.cursor_line, 142);
     assert_eq!(
         netlist_session(state),
         left,

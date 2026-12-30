@@ -44,6 +44,11 @@ const TICK_SPACING: f32 = 1.0;
 /// The longest selection Find takes as its search when it opens.
 const SEEDED_QUERY_LIMIT: usize = 256;
 
+/// The replacement field of the find bar over the editor `editor_id`.
+fn replacement_field_id(editor_id: Id) -> Id {
+    editor_id.with("find-bar-replacement")
+}
+
 /// What the bar keeps between frames. Closed, it keeps its search and
 /// options for the next time it opens.
 #[derive(Clone, Debug, Default)]
@@ -65,6 +70,9 @@ pub(super) struct FindBar {
     /// of its files.
     files_request: Option<FindInFiles>,
     found: Found,
+    /// How many matches Replace all just replaced, and the revision of the
+    /// text it left, until the search moves on or the text changes.
+    replaced: Option<(u64, usize)>,
     /// The group the replacement names that the expression lacks, for the
     /// search, the options and the replacement it was looked for with.
     group: Option<(String, FindOptions, String, Option<String>)>,
@@ -160,12 +168,13 @@ impl Scope {
     }
 }
 
-/// What a session keeps of the bar: whether it is open, with its replace
-/// row, the search and the replacement, and the options.
+/// What a session keeps of the bar: the search and the replacement, whether
+/// it shows its replace row, and the options. The next launch starts with
+/// the bar closed, and its search is there for the keys that step through
+/// the matches and for Find.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub(super) struct FindView {
-    pub(super) open: bool,
     replacing: bool,
     pub(super) query: String,
     replacement: String,
@@ -191,7 +200,6 @@ impl FindBar {
     /// What a session keeps of the bar.
     pub(super) fn view(&self) -> FindView {
         FindView {
-            open: self.open,
             replacing: self.replacing,
             query: self.query.clone(),
             replacement: self.replacement.clone(),
@@ -201,12 +209,10 @@ impl FindBar {
         }
     }
 
-    /// Put the bar back as a session kept it, without the keyboard: the
-    /// reader is given back the text, not the search. Its replace row comes
-    /// back only over text that can be edited.
+    /// Put the search back as a session kept it, the bar closed. Its replace
+    /// row comes back only over text that can be edited.
     pub(super) fn restore(&mut self, view: FindView, editable: bool) {
         *self = Self {
-            open: view.open,
             replacing: view.replacing && editable,
             query: view.query,
             replacement: view.replacement,
@@ -412,6 +418,7 @@ pub(super) fn step(session: &mut VirtualEditorSession, forward: bool) -> bool {
         };
         bar.query = selected;
     }
+    bar.replaced = None;
     bar.refresh(&session.model);
     let moved = step_to_match(bar, &mut session.model, forward);
     bar.open |= !moved;
@@ -468,7 +475,10 @@ pub(super) fn show(
         style,
         control,
     );
-    match step {
+    if step.is_some() {
+        session.find.replaced = None;
+    }
+    let moved = match step {
         Some(Step::Close) => {
             close(session);
             ui.memory_mut(|memory| memory.request_focus(editor_id));
@@ -483,11 +493,36 @@ pub(super) fn show(
         Some(Step::Previous) => step_to_match(&session.find, &mut session.model, false),
         Some(Step::Replace) if editable => replace_selected(&mut session.find, &mut session.model),
         Some(Step::ReplaceAll) if editable => {
-            replace_all(&mut session.find, &mut session.model);
+            let count = replace_all(&mut session.find, &mut session.model);
+            session.find.replaced = Some((session.model.revision(), count));
             false
         }
         _ => false,
+    };
+    // The button pressed has nothing left to do, and a button that does
+    // nothing holds no keyboard.
+    if step == Some(Step::ReplaceAll)
+        || step == Some(Step::Replace) && session.find.found.chars.is_empty()
+    {
+        ui.memory_mut(|memory| memory.request_focus(replacement_field_id(editor_id)));
     }
+    moved
+}
+
+/// Whether Escape was pressed on `control` of the bar, which closes the bar
+/// wherever in it the keyboard is.
+fn left_by_escape(ui: &Ui, control: &egui::Response) -> bool {
+    report_escape_owner(control);
+    control.lost_focus() && ui.input(|input| input.key_pressed(Key::Escape))
+}
+
+/// Whether `button` of the bar was pressed; Escape on it asks to close the
+/// bar.
+fn pressed(ui: &Ui, button: &egui::Response, step: &mut Option<Step>) -> bool {
+    if left_by_escape(ui, button) {
+        *step = Some(Step::Close);
+    }
+    button.clicked()
 }
 
 /// The bar's rows; what was pressed.
@@ -515,10 +550,8 @@ fn bar_rows(
                 )
             };
             let label = messages.text(label);
-            if icon_button(ui, icon, &label, false, square)
-                .on_hover_text(&label)
-                .clicked()
-            {
+            let button = icon_button(ui, icon, &label, false, square).on_hover_text(&label);
+            if pressed(ui, &button, &mut step) {
                 bar.replacing = !bar.replacing;
             }
         }
@@ -541,12 +574,13 @@ fn bar_rows(
         if field.changed() {
             step = Some(Step::Typed);
         }
-        report_escape_owner(&field);
-        if field.lost_focus() {
+        if left_by_escape(ui, &field) {
+            step = Some(Step::Close);
+        } else if field.lost_focus() {
             // Shift as the Enter press carried it, whatever the frame's
             // modifiers say.
-            let (enter, shift, escape) = ui.input(|input| {
-                let enter = input.events.iter().find_map(|event| match event {
+            let enter = ui.input(|input| {
+                input.events.iter().find_map(|event| match event {
                     egui::Event::Key {
                         key: Key::Enter,
                         pressed: true,
@@ -554,19 +588,22 @@ fn bar_rows(
                         ..
                     } => Some(modifiers.shift),
                     _ => None,
-                });
-                (
-                    enter.is_some(),
-                    enter == Some(true),
-                    input.key_pressed(Key::Escape),
-                )
+                })
             });
-            if escape {
-                step = Some(Step::Close);
-            } else if enter {
+            if let Some(shift) = enter {
                 step = Some(if shift { Step::Previous } else { Step::Next });
                 field.request_focus();
             }
+        }
+        // The replacement comes after the search, before either row's
+        // buttons, for the Tab key as for the eye.
+        if bar.replacing && editable {
+            let below = egui::Rect::from_min_size(
+                field.rect.left_top() + Vec2::new(0.0, control + 2.0 * BAR_PADDING),
+                Vec2::new(field_width, control),
+            );
+            let mut row = ui.new_child(UiBuilder::new().max_rect(below));
+            step = replacement_field(&mut row, editor_id, bar, style, below.size()).or(step);
         }
         for (on, icon, label) in [
             (
@@ -586,25 +623,22 @@ fn bar_rows(
             ),
         ] {
             let label = messages.text(label);
-            if icon_button(ui, icon, &label, *on, square)
-                .on_hover_text(&label)
-                .clicked()
-            {
+            let button = icon_button(ui, icon, &label, *on, square).on_hover_text(&label);
+            if pressed(ui, &button, &mut step) {
                 *on = !*on;
                 step = Some(Step::Typed);
             }
         }
         let label = messages.text(MessageId::EditorFindInSelection);
-        if icon_button(
+        let button = icon_button(
             ui,
             WorkbenchIcon::FindInSelection,
             &label,
             bar.scope.is_some(),
             square,
         )
-        .on_hover_text(&label)
-        .clicked()
-        {
+        .on_hover_text(&label);
+        if pressed(ui, &button, &mut step) {
             bar.scope = match bar.scope {
                 Some(_) => None,
                 None => Some(Scope::of_selection(model)),
@@ -622,6 +656,15 @@ fn bar_rows(
             )
         } else if bar.query.is_empty() {
             (String::new(), style.text_dim)
+        } else if let Some((_, count)) = bar
+            .replaced
+            .filter(|(revision, _)| *revision == model.revision())
+        {
+            let count = count.to_string();
+            (
+                messages.format(MessageId::EditorFindReplaced, &[("count", count.as_str())]),
+                style.text_dim,
+            )
         } else if let Some(index) = selected {
             let current = (index + 1).to_string();
             let total = count.to_string();
@@ -651,7 +694,7 @@ fn bar_rows(
         };
         ui.add(egui::Label::new(egui::RichText::new(summary).color(color)).selectable(false));
         ui.add_enabled_ui(count > 0, |ui| {
-            for (icon, label, pressed) in [
+            for (icon, label, goes) in [
                 (
                     WorkbenchIcon::ChevronUp,
                     MessageId::EditorFindPrevious,
@@ -664,22 +707,19 @@ fn bar_rows(
                 ),
             ] {
                 let label = messages.text(label);
-                if icon_button(ui, icon, &label, false, square)
-                    .on_hover_text(&label)
-                    .clicked()
-                {
-                    step = Some(pressed);
+                let button = icon_button(ui, icon, &label, false, square).on_hover_text(&label);
+                if pressed(ui, &button, &mut step) {
+                    step = Some(goes);
                 }
             }
         });
         if style.find_in_files {
             let label = messages.text(MessageId::EditorFindInAllFiles);
-            if Button::new(&label)
+            let button = Button::new(&label)
                 .compact()
                 .enabled(!bar.query.is_empty() && !bar.found.invalid)
-                .show(ui)
-                .clicked()
-            {
+                .show(ui);
+            if pressed(ui, &button, &mut step) {
                 bar.files_request = Some(FindInFiles {
                     query: bar.query.clone(),
                     options: bar.options(),
@@ -688,63 +728,32 @@ fn bar_rows(
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let label = messages.text(MessageId::EditorFindClose);
-            if icon_button(ui, WorkbenchIcon::Close, &label, false, square)
-                .on_hover_text(&label)
-                .clicked()
-            {
+            let button =
+                icon_button(ui, WorkbenchIcon::Close, &label, false, square).on_hover_text(&label);
+            if pressed(ui, &button, &mut step) {
                 step = Some(Step::Close);
             }
         });
     });
     if bar.replacing && editable {
         ui.horizontal(|ui| {
-            ui.add_space(control + BAR_GAP);
-            let hint = messages.text(MessageId::EditorFindReplaceField);
-            let field = compact_field(
-                ui,
-                egui::TextEdit::singleline(&mut bar.replacement)
-                    .id(editor_id.with("find-bar-replacement"))
-                    .hint_text(hint.as_str())
-                    .font(style.font.clone())
-                    .margin(egui::Margin::symmetric(6, 2)),
-                Vec2::new(field_width, control),
-            );
-            report_escape_owner(&field);
-            if field.lost_focus() {
-                let (enter, escape) = ui.input(|input| {
-                    (
-                        input.key_pressed(Key::Enter),
-                        input.key_pressed(Key::Escape),
-                    )
-                });
-                if escape {
-                    step = Some(Step::Close);
-                } else if enter {
-                    step = Some(Step::Replace);
-                    field.request_focus();
-                }
-            }
+            // Past the replacement field, which the row above has drawn.
+            ui.add_space(control + BAR_GAP + field_width + BAR_GAP);
             let missing = bar.missing_group().map(|group| {
                 messages.format(MessageId::EditorFindNoSuchGroup, &[("group", group)])
             });
             let any = !bar.found.chars.is_empty() && missing.is_none();
-            let replace = messages.text(MessageId::EditorFindReplace);
-            if Button::new(&replace)
-                .compact()
-                .enabled(any)
-                .show(ui)
-                .clicked()
-            {
-                step = Some(Step::Replace);
-            }
-            let replace_all = messages.text(MessageId::EditorFindReplaceAll);
-            if Button::new(&replace_all)
-                .compact()
-                .enabled(any)
-                .show(ui)
-                .clicked()
-            {
-                step = Some(Step::ReplaceAll);
+            for (label, asks) in [
+                (MessageId::EditorFindReplace, Step::Replace),
+                (MessageId::EditorFindReplaceAll, Step::ReplaceAll),
+            ] {
+                let button = Button::new(&messages.text(label))
+                    .compact()
+                    .enabled(any)
+                    .show(ui);
+                if pressed(ui, &button, &mut step) {
+                    step = Some(asks);
+                }
             }
             if let Some(missing) = missing {
                 let missing = egui::RichText::new(missing).color(style.error);
@@ -753,6 +762,34 @@ fn bar_rows(
         });
     }
     step
+}
+
+/// The replacement's field, at the top of `ui`; what was asked for in it.
+fn replacement_field(
+    ui: &mut Ui,
+    editor_id: Id,
+    bar: &mut FindBar,
+    style: &VirtualEditorStyle<'_>,
+    size: Vec2,
+) -> Option<Step> {
+    let hint = style.messages.text(MessageId::EditorFindReplaceField);
+    let field = compact_field(
+        ui,
+        egui::TextEdit::singleline(&mut bar.replacement)
+            .id(replacement_field_id(editor_id))
+            .hint_text(hint.as_str())
+            .font(style.font.clone())
+            .margin(egui::Margin::symmetric(6, 2)),
+        size,
+    );
+    if left_by_escape(ui, &field) {
+        return Some(Step::Close);
+    }
+    if field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)) {
+        field.request_focus();
+        return Some(Step::Replace);
+    }
+    None
 }
 
 /// A field of the bar, `size` big: as tall as the bar's other controls
@@ -855,13 +892,13 @@ fn replace_selected(bar: &mut FindBar, model: &mut TextDocumentModel) -> bool {
 }
 
 /// Replace every match as one step of the history, the caret left after
-/// the first replacement.
-fn replace_all(bar: &mut FindBar, model: &mut TextDocumentModel) {
+/// the first replacement; how many were replaced.
+fn replace_all(bar: &mut FindBar, model: &mut TextDocumentModel) -> usize {
     let Some(replaced) = replacements(bar, model, &bar.found.bytes) else {
-        return;
+        return 0;
     };
     if replaced.len() != bar.found.chars.len() {
-        return;
+        return 0;
     }
     model.set_selections(
         bar.found
@@ -873,12 +910,12 @@ fn replace_all(bar: &mut FindBar, model: &mut TextDocumentModel) {
             })
             .collect(),
     );
-    if model.replace_at_selections(&replaced)
-        && let Some(first) = model.selections().first().copied()
-    {
+    let done = model.replace_at_selections(&replaced);
+    if done && let Some(first) = model.selections().first().copied() {
         model.set_selections(vec![TextSelection::caret(first.cursor)]);
     }
     bar.refresh(model);
+    if done { replaced.len() } else { 0 }
 }
 
 /// What each of the matches at `bytes` becomes, a regular expression's

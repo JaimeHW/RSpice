@@ -1067,10 +1067,14 @@ fn replace_all_replaces_every_match_in_one_step_of_the_history() {
     let shown = bench.frame(vec![egui::Event::Text("bar".to_owned())]);
     press(&mut bench, &shown, "Replace all");
     assert_eq!(bench.source.to_string(), "a = bar;\nb = bar + bar;\n");
-    assert!(
-        says(&bench.frame(Vec::new()), "No matches"),
-        "nothing is left to find"
+    assert!(says(&bench.frame(Vec::new()), "3 replaced"));
+    assert_eq!(
+        bench.context.memory(|memory| memory.focused()),
+        Some(bench.id.with("find-bar-replacement")),
+        "the keyboard stays in the bar"
     );
+    let _ = bench.key(Key::Escape, Modifiers::NONE);
+    assert!(!bench.session().find.open, "where Escape closes it");
 
     bench.focus();
     let _ = bench.key(Key::Z, Modifiers::COMMAND | Modifiers::CTRL);
@@ -1079,6 +1083,37 @@ fn replace_all_replaces_every_match_in_one_step_of_the_history() {
         source,
         "one undo takes every replacement back"
     );
+}
+
+/// Tab goes from the search to the replacement and then to the buttons, and
+/// Escape closes the bar from any of them.
+#[test]
+fn tab_goes_from_the_search_to_the_replacement() {
+    let focused = |bench: &Bench| bench.context.memory(|memory| memory.focused());
+    let mut bench = Bench::new("a = foo;\n", true);
+    bench.focus();
+    open_find(&mut bench, true);
+    let _ = bench.frame(vec![egui::Event::Text("foo".to_owned())]);
+    let _ = bench.key(Key::Tab, Modifiers::NONE);
+    let replacement = bench.id.with("find-bar-replacement");
+    let _ = bench.frame(Vec::new());
+    assert_eq!(focused(&bench), Some(replacement));
+    let _ = bench.key(Key::Tab, Modifiers::SHIFT);
+    let _ = bench.frame(Vec::new());
+    assert_eq!(focused(&bench), Some(find_field_id(bench.id)), "and back");
+    let _ = bench.key(Key::Tab, Modifiers::NONE);
+    let _ = bench.key(Key::Tab, Modifiers::NONE);
+    let _ = bench.frame(Vec::new());
+    assert!(
+        focused(&bench).is_some_and(|id| id != replacement && id != bench.id),
+        "the buttons come after both fields"
+    );
+    let _ = bench.key(Key::Escape, Modifiers::NONE);
+    assert!(
+        !bench.session().find.open,
+        "Escape on a button closes the bar"
+    );
+    assert!(bench.focused(), "and gives the text the keyboard");
 }
 
 #[test]

@@ -1827,7 +1827,7 @@ fn drawn_view(
 
 /// A view taken from one editor and handed to a new one, as the next launch
 /// hands it, shows the document as it was left: the selection, what is
-/// folded, how far it is scrolled and what the find bar searches for.
+/// folded, how far it is scrolled and what the find bar searched for last.
 #[test]
 fn a_view_handed_back_shows_the_document_as_it_was_left() {
     let text = format!(
@@ -1864,7 +1864,7 @@ fn a_view_handed_back_shows_the_document_as_it_was_left() {
     assert_eq!(view.folded(), 1, "{view:?}");
     assert_eq!(view.caret(), Some(selected + 4));
     assert!(view.scrolled_down() > 0.0, "{view:?}");
-    assert_eq!(view.searching_for(), Some("R300"));
+    assert_eq!(view.last_search(), "R300");
 
     let next = egui::Context::default();
     let mut source = TextSnapshot::new(&text);
@@ -1873,4 +1873,9 @@ fn a_view_handed_back_shows_the_document_as_it_was_left() {
     let shown = drawn_view(&next, id, &mut source, &style);
 
     assert_eq!(shown, view);
+    let session = next.data(|data| data.get_temp::<VirtualEditorSession>(session_id));
+    assert!(
+        session.is_some_and(|session| !session.find.open),
+        "the find bar is closed until it is asked for"
+    );
 }

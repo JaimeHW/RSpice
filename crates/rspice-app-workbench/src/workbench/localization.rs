@@ -666,6 +666,7 @@ define_messages! {
     EditorFindReplace => "Replace",
     EditorFindNoSuchGroup => "The expression has no group {group}. For a dollar sign, write $$.",
     EditorFindReplaceAll => "Replace all",
+    EditorFindReplaced => "{count} replaced",
     CountOneReference => "1 reference",
     CountReferences => "{count} references",
     CountOneFile => "1 file",
