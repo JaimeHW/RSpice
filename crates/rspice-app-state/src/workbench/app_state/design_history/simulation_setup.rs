@@ -90,6 +90,8 @@ impl SetupParts {
 #[derive(Debug, Clone)]
 pub struct SetupSnapshot {
     plan: Option<(SimulationPlanId, ObjectRevision)>,
+    /// Nobody has edited the plan yet, so the next Run chooses its analysis.
+    untouched: bool,
     parts: SetupParts,
     options: Option<Box<SimulationOptions>>,
     save_policy: Option<Box<SimulationSavePolicy>>,
@@ -390,6 +392,7 @@ impl Model {
         let plan = self.active_plan_revision();
         SetupSnapshot {
             plan,
+            untouched: (setup.analysis_plan.as_ref()).is_some_and(SimulationPlan::is_untouched),
             parts,
             options: parts
                 .has(SetupParts::OPTIONS)
@@ -772,6 +775,10 @@ impl SimulationSetupRecord {
         };
         let detail = format!("{past} the {description} edit.");
         restore(state, self.plan, side, &detail)?;
+        if side.untouched {
+            let plan = state.sim_setup.stable_analysis_plan_mut()?;
+            plan.keep_untouched();
+        }
         let revision = state.active_plan_revision().map(|(_, revision)| revision);
         state
             .project_design_history
@@ -1036,6 +1043,7 @@ mod tests {
     fn step(plan: SimulationPlanId, order: u64, bytes: usize) -> SimulationSetupRecord {
         let side = SetupSnapshot {
             plan: None,
+            untouched: false,
             parts: SetupParts(0),
             options: None,
             save_policy: None,

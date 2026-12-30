@@ -33,6 +33,7 @@ impl SetupSnapshot {
         let document = &setup.document;
         Self {
             plan: Some((document.source_plan_id, document.source_revision)),
+            untouched: false,
             parts: SetupParts::ALL,
             options: Some(Box::new(document.options.clone())),
             save_policy: Some(Box::new(document.save_policy)),

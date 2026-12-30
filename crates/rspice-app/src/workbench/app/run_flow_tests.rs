@@ -1772,6 +1772,21 @@ fn a_new_projects_first_run_shows_five_periods_of_its_sine() {
         revision,
         "a second Run leaves the plan as it stands"
     );
+
+    // What Run chose is no step of the reader's: Undo takes back what they
+    // drew last, and the plan keeps the choice.
+    let drawn = |user: &User| user.app.state.model.schematic.document().components.len();
+    let before = drawn(&user);
+    user.app.execute_command_key(
+        rspice_app_workbench::workbench::framework::command_registry::ids::UNDO,
+    );
+    user.settle();
+    assert_eq!(
+        drawn(&user),
+        before - 1,
+        "the last part drawn is taken back"
+    );
+    assert_eq!(format!("{:?}", planned(&user)), format!("{analyses:?}"));
 }
 
 /// A drawing with only a DC source settles to an operating point, and one
@@ -1968,6 +1983,16 @@ fn run_chooses_again_from_the_sources_until_the_plan_is_edited() {
     })
     .expect("the stop time is edited");
     model.record_setup_change("Analyses", step);
+    user.settle();
+
+    // That edit undone, the plan is as Run chose it and Run's again.
+    use rspice_app_workbench::workbench::framework::command_registry::ids;
+    user.app.execute_command_key(ids::UNDO);
+    user.settle();
+    assert_eq!(format!("{:?}", planned(&user)), format!("{analyses:?}"));
+    let plan = user.app.state.model.sim_setup.stable_analysis_plan();
+    assert!(plan.is_ok_and(|plan| plan.is_untouched()));
+    user.app.execute_command_key(ids::REDO);
     user.settle();
 
     switch_source(

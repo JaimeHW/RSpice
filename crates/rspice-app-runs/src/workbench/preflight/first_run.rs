@@ -17,7 +17,6 @@
 
 use crate::product::AnalysisInstanceId;
 use rspice_app_state::state::Component;
-use rspice_app_state::workbench::app_state::design_history::SetupParts;
 use rspice_app_state::workbench::app_state::model::Model;
 use rspice_design::stimulus_library::resolved::{ResolvedSource, SourceTiming};
 use rspice_simulation_contract::analysis_draft::AnalysisDraft;
@@ -247,10 +246,10 @@ fn only(
 }
 
 /// Choose the analysis when nobody has edited the active plan, and write it
-/// into the plan as one step the reader can undo when it changes the plan.
-/// Returns what the status line says of the choice, with whether it changed
-/// the plan, or `None` when someone has edited the plan or the design places
-/// nothing yet.
+/// into the plan when it changes it. That is no step of the reader's: Undo
+/// takes back what they last did, and the next Run chooses again. Returns what
+/// the status line says of the choice, with whether it changed the plan, or
+/// `None` when someone has edited the plan or the design places nothing yet.
 pub(crate) fn choose_first_analysis(model: &mut Model) -> Option<Result<(String, bool), String>> {
     let (candidate, words) = match first_analysis_plan(model)? {
         Ok(plan) => plan,
@@ -260,7 +259,6 @@ pub(crate) fn choose_first_analysis(model: &mut Model) -> Option<Result<(String,
     if candidate.revision() == plan.revision() {
         return Some(Ok((words, false)));
     }
-    let step = model.setup_snapshot(SetupParts::ANALYSES.and(SetupParts::PLAN_DATA));
     *model.sim_setup.stable_analysis_plan_mut().ok()? = candidate;
     for changed in model
         .workspace
@@ -273,7 +271,6 @@ pub(crate) fn choose_first_analysis(model: &mut Model) -> Option<Result<(String,
             changed,
         );
     }
-    model.record_setup_change("first analysis", step);
     Some(Ok((words, true)))
 }
 
