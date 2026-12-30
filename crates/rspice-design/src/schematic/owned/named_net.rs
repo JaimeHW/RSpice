@@ -260,7 +260,7 @@ fn reject_external_name_collision(
         .any(|label| !label_ids.contains(&label.id) && net_name_eq(&label.name, candidate))
     {
         return Err(format!(
-            "Another logical net is already named `{candidate}`; merging nets is not a rename."
+            "Another logical net is already named {candidate}; merging nets is not a rename."
         ));
     }
     let port_ids = target
@@ -275,7 +275,7 @@ fn reject_external_name_collision(
                 .is_some_and(|port| net_name_eq(&port.name, candidate))
     }) {
         return Err(format!(
-            "Another interface port is already named `{candidate}`; merging nets is not a rename."
+            "Another interface port is already named {candidate}; merging nets is not a rename."
         ));
     }
     reject_pin_net_collision(schematic, target, candidate)
@@ -300,12 +300,12 @@ fn reject_pin_net_collision(
             .any(|label| label.kind.supply_glyph().is_some());
     if stays_global && rail(candidate) != rail(&target.name) && joined(candidate) {
         return Err(format!(
-            "The pins of a part already join a net named `{candidate}`; merging nets is not a rename."
+            "The pins of a part already join a net named {candidate}; merging nets is not a rename."
         ));
     }
     if !stays_global && target.name.ends_with('!') && joined(&target.name) {
         return Err(format!(
-            "The pins of a part join `{}` by its name, so its new name has to end in `!` too.",
+            "The pins of a part join {} by its name, so its new name has to end in ! too.",
             target.name
         ));
     }

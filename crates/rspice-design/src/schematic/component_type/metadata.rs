@@ -113,7 +113,7 @@ impl ComponentType {
             .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
         {
             return Err(format!(
-                "{} designators must begin with `{prefix}`.",
+                "{} designators must begin with {prefix}.",
                 crate::schematic::component_palette::primitive_name(*self)
             ));
         }
@@ -124,7 +124,7 @@ impl ComponentType {
                 .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
         {
             return Err(format!(
-                "Enter `{prefix}` followed by one or more ASCII letters, digits, or underscores."
+                "Enter {prefix} followed by one or more ASCII letters, digits, or underscores."
             ));
         }
         Ok(())

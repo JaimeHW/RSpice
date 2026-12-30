@@ -791,7 +791,7 @@ fn a_refused_reference_is_an_error_only_where_the_deck_cannot_write_it() {
     // with another device's letter.
     let unnamed = resistor(3, "", vec![]);
     let mut misnamed = resistor(4, "C4", vec![]);
-    misnamed.reference_error = Some("Resistor designators must begin with `R`.".to_owned());
+    misnamed.reference_error = Some("Resistor designators must begin with R.".to_owned());
     misnamed.written_cards = element("RC4");
     let mut structural = resistor(5, "", vec![]);
     structural.reference_required = false;
@@ -821,7 +821,7 @@ fn a_refused_reference_is_an_error_only_where_the_deck_cannot_write_it() {
     // deck can write it under.
     let mut unusable = resistor(6, "X1-a", vec![]);
     unusable.reference_error =
-        Some("Enter `X` followed by one or more ASCII letters, digits, or underscores.".to_owned());
+        Some("Enter X followed by one or more ASCII letters, digits, or underscores.".to_owned());
     unusable.written_cards = None;
     let mut unnamed_cell = resistor(7, "", vec![]);
     unnamed_cell.written_cards = None;
@@ -1046,7 +1046,7 @@ fn a_hundred_and_twenty_zeners_are_one_finding() {
 fn severity_overrides_outrank_the_severity_a_component_gives_a_finding() {
     let empty = resistor(3, "", vec![]);
     let mut invalid = resistor(4, "C4", vec![]);
-    invalid.reference_error = Some("Resistor designators must begin with `R`.".to_owned());
+    invalid.reference_error = Some("Resistor designators must begin with R.".to_owned());
     let mut unwritable = resistor(6, "", vec![]);
     unwritable.written_cards = None;
     let mut unresolved = resistor(5, "X5", vec![]);

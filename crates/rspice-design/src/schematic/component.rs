@@ -1707,7 +1707,7 @@ impl Component {
             _ if prefix.eq_ignore_ascii_case("X") => value,
             _ => {
                 return Err(format!(
-                    "{} designators must begin with `{prefix}`.",
+                    "{} designators must begin with {prefix}.",
                     self.kind_name()
                 ));
             }
@@ -1725,7 +1725,7 @@ impl Component {
                 .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
         {
             return Err(format!(
-                "Enter `{prefix}` followed by one or more ASCII letters, digits, or underscores."
+                "Enter {prefix} followed by one or more ASCII letters, digits, or underscores."
             ));
         }
         Ok(())
