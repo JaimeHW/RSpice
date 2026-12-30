@@ -186,6 +186,8 @@ pub enum StatusKey {
     ResultsWork,
     /// A file being imported beside the window.
     Importing,
+    /// How far a page on its way to the web is.
+    Publishing,
     /// How the file in front is read: the dialect of a deck.
     Dialect,
 }

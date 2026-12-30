@@ -1,4 +1,4 @@
-//! The cloud feature's dialogs: the update check, web publication and live
+//! The cloud feature's dialogs: the update check, published pages and live
 //! sessions; and what the sessions it runs show other features.
 
 use crate::services::live_protocol::CursorLocus;
@@ -11,14 +11,11 @@ pub struct CloudState {
     /// Check for updates, and the check in flight.
     pub update_check: crate::workbench::app::dialogs::update_check::UpdateCheckDialogState,
 
-    /// Immutable cloud publication transaction.
-    pub publish_web: crate::workbench::app::dialogs::publish_web::PublishWebDialogState,
+    /// The windows about published pages that are open.
+    pub windows: crate::workbench::publish::PublishWindows,
 
     /// Live-session lifecycle controls (start review, host roster, guest view).
     pub live_session: crate::workbench::app::dialogs::live_session::LiveSessionDialogState,
-
-    /// Owner-confirmed publication tombstone transaction.
-    pub unpublish_web: crate::workbench::app::dialogs::unpublish_web::UnpublishWebDialogState,
 }
 
 impl CloudSessionPort for CloudHandles {

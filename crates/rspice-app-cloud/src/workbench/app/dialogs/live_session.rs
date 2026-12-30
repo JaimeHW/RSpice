@@ -112,13 +112,6 @@ pub(crate) fn render_live_session_dialog(parts: &mut LiveSessionParts<'_>, ctx: 
 
     let session = parts.account.snapshot().live_session.clone();
     let mirroring = parts.model.live_write_locks.mirror;
-    let circuit_id = parts
-        .model
-        .workspace
-        .content
-        .project
-        .cloud_publication()
-        .map(|binding| binding.circuit_id().to_owned());
     let project_open = parts.platform.project_lifecycle.is_open();
     let incompatible_peer = parts.engine.incompatible_peer_seen();
     let host_run: Option<String> = parts.engine.guest_run_status().map(describe_run);
@@ -306,7 +299,7 @@ pub(crate) fn render_live_session_dialog(parts: &mut LiveSessionParts<'_>, ctx: 
         DialogChoice::Primary => match &session {
             None | Some(LiveSessionState::Failed { .. }) => {
                 let policy = parts.dialog.policy_draft.unwrap_or_else(default_policy);
-                parts.account.start_live_session(policy, circuit_id);
+                parts.account.start_live_session(policy, None);
             }
             Some(LiveSessionState::Hosting(_)) => {
                 if let Some(policy) = parts.dialog.policy_draft {

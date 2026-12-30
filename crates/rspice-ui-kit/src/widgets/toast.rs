@@ -66,6 +66,10 @@ pub enum NotificationAction {
     LocateModelFile,
     /// Save the project, as the Save command does.
     Save,
+    /// Open the page that was published as the `page`th of this session.
+    OpenPublishedPage { page: usize },
+    /// Open the Publish window, where a page that was not published says why.
+    ShowPublishing,
 }
 
 impl NotificationAction {
@@ -77,6 +81,8 @@ impl NotificationAction {
             Self::ShowInConsole { .. } => "Show in Console",
             Self::LocateModelFile => "Locate\u{2026}",
             Self::Save => "Save",
+            Self::OpenPublishedPage { .. } => "Open page",
+            Self::ShowPublishing => "Publish\u{2026}",
         }
     }
 }

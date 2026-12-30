@@ -47,6 +47,7 @@ pub mod services {
     #[cfg(windows)]
     pub mod dpapi;
     pub(crate) use rspice_app_services::services::live_protocol;
+    pub(crate) mod publishing;
     pub mod update_check;
 }
 
@@ -65,8 +66,6 @@ pub mod workbench {
             pub(crate) use rspice_app_workbench::workbench::app::dialogs::review_primitives;
 
             pub mod live_session;
-            pub mod publish_web;
-            pub mod unpublish_web;
             pub mod update_check;
         }
     }
@@ -83,6 +82,7 @@ pub mod workbench {
         pub(crate) use rspice_app_services::workbench::lifecycle::project_lifecycle;
     }
     pub mod live_session;
+    pub mod publish;
     pub mod slots {
         pub(crate) use cloud::CloudState;
 

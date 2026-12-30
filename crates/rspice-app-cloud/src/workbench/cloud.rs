@@ -1,27 +1,17 @@
-//! The cloud feature: live sessions and web publication, the account window
-//! and the update check.
+//! The cloud feature: live sessions, published pages, the account window and
+//! the update check.
 //!
 //! Its commands are answered and carried out in a [`Cx`] over the feature's
 //! own slot, the model, the session and the platform services' state, and
-//! the account service and live-session engine the feature runs, which the
-//! application holds beside its state and lends with the context. Publish to
-//! web reviews what it would publish through the hardcopy feature's port.
+//! the account service, live-session engine and publishing the feature runs,
+//! which the application holds beside its state and lends with the context.
 
 pub mod commands;
 
-use crate::services::cloud_account::{
-    CLOUD_PUBLISHING_FEATURE, CloudAccountAvailability, LIVE_COLLABORATION_FEATURE,
-};
+use crate::services::cloud_account::{CloudAccountAvailability, LIVE_COLLABORATION_FEATURE};
 use crate::workbench::account_organization::{self, AccountConsoleParts};
 use crate::workbench::app::dialogs::live_session::{
     LiveSessionParts, open_live_session_dialog, render_live_session_dialog,
-};
-use crate::workbench::app::dialogs::publish_web::{
-    PublishWebParts, SnapshotSource, open_publish_web_dialog, record_publish_receipt,
-    render_publish_web_dialog,
-};
-use crate::workbench::app::dialogs::unpublish_web::{
-    UnpublishWebParts, render_unpublish_web_dialog,
 };
 use crate::workbench::app::dialogs::update_check::{open_update_check, render_update_check_dialog};
 use crate::workbench::app_state::Model;
@@ -32,6 +22,7 @@ use crate::workbench::framework::feature::{
     CommandSet, Cx, Feature, FeatureDialog, FeatureRegistry, Reads,
 };
 use crate::workbench::live_session::CloudHandles;
+use crate::workbench::publish;
 use crate::workbench::slots::CloudState;
 use crate::workbench::state::WorkbenchSession;
 use crate::workbench::{RouteTransitionSource, SurfaceId, SurfaceRoute};
@@ -95,11 +86,10 @@ impl CloudFeature {
         }
     }
 
-    /// Take the publish executor's receipt, and say a publish that failed
-    /// after its dialog closed. Runs every frame, so a closed dialog never
-    /// loses the binding or the failure.
-    pub fn record_publish_receipt(cx: &mut Cx<'_, CloudFeature>) {
-        record_publish_receipt(&mut cx.state.publish_web, &mut cx.own.account, cx.model);
+    /// Go on with the pages on their way, and say how one ended whose window
+    /// is closed. Runs every frame.
+    pub fn poll_publishing(cx: &mut Cx<'_, CloudFeature>, ctx: &egui::Context) {
+        publish::poll(cx, ctx);
     }
 }
 
@@ -125,8 +115,8 @@ fn open_sign_in_page(_ctx: &egui::Context, model: &mut Model, url: String) {
 }
 
 /// The dialog steps the feature draws, under the keys the shell's dialog
-/// order lists them by: the update-check, publish, live-session and unpublish
-/// dialogs, and the account console.
+/// order lists them by: the update check, the windows about published pages,
+/// the live-session dialog and the account console.
 const DIALOGS: &[FeatureDialog<CloudFeature>] = &[
     FeatureDialog {
         key: DialogKey("cloud.check_for_updates"),
@@ -134,19 +124,19 @@ const DIALOGS: &[FeatureDialog<CloudFeature>] = &[
         render: |cx, ctx| render_update_check_dialog(&mut cx.state.update_check, ctx),
     },
     FeatureDialog {
-        key: DialogKey("cloud.publish_web"),
-        is_open: |cloud| cloud.publish_web.open,
-        render: |cx, ctx| render_publish_web_dialog(&mut publish_web_parts(cx), ctx),
+        key: DialogKey("cloud.publish"),
+        is_open: |cloud| cloud.windows.publish,
+        render: publish::show,
+    },
+    FeatureDialog {
+        key: DialogKey("cloud.published_pages"),
+        is_open: |cloud| cloud.windows.pages,
+        render: publish::pages::show,
     },
     FeatureDialog {
         key: DialogKey("cloud.live_session"),
         is_open: |cloud| cloud.live_session.open,
         render: |cx, ctx| render_live_session_dialog(&mut live_session_parts(cx), ctx),
-    },
-    FeatureDialog {
-        key: DialogKey("cloud.unpublish_web"),
-        is_open: |cloud| cloud.unpublish_web.open,
-        render: |cx, ctx| render_unpublish_web_dialog(&mut unpublish_web_parts(cx), ctx),
     },
     // The console is open while its route is current. The route is the
     // shell's, and the dialog order's step asks it there; nothing in the
@@ -157,23 +147,6 @@ const DIALOGS: &[FeatureDialog<CloudFeature>] = &[
         render: render_account_console,
     },
 ];
-
-/// What the publish dialog reads and writes, borrowed from the feature's
-/// context.
-fn publish_web_parts<'a>(cx: &'a mut Cx<'_, CloudFeature>) -> PublishWebParts<'a> {
-    let cloud = &mut *cx.state;
-    PublishWebParts {
-        dialog: &mut cloud.publish_web,
-        unpublish: &mut cloud.unpublish_web,
-        account: &mut cx.own.account,
-        hardcopy: cx.peers.hardcopy(),
-        design: cx.peers.design(),
-        model: cx.model,
-        workbench: cx.wb,
-        results: cx.peers.results(),
-        runs: cx.runs,
-    }
-}
 
 /// What the live-session dialog reads and writes, borrowed from the
 /// feature's context.
@@ -186,16 +159,6 @@ fn live_session_parts<'a>(cx: &'a mut Cx<'_, CloudFeature>) -> LiveSessionParts<
         platform: cx.platform,
         preflight: &mut cx.runs.preflight,
         outbox: &mut cx.wb.outbox,
-    }
-}
-
-/// What the unpublish dialog reads and writes, borrowed from the feature's
-/// context.
-fn unpublish_web_parts<'a>(cx: &'a mut Cx<'_, CloudFeature>) -> UnpublishWebParts<'a> {
-    UnpublishWebParts {
-        dialog: &mut cx.state.unpublish_web,
-        account: &mut cx.own.account,
-        workbench: cx.wb,
     }
 }
 
@@ -224,42 +187,27 @@ impl CommandSet for CloudCommand {
     /// checks for updates.
     fn offered(self, reads: &Reads<'_, CloudFeature>) -> bool {
         match self {
-            Self::LiveSession | Self::PublishToWeb | Self::AccountOrganization => {
+            Self::LiveSession
+            | Self::Publish
+            | Self::PublishedPages
+            | Self::AccountOrganization => {
                 reads.own.account.availability() != CloudAccountAvailability::UnconfiguredBuild
             }
             Self::CheckForUpdates => checks_for_updates(),
         }
     }
 
-    /// Publishing needs the desktop application and a plan that includes it;
-    /// a live session needs a plan that includes live collaboration, from the
-    /// desktop or the browser. The account window opens from anywhere.
+    /// A live session needs a plan that includes live collaboration. The
+    /// other windows open for everyone, and say themselves what an account
+    /// or a plan is needed for.
     fn availability(self, reads: &Reads<'_, CloudFeature>) -> CommandAvailability {
         let account = &reads.own.account;
         match self {
-            Self::PublishToWeb => match account.availability() {
-                CloudAccountAvailability::UnconfiguredBuild => {
-                    CommandAvailability::Disabled("this build has no cloud endpoints pinned")
-                }
-                CloudAccountAvailability::Browser => CommandAvailability::Disabled(
-                    "web publishing is currently available in the desktop application",
-                ),
-                CloudAccountAvailability::Native
-                    if account
-                        .snapshot()
-                        .cloud_feature_enabled(CLOUD_PUBLISHING_FEATURE) =>
-                {
-                    CommandAvailability::Available
-                }
-                CloudAccountAvailability::Native if account.snapshot().signed_in() => {
-                    CommandAvailability::Disabled(
-                        "the signed-in plan does not include cloud publishing",
-                    )
-                }
-                CloudAccountAvailability::Native => {
-                    CommandAvailability::Disabled("sign in to RSpice Cloud from the Account window")
-                }
-            },
+            Self::Publish | Self::PublishedPages
+                if account.availability() == CloudAccountAvailability::UnconfiguredBuild =>
+            {
+                CommandAvailability::Disabled("this build has no cloud endpoints pinned")
+            }
             Self::LiveSession => match account.availability() {
                 CloudAccountAvailability::UnconfiguredBuild => {
                     CommandAvailability::Disabled("this build has no cloud endpoints pinned")
@@ -282,7 +230,10 @@ impl CommandSet for CloudCommand {
                     CommandAvailability::Disabled("sign in to RSpice Cloud from the Account window")
                 }
             },
-            Self::AccountOrganization | Self::CheckForUpdates => CommandAvailability::Available,
+            Self::Publish
+            | Self::PublishedPages
+            | Self::AccountOrganization
+            | Self::CheckForUpdates => CommandAvailability::Available,
         }
     }
 
@@ -291,17 +242,8 @@ impl CommandSet for CloudCommand {
             Self::LiveSession => {
                 open_live_session_dialog(&mut cx.state.live_session, &mut cx.own.account);
             }
-            Self::PublishToWeb => {
-                let source = SnapshotSource {
-                    hardcopy: cx.peers.hardcopy(),
-                    design: cx.peers.design(),
-                    model: cx.model,
-                    workbench: cx.wb,
-                    results: cx.peers.results(),
-                    runs: cx.runs,
-                };
-                open_publish_web_dialog(&mut cx.state.publish_web, &mut cx.own.account, source);
-            }
+            Self::Publish => publish::open(cx),
+            Self::PublishedPages => publish::pages::open(cx),
             Self::AccountOrganization => {
                 cx.wb.navigate(
                     SurfaceRoute::surface(SurfaceId::AccountOrganization),

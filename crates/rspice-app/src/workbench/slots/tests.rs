@@ -61,9 +61,9 @@ fn every_retained_dialog_owner_blocks_background_shortcuts() {
             .open(rspice_app_state::workbench::preferences::WorkspacePreset::Engineering);
     });
     assert_blocks_shortcuts(|dialogs| dialogs.settings.shortcut_editor.open = true);
-    assert_blocks_shortcuts(|dialogs| dialogs.cloud.publish_web.open = true);
+    assert_blocks_shortcuts(|dialogs| dialogs.cloud.windows.publish = true);
     assert_blocks_shortcuts(|dialogs| dialogs.cloud.live_session.open = true);
-    assert_blocks_shortcuts(|dialogs| dialogs.cloud.unpublish_web.open = true);
+    assert_blocks_shortcuts(|dialogs| dialogs.cloud.windows.pages = true);
     assert_blocks_shortcuts(|dialogs| dialogs.workbench.command_palette.open = true);
     assert_blocks_shortcuts(|dialogs| {
         dialogs.design.bus_tap.open(
@@ -269,14 +269,12 @@ const DIALOG_GATE: &[DialogRow] = &[
     ("new_project", |dialogs| {
         dialogs.project.new_project.open = true
     }),
-    ("publish_web", |dialogs| {
-        dialogs.cloud.publish_web.open = true
-    }),
+    ("publish", |dialogs| dialogs.cloud.windows.publish = true),
     ("live_session", |dialogs| {
         dialogs.cloud.live_session.open = true
     }),
-    ("unpublish_web", |dialogs| {
-        dialogs.cloud.unpublish_web.open = true
+    ("published_pages", |dialogs| {
+        dialogs.cloud.windows.pages = true
     }),
     ("run_details", |dialogs| {
         let run = rspice_app_state::state::SimulationRun::new(1);

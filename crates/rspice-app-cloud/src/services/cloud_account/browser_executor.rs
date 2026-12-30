@@ -27,10 +27,10 @@ use super::{
     CloudAccountCommand, CloudAccountEvent, CloudAccountEventReceiver, CloudAccountEventSender,
     CloudSessionPhase, CloudSessionSnapshot, LIVE_RELAY_INBOUND_QUEUE_CAPACITY,
     LIVE_RELAY_OUTBOUND_QUEUE_CAPACITY, LiveRelayClosure, LiveRelayPort, LiveRelayPortReceiver,
-    LiveRelayPortSender, LiveSessionPolicySummary, LiveSessionState, PublishState,
-    browser_live_relay, client_retry_delay, cloud_account_event_mailbox, live_relay_port_mailbox,
-    oidc,
+    LiveRelayPortSender, LiveSessionPolicySummary, LiveSessionState, browser_live_relay,
+    client_retry_delay, cloud_account_event_mailbox, live_relay_port_mailbox, oidc,
 };
+use crate::services::publishing::Access;
 
 const COMMAND_CAPACITY: usize = 64;
 /// One current socket plus its locally closing predecessor can each emit at
@@ -43,6 +43,7 @@ const MAX_PKCE_RECORD_BYTES: usize = 8 * 1024;
 const PKCE_STORAGE_KEY: &str = "rspice.cloud.oidc.pending.v1";
 pub(super) fn spawn(
     configuration: CloudAccountConfig,
+    pages: Access,
     repaint: Option<egui::Context>,
 ) -> (
     tokio::sync::mpsc::Sender<CloudAccountCommand>,
@@ -75,6 +76,7 @@ pub(super) fn spawn(
             cloud,
             endpoints: None,
             access: None,
+            pages,
             refresh_token: None,
             refresh_at: None,
             auth_retry_seed: uuid::Uuid::now_v7(),
@@ -130,6 +132,8 @@ struct BrowserExecutor {
     cloud: CloudClient,
     endpoints: Option<oidc::ProviderEndpoints>,
     access: Option<String>,
+    /// Where the requests about published pages take the access token.
+    pages: Access,
     refresh_token: Option<String>,
     /// When to ask the server again: in good time before the access token
     /// expires, or once a pause after a failure is over.
@@ -206,6 +210,7 @@ impl BrowserExecutor {
     fn set_signed_out(&mut self, error: Option<String>) {
         self.stop_live_relay();
         self.access = None;
+        self.pages.put(None);
         self.refresh_token = None;
         self.refresh_at = None;
         self.auth_retry_attempt = 0;
@@ -228,14 +233,6 @@ impl BrowserExecutor {
             }
             CloudAccountCommand::SignOut => self.sign_out().await,
             CloudAccountCommand::Refresh => self.refresh_online().await,
-            CloudAccountCommand::PublishSnapshot { .. } => {
-                self.snapshot.publish = Some(PublishState::Failed {
-                    message: "Browser publishing is not enabled in this release.".to_owned(),
-                });
-                self.publish();
-            }
-            CloudAccountCommand::RefreshPublications { .. }
-            | CloudAccountCommand::Unpublish { .. } => {}
             CloudAccountCommand::StartLiveSession { policy, circuit_id } => {
                 self.start_live_session(policy, circuit_id.as_deref()).await;
             }
@@ -409,6 +406,7 @@ impl BrowserExecutor {
 
     fn adopt_grant(&mut self, grant: oidc::TokenGrant) {
         let lifetime = Duration::from_secs(grant.expires_in);
+        self.pages.put(Some(&grant.access_token));
         self.access = Some(grant.access_token);
         self.refresh_at = Some(Instant::now() + lifetime.mul_f32(0.6));
         if let Some(refresh_token) = grant.refresh_token {

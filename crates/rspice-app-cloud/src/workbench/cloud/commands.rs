@@ -1,5 +1,5 @@
 //! The commands the cloud feature declares, as the registry lists them: the
-//! live session and web publication, the account window and the update
+//! live session, the published pages, the account window and the update
 //! check.
 //!
 //! What each command does is the feature's own; what it declares here is all
@@ -12,16 +12,18 @@ use crate::workbench::framework::command_registry::{CommandFlags, CommandOwner, 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CloudCommand {
     LiveSession,
-    PublishToWeb,
+    Publish,
+    PublishedPages,
     AccountOrganization,
     CheckForUpdates,
 }
 
 impl CloudCommand {
     /// Every command of the feature.
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::LiveSession,
-        Self::PublishToWeb,
+        Self::Publish,
+        Self::PublishedPages,
         Self::AccountOrganization,
         Self::CheckForUpdates,
     ];
@@ -30,7 +32,8 @@ impl CloudCommand {
     pub const fn key(self) -> CommandKey {
         match self {
             Self::LiveSession => CommandKey::new("live-session"),
-            Self::PublishToWeb => CommandKey::new("publish-web"),
+            Self::Publish => CommandKey::new("publish"),
+            Self::PublishedPages => CommandKey::new("published-pages"),
             Self::AccountOrganization => ids::ACCOUNT_ORGANIZATION,
             Self::CheckForUpdates => CommandKey::new("check-for-updates"),
         }
@@ -43,11 +46,12 @@ impl CloudCommand {
     pub const fn declared_spec(self) -> CommandSpec {
         let (label, group, flags) = match self {
             Self::LiveSession => ("Live session…", "File", CommandFlags::PALETTE_VISIBLE),
-            Self::PublishToWeb => (
-                "Publish to web…",
+            Self::Publish => (
+                "Publish…",
                 "File",
                 CommandFlags::PALETTE_VISIBLE.with(CommandFlags::REQUIRES_OPEN_PROJECT, true),
             ),
+            Self::PublishedPages => ("Published pages…", "File", CommandFlags::PALETTE_VISIBLE),
             Self::AccountOrganization => ("Account…", "Account", CommandFlags::PALETTE_VISIBLE),
             Self::CheckForUpdates => ("Check for updates…", "Help", CommandFlags::PALETTE_VISIBLE),
         };

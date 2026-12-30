@@ -341,10 +341,10 @@ fn project_owned_subcommands_cannot_bypass_the_closed_project_boundary() {
         );
     }
 
-    // Publishing to the web needs a project too. A build with no cloud
+    // Publishing needs a project too. A build with no cloud
     // endpoints offers the row not at all, and that rule outranks the
     // closed-project reason.
-    let publish = CloudCommand::PublishToWeb;
+    let publish = CloudCommand::Publish;
     assert!(
         publish
             .declared_spec()
@@ -369,7 +369,7 @@ fn project_owned_subcommands_cannot_bypass_the_closed_project_boundary() {
     assert_eq!(app.state.workbench.workspace, Workspace::Project);
     assert_eq!(app.state.model.log_buffer.revision(), before);
     assert_eq!(app.state.prompt_text(), None);
-    assert!(!app.state.cloud.publish_web.open);
+    assert!(!app.state.cloud.windows.publish);
 
     // The results feature's commands that need a project hold it too.
     let results: Vec<_> = ResultsCommand::ALL

@@ -372,10 +372,10 @@ impl RSpiceApp {
         SourceFeature::reset_after_project_change(&mut features::cx(self));
     }
 
-    /// Have the cloud feature take the publish executor's receipt, in its
+    /// Have the cloud feature go on with the pages on their way, in its
     /// context.
-    pub(crate) fn record_publish_receipt(&mut self) {
-        CloudFeature::record_publish_receipt(&mut features::cx(self));
+    pub(crate) fn poll_publishing(&mut self, ctx: &Context) {
+        CloudFeature::poll_publishing(&mut features::cx(self), ctx);
     }
 
     /// Have the project feature take the next project the browser finished

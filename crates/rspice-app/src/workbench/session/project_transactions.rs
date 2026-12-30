@@ -2007,6 +2007,7 @@ pub(crate) fn pump_live_session(state: &mut AppState, cloud: &mut CloudHandles) 
     let CloudHandles {
         account,
         live_session,
+        ..
     } = cloud;
     if let Some(DiscardMirror) = live_session.reconcile_role(&mut live_host(state), account) {
         let closed = close_project_discard(state, ProjectCloseDestination::EmptyWorkbench);
@@ -2241,6 +2242,7 @@ mod tests {
             &mut CloudHandles {
                 account: CloudAccountService::unconfigured(),
                 live_session: LiveSessionEngine::default(),
+                publishing: Default::default(),
             },
         );
 

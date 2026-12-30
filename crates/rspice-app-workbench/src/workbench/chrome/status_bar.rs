@@ -407,6 +407,7 @@ impl StatusVisibility {
             | StatusKey::Saving
             | StatusKey::ResultsWork
             | StatusKey::Importing
+            | StatusKey::Publishing
             | StatusKey::Dialect => true,
         }
     }

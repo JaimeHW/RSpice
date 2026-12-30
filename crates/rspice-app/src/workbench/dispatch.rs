@@ -75,11 +75,11 @@ use rspice_app_workbench::workbench::framework::requests::{
     ArmPartPlacement, CellHousekeeping, ClearSelectedModel, CloseForLiveMirror, CopyVerilogAModel,
     EditCellParameters, EditModel, ExportDataset, FollowSchematicGrid, ImportVerilogAFiles,
     LocateModelFile, MarkFailureSites, OpenInDesign, OpenInVerify, OpenPropertyEditor,
-    OpenRunSetup, OpenStimulusDefinition, OpenTestAt, PrintActiveView, ProjectFileAction,
-    PromptAfterCommands, ReplaceModel, RevealExecutedDeck, RevealModel, RevealUndefinedModel,
-    RunPlanAnyway, SaveTraceAsStimulus, SetFamilyFilter, SheetRequest, ShowOnSchematic,
-    ShowPlacedInstance, ShowProjectDeck, ShowSchematicAnnotations, ShowSweepOutput, ShowWaveforms,
-    StateFile, VoidVerilogAEvidence,
+    OpenPublishedPage, OpenRunSetup, OpenStimulusDefinition, OpenTestAt, OpenWebPage,
+    PrintActiveView, ProjectFileAction, PromptAfterCommands, ReplaceModel, RevealExecutedDeck,
+    RevealModel, RevealUndefinedModel, RunPlanAnyway, SaveTraceAsStimulus, SetFamilyFilter,
+    SheetRequest, ShowOnSchematic, ShowPlacedInstance, ShowProjectDeck, ShowSchematicAnnotations,
+    ShowSweepOutput, ShowWaveforms, StateFile, VoidVerilogAEvidence,
 };
 
 /// The run Sweep value asked for, started in the next frame's preparation:
@@ -895,6 +895,18 @@ impl RSpiceApp {
             |app| &mut app.state.workbench.outbox,
             |app, LocateModelFile { library }| {
                 ModelsFeature::locate_model_file(&mut features::cx(app), &library);
+            },
+        );
+        requests::drain(
+            self,
+            |app| &mut app.state.workbench.outbox,
+            |app, OpenPublishedPage { page }| {
+                if let Some(link) = app.cloud.publishing.link(page) {
+                    app.state
+                        .workbench
+                        .outbox
+                        .push(OpenWebPage(link.to_owned()));
+                }
             },
         );
         requests::drain(

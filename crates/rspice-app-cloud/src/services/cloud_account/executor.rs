@@ -14,7 +14,7 @@ use rspice_cloud_client::contract::{
     LiveSession, LiveSessionAdmission, LiveSessionCapability, LiveSessionTicketProtocol,
     UpdateLiveSessionParticipantRequest,
 };
-use rspice_cloud_client::{BearerToken, ClientConfig, CloudClient, PageRequest};
+use rspice_cloud_client::{BearerToken, ClientConfig, CloudClient};
 
 use super::config::CloudAccountConfig;
 use super::contract_mapping::{
@@ -26,19 +26,16 @@ use super::{
     CloudAccountCommand, CloudAccountEvent, CloudAccountEventReceiver, CloudAccountEventSender,
     CloudSessionPhase, CloudSessionSnapshot, LIVE_RELAY_INBOUND_QUEUE_CAPACITY,
     LIVE_RELAY_OUTBOUND_QUEUE_CAPACITY, LiveRelayClosure, LiveRelayPort, LiveRelayPortReceiver,
-    LiveRelayPortSender, LiveSessionPolicySummary, LiveSessionState, PublicationSummary,
-    PublishState, client_retry_delay, cloud_account_event_mailbox, live_relay,
-    live_relay_port_mailbox, native_login, oidc, publish, store,
+    LiveRelayPortSender, LiveSessionPolicySummary, LiveSessionState, client_retry_delay,
+    cloud_account_event_mailbox, live_relay, live_relay_port_mailbox, native_login, oidc, store,
 };
+use crate::services::publishing::Access;
 
 /// Idle loop period when nothing is scheduled.
 const IDLE_PERIOD: std::time::Duration = std::time::Duration::from_secs(3600);
 /// Retry period while the server does not confirm the session, when it names
 /// none itself.
 const OFFLINE_RETRY_PERIOD: std::time::Duration = std::time::Duration::from_secs(120);
-/// Poll cadence while a just-published page is still preparing (the server's
-/// own placeholder advertises `Retry-After: 5`).
-const PAGE_POLL_PERIOD: std::time::Duration = std::time::Duration::from_secs(5);
 /// Roster poll cadence while a live session is hosted or joined. Presence
 /// and streaming arrive over the relay connection; this poll carries only
 /// membership, admissions, and policy.
@@ -49,6 +46,7 @@ const COMMAND_CAPACITY: usize = 64;
 /// Spawn the executor thread; it restores any stored session immediately.
 pub(super) fn spawn(
     configuration: CloudAccountConfig,
+    pages: Access,
     repaint: Option<egui::Context>,
 ) -> (
     SyncSender<CloudAccountCommand>,
@@ -64,6 +62,7 @@ pub(super) fn spawn(
         .spawn(move || {
             run(
                 configuration,
+                pages,
                 repaint,
                 command_receiver,
                 listener_commands,
@@ -77,6 +76,7 @@ pub(super) fn spawn(
 
 fn run(
     configuration: CloudAccountConfig,
+    pages: Access,
     repaint: Option<egui::Context>,
     commands: Receiver<CloudAccountCommand>,
     listener_commands: SyncSender<CloudAccountCommand>,
@@ -98,6 +98,7 @@ fn run(
     };
     let Some(mut executor) = Executor::new(
         configuration,
+        pages,
         client_config,
         store::record_path(),
         listener_commands,
@@ -179,12 +180,12 @@ struct Executor {
     record: Option<store::CloudSessionRecord>,
     record_path: Option<std::path::PathBuf>,
     access: Option<String>,
+    /// Where the requests about published pages take the access token.
+    pages: Access,
     /// When to ask the server again: in good time before the access token
     /// expires, or once a pause after a failure is over.
     refresh_at: Option<std::time::Instant>,
     pending_sign_in: Option<PendingSignIn>,
-    /// A published page whose render is still preparing: (circuit, url_path).
-    page_poll: Option<(uuid::Uuid, String)>,
     /// The signed-in principal, for marking the roster's self and host rows.
     principal_id: Option<uuid::Uuid>,
     live_session: Option<LiveSessionRuntime>,
@@ -212,6 +213,7 @@ struct Executor {
 impl Executor {
     fn new(
         configuration: CloudAccountConfig,
+        pages: Access,
         client_config: ClientConfig,
         record_path: Option<std::path::PathBuf>,
         listener_commands: SyncSender<CloudAccountCommand>,
@@ -227,9 +229,9 @@ impl Executor {
             record: record_path.as_deref().and_then(store::load),
             record_path,
             access: None,
+            pages,
             refresh_at: None,
             pending_sign_in: None,
-            page_poll: None,
             principal_id: None,
             live_session: None,
             relay: None,
@@ -298,8 +300,8 @@ impl Executor {
             ));
         }
         self.access = None;
+        self.pages.put(None);
         self.refresh_at = None;
-        self.page_poll = None;
         self.principal_id = None;
         self.stop_live_relay();
         self.relay_blocked = false;
@@ -337,16 +339,6 @@ impl Executor {
             CloudAccountCommand::CancelSignIn => self.cancel_sign_in(),
             CloudAccountCommand::SignOut => self.sign_out(),
             CloudAccountCommand::Refresh => self.establish_online(),
-            CloudAccountCommand::PublishSnapshot { request } => self.publish_snapshot(&request),
-            CloudAccountCommand::RefreshPublications { circuit_id } => {
-                if let Ok(parsed) = circuit_id.parse() {
-                    self.refresh_publications(parsed);
-                }
-            }
-            CloudAccountCommand::Unpublish {
-                circuit_id,
-                publication_id,
-            } => self.unpublish(&circuit_id, &publication_id),
             CloudAccountCommand::StartLiveSession { policy, circuit_id } => {
                 self.start_live_session(policy, circuit_id.as_deref());
             }
@@ -530,6 +522,7 @@ impl Executor {
     /// Hold the grant in memory and persist the rotated refresh token.
     fn adopt_grant(&mut self, grant: oidc::TokenGrant) {
         let lifetime = std::time::Duration::from_secs(grant.expires_in);
+        self.pages.put(Some(&grant.access_token));
         self.access = Some(grant.access_token);
         self.refresh_at = Some(std::time::Instant::now() + lifetime.mul_f32(0.6));
         if let Some(refresh_token) = grant.refresh_token {
@@ -624,9 +617,6 @@ impl Executor {
 
     fn on_deadline(&mut self) {
         self.next_deadline = None;
-        if let Some((circuit_id, _)) = self.page_poll {
-            self.refresh_publications(circuit_id);
-        }
         if self.live_session.is_some() {
             self.refresh_live_session();
         }
@@ -639,24 +629,12 @@ impl Executor {
         self.arm_deadline();
     }
 
-    /// Wake for whichever comes first: the next refresh, a page or roster
-    /// poll, or a relay reconnection.
+    /// Wake for whichever comes first: the next refresh, a roster poll, or a
+    /// relay reconnection.
     fn arm_deadline(&mut self) {
         self.next_deadline = self.refresh_at;
-        self.arm_page_poll();
         self.arm_live_session_poll();
         self.arm_live_relay_retry();
-    }
-
-    /// Keep the wake-up early enough for a pending page-status poll.
-    fn arm_page_poll(&mut self) {
-        if self.page_poll.is_some() {
-            let poll_at = std::time::Instant::now() + PAGE_POLL_PERIOD;
-            self.next_deadline = Some(match self.next_deadline {
-                Some(existing) => existing.min(poll_at),
-                None => poll_at,
-            });
-        }
     }
 
     /// Keep the wake-up early enough for the live-session roster poll.
@@ -681,104 +659,6 @@ impl Executor {
                 Some(existing) => existing.min(retry_at),
                 None => retry_at,
             });
-        }
-    }
-
-    // -- publishing ----------------------------------------------------------
-
-    fn publish_snapshot(&mut self, request: &super::PublishRequest) {
-        let Some(access) = self.access.clone() else {
-            self.snapshot.publish = Some(PublishState::Failed {
-                message: self.without_access("Sign in before publishing."),
-            });
-            self.publish();
-            return;
-        };
-        self.snapshot.publish = Some(PublishState::Publishing);
-        self.publish();
-        let outcome = self
-            .runtime
-            .block_on(publish::publish(&self.cloud, &access, request));
-        match outcome {
-            Ok(receipt) => {
-                self.snapshot.publish = Some(PublishState::AwaitingPage {
-                    url_path: receipt.url_path.clone(),
-                });
-                if let Ok(circuit_id) = receipt.circuit_id.parse() {
-                    self.page_poll = Some((circuit_id, receipt.url_path.clone()));
-                }
-                let _ = self
-                    .events
-                    .send(CloudAccountEvent::PublishCompleted(Box::new(receipt)));
-                self.publish();
-                if let Some((circuit_id, _)) = self.page_poll {
-                    self.refresh_publications(circuit_id);
-                }
-                self.arm_page_poll();
-            }
-            Err(error) => {
-                self.snapshot.publish = Some(PublishState::Failed {
-                    message: error.to_string(),
-                });
-                self.publish();
-            }
-        }
-    }
-
-    fn refresh_publications(&mut self, circuit_id: uuid::Uuid) {
-        let Some(access) = self.access.clone() else {
-            return;
-        };
-        let Some(rows) = self
-            .runtime
-            .block_on(read_publications(&self.cloud, &access, circuit_id))
-        else {
-            return;
-        };
-        if let Some((_, url_path)) = self.page_poll.clone() {
-            let status = rows
-                .iter()
-                .find(|publication| publication.url_path == url_path)
-                .map(|publication| publication.page_status.clone());
-            match status.as_deref() {
-                Some("live") => {
-                    self.snapshot.publish = Some(PublishState::Live { url_path });
-                    self.page_poll = None;
-                }
-                Some("failed") => {
-                    self.snapshot.publish = Some(PublishState::Failed {
-                        message: "The page could not be rendered; the publication was not \
-                                  taken live."
-                            .to_owned(),
-                    });
-                    self.page_poll = None;
-                }
-                _ => {}
-            }
-        }
-        self.snapshot.publications = rows;
-        self.publish();
-    }
-
-    fn unpublish(&mut self, circuit_id: &str, publication_id: &str) {
-        let (Ok(circuit), Ok(publication)) = (
-            circuit_id.parse::<uuid::Uuid>(),
-            publication_id.parse::<uuid::Uuid>(),
-        ) else {
-            return;
-        };
-        let Some(access) = self.access.clone() else {
-            return;
-        };
-        let revoked = self.runtime.block_on(async {
-            let token = BearerToken::new(&access).map_err(|_| ())?;
-            self.cloud
-                .unpublish_circuit_publication(&token, circuit, publication)
-                .await
-                .map_err(|_| ())
-        });
-        if revoked.is_ok() {
-            self.refresh_publications(circuit);
         }
     }
 
@@ -1371,44 +1251,6 @@ fn storage_failure(what: &str, error: &dyn std::fmt::Display) -> CloudAccountEve
     CloudAccountEvent::StorageFailed(format!("{what}: {error}"))
 }
 
-async fn read_publications(
-    cloud: &CloudClient,
-    access: &str,
-    circuit_id: uuid::Uuid,
-) -> Option<Vec<PublicationSummary>> {
-    let token = BearerToken::new(access).ok()?;
-    let mut publications = Vec::new();
-    let mut cursor: Option<String> = None;
-    loop {
-        let request = match cursor.as_deref() {
-            Some(value) => PageRequest::after(100, value).ok()?,
-            None => PageRequest::first(100).ok()?,
-        };
-        let page = cloud
-            .list_circuit_publications(&token, circuit_id, request)
-            .await
-            .ok()?
-            .into_body();
-        publications.extend(
-            page.items
-                .into_iter()
-                .map(|publication| PublicationSummary {
-                    id: publication.id.to_string(),
-                    title: publication.title,
-                    url_path: publication.url_path,
-                    page_status: publish::page_status_str(publication.page_status).to_owned(),
-                    published_at: publication.published_at,
-                    unpublished_at: publication.unpublished_at,
-                }),
-        );
-        match page.next_cursor {
-            Some(next) => cursor = Some(next),
-            None => break,
-        }
-    }
-    Some(publications)
-}
-
 // -- live sessions -------------------------------------------------------------
 
 enum LiveParticipantAction {
@@ -1515,6 +1357,7 @@ mod tests {
                 oidc_issuer: origin,
                 oidc_client_id: "rspice-local".to_owned(),
                 loopback_ports: Vec::new(),
+                pages_origin: String::new(),
                 development: true,
             };
             let record_path = std::env::temp_dir()
@@ -1534,6 +1377,7 @@ mod tests {
             .expect("stored sign-in");
             let executor = Executor::new(
                 configuration.clone(),
+                Access::default(),
                 build_client_config(&configuration).expect("loopback endpoints"),
                 Some(record_path.clone()),
                 std::sync::mpsc::sync_channel(1).0,

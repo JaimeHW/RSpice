@@ -27,13 +27,12 @@ mod live_relay;
 mod native_login;
 mod oidc;
 #[cfg(not(target_arch = "wasm32"))]
-mod publish;
-#[cfg(not(target_arch = "wasm32"))]
 mod store;
 
 use crate::services::live_protocol::{
     LIVE_RELAY_AUTHENTICATED_SENDER_BYTES, LiveFrame, MAX_LIVE_FRAME_BYTES,
 };
+use crate::services::publishing::{Access, Server};
 
 /// Entitlement feature key the service requires before accepting a
 /// publication. Must match the API's `require_cloud_publishing_entitlement`.
@@ -108,63 +107,6 @@ impl CloudSessionPhase {
 pub struct PrincipalSummary {
     pub email: Option<String>,
     pub display_name: Option<String>,
-}
-
-/// Where a publication's circuit lives, as the publish dialog resolved it.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum PublishTarget {
-    /// This project already published before: reuse its bound circuit.
-    ExistingCircuit(uuid::Uuid),
-    /// First publication: create a circuit.
-    NewCircuit {
-        /// `true` publishes a listed, indexable page; `false` stays unlisted.
-        public: bool,
-    },
-}
-
-/// One publish command as the dialog confirmed it.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct PublishRequest {
-    pub target: PublishTarget,
-    pub title: String,
-    pub description: String,
-    /// Canonical publication snapshot bytes (`.rspicepub`).
-    pub snapshot_bytes: Vec<u8>,
-}
-
-/// The receipt the UI persists into the project descriptor.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct PublishReceipt {
-    pub circuit_id: String,
-    pub publication_id: String,
-    pub slug: String,
-    pub url_path: String,
-    /// `preparing` | `live` | `failed` at creation time (always `preparing`).
-    pub page_status: String,
-}
-
-/// Progress of the publish in flight, rendered by the dialog.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum PublishState {
-    /// Uploading the snapshot and sealing the circuit revision.
-    Publishing,
-    /// The publication exists; the page render is still preparing.
-    AwaitingPage { url_path: String },
-    /// The page answered live.
-    Live { url_path: String },
-    /// The publish failed with a presentation-safe reason.
-    Failed { message: String },
-}
-
-/// One publication of the bound circuit, for the Published band.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct PublicationSummary {
-    pub id: String,
-    pub title: String,
-    pub url_path: String,
-    pub page_status: String,
-    pub published_at: String,
-    pub unpublished_at: Option<String>,
 }
 
 /// One roster row of the live session, rendered fields only.
@@ -291,10 +233,6 @@ pub struct CloudSessionSnapshot {
     pub principal: Option<PrincipalSummary>,
     /// The paid cloud features the account holds, by name.
     pub features: Vec<String>,
-    /// The publish currently in flight or just finished, dialog-rendered.
-    pub publish: Option<PublishState>,
-    /// Publications of the project's bound circuit (Published band).
-    pub publications: Vec<PublicationSummary>,
     /// The live session this install hosts or participates in, if any.
     pub live_session: Option<LiveSessionState>,
     /// RFC 3339 stamp of the last successful server contact this run.
@@ -310,8 +248,6 @@ impl Default for CloudSessionSnapshot {
             phase: CloudSessionPhase::SignedOut { last_error: None },
             principal: None,
             features: Vec::new(),
-            publish: None,
-            publications: Vec::new(),
             live_session: None,
             verified_at: None,
             authorization_url: None,
@@ -345,15 +281,6 @@ pub(crate) enum CloudAccountCommand {
     SignOut,
     /// Refresh the tokens and read the account again.
     Refresh,
-    /// Publish a snapshot to a `/c/` page (dialog-confirmed).
-    PublishSnapshot { request: Box<PublishRequest> },
-    /// Re-read the bound circuit's publications (page status, band rows).
-    RefreshPublications { circuit_id: String },
-    /// Soft-unpublish one publication (tombstone; slug never reissued).
-    Unpublish {
-        circuit_id: String,
-        publication_id: String,
-    },
     /// Go live: create a session under the dialog-confirmed policy.
     StartLiveSession {
         policy: LiveSessionPolicySummary,
@@ -417,8 +344,6 @@ pub(crate) enum CloudAccountEvent {
     Snapshot(Box<CloudSessionSnapshot>),
     /// Ask the UI to open the sign-in page in the system browser.
     OpenBrowser(String),
-    /// A publish committed: the UI persists this binding into the project.
-    PublishCompleted(Box<PublishReceipt>),
     /// The device would not keep the sign-in record: the UI records why.
     #[cfg(not(target_arch = "wasm32"))]
     StorageFailed(String),
@@ -427,14 +352,12 @@ pub(crate) enum CloudAccountEvent {
 /// Fixed-size, coalescing executor-to-UI mailbox. Only the newest value of
 /// each event class can be useful to the application: snapshots supersede
 /// snapshots, a later browser request replaces an unopened predecessor, and
-/// the service itself exposes only the newest unconsumed publication receipt
-/// and storage failure. Keeping one slot per class here prevents a
+/// the service itself exposes only the newest unconsumed storage failure. Keeping one slot per class here prevents a
 /// paused/minimized UI from growing an unbounded cross-thread queue.
 #[derive(Default)]
 struct CloudAccountEventSlots {
     snapshot: Option<Box<CloudSessionSnapshot>>,
     browser_url: Option<String>,
-    publish_receipt: Option<Box<PublishReceipt>>,
     #[cfg(not(target_arch = "wasm32"))]
     storage_failure: Option<String>,
 }
@@ -468,9 +391,6 @@ impl CloudAccountEventSender {
         match event {
             CloudAccountEvent::Snapshot(snapshot) => slots.snapshot = Some(snapshot),
             CloudAccountEvent::OpenBrowser(url) => slots.browser_url = Some(url),
-            CloudAccountEvent::PublishCompleted(receipt) => {
-                slots.publish_receipt = Some(receipt);
-            }
             #[cfg(not(target_arch = "wasm32"))]
             CloudAccountEvent::StorageFailed(failure) => slots.storage_failure = Some(failure),
         }
@@ -489,9 +409,6 @@ impl CloudAccountEventReceiver {
         }
         if let Some(url) = slots.browser_url.take() {
             return Ok(CloudAccountEvent::OpenBrowser(url));
-        }
-        if let Some(receipt) = slots.publish_receipt.take() {
-            return Ok(CloudAccountEvent::PublishCompleted(receipt));
         }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(failure) = slots.storage_failure.take() {
@@ -552,7 +469,6 @@ pub struct CloudAccountService {
     availability: CloudAccountAvailability,
     snapshot: CloudSessionSnapshot,
     pending_browser_url: Option<String>,
-    pending_publish_receipt: Option<PublishReceipt>,
     /// The newest relay port awaiting pickup by the workbench.
     pending_live_relay: Option<LiveRelayPort>,
     /// A presentation-safe local service error awaiting the application
@@ -567,6 +483,8 @@ pub struct CloudAccountService {
     commands: Option<std::sync::mpsc::SyncSender<CloudAccountCommand>>,
     events: Option<CloudAccountEventReceiver>,
     relay_ports: Option<LiveRelayPortReceiver>,
+    /// Where published pages are kept, asked in the name of this account.
+    pages: Option<Server>,
 }
 
 impl CloudAccountService {
@@ -574,85 +492,41 @@ impl CloudAccountService {
     /// start the background executor (which restores any stored session).
     pub fn new(repaint: Option<egui::Context>) -> Self {
         #[cfg(target_arch = "wasm32")]
-        {
-            match config::CloudAccountConfig::resolve() {
-                Some(configuration) => {
-                    let (commands, events, relay_ports) =
-                        browser_executor::spawn(configuration, repaint);
-                    Self {
-                        availability: CloudAccountAvailability::Browser,
-                        snapshot: CloudSessionSnapshot::default(),
-                        pending_browser_url: None,
-                        pending_publish_receipt: None,
-                        pending_live_relay: None,
-                        pending_local_error: None,
-                        pending_storage_failure: None,
-                        pending_commands: std::collections::VecDeque::new(),
-                        commands: Some(commands),
-                        events: Some(events),
-                        relay_ports: Some(relay_ports),
-                    }
-                }
-                None => Self {
-                    availability: CloudAccountAvailability::UnconfiguredBuild,
-                    snapshot: CloudSessionSnapshot::default(),
-                    pending_browser_url: None,
-                    pending_publish_receipt: None,
-                    pending_live_relay: None,
-                    pending_local_error: None,
-                    pending_storage_failure: None,
-                    pending_commands: std::collections::VecDeque::new(),
-                    commands: None,
-                    events: None,
-                    relay_ports: None,
-                },
-            }
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            match config::CloudAccountConfig::resolve() {
-                Some(configuration) => {
-                    let (commands, events, relay_ports) = executor::spawn(configuration, repaint);
-                    Self {
-                        availability: CloudAccountAvailability::Native,
-                        snapshot: CloudSessionSnapshot::default(),
-                        pending_browser_url: None,
-                        pending_publish_receipt: None,
-                        pending_live_relay: None,
-                        pending_local_error: None,
-                        pending_storage_failure: None,
-                        pending_commands: std::collections::VecDeque::new(),
-                        commands: Some(commands),
-                        events: Some(events),
-                        relay_ports: Some(relay_ports),
-                    }
-                }
-                None => Self {
-                    availability: CloudAccountAvailability::UnconfiguredBuild,
-                    snapshot: CloudSessionSnapshot::default(),
-                    pending_browser_url: None,
-                    pending_publish_receipt: None,
-                    pending_live_relay: None,
-                    pending_local_error: None,
-                    pending_storage_failure: None,
-                    pending_commands: std::collections::VecDeque::new(),
-                    commands: None,
-                    events: None,
-                    relay_ports: None,
-                },
-            }
+        use browser_executor as executor;
+
+        let Some(configuration) = config::CloudAccountConfig::resolve() else {
+            return Self::without_endpoints();
+        };
+        let access = Access::default();
+        let pages = executor::build_client_config(&configuration)
+            .ok()
+            .and_then(|client| rspice_cloud_client::CloudClient::new(client).ok())
+            .map(|cloud| Server::new(cloud, access.clone(), &configuration, repaint.clone()));
+        let (commands, events, relay_ports) =
+            executor::spawn(configuration, access.clone(), repaint);
+        let refresh = commands.clone();
+        access.renew_with(move || {
+            let _ = refresh.try_send(CloudAccountCommand::Refresh);
+        });
+        Self {
+            availability: if cfg!(target_arch = "wasm32") {
+                CloudAccountAvailability::Browser
+            } else {
+                CloudAccountAvailability::Native
+            },
+            commands: Some(commands),
+            events: Some(events),
+            relay_ports: Some(relay_ports),
+            pages,
+            ..Self::without_endpoints()
         }
     }
 
-    /// A service that never operates a session, so test instances start no
-    /// thread and touch no network.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn unconfigured() -> Self {
+    fn without_endpoints() -> Self {
         Self {
             availability: CloudAccountAvailability::UnconfiguredBuild,
             snapshot: CloudSessionSnapshot::default(),
             pending_browser_url: None,
-            pending_publish_receipt: None,
             pending_live_relay: None,
             pending_local_error: None,
             pending_storage_failure: None,
@@ -660,7 +534,20 @@ impl CloudAccountService {
             commands: None,
             events: None,
             relay_ports: None,
+            pages: None,
         }
+    }
+
+    /// The server's published pages. `None` in a build without endpoints.
+    pub(crate) fn pages(&self) -> Option<&Server> {
+        self.pages.as_ref()
+    }
+
+    /// A service that never operates a session, so test instances start no
+    /// thread and touch no network.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn unconfigured() -> Self {
+        Self::without_endpoints()
     }
 
     /// An inert service that reports `snapshot`, so a surface can be drawn in
@@ -723,10 +610,6 @@ impl CloudAccountService {
                     self.pending_browser_url = Some(url);
                     changed = true;
                 }
-                CloudAccountEvent::PublishCompleted(receipt) => {
-                    self.pending_publish_receipt = Some(*receipt);
-                    changed = true;
-                }
                 #[cfg(not(target_arch = "wasm32"))]
                 CloudAccountEvent::StorageFailed(failure) => {
                     self.pending_storage_failure = Some(failure);
@@ -772,26 +655,6 @@ impl CloudAccountService {
 
     pub(crate) fn refresh(&mut self) {
         self.send(CloudAccountCommand::Refresh);
-    }
-
-    /// Publish a snapshot to a `/c/` page; progress arrives via the snapshot.
-    pub(crate) fn publish_snapshot(&mut self, request: PublishRequest) {
-        self.send(CloudAccountCommand::PublishSnapshot {
-            request: Box::new(request),
-        });
-    }
-
-    /// Re-read the bound circuit's publications (Published band, page status).
-    pub(crate) fn refresh_publications(&mut self, circuit_id: String) {
-        self.send(CloudAccountCommand::RefreshPublications { circuit_id });
-    }
-
-    /// Soft-unpublish one publication of the bound circuit.
-    pub(crate) fn unpublish(&mut self, circuit_id: String, publication_id: String) {
-        self.send(CloudAccountCommand::Unpublish {
-            circuit_id,
-            publication_id,
-        });
     }
 
     /// Go live: create a hosted session under the dialog-confirmed policy.
@@ -848,12 +711,6 @@ impl CloudAccountService {
     /// Leave a joined session locally; the roster row remains until it ends.
     pub(crate) fn leave_live_session(&mut self) {
         self.send(CloudAccountCommand::LeaveLiveSession);
-    }
-
-    /// The receipt of a just-committed publish, at most once. The caller
-    /// persists it into the project descriptor.
-    pub(crate) fn take_publish_receipt(&mut self) -> Option<PublishReceipt> {
-        self.pending_publish_receipt.take()
     }
 
     /// The duplex port of a just-attached relay connection, at most once per

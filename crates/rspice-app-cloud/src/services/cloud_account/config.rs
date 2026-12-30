@@ -28,10 +28,15 @@ pub(crate) struct CloudAccountConfig {
     /// release-pinned and verified against the page origin at runtime.
     #[cfg(target_arch = "wasm32")]
     pub browser_redirect_uri: String,
+    /// Where published pages are, e.g. `https://share.rspice.app`.
+    pub pages_origin: String,
     /// Loopback development stack (plain HTTP on 127.0.0.1) instead of
     /// production TLS endpoints.
     pub development: bool,
 }
+
+/// Where published pages are unless the build names another place.
+const PAGES_ORIGIN: &str = "https://share.rspice.app";
 
 /// Ports the identity provider registers as `http://127.0.0.1:{port}/oauth/callback`.
 ///
@@ -46,9 +51,19 @@ impl CloudAccountConfig {
     pub(crate) fn resolve() -> Option<Self> {
         #[cfg(all(rspice_development_build, not(target_arch = "wasm32")))]
         if let Some(configuration) = Self::from_runtime_environment() {
-            return Some(configuration);
+            let pages = std::env::var("RSPICE_CLOUD_PAGES_ORIGIN").ok();
+            return Some(configuration.with_pages_at(pages.as_deref()));
         }
-        Self::from_build_environment()
+        Self::from_build_environment().map(|configuration| {
+            configuration.with_pages_at(option_env!("RSPICE_CLOUD_PAGES_ORIGIN"))
+        })
+    }
+
+    fn with_pages_at(mut self, origin: Option<&str>) -> Self {
+        if let Some(origin) = origin.filter(|origin| !origin.trim().is_empty()) {
+            self.pages_origin = origin.trim_end_matches('/').to_owned();
+        }
+        self
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -114,6 +129,7 @@ impl CloudAccountConfig {
             oidc_issuer: oidc_issuer.to_owned(),
             oidc_client_id: oidc_client_id.to_owned(),
             loopback_ports,
+            pages_origin: PAGES_ORIGIN.to_owned(),
             development,
         })
     }
@@ -181,6 +197,7 @@ impl CloudAccountConfig {
             oidc_issuer: oidc_issuer.to_owned(),
             oidc_client_id: oidc_client_id.to_owned(),
             browser_redirect_uri: browser_redirect_uri.to_owned(),
+            pages_origin: PAGES_ORIGIN.to_owned(),
             development,
         })
     }

@@ -1305,7 +1305,7 @@ fn a_grey_run_row_says_the_last_run_is_still_starting() {
 }
 
 /// A build with no cloud endpoints can never host a live session, publish or
-/// sign in, so the File menu leaves the first two out instead of showing them
+/// sign in, so the File menu leaves these out instead of showing them
 /// grey for good, and the rule that framed them goes with them.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
@@ -1318,7 +1318,8 @@ fn a_build_without_cloud_endpoints_leaves_out_what_needs_one() {
     );
     for command in [
         CloudCommand::LiveSession,
-        CloudCommand::PublishToWeb,
+        CloudCommand::Publish,
+        CloudCommand::PublishedPages,
         CloudCommand::AccountOrganization,
     ] {
         assert_eq!(

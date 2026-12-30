@@ -663,6 +663,7 @@ pub mod ids {
         PROJECT_WORKSPACE = "project";
         REDO = "redo";
         RESET_LAYOUT = "reset-workspace-layout";
+        PUBLISH = "publish";
         RESULTS_WORKSPACE = "results";
         RESULT_OPERATING_POINT = "result-operating-point";
         RESULT_SWEEP = "result-sweep";

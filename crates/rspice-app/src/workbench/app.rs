@@ -239,6 +239,7 @@ impl RSpiceApp {
                     rspice_app_cloud::services::cloud_account::CloudAccountService::unconfigured(),
                 live_session: rspice_app_cloud::workbench::live_session::LiveSessionEngine::default(
                 ),
+                publishing: rspice_app_cloud::workbench::publish::Publishing::default(),
             },
             file_workflow_io: Box::new(rspice_app_services::io::NativeFileWorkflowIo),
             read_system_contrast: crate::workbench::system_contrast::read,
@@ -392,6 +393,9 @@ impl RSpiceApp {
                 )),
                 live_session: rspice_app_cloud::workbench::live_session::LiveSessionEngine::default(
                 ),
+                publishing: rspice_app_cloud::workbench::publish::Publishing::new(Some(
+                    cc.egui_ctx.clone(),
+                )),
             },
             file_workflow_io: Box::new(rspice_app_services::io::NativeFileWorkflowIo),
             read_system_contrast: crate::workbench::system_contrast::read,
@@ -728,10 +732,13 @@ impl RSpiceApp {
             authoring_has_unsaved_changes,
             self.state.model.live_write_locks.mirror,
         );
-        // Leaving while results are still being written to the browser's storage asks too.
+        // Leaving while results are still being written to the browser's storage, or while a
+        // page is being published, asks too.
         #[cfg(target_arch = "wasm32")]
         update_browser_before_unload_guard(
-            should_warn_before_unload || !rspice_app_state::state::run_store::browser::settled(),
+            should_warn_before_unload
+                || !rspice_app_state::state::run_store::browser::settled()
+                || self.cloud.publishing.is_under_way(),
         );
         #[cfg(not(target_arch = "wasm32"))]
         let _ = should_warn_before_unload;
@@ -1009,7 +1016,7 @@ impl eframe::App for RSpiceApp {
             self.state.model.preferences.han_preference(),
         );
         self.poll_cloud_account(&ctx);
-        self.record_publish_receipt();
+        self.poll_publishing(&ctx);
         self.pump_live_session();
         rspice_app_workbench::workbench::framework::requests::drain(
             self,
@@ -1338,6 +1345,11 @@ impl RSpiceApp {
 
     pub(crate) fn process_exit_request(&mut self, ctx: &Context) {
         if !self.state.shell.exit_requested {
+            return;
+        }
+        if self.cloud.publishing.is_under_way() {
+            self.state.shell.exit_requested = false;
+            self.state.shell.quit_while_publishing = true;
             return;
         }
         // File > Exit asked about the unsaved work before it got here. The

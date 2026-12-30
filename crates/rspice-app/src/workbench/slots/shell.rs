@@ -27,6 +27,8 @@ pub(crate) struct ShellState {
     /// Quitting asks whether to wait for the save copying its results to
     /// another volume, or to quit without saving.
     pub(crate) quit_while_saving: bool,
+    /// Quitting asks whether to stop the page that is being published.
+    pub(crate) quit_while_publishing: bool,
     /// Closing waits while the session's results go into its folder, and
     /// closes once they are there.
     pub(crate) closing_for_session_results: bool,

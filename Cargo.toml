@@ -154,6 +154,7 @@ web-sys = { version = "0.3", features = [
     "AbortSignal",
     "Blob",
     "Headers",
+    "ProgressEvent",
     "ReadableStream",
     "ReferrerPolicy",
     "Request",
@@ -164,6 +165,9 @@ web-sys = { version = "0.3", features = [
     "RequestRedirect",
     "Response",
     "ServiceWorkerGlobalScope",
+    "XmlHttpRequest",
+    "XmlHttpRequestEventTarget",
+    "XmlHttpRequestUpload",
 ] }
 
 # Internal crates

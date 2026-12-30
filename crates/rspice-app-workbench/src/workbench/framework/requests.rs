@@ -583,6 +583,16 @@ impl Request for SheetRequest {
     const DRAIN: Drain = Drain::AfterContribution;
 }
 
+/// Open the page that a notice of the cloud feature told of.
+#[derive(Clone, Copy, Debug)]
+pub struct OpenPublishedPage {
+    pub page: usize,
+}
+
+impl Request for OpenPublishedPage {
+    const DRAIN: Drain = Drain::AfterContribution;
+}
+
 /// Put this text on the platform clipboard.
 #[derive(Clone, Debug)]
 pub struct ClipboardText(pub String);

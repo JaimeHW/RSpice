@@ -215,6 +215,16 @@ pub(crate) fn follow_notification_action(
             workbench.outbox.push(Execute(ids::SAVE));
             false
         }
+        NotificationAction::OpenPublishedPage { page } => {
+            workbench
+                .outbox
+                .push(crate::workbench::framework::requests::OpenPublishedPage { page });
+            false
+        }
+        NotificationAction::ShowPublishing => {
+            workbench.outbox.push(Execute(ids::PUBLISH));
+            false
+        }
     }
 }
 

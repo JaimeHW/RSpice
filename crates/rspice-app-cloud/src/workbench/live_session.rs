@@ -195,6 +195,7 @@ struct PendingRunRequest {
 pub struct CloudHandles {
     pub account: CloudAccountService,
     pub live_session: LiveSessionEngine,
+    pub publishing: crate::workbench::publish::Publishing,
 }
 
 /// What the engine reads and writes of the application in one phase of its
@@ -2078,6 +2079,7 @@ mod tests {
         let cloud = CloudHandles {
             account: CloudAccountService::unconfigured(),
             live_session: engine,
+            publishing: crate::workbench::publish::Publishing::default(),
         };
 
         assert_eq!(

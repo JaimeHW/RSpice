@@ -289,6 +289,15 @@ pub(super) static STATUS_ORDER: &[StatusCell<RSpiceApp>] = &[
         activate: None,
         menu: None,
     },
+    StatusCell {
+        key: StatusKey::Publishing,
+        zone: StatusZone::Trailing,
+        order: 7,
+        workspace: None,
+        content: publishing_cell,
+        activate: Some(|app, _| app.execute_command_key(ids::PUBLISH)),
+        menu: None,
+    },
 ];
 
 /// Where the caret of the Netlist page's editor stands, as it was last
@@ -343,6 +352,18 @@ fn stimulus_import_cell<'a>(app: &RSpiceApp, _: &'a StatusReadings) -> Option<St
         &app.state.design.stimulus_imports,
     )
     .map(|name| StatusText::label(format!("Importing {name}")))
+}
+
+/// How far the page on its way is; it opens the window that sends it.
+fn publishing_cell<'a>(app: &RSpiceApp, _: &'a StatusReadings) -> Option<StatusText<'a>> {
+    let text = app.cloud.publishing.status()?;
+    Some(StatusText {
+        text: Cow::Owned(text),
+        mark: StatusMark::None,
+        control: StatusControl::Button,
+        hover: None,
+        short: None,
+    })
 }
 
 fn prompt_cell<'a>(_: &RSpiceApp, readings: &'a StatusReadings) -> Option<StatusText<'a>> {

@@ -5,11 +5,8 @@ use egui::Context;
 
 use crate::workbench::app::RSpiceApp;
 use crate::workbench::app_state::AppState;
-#[cfg(not(target_arch = "wasm32"))]
 use rspice_app_workbench::ui::theme::{self, FontWeight};
-#[cfg(not(target_arch = "wasm32"))]
 use rspice_app_workbench::ui::tokens::{self, Tokens};
-#[cfg(not(target_arch = "wasm32"))]
 use rspice_app_workbench::ui::widgets::{Dialog, DialogChoice, DialogSize};
 #[cfg(not(target_arch = "wasm32"))]
 use rspice_app_workbench::workbench::app::dialogs::confirmation_state::ConfirmationAction;
@@ -98,6 +95,44 @@ impl RSpiceApp {
         {
             let _ = ctx;
             self.state.shell.quit_while_saving = false;
+        }
+    }
+
+    /// Ask before quitting stops a page on its way. One that ends while the
+    /// question is open leaves nothing to ask, and RSpice stays open to say
+    /// how it ended.
+    pub(in crate::workbench) fn render_quit_while_publishing_dialog(&mut self, ctx: &Context) {
+        if !self.state.shell.quit_while_publishing {
+            return;
+        }
+        if !self.cloud.publishing.is_under_way() {
+            self.state.shell.quit_while_publishing = false;
+            return;
+        }
+        let sentence = "Quitting now stops it. Your project and its earlier versions on the web \
+                        stay as they are.";
+        let choice = Dialog::new("RSpice is still publishing a page", "Keep publishing")
+            .description(sentence)
+            .size(DialogSize::Confirmation)
+            .secondary("Stop and quit")
+            .secondary_leading()
+            .show(ctx, |ui| {
+                let t = Tokens::get(ui.ctx());
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(sentence)
+                            .font(theme::sans(tokens::FS_2, FontWeight::Regular))
+                            .color(t.color.text),
+                    )
+                    .wrap(),
+                );
+            });
+        if choice != DialogChoice::None {
+            self.state.shell.quit_while_publishing = false;
+        }
+        if choice == DialogChoice::Secondary {
+            self.cloud.publishing.stop();
+            self.state.shell.exit_requested = true;
         }
     }
 

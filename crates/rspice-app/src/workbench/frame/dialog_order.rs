@@ -75,22 +75,22 @@ pub(in crate::workbench) const DIALOG_ORDER: &[DialogSpec<RSpiceApp, AppState>] 
         render: |app, ctx| features::render_dialog(app, ctx, DialogKey("project.new_project")),
     },
     DialogSpec {
-        key: DialogKey("cloud.publish_web"),
+        key: DialogKey("cloud.published_pages"),
         modality: Modality::Dialog,
-        is_open: Some(|state| features::dialog_open(state, DialogKey("cloud.publish_web"))),
-        render: |app, ctx| features::render_dialog(app, ctx, DialogKey("cloud.publish_web")),
+        is_open: Some(|state| features::dialog_open(state, DialogKey("cloud.published_pages"))),
+        render: |app, ctx| features::render_dialog(app, ctx, DialogKey("cloud.published_pages")),
+    },
+    DialogSpec {
+        key: DialogKey("cloud.publish"),
+        modality: Modality::Dialog,
+        is_open: Some(|state| features::dialog_open(state, DialogKey("cloud.publish"))),
+        render: |app, ctx| features::render_dialog(app, ctx, DialogKey("cloud.publish")),
     },
     DialogSpec {
         key: DialogKey("cloud.live_session"),
         modality: Modality::Dialog,
         is_open: Some(|state| features::dialog_open(state, DialogKey("cloud.live_session"))),
         render: |app, ctx| features::render_dialog(app, ctx, DialogKey("cloud.live_session")),
-    },
-    DialogSpec {
-        key: DialogKey("cloud.unpublish_web"),
-        modality: Modality::Dialog,
-        is_open: Some(|state| features::dialog_open(state, DialogKey("cloud.unpublish_web"))),
-        render: |app, ctx| features::render_dialog(app, ctx, DialogKey("cloud.unpublish_web")),
     },
     DialogSpec {
         key: DialogKey("framework.command_palette"),
@@ -505,6 +505,12 @@ pub(in crate::workbench) const DIALOG_ORDER: &[DialogSpec<RSpiceApp, AppState>] 
             state.shell.quit_while_saving || state.shell.closing_for_session_results
         }),
         render: |app, ctx| app.render_quit_while_saving_dialog(ctx),
+    },
+    DialogSpec {
+        key: DialogKey("shell.quit_while_publishing"),
+        modality: Modality::Dialog,
+        is_open: Some(|state| state.shell.quit_while_publishing),
+        render: |app, ctx| app.render_quit_while_publishing_dialog(ctx),
     },
     DialogSpec {
         key: DialogKey("shell.exit_request"),
