@@ -70,6 +70,8 @@ const INPUTS_PER_BLOCK: usize = 16;
 
 /// The linearized period of an event orbit with its switches' timing.
 pub(super) struct ForcedPeriod {
+    /// The analysis that reads it, which its refusals name.
+    analysis: AnalysisKind,
     recurrence: Recurrence,
     period: Value,
     /// Every accepted point's absolute time from the start of the period
@@ -218,6 +220,7 @@ impl Orbit<'_> {
             Monodromy::balanced(flat, n)
         };
         Ok(Some(ForcedPeriod {
+            analysis,
             recurrence,
             period,
             phases,
@@ -357,7 +360,7 @@ impl ForcedPeriod {
             let x0 = self
                 .monodromy
                 .solve(rotation, r.to_vec(), false)
-                .ok_or_else(|| singular_refusal(omega))?;
+                .ok_or_else(|| singular_refusal(self.analysis, omega))?;
             starts.extend(x0);
         }
         Ok(starts)

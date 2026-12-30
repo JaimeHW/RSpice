@@ -555,8 +555,9 @@ fn each_analysis_refuses_an_unstated_instance_by_what_it_does() {
         PssConfig::new(1.0e6).with_tstab(2.0e-6),
         &["'x1'", "nested ddt()", "to t = ", "Gear"],
     ));
-    let [pac, stb] = [
+    let [pac, pxf, stb] = [
         "PAC cannot linearize this steady state: Verilog-A instance",
+        "PXF cannot linearize this steady state: Verilog-A instance",
         "The loop gain cannot be measured around this steady state: Verilog-A instance",
     ];
     let check = |case: &str, refusal: SimulationError, says: &str, words: &[&str]| {
@@ -584,13 +585,13 @@ fn each_analysis_refuses_an_unstated_instance_by_what_it_does() {
         let sweep = (1.0e4, 2.0e4, 2);
         let mut card = transfer_card("vb");
         card.output_node = "x".to_owned();
-        let pxf = solved
+        let transfer = solved
             .engine
             .run_pxf_card_from_pss_with_abort(&solved.netlist, &card, &solved.point, &NoAbort)
             .map(drop);
         for (analysis, says, answer) in [
             ("PAC", pac, solved.pac("vb", "x", sweep).map(drop)),
-            ("PXF", pac, pxf),
+            ("PXF", pxf, transfer),
             ("STB", stb, solved.loop_gains("vprobe", sweep).map(drop)),
         ] {
             let refusal = answer.expect_err("the instance is not carried");

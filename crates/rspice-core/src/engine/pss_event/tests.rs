@@ -2703,8 +2703,8 @@ fn noisy_period(deck: &str, frequency: Value, tstab: Value, inputs: &[&str]) -> 
     let quiet = vec![0.0; circuit.matrix_size()];
     let held = orbit
         .linear_period(
-            &start,
-            &event.state,
+            AnalysisKind::PNoise,
+            (&start, &event.state),
             &mesh,
             &structure,
             &quiet,

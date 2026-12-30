@@ -71,14 +71,6 @@ use crate::{CircuitData, Complex64, Netlist, Value};
 pub(super) const SMALL_SIGNAL_MESH_UNCERTIFIED: &str =
     "analysis.periodic.small_signal_mesh_uncertified";
 
-fn refusal(token: &'static str, detail: String) -> SimulationError {
-    small_signal_refusal(AnalysisKind::Pac, token, detail, None)
-}
-
-fn carrier_refusal(detail: String) -> SimulationError {
-    refusal(EVENT_CARRIER, detail)
-}
-
 /// A small-signal analysis's refusal on an event orbit, naming the analysis
 /// and, where one is in the way, the instance.
 pub(super) fn small_signal_refusal(
@@ -106,8 +98,9 @@ pub(super) fn instance_refusal(analysis: AnalysisKind, obstacle: &Obstacle) -> S
         ),
         AnalysisKind::PNoise => format!("PNOISE cannot linearize this steady state: {sentence}."),
         _ => format!(
-            "PAC cannot linearize this steady state: {sentence}. Add a small sine to the input \
-             and measure the response with a transient analysis instead."
+            "{} cannot linearize this steady state: {sentence}. Add a small sine to the input \
+             and measure the response with a transient analysis instead.",
+            analysis_name(analysis)
         ),
     };
     small_signal_refusal(analysis, EVENT_CARRIER, detail, Some(instance))
@@ -117,6 +110,8 @@ pub(super) fn instance_refusal(analysis: AnalysisKind, obstacle: &Obstacle) -> S
 fn analysis_name(analysis: AnalysisKind) -> &'static str {
     match analysis {
         AnalysisKind::PNoise => "PNOISE",
+        AnalysisKind::Pxf => "PXF",
+        AnalysisKind::Stb => "STB",
         _ => "PAC",
     }
 }
@@ -189,6 +184,8 @@ pub(super) struct Step {
 
 /// The linearized period of an event orbit.
 pub(super) struct LinearPeriod {
+    /// The analysis that reads it, which its refusals name.
+    analysis: AnalysisKind,
     pub(super) n: usize,
     pub(super) period: Value,
     /// Every accepted point's absolute time from the start of the period
@@ -291,14 +288,16 @@ impl SmallSignalPeriod {
 
 /// The refusal of a frequency whose rotation over the period is a
 /// multiplier of the orbit: an undamped natural response at that frequency.
-pub(super) fn singular_refusal(omega: Value) -> SimulationError {
+pub(super) fn singular_refusal(analysis: AnalysisKind, omega: Value) -> SimulationError {
     let frequency = hertz(omega / std::f64::consts::TAU);
-    carrier_refusal(format!(
-        "PAC cannot solve at {frequency}: in its periodic steady state the circuit has an \
+    let detail = format!(
+        "{} cannot solve at {frequency}: in its periodic steady state the circuit has an \
          undamped natural response at this frequency, so the small-signal response there is \
          unbounded. Sweep frequencies that avoid {frequency}, or add the loss the real circuit \
-         has."
-    ))
+         has.",
+        analysis_name(analysis)
+    );
+    small_signal_refusal(analysis, EVENT_CARRIER, detail, None)
 }
 
 /// A time in seconds to four significant digits: `5.505 us`.
@@ -326,14 +325,17 @@ pub(super) fn seconds(value: Value) -> String {
 }
 
 impl Engine {
-    /// PAC around an orbit event shooting solved.
+    /// PAC around an orbit event shooting solved, for `analysis`, which a
+    /// refusal names: PAC itself, or a PXF that reads one of its transfers.
     pub(in crate::engine) fn run_event_pac(
         &self,
         netlist: &Netlist,
         mut config: PacConfig,
         operating_point: &PssOperatingPoint,
+        analysis: AnalysisKind,
         abort: &dyn AbortSignal,
     ) -> Result<PacAnalysisResult, SimulationError> {
+        let name = analysis_name(analysis);
         operating_point.authenticate_event_orbit_for_reuse(
             netlist,
             &self.config,
@@ -344,31 +346,37 @@ impl Engine {
         let input_name = config
             .input_source
             .clone()
-            .ok_or_else(|| SimulationError::Circuit("PAC requires an input source".to_string()))?;
+            .ok_or_else(|| SimulationError::Circuit(format!("{name} requires an input source")))?;
         config.fundamental_freq = operating_point.analysis().result.frequency;
         config
             .validate()
-            .map_err(|e| SimulationError::Circuit(format!("Invalid PAC config: {e}")))?;
+            .map_err(|e| SimulationError::Circuit(format!("Invalid {name} config: {e}")))?;
         let swept = config
             .try_frequency_points_with_abort(abort)
-            .map_err(|error| error.into_simulation_error("Invalid PAC frequency sweep"))?;
+            .map_err(|error| {
+                error.into_simulation_error(&format!("Invalid {name} frequency sweep"))
+            })?;
         let frequencies: Vec<Value> = swept
             .iter()
             .map(|&value| config.input_frequency(value))
             .collect();
         if frequencies.is_empty() {
-            return Err(SimulationError::Circuit(
-                "PAC frequency sweep produced no points".to_string(),
-            ));
+            return Err(SimulationError::Circuit(format!(
+                "{name} frequency sweep produced no points"
+            )));
         }
         let pss_config = operating_point.config();
         let prepared = self.shared_prepared(netlist, operating_point, abort)?;
         if prepared.basis.names() != operating_point.shooting_state_basis() {
-            return Err(carrier_refusal(
-                "PAC cannot use the PSS result: the circuit rebuilt for this PAC has different \
-                 state variables from the circuit the PSS solved. Run the PSS again, then this \
-                 PAC."
-                    .to_string(),
+            return Err(small_signal_refusal(
+                analysis,
+                EVENT_CARRIER,
+                format!(
+                    "{name} cannot use the PSS result: the circuit rebuilt for this {name} has \
+                     different state variables from the circuit the PSS solved. Run the PSS \
+                     again, then this {name}."
+                ),
+                None,
             ));
         }
         let circuit = &prepared.image.circuit;
@@ -376,7 +384,7 @@ impl Engine {
         if circuit.has_mixed_signal_hosts() {
             Self::ensure_analysis_capability(circuit, crate::engine::CapabilityAnalysis::Pac)?;
         }
-        let excitation = input_excitation(circuit, &input_name, "PAC")?;
+        let excitation = input_excitation(circuit, &input_name, name)?;
         let node_names = circuit.node_names_sorted();
         let branch_names = circuit.branch_names_sorted();
         let num_nodes = circuit.num_nodes();
@@ -385,12 +393,12 @@ impl Engine {
             config.output_ref.as_deref(),
             netlist,
             &node_names,
-            "PAC",
+            name,
         )?;
         let structure = self.build_matrix(circuit)?;
         let orbit = prepared.orbit(netlist, pss_config, abort);
         let z = operating_point.shooting_state();
-        let rebuilt = super::shared_rebuilt(operating_point, &orbit, &prepared, AnalysisKind::Pac)?;
+        let rebuilt = super::shared_rebuilt(operating_point, &orbit, &prepared, analysis)?;
         let start = &rebuilt.start;
         let reltol = config.reltol;
         let abstol = prepared.mesh_tolerance.1;
@@ -415,11 +423,11 @@ impl Engine {
          -> Result<Option<SmallSignalPeriod>, SimulationError> {
             let Some(held) = held else {
                 return Ok(orbit
-                    .forced_period(AnalysisKind::Pac, start, z, mesh, retained)?
+                    .forced_period(analysis, start, z, mesh, retained)?
                     .map(|period| SmallSignalPeriod::Timed(Box::new(period))));
             };
             orbit
-                .linear_period(start, z, mesh, &structure, &excitation, None)
+                .linear_period(analysis, (start, z), mesh, &structure, &excitation, None)
                 .map(|period| Some(SmallSignalPeriod::Held(Box::new(period), held)))
         };
         // The response on the orbit's mesh halved until two agree.
@@ -456,18 +464,20 @@ impl Engine {
                 },
                 |unsettled| {
                     let node = node_names.get(unsettled.worst).map_or("?", String::as_str);
-                    refusal(
+                    small_signal_refusal(
+                        analysis,
                         SMALL_SIGNAL_MESH_UNCERTIFIED,
                         format!(
-                            "PAC's answer did not settle: with every time step halved {}, the \
+                            "{name}'s answer did not settle: with every time step halved {}, the \
                              response at {} still changed by {} times its tolerance, {}. {}, then \
-                             run the PSS and this PAC again.",
+                             run the PSS and this {name} again.",
                             super::halvings(unsettled.refinements),
                             super::plain_name(&format!("V({node})")),
                             super::three_figures(unsettled.deviation),
                             unsettled.failure.why(),
                             unsettled.failure.remedy()
                         ),
+                        None,
                     )
                 },
             )
@@ -478,7 +488,7 @@ impl Engine {
         let fine = match certified(None)? {
             Some((period, _)) if period.confirmed(&orbit, (start, z), &excitation)? => period,
             _ => {
-                let held = orbit.held(AnalysisKind::Pac, start, z, &rebuilt.mesh)?;
+                let held = orbit.held(analysis, start, z, &rebuilt.mesh)?;
                 certified(Some(held))?
                     .expect("the theta steps form on every mesh")
                     .0
@@ -1045,18 +1055,13 @@ impl Orbit<'_> {
     /// `noise` asks for them.
     pub(super) fn linear_period(
         &self,
-        image: &CapturedTransientState,
-        z: &[Value],
+        analysis: AnalysisKind,
+        (image, z): (&CapturedTransientState, &[Value]),
         mesh: &[Value],
         structure: &StaticMatrix,
         excitation: &[Value],
         noise: Option<&NoiseCatalog>,
     ) -> Result<LinearPeriod, SimulationError> {
-        let analysis = if noise.is_some() {
-            AnalysisKind::PNoise
-        } else {
-            AnalysisKind::Pac
-        };
         let start = self.basis.write(image, z)?;
         let declined = |Declined(obstacle): Declined| match obstacle {
             Some(obstacle) => instance_refusal(analysis, &obstacle),
@@ -1182,6 +1187,7 @@ impl Orbit<'_> {
         let mut excitation = excitation.to_vec();
         excitation.resize(layout.unknowns, 0.0);
         LinearPeriod::new(
+            analysis,
             operators,
             (layout.positions, template),
             (start.solution.len(), &rates, &constants),
@@ -1193,11 +1199,12 @@ impl Orbit<'_> {
 }
 
 impl LinearPeriod {
-    /// The period whose operators at its accepted points are `operators`, on
+    /// The period `analysis` reads, whose operators at its accepted points are `operators`, on
     /// `positions`, which `template` stores. The first `circuit` unknowns are
     /// the circuit's; among the others, `rates` are the rate of a charge of
     /// their row, and nothing moves the `constants`.
     fn new(
+        analysis: AnalysisKind,
         mut operators: Vec<Operator>,
         (positions, template): (Vec<(usize, usize)>, StaticMatrix),
         (circuit, rates, constants): (usize, &[usize], &[usize]),
@@ -1272,6 +1279,7 @@ impl LinearPeriod {
             .map(|point| std::mem::take(&mut point.noise))
             .collect();
         let mut period_map = Self {
+            analysis,
             n,
             period,
             phases,
@@ -1438,7 +1446,7 @@ impl LinearPeriod {
             let x0 = self
                 .monodromy
                 .solve(rotation, r.to_vec(), false)
-                .ok_or_else(|| singular_refusal(omega))?;
+                .ok_or_else(|| singular_refusal(self.analysis, omega))?;
             starts.extend(x0);
         }
         Ok(starts)
@@ -1588,6 +1596,7 @@ impl LinearPeriod {
         if changes.is_empty() && logic.is_empty() {
             return Ok(());
         }
+        let analysis = analysis_name(self.analysis);
         let input = |(positive, negative): (usize, usize), x: &[Complex64]| -> Complex64 {
             let node = |node: usize| {
                 node.checked_sub(1)
@@ -1635,24 +1644,26 @@ impl LinearPeriod {
                         })
                         .unwrap_or_default();
                     return Err(small_signal_refusal(
-                        AnalysisKind::Pac,
+                        self.analysis,
                         EVENT_CARRIER,
                         format!(
-                            "PAC cannot follow switch {name}: the input reaches its control, \
+                            "{analysis} cannot follow switch {name}: the input reaches its control, \
                              so the input moves the instant the switch changes state ({} into \
                              the period){}",
                             seconds(self.phases[point].rem_euclid(self.period)),
                             match held {
-                                HeldBecause::Unstated =>
-                                    ". PAC moves a switch's instants only in the native SPICE \
-                                     dialect, with devices that keep all their state in node \
-                                     voltages and branch currents. Run this circuit in the \
+                                HeldBecause::Unstated => format!(
+                                    ". {analysis} moves a switch's instants only in the native \
+                                     SPICE dialect, with devices that keep all their state in \
+                                     node voltages and branch currents. Run this circuit in the \
                                      native dialect, or keep the input away from the switch's \
-                                     control.",
-                                HeldBecause::Unconfirmed =>
-                                    ", and PAC could not confirm how far it moves. Add a small \
-                                     sine to the input and measure the response with a transient \
-                                     analysis instead.",
+                                     control."
+                                ),
+                                HeldBecause::Unconfirmed => format!(
+                                    ", and {analysis} could not confirm how far it moves. Add a \
+                                     small sine to the input and measure the response with a \
+                                     transient analysis instead."
+                                ),
                             }
                         ),
                         Some(&name),
@@ -1667,22 +1678,24 @@ impl LinearPeriod {
                         .get(instance)
                         .map_or("", |instance| instance.name.as_str());
                     return Err(small_signal_refusal(
-                        AnalysisKind::Pac,
+                        self.analysis,
                         EVENT_CARRIER,
                         format!(
-                            "PAC cannot follow {name}: the input reaches an input it changes \
+                            "{analysis} cannot follow {name}: the input reaches an input it changes \
                              state on, so the input moves the instant {name} changes state ({} \
                              into the period){}",
                             seconds(self.phases[point].rem_euclid(self.period)),
                             match held {
-                                HeldBecause::Unstated =>
-                                    ". PAC cannot yet move that instant in this circuit. Add a \
+                                HeldBecause::Unstated => format!(
+                                    ". {analysis} cannot yet move that instant in this circuit. \
+                                     Add a small sine to the input and measure the response with \
+                                     a transient analysis instead."
+                                ),
+                                HeldBecause::Unconfirmed => format!(
+                                    ", and {analysis} could not confirm how far it moves. Add a \
                                      small sine to the input and measure the response with a \
-                                     transient analysis instead.",
-                                HeldBecause::Unconfirmed =>
-                                    ", and PAC could not confirm how far it moves. Add a small \
-                                     sine to the input and measure the response with a transient \
-                                     analysis instead.",
+                                     transient analysis instead."
+                                ),
                             }
                         ),
                         Some(name),

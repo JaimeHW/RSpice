@@ -14,6 +14,7 @@ use crate::analysis::HbError as AnalysisHbError;
 use crate::analysis::harmonic_balance::{PeriodicAcExcitation, PeriodicSidebandWindow};
 use crate::analysis::pac::{PacConfig, PacResult, SidebandTransfer};
 use crate::analysis::pxf::PxfResult;
+use crate::identity::AnalysisKind;
 use crate::netlist::PxfCard;
 
 /// PAC analysis result with convergence info
@@ -94,7 +95,13 @@ impl Engine {
         }
         let (engine, ref netlist) = self.resolved_for_periodic(netlist, abort)?;
         if operating_point.is_event_orbit() {
-            return engine.run_event_pac(netlist, config, operating_point, abort);
+            return engine.run_event_pac(
+                netlist,
+                config,
+                operating_point,
+                AnalysisKind::Pac,
+                abort,
+            );
         }
         engine.run_pac_impl(
             netlist,
@@ -139,8 +146,13 @@ impl Engine {
         }
         let (engine, ref netlist) = self.resolved_for_periodic(netlist, abort)?;
         if operating_point.is_event_orbit() {
-            let pac =
-                engine.run_event_pac(netlist, PacConfig::from(card), operating_point, abort)?;
+            let pac = engine.run_event_pac(
+                netlist,
+                PacConfig::from(card),
+                operating_point,
+                AnalysisKind::Pxf,
+                abort,
+            )?;
             let transfers = pac
                 .result
                 .conversion_matrix

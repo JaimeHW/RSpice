@@ -1705,7 +1705,14 @@ impl Engine {
                 return Ok(Some(NoisePeriod::Timed(Box::new(period))));
             };
             orbit
-                .linear_period(start, z, mesh, &structure, &excitation, Some(&catalog))
+                .linear_period(
+                    AnalysisKind::PNoise,
+                    (start, z),
+                    mesh,
+                    &structure,
+                    &excitation,
+                    Some(&catalog),
+                )
                 .map(|period| Some(NoisePeriod::Held(Box::new(period), held)))
         };
         let probes = probe_frequencies(offsets);
