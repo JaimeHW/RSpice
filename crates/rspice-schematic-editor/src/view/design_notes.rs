@@ -1,5 +1,6 @@
 //! Exact canvas geometry and paint for durable non-electrical design notes.
 
+use std::borrow::Borrow;
 use std::borrow::Cow;
 use std::sync::Arc;
 
@@ -222,15 +223,15 @@ pub fn draw_design_note(
     }
 }
 
-pub fn design_note_at(
+pub fn design_note_at<N: Borrow<DesignNote>>(
     ctx: &Context,
     viewport: &Viewport,
-    notes: &[DesignNote],
+    notes: &[N],
     context: &DesignNoteRenderContext<'_>,
     pointer: Pos2,
 ) -> Option<u64> {
     let palette = Tokens::get(ctx).color;
-    notes.iter().rev().find_map(|note| {
+    notes.iter().rev().map(Borrow::borrow).find_map(|note| {
         let text = note.rendered_text(context);
         screen_layout(ctx, viewport, note, &text, note_color(note.kind, &palette))
             .filter(|layout| {

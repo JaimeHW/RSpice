@@ -15,6 +15,7 @@ pub mod transform;
 pub mod visibility;
 pub mod wire;
 
+pub mod bins;
 pub mod canvas_cache;
 pub mod conductor;
 pub mod design_note;
@@ -217,17 +218,17 @@ impl Default for EditorSession {
 }
 
 impl EditorSession {
-    /// Rebuild derived geometry for this session's current design revision.
-    pub fn ensure_canvas_cache(&mut self, document: &SchematicDocument, version: u64) {
-        if self.canvas_cache.fresh(version).is_none() {
+    /// Rebuild derived geometry for the drawing's content `stamp` names.
+    pub fn ensure_canvas_cache(&mut self, document: &SchematicDocument, stamp: u64) {
+        if self.canvas_cache.fresh(stamp).is_none() {
             let mut cache = std::mem::take(&mut self.canvas_cache);
-            cache.rebuild(&document.wires, &document.junctions, version);
+            cache.rebuild(&document.wires, &document.junctions, stamp);
             self.canvas_cache = cache;
         }
     }
 
-    pub fn canvas_cache(&self, version: u64) -> Option<&canvas_cache::CanvasCache> {
-        self.canvas_cache.fresh(version)
+    pub fn canvas_cache(&self, stamp: u64) -> Option<&canvas_cache::CanvasCache> {
+        self.canvas_cache.fresh(stamp)
     }
 
     /// Turn the Label tool's counting up on or off, for the name the entry

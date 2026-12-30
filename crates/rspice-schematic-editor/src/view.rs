@@ -12,6 +12,7 @@ pub mod grid;
 pub mod lod;
 pub mod mobile_controls;
 pub mod navigation;
+pub mod near;
 pub mod net_labels;
 pub mod resolved_symbol_render;
 pub(crate) mod symbol_style;

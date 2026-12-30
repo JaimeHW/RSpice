@@ -1,6 +1,7 @@
 //! Canvas presentation and exact interaction geometry for documentation shapes.
 
 use egui::{Color32, Painter, Pos2, Rect, Stroke};
+use std::borrow::Borrow;
 
 use rspice_design::schematic::documentation_shape::{
     DocumentationShape, DocumentationShapeGeometry, SymbolDash, SymbolStyle, arc_parameters,
@@ -245,14 +246,15 @@ fn arc_segment_count(radius: f64, sweep: f64, zoom: f32) -> usize {
     ((sweep.abs() * (radius * f64::from(zoom)).sqrt() * 0.8).ceil() as usize).clamp(12, 512)
 }
 
-pub fn documentation_shape_at(
+pub fn documentation_shape_at<S: Borrow<DocumentationShape>>(
     viewport: &Viewport,
-    shapes: &[DocumentationShape],
+    shapes: &[S],
     pointer: Pos2,
 ) -> Option<u64> {
     shapes
         .iter()
         .rev()
+        .map(Borrow::borrow)
         .find(|shape| hit_geometry(viewport, &shape.geometry, pointer, HIT_TOLERANCE_POINTS))
         .map(|shape| shape.id)
 }

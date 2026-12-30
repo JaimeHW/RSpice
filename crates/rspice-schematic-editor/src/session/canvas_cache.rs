@@ -1,51 +1,54 @@
 //! Frame-Coherent Canvas Cache
 //!
-//! Derived geometry the schematic canvas needs every frame: wire bounding
-//! boxes for viewport culling and a vertex/junction index for O(1) hover
-//! hit-tests. Rebuilt lazily when `topology_version` advances; never
+//! Derived geometry the schematic canvas needs every frame: the bounds of
+//! its wires for viewport culling, and what lies near a place for hover
+//! hit-tests. Rebuilt lazily when the drawing's content moves on; never
 //! persisted, and deliberately reset (not copied) on clone — a clone
 //! rebuilds its own on first use.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use rspice_design::fast_hash::{FastMap, FastSet};
+use rspice_design::fast_hash::FastSet;
+use rspice_design::schematic::component_display::SchematicParameterLabelVisibility;
 use rspice_design::schematic::net_label::Junction;
 use rspice_design::schematic::wire::Wire;
 use rspice_design_model::Point;
 use rspice_design_model::design_management::SheetId;
 
+use super::bins::Bins;
 use crate::view::drawing::{ConductorInk, chain_conductors};
-
-const SPATIAL_CELL: i32 = 256;
-const MAX_CELLS_PER_WIRE: i64 = 4_096;
 
 /// Which conductors a set of junction candidates was found among: the
 /// active sheet and the catalog revision that records which objects it owns,
 /// or `None` for a drawing with no sheet catalog.
 pub type JunctionCandidateScope = Option<(Option<SheetId>, u64)>;
 
-/// Cached per-frame canvas geometry, valid for one topology version.
+/// What the extent of a part follows besides the drawing: the revision of
+/// the symbols it is drawn with, and which of its lettering shows.
+pub type PartExtentInputs = (u64, SchematicParameterLabelVisibility);
+
+/// Cached per-frame canvas geometry, valid for one content of the drawing.
 #[derive(Debug, Default)]
 pub struct CanvasCache {
-    /// Topology version this cache was built for; `None` = never built.
-    version: Option<u64>,
+    /// The stamp of the content this cache was built for; `None` = never
+    /// built.
+    stamp: Option<u64>,
 
-    /// Wire AABBs as (min, max), parallel to the schematic's wire list.
-    pub wire_bounds: Vec<(Point, Point)>,
+    /// The wires, for viewport culling and for what lies near a place.
+    pub(crate) wires: Bins,
 
-    /// Spatial bins of wire-list indices used to avoid scanning an entire
-    /// large design for viewport culling and point hit-testing.
-    wire_cells: FastMap<(i32, i32), Vec<usize>>,
-
-    /// Very long conductors are cheaper to test directly than to replicate
-    /// into an unbounded number of spatial bins.
-    oversized_wires: Vec<usize>,
+    /// The parts, with what their extents were taken from. This and the two
+    /// lists below are binned when first asked for: a drawing no pointer is
+    /// over needs none of them.
+    parts: Mutex<Option<(PartExtentInputs, Arc<Bins>)>>,
+    labels: OnceLock<Bins>,
+    probes: OnceLock<Bins>,
 
     /// Junction marker positions.
     pub junctions: FastSet<Point>,
 
     /// Where the Junction tool may place a junction: crossings of the active
-    /// sheet's conductors, found once per topology and sheet scope rather
+    /// sheet's conductors, found once per content and sheet scope rather
     /// than once per hover frame. Behind a lock because the canvas reads the
     /// cache through a shared borrow.
     junction_candidates: Mutex<Option<(JunctionCandidateScope, Arc<Vec<Point>>)>>,
@@ -114,28 +117,14 @@ impl Clone for CanvasCache {
 }
 
 impl CanvasCache {
-    /// The cache, if it matches `version`; `None` means callers must fall
-    /// back to scanning live data.
-    pub fn fresh(&self, version: u64) -> Option<&Self> {
-        (self.version == Some(version)).then_some(self)
+    /// The cache, if it was built for the content `stamp` names; `None` means
+    /// callers must fall back to scanning live data.
+    pub fn fresh(&self, stamp: u64) -> Option<&Self> {
+        (self.stamp == Some(stamp)).then_some(self)
     }
 
-    pub(super) fn rebuild(&mut self, wires: &[Wire], junctions: &[Junction], version: u64) {
-        self.wire_bounds.clear();
-        self.wire_bounds.reserve(wires.len());
-        self.junctions.clear();
-        self.wire_cells.clear();
-        self.oversized_wires.clear();
-        *self
-            .junction_candidates
-            .get_mut()
-            .unwrap_or_else(PoisonError::into_inner) = None;
-        *self
-            .conductor_chains
-            .get_mut()
-            .unwrap_or_else(PoisonError::into_inner) = None;
-
-        for wire in wires {
+    pub(super) fn rebuild(&mut self, wires: &[Wire], junctions: &[Junction], stamp: u64) {
+        let extent = |wire: &Wire| {
             let mut min = Point::new(i32::MAX, i32::MAX);
             let mut max = Point::new(i32::MIN, i32::MIN);
             for point in &wire.points {
@@ -152,81 +141,32 @@ impl CanvasCache {
                 max.x = max.x.max(first.x + high_x.ceil() as i32);
                 max.y = max.y.max(first.y + high_y.ceil() as i32);
             }
-            self.wire_bounds.push((min, max));
-            let wire_index = self.wire_bounds.len() - 1;
-            let min_cell_x = min.x.div_euclid(SPATIAL_CELL);
-            let max_cell_x = max.x.div_euclid(SPATIAL_CELL);
-            let min_cell_y = min.y.div_euclid(SPATIAL_CELL);
-            let max_cell_y = max.y.div_euclid(SPATIAL_CELL);
-            let cells_x = i64::from(max_cell_x)
-                .saturating_sub(i64::from(min_cell_x))
-                .saturating_add(1);
-            let cells_y = i64::from(max_cell_y)
-                .saturating_sub(i64::from(min_cell_y))
-                .saturating_add(1);
-            let cell_count = cells_x.saturating_mul(cells_y);
-            if cell_count > MAX_CELLS_PER_WIRE {
-                self.oversized_wires.push(wire_index);
-            } else {
-                for cell_x in min_cell_x..=max_cell_x {
-                    for cell_y in min_cell_y..=max_cell_y {
-                        self.wire_cells
-                            .entry((cell_x, cell_y))
-                            .or_default()
-                            .push(wire_index);
-                    }
-                }
-            }
-        }
-
-        self.junctions.extend(junctions.iter().map(|j| j.pos));
-        self.version = Some(version);
+            (min, max)
+        };
+        *self = Self {
+            stamp: Some(stamp),
+            wires: wires.iter().map(extent).collect(),
+            junctions: junctions.iter().map(|junction| junction.pos).collect(),
+            ..Self::default()
+        };
     }
 
-    /// Sorted wire-list indices whose cached bounds may intersect a world
-    /// rectangle. Large/zoomed-out queries fall back to the complete ordered
-    /// list instead of walking more empty cells than there are wires.
-    pub fn wire_indices_in_world_rect(&self, x0: f32, y0: f32, x1: f32, y1: f32) -> Vec<usize> {
-        let to_cell = |value: f32| {
-            if !value.is_finite() {
-                0
-            } else {
-                (value.floor().clamp(i32::MIN as f32, i32::MAX as f32) as i32)
-                    .div_euclid(SPATIAL_CELL)
-            }
-        };
-        let min_cell_x = to_cell(x0.min(x1));
-        let max_cell_x = to_cell(x0.max(x1));
-        let min_cell_y = to_cell(y0.min(y1));
-        let max_cell_y = to_cell(y0.max(y1));
-        let cell_count = i64::from(max_cell_x.saturating_sub(min_cell_x).saturating_add(1))
-            .saturating_mul(i64::from(
-                max_cell_y.saturating_sub(min_cell_y).saturating_add(1),
-            ));
-        let scan_threshold = i64::try_from(self.wire_bounds.len())
-            .unwrap_or(i64::MAX)
-            .saturating_mul(4)
-            .max(MAX_CELLS_PER_WIRE);
-        if cell_count > scan_threshold {
-            return (0..self.wire_bounds.len()).collect();
-        }
+    /// Each wire's bounds as (min, max), parallel to the schematic's wire
+    /// list.
+    pub fn wire_bounds(&self) -> &[(Point, Point)] {
+        self.wires.bounds()
+    }
 
-        let mut indices = self.oversized_wires.clone();
-        for cell_x in min_cell_x..=max_cell_x {
-            for cell_y in min_cell_y..=max_cell_y {
-                if let Some(bucket) = self.wire_cells.get(&(cell_x, cell_y)) {
-                    indices.extend(bucket.iter().copied());
-                }
-            }
-        }
-        indices.sort_unstable();
-        indices.dedup();
-        indices
+    /// Wire-list indices, in list order, whose bounds may intersect a world
+    /// rectangle.
+    pub fn wire_indices_in_world_rect(&self, x0: f32, y0: f32, x1: f32, y1: f32) -> Vec<usize> {
+        let place = |x: f32, y: f32| Point::new(x.floor() as i32, y.floor() as i32);
+        self.wires
+            .near(place(x0.min(x1), y0.min(y1)), place(x0.max(x1), y0.max(y1)))
     }
 
     /// The junction candidates found among the conductors of `scope`, found
-    /// by `find` only if none are held for exactly that scope at this
-    /// topology.
+    /// by `find` only if none are held for exactly that scope.
     pub fn junction_candidates(
         &self,
         scope: JunctionCandidateScope,
@@ -280,18 +220,37 @@ impl CanvasCache {
         chains
     }
 
-    /// Sorted wire-list candidates for an exact authored grid point.
+    /// Wire-list candidates for an exact authored grid point, in list order.
     pub fn wire_indices_at_point(&self, point: Point) -> Vec<usize> {
-        let mut indices = self.oversized_wires.clone();
-        if let Some(bucket) = self.wire_cells.get(&(
-            point.x.div_euclid(SPATIAL_CELL),
-            point.y.div_euclid(SPATIAL_CELL),
-        )) {
-            indices.extend(bucket.iter().copied());
+        self.wires.near(point, point)
+    }
+
+    /// The bins of the parts: the held ones while their extents were taken
+    /// from `inputs`, else those `bin` makes, which are then held.
+    pub(crate) fn part_bins(
+        &self,
+        inputs: PartExtentInputs,
+        bin: impl FnOnce() -> Bins,
+    ) -> Arc<Bins> {
+        let mut held = self.parts.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((held_inputs, bins)) = held.as_ref()
+            && *held_inputs == inputs
+        {
+            return Arc::clone(bins);
         }
-        indices.sort_unstable();
-        indices.dedup();
-        indices
+        let bins = Arc::new(bin());
+        *held = Some((inputs, Arc::clone(&bins)));
+        bins
+    }
+
+    /// The bins of the net labels, made by `bin` when first asked for.
+    pub(crate) fn label_bins(&self, bin: impl FnOnce() -> Bins) -> &Bins {
+        self.labels.get_or_init(bin)
+    }
+
+    /// The bins of the probes, made by `bin` when first asked for.
+    pub(crate) fn probe_bins(&self, bin: impl FnOnce() -> Bins) -> &Bins {
+        self.probes.get_or_init(bin)
     }
 }
 
@@ -315,6 +274,26 @@ mod tests {
             .iter()
             .map(|(ink, indices)| (*ink, chain_conductors(wire_points(wires, indices))))
             .collect()
+    }
+
+    /// The parts' bins are held while the symbols and the lettering they were
+    /// taken from stand, and made again when either changes.
+    #[test]
+    fn held_part_bins_follow_the_symbols_and_the_lettering() {
+        use SchematicParameterLabelVisibility::{Hidden, NamesAndValues};
+        let cache = CanvasCache::default();
+        let bin = |x: i32| {
+            move || {
+                [(Point::new(x, 0), Point::new(x + 10, 10))]
+                    .into_iter()
+                    .collect()
+            }
+        };
+        let left = |inputs, x| cache.part_bins(inputs, bin(x)).bounds()[0].0.x;
+        assert_eq!(left((1, NamesAndValues), 1), 1);
+        assert_eq!(left((1, NamesAndValues), 2), 1, "nothing changed");
+        assert_eq!(left((2, NamesAndValues), 3), 3, "the symbols did");
+        assert_eq!(left((2, Hidden), 4), 4, "the lettering did");
     }
 
     /// The held chains are reused for the same grouping over the same

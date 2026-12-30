@@ -10,6 +10,7 @@
 //! The flag is the one decoration rect, so selection, hover and marquee
 //! bounds follow it with no second path.
 
+use std::borrow::Borrow;
 use std::sync::Arc;
 
 use egui::{Color32, Context, Galley, Painter, Pos2, Rect, Stroke, vec2};
@@ -31,6 +32,10 @@ use super::viewport::Viewport;
 pub(crate) const LABEL_FONT_WORLD_SIZE: f32 = label_layout::NET_LABEL_FONT_WORLD;
 const LABEL_LINE_HEIGHT_WORLD: f32 = 13.0;
 const POINTER_SLOP: f32 = 2.5;
+/// How far outside its own box a label still takes the pointer, in points:
+/// its diamond at the largest it is drawn, the slop round it, and the
+/// rounding of its marks to the screen.
+pub(super) const PICK_REACH_POINTS: f32 = 10.0;
 const PREVIEW_ALPHA: f32 = 0.55;
 /// How far a flag's fill stands off the canvas, toward its text: enough to
 /// hide the grid behind the name.
@@ -581,14 +586,14 @@ pub fn dragged_name_offset(label: &NetLabel, delta: Point) -> Option<Point> {
 
 /// Return the topmost label whose exact shaped-text bounds contain the pointer.
 /// Reverse order matches paint order when labels overlap.
-pub fn net_label_at(
+pub fn net_label_at<L: Borrow<NetLabel>>(
     ctx: &Context,
     viewport: &Viewport,
-    labels: &[NetLabel],
+    labels: &[L],
     pointer: Pos2,
 ) -> Option<u64> {
     let color = Tokens::get(ctx).color.net_label;
-    labels.iter().rev().find_map(|label| {
+    labels.iter().rev().map(Borrow::borrow).find_map(|label| {
         let layout = screen_layout(ctx, viewport, label, color);
         (layout.decoration_rect.contains(pointer) || layout.attachment_hit_rect.contains(pointer))
             .then_some(label.id)

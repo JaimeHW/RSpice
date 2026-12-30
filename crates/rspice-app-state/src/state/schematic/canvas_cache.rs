@@ -1,21 +1,21 @@
-//! App integration for the editor's topology-versioned canvas geometry.
+//! App integration for the canvas geometry the editor derives from a drawing.
 
 use super::state::SchematicState;
 use rspice_schematic_editor::session::canvas_cache::CanvasCache;
 
 impl SchematicState {
-    /// Rebuild the canvas cache if the topology changed since it was last
+    /// Rebuild the canvas cache if the drawing changed since it was last
     /// built. Call once per frame before painting or hover hit-tests.
     pub fn ensure_canvas_cache(&mut self) {
-        let version = self.topology_version();
+        let stamp = self.content_stamp();
         self.session
             .editor
-            .ensure_canvas_cache(self.design.document(), version);
+            .ensure_canvas_cache(self.design.document(), stamp);
     }
 
-    /// The canvas cache if it is current for this topology version.
+    /// The canvas cache if it was built for the drawing as it stands.
     pub fn canvas_cache(&self) -> Option<&CanvasCache> {
-        self.session.editor.canvas_cache(self.topology_version())
+        self.session.editor.canvas_cache(self.content_stamp())
     }
 }
 
@@ -25,9 +25,10 @@ mod tests {
     use super::super::wire::Wire;
     use rspice_design_model::Point;
 
-    /// The cache records each wire's bounds, and topology bumps invalidate it.
+    /// The cache records each wire's bounds, and every edit of the drawing
+    /// leaves it behind, whether or not the edit counts as one of topology.
     #[test]
-    fn cache_records_wire_bounds_and_invalidates() {
+    fn cache_records_wire_bounds_and_follows_every_edit() {
         let mut state = SchematicState::default();
         state
             .design
@@ -39,24 +40,21 @@ mod tests {
             .document_mut_for_test()
             .wires
             .push(Wire::new(2, vec![Point::new(40, 0), Point::new(40, 40)]));
-        state.bump_topology_version();
 
         assert!(state.canvas_cache().is_none());
         state.ensure_canvas_cache();
         let cache = state.canvas_cache().expect("cache fresh");
         assert_eq!(
-            cache.wire_bounds[1],
+            cache.wire_bounds()[1],
             (Point::new(40, 0), Point::new(40, 40))
         );
 
-        // A topology bump invalidates; rebuilding picks up the new bounds.
         state.design.document_mut_for_test().wires[0].points[0] = Point::new(-20, 0);
-        state.bump_topology_version();
         assert!(state.canvas_cache().is_none());
         state.ensure_canvas_cache();
         let cache = state.canvas_cache().expect("cache rebuilt");
         assert_eq!(
-            cache.wire_bounds[0],
+            cache.wire_bounds()[0],
             (Point::new(-20, 0), Point::new(40, 0))
         );
     }
@@ -74,7 +72,6 @@ mod tests {
             20_000,
             vec![Point::new(-2_000_000, 20), Point::new(7_000_000, 20)],
         ));
-        state.bump_topology_version();
         state.ensure_canvas_cache();
 
         let cache = state.canvas_cache().expect("cache fresh");

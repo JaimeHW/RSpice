@@ -491,7 +491,7 @@ fn paint_still(
         if !view.design.object_is_visible(wire.id) {
             continue;
         }
-        if let Some((min, max)) = cache.and_then(|c| c.wire_bounds.get(index))
+        if let Some((min, max)) = cache.and_then(|c| c.wire_bounds().get(index))
             && ((max.x as f32) < wx0
                 || (min.x as f32) > wx1
                 || (max.y as f32) < wy0

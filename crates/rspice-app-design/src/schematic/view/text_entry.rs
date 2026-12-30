@@ -16,7 +16,8 @@ use crate::workbench::design::inspector::inline_instance::prepare_field_edit;
 use crate::workbench::state::InlineEditField;
 use rspice_design::properties::component::value_is_a_field;
 use rspice_design::schematic::label_position::InstanceText;
-use rspice_schematic_editor::view::instance_text::instance_texts_at;
+use rspice_schematic_editor::view::instance_text::{TEXT_PICK_SLOP, instance_texts_at};
+use rspice_schematic_editor::view::near::Reach;
 use rspice_vocabulary::quantity::engineering::parse_engineering_value;
 
 /// An open entry over one part's name or value.
@@ -66,7 +67,8 @@ pub(crate) fn editable_text_at(
         return None;
     }
     let view = state.design_view();
-    let components = view.visible_objects(&view.document.components, |part| part.id);
+    let near = Reach::on_screen(viewport, pointer, TEXT_PICK_SLOP);
+    let components = view.parts_within(symbols, near);
     let hit = instance_texts_at(
         &view,
         &components,

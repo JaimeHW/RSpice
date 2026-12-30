@@ -3,17 +3,17 @@
 use super::design_notes::design_note_at;
 use super::documentation_shapes::documentation_shape_at;
 use super::drawing::{
-    bus_tap_at, conductor_width_pt, nearest_bus_hit, nearest_wire_screen_hit, probe_at_screen,
+    PROBE_PICK_REACH_POINTS, bus_tap_at, conductor_width_pt, nearest_bus_hit,
+    nearest_wire_screen_hit, probe_at_screen,
 };
 use super::instance_text::instance_texts_at;
 use super::lod;
-use super::net_labels::net_label_at;
+use super::near::Reach;
+use super::net_labels::{self, net_label_at};
 use super::snap_resolution::TARGET_ACQUISITION_RADIUS_POINTS;
 use super::{design_view::DesignView, symbol_context::SchematicSymbolContext, viewport::Viewport};
 use crate::session::selection::SchematicSelectionFilter;
-use rspice_design::schematic::{
-    component::Component, design_note::DesignNoteRenderContext, wire::Wire,
-};
+use rspice_design::schematic::{component::Component, design_note::DesignNoteRenderContext};
 use rspice_design_model::Point;
 use rspice_design_model::design_management::SheetTextVariables;
 
@@ -153,11 +153,14 @@ fn collect_targets(
     } = query;
     let mut targets = Vec::new();
     let settled = |targets: &Vec<PointerTarget>| !all && !targets.is_empty();
+    // Every hit lies within a few points of the pointer.
+    let reach =
+        |points: f32| Reach::on_screen(viewport, pointer_pos, points).holding(hit.schematic);
     if filter.annotations {
-        let probes = view.objects_on_active_sheet(&view.document.probes, |item| item.id);
+        let probes = view.probes_within(reach(PROBE_PICK_REACH_POINTS));
         targets.extend(
             hits(
-                probes.as_ref(),
+                &probes,
                 all,
                 |item| item.id,
                 |rest| probe_at_screen(viewport, rest, pointer_pos),
@@ -168,12 +171,12 @@ fn collect_targets(
         if settled(&targets) {
             return targets;
         }
-        let notes = view.visible_design_notes();
+        let notes = view.visible_objects(&view.document.design_notes, |item| item.id);
         let variables = sheet_variables();
         let context = DesignNoteRenderContext::for_document(view.document, &variables);
         targets.extend(
             hits(
-                notes.as_ref(),
+                &notes,
                 all,
                 |item| item.id,
                 |rest| design_note_at(ctx, viewport, rest, &context, pointer_pos),
@@ -186,10 +189,10 @@ fn collect_targets(
         }
     }
     if filter.labels {
-        let labels = view.objects_on_active_sheet(&view.document.net_labels, |item| item.id);
+        let labels = view.labels_within(reach(net_labels::PICK_REACH_POINTS));
         targets.extend(
             hits(
-                labels.as_ref(),
+                &labels,
                 all,
                 |item| item.id,
                 |rest| net_label_at(ctx, viewport, rest, pointer_pos),
@@ -202,9 +205,7 @@ fn collect_targets(
         }
     }
     if filter.instances {
-        // Borrowed: a hover frame picks over every instance on the sheet,
-        // and copying them was a third of the pick's cost.
-        let components = view.visible_objects(&view.document.components, |item| item.id);
+        let components = view.parts_within(symbol_context, reach(part_reach(ctx)));
         // The part drawn under the pointer takes the click, and beside it a
         // part's pin end or outline within a few points, where no wire is
         // nearer: the pointer rounded to the grid stands on a pin all along
@@ -243,10 +244,10 @@ fn collect_targets(
         }
     }
     if filter.wires {
-        let taps = view.objects_on_active_sheet(&view.document.bus_taps, |item| item.id);
+        let taps = view.visible_objects(&view.document.bus_taps, |item| item.id);
         targets.extend(
             hits(
-                taps.as_ref(),
+                &taps,
                 all,
                 |item| item.id,
                 |rest| bus_tap_at(rest, hit.schematic, hit_radius),
@@ -268,10 +269,10 @@ fn collect_targets(
         if settled(&targets) {
             return targets;
         }
-        let buses = view.objects_on_active_sheet(&view.document.buses, |item| item.id);
+        let buses = view.visible_objects(&view.document.buses, |item| item.id);
         targets.extend(
             hits(
-                buses.as_ref(),
+                &buses,
                 all,
                 |item| item.id,
                 |rest| nearest_bus_hit(rest, hit.schematic, hit_radius).map(|hit| hit.bus_id),
@@ -292,11 +293,10 @@ fn collect_targets(
         }
     }
     if filter.annotations {
-        let shapes =
-            view.objects_on_active_sheet(&view.document.documentation_shapes, |item| item.id);
+        let shapes = view.visible_objects(&view.document.documentation_shapes, |item| item.id);
         targets.extend(
             hits(
-                shapes.as_ref(),
+                &shapes,
                 all,
                 |item| item.id,
                 |rest| documentation_shape_at(viewport, rest, pointer_pos),
@@ -405,7 +405,7 @@ fn nearest_wire_distance(
     pointer: egui::Pos2,
     reach: f32,
 ) -> Option<f32> {
-    let candidates = wires_near(view, viewport, pointer, reach);
+    let candidates = view.wires_within(Reach::on_screen(viewport, pointer, reach));
     nearest_wire_screen_hit(viewport, &candidates, pointer, reach, None)
         .map(|hit| hit.distance_sq.sqrt())
 }
@@ -424,12 +424,12 @@ fn junctions_at_screen(
         .document
         .junctions
         .iter()
-        .filter(|junction| view.object_is_visible(junction.id))
         .map(|junction| {
             let distance = viewport.schematic_to_screen(junction.pos).distance(pointer);
-            (distance, junction.pos)
+            (distance, junction)
         })
-        .filter(|(distance, _)| *distance <= reach)
+        .filter(|(distance, junction)| *distance <= reach && view.object_is_visible(junction.id))
+        .map(|(distance, junction)| (distance, junction.pos))
         .collect();
     hits.sort_by(|left, right| left.0.total_cmp(&right.0));
     hits.into_iter().map(|(_, position)| position).collect()
@@ -445,42 +445,13 @@ fn wires_at_screen(
     all: bool,
 ) -> Vec<u64> {
     let reach = conductor_width_pt(viewport.zoom, 1.0, lod::Emphasis::Plain) * 0.5 + slop;
-    let candidates = wires_near(view, viewport, pointer, reach);
+    let candidates = view.wires_within(Reach::on_screen(viewport, pointer, reach));
     hits(
         &candidates,
         all,
         |wire| wire.id,
         |rest| nearest_wire_screen_hit(viewport, rest, pointer, reach, None).map(|hit| hit.wire_id),
     )
-}
-
-/// The visible wires that may pass within `reach` points of the pointer,
-/// from the canvas cache's spatial bins when it is fresh.
-fn wires_near(
-    view: &DesignView<'_>,
-    viewport: &Viewport,
-    pointer: egui::Pos2,
-    reach: f32,
-) -> Vec<Wire> {
-    let world = super::coordinates::screen_to_schematic(viewport, pointer);
-    let margin = reach / viewport.zoom.max(f32::EPSILON) + 1.0;
-    match view.canvas_cache {
-        Some(cache) => cache
-            .wire_indices_in_world_rect(
-                world.x as f32 - margin,
-                world.y as f32 - margin,
-                world.x as f32 + margin,
-                world.y as f32 + margin,
-            )
-            .into_iter()
-            .filter_map(|index| view.document.wires.get(index))
-            .filter(|wire| view.object_is_visible(wire.id))
-            .cloned()
-            .collect(),
-        None => view
-            .objects_on_active_sheet(&view.document.wires, |wire| wire.id)
-            .into_owned(),
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -586,7 +557,7 @@ pub fn select_pointer_target(
 mod tests {
     use super::*;
     use rspice_design::schematic::{
-        component_type::ComponentType, document::SchematicDocument, net_label::Junction,
+        component_type::ComponentType, document::SchematicDocument, net_label::Junction, wire::Wire,
     };
 
     fn view(document: &SchematicDocument) -> DesignView<'_> {

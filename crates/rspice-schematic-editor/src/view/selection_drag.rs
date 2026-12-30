@@ -3,8 +3,9 @@
 use super::{
     coordinates::screen_to_schematic,
     design_view::DesignView,
-    instance_text::{InstanceTextHit, instance_texts_at},
+    instance_text::{InstanceTextHit, TEXT_PICK_SLOP, instance_texts_at},
     mobile_controls::touch_latches,
+    near::Reach,
     pointer_drag::left_drag,
     pointer_target::{
         PointerHit, PointerQuery, PointerTarget, canvas_touch_mode, pointer_targets_all,
@@ -212,9 +213,8 @@ pub fn start(
     // and the drag carries the text alone.
     let text = match target {
         Some(PointerTarget::Component(id)) if !add => {
-            let components = view
-                .design
-                .visible_objects(&view.design.document.components, |item| item.id);
+            let near = Reach::on_screen(viewport, position, TEXT_PICK_SLOP);
+            let components = view.design.parts_within(symbols, near);
             instance_texts_at(
                 &view.design,
                 &components,

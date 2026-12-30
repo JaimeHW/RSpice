@@ -29,7 +29,7 @@ use std::borrow::Borrow;
 /// How far outside its lettering a name or value still takes a click, in
 /// points. Kept small: the text often sits against its own body, and a press
 /// on the body moves the part.
-const TEXT_PICK_SLOP: f32 = 1.0;
+pub const TEXT_PICK_SLOP: f32 = 1.0;
 
 /// A part's name or value under the pointer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -11,10 +11,9 @@ use super::drawing::{WireScreenHit, nearest_wire_screen_hit};
 use crate::session::snap::{SnapEngine, SnapResult};
 
 use super::coordinates::{screen_to_grid, screen_to_schematic};
+use super::near::Reach;
 use super::symbol_context::SchematicSymbolContext;
 use super::viewport::Viewport;
-use rspice_design::schematic::wire::Wire;
-use rspice_design_model::Point;
 
 /// Electrical targets are acquired within this stable on-screen radius.
 pub(crate) const TARGET_ACQUISITION_RADIUS_POINTS: f32 = 6.0;
@@ -46,10 +45,10 @@ pub fn nearest_active_wire_screen_hit(
     viewport: &Viewport,
     pointer: Pos2,
 ) -> Option<WireScreenHit> {
-    let wires = view.objects_on_active_sheet(&view.document.wires, |wire| wire.id);
+    let near = Reach::on_screen(viewport, pointer, TARGET_ACQUISITION_RADIUS_POINTS);
     nearest_wire_screen_hit(
         viewport,
-        wires.as_ref(),
+        &view.wires_within(near),
         pointer,
         TARGET_ACQUISITION_RADIUS_POINTS,
         conductor_attachment_pitch(engine, view.document.grid_size),
@@ -76,72 +75,6 @@ pub fn resolve_grid_pointer(
     SnapResult::grid_only(screen_to_grid(viewport, grid_size, screen_position), raw)
 }
 
-/// The square around the pointer that holds every point within the
-/// acquisition radius of it.
-#[derive(Clone, Copy)]
-struct AcquisitionBox {
-    min: Point,
-    max: Point,
-}
-
-impl AcquisitionBox {
-    fn around(centre: Point, radius: i32) -> Self {
-        Self {
-            min: Point::new(
-                centre.x.saturating_sub(radius),
-                centre.y.saturating_sub(radius),
-            ),
-            max: Point::new(
-                centre.x.saturating_add(radius),
-                centre.y.saturating_add(radius),
-            ),
-        }
-    }
-
-    fn contains(self, point: Point) -> bool {
-        (self.min.x..=self.max.x).contains(&point.x) && (self.min.y..=self.max.y).contains(&point.y)
-    }
-
-    fn overlaps(self, min: Point, max: Point) -> bool {
-        min.x <= self.max.x && max.x >= self.min.x && min.y <= self.max.y && max.y >= self.min.y
-    }
-}
-
-/// The active sheet's wires whose extent reaches into `reach`, in document
-/// order, read from the canvas cache's spatial bins when it is current.
-fn wires_within(view: &DesignView<'_>, reach: AcquisitionBox) -> Vec<Wire> {
-    let wire_reaches = |wire: &Wire| {
-        let mut points = wire.points.iter();
-        let Some(first) = points.next() else {
-            return false;
-        };
-        let (min, max) = points.fold((*first, *first), |(min, max), point| {
-            (
-                Point::new(min.x.min(point.x), min.y.min(point.y)),
-                Point::new(max.x.max(point.x), max.y.max(point.y)),
-            )
-        });
-        reach.overlaps(min, max)
-    };
-    let candidates = view.canvas_cache.map_or_else(
-        || (0..view.document.wires.len()).collect(),
-        |cache| {
-            cache.wire_indices_in_world_rect(
-                reach.min.x as f32,
-                reach.min.y as f32,
-                reach.max.x as f32,
-                reach.max.y as f32,
-            )
-        },
-    );
-    candidates
-        .into_iter()
-        .filter_map(|index| view.document.wires.get(index))
-        .filter(|wire| view.object_is_visible(wire.id) && wire_reaches(wire))
-        .cloned()
-        .collect()
-}
-
 /// Resolve a pointer against active-sheet electrical targets, then fall back
 /// to the current grid/free policy.
 pub fn resolve_target_pointer(
@@ -161,12 +94,10 @@ pub fn resolve_target_pointer(
     // acquired, so only those objects, in document order, are offered to the
     // snap engine. Offering it every object on the sheet, every hover frame,
     // made it build and name a target for every pin, junction and segment.
-    let reach = AcquisitionBox::around(raw, radius);
+    let reach = Reach::around(raw, radius);
     let components = view
-        .document
-        .components
-        .iter()
-        .filter(|component| view.object_is_visible(component.id))
+        .parts_within(symbol_context, reach)
+        .into_iter()
         .filter(|component| {
             component
                 .terminal_positions_resolved(symbol_context.resolved_symbol(component))
@@ -175,7 +106,11 @@ pub fn resolve_target_pointer(
         })
         .cloned()
         .collect::<Vec<_>>();
-    let wires = wires_within(view, reach);
+    let wires = view
+        .wires_within(reach)
+        .into_iter()
+        .cloned()
+        .collect::<Vec<_>>();
     let junctions = view
         .document
         .junctions
@@ -209,7 +144,7 @@ mod tests {
 
     use super::*;
     use crate::session::snap::SnapTargetType;
-    use rspice_design::schematic::net_label::Junction;
+    use rspice_design::schematic::{net_label::Junction, wire::Wire};
     use rspice_design_model::Point;
 
     fn viewport(zoom: f32) -> Viewport {

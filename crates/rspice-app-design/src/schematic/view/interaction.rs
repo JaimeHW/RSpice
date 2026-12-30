@@ -36,6 +36,7 @@ use super::viewport::Viewport;
 use crate::workbench::slots::DesignState;
 use rspice_schematic_editor::view::design_view::DesignView;
 use rspice_schematic_editor::view::drawing::probe_flag_name;
+use rspice_schematic_editor::view::near::Reach;
 use rspice_schematic_editor::view::scene::{normalized_probe_expression, place_probe_flag};
 use rspice_schematic_editor::view::tool_input::{ToolInput, ToolPointerAction, ToolPointerView};
 use rspice_simulation_contract::output_policy::OutputSelectionMode;
@@ -3542,20 +3543,19 @@ fn probe_subject_at(
     grid_pos: Point,
     symbol_context: &SchematicSymbolContext,
 ) -> Option<ProbeSubject> {
-    let components = state
-        .design_view()
-        .objects_on_active_sheet(&state.model.schematic.document().components, |item| item.id);
+    let view = state.design_view();
+    let components = view.parts_within(symbol_context, Reach::around(grid_pos, 0));
     if let Some(component) = components
         .iter()
         .find(|component| exact_pin(component, grid_pos, symbol_context).is_some())
     {
         return Some(ProbeSubject::Part(component.id));
     }
-    if let Some(wire_id) = state.design_view().active_wire_at(grid_pos) {
+    if let Some(wire_id) = view.active_wire_at(grid_pos) {
         return Some(ProbeSubject::Wire(wire_id));
     }
     symbol_context
-        .component_at_resolved_symbol(components.as_ref(), grid_pos)
+        .component_at_resolved_symbol(&components, grid_pos)
         .map(ProbeSubject::Part)
 }
 
@@ -3570,10 +3570,8 @@ fn probe_voltage_at(
         return live_wire_probe_net_name(state, wire_id)
             .or_else(|| retained_probe_net_name(state, at));
     }
-    let components = state
-        .design_view()
-        .objects_on_active_sheet(&state.model.schematic.document().components, |item| item.id);
-    components
+    let view = state.design_view();
+    view.parts_within(symbol_context, Reach::around(at, 0))
         .iter()
         .find_map(|component| pin_voltage(state, component.id, at, symbol_context))
 }

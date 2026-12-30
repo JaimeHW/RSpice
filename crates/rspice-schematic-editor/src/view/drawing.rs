@@ -3,6 +3,7 @@
 //! Draws the schematic itself: the grid, wires, junctions, labels, and
 //! placed instances, in the order that puts selection and highlight on top.
 
+use std::borrow::Borrow;
 use std::collections::HashMap;
 
 use egui::emath::GuiRounding as _;
@@ -756,19 +757,24 @@ pub fn probe_drawn_bounds(probe: &SchematicProbe, status: ProbeVisualStatus) -> 
     probe.drawn_bounds(probe_flag_name(probe).chars().count() + status.suffix().chars().count())
 }
 
+/// How far outside its own box a probe still takes the pointer, in points:
+/// its dot at the smallest a pick takes it, and the slop round it.
+pub(super) const PROBE_PICK_REACH_POINTS: f32 = 12.0;
+
 /// Resolve a retained probe marker in screen space: its dot, or the tag
 /// with its name [`draw_probe`] paints. The minimum radius keeps the dot
 /// usable when zoomed far out while the upper range still follows the
 /// authored drawing scale.
-pub fn probe_at_screen(
+pub fn probe_at_screen<P: Borrow<SchematicProbe>>(
     viewport: &Viewport,
-    probes: &[SchematicProbe],
+    probes: &[P],
     pointer: Pos2,
 ) -> Option<u64> {
     let zoom = viewport.zoom;
     let radius = (PROBE_RADIUS * zoom).max(8.0) + 4.0;
     probes
         .iter()
+        .map(Borrow::borrow)
         .enumerate()
         .filter_map(|(index, probe)| {
             let at = viewport.schematic_to_screen(probe.position);
@@ -814,9 +820,9 @@ pub struct WireScreenHit {
 /// coordinate, so the attachment stays on its body), and the nearer of that
 /// grid point and the segment's endpoints wins. Without one the exact pointer
 /// projection is the attachment, which is the `Free` grid contract.
-pub fn nearest_wire_screen_hit(
+pub fn nearest_wire_screen_hit<W: Borrow<Wire>>(
     viewport: &Viewport,
-    wires: &[Wire],
+    wires: &[W],
     pointer: Pos2,
     radius: f32,
     grid_pitch: Option<i32>,
@@ -824,6 +830,7 @@ pub fn nearest_wire_screen_hit(
     let radius_sq = radius.max(0.0).powi(2);
     wires
         .iter()
+        .map(Borrow::borrow)
         .enumerate()
         .flat_map(|(authored_index, wire)| {
             wire.points.windows(2).filter_map(move |segment| {
@@ -911,10 +918,15 @@ pub struct BusHit {
 /// Find the nearest bus segment and project the cursor onto it. The search is
 /// deterministic (distance then durable id), so overlapping malformed buses
 /// never cause frame-to-frame target flicker.
-pub fn nearest_bus_hit(buses: &[Bus], requested: Point, radius: i32) -> Option<BusHit> {
+pub fn nearest_bus_hit<B: Borrow<Bus>>(
+    buses: &[B],
+    requested: Point,
+    radius: i32,
+) -> Option<BusHit> {
     let radius_sq = i128::from(radius.max(0)).pow(2);
     buses
         .iter()
+        .map(Borrow::borrow)
         .flat_map(|bus| {
             bus.points.windows(2).filter_map(move |segment| {
                 let point = rspice_design::schematic::bus::nearest_lattice_point_on_segment(
@@ -939,9 +951,10 @@ pub fn nearest_bus_hit(buses: &[Bus], requested: Point, radius: i32) -> Option<B
         .map(|(_, _, hit)| hit)
 }
 
-pub fn bus_tap_at(taps: &[BusTap], requested: Point, radius: i32) -> Option<u64> {
+pub fn bus_tap_at<T: Borrow<BusTap>>(taps: &[T], requested: Point, radius: i32) -> Option<u64> {
     let radius_sq = i128::from(radius.max(0)).pow(2);
     taps.iter()
+        .map(Borrow::borrow)
         .filter_map(|tap| {
             crate::bus_geometry::bus_tap_route_points(tap)
                 .windows(2)

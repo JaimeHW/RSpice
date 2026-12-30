@@ -1,5 +1,6 @@
 //! Borrowed geometry and visibility for the active schematic sheet.
 
+use super::near::Reach;
 use super::symbol_context::SchematicSymbolContext;
 use crate::session::canvas_cache::CanvasCache;
 use rspice_design::schematic::{
@@ -91,17 +92,10 @@ impl<'a> DesignView<'a> {
     }
 
     pub fn active_wire_at(&self, point: Point) -> Option<u64> {
-        if let Some(cache) = self.canvas_cache {
-            return cache
-                .wire_indices_at_point(point)
-                .into_iter()
-                .filter_map(|index| self.document.wires.get(index))
-                .find(|wire| self.object_is_visible(wire.id) && wire.contains_point(point))
-                .map(|wire| wire.id);
-        }
-        self.document.wires.iter().find_map(|wire| {
-            (self.object_is_visible(wire.id) && wire.contains_point(point)).then_some(wire.id)
-        })
+        self.wires_within(Reach::around(point, 0))
+            .into_iter()
+            .find(|wire| wire.contains_point(point))
+            .map(|wire| wire.id)
     }
 
     /// Whether `point` is on a signal of this sheet a net label can name: a
@@ -155,10 +149,8 @@ impl<'a> DesignView<'a> {
         radius: i32,
     ) -> Option<(u64, String)> {
         let reach = i64::from(radius.max(0)).pow(2);
-        self.document
-            .components
-            .iter()
-            .filter(|component| self.object_is_visible(component.id))
+        self.parts_within(symbols, Reach::around(point, radius.max(0)))
+            .into_iter()
             .flat_map(|component| {
                 symbols
                     .named_terminal_points(component)
@@ -180,10 +172,9 @@ impl<'a> DesignView<'a> {
     pub fn active_wire_point_is_draggable(&self, point: Point) -> bool {
         self.active_junction_at(point).is_some()
             || self
-                .document
-                .wires
+                .wires_within(Reach::around(point, 0))
                 .iter()
-                .any(|wire| self.object_is_visible(wire.id) && wire.points.contains(&point))
+                .any(|wire| wire.points.contains(&point))
     }
 
     pub fn visible_design_notes(&self) -> Cow<'a, [DesignNote]> {

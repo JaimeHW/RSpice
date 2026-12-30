@@ -27,6 +27,7 @@ use rspice_design::schematic::sheet_values::SheetValues;
 use rspice_schematic_editor::view::{
     cross_probe::wrapped_signal_name,
     design_view::{self, DesignView},
+    near::Reach,
     pointer_target::{self, PointerTarget},
     scene::{
         self, BadgeSubject, OperatingPointCanvasAnnotation, SolvedValues, badge_quantity,
@@ -97,7 +98,7 @@ pub(super) fn canvas_hover(
         ToolPointerAction::Probe(grid) => {
             let components = view
                 .design
-                .visible_objects(&state.model.schematic.document().components, |item| item.id);
+                .parts_within(symbol_context, Reach::around(grid, 0));
             components
                 .iter()
                 .find(|component| {
@@ -602,7 +603,6 @@ fn stranded_probes(
         return stranded;
     }
     let view = state.design_view();
-    let components = view.visible_objects(&document.components, |item| item.id);
     let stranded = StrandedProbes::new(
         document
             .probes
@@ -610,9 +610,7 @@ fn stranded_probes(
             .filter(|probe| {
                 view.object_is_visible(probe.id)
                     && view.active_wire_at(probe.position).is_none()
-                    && symbol_context
-                        .component_at_resolved_symbol(&components, probe.position)
-                        .is_none()
+                    && view.part_at(symbol_context, probe.position).is_none()
             })
             .map(|probe| probe.id)
             .collect(),
