@@ -221,9 +221,10 @@ order. A slow pending one-shot can therefore prevent closure even if the
 observed output has already settled.
 
 The inserted fixed-supply D/A converter may switch instantly. Nonzero
-bridge delay or ramps, timing checks, `absdelta`, absolute time reads
-and external effects require a transient run. The mixed shooting map
-also rejects `idtmod`, `laplace_*`, `zi_*` and `absdelay` histories.
+bridge delay or ramps, timing checks, `absdelta`, `absdelay`, absolute
+time reads and external effects require a transient run. The mixed
+shooting map carries the histories of `idt`, `idtmod`, `laplace_*` and
+`zi_*`; a `zi_*` filter must take a whole number of samples in the period.
 Ordinary small-signal analyses still hold the digital equilibrium.
 
 Single-tone harmonic balance can use an independent digital drive.
