@@ -7,6 +7,7 @@ use std::borrow::Cow;
 use crate::state::{ComponentType, DocumentationShapeKind, SchematicArrayKind, Tool};
 use crate::workbench::app::actions::workspace::symbol_document::SymbolUiState;
 use crate::workbench::app::dialogs::selection::commands::floating::placing_hint;
+use crate::workbench::app::dialogs::selection::commands::object_count;
 use crate::workbench::app::in_place_session;
 use crate::workbench::app_state::{Model, PlatformState};
 use crate::workbench::slots::DesignState;
@@ -119,23 +120,19 @@ pub fn selection_summary(
             })
             .unwrap_or_else(|| "Selected object unavailable".to_owned())
     } else if selection.count() > 0 {
-        items_selected(selection.count())
+        format!("{} selected", object_count(selection.count()))
     } else {
         "No object selected".to_owned()
     }
 }
 
-fn items_selected(count: usize) -> String {
-    format!("{count} item{} selected", if count == 1 { "" } else { "s" })
-}
-
 /// What the symbol editor has selected: one pin by its name ("PIN1"), one
 /// shape by its kind ("Rectangle"), one label by its name ("Value"), or how
-/// many items.
+/// many objects.
 fn symbol_selection_summary(symbol: &SymbolUiState, model: &Model) -> String {
     let selection = symbol.editor.effective_selection();
     if selection.len() > 1 {
-        return items_selected(selection.len());
+        return format!("{} selected", object_count(selection.len()));
     }
     if let Some(name) = selection.pins.first() {
         return name.clone();

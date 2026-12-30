@@ -374,7 +374,7 @@ fn a_symbol_view_reads_its_own_selection_and_position() {
         .selection
         .shapes
         .extend([0, 1]);
-    assert_eq!(read(&app), "3 items selected");
+    assert_eq!(read(&app), "3 objects selected");
 
     let context = |hover| design_engineering_context(hover, &app.state.model);
     assert_eq!(context(None), "x — · y — mm");

@@ -538,7 +538,7 @@ fn bound_to_active_cell<'a>(
     Ok(bound)
 }
 
-fn object_count(count: usize) -> String {
+pub(crate) fn object_count(count: usize) -> String {
     if count == 1 {
         "1 object".to_owned()
     } else {
