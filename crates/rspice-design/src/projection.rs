@@ -277,6 +277,11 @@ pub struct DesignProjection {
     /// Inputs this projection was built from, or `None` when they could not be
     /// digested. A keyless projection is never cached.
     key: Option<DesignProjectionKey>,
+    /// Digest over the configuration and design-management authorities, or
+    /// `None` when they could not be digested.
+    authority: Option<ContentDigest>,
+    /// The design's digest, taken on first demand.
+    design_digest: OnceLock<Option<ContentDigest>>,
     /// One cell view's net summary, keyed by folded cell-view key.
     ///
     /// The slot is type-erased because the net summary belongs to the
@@ -322,11 +327,23 @@ impl DesignProjection {
     }
 
     /// The digest of the design as projected: the project's configuration
-    /// and design-management authorities and every cell view, the open
-    /// editor's buffer among them. Equal digests, the same design.
+    /// and design-management authorities and what every cell view draws, the
+    /// open editor's buffer among them. Equal digests, the same design.
     /// `None` where the design could not be digested.
+    ///
+    /// A run keeps this digest in the project file, so it says only what the
+    /// design is. Where the project lies, whether it may be written and where
+    /// a drawing stands in its Undo history, which the projection's key also
+    /// tells apart, are no part of it.
     pub fn design_digest(&self) -> Option<ContentDigest> {
-        self.key.as_ref().map(|key| key.design_epoch)
+        *self.design_digest.get_or_init(|| {
+            let cell_views = self
+                .schematic_buffers
+                .iter()
+                .map(|(key, drawing)| Some((key.clone(), drawing.content_digest()?)))
+                .collect::<Option<BTreeMap<_, _>>>()?;
+            Some(DesignInputs::fold(self.authority?, &cell_views))
+        })
     }
 
     pub fn root_schematic(&self) -> Option<&ProjectedSchematic> {
@@ -451,8 +468,9 @@ impl DesignProjection {
 pub struct DesignProjectionKey {
     root: CellViewRef,
     active_key: String,
-    /// Digest over the project authorities and the content of every cell
-    /// view, with the live editor buffer already overlaid.
+    /// Digest over the project authorities and what every cell view is known
+    /// by, with the live editor buffer already overlaid. It holds in this
+    /// session only; [`DesignProjection::design_digest`] is the one to keep.
     design_epoch: ContentDigest,
     library_revision: u64,
     project_revision: ObjectRevision,
@@ -471,7 +489,7 @@ struct DesignInputs {
     authority: [u64; 2],
     /// Digest over the configuration and design-management authorities.
     authority_epoch: ContentDigest,
-    /// Content digest per cell view, keyed exactly as the projection keys its
+    /// What each cell view is known by, keyed exactly as the projection keys its
     /// buffers and ordered so the fold over them is deterministic.
     cell_views: BTreeMap<String, ContentDigest>,
     /// What each cell view's digest was taken at, under the same keys.
@@ -577,12 +595,6 @@ fn hash_serialized<T: serde::Serialize>(hasher: &mut sha2::Sha256, value: &T) ->
     serde_json::to_writer(Sink(hasher), value).ok()
 }
 
-/// Digest one cell view's document.
-///
-/// The persisted content is the projection's input, plus the two runtime
-/// fields the materialized clone carries into execution: the document's
-/// native origin, which relative `.include` paths resolve against, and its
-/// read-only marker.
 /// What one cell view's source is known by in a projection key: where its
 /// drawing stands in its history, when the history named it, else the digest
 /// of its content. Equal names are equal drawings, so a drawing an edit or an
@@ -601,6 +613,12 @@ fn cell_view_identity(source: &SchematicSource<'_>) -> Option<ContentDigest> {
     Some(ContentDigest::from_bytes(hasher.finalize().into()))
 }
 
+/// Digest one cell view's document.
+///
+/// The persisted content is the projection's input, plus the two runtime
+/// fields the materialized clone carries into execution: the document's
+/// native origin, which relative `.include` paths resolve against, and its
+/// read-only marker.
 fn cell_view_digest(schematic: &impl ProjectionSource) -> Option<ContentDigest> {
     #[cfg(any(test, feature = "schematic-test-fixtures"))]
     CELL_VIEW_DIGESTS.with(|count| count.set(count.get().wrapping_add(1)));
@@ -793,6 +811,8 @@ impl<M: ProjectionSources, F: HierarchySourceFiles> ProjectionContext<'_, M, F> 
             plan,
             resolution,
             key,
+            authority: inputs.map(|inputs| inputs.authority_epoch),
+            design_digest: OnceLock::new(),
             nets: Mutex::new(HashMap::new()),
             occurrences: Mutex::new(HashMap::new()),
         };

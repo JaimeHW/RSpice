@@ -428,3 +428,42 @@ fn a_memo_slot_keeps_nothing_a_stopped_build_made() {
     let again = projection.memo_nets(&root_key, build);
     assert!(Arc::ptr_eq(&kept, &again), "a finished build is kept");
 }
+
+/// A run keeps the digest of the design it ran in the project file. The same
+/// design gives the same digest after an edit is saved, the project is moved
+/// to another folder, opened again and opened to read only; another edit gives
+/// another.
+#[test]
+fn a_saved_and_reopened_design_keeps_its_digest() {
+    let (mut workspace, libraries, active, mut top) = workspace_with_two_cell_views();
+    let drawn = projection_of(&workspace, &libraries, &active, &top).design_digest();
+    top.with_undo("Place", |schematic| {
+        schematic.add_component(ComponentType::Capacitor, Point::new(240, 80));
+    });
+    top.session.current_file = Some("C:/work/bench.rspiceproj".into());
+    let edited = projection_of(&workspace, &libraries, &active, &top).design_digest();
+    assert!(edited.is_some());
+    assert_ne!(edited, drawn);
+
+    let reopened = |drawing: &SchematicState| {
+        let written = serde_json::to_string(drawing).expect("a drawing");
+        let mut opened: SchematicState =
+            serde_json::from_str(&written).expect("the drawing as it was written");
+        opened.session.current_file = Some("D:/elsewhere/bench.rspiceproj".into());
+        opened.session.read_only = true;
+        opened
+    };
+    let written = serde_json::to_string(&*workspace.content.configuration_sets).expect("sets");
+    let read = serde_json::from_str(&written).expect("the sets as they were written");
+    *workspace.content.configuration_sets = read;
+    workspace.insert_schematic_editor(child_key(), reopened(&amp_master()));
+    let mut top = reopened(&top);
+    workspace.session.design_projection_cache.clear();
+    let again = projection_of(&workspace, &libraries, &active, &top).design_digest();
+    assert_eq!(again, edited);
+
+    top.session.read_only = false;
+    set_first_resistor_value(&mut top, "47k");
+    let changed = projection_of(&workspace, &libraries, &active, &top).design_digest();
+    assert_ne!(changed, edited);
+}
