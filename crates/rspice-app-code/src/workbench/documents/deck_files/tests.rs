@@ -34,17 +34,17 @@ fn an_include_check_matches_the_open_tab_with_native_path_rules() {
 }
 
 /// A folder of its own for one test's deck files, gone when it ends.
-struct Folder(PathBuf);
+pub(super) struct Folder(pub(super) PathBuf);
 
 impl Folder {
-    fn new(label: &str) -> Self {
+    pub(super) fn new(label: &str) -> Self {
         let path = crate::fixture_root::canonical_temp_dir()
             .join(format!("rspice-deck-files-{label}-{}", std::process::id()));
         std::fs::create_dir_all(&path).expect("the folder");
         Self(path)
     }
 
-    fn write(&self, name: &str, bytes: &[u8]) -> PathBuf {
+    pub(super) fn write(&self, name: &str, bytes: &[u8]) -> PathBuf {
         let path = self.0.join(name);
         std::fs::write(&path, bytes).expect("the deck file");
         path
@@ -67,7 +67,7 @@ fn machine(installed: u64, free: u64) {
 }
 
 /// The deck at `path`, open.
-fn opened(path: &Path) -> SourceHarness {
+pub(super) fn opened(path: &Path) -> SourceHarness {
     let mut harness = harness();
     let messages = harness.wb.messages();
     open_deck(
@@ -83,7 +83,7 @@ fn opened(path: &Path) -> SourceHarness {
 }
 
 /// Look at the disk, as the page does when it is shown.
-fn look(harness: &mut SourceHarness) -> Vec<String> {
+pub(super) fn look(harness: &mut SourceHarness) -> Vec<String> {
     let messages = harness.wb.messages();
     check_disk(
         &mut harness.model,
@@ -93,7 +93,7 @@ fn look(harness: &mut SourceHarness) -> Vec<String> {
     )
 }
 
-fn root(harness: &SourceHarness) -> &OpenFile {
+pub(super) fn root(harness: &SourceHarness) -> &OpenFile {
     &harness
         .state
         .netlist

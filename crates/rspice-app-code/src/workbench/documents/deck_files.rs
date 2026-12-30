@@ -67,7 +67,7 @@ fn shown(path: &Path) -> PathBuf {
 }
 
 /// The line separators a file was read with, which the inspector shows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum LineEnding {
     #[default]
     None,
@@ -145,7 +145,7 @@ impl LineEnding {
 
 /// What a file on disk was when the session last read or wrote it, so a
 /// save can tell that something else changed it meanwhile.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DiskStamp {
     /// Canonical destination seen when reading these bytes.
     pub identity: PathBuf,

@@ -908,6 +908,8 @@ define_messages! {
     NetlistDraftThrownAway => "The copy of your unsaved edits kept for recovery was thrown away before it was finished.",
     NetlistDraftNoFolder => "There is no folder on this computer to keep unsaved edits in for recovery.",
     NetlistDraftDeckChanged => "The deck changed before your unsaved edits could be put back. Open the deck again to be asked about them again.",
+    NetlistDraftFileEdited => "{name} has other unsaved edits",
+    NetlistDraftNotAllRestored => "Not every edit could be put back. The rest are kept, and you are asked about them again the next time the deck is opened. {why}",
     NetlistRestoredEditsStep => "the restored edits",
     NetlistRereadStep => "the text read again from disk",
     NetlistEditsNotRestoredTitle => "Edits not restored",

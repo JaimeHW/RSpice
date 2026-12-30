@@ -1287,26 +1287,28 @@ impl RSpiceApp {
             let state = &mut self.state;
             use rspice_app_workbench::workbench::localization::MessageId;
             let messages = state.workbench.messages();
-            if let Err(error) = state.code.deck_drafts.poll_recovery(
+            for refused in state.code.deck_drafts.poll_recovery(
                 &mut state.model,
                 &mut state.code.netlist,
                 &mut state.code.netlist_open_documents,
+                &mut state.runs,
                 messages,
             ) {
                 state.report_failure(
                     messages.text(MessageId::NetlistEditsNotRestoredTitle),
-                    error,
+                    refused,
                 );
             }
             let minutes = state.platform.autosave_minutes;
-            if let Err(error) = state.code.deck_drafts.tick(
-                &state.code.netlist.decks,
+            for refused in state.code.deck_drafts.tick(
+                &state.model,
+                &state.code.netlist,
                 std::time::Duration::from_secs(u64::from(minutes) * 60),
                 std::time::Instant::now(),
                 ctx,
                 messages,
             ) {
-                state.report_failure(messages.text(MessageId::NetlistEditsNotKeptTitle), error);
+                state.report_failure(messages.text(MessageId::NetlistEditsNotKeptTitle), refused);
             }
         }
         autosave::project_autosave_tick(&mut self.state, ctx);

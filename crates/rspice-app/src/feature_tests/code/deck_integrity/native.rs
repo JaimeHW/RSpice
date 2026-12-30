@@ -205,17 +205,15 @@ fn native_recovery_preserves_conflicts_and_cannot_revive_a_discarded_checkpoint(
     edit(&mut app, &LIB.replace("1k", "3k"));
     include(&mut app, &folder, "A/models.inc", CHANGED);
     let tick = |app: &mut RSpiceApp, time| {
-        app.state
-            .code
-            .deck_drafts
-            .tick(
-                &app.state.code.netlist.decks,
-                period,
-                time,
-                &ctx,
-                app.state.workbench.messages(),
-            )
-            .unwrap();
+        let refused = app.state.code.deck_drafts.tick(
+            &app.state.model,
+            &app.state.code.netlist,
+            period,
+            time,
+            &ctx,
+            app.state.workbench.messages(),
+        );
+        assert_eq!(refused, Vec::<String>::new());
     };
     let drafts = || {
         fs::read_dir(cache.join("deck-drafts"))
@@ -272,6 +270,7 @@ fn native_recovery_preserves_conflicts_and_cannot_revive_a_discarded_checkpoint(
             &mut state.model,
             &mut state.code.netlist,
             &mut state.code.netlist_open_documents,
+            &mut state.runs,
             state.workbench.messages(),
         )
         .unwrap();
@@ -280,16 +279,14 @@ fn native_recovery_preserves_conflicts_and_cannot_revive_a_discarded_checkpoint(
     while !root(&app).dirty {
         assert!(Instant::now() < deadline);
         let state = &mut app.state;
-        state
-            .code
-            .deck_drafts
-            .poll_recovery(
-                &mut state.model,
-                &mut state.code.netlist,
-                &mut state.code.netlist_open_documents,
-                state.workbench.messages(),
-            )
-            .unwrap();
+        let refused = state.code.deck_drafts.poll_recovery(
+            &mut state.model,
+            &mut state.code.netlist,
+            &mut state.code.netlist_open_documents,
+            &mut state.runs,
+            state.workbench.messages(),
+        );
+        assert_eq!(refused, Vec::<String>::new());
         std::thread::sleep(Duration::from_millis(2));
     }
     let deck = app.state.code.netlist.decks.first_snapshot().unwrap();
@@ -385,30 +382,23 @@ fn native_nested_file_timings() {
             fs::create_dir_all(target.parent().unwrap()).unwrap();
             edit(&mut app, &format!("* {mode} {iteration}\n{root}"));
             let now = Instant::now();
-            let deck = &app.state.code.netlist.decks;
-            app.state
-                .code
-                .deck_drafts
-                .tick(
-                    deck,
-                    Duration::from_secs(1),
-                    now,
-                    &ctx,
-                    app.state.workbench.messages(),
-                )
-                .unwrap();
+            let _ = app.state.code.deck_drafts.tick(
+                &app.state.model,
+                &app.state.code.netlist,
+                Duration::from_secs(1),
+                now,
+                &ctx,
+                app.state.workbench.messages(),
+            );
             let start = Instant::now();
-            app.state
-                .code
-                .deck_drafts
-                .tick(
-                    deck,
-                    Duration::from_secs(1),
-                    now + Duration::from_secs(1),
-                    &ctx,
-                    app.state.workbench.messages(),
-                )
-                .unwrap();
+            let _ = app.state.code.deck_drafts.tick(
+                &app.state.model,
+                &app.state.code.netlist,
+                Duration::from_secs(1),
+                now + Duration::from_secs(1),
+                &ctx,
+                app.state.workbench.messages(),
+            );
             let draft = start.elapsed();
             let start = Instant::now();
             app.execute_command_key(ProjectCommand::Save.key());

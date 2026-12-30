@@ -489,33 +489,29 @@ fn interrupted_session_offers_the_draft_without_overwriting_newer_disk_edits() {
     let context = egui::Context::default();
     let period = Duration::from_secs(60);
     for time in [now, now + period] {
-        app.state
-            .code
-            .deck_drafts
-            .tick(
-                &app.state.code.netlist.decks,
-                period,
-                time,
-                &context,
-                app.state.workbench.messages(),
-            )
-            .unwrap();
+        let refused = app.state.code.deck_drafts.tick(
+            &app.state.model,
+            &app.state.code.netlist,
+            period,
+            time,
+            &context,
+            app.state.workbench.messages(),
+        );
+        assert_eq!(refused, Vec::<String>::new());
     }
     drop(app);
     folder.write("A/models.inc", OTHER);
     let mut app = app_with_deck(&original);
     let state = &mut app.state;
-    state
-        .code
-        .deck_drafts
-        .tick(
-            &state.code.netlist.decks,
-            period,
-            now,
-            &context,
-            state.workbench.messages(),
-        )
-        .unwrap();
+    let refused = state.code.deck_drafts.tick(
+        &state.model,
+        &state.code.netlist,
+        period,
+        now,
+        &context,
+        state.workbench.messages(),
+    );
+    assert_eq!(refused, Vec::<String>::new());
     assert!(state.code.deck_drafts.offering());
     state
         .code
@@ -525,6 +521,7 @@ fn interrupted_session_offers_the_draft_without_overwriting_newer_disk_edits() {
             &mut state.model,
             &mut state.code.netlist,
             &mut state.code.netlist_open_documents,
+            &mut state.runs,
             state.workbench.messages(),
         )
         .unwrap();

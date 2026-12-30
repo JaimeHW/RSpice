@@ -30,6 +30,12 @@ impl FileKey {
         if deck.is_stored() {
             return Self::Kept(deck.id, rspice_design::deck::stored_file_path(path));
         }
+        Self::disk(path)
+    }
+
+    /// The key of the file on disk at `path`.
+    #[must_use]
+    pub fn disk(path: &Path) -> Self {
         let whole = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
         let mut plain = PathBuf::new();
         for part in whole.components() {

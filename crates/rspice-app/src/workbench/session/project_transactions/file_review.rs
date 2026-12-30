@@ -634,6 +634,7 @@ impl RSpiceApp {
                 &mut state.model,
                 &mut state.code.netlist,
                 &mut state.code.netlist_open_documents,
+                &mut state.runs,
                 state.workbench.messages(),
             ) {
                 let title = messages.text(MessageId::NetlistEditsNotRestoredTitle);
