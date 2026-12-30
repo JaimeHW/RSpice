@@ -229,6 +229,38 @@ fn a_kept_run_is_judged_again_only_after_something_moved() {
     assert_eq!(judged(&mut model), (true, 0));
 }
 
+/// The values a run left on the drawing are of another circuit once a part's
+/// value changes, though no wire did. They hold again once it is taken back,
+/// and a change to the test alone leaves them as they are.
+#[test]
+fn a_changed_value_leaves_the_shown_runs_values_out_of_date() {
+    use crate::state::{ComponentType, Point};
+
+    let mut model = model();
+    model
+        .schematic
+        .add_component(ComponentType::Resistor, Point::new(40, 40));
+    run_on_the_design(&mut model);
+    let said = |model: &mut Model| {
+        model.refresh_kept_setups();
+        model.shown_values_out_of_date()
+    };
+    assert_eq!(said(&mut model), None);
+
+    model.schematic.with_undo("Set a value", |schematic| {
+        schematic.document_mut_for_test().components[0].value = "47k".to_owned();
+    });
+    assert_eq!(
+        said(&mut model).as_deref(),
+        Some("The circuit has changed since Run 1.")
+    );
+    assert!(model.schematic.undo());
+    assert_eq!(said(&mut model), None);
+
+    set_stop(&mut model, "2u");
+    assert_eq!(said(&mut model), None);
+}
+
 /// A run is out of date once a model file or a model of the project it read
 /// holds something else, and by nothing added since, which it did not read.
 #[test]

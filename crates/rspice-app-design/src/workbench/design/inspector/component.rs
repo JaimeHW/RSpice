@@ -2522,21 +2522,7 @@ pub(super) fn operating_point(ui: &mut Ui, cx: &Cx<'_, DesignFeature>, component
         .module
         .as_ref()
         .filter(|_| op_quantity_set(entry.device_kind).is_none());
-    if active_run_matches_design(cx.model) {
-        section_header(ui, "Operating point", module.map(|_| ".op"));
-    } else {
-        let earlier = if cx.model.veriloga_changed_since_shown_run() {
-            "a Verilog-A module this schematic uses"
-        } else {
-            "this schematic"
-        };
-        section_header_explained(
-            ui,
-            "Operating point",
-            "stale, rerun",
-            &format!("Run {} solved an earlier version of {earlier}.", run.id),
-        );
-    }
+    operating_point_header(ui, cx.model, module.map(|_| ".op"));
     if let Some(module) = module {
         for (label, value) in module_operating_point_rows(module) {
             crate::workbench::design_system::property_row_reading(ui, &label, &value);
@@ -2628,14 +2614,13 @@ pub(super) fn violation_targets_component(violation: &DrcViolation, component: &
 }
 
 /// Resolve only current, source-attributed SOA evidence for the selected
-/// instance, `device` as the engine names it. A retained run from another project revision is deliberately
-/// ignored; showing its margin beside a changed schematic would be unsafe.
+/// instance, `device` as the engine names it. A run of the circuit before an
+/// edit is deliberately ignored: its margin beside the changed schematic
+/// would be unsafe.
 pub(super) fn retained_component_soa(model: &Model, device: &str) -> Option<ComponentSoaDisplay> {
     let run = model.simulation.active_run()?;
-    let receipt = run.prepared_receipt()?;
-    if receipt.project_revision() != model.workspace.content.project.revision()
-        || model.veriloga_changed_since_shown_run()
-    {
+    run.prepared_receipt()?;
+    if model.shown_values_out_of_date().is_some() {
         return None;
     }
 

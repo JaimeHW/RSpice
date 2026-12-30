@@ -253,6 +253,26 @@ impl Model {
         self.run_changes(self.simulation.active_run()?.run_id)
     }
 
+    /// Why the values the shown run left on the drawing in front are of
+    /// another circuit, in a sentence; `None` while they hold, whatever
+    /// became of the test. The sheet and the inspector both ask it. A run
+    /// that cannot say what changed is judged by the wiring it was read off.
+    #[must_use]
+    pub fn shown_values_out_of_date(&self) -> Option<String> {
+        let run = self.simulation.active_run()?;
+        let shown = format!("Run {}", run.id);
+        if let Some(changes) = self.shown_run_changes() {
+            return changes
+                .of_the_design()
+                .then(|| changes.sentence(&shown))
+                .flatten();
+        }
+        let read_off = (self.simulation.source.cross_probe)
+            .captured_topology_of(&self.workspace.content.active_view);
+        (read_off != Some(self.schematic.topology_version()))
+            .then(|| format!("{shown} solved an earlier version of this schematic."))
+    }
+
     /// What has changed since `run`, in a sentence that names it; `None`
     /// when nothing has, and where that cannot be said.
     #[must_use]

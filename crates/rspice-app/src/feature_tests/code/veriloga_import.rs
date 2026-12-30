@@ -199,7 +199,8 @@ endmodule
             )
             .unwrap()
         );
-        assert!(app.state.model.veriloga_changed_since_shown_run());
+        let run = app.state.model.simulation.active_run().expect("the run");
+        assert!(app.state.model.veriloga_changed_since(run));
         open_in_design(&mut app.state, &top);
         check(&mut e, expected);
     }

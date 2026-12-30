@@ -813,19 +813,7 @@ pub fn net_panel(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>, name: &str, nets: 
         // The node voltage the active run solved for this net, when it
         // solved one; with none the section is absent.
         if let Some(annotation) = net_operating_point(cx.model, &net_name) {
-            if annotation.current {
-                section_header(ui, "Operating point", None);
-            } else {
-                section_header_explained(
-                    ui,
-                    "Operating point",
-                    "stale, rerun",
-                    &format!(
-                        "Run {} solved an earlier version of this schematic.",
-                        annotation.run_id
-                    ),
-                );
-            }
+            operating_point_header(ui, cx.model, None);
             property_row(
                 ui,
                 "Node voltage",
@@ -1258,10 +1246,19 @@ fn recorded_event_net(
 }
 
 pub(super) struct NetAnnotation {
-    run_id: u64,
     voltage: f64,
     unit: String,
-    current: bool,
+}
+
+/// The header over what the shown run solved for the selection, with `note`
+/// at its end; once the circuit has changed since, it says so instead.
+pub(super) fn operating_point_header(ui: &mut Ui, model: &Model, note: Option<&str>) {
+    match model.shown_values_out_of_date() {
+        None => section_header(ui, "Operating point", note),
+        Some(why) => {
+            section_header_explained(ui, "Operating point", "stale, rerun", &why);
+        }
+    }
 }
 
 /// The engine's name for net `name` at the occurrence being edited: the bare
@@ -1277,12 +1274,11 @@ pub(super) fn net_engine_name(model: &Model, name: &str) -> Option<String> {
         .ok()
 }
 
-/// The selected run's DC node voltage for a net. A run of an earlier
-/// drawing is still read, and says it is stale.
+/// The selected run's DC node voltage for a net, also of a run whose values
+/// are out of date, as [`operating_point_header`] says.
 pub(super) fn net_operating_point(model: &Model, net: &str) -> Option<NetAnnotation> {
     let bare = net_engine_name(model, net)?;
     let wrapped = format!("v({bare})");
-    let current = active_run_matches_design(model);
     model.simulation.active_run().and_then(|run| {
         run.analyses.iter().find_map(|analysis| {
             analysis.dc_op.as_ref().and_then(|op| {
@@ -1293,24 +1289,12 @@ pub(super) fn net_operating_point(model: &Model, net: &str) -> Option<NetAnnotat
                         name == wrapped || name == bare
                     })
                     .map(|value| NetAnnotation {
-                        run_id: run.id,
                         voltage: value.value,
                         unit: value.unit.clone(),
-                        current,
                     })
             })
         })
     })
-}
-
-pub(super) fn active_run_matches_design(model: &Model) -> bool {
-    let Some(run) = model.simulation.active_run() else {
-        return false;
-    };
-    run.prepared_receipt().is_some_and(|receipt| {
-        receipt.project_revision() == model.workspace.content.project.revision()
-    }) && model.result_mapping_is_current()
-        && !model.veriloga_changed_since_shown_run()
 }
 
 pub(super) fn violation_targets_net(violation: &DrcViolation, net: &DesignNet) -> bool {

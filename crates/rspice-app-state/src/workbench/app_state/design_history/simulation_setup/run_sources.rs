@@ -156,16 +156,6 @@ impl Model {
             .map(|source| source.closure_digest())
     }
 
-    /// Whether a Verilog-A source the shown run compiled has been edited
-    /// since: its values are then of another module than the one the drawing
-    /// now instantiates.
-    #[must_use]
-    pub fn veriloga_changed_since_shown_run(&self) -> bool {
-        self.simulation
-            .active_run()
-            .is_some_and(|run| self.veriloga_changed_since(run))
-    }
-
     /// Whether a Verilog-A source `run` compiled has been edited since.
     #[must_use]
     pub fn veriloga_changed_since(&self, run: &crate::state::SimulationRun) -> bool {

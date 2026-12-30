@@ -67,7 +67,7 @@ fn a_module_a_run_compiled_reads_compiled_and_its_values_go_stale_once_it_change
         "the run solved the edited text: {:?}",
         outcome.out_volts
     );
-    assert!(!user.app.state.model.veriloga_changed_since_shown_run());
+    assert!(user.app.state.model.shown_values_out_of_date().is_none());
     let run = user
         .app
         .state
@@ -101,7 +101,7 @@ fn a_module_a_run_compiled_reads_compiled_and_its_values_go_stale_once_it_change
     edit_source(&mut user.app, MODULE);
     user.settle();
     assert!(
-        user.app.state.model.veriloga_changed_since_shown_run(),
+        user.app.state.model.shown_values_out_of_date().is_some(),
         "the run's values are of the module before this edit"
     );
 }
@@ -170,7 +170,9 @@ fn a_default_a_run_compiled_is_the_cells_once_no_dialog_is_open() {
     user.settle();
     let taken = stated_gain(&user, &device.view).expect("the new default");
     assert_eq!(taken.parse::<f64>().ok(), Some(20.0), "{taken}");
-    assert!(!user.app.state.model.veriloga_changed_since_shown_run());
+    let model = &user.app.state.model;
+    let run = model.simulation.active_run().expect("the run is shown");
+    assert!(!model.veriloga_changed_since(run));
     open(&mut user, &device.view);
     assert!(
         matches!(standing(&user), VerilogAModuleStanding::Compiled { .. }),

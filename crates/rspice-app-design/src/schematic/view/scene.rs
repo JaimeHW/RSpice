@@ -11,8 +11,8 @@ use super::{
 };
 use crate::state::bus_notations;
 use crate::state::{
-    CrossProbeIndex, Point, RunChanges, SchematicAnnotationVisibility,
-    SchematicBackAnnotationContent, SchematicNetHighlighting, SheetCatalog, SheetId, Tool,
+    CrossProbeIndex, Point, SchematicAnnotationVisibility, SchematicBackAnnotationContent,
+    SchematicNetHighlighting, SheetCatalog, SheetId, Tool,
 };
 use crate::workbench::app_state::Model;
 use crate::workbench::slots::DesignState;
@@ -1082,22 +1082,14 @@ fn run_map_answers_for_tab(state: &BadgeFacts<'_>) -> bool {
         })
 }
 
-/// Whether the circuit, or a model it uses, changed since the run whose
-/// operating point the canvas shows, as Results and Verify say it; for a run
-/// that cannot say, whether the drawing in front did. Its badges
-/// then stay, dimmed, on the nets the drawing still has, until the next run
-/// replaces them, as Virtuoso and ADS keep their annotations until the
-/// design is simulated again.
+/// Whether the run whose operating point the canvas shows left values of
+/// another circuit on it. Its badges then stay, dimmed, on the nets the
+/// drawing still has, until the next run replaces them, as Virtuoso and ADS
+/// keep their annotations until the design is simulated again.
 fn operating_point_is_stale(model: &Model) -> bool {
     let map = &model.simulation.source.cross_probe;
     let view = &model.workspace.content.active_view;
-    let Some(captured) = map.captured_topology_of(view) else {
-        return false;
-    };
-    model.shown_run_changes().map_or_else(
-        || captured != model.schematic.topology_version(),
-        RunChanges::of_the_design,
-    )
+    map.captured_topology_of(view).is_some() && model.shown_values_out_of_date().is_some()
 }
 
 /// The selected run's transient: the selected analysis when it is one, else
