@@ -335,6 +335,31 @@ pub fn validate_with_task_count(
             ));
         }
     }
+    // A part's row on a source's own value sets that source too.
+    for (dimension_id, part, _) in part_authorities
+        .iter()
+        .filter(|(_, _, parameter)| sets_own_value(parameter))
+    {
+        // Only a source at the top of the deck has a row of its own.
+        let part = part.strip_prefix('/').unwrap_or(part);
+        let set_by_source = source_authorities
+            .iter()
+            .find(|(_, source)| source.eq_ignore_ascii_case(part))
+            .map(|(id, _)| *id);
+        let set_by_supply = || {
+            supply_authorities
+                .iter()
+                .find(|(_, sources)| {
+                    sources
+                        .iter()
+                        .any(|source| source.eq_ignore_ascii_case(part))
+                })
+                .map(|(id, _)| *id)
+        };
+        if let Some(other) = set_by_source.or_else(set_by_supply) {
+            errors.push(source_set_twice(state, dimension_id, part, other));
+        }
+    }
     for (index, (dimension_id, authority)) in source_authorities.iter().enumerate() {
         if source_authorities[..index]
             .iter()
@@ -351,14 +376,7 @@ pub fn validate_with_task_count(
                 .iter()
                 .any(|source| source.eq_ignore_ascii_case(authority))
         }) {
-            errors.push(RunSetError::about(
-                "RUNSET-AUTHORITY-COLLISION",
-                dimension_id,
-                format!(
-                    "The source {authority} is also set by the axis {}; one point cannot give a source two values.",
-                    state.dimension(supply_id).map_or(*supply_id, |axis| axis.name.as_str())
-                ),
-            ));
+            errors.push(source_set_twice(state, dimension_id, authority, supply_id));
         }
     }
 
@@ -499,6 +517,34 @@ pub fn validate_with_task_count(
             task_count,
         },
     }
+}
+
+/// Whether a part's `parameter` is the value its drawing shows, which for a
+/// source is what a source row or a supply row sets.
+fn sets_own_value(parameter: &str) -> bool {
+    parameter.eq_ignore_ascii_case(super::target::PRINCIPAL_VALUE)
+        || parameter.eq_ignore_ascii_case("dc")
+}
+
+/// The refusal of the row `dimension_id`, which sets a `source` the row
+/// `other` sets already.
+fn source_set_twice(
+    state: &RunSetState,
+    dimension_id: &str,
+    source: &str,
+    other: &str,
+) -> RunSetError {
+    RunSetError::about(
+        "RUNSET-AUTHORITY-COLLISION",
+        dimension_id,
+        format!(
+            "The source {source} is also set by the axis {}; one point cannot give a source two \
+             values.",
+            state
+                .dimension(other)
+                .map_or(other, |axis| axis.name.as_str())
+        ),
+    )
 }
 
 /// What stops the corners from running, each refusal about its corner and

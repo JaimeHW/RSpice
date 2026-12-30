@@ -4,6 +4,7 @@ use super::*;
 use crate::analysis_kind::AnalysisKind;
 use crate::analysis_run_at::AnalysisRunAt;
 use crate::corner_config::CornerBaseAnalysis;
+use rspice_vocabulary::hierarchy_path::InstancePath;
 use rspice_vocabulary::product::ModelSections;
 
 /// The sections a point reads that names `section` of the fixture's model
@@ -767,6 +768,56 @@ fn absolute_source_and_supply_axes_cannot_own_the_same_source() {
         error.id == "RUNSET-AUTHORITY-COLLISION"
             && error.dimension_id.as_deref() == Some("dimension-source-vdd")
     }));
+}
+
+/// A part's row on a source's own value sets that source as a source row or
+/// a supply row does, so the two cannot both be on. Another of its numbers,
+/// or a part inside a block, is not that source's value.
+#[test]
+fn a_part_row_cannot_set_a_source_another_row_sets() {
+    let collides = |part: &str, parameter: &str, other: AxisTarget| {
+        let mut state = RunSetState::pvt_fixture_off();
+        let kind = other.kind();
+        let mut axis = RunSetDimension::new("dimension-other", kind, &["0.8", "1.2"]);
+        axis.name = "Rail".to_owned();
+        axis.target = other;
+        state
+            .dimensions
+            .retain(|dimension| dimension.kind() != kind);
+        state.dimensions.push(axis);
+        let mut swept = RunSetDimension::new(
+            "dimension-part",
+            RunSetDimensionKind::InstanceParameter,
+            &["1", "2"],
+        );
+        swept.target = AxisTarget::InstanceParameter {
+            part: Some(InstancePath::parse(part).expect("a path")),
+            parameter: parameter.to_owned(),
+        };
+        state.dimensions.push(swept);
+        validate(&state, 1)
+            .errors
+            .into_iter()
+            .filter(|error| error.id == "RUNSET-AUTHORITY-COLLISION")
+            .map(|error| (error.dimension_id.unwrap_or_default(), error.message))
+            .collect::<Vec<_>>()
+    };
+    let refused = [(
+        "dimension-part".to_owned(),
+        "The source V1 is also set by the axis Rail; one point cannot give a source two values."
+            .to_owned(),
+    )];
+    let source = || AxisTarget::Source {
+        name: Some("v1".to_owned()),
+    };
+    let supply = || AxisTarget::Supply {
+        sources: vec!["V2".to_owned(), "V1".to_owned()],
+    };
+    assert_eq!(collides("/V1", "value", source()), refused);
+    assert_eq!(collides("/V1", "value", supply()), refused);
+    assert_eq!(collides("/V1", "ac", source()), []);
+    assert_eq!(collides("/X1/V1", "value", source()), []);
+    assert_eq!(collides("/V3", "value", supply()), []);
 }
 
 #[test]
