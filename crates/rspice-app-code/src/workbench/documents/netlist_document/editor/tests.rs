@@ -860,10 +860,10 @@ fn an_instance_with_the_wrong_number_of_nodes_is_marked_at_its_line() {
         panic!("{marked:?}");
     };
     assert!(
-        inside.contains("'Xin' connects 1 node(s)") && inside.contains("3 port(s): IN OUT VDD"),
+        inside.contains("'Xin' connects 1 node but") && inside.contains("3 ports: IN OUT VDD"),
         "{inside}"
     );
-    assert!(top.contains("'X1' connects 2 node(s)"), "{top}");
+    assert!(top.contains("'X1' connects 2 nodes"), "{top}");
 }
 
 /// Every card that does not read is marked at once, with the names the other

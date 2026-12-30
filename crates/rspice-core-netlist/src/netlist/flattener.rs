@@ -329,6 +329,12 @@ pub(super) fn validate_subcircuit_port_bindings(
     Ok(())
 }
 
+/// `count` of a thing whose name is `one`: "1 node", "3 nodes".
+fn counted(count: usize, one: &str) -> String {
+    let more = if count == 1 { "" } else { "s" };
+    format!("{count} {one}{more}")
+}
+
 /// Why the instance `instance` of `subcircuit`, invoked as `invoked`, is
 /// refused for connecting `count` nodes.
 fn connection_count_refusal(
@@ -346,15 +352,23 @@ fn connection_count_refusal(
             .map(|(port, _)| port.as_str())
             .collect::<Vec<_>>();
         format!(
-            ", and {} optional port(s): {}",
-            names.len(),
+            ", and {}: {}",
+            counted(names.len(), "optional port"),
             names.join(" ")
         )
     };
+    let declared = if subcircuit.ports.is_empty() {
+        "no ports".to_owned()
+    } else {
+        format!(
+            "{}: {}",
+            counted(subcircuit.ports.len(), "port"),
+            subcircuit.ports.join(" ")
+        )
+    };
     format!(
-        "Subcircuit instance '{instance}' connects {count} node(s) but '{invoked}' declares {} port(s): {}{optional}",
-        subcircuit.ports.len(),
-        subcircuit.ports.join(" ")
+        "Subcircuit instance '{instance}' connects {} but '{invoked}' declares {declared}{optional}",
+        counted(count, "node")
     )
 }
 
@@ -7658,7 +7672,7 @@ mod tests {
                 "wrong pin count\n.subckt rr a b\nR1 a b 1k\n.ends\nV1 1 0 1\nX1 1 0 2 rr\n\
                  R2 2 0 1k\n.op\n.end\n",
                 6,
-                "connects 3 node(s)",
+                "connects 3 nodes but 'rr' declares 2 ports: A B",
             ),
         ] {
             let netlist = Netlist::parse(deck).expect("deck parses");

@@ -43,8 +43,8 @@ fn too_few_connections_is_an_error() {
          .ends\n\
          .end\n",
     );
-    assert!(err.contains("connects 1 node(s)"), "got: {err}");
-    assert!(err.contains("declares 2 port(s)"), "got: {err}");
+    assert!(err.contains("connects 1 node but"), "got: {err}");
+    assert!(err.contains("declares 2 ports"), "got: {err}");
     assert!(err.to_lowercase().contains("cell"), "got: {err}");
 }
 
@@ -59,8 +59,8 @@ fn too_many_connections_is_an_error() {
          .ends\n\
          .end\n",
     );
-    assert!(err.contains("connects 3 node(s)"), "got: {err}");
-    assert!(err.contains("declares 2 port(s)"), "got: {err}");
+    assert!(err.contains("connects 3 nodes"), "got: {err}");
+    assert!(err.contains("declares 2 ports"), "got: {err}");
 }
 
 #[test]

@@ -723,7 +723,7 @@ fn a_refusal_names_what_a_branch_declares_as_the_deck_does() {
         (".model DD D(is={NOSUCH})\nD1 p n DD\n", "model 'rr::DD'"),
         (
             ".subckt leaf a b\nR1 a b 1k\n.ends\nX1 p leaf\n",
-            "'rr.leaf' declares 2 port(s)",
+            "'rr.leaf' declares 2 ports",
         ),
         (
             ".subckt leaf a b K={NOSUCH}\nR1 a b {K}\n.ends\nX1 p n leaf\n",

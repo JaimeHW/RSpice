@@ -188,7 +188,7 @@ fn parenthesized_actual_nodes_do_not_bypass_strict_subcircuit_arity() {
         .expect_err("two actual nodes cannot bind a three-port subcircuit")
         .to_string();
     assert!(
-        error.contains("connects 2 node(s)") && error.contains("declares 3 port(s)"),
+        error.contains("connects 2 nodes") && error.contains("declares 3 ports"),
         "strict arity returned the wrong diagnostic: {error}"
     );
 }

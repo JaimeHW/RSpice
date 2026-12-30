@@ -14170,7 +14170,9 @@ mod tests {
             .expect_err("five nodes is more than two ports and two optional ports")
             .to_string();
         assert!(
-            error.contains("connects 5 node(s) but 'Gate' declares 2 port(s): A Y, and 2 optional port(s): DPWR DGND"),
+            error.contains(
+                "connects 5 nodes but 'Gate' declares 2 ports: A Y, and 2 optional ports: DPWR DGND"
+            ),
             "{error}"
         );
     }
