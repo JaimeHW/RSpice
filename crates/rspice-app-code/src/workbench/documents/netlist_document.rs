@@ -1371,6 +1371,8 @@ pub struct NetlistDocumentState {
     /// Where the completion popover was typed up or asked for, until the
     /// caret leaves it.
     completion_wanted: Option<completion::WantedAt>,
+    /// The deck's names the popover last offered, until the next frame.
+    completion_definitions: Option<completion::DefinitionRows>,
     /// Selected completion row.
     pub completion_index: usize,
     /// Harvested `.model` and `.subckt` symbols.

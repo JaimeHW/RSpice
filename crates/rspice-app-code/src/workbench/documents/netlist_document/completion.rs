@@ -98,6 +98,113 @@ struct Offered {
     before: Vec<Candidate>,
     names: Option<NameRows>,
     after: Vec<Candidate>,
+    /// The models, subcircuits, functions and parameters, last.
+    definitions: Option<DefinitionRows>,
+}
+
+/// The models, subcircuits, functions and parameters the caret's scope sees
+/// that start with the letters typed. They are found once for each word,
+/// scope and index of the deck, and a row is made when it shows, so a
+/// library of a hundred thousand models costs a frame no more than a small
+/// one.
+#[derive(Debug, Clone)]
+pub(super) struct DefinitionRows {
+    project: std::sync::Arc<super::language::NetlistProjectIndex>,
+    scope: usize,
+    /// The letters typed, in lower case.
+    lower: String,
+    /// The definitions, by their positions in the deck's symbols.
+    found: std::sync::Arc<[usize]>,
+    messages: MessageCatalog,
+}
+
+impl DefinitionRows {
+    /// The rows for the names that start with `lower`, less that name
+    /// itself: `kept` when they were found already.
+    fn starting(
+        state: &NetlistDocumentState,
+        lower: &str,
+        kept: Option<Self>,
+        messages: MessageCatalog,
+    ) -> Option<Self> {
+        let project = state.project_index.last_built()?;
+        let scope = project.scope_at(state.front.include(), state.cursor_line + 1);
+        if let Some(kept) = kept
+            && std::sync::Arc::ptr_eq(&kept.project, &project)
+            && kept.scope == scope
+            && kept.lower == lower
+        {
+            return Some(Self { messages, ..kept });
+        }
+        let deck = project.deck();
+        let mut seen = std::collections::HashSet::new();
+        let mut found = deck
+            .definitions_starting(
+                &[
+                    DeckSymbolKind::Subcircuit,
+                    DeckSymbolKind::Model,
+                    DeckSymbolKind::Function,
+                ],
+                scope,
+                lower,
+            )
+            .into_iter()
+            .filter(|symbol| {
+                let name = symbol.name().to_ascii_lowercase();
+                name != lower && seen.insert((symbol.kind(), name))
+            })
+            .map(|symbol| symbol.id())
+            .collect::<Vec<_>>();
+        // The parameters a scope sees: a subcircuit's own and its formals
+        // inside it.
+        found.extend(
+            deck.parameters_visible_in(scope, lower)
+                .into_iter()
+                .filter(|parameter| {
+                    deck.symbol(*parameter)
+                        .is_some_and(|parameter| !parameter.name().eq_ignore_ascii_case(lower))
+                }),
+        );
+        Some(Self {
+            project,
+            scope,
+            lower: lower.to_owned(),
+            found: found.into(),
+            messages,
+        })
+    }
+
+    fn row(&self, row: usize) -> Option<Candidate> {
+        let symbol = self.project.deck().symbol(*self.found.get(row)?)?;
+        if symbol.kind() == DeckSymbolKind::Parameter {
+            let name = symbol.name().into_owned();
+            return Some(Candidate {
+                kind: self.messages.text(MessageId::NetlistCompletionParameter),
+                label: name.clone(),
+                detail: symbol.detail().into_owned(),
+                doc: self.messages.format(
+                    MessageId::NetlistCompletionParameterNote,
+                    &[("name", &name)],
+                ),
+                insert: name,
+            });
+        }
+        self.project
+            .completion_entry(&symbol, self.messages)
+            .map(|entry| Candidate::from(&entry))
+    }
+}
+
+impl From<&SymbolEntry> for Candidate {
+    fn from(symbol: &SymbolEntry) -> Self {
+        Self {
+            kind: symbol.kind.to_owned(),
+            label: symbol.name.clone(),
+            detail: symbol.detail.clone(),
+            doc: symbol.doc.clone(),
+            insert: symbol.name.clone(),
+        }
+    }
 }
 
 /// The nodes offered on a pin or in a voltage, or the devices whose current
@@ -227,14 +334,17 @@ impl Offered {
     }
 
     fn len(&self) -> usize {
-        self.before.len() + self.names.as_ref().map_or(0, NameRows::len) + self.after.len()
+        self.before.len()
+            + self.names.as_ref().map_or(0, NameRows::len)
+            + self.after.len()
+            + self.definitions.as_ref().map_or(0, |rows| rows.found.len())
     }
 
     fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
-    /// The row at `row`, made for a node or a device.
+    /// The row at `row`, made for a name of the deck.
     fn row(&self, row: usize) -> Option<std::borrow::Cow<'_, Candidate>> {
         if let Some(candidate) = self.before.get(row) {
             return Some(std::borrow::Cow::Borrowed(candidate));
@@ -244,7 +354,14 @@ impl Offered {
         if row < names {
             return self.names.as_ref()?.row(row).map(std::borrow::Cow::Owned);
         }
-        self.after.get(row - names).map(std::borrow::Cow::Borrowed)
+        let row = row - names;
+        if let Some(candidate) = self.after.get(row) {
+            return Some(std::borrow::Cow::Borrowed(candidate));
+        }
+        self.definitions
+            .as_ref()?
+            .row(row - self.after.len())
+            .map(std::borrow::Cow::Owned)
     }
 }
 
@@ -459,6 +576,7 @@ pub fn show(
 ) -> Option<(std::ops::Range<usize>, String)> {
     let was_open = std::mem::take(&mut state.completion_open);
     let before = state.completion_wanted.take();
+    let kept = state.completion_definitions.take();
     let opens = keys.asked || (keys.typed && anchor.changed);
     if keys.dismiss || state.shown_language_off() || !(before.is_some() || opens) {
         return None;
@@ -533,8 +651,12 @@ pub fn show(
         pins,
         site,
         parameters,
+        kept,
         messages,
     );
+    state
+        .completion_definitions
+        .clone_from(&candidates.definitions);
     if candidates.is_empty() {
         return None;
     }
@@ -830,7 +952,8 @@ fn spectre_pin_help(
     let project = state.project_index.last_built()?;
     let scope = project.scope_at(state.front.include(), state.cursor_line + 1);
     let masters = project
-        .defined_in_reach(scope, &[DeckSymbolKind::Subcircuit])
+        .deck()
+        .definitions_starting(&[DeckSymbolKind::Subcircuit], scope, &master)
         .into_iter()
         .filter(|subcircuit| *subcircuit.name() == *master)
         .collect::<Vec<_>>();
@@ -868,26 +991,27 @@ fn pin_help(
     if letter.eq_ignore_ascii_case(&'x') {
         let project = state.project_index.last_built()?;
         let scope = project.scope_at(state.front.include(), state.cursor_line + 1);
-        let subcircuits =
-            project.defined_in_reach(scope, &[rspice_core::netlist::DeckSymbolKind::Subcircuit]);
+        let subcircuits = |starting: &str| {
+            let kinds = &[DeckSymbolKind::Subcircuit];
+            project.deck().definitions_starting(kinds, scope, starting)
+        };
         let line_end = buffer[start..]
             .find('\n')
             .map_or(buffer.len(), |at| start + at);
         let rest = after();
-        let words = card_words(&buffer[head_at..line_end], kind)
+        let mut masters = card_words(&buffer[head_at..line_end], kind)
             .chain(card_words(&rest, kind))
             .skip(1)
-            .collect::<Vec<_>>();
-        let named = subcircuits
-            .iter()
-            .filter(|subcircuit| {
-                words
-                    .iter()
-                    .any(|word| word.eq_ignore_ascii_case(&subcircuit.name()))
+            .flat_map(|word| {
+                let named = subcircuits(word).into_iter();
+                named.filter(move |subcircuit| subcircuit.name().eq_ignore_ascii_case(word))
             })
-            .copied()
             .collect::<Vec<_>>();
-        let masters = if named.is_empty() { subcircuits } else { named };
+        masters.sort_by_key(|subcircuit| subcircuit.id());
+        masters.dedup_by_key(|subcircuit| subcircuit.id());
+        if masters.is_empty() {
+            masters = subcircuits("");
+        }
         return port_help(&project, head, &masters, written);
     }
     let terminals = device_terminals(letter)
@@ -1137,10 +1261,10 @@ fn parameter_site(
     let names_a_model = || {
         state.project_index.last_built().is_some_and(|project| {
             let scope = project.scope_at(state.front.include(), state.cursor_line + 1);
-            let models =
-                project.defined_in_reach(scope, &[rspice_core::netlist::DeckSymbolKind::Model]);
             words[1..].iter().any(|word| {
-                models
+                project
+                    .deck()
+                    .definitions_starting(&[DeckSymbolKind::Model], scope, word)
                     .iter()
                     .any(|model| model.name().eq_ignore_ascii_case(word))
             })
@@ -1394,6 +1518,7 @@ fn collect_candidates(
     pins: Option<PinHelp>,
     site: Option<NameSite>,
     parameters: Option<ParameterSite>,
+    kept: Option<DefinitionRows>,
     messages: MessageCatalog,
 ) -> Offered {
     let lower = token.to_ascii_lowercase();
@@ -1469,6 +1594,7 @@ fn collect_candidates(
             before,
             names,
             after: out,
+            definitions: None,
         };
     }
 
@@ -1478,6 +1604,7 @@ fn collect_candidates(
                 before,
                 names,
                 after: out,
+                definitions: None,
             };
         }
         // An analysis is offered by the spelling being typed, the usual one
@@ -1514,6 +1641,7 @@ fn collect_candidates(
             before,
             names,
             after: out,
+            definitions: None,
         };
     }
 
@@ -1523,64 +1651,25 @@ fn collect_candidates(
             before,
             names,
             after: out,
+            definitions: None,
         };
     }
-    let project = state.project_index.last_built();
-    // The models, subcircuits and functions the caret's scope sees; the
-    // last parse's harvest stands in while the deck has no index yet.
-    let project_symbols = project
-        .as_ref()
-        .map(|index| {
-            let scope = index.scope_at(state.front.include(), state.cursor_line + 1);
-            index.completion_symbols_in(messages, scope)
-        })
-        .unwrap_or_default();
-    let harvested = if project.is_some() {
-        &[][..]
-    } else {
-        state.symbols.as_slice()
-    };
-    let mut seen = std::collections::HashSet::new();
-    for symbol in harvested.iter().chain(&project_symbols) {
-        let name_lower = symbol.name.to_ascii_lowercase();
-        if name_lower.starts_with(&lower)
-            && name_lower != lower
-            && seen.insert((symbol.kind, name_lower))
-        {
-            out.push(Candidate {
-                kind: symbol.kind.to_owned(),
-                label: symbol.name.clone(),
-                detail: symbol.detail.clone(),
-                doc: symbol.doc.clone(),
-                insert: symbol.name.clone(),
-            });
-        }
-    }
-    // Parameter names complete inside `{expressions}` and values: the ones
-    // the caret's scope sees, a subcircuit's own and its formals inside it.
-    let parameters = project
-        .as_ref()
-        .map(|index| index.parameters_visible_at(state.front.include(), state.cursor_line + 1));
-    for parameter in parameters.into_iter().flatten() {
-        let name = parameter.name();
-        let name_lower = name.to_ascii_lowercase();
-        if name_lower.starts_with(&lower) && name_lower != lower {
-            out.push(Candidate {
-                kind: messages.text(MessageId::NetlistCompletionParameter),
-                label: name.to_string(),
-                detail: parameter.detail().into_owned(),
-                doc: messages.format(
-                    MessageId::NetlistCompletionParameterNote,
-                    &[("name", &name)],
-                ),
-                insert: name.into_owned(),
-            });
+    // The last parse's harvest stands in while the deck has no index yet.
+    let definitions = DefinitionRows::starting(state, &lower, kept, messages);
+    if definitions.is_none() {
+        let mut seen = std::collections::HashSet::new();
+        for symbol in &state.symbols {
+            let name = symbol.name.to_ascii_lowercase();
+            if name.starts_with(&lower) && name != lower && seen.insert((symbol.kind, name)) {
+                out.push(Candidate::from(symbol));
+            }
         }
     }
     Offered {
         before,
         names,
         after: out,
+        definitions,
     }
 }
 
@@ -1921,6 +2010,7 @@ mod tests {
             pins,
             site,
             parameters,
+            None,
             english(),
         ))
     }
@@ -2143,6 +2233,32 @@ mod tests {
         assert_eq!(help("m1 (sig ", ") nch"), None);
     }
 
+    /// The deck's names a word starts are found once: the rows of the frame
+    /// before stand until the word, the scope or the deck's index changes.
+    #[test]
+    fn the_names_a_word_starts_are_found_once_for_each_word() {
+        const DECK: &str = "amp test\n.include \"models/resistor.inc\"\n.model nch nmos\n\
+            .param nfin=2\n.subckt amp a b\n.param nloc=1\nR1 a b 1k\n.ends\nR2 a 0 1k\n";
+        let mut state = deck_state_of(DECK);
+        let labels = |rows: &DefinitionRows| {
+            (0..rows.found.len())
+                .filter_map(|row| rows.row(row))
+                .map(|row| row.label)
+                .collect::<Vec<_>>()
+        };
+        let first = DefinitionRows::starting(&state, "n", None, english()).expect("an index");
+        assert_eq!(labels(&first), ["nch", "nfin"]);
+        let again =
+            DefinitionRows::starting(&state, "n", Some(first.clone()), english()).expect("again");
+        assert!(std::sync::Arc::ptr_eq(&first.found, &again.found));
+        let longer =
+            DefinitionRows::starting(&state, "nf", Some(first.clone()), english()).expect("longer");
+        assert_eq!(labels(&longer), ["nfin"]);
+        state.cursor_line = 6;
+        let inside = DefinitionRows::starting(&state, "n", Some(first), english()).expect("inside");
+        assert_eq!(labels(&inside), ["nch", "nloc", "nfin"]);
+    }
+
     /// The nodes a pin offers, found by a search of the index's names, are
     /// those a reading of every node of the deck finds: written in the
     /// caret's scope, global or ground, starting with the token in any case,
@@ -2314,6 +2430,7 @@ mod tests {
             Some(help),
             None,
             None,
+            None,
             english(),
         ));
         rows.first().map(|row| row.doc.clone())
@@ -2454,6 +2571,7 @@ mod tests {
             pins,
             None,
             parameters,
+            None,
             english(),
         ))
     }

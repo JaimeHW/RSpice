@@ -1327,25 +1327,6 @@ impl NetlistProjectIndex {
             .is_some_and(|file| self.deck.reads_spectre(file, line))
     }
 
-    /// The definitions of `kinds` a reader in `scope` sees: those written in
-    /// it and in each scope enclosing it.
-    pub(crate) fn defined_in_reach(
-        &self,
-        scope: usize,
-        kinds: &[DeckSymbolKind],
-    ) -> Vec<DeckSymbol<'_>> {
-        let reach = self.deck.scope_chain(scope).collect::<Vec<_>>();
-        let wanted = |symbol: &DeckSymbol<'_>| {
-            kinds.contains(&symbol.kind()) && reach.contains(&symbol.scope())
-        };
-        // A deck's devices are read only when they are asked for.
-        if kinds.contains(&DeckSymbolKind::Instance) {
-            self.deck.symbols().filter(wanted).collect()
-        } else {
-            self.deck.definitions().filter(wanted).collect()
-        }
-    }
-
     /// The ports of the subcircuit `symbol`, in order.
     pub(crate) fn ports_of<'a>(&'a self, symbol: &DeckSymbol<'_>) -> Vec<Cow<'a, str>> {
         symbol
@@ -1354,42 +1335,27 @@ impl NetlistProjectIndex {
             .map_or_else(Vec::new, |scope| scope.ports())
     }
 
-    /// The subcircuits, models and functions a reader in `scope` sees, for
-    /// completion, each name once.
-    pub(crate) fn completion_symbols_in(
+    /// The subcircuit, model or function `symbol` as completion lists it.
+    pub(crate) fn completion_entry(
         &self,
+        symbol: &DeckSymbol<'_>,
         messages: MessageCatalog,
-        scope: usize,
-    ) -> Vec<super::completion::SymbolEntry> {
-        let mut seen = HashSet::new();
-        self.defined_in_reach(
-            scope,
-            &[
-                DeckSymbolKind::Subcircuit,
-                DeckSymbolKind::Model,
-                DeckSymbolKind::Function,
-            ],
-        )
-        .into_iter()
-        .filter(|symbol| seen.insert((symbol.kind(), symbol.name().to_ascii_lowercase())))
-        .filter_map(|symbol| {
-            let kind = ProjectSymbolKind::of(symbol.kind())?;
-            let definition = symbol.location();
-            Some(super::completion::SymbolEntry {
-                name: symbol.name().into_owned(),
-                kind: kind.label(),
-                detail: symbol.detail().into_owned(),
-                doc: messages.format(
-                    MessageId::NetlistDefinedIn,
-                    &[
-                        ("kind", kind.label()),
-                        ("file", &self.file_name(definition.file, messages)),
-                        ("line", &definition.line.to_string()),
-                    ],
-                ),
-            })
+    ) -> Option<super::completion::SymbolEntry> {
+        let kind = ProjectSymbolKind::of(symbol.kind())?;
+        let definition = symbol.location();
+        Some(super::completion::SymbolEntry {
+            name: symbol.name().into_owned(),
+            kind: kind.label(),
+            detail: symbol.detail().into_owned(),
+            doc: messages.format(
+                MessageId::NetlistDefinedIn,
+                &[
+                    ("kind", kind.label()),
+                    ("file", &self.file_name(definition.file, messages)),
+                    ("line", &definition.line.to_string()),
+                ],
+            ),
         })
-        .collect()
     }
 }
 
