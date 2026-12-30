@@ -155,6 +155,40 @@ fn what_two_people_moved_stays_with_the_wires_on_it() {
 }
 
 #[test]
+fn each_takes_back_the_own_move_of_a_part_beside_the_other() {
+    let mut drawing = Schematic::default();
+    let (left, right) = (place(&mut drawing, 0), place(&mut drawing, 200));
+    shift(&mut drawing, right, 100);
+    let (from, to) = (
+        pins(part(&drawing, left))[1],
+        pins(part(&drawing, right))[0],
+    );
+    // One wire with a bend is two to the drawing.
+    let bend = Point::new(to.x, from.y);
+    drawing.begin_operation("wire");
+    let first = drawing.add_wire(vec![from, bend]).expect("a wire");
+    let second = drawing.add_wire(vec![bend, to]).expect("a wire");
+    drawing.rebuild_connections();
+    drawing.end_operation();
+    let stood = part(&drawing, left).pos;
+    shift(&mut drawing, left, -40);
+    another(&mut drawing, |theirs| shift(theirs, right, 60));
+    let theirs = part(&drawing, right).pos;
+
+    let undone = drawing.undo().expect("a step");
+    assert!(undone.kept.is_empty());
+    assert_eq!(part(&drawing, left).pos, stood);
+    assert_eq!(part(&drawing, right).pos, theirs);
+    let points = |id| {
+        let wires = &drawing.document().wires;
+        let wire = wires.iter().find(|wire| wire.id == id).expect("the wire");
+        wire.points.clone()
+    };
+    assert_eq!(points(first), [from, bend]);
+    assert_eq!(points(second).first(), Some(&bend));
+}
+
+#[test]
 fn a_wire_that_stays_keeps_its_dot() {
     let mut drawing = Schematic::default();
     let wire_with_dots = |drawing: &mut Schematic, points| {

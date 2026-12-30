@@ -6,8 +6,9 @@
 //! to date: as if what others did had been there all along.
 //!
 //! An object that somebody else changed after the step stays as they left it.
-//! With it stays what the step did to the wires and parts on it: otherwise
-//! the part would stand in its new place and its wires in the old one.
+//! With it stays what the step did to the wires and parts on it that would come
+//! off: otherwise the part would stand in its new place and its wires in the old
+//! one.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -16,6 +17,7 @@ use super::SchematicSnapshot;
 use crate::fast_hash::FastSet;
 use crate::schematic::change::object::{Lists, Reach};
 use crate::schematic::change::{Change, DrawnObject, ObjectChange, Placed};
+use crate::schematic::wire::Wire;
 
 /// The changes of others, in their order. The steps of the history lie
 /// between them: a step remembers how many there were when its drawing was
@@ -150,6 +152,8 @@ fn keep_together(
     if leaving.is_empty() {
         return Change::default();
     }
+    // The same as the step would leave it.
+    let then = Lists::from(&*drawing).find(&leaving.keys().copied().collect());
     let mut kept: Vec<(u64, DrawnObject)> = Vec::new();
     let mut waiting: Vec<(u64, DrawnObject)> = Lists::from(current)
         .find(&placed)
@@ -177,8 +181,10 @@ fn keep_together(
                 let dot = matches!(object, DrawnObject::Junction(_));
                 of_both || held.contains(leaves) || (marked && dot)
             })
-            .filter(|(_, leaves)| {
-                reach.meets(&Reach::of(leaves)) || recorded_together(current, &object, leaves)
+            .filter(|(leaves, now)| {
+                let then = then.get(leaves);
+                reach.comes_off(&Reach::of(now), then.map(Reach::of).as_ref())
+                    || comes_off_the_record(current, &object, now, then)
             })
             .map(|(id, _)| *id)
             .collect();
@@ -191,7 +197,6 @@ fn keep_together(
             }
         }
     }
-    let then = Lists::from(&*drawing).find(&kept.iter().map(|(id, _)| *id).collect());
     let changes = (kept.iter())
         .map(|(id, object)| {
             let before = then.get(id).map(|object| Placed {
@@ -214,12 +219,26 @@ fn keep_together(
 }
 
 /// Whether the drawing's records have one of the two, a wire, end on the
-/// other, a part: they know the pins of a symbol that only its library has.
-fn recorded_together(drawing: &SchematicSnapshot, one: &DrawnObject, other: &DrawnObject) -> bool {
-    let (wire, part) = match (one, other) {
+/// other, a part, and it no longer does once the step leaves `leaves` as
+/// `then`. The records know the pins of a symbol that only its library has.
+fn comes_off_the_record(
+    drawing: &SchematicSnapshot,
+    stays: &DrawnObject,
+    leaves: &DrawnObject,
+    then: Option<&DrawnObject>,
+) -> bool {
+    let (wire, part) = match (stays, leaves) {
         (DrawnObject::Wire(wire), DrawnObject::Component(part))
-        | (DrawnObject::Component(part), DrawnObject::Wire(wire)) => (wire.id, part.id),
+        | (DrawnObject::Component(part), DrawnObject::Wire(wire)) => (wire, part),
         _ => return false,
     };
-    (drawing.connections.iter()).any(|record| record.wire_id == wire && record.component_id == part)
+    (drawing.connections.iter())
+        .filter(|record| record.wire_id == wire.id && record.component_id == part.id)
+        .any(|record| {
+            let end = |wire: &Wire| match record.point_index {
+                0 => wire.start(),
+                _ => wire.end(),
+            };
+            !matches!(then, Some(DrawnObject::Wire(then)) if end(then) == end(wire))
+        })
 }

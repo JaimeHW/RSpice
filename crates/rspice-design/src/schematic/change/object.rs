@@ -306,8 +306,16 @@ impl<'a> Reach<'a> {
             })
     }
 
-    pub fn meets(&self, other: &Reach<'_>) -> bool {
-        self.points.iter().any(|&point| other.holds(point))
-            || other.points.iter().any(|&point| self.holds(point))
+    fn meets_at(&self, other: &Reach<'_>, point: Point) -> bool {
+        (self.points.contains(&point) && other.holds(point))
+            || (other.points.contains(&point) && self.holds(point))
+    }
+
+    /// Whether this meets the other as it is `now` anywhere that it would not
+    /// meet it `then`.
+    pub fn comes_off(&self, now: &Reach<'_>, then: Option<&Reach<'_>>) -> bool {
+        (self.points.iter().chain(&now.points)).any(|&point| {
+            self.meets_at(now, point) && !then.is_some_and(|then| self.meets_at(then, point))
+        })
     }
 }
