@@ -304,8 +304,8 @@ fn room_for_tag(size: Vec2, bounds: Rect, area: Rect, tags: &[Rect]) -> Rect {
             return tag;
         }
     }
-    // The outline fills the canvas.
-    let corner = pos2(left, above).clamp(area.min, area.max - size);
+    // The outline fills the canvas, or the canvas is smaller than the tag.
+    let corner = pos2(left, above).min(area.max - size).max(area.min);
     Rect::from_min_size(corner, size)
 }
 
@@ -347,4 +347,17 @@ fn tell(ui: &Ui, area: Rect, people: &[LivePerson]) {
         node.set_role(egui::accesskit::Role::Status);
         node.set_label(says.join(". "));
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tag_that_is_wider_than_the_canvas_starts_at_its_edge() {
+        let canvas = Rect::from_min_size(pos2(40.0, 60.0), vec2(90.0, 12.0));
+        let part = Rect::from_min_size(pos2(70.0, 62.0), vec2(20.0, 8.0));
+        let tag = room_for_tag(vec2(180.0, TAG_HEIGHT), part, canvas, &[]);
+        assert_eq!(tag.min, canvas.min);
+    }
 }
