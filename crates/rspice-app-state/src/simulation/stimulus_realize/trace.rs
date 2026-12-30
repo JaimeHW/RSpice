@@ -70,6 +70,12 @@ const MAX_MERGED_BREAKPOINTS: usize = 2_000;
 /// table from turning one column into the whole window's work.
 const COLUMN_BREAKPOINTS: usize = 64;
 
+/// How many cycles of the fastest of several tones a column is measured over
+/// from its start, and how many more spread over the rest of it. Tones beat,
+/// so one cycle does not speak for the next: a beat shorter than the first
+/// run lies wholly in it, and a longer one is met at the others.
+const BEAT_CYCLES: usize = 12;
+
 /// How finely a column is swept between its breakpoints. A sine measured this
 /// way reports a peak within a tenth of a percent of the true one, and the
 /// piecewise-linear families take their extremes at the corners regardless.
@@ -354,6 +360,8 @@ fn curve(
 /// delay, the last period of a bounded `PULSE` train, the modulation of an `AM`
 /// carrier — the column reports the period starting at its own time, so a band
 /// can lead a transition by at most one period, and never understates one.
+///
+/// Three kinds do not say everything in one period: see [`stretches`].
 fn envelope(
     source: &PreparedSourceSpec<'_>,
     shape: &SourceSpec,
@@ -371,15 +379,22 @@ fn envelope(
             // A column is measured over one whole cycle: a column narrower
             // than the cycle would miss the peak in some columns and not in
             // others, and the band's edge would be notched where it missed.
-            let (from, to) = match period {
-                Some(period) if period < to - from => (from, from + period),
-                Some(period) if period > pitch => (
+            let (minimum, maximum) = match period {
+                Some(period) if period > pitch => extremes(
+                    source,
+                    shape,
+                    timing,
                     (time - period * 0.5).max(window.start),
                     (time + period * 0.5).min(window.stop),
                 ),
-                _ => (from, to),
+                _ => stretches(shape, timing, period, from, to)
+                    .into_iter()
+                    .map(|(from, to)| extremes(source, shape, timing, from, to))
+                    .fold(
+                        (f64::INFINITY, f64::NEG_INFINITY),
+                        |(low, high), (minimum, maximum)| (low.min(minimum), high.max(maximum)),
+                    ),
             };
-            let (minimum, maximum) = extremes(source, shape, timing, from, to);
             EnvelopeColumn {
                 time,
                 minimum,
@@ -395,6 +410,60 @@ fn envelope(
         cycles: period
             .map(|period| (window.stop - window.start) / period)
             .filter(|cycles| *cycles >= 1.0),
+    }
+}
+
+/// The parts of a column that together take every value the column does.
+///
+/// One period from its start, for a waveform that has one. Tones beat, so
+/// they are read over many cycles. A train of exponentials can pause between
+/// bursts, so it is read from the first pulse in the column. Random bits have
+/// no period worth reading; twice the length of their register always holds a
+/// bit of each level.
+fn stretches(
+    shape: &SourceSpec,
+    timing: PreviewTiming,
+    period: Option<f64>,
+    from: f64,
+    to: f64,
+) -> Vec<(f64, f64)> {
+    let width = to - from;
+    match (shape, period) {
+        (SourceSpec::Prbs(source), _) => {
+            let clock = source.timing();
+            let bits = f64::from(2 * source.register_length());
+            let run = bits * clock.bit_period + clock.rise.max(clock.fall);
+            vec![(from, to.min(from + run))]
+        }
+        (SourceSpec::MultiTone(_), Some(period)) if BEAT_CYCLES as f64 * period < width => {
+            let golden = (5.0_f64.sqrt() - 1.0) / 2.0;
+            let spread = |index: usize| {
+                let start = from + (width - period) * (index as f64 * golden).fract();
+                (start, start + period)
+            };
+            let in_a_row = |index: usize| {
+                let start = from + period * index as f64;
+                (start, start + period)
+            };
+            let row = (0..BEAT_CYCLES).map(in_a_row);
+            row.chain((1..=BEAT_CYCLES).map(spread)).collect()
+        }
+        (SourceSpec::MultiTone(_), Some(period)) if period < width => {
+            let cycles = (width / period).ceil() as usize;
+            (0..cycles)
+                .map(|index| {
+                    let start = from + period * index as f64;
+                    (start, to.min(start + period))
+                })
+                .collect()
+        }
+        (SourceSpec::ExpTrain(_), Some(period)) if period < width => {
+            let pulse = breakpoints_between(shape, timing, from, to, 1);
+            let from = pulse.times.first().copied().unwrap_or(from);
+            vec![(from, from + period)]
+        }
+        (_, Some(period)) if period < width => vec![(from, from + period)],
+        _ => vec![(from, to)],
     }
 }
 
@@ -675,6 +744,76 @@ mod tests {
         assert_eq!(trace.caption().as_deref(), Some("envelope"));
         let readouts = trace.readouts().expect("a band has readouts");
         assert_eq!((readouts.minimum, readouts.maximum), (0.0, 1.0));
+    }
+
+    /// Ten million random bits in four hundred and eighty columns: every
+    /// column holds bits of both levels, and says so. Sampled, they read as a
+    /// slow pattern the run never produces.
+    #[test]
+    fn a_fast_bit_pattern_over_a_long_run_is_a_band_between_its_levels() {
+        let bits = spec("LFSR (0 1 0 10p 10p 10g 3 [7, 6])");
+        let trace = sample_trace(&bits, window(1e-3), timing(1e-3));
+        for column in columns_of(&trace) {
+            assert_eq!((column.minimum, column.maximum), (0.0, 1.0), "{column:?}");
+        }
+        assert_eq!(trace.caption().as_deref(), Some("envelope"));
+    }
+
+    /// The edges of the bits a window can carry are drawn where they happen.
+    #[test]
+    fn a_bit_patterns_edges_are_drawn_where_they_happen() {
+        let bits = spec("LFSR (0 1 0 10p 10p 10g 3 [7, 6])");
+        let trace = sample_trace(&bits, window(20e-9), timing(1e-3));
+        let WaveformTrace::Curve(samples) = &trace else {
+            panic!("two hundred bits have fewer edges than a line can carry");
+        };
+        let source = bits.prbs().unwrap();
+        let edges = source.edges_between(0.0, 20e-9).collect::<Vec<_>>();
+        assert!(edges.len() > 100, "{}", edges.len());
+        for edge in edges.into_iter().filter(|edge| *edge > 0.0) {
+            assert!(samples.iter().any(|(time, _)| *time == edge), "{edge}");
+        }
+    }
+
+    /// Two fast tones beat every ten cycles, far within a column, so every
+    /// column reaches their joint crest. The nearest crest is within half a
+    /// cycle of the top of the beat, where the beat has lost 1 - cos(pi / 20)
+    /// or 1.3 %, and the sweep reads it within 1 - cos(pi / 24) or 0.9 %.
+    #[test]
+    fn fast_tones_are_a_band_as_high_as_their_beat() {
+        let tones = spec("SIN(0 1 1g) TONE(1 1.1g)");
+        let trace = sample_trace(&tones, window(1e-3), timing(1e-3));
+        for column in &columns_of(&trace)[1..] {
+            assert!(column.maximum > 2.0 * 0.978, "{column:?}");
+            assert!(column.minimum < -2.0 * 0.978, "{column:?}");
+        }
+        let caption = trace.caption().unwrap();
+        assert_eq!(caption, "1100000 cycles \u{b7} envelope");
+    }
+
+    /// A million exponential pulses are measured over one of them a column,
+    /// and read what the first few read.
+    #[test]
+    fn a_fast_exponential_train_is_measured_over_a_pulse() {
+        let train = spec("EXP(0 1 0 10n 500n 10n 1u)");
+        let trace = sample_trace(&train, window(1.0), timing(1.0));
+        assert_eq!(
+            trace.caption().as_deref(),
+            Some("1000000 cycles \u{b7} envelope")
+        );
+        let near = sample_trace(&train, window(3e-6), timing(1.0));
+        let (near, all) = (near.readouts().unwrap(), trace.readouts().unwrap());
+        assert!(
+            (near.maximum - all.maximum).abs() < 1e-9,
+            "{near:?} {all:?}"
+        );
+        assert!(
+            (near.minimum - all.minimum).abs() < 1e-9,
+            "{near:?} {all:?}"
+        );
+        for column in columns_of(&trace) {
+            assert!(column.maximum > 0.99 && column.minimum < 0.01, "{column:?}");
+        }
     }
 
     /// A hover over a band reads the range the column covers. One value out of

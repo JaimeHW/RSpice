@@ -355,7 +355,10 @@ fn unit(record: &StimulusDefinition) -> &'static str {
 /// period, and measuring a column over one of those would flatten the
 /// modulation into a single band; measuring it over one carrier period reports
 /// the carrier's swing *at that column's time*, which is what makes the
-/// modulation visible at all.
+/// modulation visible at all. Several tones answer with the fastest one's.
+///
+/// A pulse train that ends has no period here: its last pulses are drawn from
+/// their own edges, however long the window is.
 pub(super) fn resolution_period(spec: &SourceSpec, timing: PreviewTiming) -> Option<f64> {
     match spec {
         SourceSpec::Sffm {
@@ -376,6 +379,8 @@ pub(super) fn resolution_period(spec: &SourceSpec, timing: PreviewTiming) -> Opt
             let (_, fc) = am_frequencies(*modulating_freq, *carrier_freq, timing);
             positive_period(1.0 / fc)
         }
+        SourceSpec::MultiTone(source) => positive_period(1.0 / source.highest_frequency()?),
+        SourceSpec::ExpTrain(train) if train.last_edge().is_none() => positive_period(train.period),
         other => fundamental_period(other, timing),
     }
 }
@@ -1031,6 +1036,14 @@ pub(super) fn breakpoints_between(
                 } else {
                     collector.corner(time);
                 }
+                if collector.full() {
+                    break;
+                }
+            }
+        }
+        SourceSpec::Prbs(source) => {
+            for time in source.edges_between(from, to) {
+                collector.corner(time);
                 if collector.full() {
                     break;
                 }
