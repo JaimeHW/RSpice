@@ -494,6 +494,40 @@ fn meta_of(kind: &str, ratings: &[String], file: Option<&str>) -> String {
         .join(" \u{00b7} ")
 }
 
+/// Whether the place tool holds the library part `row` lists.
+pub(super) fn library_part_armed(model: &Model, row: &LibraryPartRow) -> bool {
+    let (LibraryPartAction::Arm(placement) | LibraryPartAction::CopyThenArm { placement, .. }) =
+        &row.action
+    else {
+        return false;
+    };
+    let editor = &model.schematic.session.editor;
+    match placement.as_ref() {
+        PartPlacement::NativeDevice {
+            component_type,
+            variant,
+            model: card,
+            library,
+        } => {
+            let tool = Tool::Place(*component_type);
+            editor.tool == tool
+                && editor.pending_part_model.as_ref().is_some_and(|armed| {
+                    armed.tool == tool
+                        && armed.model == *card
+                        && armed.variant == *variant
+                        && armed.library == *library
+                })
+        }
+        PartPlacement::CellInstance(binding) => {
+            editor.tool == Tool::Place(ComponentType::CellInstance)
+                && editor
+                    .pending_library_cell
+                    .as_ref()
+                    .is_some_and(|armed| armed.binding == **binding)
+        }
+    }
+}
+
 /// What a drag of a library part carries to the sheet.
 pub(super) fn library_part_drag(row: &LibraryPartRow) -> Option<SchematicShelfDragPayload> {
     match &row.action {
@@ -554,7 +588,8 @@ pub(super) fn library_parts_section(
         let placeable = !matches!(row.action, LibraryPartAction::Refused(_));
         let (drawn, offered) = ui
             .add_enabled_ui(placeable, |ui| {
-                let response = library_part_nav_row(ui, row, 2);
+                let armed = library_part_armed(model, row);
+                let response = library_part_nav_row(ui, row, armed, 2);
                 let drawn = response.clone();
                 match &row.action {
                     // The row stays searchable and stays readable; only the
@@ -565,7 +600,7 @@ pub(super) fn library_parts_section(
                     }
                     LibraryPartAction::Arm(_) | LibraryPartAction::CopyThenArm { .. } => {
                         if let Some(payload) = library_part_drag(row) {
-                            response.dnd_set_drag_payload(payload);
+                            carry_to_canvas(&response, payload);
                         }
                         (drawn, Some(response.on_hover_text(library_part_hover(row))))
                     }

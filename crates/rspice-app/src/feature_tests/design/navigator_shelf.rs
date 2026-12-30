@@ -160,6 +160,62 @@ fn a_part_the_project_retained_arms_from_the_component_shelf() {
     assert!(!rows.iter().any(|row| row.part_id.contains('\u{1f}')));
 }
 
+/// A library part found by browsing is dragged onto the sheet as every other
+/// shelf row is, and its row is marked while the part is armed.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_browsed_library_part_is_dragged_and_is_marked_while_armed() {
+    let mut shelf = ShelfHarness::opened().reporting_accessibility();
+    shelf
+        .app
+        .state
+        .model
+        .model_library_manager
+        .add_library(retained_model_library("proving_parts"));
+    let mut shelf = shelf.settled();
+    // The row that starts with `label`, and whether it is marked.
+    let row = |output: &egui::FullOutput, label: &str| {
+        let update = output.platform_output.accesskit_update.as_ref()?;
+        update.nodes.iter().find_map(|(_, node)| {
+            let bounds = node.label()?.starts_with(label).then(|| node.bounds())??;
+            let centre = egui::pos2(
+                ((bounds.x0 + bounds.x1) / 2.0) as f32,
+                ((bounds.y0 + bounds.y1) / 2.0) as f32,
+            );
+            let marked = node.is_selected() == Some(true)
+                || node.toggled() == Some(egui::accesskit::Toggled::True);
+            Some((centre, marked))
+        })
+    };
+    let section = row(&shelf.output(Vec::new()), "Library parts").expect("the section");
+    let _ = shelf.output(click_events(section.0));
+    let _ = shelf.output(Vec::new());
+    let (at, marked) = row(&shelf.output(Vec::new()), "BZX84C5V1").expect("the part's row");
+    assert!(!marked);
+
+    let press = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let _ = shelf.output(vec![egui::Event::PointerMoved(at), press(true)]);
+    let _ = shelf.output(vec![egui::Event::PointerMoved(at + egui::vec2(60.0, 40.0))]);
+    let _ = shelf.output(vec![egui::Event::PointerMoved(at + egui::vec2(80.0, 60.0))]);
+    let carried = egui::DragAndDrop::payload::<SchematicShelfDragPayload>(&shelf.ctx)
+        .expect("the drag carries the part");
+    assert!(matches!(
+        carried.as_ref(),
+        SchematicShelfDragPayload::NativeDevice { model, .. } if model == "BZX84C5V1"
+    ));
+    let _ = shelf.output(vec![press(false)]);
+    let _ = shelf.output(Vec::new());
+
+    let _ = shelf.output(click_events(at));
+    let (_, marked) = row(&shelf.output(Vec::new()), "BZX84C5V1").expect("the part's row");
+    assert!(marked, "the armed part's row is marked");
+}
+
 /// Every symbol skin the artwork library registers is one a reader can reach
 /// without placing something else first: a shelf row places it, or the type's
 /// Symbol property offers it. And every row's skin is one the property offers,

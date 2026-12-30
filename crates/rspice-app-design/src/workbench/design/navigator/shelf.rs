@@ -25,8 +25,8 @@ use hover::{built_in_hover, cell_hover, row_hover};
 pub(crate) use library_parts::copy_into_project;
 pub use library_parts::{LibraryPartAction, LibraryPartRow, library_part_rows};
 use library_parts::{
-    LibraryParts, apply_library_part_row, library_part_drag, library_part_hover,
-    library_parts_section, shelf_library_parts,
+    LibraryParts, apply_library_part_row, library_part_armed, library_part_drag,
+    library_part_hover, library_parts_section, shelf_library_parts,
 };
 
 use std::collections::BTreeMap;
@@ -311,9 +311,26 @@ pub(super) fn primitive_shelf_glyph(kind: ComponentType) -> ShelfGlyph {
     }
 }
 
+/// What a shelf row senses: a click, and a drag to the sheet. On touch it
+/// senses taps only, so a finger drawn along the list scrolls it.
+fn shelf_row_sense(ui: &Ui) -> egui::Sense {
+    let tap = egui::Sense::click();
+    if Tokens::get(ui.ctx()).touch {
+        tap
+    } else {
+        tap | egui::Sense::drag()
+    }
+}
+
 /// A library `part`'s row at `level`, its meta given way as
 /// [`LibraryPartRow::meta_in`] says.
-fn library_part_nav_row(ui: &mut Ui, part: &LibraryPartRow, level: usize) -> Response {
+fn library_part_nav_row(
+    ui: &mut Ui,
+    part: &LibraryPartRow,
+    selected: bool,
+    level: usize,
+) -> Response {
+    let sense = shelf_row_sense(ui);
     let fit = |ui: &Ui, font: &egui::FontId, room: f32| {
         part.meta_in(ui, font, room).unwrap_or_else(|| {
             crate::workbench::design_system::elide_text(ui, &part.meta, font, room)
@@ -323,9 +340,11 @@ fn library_part_nav_row(ui: &mut Ui, part: &LibraryPartRow, level: usize) -> Res
         ui,
         WorkbenchIcon::Models,
         &part.part_id,
+        selected,
         &part.meta,
         &fit,
         level,
+        sense,
     )
 }
 
@@ -893,7 +912,7 @@ fn resolve_shelf_entry(
                 glyph: ShelfGlyph::Icon(WorkbenchIcon::Models),
                 label: row.part_id.clone(),
                 meta: Some(row.meta.clone()),
-                selected: false,
+                selected: library_part_armed(model, row),
                 arm: ShelfArm::Part(Box::new(row.clone())),
             })
         }
@@ -1289,15 +1308,9 @@ fn shelf_row(
     level: usize,
 ) -> Response {
     let t = Tokens::get(ui.ctx());
-    // On touch the row senses taps only, so a finger drawn along the list
-    // scrolls it.
-    let mut sense = egui::Sense::click();
-    if !t.touch {
-        sense |= egui::Sense::DRAG;
-    }
     let (rect, response) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), SCHEMATIC_NAV_ROW_HEIGHT),
-        sense,
+        shelf_row_sense(ui),
     );
     response.widget_info(|| {
         egui::WidgetInfo::selected(
@@ -2550,16 +2563,20 @@ fn shelf_results(
                     ShelfArm::Part(part) => Some(part.as_ref()),
                     _ => None,
                 };
+                // The parts found are kept while the search stands, so
+                // which of them is armed is asked here.
+                let selected =
+                    hit.selected || part.is_some_and(|part| library_part_armed(model, part));
                 let response = shelf_row(
                     ui,
                     hit.glyph,
                     &hit.label,
-                    hit.selected,
+                    selected,
                     hit.meta.as_deref(),
                     part,
                     0,
                 );
-                if top == Some(index) && !hit.selected {
+                if top == Some(index) && !selected {
                     ui.painter()
                         .set(fill, egui::Shape::rect_filled(response.rect, 0.0, hover));
                 }

@@ -692,20 +692,22 @@ pub fn schematic_nav_row_indented_response(
 
 /// [`schematic_nav_row_indented_response`] at `level` whose `meta` `fit`
 /// fits to the room the row leaves it, where cutting it at its end would cut
-/// a value in two.
+/// a value in two. `sense` takes a drag as well where the row can be carried.
 pub fn schematic_nav_row_fitted_response(
     ui: &mut Ui,
     icon: WorkbenchIcon,
     label: &str,
+    selected: bool,
     meta: &str,
     fit: MetaFit<'_>,
     level: usize,
+    sense: egui::Sense,
 ) -> Response {
     let response = nav_row_fitted(
         ui,
         icon,
         label,
-        false,
+        selected,
         Some(meta),
         Some(fit),
         level,
@@ -718,7 +720,7 @@ pub fn schematic_nav_row_fitted_response(
         // accessibility-pointer-shim: the sense is forwarded to
         // `nav_row_fitted`, which allocates the row and owns both its
         // WidgetInfo and its focus ring.
-        egui::Sense::click(),
+        sense,
     );
     rail::row(ui, &response, level + 1, None);
     response
