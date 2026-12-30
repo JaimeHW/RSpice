@@ -4,7 +4,10 @@
 
 use std::ops::Range;
 
-use rspice_core::netlist::{NetlistDefinition, NetlistReference, ReferenceKind};
+use rspice_core::netlist::{
+    DeckIndex, DeckIndexSource, DeckSymbolKind, NetlistDefinition, NetlistReference, ReferenceKind,
+    SourceKind,
+};
 use rspice_model_library::lookup::{DefinitionKind, ModelLookup};
 
 use crate::state::netlist_diagnostics::{
@@ -406,6 +409,57 @@ pub(super) fn in_authored_text(
         .collect()
 }
 
+/// The names a deck asks for and nothing defines: what
+/// [`unknown_reference_diagnostics`] finds, for a deck of `kind` that
+/// `netlist` is the parse of.
+///
+/// A deck with Spectre in it is not SPICE from end to end. Its Spectre
+/// parts are the Spectre front end's to judge, which refuses an instance of
+/// a master it does not know. The names its SPICE parts ask for are found as
+/// the deck's index reads them, and known by what the parse of the whole deck
+/// defines, whichever part defines it.
+pub(super) fn unknown_name_findings(
+    buffer: &str,
+    kind: SourceKind,
+    netlist: &rspice_core::Netlist,
+    unread: &[rspice_core::netlist::UnreadSourceRegion],
+    given: Option<&ModelLookup>,
+    messages: MessageCatalog,
+) -> Vec<Diagnostic> {
+    if kind == SourceKind::DeckRoot {
+        return unknown_reference_diagnostics(buffer, Some(netlist), unread, given, messages);
+    }
+    if names_veriloga_source(buffer) || !netlist.veriloga_includes.is_empty() {
+        return Vec::new();
+    }
+    let defined = DefinedElsewhere::read_by(netlist);
+    let index = DeckIndex::build(&[DeckIndexSource::copied("", buffer, kind)]);
+    index
+        .references()
+        .filter_map(|reference| {
+            let kind = match reference.kind() {
+                DeckSymbolKind::Model => ReferenceKind::Model,
+                DeckSymbolKind::Subcircuit => ReferenceKind::Subcircuit,
+                _ => return None,
+            };
+            let line = reference.line();
+            if reference.target().is_some()
+                || unread.iter().any(|region| region.lines.contains(&line))
+            {
+                return None;
+            }
+            let named = NetlistReference {
+                name: reference.name().into_owned(),
+                kind,
+                span: reference.span(),
+                scope: None,
+            };
+            let known = defined.defines(&named) || given.is_some_and(|given| finds(given, &named));
+            (!known).then(|| unknown_reference(buffer, named, None, messages))
+        })
+        .collect()
+}
+
 /// One finding per model or subcircuit reference in `buffer` that no
 /// definition visible to it names.
 ///
@@ -457,38 +511,49 @@ pub(super) fn unknown_reference_diagnostics(
             continue;
         }
 
-        let replacement = nearest_definition(&reference.name, &visible);
-        let (line, column) = line_column_for_span(buffer, reference.span.start);
-        let unknown = match reference.kind {
-            ReferenceKind::Model => MessageId::NetlistUnknownModel,
-            ReferenceKind::Subcircuit => MessageId::NetlistUnknownSubcircuit,
-        };
-        let fix = replacement.as_ref().map(|replacement| DiagnosticFix {
-            label: messages.format(MessageId::NetlistReplaceWith, &[("name", replacement)]),
-            span: reference.span.clone(),
-            replacement: replacement.clone(),
-            add_file: None,
-        });
-
-        let mut diagnostic = Diagnostic::current(
-            "rspice.netlist.semantic",
-            match reference.kind {
-                ReferenceKind::Model => "SPICE-UNKNOWN-MODEL",
-                ReferenceKind::Subcircuit => "SPICE-UNKNOWN-SUBCIRCUIT",
-            },
-            DiagnosticSeverity::Error,
-            messages.format(unknown, &[("name", &reference.name)]),
-        );
-        diagnostic.source_line = Some(line);
-        diagnostic.span = Some(reference.span);
-        diagnostic.line = Some(line);
-        diagnostic.column = Some(column);
-        diagnostic.fix = fix;
-        diagnostic.refresh_canonical_location();
-        diagnostics.push(diagnostic);
+        let nearest = nearest_definition(&reference.name, &visible);
+        diagnostics.push(unknown_reference(buffer, reference, nearest, messages));
     }
 
     diagnostics
+}
+
+/// The finding that nothing defines the name `reference` asks for in
+/// `buffer`, with the name to write instead when one is near.
+fn unknown_reference(
+    buffer: &str,
+    reference: NetlistReference,
+    replacement: Option<String>,
+    messages: MessageCatalog,
+) -> Diagnostic {
+    let (line, column) = line_column_for_span(buffer, reference.span.start);
+    let unknown = match reference.kind {
+        ReferenceKind::Model => MessageId::NetlistUnknownModel,
+        ReferenceKind::Subcircuit => MessageId::NetlistUnknownSubcircuit,
+    };
+    let fix = replacement.as_ref().map(|replacement| DiagnosticFix {
+        label: messages.format(MessageId::NetlistReplaceWith, &[("name", replacement)]),
+        span: reference.span.clone(),
+        replacement: replacement.clone(),
+        add_file: None,
+    });
+
+    let mut diagnostic = Diagnostic::current(
+        "rspice.netlist.semantic",
+        match reference.kind {
+            ReferenceKind::Model => "SPICE-UNKNOWN-MODEL",
+            ReferenceKind::Subcircuit => "SPICE-UNKNOWN-SUBCIRCUIT",
+        },
+        DiagnosticSeverity::Error,
+        messages.format(unknown, &[("name", &reference.name)]),
+    );
+    diagnostic.source_line = Some(line);
+    diagnostic.span = Some(reference.span);
+    diagnostic.line = Some(line);
+    diagnostic.column = Some(column);
+    diagnostic.fix = fix;
+    diagnostic.refresh_canonical_location();
+    diagnostic
 }
 
 /// Canonical code for the one note a `.control` block reaches Problems as.

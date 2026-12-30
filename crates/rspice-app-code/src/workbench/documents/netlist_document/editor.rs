@@ -29,14 +29,14 @@ use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::Tokens;
 use crate::ui::widgets::Problem;
 use crate::workbench::code::commands::NetlistEditorRequest;
-use crate::workbench::documents::deck_files::ReadInclude;
+use crate::workbench::documents::deck_files::{IncludeLine, ReadInclude};
 use crate::workbench::state::WorkbenchSession;
 use crate::workbench::text_editor::text_editor_commands::show_go_to_line;
 use crate::workbench::{MessageCatalog, MessageId};
 
 use super::{
     DiagnosticSeverity, completion,
-    diagnostics::{parser_diagnostics, unknown_reference_diagnostics},
+    diagnostics::{parser_diagnostics, unknown_name_findings},
     highlight,
 };
 use crate::state::netlist_diagnostics::{
@@ -2283,9 +2283,10 @@ fn parse_findings(
                 diagnostics.extend(parse_error_diagnostics_at(&error, parse_source, messages));
             }
             diagnostics.extend(connection_count_findings(&netlist, parse_source));
-            diagnostics.extend(unknown_reference_diagnostics(
+            diagnostics.extend(unknown_name_findings(
                 buffer,
-                Some(&netlist),
+                root_kind(parse_source, buffer),
+                &netlist,
                 &unread,
                 given,
                 messages,
@@ -2321,6 +2322,11 @@ fn parse_findings(
             None,
         ),
     }
+}
+
+/// How the engine reads `buffer`, a deck read under the name `path`.
+fn root_kind(path: Option<&Path>, buffer: &str) -> rspice_core::netlist::SourceKind {
+    rspice_core::netlist::SourceKind::of(path.unwrap_or(Path::new("")), buffer, true)
 }
 
 /// The findings of `buffer`, read as `netlist` without the cards that do not
@@ -2373,9 +2379,10 @@ fn refused_card_findings(
     if all_here {
         let mut lines = netlist.root_reading();
         lines.unused.append(&mut lines.without_instance);
-        diagnostics.extend(unknown_reference_diagnostics(
+        diagnostics.extend(unknown_name_findings(
             buffer,
-            Some(netlist),
+            root_kind(parse_source, buffer),
+            netlist,
             &lines.unused,
             given,
             messages,

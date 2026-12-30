@@ -1775,6 +1775,50 @@ fn a_spectre_deck_is_checked_as_spectre_under_its_own_name() {
     }
 }
 
+/// A Spectre deck's subcircuits, masters and models are the Spectre front
+/// end's to judge, so a good deck has no finding. In a part of it that is
+/// SPICE, a name nothing defines is one, and a subcircuit written in Spectre
+/// is known there.
+#[test]
+fn a_spectre_decks_names_are_judged_as_spectre_reads_them() {
+    let checked = |text: &str| {
+        let (diagnostics, ..) = parse_buffer_with_context(
+            text,
+            Some(Path::new("divider.scs")),
+            None,
+            false,
+            &rspice_simulation::netlist_preparation::IncludeSearchChain::default(),
+            IncludeAccess::NativeFilesystem,
+            None,
+            None,
+            &NoAbort,
+            crate::workbench::MessageCatalog::new(
+                crate::workbench::UiTextLocale::EnglishUnitedStates,
+            ),
+            None,
+        );
+        diagnostics
+            .iter()
+            .map(|diagnostic| (diagnostic.line, diagnostic.message.clone()))
+            .collect::<Vec<_>>()
+    };
+    let spectre = "// divider\nsimulator lang=spectre\nparameters rload=2k\n\
+                   subckt divider (in out)\nr1 (in out) resistor r=1k\n\
+                   r2 (out 0) resistor r=rload\nends divider\n\
+                   v1 (supply 0) vsource dc=1\nx1 (supply half) divider\n\
+                   tran1 tran stop=1m\n";
+    assert_eq!(checked(spectre), []);
+
+    let mixed = format!(
+        "{spectre}simulator lang=spice\nX2 supply third divider\nX3 supply fourth dividr\n"
+    );
+    let found = checked(&mixed);
+    assert!(
+        matches!(found.as_slice(), [(Some(12), message)] if message.contains("dividr")),
+        "{found:?}"
+    );
+}
+
 /// A finding about text with no file never names a file the reader did not
 /// open: the check reads it under no name rather than a made-up one.
 #[test]
