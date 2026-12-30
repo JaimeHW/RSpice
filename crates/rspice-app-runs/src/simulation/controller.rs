@@ -2755,7 +2755,7 @@ impl SimulationController {
     /// Keep the result of the followed task once it has one. A stopped run
     /// solves nothing more, and only the results of the tasks that had
     /// finished stand between the reader and the next run, so an update takes
-    /// as many of those as its budget allows.
+    /// as many of those as its budget allows, up to the one that ends the run.
     fn poll_completion(
         &mut self,
         state: &mut impl RunHost,
@@ -2769,6 +2769,7 @@ impl SimulationController {
             .then(|| now() + self.keeping_budget);
         while self.keep_next_result(state, export_io, until)
             && until.is_some_and(|until| now() < until)
+            && state.model().simulation.cancellation_is_pending()
         {}
     }
 
