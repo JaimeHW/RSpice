@@ -771,6 +771,8 @@ fn a_printed_sheet_holds_its_other_run_its_calculated_curve_and_its_note() {
     window.results();
     let _ = std::fs::remove_dir_all(&root);
 
+    // The run opens on its AC analysis, which plots V(b) too.
+    window.pick(AnalysisType::Transient);
     let (run, tran) = window.shown(AnalysisType::Transient);
     let strip = AnalysisPresentationKey::new(run.dataset_id, tran);
     let state = &mut window.app.state;
@@ -861,6 +863,8 @@ fn a_strip_drawn_against_a_signal_is_the_page_after_its_analysis() {
     window.run();
     window.results();
     let _ = std::fs::remove_dir_all(&root);
+    // The run opens on its AC analysis, which plots V(b) too.
+    window.pick(AnalysisType::Transient);
     let (run, tran) = window.shown(AnalysisType::Transient);
     let strip = AnalysisPresentationKey::new(run.dataset_id, tran);
     let session = &mut window.app.state.results.results.session;
