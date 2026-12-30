@@ -3,8 +3,9 @@
 //! analyses of the nominal point.
 //!
 //! A family is folded until the reader opens it or a query finds something
-//! in it. Of a folded one the browser reads nothing: its members'
-//! signals are listed once it is open.
+//! in it. The one that is all a run holds, a deck's own sweep, starts open.
+//! Of a folded one the browser reads nothing: its members' signals are
+//! listed once it is open.
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -185,7 +186,8 @@ pub(super) fn read_runs(
                 .map(|(at, family)| {
                     query
                         || picked.is_some_and(|picked| folds.family_of(picked) == Some(at))
-                        || family_expanded(ctx, run.dataset_id, family.key())
+                        || family_choice(ctx, run.dataset_id, family.key())
+                            .unwrap_or(stands == Some((at, 0)))
                 })
                 .collect();
             for (at, family) in folds.families.iter().enumerate() {
@@ -345,10 +347,10 @@ fn family_id(dataset: DatasetId, family: &str) -> egui::Id {
     egui::Id::new(("workbench.results.browser-family", dataset, family))
 }
 
-/// Whether the reader opened a family of a run. A family starts folded.
-fn family_expanded(ctx: &egui::Context, dataset: DatasetId, family: &str) -> bool {
-    ctx.data(|data| data.get_temp::<bool>(family_id(dataset, family)))
-        .unwrap_or(false)
+/// Whether the reader opened or folded a family of a run; `None` while they
+/// have done neither.
+fn family_choice(ctx: &egui::Context, dataset: DatasetId, family: &str) -> Option<bool> {
+    ctx.data(|data| data.get_temp(family_id(dataset, family)))
 }
 
 pub(super) fn set_family_expanded(

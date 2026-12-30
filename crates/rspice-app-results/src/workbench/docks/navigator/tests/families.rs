@@ -14,10 +14,16 @@ use crate::workbench::documents::result_document::ResultsTestHost;
 /// A run of the analyses `kinds` at its nominal point and then in `trials`
 /// Monte Carlo trials, two signals in each.
 fn monte_carlo(kinds: &[AnalysisType], trials: u64) -> ResultsTestHost {
+    run_of(kinds, std::iter::once(None).chain((1..=trials).map(Some)))
+}
+
+/// A run of the analyses `kinds` at each of `points`: a trial, or `None` for
+/// the nominal point.
+fn run_of(kinds: &[AnalysisType], points: impl Iterator<Item = Option<u64>>) -> ResultsTestHost {
     let mut host = ResultsTestHost::default();
     let authored: Vec<_> = kinds.iter().map(|_| AnalysisInstanceId::new()).collect();
     let run = host.model.simulation.start_run();
-    for trial in std::iter::once(None).chain((1..=trials).map(Some)) {
+    for trial in points {
         let point = AnalysisResultPvtPoint::new("", None, 27.0, None, trial.is_none())
             .and_then(|point| point.with_corner(trial.map(|trial| trial_point_name("", trial))))
             .expect("a point")
@@ -165,4 +171,16 @@ fn a_trial_of_several_analyses_is_a_row_with_them_under_it() {
         heads(&nodes)[4..],
         ["Trial 1".to_owned(), transient, ac, "Trial 2".to_owned()]
     );
+}
+
+/// A run that holds nothing but its trials opens on them, and folds when the
+/// reader folds it.
+#[test]
+fn a_family_that_is_all_a_run_holds_starts_open() {
+    let mut browser = Browser::new(run_of(&[AnalysisType::Transient], (1..=3).map(Some)));
+    browser.frame(Vec::new());
+    let nodes = browser.frame(Vec::new());
+    assert_eq!(heads(&nodes).len(), 5, "a run, its trials' row and three");
+    let nodes = browser.click(head(&nodes, "Monte Carlo").rect.center());
+    assert_eq!(heads(&nodes).len(), 2, "{nodes:?}");
 }
