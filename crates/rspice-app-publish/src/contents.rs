@@ -220,6 +220,8 @@ impl Contents {
             about: count(sheets.len(), "sheet"),
             state: EntryState::Ready,
             is_new: false,
+            is_older: false,
+            is_by_someone_else: false,
             parts: sheets,
         }
     }
@@ -260,8 +262,10 @@ impl Contents {
                 Some(_) => String::new(),
                 None => about,
             },
+            is_older: matches!(state, EntryState::Warning(_)),
             state,
             is_new: false,
+            is_by_someone_else: false,
             parts: (result.views.iter())
                 .map(|view| EntryPart {
                     id: view.id.clone(),
@@ -321,6 +325,8 @@ impl Contents {
             about: "Opens in RSpice".to_owned(),
             state,
             is_new: false,
+            is_older: false,
+            is_by_someone_else: false,
             parts: Vec::new(),
         }
     }
@@ -374,6 +380,8 @@ fn notes(choices: &PageChoices) -> Entry {
             _ => EntryState::Ready,
         },
         is_new: false,
+        is_older: false,
+        is_by_someone_else: false,
         parts: Vec::new(),
     }
 }
@@ -392,6 +400,8 @@ fn text(text: &Text) -> Entry {
             None => EntryState::Ready,
         },
         is_new: false,
+        is_older: false,
+        is_by_someone_else: text.origin.is_by_someone_else(&text.about),
         parts: Vec::new(),
     }
 }

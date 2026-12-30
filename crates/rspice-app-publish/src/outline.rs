@@ -27,6 +27,11 @@ pub struct Entry {
     pub state: EntryState,
     /// The entry was not there when the last version was published.
     pub is_new: bool,
+    /// The result is from before the schematic was changed.
+    pub is_older: bool,
+    /// Someone else wrote it, so the author has to say that it may be
+    /// published.
+    pub is_by_someone_else: bool,
     /// The sheets of the schematic, or the figures of a result.
     pub parts: Vec<EntryPart>,
 }
