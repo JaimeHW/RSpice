@@ -243,7 +243,7 @@ impl SchematicState {
             .is_some_and(|raw| !interface_order_is_well_formed(raw))
         {
             return Err(PortPlacementError::InvalidContract(
-                "interface order must be a whole number",
+                "pin order must be a whole number",
             ));
         }
         let contract = candidate

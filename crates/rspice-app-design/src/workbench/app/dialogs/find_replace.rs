@@ -13,7 +13,7 @@
 //! anywhere unless every new name in every one of them is legal. A master, a
 //! bus or a note is found, never replaced.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use rspice_design::schematic::document::SchematicDocument;
@@ -60,6 +60,8 @@ pub struct FindState {
     searched: Option<(String, FindOptions)>,
     /// The rows the Navigator shows, with what they were read from.
     shown: Option<(ObjectsRead, Arc<FoundObjects>)>,
+    /// What the parts' forms call the fields of the rows drawn so far.
+    fields: Option<(Arc<FoundObjects>, HashMap<usize, Option<String>>)>,
     /// Whether the sheet in view draws a hit of the rows beside it.
     on_sheet: Option<(Arc<FoundObjects>, Option<SheetId>, bool)>,
     /// What stands against replacing them, with what it was read from.
@@ -239,6 +241,21 @@ impl FindState {
         let at = found.position(current);
         self.current_at = Some((Arc::clone(found), current.clone(), at));
         at
+    }
+
+    /// What the form of the part on `row` calls the field found, which `read`
+    /// works out the first time the row is drawn.
+    pub(crate) fn field_name(
+        &mut self,
+        found: &Arc<FoundObjects>,
+        row: usize,
+        read: impl FnOnce() -> Option<String>,
+    ) -> Option<String> {
+        let fields = match &mut self.fields {
+            Some((of, fields)) if Arc::ptr_eq(of, found) => fields,
+            stale => &mut stale.insert((Arc::clone(found), HashMap::new())).1,
+        };
+        fields.entry(row).or_insert_with(read).clone()
     }
 
     /// The current row, the first time it is asked for since it became

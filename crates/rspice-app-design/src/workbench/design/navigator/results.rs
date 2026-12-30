@@ -12,6 +12,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use egui::{Response, Ui, vec2};
+use rspice_design::properties::component::{get_primary_property_name, parameter_field};
 use rspice_design::schematic::find_replace::{FindField, FindMatch};
 use rspice_vocabulary::quantity::QuantityPresentationPolicy;
 
@@ -19,7 +20,8 @@ use super::excitations::path_to;
 use super::lists::{part_icon, part_value, placed_part, port_icon};
 use super::rows::{self, Column, Lead, Row, VirtualRows};
 use super::{NavigatorObject, object_menu};
-use crate::state::SheetId;
+use crate::properties::PropertyEditorSchema;
+use crate::state::{Component, SheetId};
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::Button;
@@ -31,8 +33,10 @@ use crate::workbench::app::dialogs::find_replace::{
     FindState, NO_HIT_ON_THIS_SHEET, document_for, hit_on_this_sheet, replace_ticked,
     replaced_summary, select_all_hits, show_found, shown_objects, shown_replace_refusal,
 };
+use crate::workbench::app::dialogs::selection::shared_properties::shared_sheet;
 use crate::workbench::app_state::Model;
 use crate::workbench::design::DesignFeature;
+use crate::workbench::design::inspector::component::is_binding_record;
 use crate::workbench::design_system::{WorkbenchIcon, icon_button};
 use crate::workbench::docks::navigator::{SCHEMATIC_NAV_ROW_HEIGHT, muted};
 use crate::workbench::framework::feature::Cx;
@@ -64,14 +68,18 @@ pub(super) fn count(find: &str, form: &mut FindState, model: &Model) -> String {
     }
 }
 
-/// The options and the Replace row, over the rows found.
-pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
+/// The options and the Replace row, over the rows found, or over the design
+/// while the search field is empty.
+pub(super) fn controls(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
     let find = cx.wb.navigator_filter().trim().to_owned();
     let form = &mut cx.state.find_replace;
     form.follow(&find);
     let found = shown_objects(&find, form, cx.model);
     options_row(ui, cx, &found);
     if cx.state.find_replace.replacing && replace_controls(ui, cx, &find, &found) {
+        return;
+    }
+    if find.is_empty() {
         return;
     }
     match found.hits.as_ref() {
@@ -215,7 +223,7 @@ struct Reading {
 fn found_row(
     ui: &mut Ui,
     cx: &mut Cx<'_, DesignFeature>,
-    found: &FoundObjects,
+    found: &Arc<FoundObjects>,
     index: usize,
     current: bool,
 ) -> (Response, Option<Pick>) {
@@ -223,7 +231,16 @@ fn found_row(
     let drawing = &found.drawings[row.drawing];
     let policy = cx.model.preferences.quantity_presentation_policy();
     let replacing = cx.state.find_replace.replacing;
-    let reading = reading(cx.model, found, row, drawing, replacing, &policy);
+    let field = cx.state.find_replace.field_name(found, index, || {
+        let (_, hit) = found.text(row)?;
+        let part = document_for(cx.model, &drawing.reference)?
+            .components
+            .iter()
+            .find(|part| part.id == hit.object_id)?;
+        field_name(&cx.state.property_registry, cx.model, part, &hit.field)
+    });
+    let field = field.as_deref();
+    let reading = reading(cx.model, found, row, drawing, field, replacing, &policy);
     let front = cx
         .model
         .workspace
@@ -300,6 +317,7 @@ fn reading(
     found: &FoundObjects,
     row: &FoundRow,
     drawing: &FoundIn,
+    field: Option<&str>,
     replacing: bool,
     policy: &QuantityPresentationPolicy,
 ) -> Reading {
@@ -330,7 +348,10 @@ fn reading(
             // A part found by a text its row does not show says which.
             let meta = match text {
                 Some((_, hit)) => match &hit.field {
-                    FindField::Parameter(name) => format!("{name}={}", hit.before),
+                    FindField::Parameter(key) => match field {
+                        Some(field) => format!("{field} {}", hit.before),
+                        None => format!("{key}={}", hit.before),
+                    },
                     FindField::Master => hit.before.clone(),
                     _ => value,
                 },
@@ -369,7 +390,7 @@ fn reading(
             Reading {
                 lead: Lead::Icon(icon(&hit.field)),
                 name,
-                meta: whose(hit),
+                meta: whose(hit, field),
                 tooltip: read_only,
             }
         }
@@ -442,12 +463,56 @@ fn written<'a>(found: &'a FindMatch, policy: &QuantityPresentationPolicy) -> Cow
 
 /// What the row's text is: an instance's own name, a label, bus or note, or
 /// which of an instance's fields.
-fn whose(found: &FindMatch) -> String {
+fn whose(found: &FindMatch, field: Option<&str>) -> String {
     match found.field {
         FindField::InstanceName => found.field.label(),
         FindField::NetLabel | FindField::Bus | FindField::Note => String::new(),
-        _ => format!("{} {}", found.owner, found.field.label()),
+        _ => {
+            let field = field.map_or_else(|| found.field.label(), str::to_owned);
+            // A port's name is its own value: once is enough.
+            if found.owner == found.before {
+                field
+            } else {
+                format!("{} \u{00b7} {field}", found.owner)
+            }
+        }
     }
+}
+
+/// What the form of `part` calls the field a text was found in, as the name
+/// reads inside a line. A parameter the form does not name keeps the name the
+/// reader or its model gave it.
+fn field_name(
+    registry: &PropertyEditorSchema,
+    model: &Model,
+    part: &Component,
+    field: &FindField,
+) -> Option<String> {
+    let key = match field {
+        FindField::Value => get_primary_property_name(part.kind),
+        FindField::Parameter(key) if is_binding_record(key) => {
+            return Some("model library".to_owned());
+        }
+        FindField::Parameter(key) => parameter_field(part.kind, key),
+        _ => return None,
+    };
+    let sheet = shared_sheet(registry, model, part)?;
+    let definition = sheet
+        .iter()
+        .find(|definition| definition.name.eq_ignore_ascii_case(key))?;
+    let named = &definition.display_name;
+    if *named == definition.name {
+        return None;
+    }
+    // An abbreviation, such as AC, stays in capitals.
+    let mut letters = named.chars();
+    let first = letters.next()?;
+    let rest = letters.as_str();
+    Some(if rest.starts_with(char::is_lowercase) {
+        first.to_lowercase().chain(rest.chars()).collect()
+    } else {
+        named.clone()
+    })
 }
 
 fn icon(field: &FindField) -> WorkbenchIcon {

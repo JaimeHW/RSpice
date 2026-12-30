@@ -84,7 +84,7 @@ impl PropertyCatalog {
         // which is what the contract reader does with an absent entry.
         sheet.add(
             PropertyDefinition::new("interface_order")
-                .with_display_name("Interface order")
+                .with_display_name("Pin order")
                 .with_description(
                     "One-based position in the subcircuit port list; 0 follows document order",
                 )

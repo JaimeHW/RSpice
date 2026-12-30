@@ -247,9 +247,14 @@ pub fn navigator(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
         find_replace::step_hit(cx.state, cx.model, cx.wb, cx.runs, &find, forward);
         cx.wb.outbox.push(FocusNavigatorSearch);
     }
-    let searching = !cx.wb.navigator_filter().trim().is_empty() || cx.state.find_replace.replacing;
+    // The Replace row stays unfolded while the reader empties the field to
+    // type another search; only text in the field puts the results in place
+    // of the design.
+    let searching = !cx.wb.navigator_filter().trim().is_empty();
+    if searching || cx.state.find_replace.replacing {
+        results::controls(ui, cx);
+    }
     if searching {
-        results::show(ui, cx);
         rail_scroll(ui, "workbench.design.navigator.results", keys.rows, |ui| {
             results::list(ui, cx);
         });
@@ -291,6 +296,8 @@ fn rail_scroll(
     ScrollArea::vertical()
         .id_salt(("workbench.design.navigator", salt))
         .auto_shrink([false, false])
+        // A tree of two rows is as tall as its two rows.
+        .min_scrolled_height(0.0)
         .show(ui, |ui| {
             rows(ui);
             // Inside the scroll area and below the last row: the traversal
@@ -313,12 +320,15 @@ fn tree_panel<R>(
 ) -> R {
     let id = egui::Id::new(TREE_PANEL_ID);
     let room = ui.available_height();
-    let least = SCHEMATIC_NAV_ROW_HEIGHT * TREE_LEAST_ROWS;
+    // The panel draws the divider's line inside its own height, under the
+    // rows.
+    let line = ui.visuals().widgets.noninteractive.bg_stroke.width.round();
+    let least = SCHEMATIC_NAV_ROW_HEIGHT * TREE_LEAST_ROWS + line;
     let most = (room - LIST_LEAST_HEIGHT).max(least);
     let view = &mut cx.state.navigator.view;
     let height = match view.tree_share {
         Some(share) => room * share,
-        None => (rows as f32 * SCHEMATIC_NAV_ROW_HEIGHT).min(room * TREE_SHARE_LIMIT),
+        None => (rows as f32 * SCHEMATIC_NAV_ROW_HEIGHT + line).min(room * TREE_SHARE_LIMIT),
     }
     .clamp(least, most);
     let ctx = ui.ctx().clone();

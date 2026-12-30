@@ -558,6 +558,78 @@ fn a_search_lists_each_object_once_under_the_band_of_its_kind() {
     );
 }
 
+/// A text found in a field of a part is told by the name the part's form
+/// gives the field, never by the name the field is stored under; a parameter
+/// the form does not know keeps the name the reader gave it.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_text_found_in_a_field_is_told_by_the_forms_name_for_it() {
+    use rspice_app_design::workbench::design::navigator::tests::port;
+    use rspice_app_state::state::PortDirection;
+
+    let mut app = RSpiceApp::test_instance();
+    let mut load = part(2, "R1", "47");
+    load.params = "w=47 mine=47".to_owned();
+    app.state.model.schematic.document_mut_for_test().components =
+        vec![port(1, "A", Some(47), PortDirection::In, "clock"), load];
+    app.state.sync_active_schematic_to_workspace();
+    app.state.workbench.activate(Workspace::Design);
+    let mut panel = super::navigator::NavigatorPanel::open(app);
+    let rows = |panel: &super::navigator::NavigatorPanel| {
+        panel.announced_rows(|label| {
+            [", 1", "A", "R1", "47", "electrical"]
+                .iter()
+                .any(|part| label.starts_with(part))
+                && label.contains(", ")
+        })
+    };
+    panel.search("electrical");
+    assert_eq!(rows(&panel), ["A, discipline electrical"]);
+    panel.search("47");
+    assert_eq!(rows(&panel), ["R1, 47", "A, pin order 47"]);
+
+    panel.app.state.design.find_replace.replacing = true;
+    panel.app.state.design.find_replace.replace = "48".to_owned();
+    panel.pass(Vec::new());
+    panel.pass(Vec::new());
+    assert_eq!(
+        rows(&panel),
+        [
+            "47 \u{2192} 48, R1 \u{00b7} resistance",
+            "47 \u{2192} 48, R1 \u{00b7} width",
+            "47 \u{2192} 48, R1 \u{00b7} mine",
+            "47 \u{2192} 48, A \u{00b7} pin order",
+        ]
+    );
+}
+
+/// The Replace row stays unfolded over the design while the search field is
+/// empty; only text in the field puts the results in the design's place.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_empty_search_shows_the_design_under_the_replace_row() {
+    let mut panel = super::navigator::NavigatorPanel::open(super::navigator::recursive_design());
+    let design = panel.tree_rows();
+    let parts = panel.list_rows();
+    panel.app.state.design.find_replace.replacing = true;
+    panel.pass(Vec::new());
+    panel.pass(Vec::new());
+    assert!(panel.control_if_present("Hide Replace").is_some());
+    assert!(
+        panel.tree_rows().ends_with(&design),
+        "{:?}",
+        panel.tree_rows()
+    );
+    assert_eq!(panel.list_rows(), parts);
+    assert!(!panel.painted().contains("Type the text to find"));
+
+    panel.search("child");
+    assert!(panel.control_if_present("Sources").is_none());
+    panel.search("");
+    assert!(panel.control_if_present("Hide Replace").is_some());
+    assert_eq!(panel.list_rows(), parts);
+}
+
 /// Ctrl+F opens Find with the Replace row folded, even after Find and
 /// replace unfolded it.
 #[test]

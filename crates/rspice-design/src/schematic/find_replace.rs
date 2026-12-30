@@ -127,7 +127,7 @@ impl FindField {
             Self::NetLabel => "label".to_owned(),
             Self::Value => "value".to_owned(),
             Self::Parameter(name) => name.clone(),
-            Self::Master => "master".to_owned(),
+            Self::Master => "cell or model".to_owned(),
             Self::Bus => "bus".to_owned(),
             Self::Note => "note".to_owned(),
         }

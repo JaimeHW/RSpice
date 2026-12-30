@@ -1965,7 +1965,7 @@ pub const OTHER_PARAMETERS: &str = "Other parameters";
 /// Whether `key` is the editor's record of where a bound model came from,
 /// which the netlist never writes: the Model row states the library beside
 /// the model, and the model picker changes it, so it is not a row of its own.
-fn is_binding_record(key: &str) -> bool {
+pub(in crate::workbench) fn is_binding_record(key: &str) -> bool {
     key.eq_ignore_ascii_case("model_library")
 }
 
