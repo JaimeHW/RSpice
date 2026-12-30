@@ -175,6 +175,7 @@ pub(super) fn is_printable(
             .is_some_and(|plan| &plan.key == key && plan.text.is_ok());
     }
     if lists_an_operating_point(simulation)
+        || super::optimization::lists_candidates(results, simulation)
         || (results.session.table.points && super::sweep::shown_is_sweep(simulation))
     {
         return true;

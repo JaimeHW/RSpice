@@ -120,6 +120,26 @@ pub(super) fn printed_table(
     printed(state).into_iter().nth(at)
 }
 
+/// Whether the Table page lists the candidates of the optimization shown, as
+/// the page last drew it.
+pub(super) fn lists_candidates(
+    results: &super::ResultsState,
+    simulation: &SimulationState,
+) -> bool {
+    let (Some(run), Some(analysis)) = (simulation.active_run(), simulation.active_analysis())
+    else {
+        return false;
+    };
+    let source = (
+        simulation.retained.runs.revision(),
+        simulation.view.data_version,
+    );
+    let shown = AnalysisPresentationKey::new(run.dataset_id, analysis);
+    (results.plans.optimization.borrow().as_ref()).is_some_and(|plan| {
+        plan.source == source && plan.analysis == shown && plan.located.is_some()
+    })
+}
+
 pub(super) fn active_metadata_is_valid(state: ResultsReads<'_>) -> bool {
     active_optimization(&state.model.simulation, optimization_plan(state).as_deref()).is_some()
 }

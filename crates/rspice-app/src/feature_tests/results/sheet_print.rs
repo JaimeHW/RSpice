@@ -124,6 +124,11 @@ fn every_sheet_with_a_table_prints_the_table_it_shows() {
         ResultViewer::Events,
     ] {
         let mut app = app_showing(viewer);
+        // The candidates of an optimization are listed on the Table page.
+        let viewer = match viewer {
+            ResultViewer::Optimization => ResultViewer::Table,
+            viewer => viewer,
+        };
         app.state.results.results.session.viewer = viewer;
         draw_sheet_and_tessellate(&mut app, viewer);
         assert!(offered(&app.state), "{viewer:?} is not offered");
