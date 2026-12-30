@@ -517,6 +517,41 @@ fn readable_name(name: &str, node: bool) -> bool {
         && (node || !name.starts_with(|first: char| first.is_ascii_digit() || first == '.'))
 }
 
+/// Whether an expression reads `name`, called when `function`, as one name of
+/// its own, which only the deck gives a meaning: not an operator between two
+/// names, and not a constant, a quantity or a function of the simulator's,
+/// which a definition of that name would not reach.
+fn free_in_expressions(name: &str, function: bool) -> Result<(), MessageId> {
+    use rspice_core::netlist::ParamContext;
+    use rspice_core::netlist::expr::{
+        ExprError, behavioral_expression_references_runtime_quantity, eval_expression,
+    };
+    let read = if function {
+        format!("{name}(1)")
+    } else {
+        name.to_owned()
+    };
+    match eval_expression(&read, &ParamContext::new()) {
+        Err(ExprError::UndefinedParam(found) | ExprError::UnknownFunction(found)) => {
+            if !found.eq_ignore_ascii_case(name) {
+                Err(MessageId::NetlistRenameNotOneName)
+            } else if behavioral_expression_references_runtime_quantity(&read) {
+                Err(MessageId::NetlistRenameSimulatorsName)
+            } else {
+                Ok(())
+            }
+        }
+        Err(
+            ExprError::UnexpectedChar(_)
+            | ExprError::TrailingInput(_)
+            | ExprError::InvalidNumber(_)
+            | ExprError::MissingCloseParen
+            | ExprError::MissingCloseQuote,
+        ) => Err(MessageId::NetlistRenameNotOneName),
+        _ => Err(MessageId::NetlistRenameSimulatorsName),
+    }
+}
+
 /// What renaming the name `caret` names to `new_name` does, or why it
 /// refuses; `writable` says whether the project writes an include.
 fn plan(
@@ -552,6 +587,20 @@ fn plan(
                 ("characters", "( ) { } [ ] = , ; ' \" * $"),
             ],
         ));
+    }
+    // A node renamed to ground is joined to it.
+    if node && rspice_design::schematic::ground_names::is_ground_reference(new_name) {
+        return Err(messages.format(MessageId::NetlistRenameToGround, &[("name", new_name)]));
+    }
+    if let DeckName::Symbol(symbol) = &caret.name
+        && let Some(function) = match caret.index.deck().symbol(*symbol).map(|named| named.kind()) {
+            Some(DeckSymbolKind::Parameter) => Some(false),
+            Some(DeckSymbolKind::Function) => Some(true),
+            _ => None,
+        }
+        && let Err(refusal) = free_in_expressions(new_name, function)
+    {
+        return Err(messages.format(refusal, &[("name", new_name)]));
     }
     let places = caret.places();
     if let Some(collision) = collision(caret, new_name, &places) {

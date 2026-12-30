@@ -260,6 +260,64 @@ fn a_rename_refuses_a_name_it_cannot_follow_on_a_card_and_names_its_line() {
     }
 }
 
+/// A new name that would change the circuit is refused: a node renamed to
+/// ground is joined to it, an expression reads `r-load` as `r` minus `load`,
+/// and a constant, a quantity or a function of the simulator's stays its own.
+#[test]
+fn a_rename_to_a_name_that_means_something_else_is_refused() {
+    let root = format!(
+        "amp_tb\n{INCLUDE_INCLUDE}.param rload=1k\n.func gain(x) {{x*2}}\nV1 in 0 1\n\
+         R1 in mid {{gain(rload)}}\nR2 mid 0 1k\n.end\n"
+    );
+    let mut harness = deck(&root, "* models\n");
+    for (after, word, names, why) in [
+        (
+            "R1 in",
+            "mid",
+            &["0", "gnd", "GND!", "ground"][..],
+            "shorted",
+        ),
+        (
+            ".param",
+            "rload",
+            &["r-load", "r/2", "a:b"][..],
+            "as one name",
+        ),
+        (
+            ".param",
+            "rload",
+            &["time", "temper", "pi", "freq"][..],
+            "a meaning of its own",
+        ),
+        (
+            ".func",
+            "gain",
+            &["sin", "limit", "max"][..],
+            "a meaning of its own",
+        ),
+    ] {
+        for new_name in names {
+            let mut rename = renamed_to(&mut harness, after, word, new_name);
+            let refusal = rename
+                .plan()
+                .clone()
+                .err()
+                .unwrap_or_else(|| panic!("{word} was renamed to {new_name}"));
+            assert!(refusal.contains(why), "{new_name}: {refusal}");
+        }
+    }
+    for (after, word, new_name) in [
+        ("R1 in", "mid", "mid-1"),
+        (".param", "rload", "r_load"),
+        (".func", "gain", "gain2"),
+    ] {
+        let plan = renamed_to(&mut harness, after, word, new_name)
+            .plan()
+            .clone();
+        assert!(plan.is_ok(), "{new_name}: {plan:?}");
+    }
+}
+
 #[test]
 fn a_rename_to_a_name_a_reader_already_sees_is_refused() {
     let root = format!(
