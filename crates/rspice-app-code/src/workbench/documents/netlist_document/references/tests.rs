@@ -346,3 +346,31 @@ fn a_rename_to_a_name_a_reader_already_sees_is_refused() {
     rename.replacement = "width".to_owned();
     assert!(rename.plan().is_ok());
 }
+
+/// The rows and the renamed text of a name written many times, the last on a
+/// line with letters of two bytes before it.
+#[test]
+fn the_places_of_a_name_written_often_are_each_at_their_line() {
+    let cards = (1..=300)
+        .map(|at| format!("R{at} vdd n{at} 1k\n"))
+        .collect::<String>();
+    let root = format!("amp_tb\n{INCLUDE_INCLUDE}{cards}* r\u{e9}sum\u{e9}\nVdd vdd 0 1\n.end\n");
+    let mut harness = deck(&root, "* models\n");
+    caret_on(&mut harness, "R7 ", "vdd");
+    let messages = harness.wb.messages();
+    let caret = name_at_caret(&harness.model, &mut harness.state.netlist, messages)
+        .expect("a node under the caret");
+    let rows = reference_rows(&caret, messages);
+    assert_eq!(rows.len(), 301);
+    let lines = root.lines().collect::<Vec<_>>();
+    for row in &rows {
+        assert_eq!(row.text, lines[row.line - 1], "line {}", row.line);
+        let before = row.text.find("vdd").expect("the node") + 1;
+        assert_eq!(row.column, before, "line {}", row.line);
+    }
+
+    let mut rename = renamed_to(&mut harness, "R7 ", "vdd", "supply");
+    commit_rename(&mut harness.model, &mut harness.state.netlist, &mut rename)
+        .expect("the node is renamed");
+    assert_eq!(file_text(&harness, None), root.replace("vdd", "supply"));
+}

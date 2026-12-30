@@ -346,16 +346,6 @@ fn bare_values(deck: &DeckIndex, texts: &[String], symbol: usize) -> Vec<DeckPla
     places
 }
 
-/// The one-based line and column `byte` of `text` is at.
-fn line_column(text: &str, byte: usize) -> (usize, usize) {
-    let before = text.get(..byte).unwrap_or(text);
-    let line_start = before.rfind('\n').map_or(0, |newline| newline + 1);
-    (
-        before.matches('\n').count() + 1,
-        before[line_start..].chars().count() + 1,
-    )
-}
-
 /// The physical line of `text` that `byte` is on, without its line break.
 fn line_holding(text: &str, byte: usize) -> (Range<usize>, &str) {
     let start = text
@@ -373,18 +363,23 @@ pub(crate) fn reference_rows(
     caret: &NameAtCaret,
     messages: MessageCatalog,
 ) -> Vec<crate::workbench::state::SourceReference> {
+    let deck = caret.index.deck();
     caret
         .places()
         .into_iter()
         .map(|place| {
             let text = caret.texts.get(place.file).map_or("", String::as_str);
-            let (line, column) = line_column(text, place.span.start);
+            let start = place.span.start;
+            // The index knows the lines: none is counted from the top.
+            let (on, written) = line_holding(text, start);
             crate::workbench::state::SourceReference {
                 logical_path: caret.index.file_name(place.file, messages).into_owned(),
                 include: caret.index.file_dependency(place.file).map(str::to_owned),
-                line,
-                column,
-                text: line_holding(text, place.span.start).1.trim().to_owned(),
+                line: deck.line_of(place.file, start).unwrap_or(1),
+                column: text
+                    .get(on.start..start)
+                    .map_or(1, |before| before.chars().count() + 1),
+                text: written.trim().to_owned(),
             }
         })
         .collect()
@@ -403,12 +398,19 @@ pub(crate) struct DeckRename {
     /// The includes open beside the deck, which a rename may change.
     writable: Vec<String>,
     planned: Option<(String, Result<RenamePlan, String>)>,
+    /// Every place the name is written, and the first that names it where
+    /// Rename cannot follow, worked out once a new name is planned: they do
+    /// not depend on it.
+    found: Option<FoundPlaces>,
     /// How far a rename of the name reaches: its places and the files they
     /// sit in, whatever the new name.
     pub(crate) reach: (usize, usize),
     /// The catalogue its refusals and receipt are written from.
     messages: MessageCatalog,
 }
+
+/// Where a name is written, and the first read of it Rename cannot follow.
+type FoundPlaces = (Vec<DeckPlace>, Option<(usize, usize, MessageId)>);
 
 /// What a rename does: how many places it rewrites, and the new text of
 /// each file it changes.
@@ -463,6 +465,7 @@ impl DeckRename {
             revision: deck_revision(model, netlist),
             writable,
             planned: None,
+            found: None,
             reach: (places.len(), files),
             messages,
         })
@@ -496,10 +499,15 @@ impl DeckRename {
         let caret = &self.caret;
         let writable = &self.writable;
         let messages = self.messages;
+        let found = self.found.get_or_insert_with(|| {
+            let places = caret.places();
+            let unbound = unbound_read(caret, &places);
+            (places, unbound)
+        });
         &self
             .planned
             .get_or_insert_with(|| {
-                let plan = plan(caret, &new_name, messages, |identity| {
+                let plan = plan(caret, found, &new_name, messages, |identity| {
                     writable.iter().any(|open| open == identity)
                 });
                 (new_name.clone(), plan)
@@ -556,18 +564,19 @@ fn free_in_expressions(name: &str, function: bool) -> Result<(), MessageId> {
 /// refuses; `writable` says whether the project writes an include.
 fn plan(
     caret: &NameAtCaret,
+    (places, unbound): &FoundPlaces,
     new_name: &str,
     messages: MessageCatalog,
     writable: impl Fn(&str) -> bool,
 ) -> Result<RenamePlan, String> {
     let old = caret.written.as_str();
     let where_ = |file: usize, byte: usize| {
-        let text = caret.texts.get(file).map_or("", String::as_str);
+        let line = caret.index.deck().line_of(file, byte).unwrap_or(1);
         messages.format(
             MessageId::NetlistSymbolPlace,
             &[
                 ("file", &caret.index.file_name(file, messages)),
-                ("line", &line_column(text, byte).0.to_string()),
+                ("line", &line.to_string()),
             ],
         )
     };
@@ -602,8 +611,7 @@ fn plan(
     {
         return Err(messages.format(refusal, &[("name", new_name)]));
     }
-    let places = caret.places();
-    if let Some(collision) = collision(caret, new_name, &places) {
+    if let Some(collision) = collision(caret, new_name, places) {
         let (file, byte, kind) = collision;
         return Err(messages.format(
             MessageId::NetlistRenameCollision,
@@ -628,7 +636,7 @@ fn plan(
             ));
         }
     }
-    if let Some((file, byte, inside)) = unbound_read(caret, &places) {
+    if let Some((file, byte, inside)) = *unbound {
         return Err(messages.format(
             MessageId::NetlistRenameUnbound,
             &[
@@ -641,15 +649,19 @@ fn plan(
 
     let mut files = BTreeMap::new();
     let mut by_file = BTreeMap::<usize, Vec<&DeckPlace>>::new();
-    for place in &places {
+    for place in places {
         by_file.entry(place.file).or_default().push(place);
     }
     for (file, in_file) in by_file {
         let text = caret.texts.get(file).map_or("", String::as_str);
-        let mut renamed = text.to_owned();
-        for place in in_file.iter().rev() {
-            renamed.replace_range(place.span.clone(), new_name);
+        let mut renamed = String::with_capacity(text.len() + in_file.len() * new_name.len());
+        let mut from = 0;
+        for place in &in_file {
+            renamed.push_str(&text[from..place.span.start]);
+            renamed.push_str(new_name);
+            from = place.span.end;
         }
+        renamed.push_str(&text[from..]);
         let lines = in_file
             .iter()
             .map(|place| line_holding(text, place.span.start).0.start)
@@ -728,10 +740,15 @@ fn unbound_read(caret: &NameAtCaret, places: &[DeckPlace]) -> Option<(usize, usi
     };
     // A word starts at `byte`, so a name the index knows covers it when one
     // is written over it at all.
+    let place_at = |file: usize, byte: usize| {
+        let after = places.partition_point(|place| (place.file, place.span.start) <= (file, byte));
+        after
+            .checked_sub(1)
+            .map(|at| &places[at])
+            .filter(|place| place.file == file && place.span.contains(&byte))
+    };
     let known = |file: usize, byte: usize| {
-        places
-            .iter()
-            .any(|place| place.file == file && place.span.contains(&byte))
+        place_at(file, byte).is_some()
             || deck.name_at(file, byte).is_some()
             || deck.node_at(file, byte).is_some()
     };
@@ -770,9 +787,8 @@ fn unbound_read(caret: &NameAtCaret, places: &[DeckPlace]) -> Option<(usize, usi
                             .map(|at| (at, MessageId::NetlistInsideExpression)),
                         DeckTokenKind::Name => {
                             let bound = known(file, start);
-                            let in_places = places
-                                .iter()
-                                .any(|place| place.file == file && place.span.start == start);
+                            let in_places = place_at(file, start)
+                                .is_some_and(|place| place.span.start == start);
                             let read =
                                 matches!(deck.name_at(file, start), Some(DeckNameAt::Reference(_)));
                             (written.eq_ignore_ascii_case(name)
