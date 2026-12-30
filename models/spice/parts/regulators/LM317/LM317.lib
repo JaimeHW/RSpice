@@ -1,0 +1,31 @@
+* Adjustable positive regulator, 1.25 to 37 V, 1.5 A.
+* The maker rates it for at most 40 V from IN to OUT. The model breaks down at
+* 75 V (VBR), which is not a value from the data sheet.
+*
+* The model does not show:
+* - Thermal shutdown.
+* - Ringing with 500 to 5000 pF at OUT, which the data sheet warns about.
+* - The full effect of a fast edge at IN when OUT has a capacitor.
+* - The right output of a circuit that switches the regulator on and off, such as
+*   the 3 A switching regulator in the data sheet. Its output can be 25 percent
+*   too low, and it can switch many times too fast.
+*
+* When you use it:
+* - If a coil feeds IN, put an electrolytic capacitor with its series resistance
+*   (47 uF and 0.5 ohm, or 100 uF and 0.1 ohm) beside the ceramic one. Without it
+*   the input can oscillate.
+* - A load with a coil can oscillate when it asks for more than the current limit.
+*   A capacitor of 0.15*L/R farads at OUT stops it (L in henries, R in ohms, both
+*   of that load).
+* - Nothing limits the current that flows back when OUT is above IN.
+* - After a short dip of IN, OUT can overshoot by a few volts, and by more without
+*   a capacitor and a load at OUT. The data sheet does not show this case.
+* - After a dip or a short, a load that draws a constant current can keep OUT near
+*   zero, if it asks for more than the current limit gives at that input voltage.
+*   An ideal current source can even pull OUT far below ground: use a load that
+*   stops at 0 V.
+.model LM317 RSPICE_FN_LINREG(TYPE=1 VREF=1.25 TCV2=-960n IOUT=1.5 VDO=2.25 VDOL=1.52
++ TVDOL=-3.8m TRDO=5.964m LREG=1.095m TLREG=12.25m ILIM=2.35 VHALF=23.4 PSRR=78.82
++ FPSRR=1.5e+05 TPSRR=3.467m KTH=244.3u TTH1=247.2u KTH2=490u TTH2=27.8m BW=1.022e+05
++ KF=517.3m VB=85.87m CFT=100p VFE=211.5m FFE=1.567e+07 TFE=273.8n VN=115.2u IADJ=50u
++ KADJ=108u IMIN=1.15m KMIN=50m VBON=980m GLL=6m VLL=670m VBR=75 VBACK=650m RADJ=50)

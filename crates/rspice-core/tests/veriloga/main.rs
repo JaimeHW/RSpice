@@ -69,6 +69,8 @@ mod hdl_unseen_activity;
 #[cfg(feature = "veriloga")]
 mod language_forms;
 #[cfg(feature = "veriloga")]
+mod library_device_name;
+#[cfg(feature = "veriloga")]
 mod linear_module_stamps;
 #[cfg(feature = "veriloga")]
 mod measure_event_operands;

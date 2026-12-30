@@ -236,3 +236,58 @@ fn a_project_keeps_the_text_of_the_devices_its_drawings_name() {
     let updated = std::fs::read_to_string(&path).expect("the project's file reads");
     assert!(updated.contains(newest) && !updated.contains(older));
 }
+
+/// The LM317 is placed from its row, drawn as an adjustable regulator, and
+/// named in the deck, which holds none of its card. A project saved with
+/// another text of it runs that text under a name of its own, says so when it
+/// opens, and takes the newer one in one step.
+#[test]
+fn a_placed_lm317_keeps_its_card_until_it_is_updated() {
+    use rspice_app_state::state::part_placement::PartPlacement;
+    let folder = Folder::new();
+    let path = folder.0.join("supply.rspiceproj");
+    let mut app = RSpiceApp::test_instance();
+    app.state.open_project_session();
+    app.state.model.model_library_manager.clear();
+    let index = app.state.model.parts_index();
+    let row = (index.parts.iter())
+        .find(|part| part.name == "LM317")
+        .expect("the LM317 is listed");
+    assert_eq!(row.key_ratings(), ["Vin-Vout 40 V", "Iout 1.5 A"]);
+    let placement = row.placement(&app.state.model.model_library_manager);
+    let Some(Ok(PartPlacement::CellInstance(binding))) = placement else {
+        panic!("the LM317 places as a cell: {placement:?}");
+    };
+    let schematic = &mut app.state.model.schematic;
+    let id = schematic.add_library_cell_component(Point::new(0, 0), *binding);
+    (schematic.document_mut_for_test().components.iter_mut())
+        .find(|component| component.id == id)
+        .expect("the LM317 is placed")
+        .name = "X1".to_owned();
+    app.state.sync_active_schematic_to_workspace();
+    let placed = part(&app, "X1");
+    assert_eq!(placed.value, "LM317");
+    let binding = placed.library_cell.as_ref().expect("a placed part");
+    assert_eq!(binding.terminal_order, ["IN", "ADJ", "OUT"]);
+    let shipped = deck(&app);
+    assert!(line_of(&shipped, "X1").ends_with(" LM317"), "{shipped}");
+    assert!(!shipped.contains(".model LM317"), "{shipped}");
+
+    assert!(app.state.save_project_to_path(&path), "the project saves");
+    let saved = std::fs::read_to_string(&path).expect("the project's file reads");
+    assert!(saved.contains("VREF=1.25"), "the file holds the card");
+    std::fs::write(&path, saved.replace("VREF=1.25", "VREF=1.26")).expect("the file is written");
+    assert!(app.state.load_project_from_path(&path), "the project opens");
+    assert_eq!(said(&app).len(), 1, "{:?}", said(&app));
+    let older = deck(&app);
+    assert!(line_of(&older, "X1").contains(" LM317_"), "{older}");
+    assert!(older.contains("VREF=1.26"), "{older}");
+
+    let updated = app.state.model.update_functional_device("LM317");
+    assert_eq!(updated, Ok(1));
+    assert_eq!(deck(&app), shipped);
+    (app.state.undo_project_design())
+        .expect("Undo succeeds")
+        .expect("the update is one step");
+    assert_eq!(deck(&app), older);
+}

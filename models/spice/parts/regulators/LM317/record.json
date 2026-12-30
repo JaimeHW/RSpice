@@ -1,0 +1,17 @@
+{
+  "maker": "Texas Instruments",
+  "line": "National line (LM317-N)",
+  "order_codes": ["LM317T/NOPB", "LM317S/NOPB"],
+  "sheet": {
+    "number": "SNVS774Q",
+    "revision": "Rev. Q",
+    "date": "June 2020",
+    "address": "https://www.ti.com/lit/gpn/LM317-N"
+  },
+  "ratings": [
+    {"name": "Vin-Vout", "value": 40, "unit": "V"},
+    {"name": "Iout", "value": 1.5, "unit": "A"}
+  ],
+  "rated_temperature": [0, 125],
+  "also_sold_as": []
+}

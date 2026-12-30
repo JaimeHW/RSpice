@@ -165,6 +165,7 @@ fn named_part_deck(part: &NamedPart, cards: &str) -> String {
     let bias = match kind.to_ascii_uppercase().as_str() {
         "VDMOS" | "NVDMOS" => format!("V1 d 0 10\nV2 g 0 4\nM1 d g 0 {}\n", part.name),
         "PVDMOS" => format!("V1 d 0 -10\nV2 g 0 -4\nM1 d g 0 {}\n", part.name),
+        "RSPICE_FN_LINREG" => format!("V1 in 0 12\nX1 in 0 out {}\nR1 out 0 100\n", part.name),
         kind => probe_bias(
             GenericDeviceFamily::named(kind).unwrap_or_else(|| panic!("no bias for {card}")),
             part.name,
@@ -222,6 +223,42 @@ fn the_log_names_the_library_models_the_circuit_runs() {
         "* started from\n{bias}D1 k 0 mine\n.model mine AKO:1N4148 (RS=2)\n.op\n.end\n"
     ));
     assert_eq!(lines, ["Model 1N4148 comes from the RSpice library."]);
+}
+
+/// A device that runs on a functional part is placed on an `X` line and a
+/// semiconductor on its own; what the deck calls LM317 goes first; and an
+/// instance may set a value of the device.
+#[test]
+fn the_lm317_is_placed_as_a_subcircuit_is() {
+    let voltage = |deck: &str| {
+        let netlist = Netlist::parse(deck).unwrap_or_else(|error| panic!("{deck}\n{error}"));
+        let result = Engine::new(SimulationConfig::default()).run_dc_op(&netlist);
+        let result = result.unwrap_or_else(|error| panic!("{deck}\n{error}"));
+        result.try_voltage_named("out").expect("V(out)")
+    };
+    let bench = "* 5 V\nV1 in 0 12\nX1 in adj out LM317\nR1 out adj 240\nR2 adj 0 720\n";
+    assert!((voltage(&format!("{bench}.op\n.end\n")) - 5.0).abs() < 0.2);
+    let set = bench.replace("LM317", "LM317 VREF=1.3");
+    assert!((voltage(&format!("{set}.op\n.end\n")) - 5.2).abs() < 0.2);
+    let own = ".subckt lm317 a b c\nR1 a c 1\n.ends\n";
+    assert!(voltage(&format!("{bench}{own}.op\n.end\n")) > 11.0);
+    let (_, lines) = library_lines(&format!("{bench}{own}.op\n.end\n"));
+    assert_eq!(lines, [""; 0]);
+
+    for line in ["Q1 in adj out LM317", "X1 in adj out 2N3904"] {
+        let deck =
+            format!("* wrong line\nV1 in 0 12\n{line}\nR1 out 0 1k\nR2 adj 0 1k\n.op\n.end\n");
+        let error = Netlist::parse(&deck)
+            .map_err(|error| error.to_string())
+            .and_then(|netlist| {
+                Engine::new(SimulationConfig::default())
+                    .run_dc_op(&netlist)
+                    .map_err(|error| error.to_string())
+            })
+            .expect_err(line);
+        let name = line.split_whitespace().last().unwrap_or_default();
+        assert!(error.contains(name), "{line}: {error}");
+    }
 }
 
 #[test]

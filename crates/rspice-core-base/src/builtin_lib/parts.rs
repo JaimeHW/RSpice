@@ -94,6 +94,7 @@ named_parts! {
     "diodes" / "1N4148",
     "diodes" / "1N4733A",
     "mosfets" / "2N7002",
+    "regulators" / "LM317",
 }
 
 /// The named device called `name`, compared without regard to case, as SPICE
