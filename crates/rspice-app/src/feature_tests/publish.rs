@@ -10,9 +10,11 @@ use rspice_app_runs::simulation::controller::test_execution::{
     plot_every_signal, run_manual_deck_in,
 };
 use rspice_app_simulate::workbench::simulate::commands::SimulateCommand;
+use rspice_app_state::state::AnalysisResultPayload;
 use rspice_app_state::workbench::examples::{EXAMPLES, Example};
-use rspice_publication::format::{Block, Cell, Content, Data, Rows, Strips};
+use rspice_publication::format::{Block, Cell, Content, Data, Events, Rows, Strips};
 use rspice_publication::{Packed, check, pack};
+use rspice_results::result_presentation::{AnalysisPresentationKey, SourceWaveformPresentationKey};
 
 use super::results::result_import_adapters::apply_imported_result_dataset;
 use crate::workbench::app::RSpiceApp;
@@ -444,7 +446,7 @@ const DECKS: [(&str, &str); 7] = [
     ),
     (
         "two-port",
-        "* two ports\nV1 in 0 dc 0 ac 1 portnum 1 z0 50\nV2 out 0 dc 0 ac 1 portnum 2 z0 75\n\
+        "* two ports\nV1 in 0 dc 0 ac 1 portnum 1 z0 50\nV2 out 0 dc 0 ac 1 portnum 2 z0 50\n\
          R1 in out 100\nC1 out 0 10p\n.sp dec 10 1meg 1g\n.end\n",
     ),
     (
@@ -498,6 +500,14 @@ fn every_analysis_a_deck_runs_is_a_result_on_the_page() {
         if name == "low-pass" {
             check_low_pass(&built);
         }
+        if name == "two-port" {
+            let mut figures = page.results.iter().flat_map(|result| &result.figures);
+            let reference = figures.find_map(|figure| match &figure.content {
+                Content::Plane(plane) => plane.reference,
+                _ => None,
+            });
+            assert_eq!(reference, Some(50.0));
+        }
         keep(&built, name);
         // RSpice keeps no run of a netlist over temperatures in a project
         // file, and the page says so.
@@ -547,9 +557,60 @@ fn check_low_pass(built: &Built) {
     }
 }
 
-/// Digital signals keep every change, with x, z and any width.
+/// The lanes of a mixed run hold every change of their nets, at the times
+/// the run has them.
 #[test]
 fn a_digital_run_keeps_every_change() {
+    let mut app = deck_project(
+        "* logic net\nV1 a 0 PULSE(0 5 0 1n 1n 4n 10n)\nabr [a] [en] adc\n\
+         .model adc adc_bridge(in_low=1 in_high=2)\nainv en q inv\n\
+         .model inv d_inverter\n.tran 0.1n 20n\n.end\n",
+        "digital.cir",
+    );
+    let run = &app.state.model.simulation.retained.runs[0];
+    let analysis = &run.analyses[0];
+    let Some(AnalysisResultPayload::TransientEvents { digital_traces, .. }) =
+        &analysis.result_payload
+    else {
+        panic!("the run keeps its changes");
+    };
+    // The author puts every digital net on the plot.
+    let plotted = AnalysisPresentationKey::new(run.dataset_id, analysis);
+    for trace in digital_traces {
+        let column = format!("D({})", trace.node_name);
+        app.state.results.results.session.waveform_visibility.set(
+            SourceWaveformPresentationKey::new(plotted, column),
+            Some(true),
+        );
+    }
+    let built = publish(contents(&app.state), |_| {});
+    assert_eq!(built.left_out, []);
+    let strips = strips(&built, 0);
+    let lanes: Vec<_> = strips
+        .strips
+        .iter()
+        .flat_map(|strip| &strip.lanes)
+        .collect();
+    assert_eq!(lanes.len(), digital_traces.len(), "{strips:?}");
+    for trace in digital_traces {
+        let lane = lanes
+            .iter()
+            .find(|lane| lane.name.contains(&trace.node_name))
+            .unwrap_or_else(|| panic!("{} is not in {strips:?}", trace.node_name));
+        let changes = built.packed.file(lane.events).expect("its changes");
+        let changes: Events = serde_json::from_slice(&changes).expect("changes");
+        let times: Vec<f64> = trace.points.iter().map(|point| point.time_s).collect();
+        assert!(times.len() > 3, "{} has {times:?}", trace.node_name);
+        assert_eq!(bits(&changes.at), bits(&times));
+        assert!(changes.to.windows(2).all(|pair| pair[0] != pair[1]));
+    }
+    keep(&built, "digital");
+}
+
+/// A capture that was read from a file is a result like any other, with the
+/// half level that RSpice reads an unknown value as.
+#[test]
+fn a_capture_from_a_file_is_a_result() {
     let mut app = RSpiceApp::test_instance();
     app.state.open_project_session();
     apply_imported_result_dataset(
@@ -560,30 +621,21 @@ fn a_digital_run_keeps_every_change() {
           #0\n0!\nbxxxx #\n#1\n1!\nb0001 #\n#2\n0!\nbzz10 #\n#4\n1!\n",
     )
     .expect("the capture is read");
-    let contents = contents(&app.state);
-    let outline = contents.outline(&contents.choices());
-    assert_eq!(outline.entries[0].state, EntryState::Ready, "{outline:?}");
-    let built = publish(contents, |_| {});
+    let built = publish(contents(&app.state), |_| {});
     assert_eq!(built.left_out, []);
     let strips = strips(&built, 0);
-    let lanes: Vec<_> = strips
-        .strips
-        .iter()
-        .flat_map(|strip| &strip.lanes)
-        .collect();
-    let events = |name: &str| -> rspice_publication::format::Events {
-        let mut lanes = lanes.iter();
-        let lane = lanes.find(|lane| lane.name.contains(name)).expect("a lane");
-        let bytes = built.packed.file(lane.events).expect("its changes");
-        serde_json::from_slice(&bytes).expect("changes")
+    let data = &strips.data[0];
+    let of = |name: &str| {
+        let traces = strips.strips.iter().flat_map(|strip| &strip.traces);
+        let mut traces = traces.filter(|trace| trace.name == name);
+        column(
+            &built.packed,
+            data,
+            traces.next().expect("a curve").runs[0].y,
+        )
     };
-    assert_eq!(events("clk").to, ["0", "1", "0", "1"]);
-    let count = events("count");
-    assert_eq!(count.to, ["xxxx", "0001", "zz10"]);
-    for (at, expected) in count.at.iter().zip([0.0, 1e-9, 2e-9]) {
-        assert!((at - expected).abs() < 1e-15, "{at} s");
-    }
-    keep(&built, "digital");
+    assert_eq!(of("top.clk"), [0.0, 1.0, 0.0, 1.0]);
+    assert_eq!(of("top.count"), [0.5, 1.0, 0.5, 0.5]);
 }
 
 /// A deck project carries its deck and what the deck reads, each named
@@ -679,7 +731,7 @@ fn a_model_that_is_left_out_is_nowhere_on_the_page() {
     let open = place.join("SECRETAMP.lib");
     std::fs::write(
         &open,
-        "* made by someone\n.subckt SECRETAMP inp inn out\nEhidden out 0 inp inn 123456\n.ends\n",
+        "* made by someone\n.subckt SECRETAMP inp inn out\nEhidden out 0 inp inn 173846.205517\n.ends\n",
     )
     .expect("written");
     let sealed = place.join("SEALED.lib");
@@ -724,7 +776,7 @@ fn a_model_that_is_left_out_is_nowhere_on_the_page() {
     assert_names_no_folder(&netlist);
     let (_, project) = reopened(&built, "models");
     assert_names_no_folder(&project);
-    for hidden in ["Ehidden", "123456", "sm94K2qq1", "made by someone"] {
+    for hidden in ["Ehidden", "173846.205517", "sm94K2qq1", "made by someone"] {
         assert!(!project.contains(hidden), "{hidden} is in the project");
         for index in 0..built.packed.page.store.len() as u32 {
             let bytes = built.packed.file(index).expect("a file");

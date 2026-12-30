@@ -52,7 +52,9 @@ pub(crate) fn list(model: &Model) -> Vec<Listed> {
     let mut known = HashSet::new();
     let mut listed: Vec<(usize, Listed)> = Vec::new();
     for (index, run) in runs.iter().enumerate() {
-        if !run.lifecycle.is_terminal() {
+        let is_whole =
+            run.lifecycle.is_terminal() || run.lifecycle == SimulationRunLifecycle::Imported;
+        if !is_whole {
             continue;
         }
         let place = plan_of(run)
