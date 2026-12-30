@@ -133,14 +133,12 @@ fn a_saved_document_follows_its_test_and_says_when_the_design_changed() {
         state,
         &WorkspaceDocumentId::VisualizationDocument(document)
     ));
-    assert!(bar_says(e, "Pin"));
     assert!(!bar_says(e, "Historical"));
     assert_eq!(document_run(e, document), Some(first.dataset_id));
 
     let second = e.run();
     e.step(Vec::new());
     assert_eq!(document_run(e, document), Some(second.dataset_id));
-    assert!(bar_says(e, "Pin"));
     assert!(!bar_says(e, "Historical"));
 
     let mut edited = false;
@@ -156,7 +154,6 @@ fn a_saved_document_follows_its_test_and_says_when_the_design_changed() {
     assert!(edited, "the design was edited before the run ended");
     e.step(Vec::new());
     assert_eq!(document_run(e, document), Some(third.dataset_id));
-    assert!(bar_says(e, "Pin"));
     assert!(bar_says(e, "Historical"));
     let changed = format!("The circuit has changed since Run {}.", third.id);
     let shown = e.step(Vec::new());

@@ -874,8 +874,7 @@ fn a_created_document_is_drawn_under_a_tab_of_its_own() {
     const DOCUMENT_STAGE: &str = "Add a pane to this result document";
     let mut window = ResultsWindow::new();
     let run = window.run_name();
-    let pinned = format!("Pinned to {run}");
-    let document_states = ["Pin", pinned.as_str(), "Historical"];
+    let document_states = ["Historical"];
     let nodes = window.frames(Vec::new());
     assert!(
         drawn(&nodes, Role::Button, CREATE),

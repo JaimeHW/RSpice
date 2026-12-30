@@ -1094,6 +1094,59 @@ fn a_new_run_of_the_plan_shown_shows_unless_an_older_run_was_picked() {
     );
 }
 
+/// A saved document that moves to each new run of its test keeps the run it
+/// shows in view from that run's menu in the data browser, and moves on again
+/// the same way. No other run offers it.
+#[test]
+fn a_documents_run_is_kept_in_view_from_its_menu() {
+    use rspice_app_state::results::visualization_document::ResultDocumentTrackingMode;
+
+    let Bench {
+        mut desk,
+        first: [older, newer],
+        saved,
+        ..
+    } = bench();
+    desk.click_tab("Bias");
+    assert_eq!(desk.shown_document(), Some(saved));
+    let mode = |desk: &Desk| {
+        let content = &desk.app.state.model.workspace.content;
+        let document = content.visualization_document(saved);
+        document.expect("the saved document").tracking().mode
+    };
+    let open_menu = |desk: &mut Desk, dataset| {
+        let label = desk.label_of(dataset);
+        let nodes = desk.nodes();
+        let head = browser_rows::run_head(&nodes, &label).id;
+        let mut bounds = nodes.iter().filter(|(id, _)| *id == head);
+        let bounds = bounds.find_map(|(_, node)| node.bounds()).expect("a row");
+        let middle = egui::pos2(
+            (bounds.x0 + bounds.x1) as f32 * 0.5,
+            (bounds.y0 + bounds.y1) as f32 * 0.5,
+        );
+        desk.right_click(middle);
+        desk.menu_item("Show");
+    };
+    assert_eq!(mode(&desk), ResultDocumentTrackingMode::Latest);
+
+    open_menu(&mut desk, older);
+    let offered = desk.nodes();
+    assert!(
+        offered
+            .iter()
+            .all(|(_, node)| node.label() != Some("Keep in view")),
+        "the document does not show this run"
+    );
+    desk.press(egui::Key::Escape);
+
+    open_menu(&mut desk, newer);
+    desk.choose("Keep in view");
+    assert_eq!(mode(&desk), ResultDocumentTrackingMode::Pinned);
+    open_menu(&mut desk, newer);
+    desk.choose("Follow new runs");
+    assert_eq!(mode(&desk), ResultDocumentTrackingMode::Latest);
+}
+
 /// A run's pin stands on its own row on the data browser's Datasets tab:
 /// pressing it pins the run, so retention keeps it as a baseline, and
 /// pressing it again releases it. Nothing else on the row flips it.

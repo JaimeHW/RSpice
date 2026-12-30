@@ -374,6 +374,24 @@ pub fn run_menu(ui: &mut Ui, state: &mut ResultsParts<'_>, dataset: DatasetId) {
         }));
         ui.close();
     }
+    let kept = crate::workbench::documents::result_document::keeps_run_in_view(
+        state.results_reads(),
+        dataset,
+    );
+    if let Some(kept) = kept
+        && item(
+            ui,
+            if kept {
+                "Follow new runs"
+            } else {
+                "Keep in view"
+            },
+            None,
+        )
+    {
+        crate::workbench::documents::result_document::switch_kept_in_view(state);
+        ui.close();
+    }
     ui.separator();
     let field = ui.id().with(("workbench.results.run-name", dataset));
     if let Some(draft) = committed_field(

@@ -3078,26 +3078,18 @@ pub(super) fn apply_document_actions(
     } else if actions.open_properties {
         document_edit::open_properties(state);
     }
-    if let Some(document) = shown_saved_document(state.results_reads()) {
-        if actions.switch_tracking {
-            switch_tracking(state, document);
-        }
-        if actions.archive
-            && let Err(error) = persistent_document::sources::archive_document(state, document)
-        {
-            state.workbench.prompt_warning(error);
-        }
+    if actions.archive
+        && let Some(document) = shown_saved_document(state.results_reads())
+        && let Err(error) = persistent_document::sources::archive_document(state, document)
+    {
+        state.workbench.prompt_warning(error);
     }
 }
 
 /// What the bar of the saved document in front says of it, for
 /// [`document_standing`] to name.
 pub(super) struct DocumentStandingFacts {
-    /// Which run it reads.
-    tracking: chrome::bars::DocumentTracking,
-    /// The runs it shows, as a sentence names them.
-    runs: String,
-    /// What has changed since that run was solved.
+    /// What has changed since the run it reads was solved.
     changed: Option<String>,
     /// Whether it can hold its runs' samples; `None` with no document shown.
     archive: Option<persistent_document::sources::ArchiveAvailability>,
@@ -3113,10 +3105,6 @@ pub(super) fn document_standing_facts(state: ResultsReads<'_>) -> DocumentStandi
             .visualization_document(document)
     });
     DocumentStandingFacts {
-        tracking: document.map_or(chrome::bars::DocumentTracking::Untracked, document_tracking),
-        runs: document
-            .map(|document| persistent_document::latest::named_runs(state, document))
-            .unwrap_or_default(),
         changed: document
             .and_then(|document| persistent_document::latest::changed_since_read(state, document)),
         archive: shown
@@ -3132,8 +3120,6 @@ pub(super) fn document_standing(
     use chrome::bars::DocumentArchive;
     use persistent_document::sources::ArchiveAvailability;
     chrome::bars::DocumentStanding {
-        tracking: facts.tracking,
-        runs: &facts.runs,
         changed: facts.changed.as_deref(),
         archive: match &facts.archive {
             Some(ArchiveAvailability::Available) => DocumentArchive::Available,
@@ -3154,28 +3140,36 @@ fn shown_saved_document(state: ResultsReads<'_>) -> Option<crate::product::Resul
     }
 }
 
-/// Whether `document` follows its test or keeps the run it shows. One made
-/// over a run no test made follows nothing, so its bar says nothing.
-fn document_tracking(
-    document: &crate::results::visualization_document::VisualizationDocument,
-) -> chrome::bars::DocumentTracking {
+/// Whether the saved document in front keeps the run of `dataset` in view
+/// when its test runs again, or moves on to the new run. `None` where no
+/// saved document that shows the run is in front, and of one made over a run
+/// no test made, which has no new run to move to.
+pub(crate) fn keeps_run_in_view(
+    state: ResultsReads<'_>,
+    dataset: rspice_vocabulary::product::DatasetId,
+) -> Option<bool> {
     use crate::results::visualization_document::ResultDocumentTrackingMode;
-    use chrome::bars::DocumentTracking;
+    let document = shown_saved_document(state)?;
+    let content = &state.model.workspace.content;
+    let document = content.visualization_document(document)?;
     let tracking = document.tracking();
-    match (tracking.simulation_plan_id, tracking.mode) {
-        (None, _) => DocumentTracking::Untracked,
-        (Some(_), ResultDocumentTrackingMode::Pinned) => DocumentTracking::Pinned,
-        (Some(_), ResultDocumentTrackingMode::Latest) => DocumentTracking::Latest,
-    }
+    tracking.simulation_plan_id?;
+    let mut bindings = document.panes().iter().filter_map(|pane| pane.binding);
+    bindings
+        .any(|binding| binding.dataset.dataset_id == dataset)
+        .then_some(tracking.mode == ResultDocumentTrackingMode::Pinned)
 }
 
-/// Pin the saved document `document` to the runs it shows, or let it follow
-/// the newest run of its test again.
-fn switch_tracking(state: &mut ResultsParts<'_>, document: crate::product::ResultDocumentId) {
+/// Keep the runs the saved document in front shows in view, or let it move
+/// to the newest run of its test again.
+pub(crate) fn switch_kept_in_view(state: &mut ResultsParts<'_>) {
     use crate::results::visualization_document::{
         DocumentEdit, ResultDocumentTracking, ResultDocumentTrackingMode,
     };
     let reads = state.results_reads();
+    let Some(document) = shown_saved_document(reads) else {
+        return;
+    };
     let Some((tracking, revision, shown)) = reads
         .model
         .workspace
@@ -3191,8 +3185,8 @@ fn switch_tracking(state: &mut ResultsParts<'_>, document: crate::product::Resul
     let Some(plan_id) = tracking.simulation_plan_id else {
         return;
     };
-    let pinned = tracking.mode == ResultDocumentTrackingMode::Pinned;
-    let next_mode = if pinned {
+    let kept = tracking.mode == ResultDocumentTrackingMode::Pinned;
+    let next_mode = if kept {
         ResultDocumentTrackingMode::Latest
     } else {
         ResultDocumentTrackingMode::Pinned
@@ -3204,23 +3198,23 @@ fn switch_tracking(state: &mut ResultsParts<'_>, document: crate::product::Resul
         revision,
         vec![DocumentEdit::SetTracking(next)],
     ) {
-        Ok(_) => state.workbench.prompt(if pinned {
+        Ok(_) => state.workbench.prompt(if kept {
             "The document shows the newest run of its test again.".to_owned()
         } else {
-            format!("The document is pinned to {shown}.")
+            format!("The document keeps {shown} in view when its test runs again.")
         }),
-        Err(error) if pinned => state.report_failure_with_cause(
-            "Document still pinned",
+        Err(error) if kept => state.report_failure_with_cause(
+            "New runs not followed",
             format!(
-                "The document could not be made to show the newest run again, so it is still \
-                 pinned to {shown}."
+                "The document could not be made to show the newest run again, so it still keeps \
+                 {shown} in view."
             ),
             &error.to_string(),
         ),
         Err(error) => state.report_failure_with_cause(
-            "Document not pinned",
+            "Run not kept in view",
             format!(
-                "The document could not be pinned to {shown}, so it still shows the newest run."
+                "The document could not keep {shown} in view, so it still moves to each new run."
             ),
             &error.to_string(),
         ),

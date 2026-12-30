@@ -248,6 +248,12 @@ fn run_row(
         checking_meta.as_str()
     } else if unread.is_some() {
         "results not found"
+    } else if crate::workbench::documents::result_document::keeps_run_in_view(
+        state.results_reads(),
+        run.dataset_id,
+    ) == Some(true)
+    {
+        "kept in view"
     } else {
         ""
     };
