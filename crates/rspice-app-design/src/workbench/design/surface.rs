@@ -11,6 +11,7 @@ use super::navigator::sheets::{SheetRow, sheet_rows};
 use crate::schematic::view::{CanvasFacts, CanvasFrame, DesignSurfaceRequest, canvas_frame_in};
 use crate::state::ViewType;
 use crate::state::workspace::DocumentOccurrence;
+use crate::state::write_policy::OpenedReadOnly;
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::MenuRow;
@@ -18,7 +19,7 @@ use crate::workbench::app::schematic::edit_authority::ReadOnlyCause;
 use crate::workbench::app::symbol_editor_copy_available;
 use crate::workbench::app_state::Model;
 use crate::workbench::framework::feature::{CloudSessionPort, Cx};
-use crate::workbench::framework::requests::SheetRequest;
+use crate::workbench::framework::requests::{LiveSheetAction, SheetRequest};
 
 use super::super::design_system::{Problem, WorkbenchIcon, empty_state, paint_problem_mark};
 
@@ -46,7 +47,7 @@ fn show_document(
     // A project this window opened read-only says why, and what to do about
     // it, under the toolbar, so the document's banner waits until the
     // project is writable.
-    if cx.model.safe_mode.opened_read_only.is_none() {
+    if !live_session_line(ui, cx.model, cx.wb) && cx.model.safe_mode.opened_read_only.is_none() {
         read_only_banner(ui, cx.model, cx.wb);
     }
     occurrence_scope_banner(ui, cx.model);
@@ -93,8 +94,7 @@ fn show_document(
 fn paint_live_cursors(ui: &mut Ui, model: &Model, cloud: &dyn CloudSessionPort, canvas: Rect) {
     use crate::workbench::framework::feature::LiveCursor;
 
-    let doc = format!("schematic/{}", model.workspace.content.active_key());
-    let cursors = cloud.live_cursors(&doc);
+    let cursors = cloud.live_cursors(&model.workspace.content.active_key());
     if cursors.is_empty() {
         return;
     }
@@ -118,18 +118,12 @@ fn paint_live_cursors(ui: &mut Ui, model: &Model, cloud: &dyn CloudSessionPort, 
         egui::Color32::from_rgb(0xE8, 0x70, 0xFF),
     ];
     let mut accessible = Vec::with_capacity(cursors.len());
-    for LiveCursor {
-        principal,
-        name,
-        x,
-        y,
-    } in cursors
-    {
+    for LiveCursor { app, name, x, y } in cursors {
         let point = canvas.min + pan + egui::vec2(x * zoom * grid, y * zoom * grid);
         if !canvas.expand(16.0).contains(point) {
             continue;
         }
-        let color = COLORS[(principal as usize) % COLORS.len()];
+        let color = COLORS[(app % COLORS.len() as u128) as usize];
         let tip = point;
         painter.add(egui::Shape::convex_polygon(
             vec![
@@ -164,7 +158,7 @@ fn paint_live_cursors(ui: &mut Ui, model: &Model, cloud: &dyn CloudSessionPort, 
             egui::StrokeKind::Inside,
         );
         painter.galley(label.min + egui::vec2(5.0, 3.0), galley, t.color.text);
-        accessible.push(format!("{name} cursor at {x:.1}, {y:.1}"));
+        accessible.push(format!("{name} points at {x:.1}, {y:.1}"));
     }
     if !accessible.is_empty() {
         let response = ui.interact(
@@ -174,7 +168,7 @@ fn paint_live_cursors(ui: &mut Ui, model: &Model, cloud: &dyn CloudSessionPort, 
         );
         ui.ctx().accesskit_node_builder(response.id, |node| {
             node.set_role(egui::accesskit::Role::Status);
-            node.set_label(format!("Live collaboration: {}", accessible.join("; ")));
+            node.set_label(accessible.join("; "));
         });
     }
 }
@@ -680,10 +674,55 @@ pub fn master_occurrence_paths(model: &Model) -> Arc<[String]> {
     projection.occurrences_of(&model.workspace.content.active_view)
 }
 
+/// Who edits the sheet in front in a live session, with the one thing to do
+/// about it. Returns whether there was anything to say.
+fn live_session_line(
+    ui: &mut Ui,
+    model: &Model,
+    wb: &mut crate::workbench::state::WorkbenchSession,
+) -> bool {
+    let live = &model.live;
+    let key = model.workspace.content.active_key();
+    let host = match &model.safe_mode.opened_read_only {
+        Some(OpenedReadOnly::LiveSession { host, .. }) => Some(host),
+        _ => None,
+    };
+    let drawing = matches!(
+        model.workspace.content.active_view_type(),
+        Some(ViewType::Schematic | ViewType::Testbench)
+    );
+    let (says, action) = if let Some(name) = live.elsewhere.get(&key) {
+        let take_over = (live.hosting).then(|| ("Take over", LiveSheetAction::TakeOver(key)));
+        (Some(format!("{name} is editing this sheet.")), take_over)
+    } else if live.here.contains(&key) {
+        let done = ("Done editing", LiveSheetAction::Done(key));
+        (Some("You are editing this sheet.".to_owned()), Some(done))
+    } else if live.asked.contains(&key) {
+        let asks = host.map(|host| format!("Asking {host} to let you edit this sheet."));
+        (asks, None)
+    } else if let Some(host) = host {
+        let edit = (live.may_edit && drawing && live.waits.is_none())
+            .then(|| ("Edit this sheet", LiveSheetAction::Edit(key)));
+        (Some(format!("This is {host}\u{2019}s project.")), edit)
+    } else {
+        (None, None)
+    };
+    let Some(says) = live.waits.clone().or(says) else {
+        return false;
+    };
+    let label = action.as_ref().map(|(label, _)| (*label, None));
+    let (_, pressed) = canvas_banner_with_action(ui, None, &says, label);
+    if pressed && let Some((_, action)) = action {
+        crate::workbench::app_state::return_engineering_canvas_focus(ui.ctx());
+        wb.outbox.push(action);
+    }
+    true
+}
+
 /// Say why the open document cannot be edited, and how to lift it.
 ///
 /// The tab already names the document, so the banner states the cause and
-/// the route out of it rather than repeating the path. Each of the four
+/// the route out of it rather than repeating the path. Each of the
 /// owners of the refusal is lifted a different way: another session editing
 /// the library file names its holder, until they let go; a read-only
 /// reference was the reader's own choice, so its banner makes the document
@@ -717,6 +756,8 @@ fn read_only_banner(
             "Read only: {} is a read-only library.",
             model.workspace.content.active_view.library
         ),
+        // The line above the sheet says it.
+        ReadOnlyCause::LiveSession => return,
     };
     let action = match cause {
         ReadOnlyCause::HierarchyReference => Some(("Make editable", None)),
@@ -732,8 +773,12 @@ fn read_only_banner(
         )),
         _ => None,
     };
-    let (_, clicked) =
-        canvas_banner_with_action(ui, BannerMark::Problem(Problem::Warning), &message, action);
+    let (_, clicked) = canvas_banner_with_action(
+        ui,
+        Some(BannerMark::Problem(Problem::Warning)),
+        &message,
+        action,
+    );
     if !clicked {
         return;
     }
@@ -785,7 +830,7 @@ fn pick_banner(ui: &mut Ui, wb: &mut crate::workbench::state::WorkbenchSession) 
         )
     };
     let (_, pressed) =
-        canvas_banner_with_action(ui, BannerMark::Pick, &message, Some((action, None)));
+        canvas_banner_with_action(ui, Some(BannerMark::Pick), &message, Some((action, None)));
     if pressed && let Some(pick) = wb.schematic_pick.cancel() {
         wb.activate(pick.return_to);
     }
@@ -804,7 +849,7 @@ enum BannerMark {
 /// ordinary tone on the panel's own inset, which runs the page's whole
 /// width however short the words are.
 fn canvas_banner(ui: &mut Ui, problem: Problem, message: &str) -> egui::Response {
-    canvas_banner_with_action(ui, BannerMark::Problem(problem), message, None).0
+    canvas_banner_with_action(ui, Some(BannerMark::Problem(problem)), message, None).0
 }
 
 /// [`canvas_banner`] with a button after the words that lifts what it
@@ -812,7 +857,7 @@ fn canvas_banner(ui: &mut Ui, problem: Problem, message: &str) -> egui::Response
 /// beside its label is greyed, saying it on hover.
 fn canvas_banner_with_action(
     ui: &mut Ui,
-    lead: BannerMark,
+    lead: Option<BannerMark>,
     message: &str,
     action: Option<(&str, Option<&str>)>,
 ) -> (egui::Response, bool) {
@@ -826,14 +871,18 @@ fn canvas_banner_with_action(
             ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = CANVAS_BANNER_MARK_GAP;
-                let (mark, _) = ui.allocate_exact_size(
-                    egui::vec2(CANVAS_BANNER_MARK_SIDE, CANVAS_BANNER_MARK_SIDE),
-                    egui::Sense::hover(),
-                );
-                match lead {
-                    BannerMark::Problem(problem) => paint_problem_mark(ui.painter(), mark, problem),
-                    BannerMark::Pick => {
-                        crate::ui::icons::Icon::Select.paint(ui.painter(), mark, t.color.text_dim)
+                if let Some(lead) = lead {
+                    let side = egui::Vec2::splat(CANVAS_BANNER_MARK_SIDE);
+                    let (mark, _) = ui.allocate_exact_size(side, egui::Sense::hover());
+                    match lead {
+                        BannerMark::Problem(problem) => {
+                            paint_problem_mark(ui.painter(), mark, problem)
+                        }
+                        BannerMark::Pick => crate::ui::icons::Icon::Select.paint(
+                            ui.painter(),
+                            mark,
+                            t.color.text_dim,
+                        ),
                     }
                 }
                 let words = ui.label(message);

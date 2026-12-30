@@ -367,6 +367,9 @@ pub(crate) fn read_only_master_message(model: &Model) -> String {
         return "Safe mode opened this project read-only - restart without safe mode to edit"
             .to_owned();
     }
+    if let Some(refusal) = model.live_session_refusal(&model.workspace.content.active_view) {
+        return refusal;
+    }
     if let Some(opened) = &model.safe_mode.opened_read_only {
         return opened.sentence();
     }
@@ -389,23 +392,14 @@ pub fn deny_read_only_edit(model: &Model, wb: &mut WorkbenchSession) -> bool {
     if !model.schematic_edit_read_only() {
         return false;
     }
-    let live_lock_holder = model
-        .live_write_locks
-        .schematic_views
-        .get(&model.workspace.content.active_key())
-        .cloned();
     let message = if model.safe_mode.safe_mode_read_only() {
         "Safe mode is read-only; no design data was changed.".to_owned()
+    } else if let Some(refusal) = model.live_session_refusal(&model.workspace.content.active_view) {
+        refusal
     } else if let Some(opened) = &model.safe_mode.opened_read_only {
         format!("{} No design data was changed.", opened.sentence())
     } else if model.active_view_read_only() {
         read_only_master_message(model)
-    } else if let Some(holder) = live_lock_holder {
-        format!("{holder} holds the write lease on this schematic; no design data was changed.")
-    } else if model.live_write_locks.mirror {
-        "This is the host's working copy; request the write lease from the live session \
-         to edit."
-            .to_owned()
     } else {
         "The active schematic is read-only; no design data was changed.".to_owned()
     };

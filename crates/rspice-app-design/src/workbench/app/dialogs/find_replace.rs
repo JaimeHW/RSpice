@@ -68,7 +68,7 @@ struct HitsRead {
     active: CellViewRef,
     occurrence: DocumentOccurrence,
     drawings: u64,
-    read_only: (bool, bool, u64),
+    read_only: (bool, bool, u64, crate::state::write_policy::LiveEditing),
 }
 
 impl HitsRead {
@@ -85,6 +85,7 @@ impl HitsRead {
                 model.safe_mode.project_read_only(),
                 model.schematic_edit_read_only(),
                 model.library_manager.catalog().stamp(),
+                model.live.clone(),
             ),
         }
     }
@@ -352,13 +353,9 @@ fn document_for<'a>(model: &'a Model, reference: &CellViewRef) -> Option<&'a Sch
 }
 
 fn read_only(model: &Model, reference: &CellViewRef) -> bool {
-    model.safe_mode.project_read_only()
+    model.drawing_read_only(reference)
         || (*reference == model.workspace.content.active_schematic_reference()
             && model.schematic_edit_read_only())
-        || model
-            .library_manager
-            .get_library(&reference.library)
-            .is_some_and(|library| library.read_only)
 }
 
 /// Where `found` is drawn in `document`.

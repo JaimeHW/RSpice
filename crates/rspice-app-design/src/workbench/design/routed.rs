@@ -796,7 +796,9 @@ fn can_undo(reads: &Reads<'_, DesignFeature>) -> bool {
         model.can_undo_simulation_setup()
     } else if routing(reads) {
         true
-    } else if model.safe_mode.project_read_only() || reads.state.schematic_edit_in_progress(model) {
+    } else if model.project_keeps_read_only(&model.workspace.content.active_view)
+        || reads.state.schematic_edit_in_progress(model)
+    {
         false
     } else if in_stimulus_library(reads) {
         stimulus_step_available(model, &reads.state.symbol, HistoryDirection::Undo)
@@ -831,7 +833,7 @@ fn can_redo(reads: &Reads<'_, DesignFeature>) -> bool {
     } else if steps_the_setup(reads.wb.workspace) {
         model.can_redo_simulation_setup()
     } else if routing(reads)
-        || model.safe_mode.project_read_only()
+        || model.project_keeps_read_only(&model.workspace.content.active_view)
         || reads.state.schematic_edit_in_progress(model)
     {
         false
@@ -866,7 +868,7 @@ fn history_refusal(
 ) -> Option<String> {
     let model = reads.model;
     if routing(reads)
-        || model.safe_mode.project_read_only()
+        || model.project_keeps_read_only(&model.workspace.content.active_view)
         || reads.state.schematic_edit_in_progress(model)
     {
         return None;

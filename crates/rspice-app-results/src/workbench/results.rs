@@ -13,7 +13,9 @@ pub(crate) mod clear_history;
 pub mod commands;
 mod surface;
 
-use crate::ui::widgets::NotificationAction;
+use crate::ui::theme::{self, FontWeight};
+use crate::ui::tokens::{self, Tokens};
+use crate::ui::widgets::{Button, NotificationAction};
 use crate::workbench::commands::result_navigation::{
     dataset_export_is_resolvable, follow_notification_action, open_run_log, producer_log_hop,
     producing_plan_hop, select_newest_retained_run, task_deck_hop,
@@ -32,10 +34,11 @@ use crate::workbench::framework::command_registry::{CommandAvailability, Command
 use crate::workbench::framework::dialogs::DialogKey;
 use crate::workbench::framework::feature::{
     CommandSet, Cx, Feature, FeatureDialog, FeatureInspector, FeatureNavigator, FeatureRegistry,
-    FeatureSurface, Reads, RoutedCommand, Session,
+    FeatureSurface, HostsResult, Reads, RoutedCommand, Session,
 };
 use crate::workbench::framework::requests::{
-    ClipboardText, ExportDataset, OpenTestAt, RevealExecutedDeck, SaveTraceAsStimulus,
+    ClipboardText, ExportDataset, GetHostsResult, OpenTestAt, Outbox, RevealExecutedDeck,
+    SaveTraceAsStimulus,
 };
 use crate::workbench::menu_bar::waveform_export::{stimulus_name, stimulus_table, takes_pwl_form};
 use crate::workbench::slots::ResultsState;
@@ -216,6 +219,11 @@ impl Feature for ResultsFeature {
 /// which it opens on a retained run.
 fn show_data_browser(cx: &mut Cx<'_, ResultsFeature>, ui: &mut egui::Ui) {
     let run_plan = cx.foreign_availability(ids::RUN_SIMULATION);
+    hosts_results(
+        ui,
+        &cx.peers.cloud_session().hosts_results(),
+        &mut cx.wb.outbox,
+    );
     let (parts, run_details) = cx.state.parts_and_run_details(
         cx.model,
         cx.wb,
@@ -228,6 +236,37 @@ fn show_data_browser(cx: &mut Cx<'_, ResultsFeature>, ui: &mut egui::Ui) {
         &mut parts.with_run_plan(run_plan),
         run_details,
     );
+}
+
+/// Above the project's own results, those of the live session's host that are
+/// not here yet: how far each has come, or what fetches it.
+fn hosts_results(ui: &mut egui::Ui, results: &[HostsResult], outbox: &mut Outbox) {
+    if results.is_empty() {
+        return;
+    }
+    let t = Tokens::get(ui.ctx());
+    egui::Frame::new()
+        .inner_margin(egui::Margin::symmetric(10, 4))
+        .show(ui, |ui| {
+            for result in results {
+                let line = egui::vec2(ui.available_width(), t.metrics.row_h);
+                let layout = egui::Layout::right_to_left(egui::Align::Center);
+                ui.allocate_ui_with_layout(line, layout, |ui| {
+                    if result.arrives.is_none()
+                        && Button::new("Get it").compact().show(ui).clicked()
+                    {
+                        outbox.push(GetHostsResult(result.document.clone()));
+                    }
+                    let layout = egui::Layout::left_to_right(egui::Align::Center);
+                    ui.with_layout(layout, |ui| {
+                        let says = egui::RichText::new(result.says())
+                            .font(theme::sans(tokens::FS_0, FontWeight::Regular))
+                            .color(t.color.text_dim);
+                        ui.add(egui::Label::new(says).truncate());
+                    });
+                });
+            }
+        });
 }
 
 /// The results inspector, over the same parts and Run details…, which it

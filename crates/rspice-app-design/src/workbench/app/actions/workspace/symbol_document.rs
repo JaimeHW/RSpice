@@ -493,9 +493,7 @@ fn active_symbol_snapshot(model: &Model, fallback: &SymbolDocument) -> SymbolDoc
 /// Whether copying the cell into an editable library is a route out of
 /// the lock. It is not one when the whole project refuses writes.
 pub fn symbol_editor_copy_available(model: &Model) -> bool {
-    !model.safe_mode.project_read_only()
-        && !model.live_write_locks.mirror
-        && !model.workspace.content.active_read_only_reference()
+    !model.safe_mode.project_read_only() && !model.workspace.content.active_read_only_reference()
 }
 
 /// Refit a generated block without converting it to hand-drawn artwork.

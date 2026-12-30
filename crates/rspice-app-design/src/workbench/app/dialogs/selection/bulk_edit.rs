@@ -340,7 +340,7 @@ pub fn render_selection_bulk_edit_dialog(
         .authority
         .as_ref()
         .and_then(|authority| authority.stale_reason(model));
-    let write_allowed = !model.schematic_edit_read_only() && !model.safe_mode.project_read_only();
+    let write_allowed = !model.schematic_edit_read_only();
     let primary_enabled =
         write_allowed && stale.is_none() && plan.error.is_none() && plan.changed() > 0;
     let (hint, tone) = plan_hint(bulk_edit, &rows, &plan);
@@ -1213,16 +1213,10 @@ fn blocks_below(model: &Model, active_key: &str) -> Vec<String> {
     below
 }
 
-/// Whether an edit may reach the cell view held under `key`: the project is
-/// open for writing and the cell's library is not read-only, as Find
-/// decides for a replacement.
+/// Whether an edit may reach the cell view held under `key`, as Find decides
+/// for a replacement.
 fn cell_view_writable(model: &Model, key: &str) -> bool {
-    let library = key.split('/').next().unwrap_or_default();
-    !model.safe_mode.project_read_only()
-        && !model
-            .library_manager
-            .get_library(library)
-            .is_some_and(|library| library.read_only)
+    crate::state::CellViewRef::from_key(key).is_some_and(|view| !model.drawing_read_only(&view))
 }
 
 /// The cell view a row key names, as `library/cell/view`.

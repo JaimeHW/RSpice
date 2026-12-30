@@ -1508,6 +1508,7 @@ fn symbol_edit_refusal(reads: &Reads<'_, DesignFeature>) -> Option<&'static str>
         ReadOnlyCause::HierarchyReference => "the symbol is open as a read-only reference",
         ReadOnlyCause::LockedElsewhere => "another session is editing the library",
         ReadOnlyCause::ReadOnlyLibrary => "the library is read-only",
+        ReadOnlyCause::LiveSession => "this is the project of the live session\u{2019}s host",
     })
 }
 
