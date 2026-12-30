@@ -554,6 +554,9 @@ const WORKBENCH_LAYERS: &[&str] = &[
     "state",
     // The logging defaults the native entry points share.
     "logging",
+    // The link the system starts RSpice with, which is handed to the window
+    // that runs. It names nothing of the shell.
+    "start_link",
     // The command vocabulary: what commands exist, their portable identity,
     // and the label a menu shows. Shortcut profiles, preferences, and the
     // artifact writers name a command without reaching the dispatcher that
@@ -1131,10 +1134,10 @@ const PUBLIC_MODULES: &[(&str, &[(&str, &str)])] = &[
             ("lib.rs", "dpapi"),
             ("lib.rs", "live_session"),
             ("lib.rs", "presence"),
-            ("lib.rs", "publish_web"),
+            ("lib.rs", "publish"),
             ("lib.rs", "services"),
+            ("lib.rs", "shared_page"),
             ("lib.rs", "slots"),
-            ("lib.rs", "unpublish_web"),
             ("lib.rs", "update_check"),
             ("lib.rs", "workbench"),
             ("workbench/cloud.rs", "commands"),

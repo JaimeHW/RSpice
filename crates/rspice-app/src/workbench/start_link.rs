@@ -1,7 +1,7 @@
 //! The link that the system starts RSpice with.
 
 #[cfg(target_os = "macos")]
-pub mod mac;
+pub(crate) mod mac;
 
 use rspice_app_services::services::open_windows::hand_link;
 use rspice_app_settings::workbench::app_state::session::preferences_file::PreferencesStore;

@@ -532,21 +532,10 @@ impl RSpiceApp {
         }
     }
 
-    /// Open the project of somebody's page, once the reader has said what
-    /// becomes of the open one.
-    pub(crate) fn answer_shared_project(&mut self) {
-        let asks = crate::workbench::menu_bar::require_project_save_confirmation_if_dirty(
-            &mut self.state,
-            ConfirmationAction::OpenShared,
-        );
-        if !asks {
-            self.open_shared_project();
-        }
-    }
-
-    /// The project opens as a new one, which has no file yet. Nothing of it
-    /// is lost while nobody changes it: its page still has it.
-    fn open_shared_project(&mut self) {
+    /// Open the project of somebody's page. It opens as a new one, which has
+    /// no file yet. Nothing of it is lost while nobody changes it: its page
+    /// still has it.
+    pub(crate) fn open_shared_project(&mut self) {
         use rspice_app_project::workbench::workflows::project_workflow::ProjectLoadOrigin;
         use rspice_app_services::workbench::lifecycle::project_lifecycle;
 

@@ -41,7 +41,7 @@ use crate::workbench::commands::{
 };
 use crate::workbench::diagnostic_routes::open_in_verify;
 use crate::workbench::features;
-use crate::workbench::menu_bar::FileMenuAction;
+use crate::workbench::menu_bar::{FileMenuAction, require_project_save_confirmation_if_dirty};
 use rspice_app_code::workbench::code::SourceFeature;
 use rspice_app_code::workbench::code::commands::{
     NetlistEditorRequest, SourceCommand, SourceRequest, VerilogAStripRequest,
@@ -65,6 +65,7 @@ use rspice_app_sheets::workbench::sheets::SheetsFeature;
 use rspice_app_simulate::workbench::simulate::SimulateFeature;
 use rspice_app_state::state::command_catalog::CommandKey;
 use rspice_app_state::workbench::workspace::Workspace;
+use rspice_app_workbench::workbench::app::dialogs::confirmation_state::ConfirmationAction;
 use rspice_app_workbench::workbench::framework::command_registry::{
     CommandAvailability, CommandFlags, CommandSpec, WorkbenchCommand, ids,
 };
@@ -912,7 +913,7 @@ impl RSpiceApp {
         requests::drain(
             self,
             |app| &mut app.state.workbench.outbox,
-            |app, OpenSharedProject| app.answer_shared_project(),
+            |app, OpenSharedProject| answer_shared_project(app),
         );
         requests::drain(
             self,
@@ -1009,6 +1010,15 @@ fn show_placed_instance(
 /// in its context.
 fn answer_netlist_editor_request(app: &mut RSpiceApp, request: NetlistEditorRequest) {
     code_requests::answer_netlist_editor(&mut features::cx(app), request);
+}
+
+/// Open the project of somebody's page, once the reader has said what becomes
+/// of the open one.
+fn answer_shared_project(app: &mut RSpiceApp) {
+    let action = ConfirmationAction::OpenShared;
+    if !require_project_save_confirmation_if_dirty(&mut app.state, action) {
+        app.open_shared_project();
+    }
 }
 
 /// Have the source feature drop what the last Verilog-A compile proved, in its
