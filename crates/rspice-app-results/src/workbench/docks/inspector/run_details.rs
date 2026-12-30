@@ -981,9 +981,14 @@ fn analysis_words(
         }) => (
             format!(
                 "{kind} \u{b7} {target}, {}",
-                counted(sweep_values.len(), "point", "points")
+                counted(sweep_values.len() + failed_points.len(), "point", "points")
             ),
-            Some((failed_points.len(), sweep_values.len(), "points")),
+            Some((
+                failed_points.len(),
+                sweep_values.len() + failed_points.len(),
+                "points",
+                (!failed_points.is_empty()).then(|| failed_points.join("\n")),
+            )),
         ),
         Some(Family::Corner {
             corner_labels,
@@ -994,7 +999,7 @@ fn analysis_words(
                 "{kind} \u{b7} {}",
                 counted(corner_labels.len(), "corner", "corners")
             ),
-            Some((*failed_corners, corner_labels.len(), "corners")),
+            Some((*failed_corners, corner_labels.len(), "corners", None)),
         ),
         Some(Family::MonteCarlo {
             runs_requested,
@@ -1005,7 +1010,7 @@ fn analysis_words(
                 "{kind} \u{b7} {}",
                 counted(*runs_requested, "sample", "samples")
             ),
-            Some((*failures, *runs_requested, "samples")),
+            Some((*failures, *runs_requested, "samples", None)),
         ),
         _ => (kind.to_owned(), None),
     };
@@ -1036,10 +1041,10 @@ fn analysis_words(
         )
     } else {
         match members {
-            Some((failed, of, members)) if failed > 0 => (
+            Some((failed, of, members, why)) if failed > 0 => (
                 format!("{failed} of {of} {members} failed"),
                 Some(Problem::Warning),
-                None,
+                why,
             ),
             _ => ("Complete".to_owned(), None, None),
         }
