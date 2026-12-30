@@ -127,7 +127,7 @@ pub struct DeckLocation {
 pub enum DeckCardKind {
     /// The deck's first line, which the engine reads as its title.
     Title,
-    /// `.include`, `.inc` and the Verilog-A source cards.
+    /// `.include`, `.inc`, `.incl` and the Verilog-A source cards.
     Include,
     /// `.lib file section`.
     Library,
@@ -4095,9 +4095,8 @@ fn is_controlled_source_keyword(field: &str) -> bool {
 
 fn card_kind(head: &str, fields: &[Range<usize>], text: &str) -> DeckCardKind {
     match head {
-        ".include" | ".inc" | ".veriloga" | ".hdl" | ".va" | ".vams" | ".ahdl_include" => {
-            DeckCardKind::Include
-        }
+        ".include" | ".inc" | ".incl" | ".veriloga" | ".hdl" | ".va" | ".vams"
+        | ".ahdl_include" => DeckCardKind::Include,
         ".lib" => match fields.len() {
             0..=1 => DeckCardKind::Directive,
             2 if !names_a_file(unquote(&text[fields[1].clone()])) => DeckCardKind::LibrarySection,
