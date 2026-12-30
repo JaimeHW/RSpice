@@ -45,8 +45,9 @@ use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::table::scroll_room;
 use crate::ui::widgets::{
     CHECK_BOX_SIDE, CheckState, DIALOG_BODY_INSET, Dialog, DialogChoice, DialogSize,
-    DialogTransactionTone, PROBLEM_MARK_SIDE, Problem, SettingGrid, list_row_height,
-    paint_check_box, paint_problem_mark, select, select_width,
+    DialogTransactionTone, PAGE_BAR_GAP, PROBLEM_MARK_SIDE, Problem, SettingGrid, compact_height,
+    compact_select_with_response, list_row_height, paint_check_box, paint_problem_mark, select,
+    select_width,
 };
 use crate::workbench::app_state::Model;
 use crate::workbench::app_state::design_history::publish_model_library_set_candidate;
@@ -59,7 +60,7 @@ use rspice_app_services::workbench::browser::model_files::ModelFilePick;
 
 /// How wide the sheet stands, whatever it lists: a process kit's library
 /// says what it holds on one line beside its name.
-const SHEET_WIDTH: f32 = 520.0;
+const SHEET_WIDTH: f32 = 640.0;
 /// How many one-line rows the list of files shows before it scrolls.
 const FILE_ROWS: f32 = 10.0;
 /// How many of the definitions a run passes over the row of a file names. The
@@ -67,8 +68,7 @@ const FILE_ROWS: f32 = 10.0;
 const SKIPPED_SHOWN: usize = 3;
 /// How many rows the list of a folder's model files shows before it scrolls.
 const FOLDER_ROWS: f32 = 16.0;
-/// What the row of a file that cannot be added says in place of what it
-/// holds.
+/// What becomes of a file that cannot be added.
 const NOT_ADDED: &str = "Not added";
 /// Why a file the project has as it is now is not added.
 const HELD: &str = "It is already in the project.";
@@ -80,30 +80,26 @@ const NOT_READ: &str = "It was not read: ";
 const LEAD_SIDE: f32 = 15.0;
 /// From a row's tick to its icon, and from its icon to its name.
 const LEAD_GAP: f32 = 8.0;
-/// The least air between a row's name and what it holds.
-const PHRASE_GAP: f32 = 24.0;
+/// The air between the columns of the list of files.
+const COLUMN_GAP: f32 = 20.0;
 /// The air between a refused row's name and why under it.
 const REASON_GAP: f32 = 1.0;
-/// The air between what a file holds and the choice under it.
-const ASK_GAP: f32 = tokens::SP_2;
 /// The air above and below the list.
 const LIST_PAD: f32 = tokens::SP_2;
-/// The air above and below the Keep files options, between the rule under
-/// the list and what follows them.
-const OPTIONS_PAD: f32 = 10.0;
-/// The air between one Keep files option and the next.
-const OPTION_GAP: f32 = tokens::SP_4;
-/// How far an option's hover reaches past its mark and words, across and
-/// down; less than half the air between two options, so no two touch.
-const OPTION_REACH: Vec2 = vec2(tokens::SP_3, 3.0);
+/// How wide the wells of the choices under the list stand, both alike.
+const CHOICE_WIDTH: f32 = 200.0;
 /// The labels of the choices under the list. The label column is as wide as
 /// the widest, whichever of them shows.
 const KEEP_LABEL: &str = "Keep files";
 const LIBRARY_LABEL: &str = "Library";
 /// What can become of a file whose name the project has already.
-const REPLACE: &str = "Replace the project's file";
+const REPLACE: &str = "Replace";
 const KEEP_BOTH: &str = "Keep both";
 const SKIP: &str = "Skip";
+/// What becomes of any other file.
+const ADD: &str = "Add";
+/// The air over and under a choice under the list.
+const CHOICE_PAD: f32 = 5.0;
 /// The label of the row that ticks every file of a folder at once.
 const ALL_FILES: &str = "All files";
 
@@ -381,16 +377,12 @@ fn meet(
     match choice {
         WhenTaken::Skip => {
             met.note = if above {
-                format!(
-                    "A file above brings another {there} into the project folder, so this file is \
-                     not added."
-                )
+                format!("A file above brings another {there} into the project folder.")
             } else if copy.isolated || there == own {
-                format!("The project folder already has {there}, so this file is not added.")
+                format!("The project folder already has {there}.")
             } else {
                 format!(
-                    "It includes {there}, and the project folder has another file of that name, \
-                     so this file is not added."
+                    "It includes {there}, and the project folder has another file of that name."
                 )
             };
             (met, copy)
@@ -806,6 +798,7 @@ fn folder_body(ui: &mut Ui, choice: &mut FolderChoice) {
         FOLDER_ROWS,
         Some(&head),
         &rows,
+        None,
     ) {
         Some(Pressed::Head) => choice.ticked.fill(all.pressed()),
         Some(Pressed::Row(index)) => {
@@ -965,10 +958,7 @@ fn places(
             let rival = rivals.get(index).and_then(Option::as_ref);
             let choice = choices.get(index).copied().unwrap_or_default();
             let place = if let Some(rival) = rival.filter(|_| choice == WhenTaken::Skip) {
-                Place::Skipped(format!(
-                    "The project already has {}, so this file is not added.",
-                    rival.file
-                ))
+                Place::Skipped(format!("The project already has {}.", rival.file))
             } else if let Some(rival) = rival.filter(|_| choice == WhenTaken::Replace) {
                 Place::Over(rival.library.clone())
             } else if read_before {
@@ -1266,16 +1256,14 @@ struct FileRow {
     tick: Option<CheckState>,
     lead: Lead,
     name: String,
-    /// What the file holds, at the row's right end: "Not added" in the
-    /// warning's tone for a file that cannot be added; nothing where the
-    /// file is not read yet.
+    /// What the file holds; nothing for one that could not be read.
     phrase: String,
     /// Why the file cannot be added, on a second line under its name.
     reason: Option<String>,
     /// What becomes of a file whose name the project has already, and what a
     /// run passes over in it, there.
     note: Option<String>,
-    /// The choice of that, at the row's right end under what the file holds.
+    /// The choice of that, in the last column.
     ask: Option<NameChoice>,
     /// What the pointer resting on the row says: where the file is, and
     /// the whole of a reason the second line says the start of.
@@ -1346,7 +1334,7 @@ impl FileRow {
                     tick: None,
                     lead: Lead::Refused,
                     name,
-                    phrase: NOT_ADDED.to_owned(),
+                    phrase: file.outcome.as_ref().map_or_else(|_| String::new(), holds),
                     reason: Some(line),
                     note: None,
                     ask,
@@ -1404,7 +1392,16 @@ fn sheet_body(
         })
         .count();
     let veriloga = added().any(|(_, read)| read.veriloga.is_some());
-    let pressed = file_list(ui, "models.model-files.files", FILE_ROWS, None, &rows);
+    let columns = Columns::of(ui, &rows);
+    columns.show_heads(ui);
+    let pressed = file_list(
+        ui,
+        "models.model-files.files",
+        FILE_ROWS,
+        None,
+        &rows,
+        Some(&columns),
+    );
     let mut chose = false;
     if let Some(Pressed::Choice(index, choice)) = pressed
         && let Some(held) = state.same_name.get_mut(index)
@@ -1423,33 +1420,100 @@ fn sheet_body(
         Stroke::new(1.0, t.color.border),
     );
     let grid = SettingGrid::new(ui, &[KEEP_LABEL, LIBRARY_LABEL], 0.0);
+    ui.add_space(LIST_PAD);
     if linked > 0 {
         let options = keep_options(linked > 1);
-        stacked_choice(ui, &grid, KEEP_LABEL, options, &mut state.copy);
-    }
-    if veriloga {
-        choice_row(
+        let at = usize::from(!state.copy);
+        let names = options.map(|(name, _)| name.to_owned());
+        let id = "models.model-files.keep";
+        if let Some(index) = choice_row(
             ui,
             &grid,
-            LIBRARY_LABEL,
-            "The design library the cells of the Verilog-A files are made in.",
-            |ui| {
-                let width = ui.available_width();
-                if let Some(index) = select(
-                    ui,
-                    "models.model-files.library",
-                    LIBRARY_LABEL,
-                    &state.library,
-                    writable,
-                    width,
-                ) && let Some(chosen) = writable.get(index)
-                {
-                    state.library.clone_from(chosen);
-                }
-            },
-        );
+            (id, KEEP_LABEL),
+            &names[at],
+            &names,
+            options[at].1,
+        ) {
+            state.copy = index == 0;
+        }
     }
+    if veriloga {
+        let id = "models.model-files.library";
+        let meaning = "The cells of the Verilog-A files are made there.";
+        let picked = choice_row(
+            ui,
+            &grid,
+            (id, LIBRARY_LABEL),
+            &state.library,
+            writable,
+            meaning,
+        );
+        if let Some(chosen) = picked.and_then(|index| writable.get(index)) {
+            state.library.clone_from(chosen);
+        }
+    }
+    ui.add_space(LIST_PAD);
     chose
+}
+
+/// Where the columns of the list of files stand, from the list's left edge:
+/// what a file holds, and what becomes of it. Its name stands before them.
+struct Columns {
+    holds: f32,
+    action: f32,
+}
+
+impl Columns {
+    /// The columns of `rows`: the last as wide as the widest choice in it,
+    /// what the files hold as wide as its words but no wider than half of
+    /// what is left, and the names the rest.
+    fn of(ui: &Ui, rows: &[FileRow]) -> Self {
+        let font = name_font();
+        let width = ui.available_width();
+        let words = |row: &FileRow| match (row.ask, &row.reason) {
+            (Some(ask), _) => ask_width(ui, ask),
+            (None, Some(_)) => text_width(ui, NOT_ADDED, &font),
+            (None, None) => text_width(ui, ADD, &font),
+        };
+        let acts = rows.iter().map(words);
+        let acts = acts.fold(text_width(ui, "Action", &font), f32::max);
+        let action = width - DIALOG_BODY_INSET - acts;
+        let held = rows.iter().map(|row| text_width(ui, &row.phrase, &font));
+        let held = held.fold(text_width(ui, "Holds", &font), f32::max);
+        Self {
+            holds: action - COLUMN_GAP - held.min((action - DIALOG_BODY_INSET) * 0.5),
+            action,
+        }
+    }
+
+    /// The band over the files that names the columns.
+    fn show_heads(&self, ui: &mut Ui) {
+        let t = Tokens::get(ui.ctx());
+        let height = rspice_ui_kit::panels::PANEL_SECTION_H;
+        let (rect, band) =
+            ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+        let heads = "File, Holds, Action";
+        band.widget_info(|| WidgetInfo::labeled(WidgetType::Label, ui.is_enabled(), heads));
+        ui.painter().rect_filled(rect, 0.0, t.color.bg_panel_2);
+        ui.painter().hline(
+            rect.x_range(),
+            rect.bottom() - 0.5,
+            Stroke::new(1.0, t.color.border),
+        );
+        for (left, head) in [
+            (DIALOG_BODY_INSET, "File"),
+            (self.holds, "Holds"),
+            (self.action, "Action"),
+        ] {
+            ui.painter().text(
+                pos2(rect.left() + left, rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                head,
+                theme::sans(tokens::FS_0, FontWeight::SemiBold),
+                t.color.text_dim,
+            );
+        }
+    }
 }
 
 /// What a press on a list of files chose.
@@ -1473,19 +1537,20 @@ fn file_list(
     most: f32,
     head: Option<&FileRow>,
     rows: &[FileRow],
+    columns: Option<&Columns>,
 ) -> Option<Pressed> {
     let t = Tokens::get(ui.ctx());
     let limit = most * list_row_height(&t, false);
     let width = ui.available_width();
     let tall = rows
         .iter()
-        .map(|row| row_height(ui, row, width))
+        .map(|row| row_height(ui, row, width, columns))
         .sum::<f32>();
     let room = if tall > limit { scroll_room(ui) } else { 0.0 };
     let mut pressed = None;
     ui.add_space(LIST_PAD);
     if let Some(head) = head
-        && file_row(ui, head, 0.0).0.clicked()
+        && file_row(ui, head, 0.0, columns).0.clicked()
     {
         pressed = Some(Pressed::Head);
     }
@@ -1496,7 +1561,9 @@ fn file_list(
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
             for (index, row) in rows.iter().enumerate() {
-                let (response, choice) = ui.push_id(index, |ui| file_row(ui, row, room)).inner;
+                let (response, choice) = ui
+                    .push_id(index, |ui| file_row(ui, row, room, columns))
+                    .inner;
                 if response.clicked() {
                     pressed = Some(Pressed::Row(index));
                 }
@@ -1521,17 +1588,19 @@ fn name_left(row: &FileRow) -> f32 {
 }
 
 /// The line under a row's name, why its file is not added or what becomes
-/// of one whose name is taken, laid out to the room there in a row `width`
-/// wide whose right end keeps `room` clear.
+/// of one whose name is taken, laid out to the room before the last column
+/// of a row `width` wide.
 fn reason_galley(
     ui: &Ui,
     row: &FileRow,
     width: f32,
-    room: f32,
+    columns: Option<&Columns>,
 ) -> Option<std::sync::Arc<egui::Galley>> {
     let t = Tokens::get(ui.ctx());
-    let ask = row.ask.map_or(0.0, |ask| ask_width(ui, ask) + LEAD_GAP);
-    let wrap = (width - room - DIALOG_BODY_INSET - name_left(row) - ask).max(1.0);
+    let right = columns.map_or(width - DIALOG_BODY_INSET, |columns| {
+        columns.action - COLUMN_GAP
+    });
+    let wrap = (right - name_left(row)).max(1.0);
     row.reason.as_ref().or(row.note.as_ref()).map(|reason| {
         ui.painter()
             .layout(reason.clone(), reason_font(), t.color.text_dim, wrap)
@@ -1545,36 +1614,29 @@ fn ask_width(ui: &Ui, ask: NameChoice) -> f32 {
 
 /// How tall `row` stands in a list `width` wide: a navigator row's line,
 /// and the lines under its name.
-fn row_height(ui: &Ui, row: &FileRow, width: f32) -> f32 {
+fn row_height(ui: &Ui, row: &FileRow, width: f32, columns: Option<&Columns>) -> f32 {
     let t = Tokens::get(ui.ctx());
-    let reason = reason_galley(ui, row, width, 0.0);
-    list_row_height(&t, false) + under_height(&t, row, reason.as_deref())
-}
-
-/// How tall what stands under a row's name is: the lines there, or the choice
-/// beside them where that is taller.
-fn under_height(t: &Tokens, row: &FileRow, reason: Option<&egui::Galley>) -> f32 {
-    let lines = reason.map_or(0.0, |galley| galley.size().y);
-    let ask = if row.ask.is_some() {
-        t.metrics.ctl_h + ASK_GAP
-    } else {
-        0.0
-    };
-    lines.max(ask)
+    let reason = reason_galley(ui, row, width, columns);
+    list_row_height(&t, false) + reason.map_or(0.0, |galley| REASON_GAP + galley.size().y)
 }
 
 /// One row, as the Models navigator draws one: the pointer's hover across
 /// it and no rule; the tick where it has one, the icon or the warning's
-/// mark, the name, and at the right end, `room` clear of it, what the file
-/// holds. Why a file cannot be added, or what becomes of one whose name is
-/// taken, stands under its name, and the choice of that beside it. Returns
-/// the choice made there too.
-fn file_row(ui: &mut Ui, row: &FileRow, room: f32) -> (egui::Response, Option<WhenTaken>) {
+/// mark, and the name; then, in a list with `columns`, what the file holds
+/// and what becomes of it, which is a choice where its name is taken. Why a
+/// file cannot be added, or what becomes of one whose name is taken, stands
+/// under its name. Returns the choice made there too.
+fn file_row(
+    ui: &mut Ui,
+    row: &FileRow,
+    room: f32,
+    columns: Option<&Columns>,
+) -> (egui::Response, Option<WhenTaken>) {
     let t = Tokens::get(ui.ctx());
     let width = ui.available_width().max(1.0);
-    let reason = reason_galley(ui, row, width, room);
-    let under = under_height(&t, row, reason.as_deref());
-    let height = list_row_height(&t, false) + under;
+    let reason = reason_galley(ui, row, width, columns);
+    let under = reason.as_ref().map_or(0.0, |galley| galley.size().y);
+    let height = row_height(ui, row, width, columns);
     let sense = if row.tick.is_some() {
         Sense::click()
     } else {
@@ -1641,55 +1703,59 @@ fn file_row(ui: &mut Ui, row: &FileRow, room: f32) -> (egui::Response, Option<Wh
         }
         left = slot.right() + LEAD_GAP;
         let right = rect.right() - DIALOG_BODY_INSET - room;
-        let span = (right - left).max(0.0);
-        let mut name_room = span;
-        if !row.phrase.is_empty() {
-            let ink = if row.reason.is_some() {
-                t.color.warn
-            } else {
-                t.color.text_dim
-            };
-            // The name keeps at least half the row where both do not fit.
-            let named = text_width(ui, &row.name, &font).min(span * 0.5);
-            let shown = elide_text(ui, &row.phrase, &font, (span - named - PHRASE_GAP).max(0.0));
-            let galley = painter.layout_no_wrap(shown, font.clone(), ink);
-            painter.galley(
-                pos2(right - galley.size().x, middle - galley.size().y * 0.5),
-                galley.clone(),
+        let write = |at: f32, until: f32, words: &str, ink: egui::Color32, middle: f32| {
+            painter.text(
+                pos2(at, middle),
+                egui::Align2::LEFT_CENTER,
+                elide_text(ui, words, &font, (until - at).max(0.0)),
+                font.clone(),
                 ink,
             );
-            name_room = (span - galley.size().x - PHRASE_GAP).max(0.0);
+        };
+        if let Some(columns) = columns {
+            let holds = rect.left() + columns.holds;
+            let action = rect.left() + columns.action;
+            write(left, holds - COLUMN_GAP, &row.name, t.color.text, middle);
+            write(
+                holds,
+                action - COLUMN_GAP,
+                &row.phrase,
+                t.color.text_dim,
+                middle,
+            );
+            match (row.ask, &row.reason) {
+                (Some(_), _) => {}
+                (None, Some(_)) => write(action, right, NOT_ADDED, t.color.warn, middle),
+                (None, None) => write(action, right, ADD, t.color.text_dim, middle),
+            }
+        } else {
+            write(left, right, &row.name, t.color.text, middle);
         }
-        painter.text(
-            pos2(left, middle),
-            egui::Align2::LEFT_CENTER,
-            elide_text(ui, &row.name, &font, name_room),
-            font,
-            t.color.text,
-        );
         if let Some(galley) = reason {
-            // Level with the choice beside it where that is the taller.
-            let top = middle + name_h * 0.5 + REASON_GAP + (under - galley.size().y) * 0.5;
+            let top = middle + name_h * 0.5 + REASON_GAP;
             painter.galley(pos2(left, top), galley, t.color.text_dim);
         }
     }
-    let choice = row.ask.and_then(|ask| {
+    let choice = row.ask.zip(columns).and_then(|(ask, columns)| {
         let (choices, said) = ask.offered();
-        let right = rect.right() - DIALOG_BODY_INSET - room;
-        let width = ask_width(ui, ask);
-        let top = middle + name_h * 0.5 + REASON_GAP + (under - t.metrics.ctl_h + ASK_GAP) * 0.5;
-        let well = Rect::from_min_size(pos2(right - width, top), vec2(width, t.metrics.ctl_h));
+        let well = Rect::from_min_size(
+            pos2(
+                rect.left() + columns.action,
+                rect.center().y - compact_height(&t.metrics) * 0.5,
+            ),
+            vec2(ask_width(ui, ask), compact_height(&t.metrics)),
+        );
         let mut control = ui.new_child(egui::UiBuilder::new().max_rect(well));
         let at = choices.iter().position(|choice| *choice == ask.chosen);
-        let picked = select(
+        let picked = compact_select_with_response(
             &mut control,
             "models.model-files.same-name",
             &format!("What becomes of {}", row.name),
             at.and_then(|at| said.get(at)).map_or("", String::as_str),
             &said,
-            width,
+            well.width(),
         );
-        picked.and_then(|index| choices.get(index).copied())
+        picked.picked.and_then(|index| choices.get(index).copied())
     });
     let response = match &row.hover {
         Some(words) => response.on_hover_text(words),
@@ -1721,176 +1787,52 @@ const fn keep_options(several: bool) -> [(&'static str, &'static str); 2] {
     }
 }
 
-/// A choice of two ways for every file: `label` in the grid's label column,
-/// and in its control column the two `options` one under the other, each its
-/// radio mark, its name and what it means under the name, wrapped at the
-/// body's right inset. A press anywhere on an option, or Space or Enter on
-/// it, chooses it: the first sets `first`, the second clears it.
-fn stacked_choice(
-    ui: &mut Ui,
-    grid: &SettingGrid,
-    label: &str,
-    options: [(&'static str, &'static str); 2],
-    first: &mut bool,
-) {
-    let t = Tokens::get(ui.ctx());
-    let enabled = ui.is_enabled();
-    let font = name_font();
-    let name_h = ui.fonts_mut(|fonts| fonts.row_height(&font));
-    let width = ui.available_width();
-    let left = ui.cursor().left();
-    let mark_left = left + grid.control_left();
-    let words_left = mark_left + CHECK_BOX_SIDE + LEAD_GAP;
-    let wrap = (left + width - DIALOG_BODY_INSET - words_left).max(1.0);
-    let options = options.map(|(name, meaning)| {
-        let galley =
-            ui.painter()
-                .layout(meaning.to_owned(), reason_font(), t.color.text_faint, wrap);
-        (name, meaning, galley)
-    });
-    let tall = options
-        .iter()
-        .map(|(_, _, galley)| name_h + REASON_GAP + galley.size().y)
-        .sum::<f32>()
-        + OPTION_GAP * (options.len() - 1) as f32
-        + 2.0 * OPTIONS_PAD;
-    let (rect, group) = ui.allocate_exact_size(vec2(width, tall), Sense::hover());
-    group.widget_info(|| WidgetInfo::labeled(WidgetType::RadioGroup, enabled, label));
-    ui.ctx().accesskit_node_builder(group.id, |node| {
-        node.set_role(egui::accesskit::Role::RadioGroup);
-        node.set_label(label);
-    });
-    // The label stands level with the first option's name.
-    let level = rect.top() + OPTIONS_PAD + name_h * 0.5;
-    ui.painter().text(
-        pos2(rect.left() + DIALOG_BODY_INSET, level),
-        egui::Align2::LEFT_CENTER,
-        label,
-        font.clone(),
-        t.color.text,
-    );
-    let host = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(rect)
-            .accessibility_parent(group.id),
-    );
-    let mut top = rect.top() + OPTIONS_PAD;
-    for (index, (name, meaning, galley)) in options.into_iter().enumerate() {
-        let sets = index == 0;
-        let chosen = sets == *first;
-        // The option spans the column to the right inset, where its words
-        // wrap, so the hover lies on it as on a row.
-        let right = left + width - DIALOG_BODY_INSET;
-        let height = name_h + REASON_GAP + galley.size().y;
-        let target = Rect::from_min_max(pos2(mark_left, top), pos2(right, top + height))
-            .expand2(OPTION_REACH);
-        let response = host.interact(target, group.id.with(index), Sense::click());
-        response
-            .widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, enabled, chosen, name));
-        host.ctx().accesskit_node_builder(response.id, |node| {
-            node.set_role(egui::accesskit::Role::RadioButton);
-            node.set_label(name);
-            node.set_description(meaning);
-            node.set_selected(chosen);
-        });
-        if response.clicked() {
-            *first = sets;
-        }
-        let painter = host.painter();
-        if response.hovered() {
-            painter.rect_filled(target, t.radius, t.color.bg_hover);
-        }
-        let middle = top + name_h * 0.5;
-        paint_keep_mark(
-            painter,
-            Rect::from_center_size(
-                pos2(mark_left + CHECK_BOX_SIDE * 0.5, middle),
-                Vec2::splat(CHECK_BOX_SIDE),
-            ),
-            chosen,
-            response.hovered(),
-        );
-        painter.text(
-            pos2(words_left, middle),
-            egui::Align2::LEFT_CENTER,
-            name,
-            font.clone(),
-            if chosen {
-                t.color.text
-            } else {
-                t.color.text_dim
-            },
-        );
-        painter.galley(
-            pos2(words_left, top + name_h + REASON_GAP),
-            galley,
-            t.color.text_faint,
-        );
-        theme::paint_focus_ring(&host, &response, target);
-        top += height + OPTION_GAP;
-    }
-}
-
-/// An option's radio mark in `rect`: the accent's ring with its dot while
-/// chosen, and an empty faint ring while not, a shade brighter under the
-/// pointer.
-fn paint_keep_mark(painter: &egui::Painter, rect: Rect, chosen: bool, hovered: bool) {
-    let t = Tokens::get(painter.ctx());
-    let radius = rect.width().min(rect.height()) * 0.5 - 0.5;
-    if chosen {
-        painter.circle_stroke(rect.center(), radius, Stroke::new(1.0, t.color.accent));
-        painter.circle_filled(rect.center(), radius * (3.5 / 6.5), t.color.accent);
-    } else {
-        let edge = if hovered {
-            t.color.text_dim
-        } else {
-            t.color.text_faint
-        };
-        painter.circle_stroke(rect.center(), radius, Stroke::new(1.0, edge));
-    }
-}
-
-/// One choice under the list, on the Preferences grid without its rule:
-/// `label`, whose hover says `help`, and what `control` draws from the
-/// grid's control column to the body's right inset, where the options
-/// above it wrap.
+/// One choice under the list: its label in the grid's label column, the
+/// select of its `options` in the control column, every one's well alike,
+/// and what the chosen one means after it. Returns the option picked.
 fn choice_row(
     ui: &mut Ui,
     grid: &SettingGrid,
-    label: &str,
-    help: &str,
-    control: impl FnOnce(&mut Ui),
-) {
+    (id, label): (&str, &str),
+    chosen: &str,
+    options: &[String],
+    meaning: &str,
+) -> Option<usize> {
     let t = Tokens::get(ui.ctx());
-    let pad = t.metrics.bar_pad;
-    let control_height = t.metrics.ctl_h;
-    let (rect, response) = ui.allocate_exact_size(
-        vec2(ui.available_width(), control_height + 2.0 * pad),
-        Sense::hover(),
-    );
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, ui.is_enabled(), label));
-    let words = ui.painter().text(
-        pos2(rect.left() + DIALOG_BODY_INSET, rect.center().y),
+    let height = t.metrics.ctl_h + 2.0 * CHOICE_PAD;
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, ui.is_enabled(), meaning));
+    let middle = rect.center().y;
+    ui.painter().text(
+        pos2(rect.left() + DIALOG_BODY_INSET, middle),
         egui::Align2::LEFT_CENTER,
         label,
         name_font(),
         t.color.text,
     );
-    ui.interact(words, response.id.with("label"), Sense::hover())
-        .on_hover_text(help);
-    let value = Rect::from_min_max(
-        pos2(rect.left() + grid.control_left(), rect.top() + pad),
+    let well = Rect::from_min_size(
         pos2(
-            rect.right() - DIALOG_BODY_INSET,
-            rect.top() + pad + control_height,
+            rect.left() + grid.control_left(),
+            middle - t.metrics.ctl_h * 0.5,
         ),
+        vec2(CHOICE_WIDTH, t.metrics.ctl_h),
     );
-    let mut child = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(value)
-            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    let words = well.right() + PAGE_BAR_GAP + tokens::SP_2;
+    ui.painter().text(
+        pos2(words, middle),
+        egui::Align2::LEFT_CENTER,
+        elide_text(
+            ui,
+            meaning,
+            &reason_font(),
+            (rect.right() - DIALOG_BODY_INSET - words).max(0.0),
+        ),
+        reason_font(),
+        t.color.text_dim,
     );
-    control(&mut child);
+    let mut control = ui.new_child(egui::UiBuilder::new().max_rect(well));
+    select(&mut control, id, label, chosen, options, CHOICE_WIDTH)
 }
 
 /// The face of a row's name and of what it holds, and of a choice's label.

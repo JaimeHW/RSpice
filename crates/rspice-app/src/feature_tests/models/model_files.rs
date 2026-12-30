@@ -325,6 +325,12 @@ fn choose(replay: &mut Replay, name: &str, choice: &str) {
     replay.click(choice, Role::ListBoxOption);
 }
 
+/// Keep the files listed as `way` says: copied, or read where they are.
+fn keep(replay: &mut Replay, way: &str) {
+    replay.click("Keep files", Role::ComboBox);
+    replay.click(way, Role::ListBoxOption);
+}
+
 /// Whether the sheet says `words` of a file.
 fn says(replay: &mut Replay, words: &str) -> bool {
     let shown = replay.frames(Vec::new());
@@ -359,7 +365,7 @@ fn a_file_called_as_one_the_project_has_replaces_it_or_is_kept_beside_it() {
         replay.app.state.models.model_files.is_open(),
         "nothing is added until the engineer says so"
     );
-    choose(&mut replay, "opa.lib", "Replace the project's file");
+    choose(&mut replay, "opa.lib", "Replace");
     assert!(says(&mut replay, "Takes the place of opa.lib"));
     replay.click("Add file", Role::Button);
     assert_eq!(held(&replay), names, "the project has one file of the name");
@@ -470,11 +476,11 @@ fn a_veriloga_file_the_project_folder_has_asks_on_its_row_what_becomes_of_it() {
     );
     choose(&mut replay, "first.va", "Keep both");
     assert!(says(&mut replay, "first.va.sources"));
-    choose(&mut replay, "first.va", "Replace the project's file");
+    choose(&mut replay, "first.va", "Replace");
     assert!(says(&mut replay, "places of first.va and common.vams"));
-    replay.click("Link by path", Role::RadioButton);
+    keep(&mut replay, "Link by path");
     assert!(!says(&mut replay, "What becomes of"), "a link asks nothing");
-    replay.click("Copy into project", Role::RadioButton);
+    keep(&mut replay, "Copy into project");
     let text = |at: &Path| std::fs::read_to_string(at).unwrap();
     assert_eq!(text(&there), "// another model\n", "nothing is written yet");
     replay.click("Add file", Role::Button);
