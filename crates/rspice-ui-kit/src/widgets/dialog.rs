@@ -723,7 +723,7 @@ struct DialogFooterOutput {
     primary_id: Option<Id>,
     secondary_id: Option<Id>,
     ghost_id: Option<Id>,
-    leading_pressed: bool,
+    leading_pressed: Option<usize>,
 }
 
 /// The most height a dialog's hint has taken since the dialog opened, at one
@@ -817,6 +817,8 @@ pub struct Dialog<'a> {
     /// Every word the primary takes from step to step, which it is held as
     /// wide as: see [`Self::primary_width_of`].
     primary_steps: Vec<String>,
+    /// The primary commits nothing, so it is the neutral button.
+    plain_primary: bool,
     primary_enabled: bool,
     interaction_enabled: bool,
     primary_on_enter: bool,
@@ -826,7 +828,7 @@ pub struct Dialog<'a> {
     secondary_leading: bool,
     ghost: Option<String>,
     ghost_enabled: bool,
-    leading: Option<(String, &'a mut bool)>,
+    leading: Vec<(String, bool, &'a mut bool)>,
     hint: Option<String>,
     hint_tone: DialogHintTone,
     modified: bool,
@@ -855,6 +857,7 @@ impl<'a> Dialog<'a> {
             size: DialogSize::Transaction,
             primary: primary.into(),
             primary_steps: Vec::new(),
+            plain_primary: false,
             primary_enabled: true,
             interaction_enabled: true,
             primary_on_enter: true,
@@ -864,7 +867,7 @@ impl<'a> Dialog<'a> {
             secondary_leading: false,
             ghost: None,
             ghost_enabled: true,
-            leading: None,
+            leading: Vec::new(),
             hint: None,
             hint_tone: DialogHintTone::Neutral,
             modified: false,
@@ -978,6 +981,13 @@ impl<'a> Dialog<'a> {
         self
     }
 
+    /// Draw the primary as the neutral button, as a lone Close is drawn: a
+    /// primary that commits nothing, such as the Stop of a progress window.
+    pub fn plain_primary(mut self) -> Self {
+        self.plain_primary = true;
+        self
+    }
+
     /// Plain secondary button, left of the primary.
     pub fn secondary(mut self, label: impl Into<String>) -> Self {
         self.secondary = Some(label.into());
@@ -1013,9 +1023,20 @@ impl<'a> Dialog<'a> {
 
     /// An action on what the dialog shows rather than an answer to it, such
     /// as Compare, alone at the footer's leading edge. `pressed` is set when
-    /// it is chosen; the dialog itself reports no choice.
-    pub fn leading(mut self, label: impl Into<String>, pressed: &'a mut bool) -> Self {
-        self.leading = Some((label.into(), pressed));
+    /// it is chosen; the dialog itself reports no choice. Called again, it
+    /// adds the next such action after the last.
+    pub fn leading(self, label: impl Into<String>, pressed: &'a mut bool) -> Self {
+        self.leading_enabled(label, true, pressed)
+    }
+
+    /// [`Self::leading`] for an action that is off while `enabled` is false.
+    pub fn leading_enabled(
+        mut self,
+        label: impl Into<String>,
+        enabled: bool,
+        pressed: &'a mut bool,
+    ) -> Self {
+        self.leading.push((label.into(), enabled, pressed));
         self
     }
 
@@ -1466,8 +1487,8 @@ impl<'a> Dialog<'a> {
                 rendered_focus.primary = footer.primary_id;
                 rendered_focus.secondary = footer.secondary_id;
                 rendered_focus.ghost = footer.ghost_id;
-                if footer.leading_pressed
-                    && let Some((_, pressed)) = &mut self.leading
+                if let Some(index) = footer.leading_pressed
+                    && let Some((.., pressed)) = self.leading.get_mut(index)
                 {
                     **pressed = true;
                 }
@@ -1775,7 +1796,7 @@ impl<'a> Dialog<'a> {
 
         let actions = 1
             + usize::from(self.secondary.is_some())
-            + usize::from(self.leading.is_some())
+            + self.leading.len()
             + usize::from(self.ghost.is_some());
         let action_height = large_targets.unwrap_or(29.0);
         let problem = self
@@ -1797,7 +1818,7 @@ impl<'a> Dialog<'a> {
         }
         // A split footer reads as two groups only with room between them; on
         // a phone-width surface it stacks instead, primary first.
-        if (self.secondary_leading || self.leading.is_some())
+        if (self.secondary_leading || !self.leading.is_empty())
             && surface_width < SPLIT_FOOTER_MIN_WIDTH
         {
             return true;
@@ -1810,15 +1831,15 @@ impl<'a> Dialog<'a> {
     fn actions_width(&self) -> f32 {
         let button_width = |label: &str| label.chars().count() as f32 * 6.4 + 20.0;
         let mut required = button_width(&self.primary);
-        let leading = self.leading.as_ref().map(|(label, _)| label.as_str());
+        let leading = self.leading.iter().map(|(label, ..)| label.as_str());
         for label in [
             self.secondary.as_deref(),
-            leading,
             self.ghost.as_deref(),
             self.footer_problem.as_deref(),
         ]
         .into_iter()
         .flatten()
+        .chain(leading)
         {
             required += 6.0 + button_width(label);
         }
@@ -2115,7 +2136,7 @@ impl<'a> Dialog<'a> {
         let mut secondary_id = None;
         let mut ghost_id = None;
         let component_editor = self.size == DialogSize::ComponentEditor;
-        let mut leading_pressed = false;
+        let mut leading_pressed = None;
         let stack_footer = self.footer_stacks(surface_width);
         let line_y = ui.cursor().top();
         let footer_rect = dialog_footer_rect(
@@ -2183,13 +2204,16 @@ impl<'a> Dialog<'a> {
                             choice = DialogChoice::Secondary;
                         }
                     }
-                    if let Some((label, _)) = &self.leading {
-                        leading_pressed = crate::widgets::Button::new(label)
+                    for (index, (label, enabled, _)) in self.leading.iter().enumerate() {
+                        let button = crate::widgets::Button::new(label)
+                            .enabled(*enabled)
                             .min_width(action_width)
                             .max_width(action_width)
                             .min_height(action_height)
-                            .show(ui)
-                            .clicked();
+                            .show(ui);
+                        if button.clicked() {
+                            leading_pressed = Some(index);
+                        }
                     }
                     if let Some(label) = self.ghost.as_deref() {
                         let ghost = crate::widgets::Button::new(label)
@@ -2208,8 +2232,11 @@ impl<'a> Dialog<'a> {
                 }
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
-                    if let Some((label, _)) = &self.leading {
-                        leading_pressed = crate::widgets::Button::new(label).show(ui).clicked();
+                    for (index, (label, enabled, _)) in self.leading.iter().enumerate() {
+                        let button = crate::widgets::Button::new(label).enabled(*enabled);
+                        if button.show(ui).clicked() {
+                            leading_pressed = Some(index);
+                        }
                     }
                     if let Some(words) = &self.footer_problem {
                         ui.add(egui::Label::new(Self::footer_problem_text(words, t)));
@@ -2292,7 +2319,7 @@ impl<'a> Dialog<'a> {
         self.primary == CLOSE
             && self.secondary.is_none()
             && self.ghost.is_none()
-            && self.leading.is_none()
+            && self.leading.is_empty()
     }
 
     /// The footer's primary: the accent button (or the `err` one when
@@ -2305,7 +2332,7 @@ impl<'a> Dialog<'a> {
     /// The primary as it reads when it says `label`.
     fn step_button<'l>(&self, label: &'l str) -> crate::widgets::Button<'l> {
         let button = crate::widgets::Button::new(label);
-        if self.only_closes() {
+        if self.only_closes() || self.plain_primary {
             button
         } else {
             button.accent().destructive(self.destructive)

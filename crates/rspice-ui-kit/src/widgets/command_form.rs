@@ -1016,6 +1016,15 @@ impl<'u> FormRows<'u> {
             .inner
     }
 
+    /// A row of the caller's own, such as a list with its search field, laid
+    /// on the form's grid: `draw` gets the control column's width and lays
+    /// its parts one under another. The label is level with a control on the
+    /// first line.
+    pub fn content<R>(&mut self, label: &str, draw: impl FnOnce(&mut Ui, f32) -> R) -> R {
+        let first_line_h = Tokens::get(self.ui.ctx()).metrics.ctl_h;
+        self.block(label, first_line_h, draw)
+    }
+
     /// A filter for a long list, with two actions on its matching entries.
     /// The caller decides which entries match and applies the requested state.
     pub fn filter_actions(
