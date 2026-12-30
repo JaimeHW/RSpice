@@ -18,9 +18,9 @@ noise.
 [Dialect](#netlist-dialect) · [Interfaces](#interfaces) ·
 [Validation](#validation) · [Repository](#repository)
 
-<img src="assets/screenshots/schematic-cross-probe.webp" alt="The schematic editor with the LM741 example: the probed input and output nets take their trace colours, and the Plot dock below shows the op-amp's input and amplified output with cursors A and B one period apart" width="100%" />
+<img src="assets/screenshots/three-phase-inverter.png" alt="Three-phase MOSFET inverter with the high-side and low-side driver sheets expanded under XU and XV, sheet properties on the right, and three filtered output voltages plotted below" width="100%" />
 
-<img src="assets/screenshots/results-mixed-signal.webp" alt="The Results workspace on an 8-bit SAR ADC built from a Verilog register and testbench, a Verilog-A comparator and a SPICE capacitor DAC: clock, sample, comparator and end-of-conversion logic lanes, the output code as a hex bus expanded into its eight bits, the sine input against the DAC's reconstructed staircase, and cursors A and B spanning one conversion" width="100%" />
+<em>A Verilog PWM controller drives three instances of the same two-sheet gate driver. The plot shows the filtered 400 Hz outputs, 120° apart.</em>
 
 </div>
 
@@ -40,6 +40,12 @@ inserts connect modules where analog and discrete ports share a node.
 The command line, desktop app and browser share `rspice-core`. The
 [capability matrix](crates/rspice-veriloga/README.md#capability-matrix)
 lists which Verilog features depend on the build, model and analysis.
+
+<p align="center">
+  <img src="assets/screenshots/results-sar-adc.png" alt="Results workspace showing a 12-bit SAR ADC with DOUT expanded into twelve logic traces above the sine input and the staircase reconstructed from the output codes" width="100%" />
+  <br />
+  <em>The 12-bit SAR ADC samples at 1.25 MS/s. The cursors mark two consecutive sample pulses 800 ns apart.</em>
+</p>
 
 ## Quick start
 
@@ -155,6 +161,12 @@ Rp pump 0 1k
 .PSTB DEC 40 1 1meg PROBE=Vprobe
 .end
 ```
+
+<p align="center">
+  <img src="assets/screenshots/rf-smith-chart.png" alt="Smith chart of an amplifier’s S11 and S22 from 600 MHz to 4.2 GHz with available gain circles and two-port stability measurements" width="100%" />
+  <br />
+  <em>At 2.4 GHz, the amplifier has an input return loss of 13.43 dB relative to 50 Ω.</em>
+</p>
 
 ## Devices
 
