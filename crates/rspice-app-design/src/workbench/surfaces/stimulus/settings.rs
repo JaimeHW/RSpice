@@ -45,9 +45,10 @@ use crate::workbench::framework::feature::Cx;
 use crate::workbench::state::{TONES_FIELD, derived_fields, read_field, tone_cells};
 
 use super::super::super::design_system::{
-    Fact, PANEL_INSET, StatusMark, fact_rows_on, field_refusal, field_warning, fold_is_open,
-    fold_pressed, paint_status_mark, property_label_font, property_label_width,
-    property_row_combo_labelled, property_row_height, property_row_input_with_hint_labelled,
+    Fact, PANEL_INSET, PropertyRowAction, StatusMark, WorkbenchIcon, fact_rows_on, field_refusal,
+    field_warning, fold_is_open, fold_pressed, paint_status_mark, property_label_font,
+    property_label_width, property_row_combo_labelled, property_row_height,
+    property_row_input_action_with_hint_labelled, property_row_input_with_hint_labelled,
     property_row_switch_labelled, property_row_width_for_label, remember_fold, section_header,
     section_header_folding, section_header_words,
 };
@@ -657,14 +658,36 @@ fn text_row(
     let refused = subject
         .field_findings(field)
         .any(|finding| finding.blocking());
-    let response = property_row_input_with_hint_labelled(
-        ui,
-        &label.text,
-        &mut text,
-        &default_hint(definition),
-        refused,
-        label.column,
-    );
+    let hint = default_hint(definition);
+    let response = if field == data_file::FILE_FIELD {
+        let (response, choose) = property_row_input_action_with_hint_labelled(
+            ui,
+            &label.text,
+            &mut text,
+            &hint,
+            refused,
+            PropertyRowAction {
+                icon: WorkbenchIcon::Folder,
+                label: &cx.wb.messages().text(MessageId::StimulusChooseFile),
+                enabled: true,
+                disabled_reason: None,
+            },
+            label.column,
+        );
+        if choose.clicked() {
+            data_file::choose_file(ui, subject, actions);
+        }
+        response
+    } else {
+        property_row_input_with_hint_labelled(
+            ui,
+            &label.text,
+            &mut text,
+            &hint,
+            refused,
+            label.column,
+        )
+    };
     // A finding followed from the Problems page lands here, ready to type.
     if subject.focus_field.as_deref() == Some(field) {
         response.request_focus();
@@ -678,7 +701,12 @@ fn text_row(
     ui.ctx().accesskit_node_builder(response.id, |node| {
         node.set_label(announced.as_str());
     });
-    let response = match hover_text(ui, definition, label.short, (&text, response.rect)) {
+    // The file's row says a name it had to shorten on hover by itself.
+    let held = match field {
+        data_file::FILE_FIELD => "",
+        _ => text.as_str(),
+    };
+    let response = match hover_text(ui, definition, label.short, (held, response.rect)) {
         Some(hint) => response.on_hover_text(hint),
         None => response,
     };

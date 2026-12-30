@@ -2617,7 +2617,7 @@ pub fn property_row_input_action(
     action: PropertyRowAction<'_>,
     shorter: &[String],
 ) -> (Response, Response) {
-    input_action_row(ui, label, value, None, None, invalid, action, shorter)
+    input_action_row(ui, label, value, None, None, invalid, action, shorter, None)
 }
 
 /// [`property_row_input_action`] that states `note` after its value at rest,
@@ -2632,7 +2632,7 @@ pub fn property_row_input_action_noted(
     invalid: bool,
     action: PropertyRowAction<'_>,
 ) -> (Response, Response) {
-    input_action_row(ui, label, value, None, note, invalid, action, &[])
+    input_action_row(ui, label, value, None, note, invalid, action, &[], None)
 }
 
 /// [`property_row_input_action`] whose empty value shows `hint`, the form a
@@ -2655,6 +2655,31 @@ pub fn property_row_input_action_with_hint(
         invalid,
         action,
         &[],
+        None,
+    )
+}
+
+/// [`property_row_input_action_with_hint`] with the label column its caller
+/// measured.
+pub fn property_row_input_action_with_hint_labelled(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut String,
+    hint: &str,
+    invalid: bool,
+    action: PropertyRowAction<'_>,
+    label_width: f32,
+) -> (Response, Response) {
+    input_action_row(
+        ui,
+        label,
+        value,
+        Some((hint, StandIn::Form)),
+        None,
+        invalid,
+        action,
+        &[],
+        Some(label_width),
     )
 }
 
@@ -2678,12 +2703,13 @@ pub fn property_row_input_action_with_default(
         invalid,
         action,
         &[],
+        None,
     )
 }
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "the row's label and value, what stands in for an empty value, the note after it, its state, its action and its shorter spellings"
+    reason = "the row's label and value, what stands in for an empty value, the note after it, its state, its action, its shorter spellings and its label's column"
 )]
 fn input_action_row(
     ui: &mut Ui,
@@ -2694,10 +2720,11 @@ fn input_action_row(
     invalid: bool,
     action: PropertyRowAction<'_>,
     shorter: &[String],
+    label_width: Option<f32>,
 ) -> (Response, Response) {
     let action_label = action.label;
     let t = Tokens::get(ui.ctx());
-    let (slot, _) = field_slot(ui, None, Sense::hover());
+    let (slot, _) = field_slot(ui, label_width, Sense::hover());
     row_label(ui, slot.label, label);
 
     // The action is a square as tall as the field beside it, ending on the

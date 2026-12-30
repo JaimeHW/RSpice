@@ -37,10 +37,10 @@ fn file_stimulus_in_front() -> (Replay, StimulusId) {
     (replay, id)
 }
 
-/// The File form's Import button, as the catalogue names it.
-fn import_file() -> String {
+/// The button at the end of the file's field, as the catalogue names it.
+fn choose_file() -> String {
     MessageCatalog::new(UiTextLocale::EnglishUnitedStates)
-        .text(MessageId::StimulusImportFile)
+        .text(MessageId::StimulusChooseFile)
         .to_string()
 }
 
@@ -87,7 +87,7 @@ fn a_picked_file_is_read_beside_the_window_and_goes_in_the_frame_after() {
 
     hold_jobs_for_tests(true);
     script_next_choice(ScriptedChoice::Chose(table));
-    replay.click(&import_file(), Role::Button);
+    replay.click(&choose_file(), Role::Button);
     let shown = replay.frames(Vec::new());
     hold_jobs_for_tests(false);
     assert_eq!(
@@ -128,7 +128,7 @@ fn a_refused_file_says_why_in_a_notice() {
     let (mut replay, id) = file_stimulus_in_front();
 
     script_next_choice(ScriptedChoice::Chose(junk));
-    replay.click(&import_file(), Role::Button);
+    replay.click(&choose_file(), Role::Button);
     replay.frames(Vec::new());
     finish_imports(&replay);
     replay.frames(Vec::new());

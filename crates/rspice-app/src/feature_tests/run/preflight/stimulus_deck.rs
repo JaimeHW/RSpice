@@ -191,7 +191,7 @@ fn an_imported_recording_plays_the_channel_chosen() {
         read_field(library.by_name("bench_wave").expect("the stimulus"), field)
     };
     script_next_choice(ScriptedChoice::Chose(take.clone()));
-    replay.click("Import file\u{2026}", Role::Button);
+    replay.click("Choose a data file\u{2026}", Role::Button);
     let started = std::time::Instant::now();
     while held(&replay, "chan").is_empty() {
         assert!(

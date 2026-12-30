@@ -1,11 +1,12 @@
 //! The two shapes read from a file: a `PWL FILE` table and a wave file.
 //!
-//! Both keep the file's bytes in the stimulus. The panel names the file
-//! stored, takes another through Import, and holds what the line takes
-//! beside the file: the loader's delay, repeat and scaling for a table, the
-//! channel for a recording. Import reads the picked bytes,
-//! so it works the same on the desktop and in the browser, and what the bytes
-//! are decides the type: a WAV recording makes a wave file, text a table.
+//! Both keep the file's bytes in the stimulus. The field that names the file
+//! has the button that picks another at its end, and under it the panel says
+//! which file is stored and holds what the line takes beside it: the loader's
+//! delay, repeat and scaling for a table, the channel for a recording. The
+//! picker reads the picked bytes, so it works the same on the desktop and in
+//! the browser, and what the bytes are decides the type: a WAV recording
+//! makes a wave file, text a table.
 
 use egui::Ui;
 
@@ -14,14 +15,13 @@ use crate::state::PropertyDefinition;
 use crate::state::stimulus_library::definition::{
     StimulusFamily, StimulusId, StoredDataFile, WAVE_CHANNEL,
 };
-use crate::ui::tokens::SP_4;
 use crate::workbench::MessageId;
 use crate::workbench::design::DesignFeature;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::localization::MessageCatalog;
 use rspice_app_services::io::file_exchange::{self, FileKind};
 use rspice_ui_kit::panels::inspector::muted_inspector_copy;
-use rspice_ui_kit::widgets::{Button, Problem};
+use rspice_ui_kit::widgets::Problem;
 
 use super::super::super::design_system::{
     Fact, fact_row_wrapped_on, fact_rows_on, property_row_combo_labelled,
@@ -139,14 +139,19 @@ pub(super) fn fact_labels(family: StimulusFamily, messages: MessageCatalog) -> V
     labels.iter().map(|label| messages.text(*label)).collect()
 }
 
-/// The file stored, and under it the button that takes another.
-fn stored_file(
-    ui: &mut Ui,
-    cx: &Cx<'_, DesignFeature>,
-    subject: &Subject,
-    columns: Columns,
-    actions: &mut Vec<StageAction>,
-) {
+/// Open the picker for the data file of the stimulus on screen: what the
+/// button in the file's field does.
+pub(super) fn choose_file(ui: &Ui, subject: &Subject, actions: &mut Vec<StageAction>) {
+    if let Err(reason) = open_import(ui, subject.held.id(), ImportInto::File) {
+        actions.push(StageAction::Refused {
+            title: FILE_NOT_IMPORTED,
+            reason,
+        });
+    }
+}
+
+/// The file stored.
+fn stored_file(ui: &mut Ui, cx: &Cx<'_, DesignFeature>, subject: &Subject, columns: Columns) {
     let messages = cx.wb.messages();
     let label = messages.text(MessageId::StimulusStoredFile);
     match (stored(subject), subject.working.data_file.as_ref()) {
@@ -168,22 +173,6 @@ fn stored_file(
             let _ = fact_rows_on(ui, &[Fact::new(&label, &none)], columns.label);
         }
     }
-    if subject.read_only {
-        return;
-    }
-    ui.add_space(SP_4);
-    if Button::new(&messages.text(MessageId::StimulusImportFile))
-        .width(ui.available_width())
-        .show(ui)
-        .clicked()
-        && let Err(reason) = open_import(ui, subject.held.id(), ImportInto::File)
-    {
-        actions.push(StageAction::Refused {
-            title: FILE_NOT_IMPORTED,
-            reason,
-        });
-    }
-    ui.add_space(SP_4);
 }
 
 /// The measured-table shape: the file, then the loader's delay, repeat and
@@ -200,7 +189,7 @@ pub(super) fn file_editor(
         .iter()
         .partition(|definition| definition.name == FILE_FIELD);
     field_rows(ui, cx, subject, columns, &file, actions);
-    stored_file(ui, cx, subject, columns, actions);
+    stored_file(ui, cx, subject, columns);
     field_rows(ui, cx, subject, columns, &loader, actions);
     muted_inspector_copy(ui, &cx.wb.messages().text(MessageId::StimulusStoredNote));
 }
@@ -264,7 +253,7 @@ pub(super) fn wave_editor(
     let messages = cx.wb.messages();
     let recording = recording_of(ui, subject);
     field_rows(ui, cx, subject, columns, fields, actions);
-    stored_file(ui, cx, subject, columns, actions);
+    stored_file(ui, cx, subject, columns);
     let (value, problem) = match &recording {
         Some(Ok(recording)) => (recording_facts(cx, *recording), None),
         Some(Err(reason)) => (reason.clone(), Some(Problem::Failure)),
