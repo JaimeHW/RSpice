@@ -9,7 +9,6 @@ use rspice_results::analysis_result::AnalysisResult;
 use rspice_results::analysis_type::AnalysisType;
 use rspice_results::family_metadata::AnalysisResultFamilyMetadata;
 use rspice_results::operating_point::DcOpResult;
-use rspice_results::operating_point::OperatingPointValue;
 use rspice_results::simulation_values::ComplexResultValue;
 use rspice_results::transfer_function::TransferFunctionAccuracyEvidence;
 use rspice_results::transfer_function::TransferFunctionNormalizationEvidence;
@@ -1078,7 +1077,7 @@ mod operating_point_order_tests {
         let converted = super::convert(result, AnalysisType::DcOp, "Order", || 0.0);
         let op = converted.dc_op.expect("an operating point converts");
 
-        let names = |values: &[OperatingPointValue]| {
+        let names = |values: &[rspice_results::operating_point::OperatingPointValue]| {
             values
                 .iter()
                 .map(|value| value.name.clone())

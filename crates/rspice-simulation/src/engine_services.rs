@@ -85,6 +85,7 @@ pub use hbnoise::{HbNoiseReference, HbnoiseRunConfig};
 pub(crate) use hbnoise::{
     integrate_psd, run_hbnoise_analysis_from_hb_on_materialized_with_context,
 };
+#[cfg(test)]
 pub(crate) use helpers::parse_runner_netlist_with_abort;
 use helpers::{
     build_voltage_output_expr, is_ground_like, netlist_has_independent_source_named_with_abort,
@@ -131,6 +132,7 @@ pub(crate) use sweeps::run_parametric_analysis;
 pub use tf::{TfAccuracy, TfQuantity, TfRunConfig, infer_tf_run_config};
 pub use transient::TransientData;
 
+#[cfg(test)]
 pub(crate) use crate::netlist_preparation::build_engine_config;
 
 // =============================================================================

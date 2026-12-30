@@ -11,6 +11,7 @@ use rspice_core::netlist::{ElementKind, FreqVariation};
 use super::{ServiceRunError, ServiceRunResult};
 use crate::error::ensure_not_aborted;
 
+#[cfg(test)]
 pub(crate) use crate::netlist_preparation::parse_runner_netlist_with_abort;
 #[cfg(test)]
 use crate::netlist_preparation::parse_runner_netlist_with_resource_limits_and_abort;
