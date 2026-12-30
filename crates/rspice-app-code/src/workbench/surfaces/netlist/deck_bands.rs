@@ -161,11 +161,12 @@ pub(in crate::workbench::surfaces) fn changed_on_disk(
     pressed
 }
 
-/// The page's body for a deck whose file is missing: the file is missing,
+/// The body of a page whose deck's file is missing, the Netlist page's and
+/// Simulate's for a project that runs its deck: the file is missing,
 /// where it was last, and the two ways out, find it again or take the deck
 /// out of the project. Remove from project asks first: its row turns into
 /// the question, with Remove and Cancel.
-pub(super) fn missing_body(
+pub(in crate::workbench) fn missing_body(
     ui: &mut Ui,
     cx: &mut Cx<'_, SourceFeature>,
     missing: &deck_files::MissingDeck,

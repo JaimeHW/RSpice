@@ -13,7 +13,7 @@
 #![cfg_attr(not(test), deny(clippy::panic, clippy::unreachable))]
 
 mod comparison_view;
-pub(super) mod deck_bands;
+pub(in crate::workbench) mod deck_bands;
 mod dialect_hint;
 pub mod generation;
 mod revision;

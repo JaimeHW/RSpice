@@ -423,6 +423,32 @@ fn a_deck_whose_file_is_gone_is_found_again_with_locate() {
     assert!(deck_files::missing_deck(&state.model, &state.code.netlist).is_none());
 }
 
+/// Simulate says that the deck it would list is missing, with the ways out
+/// the Netlist page offers, and not that the deck states no analysis.
+#[test]
+fn simulate_says_that_its_deck_is_missing() {
+    let folder = Folder::new();
+    let path = folder.write("amp.cir", DECK);
+    let mut app = RSpiceApp::test_instance();
+    app.state
+        .model
+        .workspace
+        .content
+        .decks
+        .push(ProjectDeck::for_file(&path, None));
+    std::fs::remove_file(&path).expect("the deck goes");
+    app.state.workbench.activate(Workspace::Simulate);
+    assert!(app.state.model.runs_its_deck());
+
+    let ctx = themed_context();
+    frame(&ctx, &mut app, DESKTOP);
+    let painted = painted_text(&frame(&ctx, &mut app, DESKTOP));
+    for words in ["amp.cir is missing", "Locate"] {
+        assert!(painted.contains(words), "{words}: {painted}");
+    }
+    assert!(!painted.contains("states no analysis"), "{painted}");
+}
+
 /// Remove from project takes the deck out of the project and closes it;
 /// its file stays as it was. A deck holding edits is not removed.
 #[test]

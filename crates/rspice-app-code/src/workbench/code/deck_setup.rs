@@ -18,11 +18,12 @@ use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::Button;
 use crate::ui::widgets::table::{Cell, Column, DataTable, TableState};
 use crate::workbench::code::SourceFeature;
-use crate::workbench::code::netlist_first::{self, NetlistFirstAction, deck_name};
+use crate::workbench::code::netlist_first::{self, NetlistFirstAction, NoDeckYet, deck_name};
 use crate::workbench::design_system::{PANEL_INSET, WorkbenchIcon, empty_state_with_actions};
 use crate::workbench::documents::netlist_document::root_deck_source_index;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::layout::document_bar_height;
+use crate::workbench::surfaces::netlist::deck_bands;
 use crate::workbench::{MessageCatalog, MessageId};
 
 /// The line column's width, and the statement column's; the arguments take
@@ -140,7 +141,13 @@ pub(crate) fn show(cx: &mut Cx<'_, SourceFeature>, ui: &mut Ui) {
                 let name = deck_name(cx.model, &cx.state.netlist, messages);
                 ui.label(off.words(&name, messages));
             }
-            None => super::netlist_first::reading_line(ui, messages),
+            None => match NoDeckYet::of(cx.model, &cx.state.netlist, messages) {
+                NoDeckYet::Missing(missing) => deck_bands::missing_body(ui, cx, &missing, messages),
+                NoDeckYet::Unread(why) => {
+                    ui.label(why);
+                }
+                NoDeckYet::Reading => netlist_first::reading_line(ui, messages),
+            },
         }
         return;
     };

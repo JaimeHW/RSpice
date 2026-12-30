@@ -17,6 +17,7 @@ use crate::ui::widgets::Button;
 use crate::workbench::app_state::Model;
 use crate::workbench::code::SourceFeature;
 use crate::workbench::design_system::{Fact, WorkbenchIcon, empty_state_with_actions, fact_rows};
+use crate::workbench::documents::deck_files;
 use crate::workbench::documents::netlist_document::NetlistDocumentState;
 use crate::workbench::framework::command_registry::ids;
 use crate::workbench::framework::feature::{Cx, Execute};
@@ -86,8 +87,7 @@ pub(crate) fn show(cx: &mut Cx<'_, SourceFeature>, ui: &mut Ui) {
 /// [`NetlistFirstAction::OpenAtLine`] names once its deck is in front.
 pub(super) fn carry_out(cx: &mut Cx<'_, SourceFeature>, action: NetlistFirstAction) {
     if let NetlistFirstAction::OpenAtLine { deck, line } = action {
-        #[cfg(not(target_arch = "wasm32"))]
-        crate::workbench::documents::deck_files::show_this_project_deck(
+        deck_files::show_this_project_deck(
             cx.model,
             &mut cx.state.netlist,
             &mut cx.state.netlist_open_documents,
@@ -95,8 +95,6 @@ pub(super) fn carry_out(cx: &mut Cx<'_, SourceFeature>, action: NetlistFirstActi
             deck,
             cx.wb.messages(),
         );
-        #[cfg(target_arch = "wasm32")]
-        let _ = deck;
         cx.state.netlist.cursor_line = line.saturating_sub(1);
         cx.state.netlist.requested_line = Some(line);
     }
@@ -106,16 +104,61 @@ pub(super) fn carry_out(cx: &mut Cx<'_, SourceFeature>, action: NetlistFirstActi
 /// Open the project's deck as the Netlist page does: a restored session has
 /// the deck's entry, not its text, and a deck page names and counts it.
 pub(super) fn open_deck(cx: &mut Cx<'_, SourceFeature>) {
-    #[cfg(not(target_arch = "wasm32"))]
-    crate::workbench::documents::deck_files::open_project_deck(
+    deck_files::open_project_deck(
         cx.model,
         &mut cx.state.netlist,
         &mut cx.state.netlist_open_documents,
         cx.runs,
         cx.wb.messages(),
     );
-    #[cfg(target_arch = "wasm32")]
-    let _ = cx;
+}
+
+/// Why a deck page has nothing of the project's deck to show yet.
+pub(super) enum NoDeckYet {
+    /// Its file is not where the project says.
+    Missing(deck_files::MissingDeck),
+    /// It cannot be read here: why.
+    Unread(String),
+    /// It is being read, or its text is.
+    Reading,
+}
+
+impl NoDeckYet {
+    pub(super) fn of(
+        model: &Model,
+        netlist: &NetlistDocumentState,
+        messages: MessageCatalog,
+    ) -> Self {
+        if !netlist.decks.is_empty() {
+            return Self::Reading;
+        }
+        if let Some(missing) = deck_files::missing_deck(model, netlist) {
+            return Self::Missing(missing);
+        }
+        if let Some(deck) =
+            deck_files::desktop_deck_in(model, netlist, cfg!(target_arch = "wasm32"))
+        {
+            return Self::Unread(messages.format(
+                MessageId::NetlistDeckOnTheDesktop,
+                &[
+                    ("name", &deck.name),
+                    ("path", &deck.path.display().to_string()),
+                ],
+            ));
+        }
+        model
+            .workspace
+            .content
+            .decks
+            .iter()
+            .find(|deck| netlist.unreadable_decks.contains(&deck.id))
+            .filter(|_| netlist.reading_decks.is_empty())
+            .map_or(Self::Reading, |deck| {
+                Self::Unread(
+                    messages.format(MessageId::NetlistDeckUnreadable, &[("name", &deck.name())]),
+                )
+            })
+    }
 }
 
 /// The deck the project runs, by its file's name.

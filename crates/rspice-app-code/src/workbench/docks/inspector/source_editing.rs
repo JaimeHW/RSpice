@@ -483,6 +483,25 @@ fn comparison_facts(ui: &mut Ui, reads: &SourceInspector<'_>) {
     );
 }
 
+/// The path a missing deck was last at, and that it is missing.
+pub(in crate::workbench) fn missing_deck_rows(
+    ui: &mut Ui,
+    missing: &crate::workbench::documents::deck_files::MissingDeck,
+    messages: MessageCatalog,
+) {
+    property_row(
+        ui,
+        &messages.text(MessageId::SourceFileFile),
+        &missing.path.display().to_string(),
+    );
+    property_row_problem(
+        ui,
+        &messages.text(MessageId::NetlistState),
+        &messages.text(MessageId::NetlistDeckMissingState),
+        Some(Problem::Failure),
+    );
+}
+
 /// The card under the caret, then its file and the decks that read it.
 fn deck_file_provenance(ui: &mut Ui, reads: &SourceInspector<'_>) {
     let messages = reads.messages;
@@ -493,17 +512,7 @@ fn deck_file_provenance(ui: &mut Ui, reads: &SourceInspector<'_>) {
             reads.model,
             reads.netlist,
         ) {
-            property_row(
-                ui,
-                &messages.text(MessageId::SourceFileFile),
-                &missing.path.display().to_string(),
-            );
-            property_row_problem(
-                ui,
-                &messages.text(MessageId::NetlistState),
-                &messages.text(MessageId::NetlistDeckMissingState),
-                Some(Problem::Failure),
-            );
+            missing_deck_rows(ui, &missing, messages);
         }
         return;
     };

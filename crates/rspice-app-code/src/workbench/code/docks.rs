@@ -4,7 +4,7 @@
 use crate::workbench::MessageId;
 use crate::workbench::design_system::inspector::muted_inspector_copy;
 use crate::workbench::docks::inspector::source_editing::{
-    SourceInspector, source_editing_inspector,
+    SourceInspector, missing_deck_rows, source_editing_inspector,
 };
 use crate::workbench::docks::inspector::veriloga;
 use crate::workbench::docks::navigator::netlist::{NetlistNavigator, netlist as netlist_navigator};
@@ -19,7 +19,7 @@ use crate::workbench::state::Workspace;
 
 use super::SourceFeature;
 use super::commands::SourceRequest;
-use super::netlist_first::{self, DeckFacts, deck_fact_rows};
+use super::netlist_first::{self, DeckFacts, NoDeckYet, deck_fact_rows};
 
 /// The navigator of the code document in front: the Netlist workspace's
 /// outline, or the rail of the Verilog-A view the Design workspace shows.
@@ -208,7 +208,14 @@ pub(super) fn show_inspector(cx: &mut Cx<'_, SourceFeature>, ui: &mut egui::Ui) 
         netlist_first::open_deck(cx);
         match root_deck_facts(cx, ui.ctx()) {
             Some(facts) => deck_fact_rows(ui, &facts, &[], cx.wb.messages()),
-            None => netlist_first::reading_line(ui, cx.wb.messages()),
+            None => {
+                let messages = cx.wb.messages();
+                match NoDeckYet::of(cx.model, &cx.state.netlist, messages) {
+                    NoDeckYet::Missing(missing) => missing_deck_rows(ui, &missing, messages),
+                    NoDeckYet::Unread(why) => muted_inspector_copy(ui, &why),
+                    NoDeckYet::Reading => netlist_first::reading_line(ui, messages),
+                }
+            }
         }
         return;
     }

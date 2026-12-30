@@ -232,13 +232,14 @@ fn root_deck_apart(
 /// [`visible_source_index_in`] for the project's own top-level deck, whatever
 /// the editor shows, built away from the frame: `None` until it is built. A
 /// deck the editor is not showing is not being typed, so no older outline
-/// stands in for it.
+/// stands in for it. `None` as well while no deck is open: the editor's
+/// empty text is no deck's.
 pub fn root_deck_source_index(
     ctx: &egui::Context,
     model: &Model,
     netlist: &mut NetlistDocumentState,
 ) -> Option<Arc<NetlistSourceIndex>> {
-    if netlist.language_off().is_some() {
+    if netlist.language_off().is_some() || netlist.root_deck().is_none() {
         return None;
     }
     match root_deck_apart(model, netlist) {
