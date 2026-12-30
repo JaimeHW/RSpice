@@ -346,7 +346,7 @@ fn decade_of(value: f64) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{format_axis_range, shorter_axis_ranges};
+    use super::{FieldUnit, format_axis_range, shorter_axis_ranges};
 
     fn parse_axis_range(text: &str, unit: &str) -> Option<(f64, f64)> {
         super::parse_axis_range(text, &FieldUnit::new(unit)).ok()
