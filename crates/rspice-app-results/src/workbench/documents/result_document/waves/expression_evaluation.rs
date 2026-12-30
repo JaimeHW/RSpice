@@ -3,7 +3,7 @@
 use super::*;
 use crate::product::DatasetId;
 use crate::state::{ComplexExpressionPolicy, SimulationRun};
-use rspice_results::calculator::datasets::{AbsentRun, NamedRun, RunDatasets, named_runs};
+use rspice_results::calculator::datasets::{RunDatasets, named_runs};
 use rspice_results_ui::waves::lanes::EventLaneLayout;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -240,22 +240,12 @@ fn evaluate_reading(
 #[derive(Debug)]
 pub(super) struct ExpressionWork {
     analysis: AnalysisResult,
-    runs: Vec<OwnedRun>,
-    absent: Vec<AbsentRun>,
+    runs: calculator::HeldRuns,
     text: String,
     selection: Option<SourceSampleSelection>,
     policy: ComplexExpressionPolicy,
     lanes: Option<EventLaneLayout>,
     places: Places,
-}
-
-/// Another run an expression can name, held by an [`ExpressionWork`]: its
-/// names, its matching analysis' waveforms and their X unit.
-#[derive(Debug)]
-struct OwnedRun {
-    names: Vec<String>,
-    waveforms: Vec<crate::state::RetainedTrace>,
-    coordinate_unit: Option<String>,
 }
 
 impl ExpressionWork {
@@ -279,20 +269,14 @@ impl ExpressionWork {
             .analyses
             .get(analysis_index)
             .ok_or("analysis no longer exists")?;
-        let RunDatasets { runs, absent, .. } =
-            RunDatasets::of(run, analysis, &simulation.retained.runs, baseline);
-        let runs = runs
-            .into_iter()
-            .map(|named| OwnedRun {
-                names: named.names,
-                waveforms: named.waveforms.to_vec(),
-                coordinate_unit: named.coordinate_unit.map(str::to_owned),
-            })
-            .collect();
         Ok(Self {
             analysis: analysis.clone(),
-            runs,
-            absent,
+            runs: calculator::HeldRuns::hold(RunDatasets::of(
+                run,
+                analysis,
+                &simulation.retained.runs,
+                baseline,
+            )),
             text: text.to_owned(),
             selection: own_selection(selection, run, analysis).cloned(),
             policy: complex_policy,
@@ -305,18 +289,8 @@ impl ExpressionWork {
     /// them, or an end once `stop` is raised.
     pub(super) fn evaluate(&self, stop: &AtomicBool) -> ExpressionSeriesResult {
         let datasets = RunDatasets {
-            own: self.analysis.waveforms.as_slice(),
             coordinate_unit: self.analysis.waveform_coordinate_unit(),
-            runs: self
-                .runs
-                .iter()
-                .map(|run| NamedRun {
-                    names: run.names.clone(),
-                    waveforms: run.waveforms.as_slice(),
-                    coordinate_unit: run.coordinate_unit.as_deref(),
-                })
-                .collect(),
-            absent: self.absent.clone(),
+            ..self.runs.beside(self.analysis.waveforms.as_slice())
         };
         let reading = Reading {
             analysis: &self.analysis,

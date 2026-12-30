@@ -12,7 +12,7 @@ mod panel;
 use egui::Ui;
 
 use crate::ui::tokens::Tokens;
-use crate::workbench::app_state::session::calculator::CalculatorPanel;
+use crate::workbench::app_state::session::calculator::{CalculatorPanel, unreadable};
 use crate::workbench::documents::result_document::ResultsParts;
 use crate::workbench::documents::result_document::document_edit::measurement::send_to_outputs;
 
@@ -60,6 +60,12 @@ pub fn dock_page(ui: &mut Ui, panel: &mut CalculatorPanel, state: &mut ResultsPa
     let plot_refusal = crate::workbench::documents::result_document::expression_plot_refusal(
         state.results_reads(),
     );
+    // An evaluation that ended away from the frame is shown on this one; one
+    // under way is looked at again shortly.
+    if panel.settle(&state.model.simulation, cursors) {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(30));
+    }
     let mut asks = composer::Asks::default();
     console::toolbar(ui, |ui| {
         ui.horizontal(|ui| {
@@ -123,7 +129,8 @@ pub fn dock_page(ui: &mut Ui, panel: &mut CalculatorPanel, state: &mut ResultsPa
 }
 
 /// Hand the expression to the waves strips as an expression trace on the
-/// active analysis and show it.
+/// active analysis and show it. The strip evaluates it, away from the frame
+/// when it reads stored samples.
 ///
 /// The tool stays open: plotting is a step in composing an expression, not
 /// the end of the task.
@@ -148,12 +155,7 @@ pub fn plot_expression(panel: &mut CalculatorPanel, state: &mut ResultsParts<'_>
         run.dataset_id,
         analysis,
     );
-    let cursors = state.results.session.cursors;
-    panel.evaluate(&state.model.simulation, cursors);
-    let refused = panel
-        .evaluation(&state.model.simulation, cursors)
-        .and_then(|found| found.outcome.as_ref().err());
-    if let Some(error) = refused {
+    if let Some(error) = unreadable(&state.model.simulation, &expression) {
         let error = format!("Expression was not plotted: {error}");
         state.workbench.prompt_warning(error);
         return;
@@ -174,6 +176,7 @@ pub fn plot_expression(panel: &mut CalculatorPanel, state: &mut ResultsParts<'_>
             return;
         }
     };
+    panel.recall(expression.clone());
     let (results, wb) = (&mut *state.results, &mut *state.workbench);
     results.session.viewer = crate::workbench::documents::result_document::ResultViewer::Waves;
     wb.activate(crate::workbench::state::Workspace::Results);

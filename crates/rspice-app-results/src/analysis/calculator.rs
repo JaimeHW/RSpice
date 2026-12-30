@@ -52,6 +52,69 @@ pub(crate) fn evaluated_trace(data: RetainedWaveform) -> RetainedTrace {
 // This allows expressions like "V(out) * 2" to resolve V(out) from simulation.
 
 use crate::state::{ComplexExpressionPolicy, RetainedTrace, SimulationState};
+use crate::workbench::results_job::JobContext;
+use rspice_results::calculator::datasets::{AbsentRun, NamedRun, RunDatasets};
+
+/// The other runs an expression can name with `@`, held apart from the
+/// results for a job: the names each is read by, its matching analysis'
+/// waveforms and their X unit. A stored series is a window of its store, so
+/// holding it reads nothing.
+#[derive(Debug)]
+pub(crate) struct HeldRuns {
+    coordinate_unit: Option<String>,
+    runs: Vec<HeldRun>,
+    absent: Vec<AbsentRun>,
+}
+
+#[derive(Debug)]
+struct HeldRun {
+    names: Vec<String>,
+    waveforms: Vec<RetainedTrace>,
+    coordinate_unit: Option<String>,
+}
+
+impl HeldRuns {
+    pub(crate) fn hold(datasets: RunDatasets<'_, RetainedTrace>) -> Self {
+        Self {
+            coordinate_unit: datasets.coordinate_unit.map(str::to_owned),
+            runs: datasets
+                .runs
+                .into_iter()
+                .map(|named| HeldRun {
+                    names: named.names,
+                    waveforms: named.waveforms.to_vec(),
+                    coordinate_unit: named.coordinate_unit.map(str::to_owned),
+                })
+                .collect(),
+            absent: datasets.absent,
+        }
+    }
+
+    /// The runs, beside `own`, the waveforms of the result evaluated.
+    pub(crate) fn beside<'a>(&'a self, own: &'a [RetainedTrace]) -> RunDatasets<'a, RetainedTrace> {
+        RunDatasets {
+            own,
+            coordinate_unit: self.coordinate_unit.as_deref(),
+            runs: self
+                .runs
+                .iter()
+                .map(|run| NamedRun {
+                    names: run.names.clone(),
+                    waveforms: run.waveforms.as_slice(),
+                    coordinate_unit: run.coordinate_unit.as_deref(),
+                })
+                .collect(),
+            absent: self.absent.clone(),
+        }
+    }
+}
+
+/// Where an expression that names another run finds it.
+enum OtherRuns<'a> {
+    Of(&'a SimulationState),
+    /// Held for a job; none when the expression names no run.
+    Held(Option<&'a HeldRuns>),
+}
 
 /// Evaluation context backed by simulation results.
 ///
@@ -65,20 +128,42 @@ use crate::state::{ComplexExpressionPolicy, RetainedTrace, SimulationState};
 /// let result = evaluator::evaluate(&parsed_expr, &ctx)?;
 /// ```
 pub struct SimulationContext<'a> {
-    /// Reference to simulation state containing waveforms
-    simulation: &'a SimulationState,
+    /// The shown analysis' waveforms.
+    waveforms: &'a [RetainedTrace],
+    runs: OtherRuns<'a>,
     complex_policy: ComplexExpressionPolicy,
     /// Where cursors A and B stand, for `xA` and `xB`.
     cursors: [Option<f64>; 2],
+    /// The job evaluating, whose cancel ends the evaluation at the next
+    /// signal it reads.
+    job: Option<&'a JobContext>,
 }
 
 impl<'a> SimulationContext<'a> {
     /// Create a new evaluation context from simulation state
     pub fn new(simulation: &'a SimulationState) -> Self {
         Self {
-            simulation,
+            waveforms: &simulation.view.waveforms,
+            runs: OtherRuns::Of(simulation),
             complex_policy: ComplexExpressionPolicy::Rectangular,
             cursors: [None, None],
+            job: None,
+        }
+    }
+
+    /// The context over what a job holds of the results: `waveforms`, the
+    /// shown analysis' it reads, and `runs`, those it names with `@`.
+    pub(crate) fn held(
+        waveforms: &'a [RetainedTrace],
+        runs: Option<&'a HeldRuns>,
+        job: &'a JobContext,
+    ) -> Self {
+        Self {
+            waveforms,
+            runs: OtherRuns::Held(runs),
+            complex_policy: ComplexExpressionPolicy::Rectangular,
+            cursors: [None, None],
+            job: Some(job),
         }
     }
 
@@ -96,29 +181,31 @@ impl<'a> SimulationContext<'a> {
     /// - Wrapped match: "out" matches "V(out)" or "I(out)"
     /// - Case-insensitive matching
     fn find_waveform(&self, signal: &str) -> Option<&RetainedWaveform> {
-        find_waveform(&self.simulation.view.waveforms, signal)
+        find_waveform(self.waveforms, signal)
     }
 
     /// `signal` of the retained run `dataset` names (`V(out)@"Run 2"`), read
     /// onto the active analysis' own X axis. Nothing pins a baseline here, so
     /// `@baseline` is refused with how to name a run instead.
     fn waveform_of_run(&self, signal: &str, dataset: &str) -> Result<CalcValue, EvaluationError> {
-        use rspice_results::calculator::datasets::RunDatasets;
         use rspice_results::calculator::retained::DatasetSource;
 
-        let simulation = self.simulation;
-        let (Some(run), Some(analysis)) = (simulation.active_run(), simulation.active_analysis())
-        else {
+        let datasets = match self.runs {
+            OtherRuns::Of(simulation) => simulation
+                .active_run()
+                .zip(simulation.active_analysis())
+                .map(|(run, analysis)| RunDatasets {
+                    own: self.waveforms,
+                    ..RunDatasets::of(run, analysis, &simulation.retained.runs, None)
+                }),
+            OtherRuns::Held(runs) => runs.map(|runs| runs.beside(self.waveforms)),
+        };
+        let Some(datasets) = datasets else {
             return Err(EvaluationError::IdentifierNotFound(format!(
                 "{signal}@{dataset}: no result is shown to read it onto"
             )));
         };
-        let datasets = RunDatasets {
-            own: simulation.view.waveforms.as_slice(),
-            ..RunDatasets::of(run, analysis, &simulation.retained.runs, None)
-        };
-        let axis = simulation
-            .view
+        let axis = self
             .waveforms
             .first()
             .ok_or_else(|| {
@@ -159,6 +246,11 @@ impl<'a> EvaluationContext for SimulationContext<'a> {
         signal: &str,
         dataset: Option<&str>,
     ) -> Result<CalcValue, EvaluationError> {
+        // A cancelled job drops what it evaluates, so what it says of it is
+        // read by no one.
+        if self.job.is_some_and(JobContext::cancelled) {
+            return Err(EvaluationError::IdentifierNotFound(signal.to_owned()));
+        }
         if let Some(dataset) = dataset {
             return self.waveform_of_run(signal, dataset);
         }
@@ -167,7 +259,7 @@ impl<'a> EvaluationContext for SimulationContext<'a> {
         match signal.to_uppercase().as_str() {
             "TIME" | "T" => {
                 // Look for any transient waveform and return its X axis as time
-                if let Some(wf) = self.simulation.view.waveforms.first() {
+                if let Some(wf) = self.waveforms.first() {
                     let x = rspice_results::calculator::retained::whole(&wf.x)?.into_owned();
                     let y = x.clone(); // TIME returns x as both x and y
                     return Ok(CalcValue::create_waveform(x, y));
@@ -178,7 +270,7 @@ impl<'a> EvaluationContext for SimulationContext<'a> {
             }
             "FREQ" | "FREQUENCY" => {
                 // Look for AC waveform and return its X axis as frequency
-                if let Some(wf) = self.simulation.view.waveforms.first() {
+                if let Some(wf) = self.waveforms.first() {
                     let x = rspice_results::calculator::retained::whole(&wf.x)?.into_owned();
                     let y = x.clone();
                     return Ok(CalcValue::create_waveform(x, y));
@@ -190,10 +282,9 @@ impl<'a> EvaluationContext for SimulationContext<'a> {
             _ => {}
         }
 
-        if let Some(value) = canonical_ground_value(
-            signal,
-            self.simulation.view.waveforms.first().map(AsRef::as_ref),
-        ) {
+        if let Some(value) =
+            canonical_ground_value(signal, self.waveforms.first().map(AsRef::as_ref))
+        {
             return value;
         }
 

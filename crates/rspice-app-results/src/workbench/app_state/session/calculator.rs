@@ -12,12 +12,19 @@ use rspice_results_ui::document_dialogs::measurement::MeasurementPreview;
 
 use crate::analysis::calculator::ast::{CalculatorConstant, CalculatorExpr};
 use crate::analysis::calculator::{
-    CalcValue, ComplexValue, RealValue, SimulationContext, evaluator, parser,
+    CalcValue, ComplexValue, HeldRuns, RealValue, SimulationContext, evaluator, parser,
 };
 use crate::product::DatasetId;
-use crate::state::SimulationState;
+use crate::state::{RetainedTrace, SimulationState};
 use crate::ui::plot::{CursorPair, fmt_si_significant};
 use crate::workbench::documents::result_document::waves::measurement_unit;
+use crate::workbench::results_job::{JobContext, JobOutcome, JobStop, ResultsJob};
+use rspice_results::calculator::datasets::{RunDatasets, named_runs};
+use rspice_results::family_measurements::{self, MemberSource};
+
+/// How many samples held in memory an evaluation reads on the frame. More,
+/// or any the results store keeps, are read by a job.
+const FRAME_SAMPLES: usize = 200_000;
 
 /// A successful evaluation: the rounded readout, and the exact number behind
 /// it.
@@ -172,6 +179,178 @@ impl ReadFrom {
     }
 }
 
+/// An evaluation under way away from the frame.
+#[derive(Debug, Clone)]
+struct Running {
+    of: ReadFrom,
+    job: ResultsJob<Evaluation>,
+}
+
+/// The signals `expr` names of the result it is evaluated over.
+fn named_signals<'e>(expr: &'e CalculatorExpr, named: &mut Vec<&'e str>) {
+    match expr {
+        CalculatorExpr::WaveformRef {
+            signal,
+            dataset: None,
+        } => named.push(signal),
+        CalculatorExpr::BinaryOp { left, right, .. } => {
+            named_signals(left, named);
+            named_signals(right, named);
+        }
+        CalculatorExpr::UnaryOp { operand, .. } => named_signals(operand, named),
+        // `analog` names a digital net or bus, read from its events.
+        CalculatorExpr::FunctionCall { name, .. } if name.eq_ignore_ascii_case("analog") => {}
+        CalculatorExpr::FunctionCall { args, .. } => {
+            for argument in args {
+                named_signals(argument, named);
+            }
+        }
+        CalculatorExpr::WaveformRef { .. }
+        | CalculatorExpr::Number(_)
+        | CalculatorExpr::Constant(_)
+        | CalculatorExpr::Keyword(_) => {}
+    }
+}
+
+/// What an evaluation reads of the results, held apart from them: the
+/// signals the expression names, of the analysis shown and of each member of
+/// its family, and the runs it names with `@`. A stored series is a window of
+/// its store, so holding it reads nothing.
+#[derive(Debug)]
+struct Operands {
+    waveforms: Vec<RetainedTrace>,
+    runs: Option<HeldRuns>,
+    members: Option<HeldMembers>,
+}
+
+/// A family's members, each by the name the legend gives it.
+#[derive(Debug)]
+struct HeldMembers {
+    noun: String,
+    each: Vec<(String, HeldMember)>,
+}
+
+/// [`MemberSource`], held.
+#[derive(Debug)]
+enum HeldMember {
+    Waveforms(Vec<RetainedTrace>),
+    Row(Arc<[RetainedTrace]>, usize),
+    Scalars(Vec<(String, f64)>),
+    Failed(String),
+}
+
+impl HeldMember {
+    fn source(&self) -> MemberSource<'_, RetainedTrace> {
+        match self {
+            Self::Waveforms(waveforms) => MemberSource::Waveforms(waveforms),
+            Self::Row(waveforms, row) => MemberSource::Row {
+                waveforms,
+                row: *row,
+            },
+            Self::Scalars(values) => MemberSource::Scalars(values.clone()),
+            Self::Failed(reason) => MemberSource::Failed(reason.clone()),
+        }
+    }
+}
+
+/// Those of `waveforms` that `names` read, in their order, after the first,
+/// whose X the constants and a scalar are read on.
+fn read_of(waveforms: &[RetainedTrace], names: &[&str]) -> Vec<RetainedTrace> {
+    let mut places: std::collections::BTreeSet<usize> =
+        waveforms.first().map(|_| 0).into_iter().collect();
+    for name in names {
+        let found = rspice_results::calculator::retained::find_waveform(waveforms, name);
+        places.extend(found.and_then(|found| {
+            waveforms
+                .iter()
+                .position(|waveform| std::ptr::eq(waveform.as_ref(), found))
+        }));
+    }
+    places
+        .into_iter()
+        .map(|place| waveforms[place].clone())
+        .collect()
+}
+
+impl Operands {
+    fn gather(simulation: &SimulationState, expr: &CalculatorExpr) -> Self {
+        let mut names = Vec::new();
+        named_signals(expr, &mut names);
+        let runs = (!named_runs(expr).is_empty())
+            .then(|| simulation.active_run().zip(simulation.active_analysis()))
+            .flatten()
+            .map(|(run, analysis)| {
+                HeldRuns::hold(RunDatasets::of(
+                    run,
+                    analysis,
+                    &simulation.retained.runs,
+                    None,
+                ))
+            });
+        Self {
+            waveforms: read_of(&simulation.view.waveforms, &names),
+            runs,
+            members: HeldMembers::gather(simulation, &names),
+        }
+    }
+
+    /// Whether a frame can read them all: none is stored, and together they
+    /// are few.
+    fn within_a_frame(&self) -> bool {
+        let members = self.members.iter().flat_map(|members| &members.each);
+        let mut left = FRAME_SAMPLES;
+        std::iter::once(&self.waveforms[..])
+            .chain(members.filter_map(|(_, member)| match member {
+                HeldMember::Waveforms(waveforms) => Some(&waveforms[..]),
+                // Each reads one row of the waveforms they share.
+                HeldMember::Row(..) | HeldMember::Scalars(_) | HeldMember::Failed(_) => None,
+            }))
+            .flatten()
+            .all(|waveform| {
+                let fits =
+                    !waveform.x.is_stored() && !waveform.y.is_stored() && waveform.y.len() <= left;
+                left = left.saturating_sub(waveform.y.len());
+                fits
+            })
+            && self.runs.is_none()
+    }
+
+    /// The value per member of the family and the value over the analysis
+    /// shown.
+    fn evaluate(
+        &self,
+        expr: &CalculatorExpr,
+        cursors: CursorPair,
+        job: &JobContext,
+    ) -> Result<(Option<MemberResults>, Result<CalcValue, String>), JobStop> {
+        let each = self
+            .members
+            .as_ref()
+            .map_or(0, |members| members.each.len());
+        job.step("Evaluating", each as u64 + 1);
+        let mut rows = Vec::with_capacity(each);
+        for (label, member) in self.members.iter().flat_map(|members| &members.each) {
+            job.check()?;
+            let value = family_measurements::evaluate_member(expr, &member.source());
+            rows.push((label.clone(), value));
+            job.done(rows.len() as u64);
+        }
+        let ctx = SimulationContext::held(&self.waveforms, self.runs.as_ref(), job)
+            .with_cursors(cursors.a, cursors.b);
+        let value = evaluator::evaluate(expr, &ctx).map_err(|error| error.to_string());
+        // An expression no member reduces to a number is read once.
+        let members = self
+            .members
+            .as_ref()
+            .filter(|_| rows.iter().any(|(_, value)| value.is_ok()))
+            .map(|members| MemberResults {
+                noun: members.noun.clone(),
+                rows,
+            });
+        Ok((members, value))
+    }
+}
+
 /// Whether `expr` reads where a cursor stands.
 fn names_a_cursor(expr: &CalculatorExpr) -> bool {
     match expr {
@@ -199,6 +378,9 @@ pub struct CalculatorPanel {
     pub(in crate::workbench) stash: String,
     /// What the last evaluation found, read through [`Self::evaluation`].
     last: Option<Evaluation>,
+    /// The evaluation under way away from the frame, taken in by
+    /// [`Self::settle`].
+    running: Option<Running>,
     /// The line under the field, and what it was worded for.
     read_line: Option<ReadLine>,
     /// Signal list filter.
@@ -289,6 +471,32 @@ impl PlotInto {
     }
 }
 
+/// Why the strips cannot draw `text` over the analysis shown, as far as the
+/// text alone tells: its syntax, or a signal the analysis does not hold.
+/// Nothing is read of a waveform.
+pub(in crate::workbench) fn unreadable(simulation: &SimulationState, text: &str) -> Option<String> {
+    let expr = match parser::try_parse(text) {
+        Ok(expr) => expr,
+        Err(error) => return Some(format!("syntax error: {error}")),
+    };
+    let analysis = simulation.active_analysis()?;
+    let mut names = Vec::new();
+    named_signals(&expr, &mut names);
+    names
+        .into_iter()
+        .find(|name| {
+            let constant = ["TIME", "T", "FREQ", "FREQUENCY"]
+                .iter()
+                .any(|constant| name.eq_ignore_ascii_case(constant));
+            !constant
+                && rspice_results::calculator::retained::canonical_ground_value(name, None)
+                    .is_none()
+                && rspice_results::calculator::retained::find_waveform(&analysis.waveforms, name)
+                    .is_none()
+        })
+        .map(|name| format!("{name} is not a signal of {}.", analysis.label))
+}
+
 impl CalculatorPanel {
     pub fn new() -> Self {
         Self::default()
@@ -315,7 +523,9 @@ impl CalculatorPanel {
             .filter(|found| found.of.holds(&self.expression, simulation, cursors))
     }
 
-    /// Evaluate the current expression against the live waveform set.
+    /// Evaluate the current expression against the live waveform set: here
+    /// when a frame can read what it names, else by a job, whose result
+    /// [`Self::settle`] takes in.
     ///
     /// A syntax error is an error, never a number. The parser used to
     /// recover a malformed expression to the literal `0`, so a typo evaluated
@@ -323,6 +533,7 @@ impl CalculatorPanel {
     /// recall history — a wrong answer indistinguishable from a right one.
     pub fn evaluate(&mut self, simulation: &SimulationState, cursors: CursorPair) {
         self.last = None;
+        self.stop();
         let text = self.expression.trim();
         if text.is_empty() {
             return;
@@ -338,33 +549,96 @@ impl CalculatorPanel {
             error_at: None,
             members: None,
         };
-        match parser::try_parse(text) {
-            Ok(expr) => {
-                found.of.cursors = names_a_cursor(&expr).then_some(cursors);
-                found.members = family_values(simulation, &expr);
-                if let Some(analysis) = simulation.active_analysis() {
-                    let x_unit = analysis.waveform_coordinate_unit().unwrap_or("");
-                    found.unit = measurement_unit(text, analysis, x_unit).unwrap_or_default();
-                }
-                let ctx = SimulationContext::new(simulation).with_cursors(cursors.a, cursors.b);
-                found.outcome = evaluator::evaluate(&expr, &ctx)
-                    .map(|value| CalcResult::read(value, &found.unit, self.digits()))
-                    .map_err(|error| error.to_string());
-            }
+        let expr = match parser::try_parse(text) {
+            Ok(expr) => expr,
             Err(error) => {
                 // Where the error stands, in the expression as typed.
                 let lead = self.expression.len() - self.expression.trim_start().len();
                 found.error_at = Some(self.expression[..lead].chars().count() + error.position());
                 found.outcome = Err(format!("syntax error: {error}"));
+                self.take_in(found);
+                return;
             }
+        };
+        found.of.cursors = names_a_cursor(&expr).then_some(cursors);
+        if let Some(analysis) = simulation.active_analysis() {
+            let x_unit = analysis.waveform_coordinate_unit().unwrap_or("");
+            found.unit = measurement_unit(text, analysis, x_unit).unwrap_or_default();
         }
-        let read = found.outcome.is_ok();
+        let of = found.of.clone();
+        let operands = Operands::gather(simulation, &expr);
+        let digits = self.digits();
+        let within_a_frame = operands.within_a_frame();
+        let work = move |job: &JobContext| {
+            let (members, value) = operands.evaluate(&expr, cursors, job)?;
+            found.members = members;
+            found.outcome = value.map(|value| CalcResult::read(value, &found.unit, digits));
+            Ok(found)
+        };
+        if within_a_frame {
+            if let Ok(found) = work(&JobContext::detached()) {
+                self.take_in(found);
+            }
+            return;
+        }
+        self.running = Some(Running {
+            of,
+            job: ResultsJob::start("calculator", work),
+        });
+        self.settle(simulation, cursors);
+    }
+
+    /// Hold what an evaluation found. One that gave a value joins the recent
+    /// expressions.
+    fn take_in(&mut self, found: Evaluation) {
+        if found.outcome.is_ok() {
+            self.recall(found.of.expression.trim().to_owned());
+        }
         self.last = Some(found);
-        if read {
-            let owned = text.to_owned();
-            self.history.retain(|h| h != &owned);
-            self.history.insert(0, owned);
-            self.history.truncate(16);
+    }
+
+    /// Put `expression` first among the recent ones.
+    pub(in crate::workbench) fn recall(&mut self, expression: String) {
+        self.history.retain(|held| *held != expression);
+        self.history.insert(0, expression);
+        self.history.truncate(16);
+    }
+
+    /// Take in an evaluation that ended away from the frame, and let one go
+    /// whose expression, result or cursors are no longer those shown. Returns
+    /// whether one is still under way.
+    pub fn settle(&mut self, simulation: &SimulationState, cursors: CursorPair) -> bool {
+        let Some(running) = &self.running else {
+            return false;
+        };
+        if !running.of.holds(&self.expression, simulation, cursors) {
+            self.stop();
+            return false;
+        }
+        if !running.job.is_finished() {
+            return true;
+        }
+        let Some(Running { of, job }) = self.running.take() else {
+            return false;
+        };
+        match job.take_outcome() {
+            Some(JobOutcome::Done(found)) => self.take_in(found),
+            Some(JobOutcome::Failed(reason)) => self.take_in(Evaluation {
+                of,
+                outcome: Err(reason),
+                unit: String::new(),
+                error_at: None,
+                members: None,
+            }),
+            Some(JobOutcome::Cancelled) | None => {}
+        }
+        false
+    }
+
+    /// Stop the evaluation under way, if there is one.
+    pub(in crate::workbench) fn stop(&mut self) {
+        if let Some(running) = self.running.take() {
+            running.job.cancel();
         }
     }
 
@@ -458,6 +732,7 @@ impl CalculatorPanel {
 
     /// Clear the editor and what was found.
     pub fn clear(&mut self) {
+        self.stop();
         self.expression.clear();
         self.last = None;
         self.history_at = None;
@@ -469,62 +744,65 @@ impl CalculatorPanel {
     }
 }
 
-/// `expr` evaluated once on every member of the family the active analysis
-/// belongs to; `None` for a lone analysis, or an expression no member reduces
-/// to a number.
-fn family_values(simulation: &SimulationState, expr: &CalculatorExpr) -> Option<MemberResults> {
-    use rspice_results::family_measurements;
-    let run = simulation.active_run()?;
-    let analysis = simulation.active_analysis()?;
-    let mut members =
-        family_measurements::family_members(
+impl HeldMembers {
+    /// What `names` read of every member of the family the active analysis
+    /// belongs to; `None` for a lone analysis.
+    fn gather(simulation: &SimulationState, names: &[&str]) -> Option<Self> {
+        let run = simulation.active_run()?;
+        let analysis = simulation.active_analysis()?;
+        let members = family_measurements::family_members(
             analysis,
             run.analyses.iter().map(
-                |sibling| -> &rspice_results::analysis_result::AnalysisResult<
-                    crate::state::RetainedTrace,
-                > { sibling },
+                |sibling| -> &rspice_results::analysis_result::AnalysisResult<RetainedTrace> {
+                    sibling
+                },
             ),
         )?;
-    // A member is named as the legend names its curves, so a row of the
-    // table and a chip of the plot read alike: "temp=-40 °C, rload=1k",
-    // where a corner's own label names only the corner.
-    let legend = simulation
-        .view
-        .active_analysis_idx
-        .and_then(|index| rspice_results_ui::waves::family_of(&run.analyses, index));
-    if let Some(legend) = &legend {
+        // A member is named as the legend names its curves, so a row of the
+        // table and a chip of the plot read alike: "temp=-40 °C, rload=1k",
+        // where a corner's own label names only the corner.
+        let legend = simulation
+            .view
+            .active_analysis_idx
+            .and_then(|index| rspice_results_ui::waves::family_of(&run.analyses, index));
         // Each member's label, by the waveforms its analysis keeps.
-        let labels: std::collections::HashMap<*const crate::state::RetainedTrace, &String> = legend
-            .members
+        let labels: std::collections::HashMap<*const RetainedTrace, &String> = legend
             .iter()
+            .flat_map(|legend| &legend.members)
             .filter_map(|(at, label)| {
                 let waveforms = &run.analyses.get(*at)?.waveforms;
                 (!waveforms.is_empty()).then_some((waveforms.as_ptr(), label))
             })
             .collect();
-        for member in &mut members {
-            let family_measurements::MemberSource::Waveforms(waveforms) = member.source else {
-                continue;
-            };
-            if let Some(label) = labels.get(&waveforms.as_ptr()) {
-                (*label).clone_into(&mut member.label);
-            }
-        }
-    }
-    let measured = family_measurements::evaluate_members(expr, &members);
-    if measured.values().is_empty() {
-        return None;
-    }
-    // "6 corners" names the members "corners".
-    let noun = legend.map_or_else(|| "members".to_owned(), |legend| legend.plural().to_owned());
-    Some(MemberResults {
-        noun,
-        rows: measured
-            .members
+        // The members of one analysis share its waveforms, held once.
+        let mut shared: Option<Arc<[RetainedTrace]>> = None;
+        let each = members
             .into_iter()
-            .map(|member| (member.label, member.value))
-            .collect(),
-    })
+            .map(|member| {
+                let mut label = member.label;
+                let source = match member.source {
+                    MemberSource::Waveforms(waveforms) => {
+                        if let Some(named) = labels.get(&waveforms.as_ptr()) {
+                            (*named).clone_into(&mut label);
+                        }
+                        HeldMember::Waveforms(read_of(waveforms, names))
+                    }
+                    MemberSource::Row { waveforms, row } => {
+                        let held = shared.get_or_insert_with(|| read_of(waveforms, names).into());
+                        HeldMember::Row(Arc::clone(held), row)
+                    }
+                    MemberSource::Scalars(values) => HeldMember::Scalars(values),
+                    MemberSource::Failed(reason) => HeldMember::Failed(reason),
+                };
+                (label, source)
+            })
+            .collect();
+        Some(Self {
+            // "6 corners" names the members "corners".
+            noun: legend.map_or_else(|| "members".to_owned(), |legend| legend.plural().to_owned()),
+            each,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -659,6 +937,59 @@ mod tests {
             .map(|kept| (kept.name.as_str(), kept.text.as_str()))
             .collect();
         assert_eq!(kept, [("E2", "V(b)"), ("E3", "V(c)"), ("E4", "V(d)")]);
+    }
+
+    /// A stored transient is read by a job: pressing Evaluate reads none of
+    /// it, the value arrives when the job ends, and one the reader moved on
+    /// from never does.
+    #[test]
+    fn a_stored_result_is_evaluated_away_from_the_frame() {
+        use crate::workbench::documents::result_document::test_fixtures::stored_transient;
+        use crate::workbench::results_job::hold_jobs_for_tests;
+        let time: Vec<f64> = (0..1_000).map(f64::from).collect();
+        let (analysis, columns) = stored_transient(
+            time.clone(),
+            vec![
+                ("V(out)".to_owned(), time.clone()),
+                ("V(in)".to_owned(), time),
+            ],
+            Some([7; 32]),
+        );
+        let mut run = SimulationRun::new(1);
+        run.add_analysis(analysis);
+        let mut simulation = SimulationState::default();
+        simulation.retained.runs = vec![run].into();
+        assert!(simulation.select_run(0));
+        let cursors = CursorPair::default();
+        let mut panel = CalculatorPanel::new();
+        panel.expression = "max(V(out))".to_owned();
+
+        hold_jobs_for_tests(true);
+        panel.evaluate(&simulation, cursors);
+        assert!(panel.evaluation(&simulation, cursors).is_none());
+        assert!(columns.iter().all(|column| column.rows_read() == 0));
+
+        let job = panel.running.as_ref().expect("a job reads it").job.clone();
+        job.release();
+        assert!(job.wait(std::time::Duration::from_secs(60)));
+        assert!(!panel.settle(&simulation, cursors));
+        let found = panel.evaluation(&simulation, cursors).expect("evaluated");
+        assert!(
+            matches!(&found.outcome, Ok(value) if value.exact == 999.0),
+            "{:?}",
+            found.outcome
+        );
+        assert_eq!(columns[2].rows_read(), 0, "V(in) is not named");
+        assert_eq!(panel.history, ["max(V(out))"]);
+
+        panel.expression = "min(V(out))".to_owned();
+        panel.evaluate(&simulation, cursors);
+        let left = panel.running.as_ref().expect("a job reads it").job.clone();
+        panel.expression = "min(V(in))".to_owned();
+        assert!(!panel.settle(&simulation, cursors));
+        assert!(left.is_cancelled());
+        assert!(panel.running.is_none());
+        hold_jobs_for_tests(false);
     }
 
     /// The line under the field speaks only when the signal list's head does

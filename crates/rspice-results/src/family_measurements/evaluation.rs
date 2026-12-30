@@ -197,7 +197,8 @@ pub fn evaluate_members<W: AsRef<RetainedWaveform>>(
     }
 }
 
-fn evaluate_member<W: AsRef<RetainedWaveform>>(
+/// The finite value `expression` has on one member, or why it has none.
+pub fn evaluate_member<W: AsRef<RetainedWaveform>>(
     expression: &CalculatorExpr,
     source: &MemberSource<'_, W>,
 ) -> Result<f64, String> {
