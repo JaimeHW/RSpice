@@ -859,7 +859,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalo
                 |ui, action, place: ActionPlace| {
                     let (label, refusal) = match action {
                         EditorAction::Discard if saving => ("Discard", Some(BEING_SAVED)),
-                        EditorAction::Save if saving => ("Save", Some(BEING_SAVED)),
+                        EditorAction::Save if saving => ("Saving\u{2026}", Some(BEING_SAVED)),
                         EditorAction::Copy if saving => {
                             ("Edit a copy in this project", Some(BEING_SAVED))
                         }
