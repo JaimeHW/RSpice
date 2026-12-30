@@ -1564,18 +1564,62 @@ pub(in crate::workbench) fn live_input_digest(
     design_check_input_digest(model, subject, &config)
 }
 
+/// What the library says of one cell a check read. Whether a view is saved
+/// is no part of it.
+#[derive(serde::Serialize)]
+struct ReadCell {
+    metadata: BTreeMap<String, String>,
+    views: Vec<ReadView>,
+}
+
+#[derive(serde::Serialize)]
+struct ReadView {
+    name: String,
+    kind: ViewType,
+    file: Option<std::path::PathBuf>,
+    metadata: BTreeMap<String, String>,
+}
+
+/// The cells the cellviews of `keys` are of, as the library has them. A cell
+/// no library has is there as none, so one that appears is as much a change
+/// as one that is edited.
+fn library_cells<'k>(
+    model: &Model,
+    keys: impl IntoIterator<Item = &'k String>,
+) -> BTreeMap<String, Option<ReadCell>> {
+    use rspice_design::hierarchy::{find_cell, find_library};
+    let libraries = model.library_manager.catalog();
+    let read = |cell: &crate::state::Cell| ReadCell {
+        metadata: cell.metadata.clone().into_iter().collect(),
+        views: (cell.views_sorted().into_iter())
+            .map(|view| ReadView {
+                name: view.name.clone(),
+                kind: view.view_type,
+                file: view.file_path.clone(),
+                metadata: view.metadata.clone().into_iter().collect(),
+            })
+            .collect(),
+    };
+    keys.into_iter()
+        .filter_map(|key| CellViewRef::from_key(key))
+        .map(|named| {
+            let cell = find_library(libraries, &named.library)
+                .and_then(|library| find_cell(library, &named.cell));
+            let key = format!("{}/{}", named.library, named.cell).to_ascii_lowercase();
+            (key, cell.map(read))
+        })
+        .collect()
+}
+
 /// The digest of exactly what a check of `subject` reads.
 ///
 /// The cellviews its walk reaches and every cellview an instance in them
 /// names, each as the configured design projects it; how the plan bound the
-/// instances the walk followed it at; the deck's global nodes; the library
-/// and the rule deck. Read off the same projection and the same walk the
-/// check takes, so an edit to a cellview the check never read leaves its
-/// findings current, and an edit to one it read, or to a binding that decided
-/// where it went, stales them.
-///
-/// It used to digest every schematic buffer in the project, so drawing in one
-/// cellview staled the findings of every other.
+/// instances the walk followed it at; the deck's global nodes; what the
+/// library says of the cells it read; and the rule deck. Read off the same
+/// projection and the same walk the check takes, so an edit to a cellview the
+/// check never read leaves its findings current, and an edit to one it read,
+/// or to a binding that decided where it went, stales them.
 fn design_check_input_digest(
     model: &Model,
     subject: &CellViewRef,
@@ -1641,6 +1685,12 @@ fn design_check_input_digest(
         // Which cellviews are used is judged against each of these.
         model.simulated_cells(),
     );
+    // Which of the project's schematics no design uses is one of a check's
+    // findings, so each that comes or goes is read too.
+    let mut schematics = (project_schematics(model).iter())
+        .map(|schematic| schematic.key().to_ascii_lowercase())
+        .collect::<Vec<_>>();
+    schematics.sort();
     // Each cellview is digested as projected, not as stored: a page
     // assignment changes what was checked without touching a single
     // schematic, and only the cellviews read carry theirs in. The
@@ -1651,7 +1701,8 @@ fn design_check_input_digest(
         cellviews,
         &reads.bindings,
         &reads.globals,
-        model.library_manager.revision(),
+        library_cells(model, &reads.cellviews),
+        schematics,
         profile,
     ))
     .map_err(|error| format!("could not encode design-check inputs: {error}"))?;

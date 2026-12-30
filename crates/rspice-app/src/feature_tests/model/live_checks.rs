@@ -73,11 +73,7 @@ fn settle(state: &mut AppState, at: Instant) {
 fn an_edit_is_checked_once_it_settles_and_a_frame_without_one_checks_nothing() {
     let mut state = open_state();
     let start = Instant::now();
-    assert_eq!(
-        state.refresh_live_checks(start),
-        None,
-        "opening a drawing checks nothing"
-    );
+    assert_eq!(state.refresh_live_checks(start), None);
 
     state
         .model
@@ -107,6 +103,65 @@ fn an_edit_is_checked_once_it_settles_and_a_frame_without_one_checks_nothing() {
         state.model.design_checks.published, published,
         "a frame with no edit checks nothing"
     );
+}
+
+/// A drawing states its findings in the frame that opens or restores it,
+/// with no edit made. They stand while something it does not use is made or
+/// drawn elsewhere, and it is looked at again when a cell it places changes.
+#[test]
+fn an_opened_drawing_states_its_findings_and_keeps_them_while_nothing_it_uses_changes() {
+    use rspice_app_state::state::{
+        Cell, CellViewRef, Component, LibraryCellInstance, View, ViewType,
+    };
+
+    let mut state = open_state();
+    let front = state.model.workspace.content.active_schematic_reference();
+    let library = front.library.clone();
+    let cell_of = |name: &str| {
+        let mut cell = Cell::new(name);
+        cell.add_view(View::new("schematic", ViewType::Schematic));
+        cell
+    };
+    let add = |state: &mut AppState, name: &str| {
+        let buffer = CellViewRef::new(&library, name, "schematic").key();
+        let drawings = &mut state.model.workspace.content.schematic_buffers;
+        drawings.insert(buffer, Default::default());
+        let libraries = &mut state.model.library_manager;
+        let mut edit = libraries.edit_library(&library).expect("its library");
+        edit.add_cell(cell_of(name));
+    };
+    add(&mut state, "used");
+    let binding = LibraryCellInstance::new(&library, "used", "schematic");
+    let placed = Component::new(8, ComponentType::CellInstance, Point::new(200, 0))
+        .with_library_cell(binding);
+    state.model.schematic.document_mut_for_test().components = vec![
+        Component::new(7, ComponentType::Resistor, Point::origin()),
+        placed,
+    ];
+
+    let start = Instant::now();
+    assert_eq!(state.refresh_live_checks(start), None);
+    let found = rows(&state);
+    assert!(!found.is_empty(), "the open pins are stated");
+    assert!(found.iter().all(|(_, _, _, current, _)| *current));
+    let checks = state.model.design_checks.published;
+
+    add(&mut state, "another");
+    assert_eq!(rows(&state), found, "a cell it does not place");
+    assert_eq!(state.refresh_live_checks(start), None);
+    assert_eq!(state.model.design_checks.published, checks);
+
+    let libraries = &mut state.model.library_manager;
+    let mut edit = libraries.edit_library(&library).expect("its library");
+    edit.add_view("used", View::new("symbol", ViewType::Symbol))
+        .expect("the placed cell");
+    assert_eq!(state.refresh_live_checks(start), None);
+    assert_eq!(state.model.design_checks.published, checks + 1);
+    assert!(rows(&state).iter().all(|(_, _, _, current, _)| *current));
+    for _ in 0..3 {
+        assert_eq!(state.refresh_live_checks(start), None);
+    }
+    assert_eq!(state.model.design_checks.published, checks + 1);
 }
 
 #[test]

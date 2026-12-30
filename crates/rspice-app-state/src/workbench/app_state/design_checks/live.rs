@@ -1,5 +1,5 @@
-//! Live checking: the rules a drawing alone decides, run on the cellview an
-//! author is editing once each edit settles.
+//! Live checking: the rules a drawing alone decides, run on the cellview in
+//! front of the reader when it is opened and once each edit settles.
 //!
 //! A live pass is published beside the explicit checks with the coverage of
 //! those rules in that cellview, so it takes over their statements of the
@@ -37,17 +37,22 @@ pub(super) struct DrawingState {
     pending: Option<(CellViewRef, Instant)>,
     /// Why the last live check could not run, until one runs.
     failed: Option<String>,
+    /// What the drawing was last checked under without an edit of it, so a
+    /// check that does not run is not tried again on the next frame.
+    tried: Option<ContentDigest>,
 }
 
 impl Model {
     /// Keep the live findings of the drawing in front of the reader current.
     ///
-    /// Asked every frame. A frame with no edit costs one comparison of
-    /// stamps; an edit is checked once the drawing has stood still for
-    /// [`SETTLE`], and while it waits this says how long until it should be
-    /// asked again. Opening a cellview is not an edit and checks nothing.
-    /// Leaving one with an edit still settling checks it on the way out;
-    /// closing the project drops it, since nothing is left to check it in.
+    /// Asked every frame. An edit is checked once the drawing has stood still
+    /// for [`SETTLE`], and while it waits this says how long until it should
+    /// be asked again. A drawing nobody edits is checked at once where no
+    /// check describes it as it stands: opened, restored, or changed by
+    /// something it reads. Where one does, a frame costs a comparison of
+    /// stamps. Leaving a cellview with an edit still settling checks it on
+    /// the way out; closing the project drops it, since nothing is left to
+    /// check it in.
     pub fn refresh_live_checks(&mut self, now: Instant, facts: SlotFacts) -> Option<Duration> {
         if !self
             .preferences
@@ -78,7 +83,13 @@ impl Model {
         {
             state.pending = Some((subject.clone(), now));
         }
-        let (subject, since) = state.pending.clone()?;
+        let Some((subject, since)) = state.pending.clone() else {
+            let (_, _, subject) = drawing?;
+            if self.live_check_is_due(&subject, facts) {
+                self.run_live_check_or_say_why(subject, facts);
+            }
+            return None;
+        };
         if !open {
             state.pending = None;
             return None;
@@ -91,10 +102,39 @@ impl Model {
             return Some(SETTLE - waited);
         }
         self.design_checks.drawing.pending = None;
-        // A failed background job is an Error, and the Console lifts it into
-        // a notice. A drawing that cannot be checked — a configuration that
-        // does not resolve under it — fails the same way at every edit, so
-        // it is recorded when the reason changes, not each time.
+        self.run_live_check_or_say_why(subject, facts);
+        None
+    }
+
+    /// Whether no check describes `subject`, the drawing in front, as it
+    /// stands, and none was tried under what it reads now. A design that does
+    /// not resolve is said by its own findings, and a drawing under a gesture
+    /// is judged at the drop.
+    fn live_check_is_due(&mut self, subject: &CellViewRef, facts: SlotFacts) -> bool {
+        if self.canvas_gesture_in_progress() {
+            return false;
+        }
+        let inputs = DiagnosticInputs::LiveCheck {
+            subject: subject.clone(),
+        };
+        let Ok(reads) = self.diagnostic_live_digest(&inputs, facts) else {
+            return false;
+        };
+        if self.design_checks.drawing.tried == Some(reads)
+            || self.current_live_receipt(subject, facts).is_some()
+            || (self.design_check_status(subject, facts).current_receipt()).is_some()
+        {
+            return false;
+        }
+        self.design_checks.drawing.tried = Some(reads);
+        true
+    }
+
+    /// Check `subject`'s drawing. A failed background job is an Error, and
+    /// the Console lifts it into a notice. A drawing that cannot be checked —
+    /// a configuration that does not resolve under it — fails the same way at
+    /// every edit, so it is recorded when the reason changes, not each time.
+    fn run_live_check_or_say_why(&mut self, subject: CellViewRef, facts: SlotFacts) {
         match self.run_live_check(subject, facts) {
             Ok(_) => self.design_checks.drawing.failed = None,
             Err(error) if self.design_checks.drawing.failed.as_ref() == Some(&error) => {}
@@ -107,7 +147,6 @@ impl Model {
                 self.design_checks.drawing.failed = Some(error);
             }
         }
-        None
     }
 
     /// Check the drawing in front again once it settles, as after an edit:
@@ -252,8 +291,9 @@ impl Model {
 
 /// The digest of what a live check of `subject` reads: its drawing as the
 /// configured design projects it, the cellview every instance in it names —
-/// whose interface decides what its pins are — the deck's global nodes, the
-/// library, the rule deck and the nets the deck reads by name.
+/// whose interface decides what its pins are — with what the library says of
+/// its cell, the deck's global nodes, the rule deck and the nets the deck
+/// reads by name.
 ///
 /// Narrower than a check of the cellview's, which reads the whole walk below
 /// it: an edit two levels down changes nothing a live finding says.
@@ -280,7 +320,9 @@ pub(in crate::workbench) fn live_check_digest(
     };
     let checked = projected_buffer(&projection, subject)?;
     let drawing = digest_of(&subject.key())?;
-    let masters = rspice_design::drc::live_check_reads(checked)
+    let named = rspice_design::drc::live_check_reads(checked);
+    let cells = super::library_cells(model, named.iter().chain([&subject.key()]));
+    let masters = named
         .into_iter()
         .map(|key| Ok((digest_of(&key)?, key)))
         .collect::<Result<Vec<_>, String>>()?;
@@ -310,7 +352,7 @@ pub(in crate::workbench) fn live_check_digest(
         drawing,
         masters,
         globals,
-        model.library_manager.revision(),
+        cells,
         overrides,
         super::deck_reads(model, subject),
     ))
