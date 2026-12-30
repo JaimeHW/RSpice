@@ -4,13 +4,16 @@
 //! evaluates to, or what the name under it is bound to. Show value asks the
 //! same question of the caret, so the keyboard and the menus reach every
 //! answer the pointer does. The card opens just below the caret and stays
-//! until the caret moves, the text changes, Escape is pressed or the reader
-//! clicks; the status line says the same words, for a screen reader.
+//! until the caret moves or scrolls out of view, the text changes, Escape is
+//! pressed or the reader clicks; the status line says the same value, for a
+//! screen reader.
 //!
 //! The same card says why a command asked at the caret has no answer there:
 //! Show value with nothing to read, and Go to definition, Go to
 //! declaration, Find references, Rename symbol and Signature help with the
-//! caret on no name, or on one nothing in scope defines.
+//! caret on no name, or on one nothing in scope defines. That is said once,
+//! in the card, which a screen reader reads as it opens; a caret out of view
+//! has no card, and a notice says it.
 
 use egui::Ui;
 
@@ -41,11 +44,9 @@ impl crate::workbench::framework::requests::Request for SayAtCaret {
         crate::workbench::framework::requests::Drain::SourceEditor;
 }
 
-/// Say `sentence` of the caret of the deck editor on screen: in the card
-/// Show value opens there, and on the status line, for a screen reader and
-/// for a press with no editor on screen to draw the card.
+/// Say `sentence` of the caret of the deck editor on screen, in the card
+/// Show value opens there.
 pub fn say_at_caret(workbench: &mut WorkbenchSession, sentence: String) {
-    workbench.prompt_warning(sentence.clone());
     workbench.outbox.push(SayAtCaret(sentence));
 }
 
@@ -93,7 +94,10 @@ impl HoverCard {
                 ui.label(&hover.detail);
             }
             Self::Said(sentence) => {
-                ui.label(sentence);
+                let said = ui.label(sentence);
+                ui.ctx().accesskit_node_builder(said.id, |node| {
+                    node.set_live(egui::accesskit::Live::Polite);
+                });
             }
         }
     }
@@ -196,8 +200,8 @@ pub(super) fn take_escape(ctx: &egui::Context, editor_id: egui::Id, menu_open: b
 /// After the editor drew: open the card Show value asked for, at the caret,
 /// saying so when there is nothing there, or the card saying why another
 /// command asked at the caret has no answer; then draw the open card,
-/// inside the editor's `view`, while the caret and the text are where it
-/// was read.
+/// inside `view`, the part of the text on screen, while the caret is there
+/// and it and the text are where it was read.
 pub(super) fn show(
     ui: &Ui,
     model: &Model,
@@ -211,7 +215,6 @@ pub(super) fn show(
     let id = open_card_id(editor_id);
     let caret = anchor.caret_char_index;
     let asked = workbench.outbox.take::<ShowValueAtCaret>().is_some();
-    // Said on the status line when it was asked for.
     let said = workbench
         .outbox
         .take::<SayAtCaret>()
@@ -228,10 +231,31 @@ pub(super) fn show(
             None => hover_card_at(ctx, model, netlist, messages, &[caret], true),
         }
         .unwrap_or_else(|| HoverCard::Said(messages.text(MessageId::NetlistShowValueNothing)));
-        workbench.prompt(card.spoken());
+        if !matches!(card, HoverCard::Said(_)) {
+            workbench.prompt(card.spoken());
+        }
         Some(card)
     } else {
         said
+    };
+    let line_height = crate::workbench::text_editor::editor_font::line_height(
+        crate::workbench::text_editor::editor_font::text_size(ctx),
+    );
+    let in_view = |below_line: egui::Pos2| {
+        let middle = below_line.y - CARET_ANCHOR_GAP - line_height / 2.0;
+        view.y_range().contains(middle)
+    };
+    let card = match card {
+        Some(HoverCard::Said(sentence)) if !anchor.screen_position.is_some_and(in_view) => {
+            workbench.prompt_warning(sentence);
+            None
+        }
+        Some(HoverCard::Said(sentence)) => {
+            // What the status line answered was an earlier command.
+            workbench.prompt = None;
+            Some(HoverCard::Said(sentence))
+        }
+        card => card,
     };
     let asked = card.is_some();
     if let Some(card) = card {
@@ -257,7 +281,8 @@ pub(super) fn show(
     let clicked = !asked && ctx.input(|input| input.pointer.any_pressed());
     let Some(below_line) = anchor
         .screen_position
-        .filter(|_| open.revision == netlist.revision && open.caret == caret && !clicked)
+        .filter(|at| in_view(*at) && open.revision == netlist.revision)
+        .filter(|_| open.caret == caret && !clicked)
     else {
         ctx.data_mut(|data| data.remove::<OpenCard>(id));
         return;
@@ -265,9 +290,6 @@ pub(super) fn show(
     // Above the caret's line, as a hover over text sits, so the lines the
     // reader goes on to stay in view and a completion list below the caret
     // is not covered; below it when the line is the editor's first.
-    let line_height = crate::workbench::text_editor::editor_font::line_height(
-        crate::workbench::text_editor::editor_font::text_size(ctx),
-    );
     let line_top = below_line.y - CARET_ANCHOR_GAP - line_height;
     let line_bottom = below_line.y - CARET_ANCHOR_GAP;
     let height = ctx.data(|data| data.get_temp::<f32>(id.with("height")));

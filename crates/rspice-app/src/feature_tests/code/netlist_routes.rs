@@ -250,7 +250,8 @@ fn show_value_shows_at_the_caret_what_a_hover_there_shows() {
 
 /// From the palette or a menu, Show value with the caret just after a
 /// parameter's name reads that name; on a line with nothing to read, the
-/// card at the caret says there is nothing there, as the status line does.
+/// card at the caret says there is nothing there, and the status line no
+/// longer shows the value read before.
 #[test]
 fn show_value_reads_the_name_the_caret_ends_and_says_when_there_is_none() {
     let (ctx, mut app) = deck_on_the_netlist_workspace(VALUE_DECK);
@@ -271,24 +272,24 @@ fn show_value_reads_the_name_the_caret_ends_and_says_when_there_is_none() {
     app.execute_command_key(SourceCommand::ShowValueAtCaret.key());
     frame(&ctx, &mut app, DESKTOP);
     let said = "No value or name at the caret.";
-    assert_eq!(app.state.prompt_text(), Some(said));
+    assert_eq!(app.state.prompt_text(), None);
     let texts = painted(&frame(&ctx, &mut app, DESKTOP));
     assert_eq!(
         times_painted(&texts, said),
-        2,
-        "the card at the caret says it, as the status line does: {texts:?}"
+        1,
+        "the card at the caret alone says it: {texts:?}"
     );
 }
 
-/// How many times a frame's texts paint `text`: the card at the caret and
-/// the status line each paint what they say once.
+/// How many times a frame's texts paint `text`.
 fn times_painted(texts: &[String], text: &str) -> usize {
     texts.iter().filter(|painted| *painted == text).count()
 }
 
 /// Go to definition with the caret on no name answers in the card at the
-/// caret, as Show value answers there, and on the status line; the card is
-/// not there before the command, and leaves when the caret moves.
+/// caret, as Show value answers there, and nowhere else; the card is not
+/// there before the command, and leaves when the caret moves. With the caret
+/// scrolled out of view there is no card, and a notice says it.
 #[test]
 fn go_to_definition_on_no_name_answers_in_the_card_at_the_caret() {
     const DECK: &str = "value hover\n\n.param w=2u\nR1 a 0 {w}\n.end\n";
@@ -307,17 +308,54 @@ fn go_to_definition_on_no_name_answers_in_the_card_at_the_caret() {
     let texts = painted(&frame(&ctx, &mut app, DESKTOP));
     assert_eq!(
         times_painted(&texts, said),
-        2,
-        "the card at the caret says it, as the status line does: {texts:?}"
+        1,
+        "the card at the caret alone says it: {texts:?}"
     );
-    assert_eq!(app.state.prompt_text(), Some(said));
+    assert_eq!(app.state.prompt_text(), None);
+    assert_eq!(
+        super::notices_said(&mut app),
+        [],
+        "and no notice says it again"
+    );
 
     caret_at(&ctx, &mut app, blank + 3);
     assert_eq!(
         times_painted(&painted(&frame(&ctx, &mut app, DESKTOP)), said),
-        1,
-        "the card leaves when the caret moves; the status line keeps it"
+        0,
+        "the card leaves when the caret moves"
     );
+
+    let long = format!("value hover\n\n{}.end\n", "R1 a 0 1k\n".repeat(400));
+    let (ctx, mut app) = deck_on_the_netlist_workspace(&long);
+    caret_at(&ctx, &mut app, blank);
+    app.execute_command_key(SourceCommand::GoToDefinition.key());
+    frame(&ctx, &mut app, DESKTOP);
+    let wheel = egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -2_000.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let over_the_text = egui::Event::PointerMoved((DESKTOP / 2.0).to_pos2());
+    let over = frame_with(&ctx, &mut app, DESKTOP, vec![over_the_text]);
+    assert_eq!(times_painted(&painted(&over), said), 1);
+    frame_with(&ctx, &mut app, DESKTOP, vec![wheel]);
+    for _ in 0..25 {
+        frame(&ctx, &mut app, DESKTOP);
+    }
+    assert_eq!(
+        times_painted(&painted(&frame(&ctx, &mut app, DESKTOP)), said),
+        0,
+        "the card leaves with the line it stands on"
+    );
+    app.execute_command_key(SourceCommand::GoToDefinition.key());
+    // The frame that answers raises the notice; the card would open in it.
+    frame(&ctx, &mut app, DESKTOP);
+    assert_eq!(
+        super::notices_said(&mut app),
+        [(said.to_owned(), String::new())]
+    );
+    assert!(app.state.workbench.prompt.is_none(), "nor the status bar");
 }
 
 /// A browser that refuses a menu's Paste leaves the deck as it was, and

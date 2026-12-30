@@ -354,7 +354,7 @@ fn navigate_active_source(cx: &mut Cx<'_, SourceFeature>, command: SourceCommand
 
 /// Say why a command asked at the caret of the deck editor has no answer:
 /// in the card at the caret, but for `no_index`, the deck having no index,
-/// which the greyed command said already, on the status line alone.
+/// which the greyed command said already, in a notice.
 pub(crate) fn say_caret_refusal(
     workbench: &mut crate::workbench::state::WorkbenchSession,
     refusal: String,

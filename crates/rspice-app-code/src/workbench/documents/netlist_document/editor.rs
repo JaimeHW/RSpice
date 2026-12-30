@@ -558,7 +558,7 @@ pub fn show(
         workbench,
         editor_id,
         anchor,
-        editor_response.rect,
+        editor_response.interact_rect,
     );
     if paste_refused {
         let messages = workbench.messages();
