@@ -568,6 +568,63 @@ fn a_settings_file_carries_preferences_and_shortcuts_to_another_machine() {
     assert!(path.exists());
 }
 
+/// What an import changes takes effect at once, as the same change made on
+/// its page does: the libraries are looked for through the new path
+/// variables and folders, the open viewer starts from the new defaults, and
+/// the recent files beyond the new count leave the list.
+#[test]
+fn imported_settings_take_effect_as_they_do_on_their_pages() {
+    use rspice_app_services::services::recent_files::{RecentFile, RecentKind};
+    use rspice_app_workbench::workbench::framework::requests::{
+        ApplyPathVariables, ApplyWaveformDefaults,
+    };
+
+    let (_path, store) = temp_store("effect-source");
+    let mut source = AppState::default();
+    customize(&mut source);
+    let variables = [("MODELS".to_owned(), "C:/models".to_owned())];
+    let preferences = &mut source.model.preferences;
+    preferences.set_path_variables(variables.clone().into());
+    preferences
+        .set_choice(ChoicePreference::AcPhase, 1)
+        .unwrap();
+    preferences
+        .set_scalar(ScalarPreference::RecentFilesListed, 1)
+        .unwrap();
+    source.preferences_file_parts().bind_preferences_file(store);
+    let bytes = source
+        .preferences_file_parts()
+        .settings_file_bytes()
+        .unwrap();
+
+    let (_path, store) = temp_store("effect-target");
+    let mut target = bound(&store);
+    target.platform.recent_files = ["C:/work/amplifier.rsproj", "C:/work/filter.rsproj"]
+        .map(|path| RecentFile {
+            kind: RecentKind::Project,
+            path: PathBuf::from(path),
+            opened_at_unix_ms: 0,
+            pinned: false,
+            missing: false,
+        })
+        .to_vec();
+    let (_shortcuts, staged) =
+        stage_settings_import(&target.model, "rspice-settings.json", &bytes).unwrap();
+    target
+        .preferences_file_parts()
+        .finish_settings_import(staged, Ok(()));
+
+    let outbox = &mut target.workbench.outbox;
+    assert_eq!(
+        outbox
+            .peek::<ApplyPathVariables>()
+            .map(|asked| &asked.variables),
+        Some(&variables.into())
+    );
+    assert!(outbox.peek::<ApplyWaveformDefaults>().is_some());
+    assert_eq!(target.platform.recent_files.len(), 1);
+}
+
 #[test]
 fn a_malformed_settings_file_changes_nothing() {
     let (_source, good) = exported("malformed-source");

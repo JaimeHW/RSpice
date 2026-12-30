@@ -48,6 +48,7 @@ pub mod workbench {
 
         pub mod session {
             pub mod preferences_file;
+            pub(crate) mod preferences_in_use;
             pub mod shortcut_library;
         }
     }

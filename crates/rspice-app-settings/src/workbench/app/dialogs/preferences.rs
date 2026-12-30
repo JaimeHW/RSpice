@@ -15,6 +15,7 @@ use crate::workbench::app_state::session::preferences_file::{
     MAX_SETTINGS_FILE_BYTES, PreferencesFileParts, PreferencesFileRuntime, SETTINGS_FILE,
     stage_settings_import,
 };
+use crate::workbench::app_state::session::preferences_in_use::PreferencesInUse;
 use crate::workbench::app_state::session::shortcut_library::{
     ShortcutLibraryParts, ShortcutLibraryPersistenceRuntime, ShortcutLibraryPublication,
     ShortcutLibraryPublicationContinuation,
@@ -22,7 +23,6 @@ use crate::workbench::app_state::session::shortcut_library::{
 use crate::workbench::app_state::{Model, PlatformState};
 use crate::workbench::framework::command_registry::Registry;
 use crate::workbench::state::WorkbenchSession;
-use rspice_app_services::workbench::slots::platform::trim_recent_files;
 
 const CATEGORY_STATE_ID: &str = "rspice.preferences.active-category";
 const SETTINGS_IMPORT_ID: &str = "rspice.preferences.settings-file.import";
@@ -117,12 +117,6 @@ impl PreferencesDialogs<'_> {
             platform: &mut *self.platform,
         }
     }
-
-    /// Drop the recent projects beyond what the page now lists, as
-    /// [`trim_recent_files`] does for the application state.
-    fn trim_recent_files(&mut self) {
-        trim_recent_files(self.model, self.platform);
-    }
 }
 
 impl PreferencesDialogs<'_> {
@@ -176,6 +170,7 @@ impl PreferencesDialogs<'_> {
             .data_mut(|data| data.get_temp::<PreferenceCategory>(category_id))
             .unwrap_or_default();
         let mut actions = PreferencePageActions::default();
+        let before = PreferencesInUse::of(&self.model.preferences);
         // Preferences does not consume Escape while one of its own child
         // executors is open above it.
         let nested_modal_open = self.shortcut_editor.open
@@ -204,6 +199,7 @@ impl PreferencesDialogs<'_> {
             }
         }
         self.render_restore_defaults_confirmation(ctx, &mut actions);
+        before.put_changes_in_effect(self.model, self.workbench, self.platform);
         self.execute_preference_page_actions(ctx, actions);
         shortcut_preferences::render_editor(ctx, self);
         workspace_layout_manager::render(ctx, self);

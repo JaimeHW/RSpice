@@ -20,6 +20,7 @@ use egui::Ui;
 use crate::ui::tokens::Tokens;
 use crate::ui::widgets::select;
 use crate::ui::{Density, EngineeringCanvasTheme, Mode};
+use crate::workbench::framework::requests::ApplyWaveformDefaults;
 use crate::workbench::{
     BackgroundTaskAttention, ChoicePreference, ConsoleLaunchBehavior, FolderListPreference,
     ScalarPreference, TogglePreference, WorkspacePreferences, WorkspacePreset,
@@ -1092,14 +1093,7 @@ pub fn restore_defaults(
                     ScalarPreference::CheckpointBudgetMib,
                 ],
             );
-            let had_library_folders = !preferences
-                .folders(FolderListPreference::LibraryFolders)
-                .is_empty();
             preferences.restore_folder_defaults(&[FolderListPreference::LibraryFolders]);
-            if had_library_folders {
-                state.model.invalidate_source_evidence();
-            }
-            state.trim_recent_files();
         }
         PreferenceCategory::Paths => paths::restore_defaults(state, actions),
         PreferenceCategory::Results => {
@@ -1115,7 +1109,9 @@ pub fn restore_defaults(
                 &[TogglePreference::WaveMinorGrid],
                 &[ScalarPreference::DisplayedSignificantDigits],
             );
-            waveform_defaults::apply_to_viewer(state);
+            // The open viewer starts over too, whatever its own properties
+            // have switched since.
+            state.workbench.outbox.push(ApplyWaveformDefaults);
         }
     }
 }

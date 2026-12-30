@@ -35,6 +35,7 @@ use crate::diagnostics::{LogSeverity, LogSource};
 use crate::state::shortcuts::ShortcutProfileLibrary;
 use crate::time_compat::Instant;
 use crate::ui::Theme;
+use crate::workbench::app_state::session::preferences_in_use::PreferencesInUse;
 use crate::workbench::app_state::{Model, PlatformState};
 use crate::workbench::{UserPreferences, WorkbenchSession};
 
@@ -578,6 +579,14 @@ impl PreferencesFileParts<'_> {
         *self.model.preferences.shortcut_profiles_mut() = shortcuts;
     }
 
+    /// Put decoded settings in force in a session that has already read the
+    /// ones it had.
+    fn put_personal_settings_in_effect(&mut self, settings: PersonalSettings) {
+        let before = PreferencesInUse::of(&self.model.preferences);
+        self.apply_personal_settings(settings);
+        before.put_changes_in_effect(self.model, self.workbench, self.platform);
+    }
+
     /// Notice a preference change and write it once it settles.
     ///
     /// Runs every frame. The settings are hashed only on a frame whose input
@@ -722,7 +731,7 @@ impl PreferencesFileParts<'_> {
             );
             return;
         }
-        self.apply_personal_settings(staged.settings);
+        self.put_personal_settings_in_effect(staged.settings);
         let preset = self.model.preferences.workspace().preset();
         self.workbench.set_workspace_preset(preset);
         self.flush_preferences_file();

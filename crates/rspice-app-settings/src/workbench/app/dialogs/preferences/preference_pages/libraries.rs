@@ -79,15 +79,11 @@ pub fn section(ui: &mut Ui, state: &mut PreferencesDialogs<'_>) {
                         next
                     }
                 };
-                match state.model.preferences.set_folders(KEY, next) {
-                    // A validated deck was validated through the folders
-                    // that were, the way a change to a project's own search
-                    // paths leaves its validation behind.
-                    Ok(()) => state.model.invalidate_source_evidence(),
-                    Err(refusal) => state.model.report_failure(
+                if let Err(refusal) = state.model.preferences.set_folders(KEY, next) {
+                    state.model.report_failure(
                         "Library folders not changed",
                         format!("The library folders were not changed: {refusal}."),
-                    ),
+                    );
                 }
             });
         },

@@ -135,7 +135,6 @@ fn recent_files_row(ui: &mut Ui, state: &mut PreferencesDialogs<'_>) {
                             RECENT_FILES_LISTED[selected],
                         )
                         .expect("every offered count is inside the preference domain");
-                    state.trim_recent_files();
                 }
             });
         },
