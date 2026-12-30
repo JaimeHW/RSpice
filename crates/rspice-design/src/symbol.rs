@@ -241,9 +241,13 @@ impl SymbolPin {
         self.direction = direction;
     }
 
-    pub fn terminal_on_grid(&self) -> bool {
+    /// Whether the terminal of a placed copy stands on the sheet's grid:
+    /// the copy stands by the symbol's `origin`, so that is what the pin is
+    /// measured from.
+    pub fn terminal_on_grid(&self, origin: Point) -> bool {
         self.position.is_some_and(|point| {
-            point.x % SYMBOL_TERMINAL_GRID == 0 && point.y % SYMBOL_TERMINAL_GRID == 0
+            let from_origin = point - origin;
+            from_origin.x % SYMBOL_TERMINAL_GRID == 0 && from_origin.y % SYMBOL_TERMINAL_GRID == 0
         })
     }
 
@@ -1552,7 +1556,7 @@ impl SymbolDocument {
                     pin_name: pin.name.clone(),
                 });
             }
-            if pin.position.is_some() && !pin.terminal_on_grid() {
+            if pin.position.is_some() && !pin.terminal_on_grid(self.origin) {
                 findings.push(PinFinding {
                     kind: PinFindingKind::PinOffGrid,
                     pin_name: pin.name.clone(),

@@ -781,7 +781,7 @@ fn pin_problem_rows(
         );
     }
     let placed = document.pins[order].position.is_some();
-    let on_grid = document.pins[order].terminal_on_grid();
+    let on_grid = document.pins[order].terminal_on_grid(document.origin);
     if !placed || !on_grid {
         property_row_problem(
             ui,

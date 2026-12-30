@@ -1395,3 +1395,42 @@ fn the_selection_box_follows_the_pointer() {
         [1].into_iter().collect()
     );
 }
+
+/// The origin moves on the terminal grid whatever the body's grid is, since
+/// every placed copy's pins stand by it, and artwork under the pointer is
+/// taken before the mark except at the mark's centre.
+#[test]
+fn the_origin_keeps_to_the_terminal_grid() {
+    let mut session = armed(SymbolTool::Select);
+    session.snap_to_grid = false;
+    let mut document = box_with_a_pin();
+    drag(
+        &mut session,
+        &mut document,
+        Point::new(1, 1),
+        Point::new(17, -6),
+    );
+    assert_eq!(document.origin, Point::new(20, -10));
+    assert!(document.pins[0].terminal_on_grid(document.origin));
+
+    let mut session = armed(SymbolTool::Select);
+    let mut document = SymbolDocument {
+        body: vec![SymbolShape::Polyline {
+            points: vec![Point::new(6, -30), Point::new(6, 30)],
+            closed: false,
+            style: Default::default(),
+        }],
+        ..SymbolDocument::default()
+    };
+    drag(
+        &mut session,
+        &mut document,
+        Point::new(6, 0),
+        Point::new(36, 0),
+    );
+    assert_eq!(document.origin, Point::origin());
+    assert_eq!(
+        session.effective_selection().shapes,
+        [0].into_iter().collect()
+    );
+}

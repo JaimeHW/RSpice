@@ -9,7 +9,8 @@ use rspice_schematic_editor::symbol_editor::session::shape_summary;
 use rspice_ui_kit::arranged::Noted as _;
 
 use crate::state::{
-    PortSpec, SymbolAttributeKind, SymbolDocument, SymbolEditorMetadata, SymbolPin, SymbolShape,
+    Point, PortSpec, SymbolAttributeKind, SymbolDocument, SymbolEditorMetadata, SymbolPin,
+    SymbolShape,
 };
 use crate::ui::widgets::TreeRow;
 use crate::workbench::app::actions::workspace::symbol_document::{
@@ -142,7 +143,7 @@ fn pins_section(
     for listed in listed_pins(document, ports) {
         match listed {
             ListedPin::Drawn(pin) => {
-                let (meta, problem) = pin_meta(pin, ports, source);
+                let (meta, problem) = pin_meta(pin, document.origin, ports, source);
                 let row = TreeRow::new(&pin.name)
                     .mono()
                     .indent(1)
@@ -349,14 +350,21 @@ fn listed_pins<'a>(document: &'a SymbolDocument, ports: &'a [PortSpec]) -> Vec<L
 /// is no interface for a pin to be missing from, so a hand-drawn symbol's
 /// pins are not all of them orphans — which is how every one of them used to
 /// read.
-fn pin_meta(pin: &SymbolPin, ports: &[PortSpec], source: &str) -> (String, Option<Problem>) {
+fn pin_meta(
+    pin: &SymbolPin,
+    origin: Point,
+    ports: &[PortSpec],
+    source: &str,
+) -> (String, Option<Problem>) {
     let port = ports
         .iter()
         .find(|port| port.name.eq_ignore_ascii_case(&pin.name));
     match (pin.position.is_some(), port.is_some() || ports.is_empty()) {
         (false, _) => ("unplaced".to_owned(), Some(Problem::Warning)),
         (true, false) => (format!("not in {source}"), Some(Problem::Warning)),
-        (true, true) if !pin.terminal_on_grid() => ("off grid".to_owned(), Some(Problem::Warning)),
+        (true, true) if !pin.terminal_on_grid(origin) => {
+            ("off grid".to_owned(), Some(Problem::Warning))
+        }
         (true, true) => (
             port.map_or(pin.direction, |port| port.direction)
                 .keyword()
@@ -453,7 +461,7 @@ mod tests {
         let on_grid = SymbolPin::new("IN", PortDirection::In, Some(Point::new(-40, 0)));
 
         assert_eq!(
-            pin_meta(&on_grid, &[], "schematic"),
+            pin_meta(&on_grid, Point::origin(), &[], "schematic"),
             ("in".to_owned(), None)
         );
 
@@ -462,7 +470,7 @@ mod tests {
             direction: PortDirection::In,
         }];
         assert_eq!(
-            pin_meta(&on_grid, &declared, "schematic"),
+            pin_meta(&on_grid, Point::origin(), &declared, "schematic"),
             ("in".to_owned(), None)
         );
 
@@ -471,20 +479,29 @@ mod tests {
             direction: PortDirection::Out,
         }];
         assert_eq!(
-            pin_meta(&on_grid, &other, "schematic"),
+            pin_meta(&on_grid, Point::origin(), &other, "schematic"),
             ("not in schematic".to_owned(), Some(Problem::Warning))
         );
 
         let unplaced = SymbolPin::new("IN", PortDirection::In, None);
         assert_eq!(
-            pin_meta(&unplaced, &[], "schematic"),
+            pin_meta(&unplaced, Point::origin(), &[], "schematic"),
             ("unplaced".to_owned(), Some(Problem::Warning))
         );
 
         let off_grid = SymbolPin::new("IN", PortDirection::In, Some(Point::new(-43, 0)));
         assert_eq!(
-            pin_meta(&off_grid, &[], "schematic"),
+            pin_meta(&off_grid, Point::origin(), &[], "schematic"),
             ("off grid".to_owned(), Some(Problem::Warning))
+        );
+        // A placed copy stands by the symbol's origin.
+        assert_eq!(
+            pin_meta(&on_grid, Point::new(5, 0), &[], "schematic"),
+            ("off grid".to_owned(), Some(Problem::Warning))
+        );
+        assert_eq!(
+            pin_meta(&off_grid, Point::new(7, 0), &[], "schematic"),
+            ("in".to_owned(), None)
         );
     }
 
@@ -500,7 +517,7 @@ mod tests {
         }];
         for source in ["module", "model"] {
             assert_eq!(
-                pin_meta(&pin, &declared, source),
+                pin_meta(&pin, Point::origin(), &declared, source),
                 (format!("not in {source}"), Some(Problem::Warning))
             );
         }

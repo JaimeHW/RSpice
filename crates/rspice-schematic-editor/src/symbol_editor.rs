@@ -1002,7 +1002,7 @@ fn draw_pins(
         };
         let mark = if selected(&pin.name) {
             Stroke::new(1.8, t.color.canvas_select)
-        } else if !pin.terminal_on_grid() || orphan(&pin.name) {
+        } else if !pin.terminal_on_grid(drawn.document.origin) || orphan(&pin.name) {
             Stroke::new(1.6, t.color.err)
         } else {
             Stroke::new(1.2, t.color.wire)
@@ -1391,11 +1391,20 @@ const LABEL_HIT_SLOP: f32 = 4.0;
 /// refdes and value positions, and every renderer outside the editor still
 /// reads them. Moving an attribute has to move both or the two disagree.
 pub fn hit_origin(document: &SymbolDocument, viewport: SymbolViewport, pos: Pos2) -> bool {
-    viewport.world_to_screen(document.origin).distance(pos) <= viewport.reach(ORIGIN_HIT_RADIUS)
+    // The mark stands in the middle of most bodies: over the artwork it is
+    // taken by its centre only.
+    let radius = if hit_shape(document, viewport, pos).is_some() {
+        ORIGIN_CENTRE_RADIUS
+    } else {
+        ORIGIN_HIT_RADIUS
+    };
+    viewport.world_to_screen(document.origin).distance(pos) <= viewport.reach(radius)
 }
 
 /// How far from the origin's cross a mouse still takes it, in points.
 const ORIGIN_HIT_RADIUS: f32 = 10.0;
+/// The same where artwork is drawn under the pointer.
+const ORIGIN_CENTRE_RADIUS: f32 = 3.0;
 
 /// The handle of a selected shape nearest `pos`, within the reach the
 /// schematic's own grips are taken from.

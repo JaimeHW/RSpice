@@ -431,6 +431,7 @@ fn handle_canvas_interaction(
                 }
                 SymbolPick::Origin => {
                     edit.session.clear_selection();
+                    edit.session.grab_offset = document.origin - raw_point;
                     edit.session.dragging_origin = true;
                 }
                 SymbolPick::Shape(shape_index) => {
@@ -541,9 +542,12 @@ fn handle_canvas_interaction(
             edit.session.clear_drag_state();
             return false;
         }
-        if document.origin != body_point {
+        // Every placed copy stands by the origin, so between grid points it
+        // would take all their pins off the sheet's grid.
+        let origin = snap_to_terminal_grid(raw_point + edit.session.grab_offset);
+        if document.origin != origin {
             record_drag_symbol_edit(edit, document, || "Move origin".to_owned());
-            document.origin = body_point;
+            document.origin = origin;
             return true;
         }
     }
@@ -1093,7 +1097,8 @@ impl SymbolPick {
 
 /// What a press at `pos` picks: the topmost thing drawn under it, in the
 /// order the canvas lays its layers, a label's lettering over the pins over
-/// the origin's mark over the artwork. The margin round a label's lettering
+/// the artwork, with the origin's mark taken where nothing else is or at its
+/// very centre. The margin round a label's lettering
 /// is ink of nothing, so it takes the label only where nothing else is
 /// drawn under the pointer. `origin` is whether the origin's mark can be
 /// taken.

@@ -153,6 +153,33 @@ fn an_off_grid_terminal_is_found_against_any_interface() {
     }
 }
 
+/// A placed copy stands by the symbol's origin, so an origin between grid
+/// points takes pins that are themselves on the grid off it, and the finding
+/// says that the origin is what to move.
+#[test]
+fn an_origin_off_the_grid_takes_the_pins_off_it() {
+    let mut document = symbol(vec![
+        pin("IN", PortDirection::In, (-40, 0)),
+        pin("OUT", PortDirection::Out, (45, 5)),
+    ]);
+    document.origin = Point::new(5, 5);
+
+    let found = findings(&document, &SymbolInterface::SymbolDefined);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].0, DrcViolationType::SymbolPinOffGrid);
+    let checked = check_symbol_pins(
+        &document,
+        &SymbolInterface::SymbolDefined,
+        None,
+        &CellViewRef::new("work", "amp", "symbol"),
+        "schematic",
+    );
+    assert_eq!(
+        checked.violations()[0].message,
+        "Pin IN is off the terminal grid because the symbol's origin is: move the origin onto the grid"
+    );
+}
+
 /// Two pins whose terminals coincide are one wire's end on the sheet. Each
 /// pin after the first at the point is a warning anchored to it, naming the
 /// pin it sits on, whatever the interface; pins with no terminal sit nowhere.

@@ -9,7 +9,7 @@ use super::{
 };
 use crate::drc::{DrcLocation, DrcResult, DrcViolation, DrcViolationType};
 use crate::library::View;
-use rspice_design_model::{cell_view::CellViewRef, port::PortSpec};
+use rspice_design_model::{Point, cell_view::CellViewRef, port::PortSpec};
 use rspice_model_library::symbol::ModelBoundSymbolDefinition;
 
 /// The interface a symbol bound to `definition` answers to: the model's pins,
@@ -101,6 +101,16 @@ pub fn check_symbol_pins(
             }
             PinFindingKind::OverlappingPin { under } => {
                 format!("Pin {} sits on pin {under}", finding.pin_name)
+            }
+            PinFindingKind::PinOffGrid
+                if document
+                    .pin(&finding.pin_name)
+                    .is_some_and(|pin| pin.terminal_on_grid(Point::origin())) =>
+            {
+                format!(
+                    "Pin {} is off the terminal grid because the symbol's origin is: move the origin onto the grid",
+                    finding.pin_name
+                )
             }
             PinFindingKind::UnplacedPin | PinFindingKind::PinOffGrid => {
                 format!("{}: {}", violation_type.description(), finding.pin_name)

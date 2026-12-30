@@ -278,7 +278,7 @@ mod symbol_document_tests {
                 .matches()
         );
         assert!(doc.pins.iter().all(|pin| pin.position.is_some()));
-        assert!(doc.pins.iter().all(|pin| pin.terminal_on_grid()));
+        assert!(doc.pins.iter().all(|pin| pin.terminal_on_grid(doc.origin)));
         assert!(!doc.body.is_empty(), "generated symbols include a body");
     }
 

@@ -244,7 +244,7 @@ impl ResolvedCellSymbol {
         for pin in document
             .pins
             .iter()
-            .filter(|pin| pin.position.is_some() && !pin.terminal_on_grid())
+            .filter(|pin| pin.position.is_some() && !pin.terminal_on_grid(document.origin))
         {
             issues.push(ResolvedSymbolIssue {
                 kind: ResolvedSymbolIssueKind::PinOffGrid,

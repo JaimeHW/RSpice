@@ -248,7 +248,7 @@ fn assert_tidy(document: &SymbolDocument) {
     let (min, max) = document.body_bounds();
     for pin in &document.pins {
         assert!(
-            pin.terminal_on_grid(),
+            pin.terminal_on_grid(document.origin),
             "{} is on the terminal grid",
             pin.name
         );
