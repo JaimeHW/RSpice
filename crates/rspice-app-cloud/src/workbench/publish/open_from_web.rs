@@ -10,6 +10,7 @@ use crate::services::cloud_account::CloudAccountService;
 use crate::services::publishing::Answer;
 use crate::services::shared_page::{self, Link, Load, Refused, SharedProject};
 use crate::ui::theme;
+use crate::ui::tokens::Tokens;
 use crate::ui::widgets::{Dialog, DialogChoice, DialogHintTone, DialogInitialFocus, DialogSize};
 use crate::workbench::cloud::CloudFeature;
 use crate::workbench::framework::feature::Cx;
@@ -216,7 +217,9 @@ pub(crate) fn show(cx: &mut Cx<'_, CloudFeature>, ctx: &Context) {
             egui::TextEdit::singleline(&mut web.link)
                 .id(id)
                 .hint_text("https://share.rspice.app/…")
-                .font(theme::field_mono()),
+                .font(theme::field_mono())
+                .text_color(Tokens::get(ui.ctx()).color.text)
+                .margin(egui::Margin::symmetric(8, 4)),
             width,
         );
         crate::ui::widgets::name_control(ui, &field, "Link");
