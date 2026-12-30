@@ -147,10 +147,12 @@ fn the_deletion_review_reports_the_same_blocker_the_transaction_enforces() {
 #[test]
 fn the_deletion_review_counts_what_the_library_owns() {
     let mut harness = harness_with_writable_work_library();
-    harness.model.workspace.content.open_views = vec![OpenCellView::new(
+    let mut open = OpenCellView::new(
         CellViewRef::new("work", "amplifier", "schematic"),
         ViewType::Schematic,
-    )];
+    );
+    open.dirty = true;
+    harness.model.workspace.content.open_views = vec![open];
     harness.model.schematic.add_library_cell_component(
         crate::state::Point::origin(),
         crate::state::LibraryCellInstance::new("work", "amplifier", "schematic"),
@@ -161,6 +163,7 @@ fn the_deletion_review_counts_what_the_library_owns() {
     assert_eq!(impact.cells, 1);
     assert_eq!(impact.views, 1);
     assert_eq!(impact.open_views, 1);
+    assert_eq!(impact.dirty_open_views, 1);
     assert_eq!(impact.instance_references, 1);
     assert_eq!(impact.source_views, "none");
     assert_eq!(impact.configuration_roots, 0);

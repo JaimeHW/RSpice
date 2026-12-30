@@ -50,6 +50,7 @@ impl ProjectState {
         self.rename_view_name = view.to_owned();
         self.rename_view_error = None;
         self.rename_view_library_revision = model.library_manager.revision();
+        self.rename_view_kept_by = model.configurations_keeping_view_name(library, cell, view);
         self.rename_view_dialog = true;
         Ok(())
     }
@@ -102,7 +103,7 @@ impl ProjectFeature {
         );
         let choice = Dialog::new("Rename view", "Rename")
             .description(
-                "Rename this view. Its open tabs, its source and every placement bound to it follow the new name.",
+                "Rename this view. Its open tabs, its source, every placement bound to it and every configuration that runs it for this cell follow the new name.",
             )
             .size(DialogSize::Transaction)
             .ghost("Cancel")
@@ -114,6 +115,17 @@ impl ProjectFeature {
 
                 kv_row(ui, "View", &source);
                 input_row(ui, "New name", &mut dialogs.rename_view_name);
+                if !dialogs.rename_view_kept_by.is_empty() {
+                    ui.add_space(6.0);
+                    ui.label(
+                        egui::RichText::new(kept_by_note(
+                            &dialogs.rename_view_current,
+                            &dialogs.rename_view_kept_by,
+                        ))
+                        .font(theme::sans(tokens::FS_0, FontWeight::Regular))
+                        .color(t.color.text_dim),
+                    );
+                }
 
                 if let Some(error) = dialogs.rename_view_error.clone() {
                     ui.add_space(6.0);
@@ -159,6 +171,20 @@ impl ProjectFeature {
             dialogs.rename_view_error = None;
         }
     }
+}
+
+/// What the form says of the configurations that look for `view` in every
+/// cell, so go on naming it.
+fn kept_by_note(view: &str, configurations: &[String]) -> String {
+    let (what, keeps) = if let [_] = configurations {
+        ("Configuration", "keeps")
+    } else {
+        ("Configurations", "keep")
+    };
+    format!(
+        "{what} {} {keeps} the name {view}, which is looked for in other cells too.",
+        configurations.join(", ")
+    )
 }
 
 #[cfg(test)]

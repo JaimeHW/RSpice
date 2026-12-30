@@ -122,6 +122,17 @@ impl ProjectState {
         if self.library_deletion_pending() {
             return Err("Another library deletion is already pending.".to_owned());
         }
+        let mut bound = Vec::new();
+        for target in &targets {
+            for name in
+                model.configurations_binding(target.library(), Some(target.cell()), target.view())
+            {
+                if !bound.contains(&name) {
+                    bound.push(name);
+                }
+            }
+        }
+        self.library_deletion_review.bound_configurations = bound;
         let mut targets = targets.into_iter();
         let Some(target) = targets.next() else {
             return Err("Nothing is selected to delete.".to_owned());
@@ -231,10 +242,9 @@ impl ProjectFeature {
             target.kind_label().to_ascii_lowercase()
         };
         let view_count = impact.views.to_string();
-        let open_count = format!(
-            "{} ({} with unsaved changes)",
-            impact.open_views, impact.dirty_open_views
-        );
+        let open_count = super::open_views_shown(impact.open_views, impact.dirty_open_views);
+        let bound_configurations =
+            super::configurations_shown(&cx.state.library_deletion_review.bound_configurations);
         let reference_count = placements.to_string();
         let source_count = impact.source_bundles.to_string();
         let root_count = impact.configuration_roots.to_string();
@@ -281,6 +291,7 @@ impl ProjectFeature {
             "Placements in this project",
             "Source views",
             "Configurations starting here",
+            super::CONFIGURATIONS_BINDING,
         ];
         let refusal = super::refused(&object);
         let choice = CommandForm::new(&title, "Delete")
@@ -302,6 +313,7 @@ impl ProjectFeature {
                 rows.value("Open views", &open_count);
                 rows.value("Source views", &source_count);
                 rows.value("Configurations starting here", &root_count);
+                rows.value(super::CONFIGURATIONS_BINDING, &bound_configurations);
                 rows.value("Placements in this project", &reference_count);
                 if placements > bound {
                     rows.derived(

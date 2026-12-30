@@ -122,6 +122,8 @@ pub struct ProjectState {
     pub rename_view_error: Option<String>,
     /// Exact library catalog revision captured when Rename View opened.
     pub(crate) rename_view_library_revision: u64,
+    /// The configurations that go on naming the view as it is called now.
+    pub(crate) rename_view_kept_by: Vec<String>,
     /// New Library dialog
     pub new_library_dialog: bool,
     /// New Library name input
@@ -148,6 +150,9 @@ pub struct ProjectState {
     pub delete_library_error: Option<String>,
     /// Exact library catalog revision captured when Delete Library opened.
     pub(crate) delete_library_library_revision: u64,
+    /// The configurations with a binding that names a cell of the library, as
+    /// they were when the review opened.
+    pub(crate) delete_library_bound: Vec<String>,
     /// Pending cell deletion (library, cell_name)
     pub pending_delete_cell: Option<(String, String)>,
     /// Pending view deletion (library, cell, view_name)

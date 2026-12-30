@@ -196,6 +196,9 @@ pub struct LibraryDeletionReviewState {
     pub also: Vec<LibraryDeletionTarget>,
     pub(crate) expected_library_revision: u64,
     pub(crate) error: Option<String>,
+    /// The configurations with a binding that names what the review deletes,
+    /// as they were when it opened.
+    pub bound_configurations: Vec<String>,
     /// What the reader has chosen, while the review is open, for the
     /// object's placements; Delete confirms it.
     pub placement_choice: DeletionInstanceResolution,

@@ -67,6 +67,7 @@ impl ProjectState {
         self.delete_library_target = library.to_owned();
         self.delete_library_error = None;
         self.delete_library_library_revision = model.library_manager.revision();
+        self.delete_library_bound = model.configurations_binding(library, None, None);
         self.delete_library_dialog = true;
         Ok(())
     }
@@ -153,6 +154,7 @@ pub struct LibraryDeletionImpact {
     cells: usize,
     pub views: usize,
     pub open_views: usize,
+    pub dirty_open_views: usize,
     pub instance_references: usize,
     /// The library's source views by language, as the review names them:
     /// "12 Verilog-A, 1 Verilog-AMS", or "none".
@@ -162,16 +164,13 @@ pub struct LibraryDeletionImpact {
 
 fn library_deletion_impact(model: &Model, library: &str) -> LibraryDeletionImpact {
     let owned = model.library_manager.get_library(library);
+    let open_views = model.workspace.content.open_views.iter();
+    let open_views = open_views.filter(|open| open.reference.library == library);
     LibraryDeletionImpact {
         cells: owned.map_or(0, crate::state::Library::cell_count),
         views: owned.map_or(0, crate::state::Library::total_view_count),
-        open_views: model
-            .workspace
-            .content
-            .open_views
-            .iter()
-            .filter(|open| open.reference.library == library)
-            .count(),
+        open_views: open_views.clone().count(),
+        dirty_open_views: open_views.filter(|open| open.dirty).count(),
         instance_references: model.external_instance_references_to_library(library),
         source_views: source_views(owned),
         configuration_roots: model
@@ -377,7 +376,8 @@ impl ProjectFeature {
         };
         let cells = impact.cells.to_string();
         let views = impact.views.to_string();
-        let open_views = impact.open_views.to_string();
+        let open_views = super::open_views_shown(impact.open_views, impact.dirty_open_views);
+        let bound = super::configurations_shown(&cx.state.delete_library_bound);
         let references = impact.instance_references.to_string();
         let roots = impact.configuration_roots.to_string();
 
@@ -389,6 +389,7 @@ impl ProjectFeature {
             "Placements outside this library",
             "Source views",
             "Configurations starting here",
+            super::CONFIGURATIONS_BINDING,
         ];
         let refusal = super::refused("library");
         let choice = CommandForm::new("Delete library", "Delete")
@@ -410,6 +411,7 @@ impl ProjectFeature {
                 rows.value("Placements outside this library", &references);
                 rows.value("Source views", &impact.source_views);
                 rows.value("Configurations starting here", &roots);
+                rows.value(super::CONFIGURATIONS_BINDING, &bound);
                 if let Some(error) = displayed_error.as_deref() {
                     rows.derived(error);
                 }
