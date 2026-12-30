@@ -307,7 +307,7 @@ fn read_deck(model: &Model, deck: &str, file: &Path) -> (LibraryStatus, Vec<Depe
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return (not_found(format!("No file at {shown}")), Vec::new());
         }
-        Err(error) => Err(error.to_string()),
+        Err(error) => Err(error),
     };
     let text = match text {
         Ok(text) => text,

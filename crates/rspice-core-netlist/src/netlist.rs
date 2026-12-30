@@ -91,6 +91,7 @@ mod source_defaults;
 pub mod source_map;
 mod source_step;
 pub(crate) mod spectre_adapter;
+mod text_encoding;
 pub use spectre_adapter::is_spectre_source;
 mod local_names;
 mod spectre_statistics;
@@ -197,6 +198,9 @@ pub use startup::unresolved_module_startup_warnings;
 pub use startup::{validate_startup_directives, validate_startup_directives_with_abort};
 use subcircuit_body::filed_in;
 pub use subcircuit_body::{BodyCards, SubcircuitBody};
+pub use text_encoding::{
+    TextEncoding, UnencodableCharacter, windows_1252_byte, windows_1252_character,
+};
 pub use topology::{
     CapacitorIcDcMode, ConnectivityAnalysisError, ConnectivityDiagnostics, DcGroundPathDiagnostics,
     DcGroundPathNodeDiagnostic, DcGroundPathSeverity, TopologyReduction,
@@ -5192,140 +5196,19 @@ fn decode_source_bytes_with_abort(
     bytes: Vec<u8>,
     abort: &dyn AbortSignal,
 ) -> Result<String, ParseWithAbortError> {
-    ensure_parse_not_aborted(abort)?;
-
-    if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
-        let source = String::from_utf8(bytes[3..].to_vec()).map_err(|error| {
-            ParseError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, error))
-        })?;
-        ensure_parse_not_aborted(abort)?;
-        return Ok(source);
-    }
-
-    let utf16 = if bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]) {
-        Some((bytes.starts_with(&[0xFF, 0xFE]), &bytes[2..]))
-    } else if is_bomless_utf16_le(&bytes) {
-        Some((true, &bytes[..]))
-    } else {
-        None
-    };
-    if let Some((little_endian, body)) = utf16 {
-        if !body.len().is_multiple_of(2) {
-            return Err(ParseError::Io(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "UTF-16 data has odd number of bytes",
-            ))
-            .into());
-        }
-        let mut utf16 = Vec::with_capacity(body.len() / 2);
-        for (index, pair) in body.chunks_exact(2).enumerate() {
-            poll_parse_abort(abort, index)?;
-            let pair = [pair[0], pair[1]];
-            utf16.push(if little_endian {
-                u16::from_le_bytes(pair)
-            } else {
-                u16::from_be_bytes(pair)
-            });
-        }
-        ensure_parse_not_aborted(abort)?;
-        let source = String::from_utf16(&utf16).map_err(|error| {
-            ParseError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, error))
-        })?;
-        ensure_parse_not_aborted(abort)?;
-        return Ok(source);
-    }
-
-    match String::from_utf8(bytes) {
-        Ok(source) => {
-            ensure_parse_not_aborted(abort)?;
-            Ok(source)
-        }
-        Err(error) => {
-            let bytes = error.into_bytes();
-            let mut source = String::with_capacity(bytes.len());
-            for (index, chunk) in bytes.chunks(4096).enumerate() {
-                poll_parse_abort(abort, index)?;
-                source.extend(chunk.iter().map(|byte| char::from(*byte)));
-            }
-            ensure_parse_not_aborted(abort)?;
-            Ok(source)
-        }
-    }
+    TextEncoding::decode_polled(
+        std::borrow::Cow::Owned(bytes),
+        |error| ParseError::Io(error).into(),
+        || ensure_parse_not_aborted(abort),
+    )
+    .map(|(source, _)| source)
 }
 
 /// Decode exact source bytes using RSpice's supported netlist/model encoding
 /// policy. Callers that authenticate raw bytes can decode those same bytes
 /// without reopening the source file.
 pub fn decode_source_bytes(bytes: &[u8]) -> Result<String, std::io::Error> {
-    // Check for BOM and decode accordingly
-    if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
-        // UTF-8 with BOM - skip BOM bytes
-        String::from_utf8(bytes[3..].to_vec())
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
-    } else if bytes.starts_with(&[0xFF, 0xFE]) {
-        // UTF-16 LE BOM
-        decode_utf16_le(&bytes[2..])
-    } else if bytes.starts_with(&[0xFE, 0xFF]) {
-        // UTF-16 BE BOM
-        decode_utf16_be(&bytes[2..])
-    } else if is_bomless_utf16_le(bytes) {
-        decode_utf16_le(bytes)
-    } else {
-        // Try UTF-8 first, fall back to Latin-1
-        match String::from_utf8(bytes.to_vec()) {
-            Ok(s) => Ok(s),
-            Err(_) => {
-                // Latin-1 fallback (each byte is a valid codepoint)
-                Ok(bytes.iter().map(|&b| b as char).collect())
-            }
-        }
-    }
-}
-
-/// UTF-16LE without a byte-order mark, as LTspice writes its component
-/// libraries: every odd byte of the opening text is zero and no even one is.
-/// No 8-bit or UTF-8 source has that shape, since a SPICE source holds no NUL.
-fn is_bomless_utf16_le(bytes: &[u8]) -> bool {
-    let head = &bytes[..bytes.len().min(512)];
-    head.len() >= 4
-        && bytes.len().is_multiple_of(2)
-        && head
-            .chunks_exact(2)
-            .all(|pair| pair[0] != 0 && pair[1] == 0)
-}
-
-/// Decode UTF-16 LE bytes to String
-fn decode_utf16_le(bytes: &[u8]) -> Result<String, std::io::Error> {
-    if !bytes.len().is_multiple_of(2) {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "UTF-16 data has odd number of bytes",
-        ));
-    }
-
-    let utf16: Vec<u16> = bytes
-        .chunks(2)
-        .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
-        .collect();
-
-    String::from_utf16(&utf16).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
-}
-
-/// Decode UTF-16 BE bytes to String  
-fn decode_utf16_be(bytes: &[u8]) -> Result<String, std::io::Error> {
-    if !bytes.len().is_multiple_of(2) {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "UTF-16 data has odd number of bytes",
-        ));
-    }
-
-    let utf16: Vec<u16> = bytes
-        .chunks(2)
-        .map(|chunk| u16::from_be_bytes([chunk[0], chunk[1]]))
-        .collect();
-
-    String::from_utf16(&utf16).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+    TextEncoding::decode(bytes).map(|(source, _)| source)
 }
 
 #[cfg(test)]
