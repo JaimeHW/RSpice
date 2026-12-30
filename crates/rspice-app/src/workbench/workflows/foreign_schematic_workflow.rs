@@ -465,7 +465,10 @@ fn join_project(
     let places = tree
         .objects
         .iter()
-        .map(|object| object.and_then(|id| object_place(&tree.document, id)))
+        .map(|object| {
+            let (at, component) = object_place(&tree.document, (*object)?)?;
+            Some((*object, at, component))
+        })
         .collect::<Vec<_>>();
     // The drawing opens framed whole, its lettering with it, as a file
     // opened is.
@@ -514,14 +517,15 @@ fn join_project(
         .enumerate()
         .filter(|(_, (severity, _))| *severity == ForeignNoticeSeverity::Refusal)
         .map(|(index, (_, message))| {
-            let (at, component) = places
+            let (object, at, component) = places
                 .get(index)
                 .copied()
                 .flatten()
-                .unwrap_or((centre, None));
+                .unwrap_or((None, centre, None));
             ImportRefusal {
                 message: message.clone(),
                 at,
+                object,
                 component,
             }
         })

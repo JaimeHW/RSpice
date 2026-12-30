@@ -68,6 +68,11 @@ fn an_input_change_stales_a_published_batch_for_every_owner() {
             DiagnosticOwner::Lettering => DiagnosticInputs::Lettering,
             DiagnosticOwner::Import => DiagnosticInputs::Import {
                 subject: state.model.workspace.content.active_schematic_reference(),
+                row: 0,
+                object: Some(state.model.schematic.add_component(
+                    rspice_app_state::state::ComponentType::Resistor,
+                    rspice_app_state::state::Point::new(0, 0),
+                )),
             },
             DiagnosticOwner::DrawingSheet => DiagnosticInputs::SheetOverflow {
                 subject: state.model.workspace.content.active_schematic_reference(),
@@ -159,12 +164,9 @@ fn an_input_change_stales_a_published_batch_for_every_owner() {
                 }
             }
             DiagnosticOwner::Import => {
-                // The imported drawing, edited and stored in its library.
-                state.model.schematic.add_component(
-                    rspice_app_state::state::ComponentType::Resistor,
-                    rspice_app_state::state::Point::new(0, 0),
-                );
-                state.sync_active_schematic_to_workspace();
+                // The part the row names, given the value it was missing.
+                state.model.schematic.document_mut_for_test().components[0].value =
+                    "4k7".to_owned();
             }
             DiagnosticOwner::DrawingSheet => {
                 // The paper the sheet prints on.
@@ -260,6 +262,74 @@ fn run_batches(state: &AppState) -> Vec<u64> {
             | DiagnosticInputs::DesignResolution => None,
         })
         .collect()
+}
+
+/// What an import left out is dealt with one thing at a time: a row stands,
+/// with its jump, while the part or the note it names is as the import left
+/// it, wherever that has been moved; it goes when that is changed or deleted,
+/// comes back when that is undone, and a row that names nothing drawn stands
+/// until it is dismissed.
+#[test]
+fn a_thing_an_import_left_out_stands_until_that_thing_is_dealt_with() {
+    use rspice_app_state::state::{ComponentType, DesignNote, DesignNoteKind, Point};
+    use rspice_app_state::workbench::app_state::diagnostic_store::listing::listing;
+    use rspice_app_state::workbench::app_state::import_report::ImportRefusal;
+
+    let mut state = AppState::default();
+    state.open_project_session();
+    let drawing = state.model.workspace.content.active_schematic_reference();
+    let schematic = &mut state.model.schematic;
+    let first = schematic.add_component(ComponentType::Resistor, Point::new(0, 0));
+    let second = schematic.add_component(ComponentType::Resistor, Point::new(10, 0));
+    let note = 9_000;
+    let marker = DesignNote::new(note, Point::new(20, 0), DesignNoteKind::PlainText, "U3");
+    let document = schematic.document_mut_for_test();
+    document.design_notes.push(marker.expect("the marker"));
+    let refusal = |message: &str, object: Option<u64>, component: Option<u64>| ImportRefusal {
+        message: message.to_owned(),
+        at: Point::new(0, 0),
+        object,
+        component,
+    };
+    let refusals = [
+        refusal("first", Some(first), Some(first)),
+        refusal("second", Some(second), Some(second)),
+        refusal("note", Some(note), None),
+        refusal("card", None, None),
+    ];
+    let facts = state.slot_facts();
+    (state.model).publish_import_refusals(&drawing, "a.asc", &refusals, facts);
+    let stand = |state: &AppState| {
+        let listed = listing(state);
+        (0..listed.len())
+            .filter_map(|index| listed.row(index))
+            .inspect(|row| assert!(row.current() && row.route.is_some(), "{}", row.message))
+            .map(|row| row.message.to_owned())
+            .collect::<Vec<_>>()
+    };
+    let all = ["first", "second", "note", "card"];
+    assert_eq!(stand(&state), all);
+
+    // Another part is added, and the first one is moved.
+    let schematic = &mut state.model.schematic;
+    schematic.add_component(ComponentType::Capacitor, Point::new(30, 0));
+    let moved = Point::new(0, 40);
+    schematic.document_mut_for_test().components[0].pos = moved;
+    assert_eq!(stand(&state), all);
+    let place = state.model.imported_part_place(&drawing, first);
+    assert_eq!(place, Some(moved));
+
+    let part = state.model.schematic.document().components[0].clone();
+    let document = state.model.schematic.document_mut_for_test();
+    document.components.remove(0);
+    assert_eq!(stand(&state), ["second", "note", "card"]);
+    let document = state.model.schematic.document_mut_for_test();
+    document.components.insert(0, part);
+    assert_eq!(stand(&state), all, "the part is back as it was");
+    let document = state.model.schematic.document_mut_for_test();
+    document.components[1].value = "4k7".to_owned();
+    document.design_notes[0].text = "done".to_owned();
+    assert_eq!(stand(&state), ["first", "card"]);
 }
 
 /// The next run supersedes the last one's outcome. Nothing withdrew a

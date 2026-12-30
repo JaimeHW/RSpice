@@ -20,7 +20,10 @@ use rspice_vocabulary::diagnostics::{
     CanonicalQuickFix, DiagnosticCurrentness, DiagnosticRelatedLocation, DiagnosticSuppression,
 };
 
-use super::{BatchStanding, DiagnosticBatch, DiagnosticLevel, DiagnosticRoute, SourceCollections};
+use super::{
+    BatchStanding, DiagnosticBatch, DiagnosticInputs, DiagnosticLevel, DiagnosticRoute,
+    SourceCollections,
+};
 use crate::state::code_diagnostics::SourceDiagnosticCollection;
 use crate::state::netlist_diagnostics::NetlistDiagnosticCollection;
 use crate::workbench::app_state::model::{Model, SlotFacts};
@@ -805,6 +808,13 @@ fn segments<'a>(
     stored.sort_by_key(|batch| batch.inputs.owner());
     for batch in stored {
         let standing = standing_of(batch);
+        // What an import left out and has been dealt with since is no
+        // problem any more; undoing that brings its row back.
+        if matches!(batch.inputs, DiagnosticInputs::Import { .. })
+            && matches!(standing, BatchStanding::Stale)
+        {
+            continue;
+        }
         segments.push(Segment::Stored { batch, standing });
     }
 

@@ -425,8 +425,11 @@ impl NavigationParts<'_> {
                 sheet,
             } => {
                 let mut selection = Selection::default();
+                let mut point = Point::new(x, y);
                 if let Some(id) = component {
                     selection.select_component(id);
+                    let moved = self.model.imported_part_place(&cell_view, id);
+                    point = moved.unwrap_or(point);
                 }
                 if let Some(id) = wire {
                     selection.select_wire(id);
@@ -434,7 +437,7 @@ impl NavigationParts<'_> {
                 self.show_on_schematic(ShowOnSchematic {
                     cell_view,
                     sheet,
-                    point: Point::new(x, y),
+                    point,
                     selection,
                 });
             }

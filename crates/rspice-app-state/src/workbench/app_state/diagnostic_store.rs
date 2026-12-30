@@ -696,9 +696,15 @@ pub enum DiagnosticInputs {
     /// Every text the project letters, and what the typefaces here are known
     /// to have.
     Lettering,
-    /// One drawing an import made, as the import left it: what of the source
-    /// file did not come across stands while the drawing is as imported.
-    Import { subject: CellViewRef },
+    /// One thing of the source file that did not come across into the drawing
+    /// an import made, and the part or note standing for it there: the row
+    /// is listed while the drawing holds that as the import left it.
+    Import {
+        subject: CellViewRef,
+        /// Its place among what that import left out.
+        row: u32,
+        object: Option<u64>,
+    },
     /// One sheet of a drawing, `None` for a drawing without a sheet
     /// catalog: the drawing, the format the sheet prints on and the library
     /// its symbols are drawn from, which is everything that decides what of
@@ -780,8 +786,8 @@ impl DiagnosticInputs {
             Self::Lettering => "the project's text, or what the typefaces here are known to \
                                 have, has changed since this was reported"
                 .to_owned(),
-            Self::Import { subject } => format!(
-                "the drawing {} has changed since it was imported",
+            Self::Import { subject, .. } => format!(
+                "this has been dealt with in {} since it was imported",
                 subject.display_path()
             ),
             Self::SheetOverflow { subject, .. } | Self::LayoutCheck { subject, .. } => format!(
@@ -807,15 +813,21 @@ impl DiagnosticInputs {
     fn key(&self) -> String {
         let owner = self.owner().key_prefix();
         match self {
-            Self::DesignCheck { subject }
-            | Self::SymbolPins { subject }
-            | Self::Import { subject } => {
+            Self::DesignCheck { subject } | Self::SymbolPins { subject } => {
                 let subject = crate::state::canonical_cell_view_owner_key(
                     &subject.library,
                     &subject.cell,
                     &subject.view,
                 );
                 format!("{owner}\u{1f}{subject}")
+            }
+            Self::Import { subject, row, .. } => {
+                let subject = crate::state::canonical_cell_view_owner_key(
+                    &subject.library,
+                    &subject.cell,
+                    &subject.view,
+                );
+                format!("{owner}\u{1f}{subject}\u{1f}{row:010}")
             }
             // Beside the explicit checks it shares an owner with, and never
             // under the same key as the one of the same cellview.
@@ -892,7 +904,9 @@ impl DiagnosticInputs {
             } => dispatched_setup_digest(scope, &(campaign, member_index), self.test(model)),
             Self::RuleDeck => super::rule_deck::live_input_digest(model),
             Self::Lettering => super::lettering::live_input_digest(model),
-            Self::Import { subject } => super::import_report::live_input_digest(model, subject),
+            Self::Import {
+                subject, object, ..
+            } => super::import_report::live_input_digest(model, subject, *object),
             Self::SheetOverflow { subject, sheet } | Self::LayoutCheck { subject, sheet } => {
                 super::model::sheet_overflow_digest(model, subject, *sheet)
             }

@@ -1526,6 +1526,7 @@ fn an_import_says_what_came_across_and_problems_lists_what_did_not() {
         !app.state.workbench.console_visible,
         "nothing to read there"
     );
+    assert_eq!(app.state.model.diagnostics.batches().count(), 0);
 
     let said = import_foreign_schematic_file(
         &mut app,
@@ -1560,18 +1561,6 @@ fn an_import_says_what_came_across_and_problems_lists_what_did_not() {
         ]
     );
     assert_eq!(listed.counts().warnings, 1);
-    let batch = app
-        .state
-        .model
-        .diagnostics
-        .batches()
-        .find(|batch| {
-            batch.inputs
-                == rspice_app_state::workbench::app_state::diagnostic_store::DiagnosticInputs::Import {
-                    subject: drawing.clone(),
-                }
-        })
-        .expect("the rows are filed under the drawing the import made");
     // The row leads to the box U1 is drawn as, and selects it.
     let box_drawn = app
         .state
@@ -1583,6 +1572,20 @@ fn an_import_says_what_came_across_and_problems_lists_what_did_not() {
         .find(|component| component.name == "U1")
         .expect("U1 is drawn as a box")
         .clone();
+    let batch = app
+        .state
+        .model
+        .diagnostics
+        .batches()
+        .find(|batch| {
+            batch.inputs
+                == rspice_app_state::workbench::app_state::diagnostic_store::DiagnosticInputs::Import {
+                    subject: drawing.clone(),
+                    row: 0,
+                    object: Some(box_drawn.id),
+                }
+        })
+        .expect("the row is filed under the drawing the import made and the box");
     assert!(
         matches!(
             &batch.records[0].route,
