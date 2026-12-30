@@ -252,6 +252,11 @@ mod tests {
             ["x"]
         );
         assert!(retained("real x; analog I(p,n)<+x;").is_empty());
+        // What a call gives comes from this evaluation, a default included.
+        assert!(
+            retained("real x; analog begin x=$simprobe(\"r1\",\"i\",0.5); I(p,n)<+x; end")
+                .is_empty()
+        );
     }
 
     #[test]

@@ -162,6 +162,8 @@ impl SemanticAnalyzer {
         let mut scope = AnalogDrawScope::Unscoped;
         let mut probes = Vec::new();
         let mut default = None;
+        // The read of what a call with a default found.
+        let mut probed = None;
         match kind {
             _ if kind.is_random() => {
                 let parameters = kind.distribution_parameters();
@@ -395,7 +397,17 @@ impl SemanticAnalyzer {
                     self.local_counter += 1;
                     let value: SmolStr = format!("__sys{} @value", self.local_counter).into();
                     self.register_function_temp(module, value.clone(), VarType::Real, span)?;
-                    outputs.push(Target::variable(value, AnalogValueType::Real, span));
+                    outputs.push(Target {
+                        // The default is read where the call finds nothing, so
+                        // the variable has no value of its own to keep.
+                        current: Expression::Number(NumberLit {
+                            value: 0.0,
+                            raw: "0".into(),
+                            span,
+                        }),
+                        ..Target::variable(value.clone(), AnalogValueType::Real, span)
+                    });
+                    probed = Some(Expression::Identifier(Identifier { name: value, span }));
                 }
             }
             _ => unreachable!("every analog system function is matched"),
@@ -421,9 +433,8 @@ impl SemanticAnalyzer {
             file: String::new(),
             line: 0,
         };
-        let found = outputs.first().map(|target| target.current.clone());
         let result = self.push_system_call(site, operands, outputs, span, module, sink)?;
-        Ok(Some(match (default, found) {
+        Ok(Some(match (default, probed) {
             // The probed value has no derivative; the default keeps its own.
             (Some(default), Some(value)) => Expression::Conditional(ConditionalExpr {
                 condition: Box::new(result),
