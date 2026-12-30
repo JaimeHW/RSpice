@@ -470,13 +470,14 @@ pub fn move_vertices_at(document: &mut SchematicDocument, old_pos: Point, new_po
 /// branch, a dot, a label, a tap or another pin.
 ///
 /// A run of the wires `laid_with` is the parts' own, drawn across the part
-/// or following it, and stays.
+/// or following it, and stays. Answers the wires it parted, in the order it
+/// did.
 pub fn split_wires_under_pins(
     document: &mut SchematicDocument,
     identity: &mut SchematicIdentity,
     parts: &[Vec<Point>],
     laid_with: &HashSet<u64>,
-) -> bool {
+) -> Vec<PartedWire> {
     let crossings = super::junction_edit::CrossingIndex::new(&document.wires, &document.junctions);
     let splits = |pin: Point| !crossings.is_unmarked_crossing(pin);
     // The runs from pin to pin of one part that wires already there cover.
@@ -502,10 +503,10 @@ pub fn split_wires_under_pins(
         }
         runs
     };
-    let mut changed = false;
+    let mut parted = Vec::new();
     let mut attached = None;
     for run in runs {
-        if changed && !covers(&document.wires, laid_with, run) {
+        if !parted.is_empty() && !covers(&document.wires, laid_with, run) {
             continue;
         }
         let attached = attached.get_or_insert_with(|| {
@@ -524,22 +525,30 @@ pub fn split_wires_under_pins(
                         && wire.points.iter().any(|point| strictly_inside(run, *point))
             });
         if !met {
-            take_out_run(document, identity, laid_with, run);
-            changed = true;
+            parted.extend(take_out_run(document, identity, laid_with, run));
         }
     }
     let pins = parts.iter().flatten().copied();
     let pins = pins.filter(|pin| splits(*pin)).collect::<Vec<_>>();
-    split_wires_at(document, identity, &pins) || changed
+    parted.extend(split_wires_at(document, identity, &pins));
+    parted
+}
+
+/// A wire that an edit took out of the drawing, and the wires it left in its
+/// place: none when nothing of it stayed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PartedWire {
+    pub id: u64,
+    pub pieces: Vec<u64>,
 }
 
 /// Split every wire that runs through one of `points` without a vertex
-/// there. Says whether any did.
+/// there. Answers the wires that did.
 pub fn split_wires_at(
     document: &mut SchematicDocument,
     identity: &mut SchematicIdentity,
     points: &[Point],
-) -> bool {
+) -> Vec<PartedWire> {
     // Every piece is a piece of one of the drawing's wires, so only what is
     // left of the wires through a point is asked about it.
     let through = WiresThrough::new(&document.wires);
@@ -590,12 +599,22 @@ pub fn split_wires_at(
             }
         }
     }
+    let left_of_wires = document.wires.iter().enumerate().filter_map(|(at, wire)| {
+        let left = left_of.get(&at)?.iter();
+        Some(PartedWire {
+            id: wire.id,
+            pieces: left
+                .filter_map(|at| Some(pieces[*at].as_ref()?.id))
+                .collect(),
+        })
+    });
+    let parted = left_of_wires.collect();
     let mut at = 0..;
     document
         .wires
         .retain(|_| at.next().is_some_and(|at| !left_of.contains_key(&at)));
     document.wires.extend(pieces.into_iter().flatten());
-    !left_of.is_empty()
+    parted
 }
 
 /// Where the wires `laid`, just put down, meet the wiring around them: every
@@ -679,19 +698,20 @@ fn branches_inside(wire: &Wire, run: WireSegment) -> bool {
 
 /// Take `run` out of every wire outside `laid_with` that runs along it. What
 /// is left of a wire on either side stays, as [`split_wire`] leaves it.
+/// Answers the wires it took the run out of.
 fn take_out_run(
     document: &mut SchematicDocument,
     identity: &mut SchematicIdentity,
     laid_with: &HashSet<u64>,
     run: WireSegment,
-) {
+) -> Vec<PartedWire> {
     let length = along(run, run.end).1;
     let edge = |point: Point| match along(run, point).0 {
         place if place <= 0 => run.start,
         place if place >= length => run.end,
         _ => point,
     };
-    let mut pieces: Vec<Vec<Point>> = Vec::new();
+    let mut parted = Vec::new();
     document.wires.retain(|wire| {
         if laid_with.contains(&wire.id)
             || !wire
@@ -700,6 +720,7 @@ fn take_out_run(
         {
             return true;
         }
+        let mut pieces: Vec<Vec<Point>> = Vec::new();
         let mut piece = vec![wire.points[0]];
         for segment in wire.segments() {
             let mut reach = |to: Point| {
@@ -718,12 +739,20 @@ fn take_out_run(
             }
         }
         pieces.push(piece);
+        pieces.retain(|piece| piece.len() >= 2);
+        parted.push((wire.id, pieces));
         false
     });
-    for piece in pieces.into_iter().filter(|piece| piece.len() >= 2) {
+    let mut add = |piece| {
         let id = identity.allocate(document);
         document.wires.push(Wire::new(id, piece));
-    }
+        id
+    };
+    let parted = parted.into_iter().map(|(id, pieces)| PartedWire {
+        id,
+        pieces: pieces.into_iter().map(&mut add).collect(),
+    });
+    parted.collect()
 }
 
 /// Lay single-segment wires that run along each other on one line as one
@@ -1180,7 +1209,11 @@ mod tests {
 
             let mut identity = SchematicIdentity::with_cursor(61);
             let split = split_wires_at(&mut document, &mut identity, &joints);
-            assert_eq!(split, document.wires.len() > 60, "drawing {seed}");
+            assert_eq!(
+                !split.is_empty(),
+                document.wires.len() > 60,
+                "drawing {seed}"
+            );
             assert_eq!(document.wires, one_by_one.wires, "drawing {seed}");
         }
     }

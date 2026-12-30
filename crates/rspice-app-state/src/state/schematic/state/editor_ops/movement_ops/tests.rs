@@ -1280,6 +1280,51 @@ fn tidy_after_move(schematic: &mut SchematicState) {
     });
 }
 
+/// Three upright resistors with one wire across their top pins, all of it
+/// selected. The move gives the middle pin a corner on the wire, which parts
+/// it in two; both halves stay selected, so a copy, a second move and Delete
+/// take all that was selected.
+#[test]
+fn a_wire_that_a_move_parts_stays_selected() {
+    let mut schematic = SchematicState::default();
+    let parts = [0, 100, 200].map(|x| {
+        let id = schematic.add_component(ComponentType::Resistor, Point::new(x, 0));
+        let document = schematic.design.document_mut_for_test();
+        let part = document.components.last_mut().expect("the part");
+        part.rotation = crate::state::Rotation::R90;
+        id
+    });
+    let pins = component_terminal_points(&schematic.design.document().components[0]);
+    let top = pins.iter().map(|pin| pin.y).min().expect("a pin");
+    let across = [Point::new(0, top), Point::new(200, top)];
+    let document = schematic.design.document_mut_for_test();
+    document.wires.push(Wire::segment(50, across[0], across[1]));
+    for part in parts {
+        schematic.session.editor.selection.select_component(part);
+    }
+    schematic.session.editor.selection.select_wire(50);
+
+    let standing = |schematic: &SchematicState| {
+        let wires = schematic.design.document().wires.iter();
+        wires
+            .map(|wire| wire.id)
+            .collect::<std::collections::HashSet<_>>()
+    };
+    for travel in [Point::new(40, 0), Point::new(0, 40)] {
+        schematic.begin_operation("drag");
+        schematic.rubber_band_on_one_sheet(travel);
+        tidy_after_move(&mut schematic);
+        assert!(schematic.end_operation());
+        let selected = &schematic.session.editor.selection.wires;
+        assert_eq!(selected.len(), 2, "both halves");
+        assert_eq!(*selected, standing(&schematic));
+        assert_eq!(schematic.copy_selection().wires.len(), 2);
+    }
+    assert!(schematic.delete_selection());
+    let left = schematic.design.document();
+    assert!(left.components.is_empty() && left.wires.is_empty());
+}
+
 #[test]
 fn a_drag_carries_the_label_tap_and_probe_on_the_parts_pins_and_wires() {
     let mut schematic = attached_sheet();

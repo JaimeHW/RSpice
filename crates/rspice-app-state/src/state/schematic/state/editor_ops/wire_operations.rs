@@ -6,6 +6,7 @@ use super::super::*;
 use rspice_design::schematic::kept_nets::{NetChange, OpenPins};
 use rspice_design::schematic::moved_pins::MovedPins;
 use rspice_design::schematic::owned::BeforeMove;
+use rspice_design::schematic::wire_edit::PartedWire;
 
 impl SchematicState {
     // =========================================================================
@@ -25,10 +26,27 @@ impl SchematicState {
     /// * `at_point` - The point at which to split (must be on the wire)
     pub fn split_wire(&mut self, wire_id: u64, at_point: Point) -> Option<(u64, u64)> {
         let split = self.design.split_wire(wire_id, at_point);
-        if split.is_some() {
-            self.session.is_dirty = true;
+        if let Some((before, after)) = split {
+            self.follow_parted_wires(&[PartedWire {
+                id: wire_id,
+                pieces: vec![before, after],
+            }]);
         }
         split
+    }
+
+    /// Take over what an edit did to the wires `parted`: what was selected
+    /// stays selected, so the pieces of a selected wire are selected in its
+    /// place. Says whether there were any.
+    pub(super) fn follow_parted_wires(&mut self, parted: &[PartedWire]) -> bool {
+        let selected = &mut self.session.editor.selection.wires;
+        for wire in parted {
+            if selected.remove(&wire.id) {
+                selected.extend(&wire.pieces);
+            }
+        }
+        self.session.is_dirty |= !parted.is_empty();
+        !parted.is_empty()
     }
 
     /// Split the wires that pins of `components` land inside, so each pin
@@ -51,11 +69,8 @@ impl SchematicState {
             .filter(|component| components.contains(&component.id))
             .map(&mut terminal_points_for)
             .collect::<Vec<_>>();
-        let changed = self.design.split_wires_under_pins(&parts, laid_with);
-        if changed {
-            self.session.is_dirty = true;
-        }
-        changed
+        let parted = self.design.split_wires_under_pins(&parts, laid_with);
+        self.follow_parted_wires(&parted)
     }
 
     /// What is connected to what before the selection moves, for

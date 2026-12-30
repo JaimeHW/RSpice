@@ -1,5 +1,5 @@
 //! Wire mutations and attachment rebuilding owned by the live document.
-use super::super::wire_edit;
+use super::super::wire_edit::{self, PartedWire};
 use super::Schematic;
 use rspice_design_model::Point;
 
@@ -25,25 +25,25 @@ impl Schematic {
         &mut self,
         parts: &[Vec<Point>],
         laid_with: &std::collections::HashSet<u64>,
-    ) -> bool {
-        let changed = wire_edit::split_wires_under_pins(
+    ) -> Vec<PartedWire> {
+        let parted = wire_edit::split_wires_under_pins(
             &mut self.document,
             &mut self.identity,
             parts,
             laid_with,
         );
-        if changed {
+        if !parted.is_empty() {
             self.invalidate_topology();
         }
-        changed
+        parted
     }
     /// See [`wire_edit::split_wires_at`].
-    pub fn split_wires_at(&mut self, points: &[Point]) -> bool {
-        let changed = wire_edit::split_wires_at(&mut self.document, &mut self.identity, points);
-        if changed {
+    pub fn split_wires_at(&mut self, points: &[Point]) -> Vec<PartedWire> {
+        let parted = wire_edit::split_wires_at(&mut self.document, &mut self.identity, points);
+        if !parted.is_empty() {
             self.invalidate_topology();
         }
-        changed
+        parted
     }
     /// See [`wire_edit::merge_collinear_wires`].
     pub fn merge_collinear_wires(

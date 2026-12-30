@@ -160,17 +160,16 @@ impl SchematicState {
     ) {
         let selection = self.session.editor.selection.clone();
         let joints = wire_edit::joints_of(self.design.document(), &selection.wires);
-        // The pins first, while the pasted wires still have the ids the
-        // selection knows them by: a wire pasted with a part stays across it.
+        // The pins first, while the pasted wires still have the ids they were
+        // pasted with: a wire pasted with a part stays across it.
         self.split_wires_under_pins(
             &selection.components,
             &selection.wires,
             &mut terminal_points_for,
             scope,
         );
-        if self.design.split_wires_at(&joints) {
-            self.session.is_dirty = true;
-        }
+        let parted = self.design.split_wires_at(&joints);
+        self.follow_parted_wires(&parted);
         let automatic_junctions = self.session.editor.automatic_junctions;
         self.cleanup_wire_topology_with_junction_policy(automatic_junctions, scope);
     }
