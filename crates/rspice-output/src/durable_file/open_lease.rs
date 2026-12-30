@@ -13,11 +13,10 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
-use sha2::{Digest as _, Sha256};
-
 use super::{
-    create_unique_sibling, lock_file_still_named, parent_directory, release_lock_file,
-    remove_transaction_temp, resolved_destination, try_lock_exclusive, unlock_file,
+    create_unique_sibling, file_name_digest, lock_file_still_named, lowercase_hex,
+    parent_directory, release_lock_file, remove_transaction_temp, resolved_destination,
+    try_lock_exclusive, unlock_file,
 };
 
 /// Where the holder's record starts: past the locked byte, so a window that
@@ -286,26 +285,7 @@ pub fn is_not_writable(error: &io::Error) -> bool {
 
 fn open_lease_path(project: &Path) -> PathBuf {
     let destination = resolved_destination(project);
-    let mut hasher = Sha256::new();
-    hasher.update(b"rspice-open-lease\0v1\0");
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStrExt as _;
-        hasher.update(destination.as_os_str().as_bytes());
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStrExt as _;
-        for unit in destination.as_os_str().encode_wide() {
-            hasher.update(unit.to_le_bytes());
-        }
-    }
-    let digest: [u8; 32] = hasher.finalize().into();
-    let mut encoded = String::with_capacity(digest.len() * 2);
-    for byte in digest {
-        use std::fmt::Write as _;
-        let _ = write!(encoded, "{byte:02x}");
-    }
+    let encoded = lowercase_hex(file_name_digest(b"rspice-open-lease\0v1\0", &destination));
     parent_directory(&destination).join(format!(".rspice-open-v1-{encoded}.lock"))
 }
 
@@ -530,6 +510,28 @@ mod tests {
             "only the project is left once closed"
         );
         let _ = std::fs::remove_dir_all(folder);
+    }
+
+    /// A machine that mounts a shared folder elsewhere has another path to the
+    /// project, and finds the leases its colleague's window made beside it.
+    #[test]
+    fn a_project_reached_by_another_path_has_the_same_leases() {
+        let (here, project) = project_in("here");
+        let (there, mounted) = project_in("there");
+        assert_eq!(
+            open_lease_path(&project).file_name(),
+            open_lease_path(&mounted).file_name(),
+        );
+        assert_eq!(
+            super::super::lease_path(&project).file_name(),
+            super::super::lease_path(&mounted).file_name(),
+        );
+        assert_ne!(
+            open_lease_path(&project),
+            open_lease_path(&project.with_file_name("bandgap.rspiceproj")),
+        );
+        let _ = std::fs::remove_dir_all(here);
+        let _ = std::fs::remove_dir_all(there);
     }
 
     #[test]

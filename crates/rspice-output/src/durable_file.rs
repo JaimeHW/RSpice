@@ -1300,34 +1300,37 @@ fn unique_sibling(path: &Path) -> PathBuf {
 }
 
 fn lease_path(path: &Path) -> PathBuf {
-    let binding = lease_target_binding(path);
-    let mut encoded = String::with_capacity(binding.len() * 2);
-    for byte in binding {
-        use std::fmt::Write as _;
-        let _ = write!(encoded, "{byte:02x}");
-    }
+    let encoded = lowercase_hex(lease_target_binding(path));
     parent_directory(path).join(format!(".rspice-lock-v2-{encoded}.lock"))
 }
 
-/// Bind a lease to the destination it serializes. The pathname is taken as
-/// the caller states it, so a lease is shared exactly by the writers that
-/// resolved the same destination.
+fn lowercase_hex(digest: [u8; 32]) -> String {
+    use std::fmt::Write as _;
+
+    let mut encoded = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        let _ = write!(encoded, "{byte:02x}");
+    }
+    encoded
+}
+
+/// Bind a lease to the destination it serializes.
 fn lease_target_binding(path: &Path) -> [u8; 32] {
-    let mut hasher = Sha256::new();
-    hasher.update(b"rspice-destination-lease\0v2\0");
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStrExt as _;
-        hasher.update(path.as_os_str().as_bytes());
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStrExt as _;
-        for unit in path.as_os_str().encode_wide() {
-            hasher.update(unit.to_le_bytes());
-        }
-    }
-    hasher.finalize().into()
+    file_name_digest(b"rspice-destination-lease\0v2\0", path)
+}
+
+/// Digest the name of the file at `path`, for a lease that lies beside it.
+///
+/// The folder is left out: the lease is in it already, and one shared folder
+/// has another path on every machine that reaches it. The name is taken as
+/// UTF-8 on every system, so a lease made on one is found from another.
+fn file_name_digest(domain: &[u8], path: &Path) -> [u8; 32] {
+    let name = path.file_name().unwrap_or(path.as_os_str());
+    Sha256::new()
+        .chain_update(domain)
+        .chain_update(name.as_encoded_bytes())
+        .finalize()
+        .into()
 }
 
 fn encode_lease_header(target_binding: [u8; 32], lease_id: Uuid) -> [u8; LEASE_HEADER_LEN] {
