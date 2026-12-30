@@ -61,7 +61,6 @@ pub(super) fn veriloga(ui: &mut Ui, parts: &mut SourceRail<'_>) -> Option<RailAc
         bundle_id: bundle.id(),
         held: source_editing::source_file_mutation_block_reason_in(
             parts.model,
-            parts.source_editing,
             parts.platform,
             messages,
         )

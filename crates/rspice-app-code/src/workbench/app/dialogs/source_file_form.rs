@@ -44,8 +44,7 @@ pub(in crate::workbench) fn render(
         .content
         .project_sources
         .get_bundle(draft.bundle_id);
-    let blocked =
-        source_editing::source_file_mutation_block_reason_in(model, code, platform, messages);
+    let blocked = source_editing::source_file_mutation_block_reason_in(model, platform, messages);
     let stale = bundle.is_none_or(|bundle| {
         draft.project_id != model.workspace.content.project.id()
             || bundle.revision().get() != draft.bundle_revision

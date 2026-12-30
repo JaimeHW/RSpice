@@ -11,51 +11,26 @@ use rspice_app_services::workbench::slots::platform::PlatformState;
 use rspice_app_state::workbench::app::schematic::edit_authority::ReadOnlyCause;
 use rspice_app_state::workbench::app_state::model::Model;
 
-use super::SourceEditingState;
 use super::{SourceFileDialogState, VerilogAFileSelection};
 
 pub fn source_file_mutation_block_reason(parts: &SourceEditingParts<'_>) -> Option<String> {
-    source_file_mutation_block_reason_in(
-        parts.model,
-        parts.code,
-        parts.platform,
-        parts.wb.messages(),
-    )
+    source_file_mutation_block_reason_in(parts.model, parts.platform, parts.wb.messages())
 }
 
-/// [`source_file_mutation_block_reason`], over the model, the Code
-/// workspace's runtime state and the platform's.
+/// [`source_file_mutation_block_reason`], over the model and the platform's
+/// state.
 pub fn source_file_mutation_block_reason_in(
     model: &Model,
-    code: &SourceEditingState,
     platform: &PlatformState,
     messages: MessageCatalog,
 ) -> Option<String> {
-    block_reason(
-        model,
-        code,
-        platform,
-        model.workspace.active_source_bundle(),
-    )
-    .map(|reason| messages.text(reason))
+    standing_block_reason(model, platform, model.workspace.active_source_bundle())
+        .map(|reason| messages.text(reason))
 }
 
-/// Why no file of `bundle` can change now, if none can.
-fn block_reason(
-    model: &Model,
-    code: &SourceEditingState,
-    platform: &PlatformState,
-    bundle: Option<&ProjectSourceBundle>,
-) -> Option<MessageId> {
-    standing_block_reason(model, platform, bundle).or_else(|| {
-        super::front_veriloga_module(model)
-            .is_some_and(|key| code.veriloga.compiles.compiling(&key))
-            .then_some(MessageId::SourceWaitsForCompile)
-    })
-}
-
-/// Why no file of `bundle` can change whatever runs: no project is open, or
-/// the source is read-only.
+/// Why no file of `bundle` can change, if none can: no project is open, or
+/// the source is read-only. A compile that runs is no reason: it keeps the
+/// text it started from, and its result is matched to that text.
 pub fn standing_block_reason(
     model: &Model,
     platform: &PlatformState,
@@ -87,8 +62,7 @@ pub fn read_only_reason(model: &Model, bundle: &ProjectSourceBundle) -> Option<M
         })
 }
 
-/// Whether the editor of `bundle` takes typing. It does while a compile
-/// runs: the compile keeps the text it started from.
+/// Whether the editor of `bundle` takes typing.
 pub fn source_bundle_takes_typing(
     model: &Model,
     platform: &PlatformState,
@@ -101,7 +75,6 @@ pub fn source_bundle_takes_typing(
 /// roles. File extensions and demonstration filenames are never authority.
 pub fn source_document_is_editable(
     model: &Model,
-    code: &SourceEditingState,
     platform: &PlatformState,
     logical_path: &str,
 ) -> bool {
@@ -112,15 +85,13 @@ pub fn source_document_is_editable(
     else {
         return false;
     };
-    source_bundle_document_is_editable_in(model, code, platform, bundle_id, logical_path)
+    source_bundle_document_is_editable_in(model, platform, bundle_id, logical_path)
 }
 
-/// Resolve edit authority for an exact source bundle, over the model, the
-/// source editing state and the platform's. A Verilog-A bundle
-/// belongs to its cell view.
+/// Resolve edit authority for an exact source bundle, over the model and the
+/// platform's state. A Verilog-A bundle belongs to its cell view.
 pub fn source_bundle_document_is_editable_in(
     model: &Model,
-    code: &SourceEditingState,
     platform: &PlatformState,
     bundle_id: crate::state::ProjectSourceId,
     logical_path: &str,
@@ -130,7 +101,7 @@ pub fn source_bundle_document_is_editable_in(
         .content
         .project_sources
         .get_bundle(bundle_id);
-    if block_reason(model, code, platform, bundle).is_some() {
+    if standing_block_reason(model, platform, bundle).is_some() {
         return false;
     }
     source_bundle_contains_document_in(model, platform, bundle_id, logical_path)
@@ -520,12 +491,7 @@ mod tests {
             .logical_path()
             .to_owned();
         let editable = |harness: &SourceHarness, path: &str| {
-            source_document_is_editable(
-                &harness.model,
-                &harness.state.source_editing,
-                &harness.platform,
-                path,
-            )
+            source_document_is_editable(&harness.model, &harness.platform, path)
         };
 
         assert!(editable(&harness, &verilog_root));
@@ -575,7 +541,6 @@ mod tests {
             ));
             assert!(!source_document_is_editable(
                 &harness.model,
-                &harness.state.source_editing,
                 &harness.platform,
                 &root
             ));

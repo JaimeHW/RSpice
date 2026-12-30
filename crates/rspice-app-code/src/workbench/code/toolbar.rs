@@ -269,7 +269,6 @@ fn veriloga_format_tool(cx: &mut Cx<'_, SourceFeature>, ui: &mut egui::Ui, layou
         .filter(|snapshot| {
             source_editing::source_bundle_document_is_editable_in(
                 cx.model,
-                code,
                 cx.platform,
                 snapshot.bundle_id(),
                 snapshot.active_path(),

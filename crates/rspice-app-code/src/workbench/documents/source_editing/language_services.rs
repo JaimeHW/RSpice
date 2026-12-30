@@ -167,7 +167,6 @@ pub fn commit_language_rename(parts: &mut SourceEditingParts<'_>) -> Result<Stri
     if let Some((logical_path, _)) = replacements.iter().find(|(logical_path, _)| {
         !super::source_files::source_bundle_document_is_editable_in(
             parts.model,
-            parts.code,
             parts.platform,
             state.index.bundle_id,
             logical_path,
@@ -304,7 +303,6 @@ fn current_language_transaction(
     }
     if !super::source_files::source_bundle_document_is_editable_in(
         parts.model,
-        parts.code,
         parts.platform,
         state.index.bundle_id,
         &state.active_path,
@@ -348,7 +346,6 @@ pub fn format_language_document(
     }
     if !super::source_files::source_bundle_document_is_editable_in(
         parts.model,
-        parts.code,
         parts.platform,
         bundle_id,
         logical_path,

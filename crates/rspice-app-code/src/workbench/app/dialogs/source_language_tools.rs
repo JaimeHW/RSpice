@@ -202,20 +202,16 @@ pub(in crate::workbench) fn render_rename_symbol_form(
         return false;
     };
     let (bundle_id, active_path) = (tools.index.bundle_id, tools.active_path.clone());
-    let blocked =
-        source_editing::source_file_mutation_block_reason_in(model, code, platform, messages)
-            .or_else(|| {
-                (!source_editing::source_bundle_document_is_editable_in(
-                    model,
-                    code,
-                    platform,
-                    bundle_id,
-                    &active_path,
-                ))
-                .then(|| {
-                    messages.format(MessageId::SourceRenameReadOnly, &[("file", &active_path)])
-                })
-            });
+    let blocked = source_editing::source_file_mutation_block_reason_in(model, platform, messages)
+        .or_else(|| {
+            (!source_editing::source_bundle_document_is_editable_in(
+                model,
+                platform,
+                bundle_id,
+                &active_path,
+            ))
+            .then(|| messages.format(MessageId::SourceRenameReadOnly, &[("file", &active_path)]))
+        });
     let Some(tools) = code.language_tools.as_mut() else {
         return false;
     };

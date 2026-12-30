@@ -116,7 +116,7 @@ fn page_editor(
         // A built-in header is read here whatever the bundle allows.
         editable: editable
             && crate::workbench::documents::source_editing::source_bundle_document_is_editable_in(
-                model, code, platform, bundle_id, shown_path,
+                model, platform, bundle_id, shown_path,
             ),
         // The build profile beside the module is TOML, which the language
         // service does not index, and a built-in header is not part of the
