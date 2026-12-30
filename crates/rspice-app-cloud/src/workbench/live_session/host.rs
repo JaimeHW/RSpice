@@ -91,7 +91,7 @@ pub(super) struct HostsProject {
     making_result: Option<Work<MadeResult>>,
     /// Results that somebody fetches.
     needed: BTreeSet<String>,
-    run: Option<RunState>,
+    pub run: Option<RunState>,
     run_shown: Duration,
     /// A run that nothing is known of yet, with the newest run before it.
     begins: Option<Option<RunId>>,
@@ -188,7 +188,7 @@ impl HostsProject {
             for person in facts.people.iter().filter(|person| person.waits) {
                 if !self.waiting.contains(&person.account) {
                     open.workbench.prompt(format!(
-                        "{} wants to join. Answer in the live session window.",
+                        "{} wants to join. Answer in the live session panel.",
                         person.name
                     ));
                 }
@@ -221,7 +221,7 @@ impl HostsProject {
                 HostEvent::RunAsked { by } => {
                     let name = session.name(by.account);
                     open.workbench.prompt(format!(
-                        "{name} asks you to run the simulation. Answer in the live session window."
+                        "{name} asks you to run the simulation. Answer in the live session panel."
                     ));
                 }
                 HostEvent::EditorChanged { .. } | HostEvent::PeopleChanged => {}
@@ -529,9 +529,13 @@ impl HostsProject {
                 return;
             }
             let doing = execution.phase.as_ref().unwrap_or(&execution.status);
+            let doing = rspice_project::without_folders(doing);
             RunState::Running {
                 fraction: (execution.progress.clamp(0.0, 1.0) * 100.0).round() / 100.0,
-                doing: rspice_project::without_folders(doing).into_owned(),
+                doing: match model.simulation.retained.runs.first() {
+                    Some(run) => format!("Run {} \u{b7} {doing}", run.id),
+                    None => doing.into_owned(),
+                },
             }
         } else if held || checked {
             self.run_begins(model);

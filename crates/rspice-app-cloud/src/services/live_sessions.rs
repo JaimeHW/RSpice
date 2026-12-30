@@ -49,6 +49,9 @@ impl Default for Choices {
 pub struct Person {
     pub account: Uuid,
     pub name: String,
+    /// How many people had joined or asked to join before them, whoever has
+    /// left since. It is the same in every window.
+    pub place: usize,
     pub host: bool,
     pub me: bool,
     pub waits: bool,
@@ -62,6 +65,8 @@ pub struct Facts {
     pub code: Option<String>,
     pub choices: Choices,
     pub people: Vec<Person>,
+    /// When the session began, in milliseconds since 1970.
+    pub since: Option<u64>,
 }
 
 impl Facts {

@@ -1,18 +1,44 @@
-//! What this person is at, as the others in a live session see it.
+//! What this person is at, as the others in a live session see it, and what the
+//! others are at, in words.
 
 use rspice_cloud_live::{Activity, Point, View};
+use rspice_design::schematic::document::SchematicDocument;
 
-use super::OpenProject;
+use super::{OpenProject, documents, sheets};
+use crate::state::CellViewRef;
+use crate::workbench::app_state::Model;
 
 impl OpenProject<'_> {
+    /// The drawing on this person's screen, as the session names it.
+    pub(super) fn sheet_on_screen(&self) -> Option<String> {
+        sheets::in_front(self.model)
+            .filter(|_| self.shows_design())
+            .map(|view| documents::sheet_name(&view))
+    }
+
     /// What this person does with `document`, the one in front.
-    #[allow(
-        clippy::unused_self,
-        reason = "the selection comes from the open project"
-    )]
     pub(super) fn activity(&self, document: Option<&str>) -> Activity {
+        let selection = document.map(|_| &self.model.schematic.session.editor.selection);
+        let mut selected: Vec<u64> = (selection.into_iter())
+            .flat_map(|selection| {
+                (selection.components.iter())
+                    .chain(&selection.wires)
+                    .chain(selection.wire_segments.iter().map(|part| &part.wire_id))
+                    .chain(selection.wire_vertices.iter().map(|part| &part.wire_id))
+                    .chain(&selection.buses)
+                    .chain(&selection.bus_taps)
+                    .chain(&selection.net_labels)
+                    .chain(&selection.design_notes)
+                    .chain(&selection.documentation_shapes)
+                    .chain(&selection.probes)
+            })
+            .copied()
+            .collect();
+        selected.sort_unstable();
+        selected.dedup();
         Activity {
             looks_at: document.map(str::to_owned),
+            selected,
             ..Activity::default()
         }
     }
@@ -28,5 +54,57 @@ impl OpenProject<'_> {
             })
         });
         (pointer, None)
+    }
+}
+
+/// What somebody is at: "top \u{b7} at XAFE".
+pub(super) fn says(activity: &Activity, model: &Model) -> Option<String> {
+    let Some(view) = activity.looks_at.as_deref().and_then(documents::sheet_of) else {
+        return activity.detail.clone();
+    };
+    let content = &model.workspace.content;
+    let drawing = if sheets::in_front(model).as_deref() == Some(view) {
+        Some(model.schematic.document())
+    } else {
+        content
+            .schematic_buffers
+            .get(view)
+            .map(|buffer| buffer.document())
+    };
+    let at = |does: &str, objects: &[u64]| Some(format!("{does} {}", names(drawing?, objects)?));
+    let doing = at("editing", &activity.holds).or_else(|| at("at", &activity.selected));
+    let sheet = documents::sheet_title(view);
+    let doing = doing.unwrap_or_else(|| {
+        CellViewRef::from_key(view).map_or_else(|| "schematic".to_owned(), |view| view.view)
+    });
+    Some(format!("{sheet} \u{b7} {doing}"))
+}
+
+/// The objects of a drawing in words: the first one by its name, and how many
+/// more there are.
+fn names(drawing: &SchematicDocument, objects: &[u64]) -> Option<String> {
+    let is = |id: &u64| objects.contains(id);
+    let parts = (drawing.components.iter())
+        .filter(|part| is(&part.id))
+        .map(|part| part.name.as_str());
+    let labels = (drawing.net_labels.iter())
+        .filter(|label| is(&label.id))
+        .map(|label| label.name.as_str());
+    let first = parts.chain(labels).find(|name| !name.is_empty());
+    match (first, objects.len()) {
+        (_, 0) => None,
+        (Some(name), 1) => Some(name.to_owned()),
+        (Some(name), all) => Some(format!("{name} and {} more", all - 1)),
+        (None, 1) => Some(
+            if drawing.wires.iter().any(|wire| is(&wire.id)) {
+                "a wire"
+            } else if drawing.buses.iter().any(|bus| is(&bus.id)) {
+                "a bus"
+            } else {
+                "a drawing object"
+            }
+            .to_owned(),
+        ),
+        (None, all) => Some(format!("{all} objects")),
     }
 }

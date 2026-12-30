@@ -62,7 +62,6 @@ fn every_retained_dialog_owner_blocks_background_shortcuts() {
     });
     assert_blocks_shortcuts(|dialogs| dialogs.settings.shortcut_editor.open = true);
     assert_blocks_shortcuts(|dialogs| dialogs.cloud.windows.publish = true);
-    assert_blocks_shortcuts(|dialogs| dialogs.cloud.live_session.open = true);
     assert_blocks_shortcuts(|dialogs| dialogs.cloud.windows.pages = true);
     assert_blocks_shortcuts(|dialogs| dialogs.workbench.command_palette.open = true);
     assert_blocks_shortcuts(|dialogs| {
@@ -270,9 +269,6 @@ const DIALOG_GATE: &[DialogRow] = &[
         dialogs.project.new_project.open = true
     }),
     ("publish", |dialogs| dialogs.cloud.windows.publish = true),
-    ("live_session", |dialogs| {
-        dialogs.cloud.live_session.open = true
-    }),
     ("open_from_web", |dialogs| {
         dialogs.cloud.windows.open_from_web = true
     }),

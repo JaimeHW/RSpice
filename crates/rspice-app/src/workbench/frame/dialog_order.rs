@@ -93,12 +93,6 @@ pub(in crate::workbench) const DIALOG_ORDER: &[DialogSpec<RSpiceApp, AppState>] 
         render: |app, ctx| features::render_dialog(app, ctx, DialogKey("cloud.publish")),
     },
     DialogSpec {
-        key: DialogKey("cloud.live_session"),
-        modality: Modality::Dialog,
-        is_open: Some(|state| features::dialog_open(state, DialogKey("cloud.live_session"))),
-        render: |app, ctx| features::render_dialog(app, ctx, DialogKey("cloud.live_session")),
-    },
-    DialogSpec {
         key: DialogKey("framework.command_palette"),
         modality: Modality::Dialog,
         is_open: Some(|state| state.workbench.command_palette.open),

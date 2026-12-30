@@ -70,7 +70,6 @@ pub mod workbench {
         pub mod dialogs {
             pub(crate) use rspice_app_workbench::workbench::app::dialogs::review_primitives;
 
-            pub mod live_session;
             pub mod update_check;
         }
     }
@@ -80,6 +79,7 @@ pub mod workbench {
         pub(crate) use rspice_app_state::workbench::app_state::model::Model;
     }
     pub mod chrome {
+        pub mod live_panel;
         pub mod presence;
     }
     pub mod cloud;

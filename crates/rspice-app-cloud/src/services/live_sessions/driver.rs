@@ -15,6 +15,8 @@ use rspice_cloud_client::contract::{
 };
 use rspice_cloud_client::{BearerToken, CloudClient, CloudError, IdempotencyKey};
 use rspice_cloud_live::{Guest, Host, Seat, Uuid};
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 use tokio::sync::{mpsc, watch};
 
 use super::socket::{self, Incoming};
@@ -305,17 +307,19 @@ fn show(state: &mut super::State, session: &LiveSession, me: Uuid, code: Option<
     let people = session
         .participants
         .iter()
-        .filter(|person| {
+        .enumerate()
+        .filter(|(_, person)| {
             if person.principal_id == me {
                 admission = Some(person.admission);
             }
             person.admission != LiveSessionAdmission::Removed
         })
-        .map(|person| {
+        .map(|(place, person)| {
             let host = person.principal_id == session.host_principal_id;
             Person {
                 account: person.principal_id,
                 name: person.display_name.clone(),
+                place,
                 host,
                 me: person.principal_id == me,
                 waits: person.admission == LiveSessionAdmission::Pending,
@@ -331,6 +335,9 @@ fn show(state: &mut super::State, session: &LiveSession, me: Uuid, code: Option<
             guests_keep_copy: session.policy.allow_save_copy,
         },
         people,
+        since: OffsetDateTime::parse(&session.created_at, &Rfc3339)
+            .ok()
+            .and_then(|began| u64::try_from(began.unix_timestamp_nanos() / 1_000_000).ok()),
     });
     state.phase = match admission {
         Some(LiveSessionAdmission::Admitted) => Phase::Open,

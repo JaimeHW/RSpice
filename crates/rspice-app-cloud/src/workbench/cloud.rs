@@ -10,10 +10,9 @@ pub mod commands;
 
 use crate::services::cloud_account::CloudAccountAvailability;
 use crate::workbench::account_organization::{self, AccountConsoleParts};
-use crate::workbench::app::dialogs::live_session::{LiveSessionParts, render_live_session_dialog};
 use crate::workbench::app::dialogs::update_check::{open_update_check, render_update_check_dialog};
 use crate::workbench::app_state::Model;
-use crate::workbench::chrome::presence::{PresenceAction, session_presence};
+use crate::workbench::chrome::live_panel::{self, LivePanelParts};
 use crate::workbench::framework::command_registry::{CommandAvailability, CommandSpec};
 use crate::workbench::framework::dialogs::DialogKey;
 use crate::workbench::framework::feature::{
@@ -43,13 +42,23 @@ impl Feature for CloudFeature {
 
 impl CloudFeature {
     /// Draw the live session's button in the title bar, touch-sized while
-    /// `large_targets`, and do what was chosen there.
+    /// `large_targets`, and its panel under the bar while that is open.
     pub fn show_presence(cx: &mut Cx<'_, CloudFeature>, ui: &mut egui::Ui, large_targets: bool) {
-        match session_presence(ui, &cx.own.live, large_targets) {
-            Some(PresenceAction::OpenWindow) => cx.state.live_session.show(),
-            Some(PresenceAction::Finish) => cx.own.live.finish(),
-            None => {}
-        }
+        let mut parts = LivePanelParts {
+            panel: &mut cx.state.live_panel,
+            account: &mut cx.own.account,
+            live: &mut cx.own.live,
+            model: cx.model,
+            platform: cx.platform,
+            preflight: &mut cx.runs.preflight,
+            workbench: cx.wb,
+        };
+        live_panel::show(ui, &mut parts, large_targets);
+    }
+
+    /// Close the live session's panel. The session goes on.
+    pub fn close_live_panel(cx: &mut Cx<'_, CloudFeature>) {
+        live_panel::close(&mut cx.state.live_panel, &mut cx.own.live);
     }
 
     /// Say what the account service settled since the last frame: a session
@@ -106,8 +115,8 @@ fn open_sign_in_page(_ctx: &egui::Context, model: &mut Model, url: String) {
 }
 
 /// The dialog steps the feature draws, under the keys the shell's dialog
-/// order lists them by: the update check, the windows about published pages,
-/// the live-session dialog and the account console.
+/// order lists them by: the update check, the windows about published pages
+/// and the account console.
 const DIALOGS: &[FeatureDialog<CloudFeature>] = &[
     FeatureDialog {
         key: DialogKey("cloud.check_for_updates"),
@@ -129,11 +138,6 @@ const DIALOGS: &[FeatureDialog<CloudFeature>] = &[
         is_open: |cloud| cloud.windows.publish,
         render: publish::show,
     },
-    FeatureDialog {
-        key: DialogKey("cloud.live_session"),
-        is_open: |cloud| cloud.live_session.open,
-        render: |cx, ctx| render_live_session_dialog(&mut live_session_parts(cx), ctx),
-    },
     // The console is open while its route is current. The route is the
     // shell's, and the dialog order's step asks it there; nothing in the
     // cloud's own state opens the console.
@@ -143,20 +147,6 @@ const DIALOGS: &[FeatureDialog<CloudFeature>] = &[
         render: render_account_console,
     },
 ];
-
-/// What the live-session dialog reads and writes, borrowed from the
-/// feature's context.
-fn live_session_parts<'a>(cx: &'a mut Cx<'_, CloudFeature>) -> LiveSessionParts<'a> {
-    LiveSessionParts {
-        dialog: &mut cx.state.live_session,
-        account: &mut cx.own.account,
-        live: &mut cx.own.live,
-        model: cx.model,
-        platform: cx.platform,
-        preflight: &mut cx.runs.preflight,
-        outbox: &mut cx.wb.outbox,
-    }
-}
 
 /// Draw the account window while its route is current.
 fn render_account_console(cx: &mut Cx<'_, CloudFeature>, ctx: &egui::Context) {
@@ -195,7 +185,7 @@ impl CommandSet for CloudCommand {
     }
 
     /// Every window opens for everyone, and says itself what an account or a
-    /// plan is needed for.
+    /// plan is needed for. So does the live session's panel.
     fn availability(self, reads: &Reads<'_, CloudFeature>) -> CommandAvailability {
         let build = reads.own.account.availability();
         match self {
@@ -215,7 +205,7 @@ impl CommandSet for CloudCommand {
 
     fn execute(self, cx: &mut Cx<'_, CloudFeature>) {
         match self {
-            Self::LiveSession => cx.state.live_session.show(),
+            Self::LiveSession => cx.state.live_panel.show(),
             Self::Publish => publish::open(cx),
             Self::PublishedPages => publish::pages::open(cx),
             Self::OpenFromWeb => publish::open_from_web::open(cx),

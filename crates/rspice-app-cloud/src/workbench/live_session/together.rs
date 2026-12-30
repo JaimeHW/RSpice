@@ -40,6 +40,7 @@ impl Together {
         let person = |seat: Seat, name: &str, host: bool| Person {
             account: seat.account,
             name: name.to_owned(),
+            place: usize::from(!host),
             host,
             me: host == hosting,
             waits: false,
@@ -55,6 +56,7 @@ impl Together {
                     person(self.ada, "Ada", true),
                     person(self.max, "Max", false),
                 ],
+                since: None,
             }),
             notice: None,
             side: Some(side),

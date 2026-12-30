@@ -13,8 +13,8 @@ pub struct CloudState {
     /// The windows about published pages that are open.
     pub windows: crate::workbench::publish::PublishWindows,
 
-    /// The live session's window.
-    pub live_session: crate::workbench::app::dialogs::live_session::LiveSessionDialogState,
+    /// The live session's panel under the title bar.
+    pub live_panel: crate::workbench::chrome::live_panel::LivePanelState,
 }
 
 impl CloudSessionPort for CloudHandles {

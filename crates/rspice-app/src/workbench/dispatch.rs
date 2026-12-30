@@ -42,6 +42,7 @@ use crate::workbench::commands::{
 use crate::workbench::diagnostic_routes::open_in_verify;
 use crate::workbench::features;
 use crate::workbench::menu_bar::{FileMenuAction, require_project_save_confirmation_if_dirty};
+use rspice_app_cloud::workbench::cloud::CloudFeature;
 use rspice_app_code::workbench::code::SourceFeature;
 use rspice_app_code::workbench::code::commands::{
     NetlistEditorRequest, SourceCommand, SourceRequest, VerilogAStripRequest,
@@ -66,6 +67,7 @@ use rspice_app_simulate::workbench::simulate::SimulateFeature;
 use rspice_app_state::state::command_catalog::CommandKey;
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::app::dialogs::confirmation_state::ConfirmationAction;
+use rspice_app_workbench::workbench::app_state::session::shortcuts::escape_is_in_use;
 use rspice_app_workbench::workbench::framework::command_registry::{
     CommandAvailability, CommandFlags, CommandSpec, WorkbenchCommand, ids,
 };
@@ -145,6 +147,28 @@ impl RSpiceApp {
             && ctx.input(|input| input.key_pressed(egui::Key::Escape))
             && !cancel_lets_go(&state.design, &state.model, &state.workbench)
             && !features::takes::<ResultsFeature>(self, ids::CANCEL)
+    }
+
+    /// Close the live session's panel on this frame's Escape, when nothing
+    /// that is more at hand takes the key.
+    pub(super) fn escape_closes_live_panel(&mut self, ctx: &egui::Context) {
+        let state = &self.state;
+        let typing = state
+            .workbench
+            .active_source_editor
+            .is_some_and(|editor| ctx.memory(|memory| memory.has_focus(editor.id)));
+        let holds = typing
+            || ctx.text_edit_focused()
+            || cancel_lets_go(&state.design, &state.model, &state.workbench)
+            || features::takes::<ResultsFeature>(self, ids::CANCEL);
+        if state.cloud.live_panel.takes_escape(holds)
+            && !state.workbench.full_screen_presentation
+            && !state.workbench.drawing_plot_window
+            && !escape_is_in_use(ctx, &state.workbench.open_field)
+            && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            CloudFeature::close_live_panel(&mut features::cx(self));
+        }
     }
 
     /// Carry out the command `key` names behind the prologue every command

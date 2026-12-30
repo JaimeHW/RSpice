@@ -10,6 +10,7 @@ mod changed;
 pub(crate) mod documents;
 mod guest;
 mod host;
+mod people;
 mod sheets;
 #[cfg(any(test, feature = "test-support"))]
 pub mod together;
@@ -26,6 +27,9 @@ pub use changed::put_changed;
 use guest::GuestsProject;
 pub(crate) use guest::hosts_results;
 use host::HostsProject;
+use people::People;
+pub(crate) use people::Member;
+use whereabouts::says;
 
 use crate::io::ProjectSnapshot;
 use crate::product::ProjectId;
@@ -115,15 +119,8 @@ pub struct Live {
     ending: bool,
     /// How the last session ended.
     ended: Option<String>,
+    people: People,
     steps: VecDeque<Step>,
-}
-
-/// What the window shows of the session's connection and people.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Seen {
-    pub seat: Seat,
-    pub host: bool,
-    pub shows: Option<String>,
 }
 
 impl Live {
@@ -143,6 +140,14 @@ impl Live {
         match &self.session {
             Some((_, Project::Guests(project))) => Some(project),
             _ => None,
+        }
+    }
+
+    /// How the run stands, or how the last one of this session ended.
+    pub(crate) fn run(&self) -> Option<&RunState> {
+        match &self.session.as_ref()?.1 {
+            Project::Hosts(project) => project.run.as_ref(),
+            Project::Guests(project) => project.run.as_ref(),
         }
     }
 
@@ -179,6 +184,7 @@ impl Live {
 
     fn hold(&mut self, session: LiveSession, project: Project) {
         self.ended = None;
+        self.people = People::default();
         self.ending = false;
         self.session = Some((session, project));
     }
@@ -274,6 +280,13 @@ impl Live {
             self.end(open, &why);
             return;
         }
+        let shared = match project {
+            Project::Hosts(_) => true,
+            Project::Guests(project) => project.is_open(),
+        };
+        let mine = open.sheet_on_screen().filter(|_| shared);
+        let mine = mine.and_then(|sheet| says(&open.activity(Some(&sheet)), open.model));
+        self.people.follow(&session.state(), open.model, mine);
         if session.state().side.is_none() {
             return;
         }
@@ -361,25 +374,9 @@ impl Live {
             .report_warning("The live session is over", format!("{why} {what}"));
     }
 
-    /// Who is connected, this window excepted, and which sheet they look at.
-    pub(crate) fn seen(&self) -> Vec<Seen> {
-        let Some((session, _)) = &self.session else {
-            return Vec::new();
-        };
-        let state = session.state();
-        let people: Vec<_> = match &state.side {
-            Some(Side::Host(host)) => host.people().collect(),
-            Some(Side::Guest(guest)) => guest.people().collect(),
-            None => Vec::new(),
-        };
-        people
-            .into_iter()
-            .map(|person| Seen {
-                seat: person.seat,
-                host: person.role == rspice_cloud_live::LiveRole::Hosts,
-                shows: person.activity.looks_at.as_deref().and_then(sheet_title),
-            })
-            .collect()
+    /// Everybody who has joined or waits to be let in, the host first.
+    pub(crate) fn people(&self) -> &[Member] {
+        &self.people.members
     }
 
     /// The pointers of the others on the sheet under the key `view`.
@@ -393,11 +390,7 @@ impl Live {
             let facts = state.facts.as_ref()?;
             facts.name(account).map(str::to_owned)
         };
-        let people: Vec<_> = match &state.side {
-            Some(Side::Host(host)) => host.people().collect(),
-            Some(Side::Guest(guest)) => guest.people().collect(),
-            None => Vec::new(),
-        };
+        let people = state.side.as_ref().map(people::windows).unwrap_or_default();
         people
             .into_iter()
             .filter_map(|person| {
@@ -409,11 +402,6 @@ impl Live {
             })
             .collect()
     }
-}
-
-/// The cell whose drawing `document` holds.
-fn sheet_title(document: &str) -> Option<String> {
-    documents::sheet_of(document).map(documents::sheet_title)
 }
 
 /// Something that takes a while, done beside the window.
@@ -439,27 +427,5 @@ impl<T: Send + 'static> Work<T> {
             Err(mpsc::TryRecvError::Disconnected) => Some(None),
             Err(mpsc::TryRecvError::Empty) => None,
         }
-    }
-}
-
-/// How the run on `host`'s computer stands, as the guest reads it.
-pub(crate) fn describe_run(run: &RunState, host: &str) -> String {
-    match run {
-        RunState::Checking => {
-            format!("{host}\u{2019}s computer checks the project before the run.")
-        }
-        RunState::Held => {
-            format!("The run waits for {host}, because it needs much memory or disk space.")
-        }
-        RunState::NotStarted { .. } => "The run did not start.".to_owned(),
-        RunState::Running { fraction, doing } if doing.is_empty() => {
-            format!("The simulation runs: {:.0} %.", fraction * 100.0)
-        }
-        RunState::Running { fraction, doing } => {
-            format!("The simulation runs: {doing} ({:.0} %).", fraction * 100.0)
-        }
-        RunState::Finished => "The last run finished.".to_owned(),
-        RunState::Stopped => "The last run was stopped.".to_owned(),
-        RunState::Failed { .. } => "The last run failed.".to_owned(),
     }
 }
