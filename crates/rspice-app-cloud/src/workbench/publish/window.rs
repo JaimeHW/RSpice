@@ -11,8 +11,8 @@ use super::{Known, Step, Trouble, Work, can_publish, is_signed_in, open_project,
 use crate::services::cloud_account::{CloudAccountService, CloudSessionPhase};
 use crate::services::publishing::{Failure, Sending, Sent, Stage};
 use crate::state::command_catalog::CommandKey;
-use crate::ui::theme::{self, FontWeight};
-use crate::ui::tokens::{self, Tokens};
+use crate::ui::theme;
+use crate::ui::tokens::Tokens;
 use crate::ui::widgets::{
     DIALOG_BODY_INSET, Dialog, DialogChoice, DialogHintTone, DialogSize, FormRows, SelectGroup,
     searchable_select, text_field,
@@ -21,12 +21,8 @@ use crate::workbench::cloud::CloudFeature;
 use crate::workbench::cloud::commands::CloudCommand;
 use crate::workbench::framework::command_registry::ids;
 use crate::workbench::framework::feature::Cx;
+use crate::workbench::window_parts::{Bar, QUIET, SMALL, WIDE, faint, sentence};
 
-/// How wide the window with the form is, and the small ones.
-pub(super) const WIDE: f32 = 640.0;
-pub(super) const SMALL: f32 = 460.0;
-/// How long a project is read before the window says so.
-const QUIET: std::time::Duration = std::time::Duration::from_millis(300);
 /// How many lines of the note show at once, and how tall one is.
 const NOTE_LINES: usize = 3;
 const NOTE_LINE: f32 = 17.0;
@@ -199,57 +195,6 @@ fn carry_out(cx: &mut Cx<'_, CloudFeature>, ctx: &Context, id: &str, act: Act) {
             cx.execute(CloudCommand::PublishedPages.key());
         }
     }
-}
-
-/// A sentence in a small window.
-pub(super) fn sentence(ui: &mut Ui, words: &str) {
-    let color = Tokens::get(ui.ctx()).color.text;
-    ui.add(egui::Label::new(plain(words).color(color)).wrap());
-}
-
-pub(super) fn plain(words: &str) -> egui::RichText {
-    egui::RichText::new(words).font(theme::sans(tokens::FS_2, FontWeight::Regular))
-}
-
-/// A small window that shows how far something is.
-pub(super) struct Bar {
-    pub title: &'static str,
-    pub words: String,
-    pub share: f32,
-    pub button: &'static str,
-}
-
-impl Bar {
-    pub(super) fn show(&self, ctx: &Context, can_stop: bool) -> DialogChoice {
-        ctx.request_repaint_after(std::time::Duration::from_millis(100));
-        Dialog::new(self.title, self.button)
-            .description(self.words.clone())
-            .size(DialogSize::Confirmation)
-            .width_from_content(SMALL)
-            .plain_primary()
-            .primary_enabled(can_stop)
-            .primary_on_enter(false)
-            .show(ctx, |ui| {
-                sentence(ui, &self.words);
-                ui.add_space(8.0);
-                bar(ui, self.share);
-            })
-    }
-}
-
-fn bar(ui: &mut Ui, share: f32) {
-    let t = Tokens::get(ui.ctx());
-    let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 4.0), egui::Sense::hover());
-    let share = share.clamp(0.0, 1.0);
-    ui.painter().rect_filled(rect, 2.0, t.color.border);
-    let done = egui::Rect::from_min_size(rect.min, egui::vec2(rect.width() * share, 4.0));
-    ui.painter().rect_filled(done, 2.0, t.color.accent);
-    response.widget_info(|| {
-        let mut info = egui::WidgetInfo::new(egui::WidgetType::ProgressIndicator);
-        info.value = Some(f64::from(share) * 100.0);
-        info
-    });
 }
 
 /// Draw what goes with a preview.
@@ -868,13 +813,6 @@ fn note_field(rows: &mut FormRows<'_>, id: Id, on: &NoteOn, note: &mut String) -
         crate::ui::widgets::name_control(ui, &field, "Note");
         field.changed()
     })
-}
-
-/// Words beside or above a field that say what it is for.
-fn faint(ui: &Ui, words: &str) -> egui::Label {
-    let color = Tokens::get(ui.ctx()).color.text_faint;
-    let font = theme::sans(tokens::FS_0, FontWeight::Regular);
-    egui::Label::new(egui::RichText::new(words).font(font).color(color))
 }
 
 /// The view that the page shows first.

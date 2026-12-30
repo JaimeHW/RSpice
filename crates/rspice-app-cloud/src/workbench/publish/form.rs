@@ -12,6 +12,7 @@ use uuid::Uuid;
 
 use super::list::{List, Selected};
 use crate::services::cloud_account::CloudSessionSnapshot;
+use crate::workbench::window_parts::keep_within;
 
 pub(super) struct Form {
     pub choices: PageChoices,
@@ -348,13 +349,6 @@ impl Form {
         ] {
             keep_within(text, most);
         }
-    }
-}
-
-/// Cut `text` after `most` characters.
-pub(super) fn keep_within(text: &mut String, most: usize) {
-    if let Some((end, _)) = text.char_indices().nth(most) {
-        text.truncate(end);
     }
 }
 

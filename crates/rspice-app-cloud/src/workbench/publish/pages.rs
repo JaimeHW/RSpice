@@ -6,8 +6,7 @@ use std::collections::BTreeSet;
 use egui::{Context, Id, Ui};
 use rspice_cloud_client::contract::MAX_REMOVAL_ANSWER;
 
-use super::form::keep_within;
-use super::window::{SMALL, removal_words, sentence};
+use super::window::removal_words;
 use super::{can_publish, is_signed_in, words};
 use crate::services::cloud_account::{CloudAccountService, CloudSessionPhase};
 use crate::services::publishing::{Answer, Failure, Page, Server};
@@ -22,8 +21,8 @@ use crate::ui::widgets::{
 };
 use crate::workbench::cloud::CloudFeature;
 use crate::workbench::framework::feature::Cx;
+use crate::workbench::window_parts::{WIDE, keep_within, second_sentence, sentence, small};
 
-const WIDE: f32 = 640.0;
 /// The most rows that show at once where nothing says how tall the window may
 /// be.
 const MOST_ROWS: f32 = 16.0;
@@ -364,13 +363,6 @@ fn show_list(ctx: &Context, pages: &mut Pages, account: &mut CloudAccountService
     !matches!(choice, DialogChoice::Primary | DialogChoice::Cancelled)
 }
 
-fn small(title: &str, primary: &str, says: &str) -> Dialog<'static> {
-    Dialog::new(title, primary)
-        .description(says)
-        .size(DialogSize::Confirmation)
-        .width_from_content(SMALL)
-}
-
 fn show_signed_out(ctx: &Context, account: &mut CloudAccountService, waits: bool) -> bool {
     let (words, primary) = match waits {
         true => ("Finish signing in in your browser.", "Cancel sign-in"),
@@ -658,9 +650,7 @@ fn question_window(
     }
     dialog.show(ctx, |ui| {
         sentence(ui, words);
-        ui.add_space(8.0);
-        let dim = Tokens::get(ui.ctx()).color.text_dim;
-        ui.add(egui::Label::new(super::window::plain(COPIES_STAY).color(dim)).wrap());
+        second_sentence(ui, COPIES_STAY);
     })
 }
 

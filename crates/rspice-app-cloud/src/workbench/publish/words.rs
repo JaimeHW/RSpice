@@ -95,18 +95,126 @@ pub(crate) fn when(stamp: &str) -> String {
     }
 }
 
-/// "12 KB of 96 KB" or "0.8 MB of 4.2 MB", as the server counts.
-pub(crate) fn part_of(part: u64, whole: u64) -> String {
-    format!("{} of {}", in_unit(part, whole), in_unit(whole, whole))
+/// The seconds of `stamp` since 1970, to put dates in order.
+pub(crate) fn seconds(stamp: &str) -> f64 {
+    OffsetDateTime::parse(stamp, &Rfc3339).map_or(0.0, |at| at.unix_timestamp() as f64)
 }
 
-/// `bytes` in the unit that `whole` is said in.
-fn in_unit(bytes: u64, whole: u64) -> String {
+/// How a day is said beside the time.
+enum Day {
+    Today,
+    Yesterday,
+    Other,
+}
+
+fn day_of(moment: OffsetDateTime) -> Day {
+    let now = crate::time_compat::checked_unix_time_ms().ok();
+    let today = now
+        .and_then(crate::time_compat::local_date_time)
+        .map(OffsetDateTime::date);
+    match today {
+        Some(today) if moment.date() == today => Day::Today,
+        Some(today) if moment.date().next_day() == Some(today) => Day::Yesterday,
+        _ => Day::Other,
+    }
+}
+
+fn clock(moment: OffsetDateTime) -> String {
+    format!("{:02}:{:02}", moment.hour(), moment.minute())
+}
+
+/// "Today, 14:02", "Yesterday, 18:20" or "27 Dec 2026, 10:14".
+pub(crate) fn moment(stamp: &str) -> String {
+    let Some(at) = local(stamp) else {
+        return stamp.to_owned();
+    };
+    let day = match day_of(at) {
+        Day::Today => "Today".to_owned(),
+        Day::Yesterday => "Yesterday".to_owned(),
+        Day::Other => short_date(stamp),
+    };
+    format!("{day}, {}", clock(at))
+}
+
+/// [`moment`], without the time once it is older than yesterday.
+pub(crate) fn recent_moment(stamp: &str) -> String {
+    match local(stamp).map(day_of) {
+        Some(Day::Today | Day::Yesterday) => moment(stamp),
+        _ => short_date(stamp),
+    }
+}
+
+/// "21 Dec 2026, 09:12", also today.
+pub(crate) fn short_moment(stamp: &str) -> String {
+    match local(stamp) {
+        Some(at) => format!("{}, {}", short_date(stamp), clock(at)),
+        None => stamp.to_owned(),
+    }
+}
+
+/// "21 December 2026, 09:12", also today.
+pub(crate) fn long_moment(stamp: &str) -> String {
+    match local(stamp) {
+        Some(at) => format!("{}, {}", long_date(stamp), clock(at)),
+        None => stamp.to_owned(),
+    }
+}
+
+/// "14:02", "yesterday" or "27 Dec 2026", for a line with little room.
+pub(crate) fn short_when(stamp: &str) -> String {
+    let Some(at) = local(stamp) else {
+        return stamp.to_owned();
+    };
+    match day_of(at) {
+        Day::Today => clock(at),
+        Day::Yesterday => "yesterday".to_owned(),
+        Day::Other => short_date(stamp),
+    }
+}
+
+/// "12 KB of 96 KB", "0.8 MB of 4.2 MB" or "1.2 GB of 1.9 GB", as the server
+/// counts.
+pub(crate) fn part_of(part: u64, whole: u64) -> String {
+    format!("{} of {}", in_unit(part, whole), size(whole))
+}
+
+/// "96 KB", "214 MB" or "1.9 GB", as the server counts.
+pub(crate) fn size(bytes: u64) -> String {
+    in_unit(bytes, bytes)
+}
+
+/// `bytes` in the unit that `whole` is said in, or in its own when it is so
+/// much less that nothing would be left of it.
+pub(crate) fn in_unit(bytes: u64, whole: u64) -> String {
+    const GIGABYTES: u64 = 999_500_000;
     let (kilobytes, megabytes) = (bytes as f64 / 1e3, bytes as f64 / 1e6);
     match whole {
         ..950_000 => format!("{:.0} KB", kilobytes.ceil()),
         950_000..10_000_000 => format!("{megabytes:.1} MB"),
-        _ => format!("{megabytes:.0} MB"),
+        10_000_000..GIGABYTES => format!("{megabytes:.0} MB"),
+        GIGABYTES.. if bytes < 50_000_000 => size(bytes),
+        _ => {
+            let gigabytes = (bytes as f64 / 1e8).round() / 10.0;
+            match gigabytes >= 10.0 && gigabytes.fract() == 0.0 {
+                true => format!("{gigabytes:.0} GB"),
+                false => format!("{gigabytes:.1} GB"),
+            }
+        }
+    }
+}
+
+/// What is needed and what is free, which is less, so that the two do not
+/// read the same.
+pub(crate) fn needs_and_free(needs: u64, free: u64, whole: u64) -> (String, String) {
+    let (said, left) = (size(needs), in_unit(free, whole));
+    if said != left {
+        return (said, left);
+    }
+    let megabytes = |bytes: u64| format!("{} MB", bytes / 1_000_000);
+    let kilobytes = |bytes: u64| format!("{} KB", bytes / 1_000);
+    match needs / 1_000_000 == free / 1_000_000 {
+        true => (kilobytes(needs), kilobytes(free)),
+        false => (megabytes(needs), megabytes(free)),
     }
 }
 

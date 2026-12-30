@@ -4,7 +4,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use egui::{Context, Id};
 
-use super::window::{Bar, SMALL};
 use super::{share, words};
 use crate::services::cloud_account::CloudAccountService;
 use crate::services::publishing::Answer;
@@ -15,6 +14,7 @@ use crate::ui::widgets::{Dialog, DialogChoice, DialogHintTone, DialogInitialFocu
 use crate::workbench::cloud::CloudFeature;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::framework::requests::OpenSharedProject;
+use crate::workbench::window_parts::{Bar, SMALL};
 
 /// What the window keeps while it is open.
 #[derive(Default)]

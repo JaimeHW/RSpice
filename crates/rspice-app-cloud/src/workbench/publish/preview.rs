@@ -24,8 +24,8 @@ pub(super) fn show(
     leaves_out: Option<&Trouble>,
     publish: (&str, bool),
 ) -> Chosen {
-    use super::window::{SMALL, sentence};
     use crate::ui::widgets::{Dialog, DialogChoice, DialogSize};
+    use crate::workbench::window_parts::{SMALL, sentence};
 
     if !preview.is_open() {
         return Chosen::Back;
@@ -65,9 +65,9 @@ pub(super) fn show(
     leaves_out: Option<&Trouble>,
     publish: (&str, bool),
 ) -> Chosen {
-    use super::window::plain;
     use crate::ui::tokens::Tokens;
     use crate::ui::widgets::Button;
+    use crate::workbench::window_parts::plain;
 
     const BAR: f32 = 44.0;
     if !preview.is_open() {

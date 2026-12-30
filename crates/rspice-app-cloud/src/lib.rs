@@ -96,6 +96,7 @@ pub mod workbench {
 
         pub mod cloud;
     }
+    pub(crate) mod window_parts;
 }
 
 #[cfg(test)]
