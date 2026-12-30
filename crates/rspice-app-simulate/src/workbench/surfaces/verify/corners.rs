@@ -29,7 +29,7 @@ use super::verdict::{Verdict, VerdictCell};
 use super::*;
 use crate::ui::widgets::table::{
     Cell, Column, ContextRequest, CopiedOnly, DataTable, RowKey, Selection, SortKey, Span,
-    TableState, TextRun,
+    TableState, TextRun, fitted_standard_width,
 };
 use crate::workbench::framework::command_registry::ids;
 use crate::workbench::framework::requests::{SetFamilyFilter, ShowSweepOutput};
@@ -1348,18 +1348,6 @@ pub(super) fn corners(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     }
 }
 
-/// The width a value column needs for its head.
-fn value_column_width(ui: &Ui, head: &str) -> f32 {
-    let t = Tokens::get(ui.ctx());
-    let font = theme::sans(tokens::FS_0, FontWeight::Medium);
-    let measured = ui
-        .painter()
-        .layout_no_wrap(head.to_owned(), font, t.color.text)
-        .size()
-        .x;
-    (measured + 24.0).max(VALUE_COLUMN_MIN_W)
-}
-
 /// Specifications down, points across.
 fn specifications_table(
     ui: &mut Ui,
@@ -1373,7 +1361,8 @@ fn specifications_table(
         Column::number("Limit", 112.0),
     ];
     columns.extend(sheet.points.iter().zip(&heads.heads).map(|(point, head)| {
-        Column::number(head, value_column_width(ui, head)).tooltip(point_detail(point))
+        let width = fitted_standard_width(ui, head, []).max(VALUE_COLUMN_MIN_W);
+        Column::number(head, width).tooltip(point_detail(point))
     }));
     let keys = rows
         .iter()
@@ -1397,6 +1386,7 @@ fn specifications_table(
         .bands(&heads.bands)
         .cell_selection()
         .max_height(ui.available_height())
+        .standard_rows()
         .copy_selection(copy)
         .copied_only(CopiedOnly {
             after: LEADING - 1,
