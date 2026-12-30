@@ -67,24 +67,34 @@ pub(super) fn page(
             judged(&mut child, *spread, rows, &tally, table, &mut asked);
         }
         Outputs::Measured(rows) => {
+            let swept = rows.iter().any(|line| line.max.is_some());
             let cells = rows
                 .iter()
-                .map(|line| [Cell::text(&line.output), Cell::number(&line.value)])
+                .map(|line| {
+                    let mut cells = vec![Cell::text(&line.output), Cell::number(&line.value)];
+                    if swept {
+                        cells.push(Cell::number(line.max.as_ref().unwrap_or(&line.value)));
+                    }
+                    cells
+                })
                 .collect::<Vec<_>>();
+            let heads: &[&str] = if swept { &["Min", "Max"] } else { &["Value"] };
             let fitted = |index: usize, head: &str| {
                 fitted_standard_width(&child, head, cells.iter().map(|row| &row[index]))
             };
-            let columns = [
-                Column::name("Output", fitted(0, "Output")).unsortable(),
-                Column::number("Value", fitted(1, "Value")).unsortable(),
-            ];
+            let output = Column::name("Output", fitted(0, "Output")).unsortable();
+            let figures = heads
+                .iter()
+                .enumerate()
+                .map(|(index, head)| Column::number(*head, fitted(index + 1, head)).unsortable());
+            let columns = std::iter::once(output).chain(figures).collect::<Vec<_>>();
             let height = child.available_height().max(1.0);
             let response = DataTable::new(TABLE, &columns, rows.len())
                 .state(table)
                 .standard_rows()
                 .row_height(property_row_height(&child))
                 .max_height(height)
-                .show(&mut child, |row| cells[row].to_vec());
+                .show(&mut child, |row| cells[row].clone());
             asked.rows(&response, |row| {
                 rows.get(row).map(|line| line.action.clone())
             });
@@ -96,10 +106,10 @@ pub(super) fn page(
             run,
             &mut asked,
         ),
-        Outputs::Unmeasured(verify) => empty(
+        Outputs::Unmeasured(said, verify) => empty(
             &mut child,
             (WorkbenchIcon::Verify, "Nothing measured"),
-            "The latest run measured nothing. Outputs are added on Verify's Specifications page.",
+            said,
             verify,
             &mut asked,
         ),

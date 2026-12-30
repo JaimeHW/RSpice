@@ -336,6 +336,72 @@ fn measurements_without_limits_state_their_values_only() {
     assert!(rows.iter().all(|row| !row.value.is_empty()), "{rows:?}");
 }
 
+/// Where Results has an earlier run selected the page says whose the values
+/// are, also of a run that measured nothing. What several points measured is
+/// one row for each output, with its least and greatest value.
+#[test]
+fn measurements_say_which_run_they_are_from_and_each_output_once() {
+    use rspice_app_state::state::{
+        AnalysisResult, AnalysisType, SimulationRunLifecycle, SimulationRunProvenance,
+    };
+
+    let mut app = RSpiceApp::test_instance();
+    let run_with = |app: &mut RSpiceApp, points: &[f64]| {
+        let run = app.state.model.simulation.start_run();
+        run.lifecycle = SimulationRunLifecycle::Completed;
+        run.success = true;
+        for (index, value) in points.iter().enumerate() {
+            let gain = rspice_core::MeasureResult::success("gain", *value);
+            run.analyses.push(
+                AnalysisResult::new(index as u64 + 1, AnalysisType::DcOp, "op")
+                    .with_measurements(vec![gain]),
+            );
+        }
+        run.restore_provenance(SimulationRunProvenance::LegacyUnattributed)
+            .expect("seal run");
+        run.id
+    };
+    let unmeasured = run_with(&mut app, &[]);
+    let swept = run_with(&mut app, &[4.0, 2.0, 3.0]);
+    let latest = run_with(&mut app, &[5.0]);
+
+    let shown = snapshot_of(&mut app);
+    assert_eq!(shown.note, None);
+    let Outputs::Measured(rows) = &shown.outputs else {
+        panic!("Run {latest} measured: {:?}", shown.outputs);
+    };
+    assert_eq!((rows[0].value.as_str(), &rows[0].max), ("5", &None));
+
+    assert!(app.state.model.simulation.select_run(1));
+    let shown = snapshot_of(&mut app);
+    assert_eq!(
+        shown.note,
+        Some(format!(
+            "Measured by Run {swept}, the run selected in Results"
+        ))
+    );
+    let Outputs::Measured(rows) = &shown.outputs else {
+        panic!("Run {swept} measured: {:?}", shown.outputs);
+    };
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(
+        (rows[0].value.as_str(), rows[0].max.as_deref()),
+        ("2", Some("4"))
+    );
+
+    assert!(app.state.model.simulation.select_run(2));
+    let shown = snapshot_of(&mut app);
+    let Outputs::Unmeasured(said, _) = &shown.outputs else {
+        panic!("Run {unmeasured} measured nothing: {:?}", shown.outputs);
+    };
+    assert!(
+        said.starts_with(&format!(
+            "Run {unmeasured}, the run selected in Results, measured nothing."
+        )),
+        "{said}"
+    );
+}
+
 /// A measurement reads in its own unit, spelled as Verify spells a value:
 /// four significant digits behind an engineering prefix.
 #[test]

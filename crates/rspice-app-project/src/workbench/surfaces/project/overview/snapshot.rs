@@ -130,7 +130,10 @@ pub struct SpecificationLine {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MeasurementLine {
     pub output: String,
+    /// The one value of a run of one point, or the least of a run of several.
     pub value: String,
+    /// The greatest value across the run's points or trials.
+    pub max: Option<String>,
     pub action: Action,
 }
 
@@ -148,8 +151,9 @@ pub enum Outputs {
     Measured(Vec<MeasurementLine>),
     /// No run yet: what a run does, and what runs one.
     NoRun(String, Action),
-    /// A run that measured nothing: where outputs are added.
-    Unmeasured(Action),
+    /// A run that measured nothing: which it is and where outputs are added,
+    /// and what leads there.
+    Unmeasured(String, Action),
 }
 
 impl Outputs {
@@ -587,8 +591,47 @@ fn worst_head(run: Option<&SimulationRun>) -> &'static str {
     }
 }
 
-/// The latest run's outputs: Verify's verdicts where the plan sets limits,
-/// else what the run measured; and what the reader has to know first.
+/// What `run` measured, a name once however many points or trials measured
+/// it: then its least and greatest value. As the console spells them, each
+/// taking `action`.
+fn measured(run: &SimulationRun, action: &Action) -> Vec<MeasurementLine> {
+    let mut named: Vec<(&str, Vec<_>)> = Vec::new();
+    for measurement in run.analyses.iter().flat_map(|run| &run.measurements) {
+        match named.iter_mut().find(|(name, _)| *name == measurement.name) {
+            Some((_, points)) => points.push(measurement),
+            None => named.push((&measurement.name, vec![measurement])),
+        }
+    }
+    let spelled = |measurement| {
+        rspice_app_workbench::workbench::docks::console::measurement_table_row(
+            measurement,
+            "",
+            None,
+        )
+        .value
+    };
+    named
+        .into_iter()
+        .map(|(name, mut points)| {
+            // A point that measured nothing has no place in the spread.
+            points.sort_by(|left, right| match (left.value, right.value) {
+                (Some(left), Some(right)) => left.total_cmp(&right),
+                (left, right) => right.is_some().cmp(&left.is_some()),
+            });
+            let read = points.iter().filter(|point| point.value.is_some()).count();
+            MeasurementLine {
+                output: name.to_owned(),
+                value: spelled(points[0]),
+                max: (points.len() > 1).then(|| spelled(points[read.saturating_sub(1)])),
+                action: action.clone(),
+            }
+        })
+        .collect()
+}
+
+/// The latest run's outputs, or those of the run selected in Results:
+/// Verify's verdicts where the plan sets limits, else what the run measured;
+/// and what the reader has to know first.
 /// `deck` is the deck a deck-driven project runs, where its text is at hand.
 fn outputs(
     cx: &Cx<'_, ProjectFeature>,
@@ -601,13 +644,14 @@ fn outputs(
         .verification_sheet()
         .filter(|sheet| !sheet.rows.is_empty());
     let judged_run = model.simulation.active_run();
+    let earlier_run = judged_run
+        .filter(|_| model.simulation.active_run_index() != Some(0))
+        .map(|run| format!("Run {}, the run selected in Results", run.id));
     if let Some(sheet) = sheet {
-        let note = if !sheet.is_judged() {
-            sheet.refusal().map(str::to_owned)
-        } else if model.simulation.active_run_index() != Some(0) {
-            judged_run.map(|run| format!("Judged on Run {}, the run Results has selected", run.id))
+        let note = if sheet.is_judged() {
+            earlier_run.map(|run| format!("Judged on {run}"))
         } else {
-            None
+            sheet.refusal().map(str::to_owned)
         };
         let rows = sheet
             .rows
@@ -674,27 +718,15 @@ fn outputs(
     };
     // A plan that sets no limit: the run's measurements, as the console
     // spells them, each opening Verify, where a limit is added.
-    let measured = run
-        .analyses
-        .iter()
-        .flat_map(|analysis| &analysis.measurements)
-        .map(|measurement| MeasurementLine {
-            output: measurement.name.clone(),
-            value: rspice_app_workbench::workbench::docks::console::measurement_table_row(
-                measurement,
-                "",
-                None,
-            )
-            .value,
-            action: open_verify.clone(),
-        })
-        .collect::<Vec<_>>();
-    let outputs = if measured.is_empty() {
-        Outputs::Unmeasured(open_verify)
-    } else {
-        Outputs::Measured(measured)
-    };
-    (None, outputs)
+    let measured = measured(run, &open_verify);
+    if measured.is_empty() {
+        let run = earlier_run.map_or_else(|| "The latest run".to_owned(), |run| format!("{run},"));
+        let said =
+            format!("{run} measured nothing. Outputs are added on Verify's Specifications page.");
+        return (None, Outputs::Unmeasured(said, open_verify));
+    }
+    let note = earlier_run.map(|run| format!("Measured by {run}"));
+    (note, Outputs::Measured(measured))
 }
 
 /// What the project's deck says of itself: the files its include lines name,
