@@ -55,7 +55,7 @@ impl DevModeBuffer {
     fn new(byte_len: usize) -> Result<Self, HardcopyPrintError> {
         if byte_len < size_of::<DEVMODEW>() || byte_len > MAX_DEVMODE_BYTES {
             return Err(HardcopyPrintError::InvalidCapabilitySnapshot(format!(
-                "driver returned invalid DEVMODE size {byte_len}"
+                "its driver gives settings of {byte_len} bytes"
             )));
         }
         let words = byte_len.div_ceil(size_of::<usize>());
@@ -397,7 +397,7 @@ fn default_devmode(
     let declared = usize::from(header.dmSize) + usize::from(header.dmDriverExtra);
     if (header.dmSize as usize) < size_of::<DEVMODEW>() || declared > buffer.byte_len {
         return Err(HardcopyPrintError::InvalidCapabilitySnapshot(
-            "printer driver returned an inconsistent DEVMODE header".to_owned(),
+            "its driver gives settings that contradict themselves".to_owned(),
         ));
     }
     Ok(buffer)
@@ -461,7 +461,7 @@ fn paper_capabilities(
     let sizes = capability_i32_pairs(device, port, DC_PAPERSIZE, devmode, count)?;
     if ids.len() != names.len() || ids.len() != sizes.len() {
         return Err(HardcopyPrintError::InvalidCapabilitySnapshot(
-            "printer paper capability arrays disagree in length".to_owned(),
+            "its driver names more papers than it gives sizes for".to_owned(),
         ));
     }
     ids.into_iter()
@@ -493,7 +493,7 @@ fn tray_capabilities(
     let names = capability_fixed_wide(device, port, DC_BINNAMES, devmode, count, 24)?;
     if ids.len() != names.len() {
         return Err(HardcopyPrintError::InvalidCapabilitySnapshot(
-            "printer tray capability arrays disagree in length".to_owned(),
+            "its driver names more trays than it has numbers for".to_owned(),
         ));
     }
     ids.into_iter()
@@ -580,7 +580,7 @@ fn capability_count(
     let count = count as usize;
     if count > MAX_CAPABILITIES_PER_DEVICE {
         return Err(HardcopyPrintError::InvalidCapabilitySnapshot(
-            "printer capability count exceeds the supported limit".to_owned(),
+            "it lists more papers, trays or resolutions than a printer can have".to_owned(),
         ));
     }
     Ok(count)

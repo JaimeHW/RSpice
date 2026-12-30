@@ -7,6 +7,7 @@ use rspice_app_hardcopy::workbench::app::dialogs::hardcopy::HardcopyWorkflow;
 use rspice_app_hardcopy::workbench::app::dialogs::hardcopy::publish::active_retained_source_selection;
 use rspice_app_hardcopy::workbench::app::dialogs::hardcopy::publish::*;
 use rspice_app_hardcopy::workbench::app::dialogs::hardcopy::render_hardcopy_dialog;
+use rspice_app_hardcopy::workbench::app::dialogs::hardcopy::wording::DialogError;
 use rspice_app_hardcopy::workbench::hardcopy_adapters::sources::ResolvedHardcopyDocument;
 use rspice_app_state::product::ContentDigest;
 use rspice_hardcopy::render::HardcopySceneMetadata;
@@ -173,7 +174,7 @@ fn app_state_clone_drops_runtime_hardcopy_authority_and_payloads() {
         .unwrap(),
     );
     app.state.hardcopy.hardcopy.busy = true;
-    app.state.hardcopy.hardcopy.error = Some("test error".to_owned());
+    app.state.hardcopy.hardcopy.error = Some(DialogError::printer("test error"));
 
     let cloned = app.state.clone();
     let hardcopy = &cloned.hardcopy.hardcopy;
@@ -486,7 +487,8 @@ fn a_hardcopy_that_fails_after_its_dialog_closed_is_reported() {
     let mut app = RSpiceApp::test_instance();
     conclude_native_finalization(
         &mut hardcopy_parts(&mut app),
-        Err("Hardcopy export was cancelled before it was written.".to_owned()),
+        HardcopyWorkflow::Export,
+        JobEnd::Cancelled,
         true,
     );
     app.state.drain_notices(&ctx);
@@ -495,7 +497,8 @@ fn a_hardcopy_that_fails_after_its_dialog_closed_is_reported() {
     app.state.hardcopy.hardcopy.open = true;
     conclude_native_finalization(
         &mut hardcopy_parts(&mut app),
-        Err("The disk is full.".to_owned()),
+        HardcopyWorkflow::Export,
+        JobEnd::Failed("The disk is full.".to_owned()),
         false,
     );
     app.state.drain_notices(&ctx);
@@ -508,13 +511,14 @@ fn a_hardcopy_that_fails_after_its_dialog_closed_is_reported() {
     app.state.hardcopy.hardcopy.close();
     conclude_native_finalization(
         &mut hardcopy_parts(&mut app),
-        Err("The disk is full.".to_owned()),
+        HardcopyWorkflow::Export,
+        JobEnd::Failed("The disk is full.".to_owned()),
         false,
     );
     app.state.drain_notices(&ctx);
     let activity = app.state.workbench.toasts.queued();
     assert_eq!(activity.len(), 1);
-    assert_eq!(activity[0].title(), "Hardcopy failed");
+    assert_eq!(activity[0].title(), "Not exported");
     assert_eq!(activity[0].message(), "The disk is full.");
 
     // A dialog opened since is another job's: it keeps its own state.
@@ -522,7 +526,8 @@ fn a_hardcopy_that_fails_after_its_dialog_closed_is_reported() {
     app.state.hardcopy.hardcopy.busy = true;
     conclude_native_finalization(
         &mut hardcopy_parts(&mut app),
-        Err("The disk is full.".to_owned()),
+        HardcopyWorkflow::Export,
+        JobEnd::Failed("The disk is full.".to_owned()),
         true,
     );
     assert!(app.state.hardcopy.hardcopy.busy);

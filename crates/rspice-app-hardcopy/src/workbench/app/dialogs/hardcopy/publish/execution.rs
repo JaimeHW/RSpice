@@ -14,7 +14,7 @@ pub(super) fn start_browser_publication(
     destination: BrowserPublicationDestination,
 ) -> Result<(), String> {
     if PUBLICATION.with(|active| active.borrow().is_some()) || super::super::worker::is_active() {
-        return Err("A browser hardcopy operation is already active.".to_owned());
+        return Err(wording::STILL_RUNNING.to_owned());
     }
     let package_multi_part = matches!(
         &destination,
@@ -81,10 +81,7 @@ pub(in crate::workbench::app::dialogs::hardcopy) fn poll_publication(
     {
         parts.dialog.busy = false;
         if parts.dialog.open {
-            parts.dialog.error = Some(
-                "The hardcopy source or plan changed before browser publication completed."
-                    .to_owned(),
-            );
+            parts.dialog.error = Some(DialogError::output(wording::CHANGED_MEANWHILE));
         }
         return;
     }
@@ -94,7 +91,9 @@ pub(in crate::workbench::app::dialogs::hardcopy) fn poll_publication(
         Ok(buffers) => buffers,
         Err(error) => {
             parts.dialog.busy = false;
-            parts.dialog.error = Some(record_render_failure(parts, &plan, error));
+            parts.dialog.error = Some(DialogError::output(record_render_failure(
+                parts, &plan, error,
+            )));
             return;
         }
     };
@@ -112,8 +111,8 @@ pub(in crate::workbench::app::dialogs::hardcopy) fn poll_publication(
                 retain_hardcopy_receipt(parts, receipt)?;
                 let pages = rendered.page_count();
                 Ok(format!(
-                    "Browser print handoff accepted for {pages} page{}; confirm the browser print dialog.",
-                    if pages == 1 { "" } else { "s" }
+                    "Opened {} for printing. Print from the browser's own print dialog.",
+                    wording::pages(pages as usize)
                 ))
             })
         })(),
@@ -133,11 +132,7 @@ pub(in crate::workbench::app::dialogs::hardcopy) fn poll_publication(
                             .export_io
                             .write_bytes_file_observed(&destination, &bytes, media_type)
                             .map_err(|error| {
-                                record_export_failure(
-                                    parts,
-                                    &plan,
-                                    format!("Could not publish hardcopy: {error}"),
-                                )
+                                record_export_failure(parts, &plan, error.to_string())
                             })?;
                         let receipt = HardcopyReceipt::record(
                             &plan,
@@ -164,11 +159,7 @@ pub(in crate::workbench::app::dialogs::hardcopy) fn poll_publication(
                                 .export_io
                                 .write_bytes_file_observed(&destination, &bytes, media_type)
                                 .map_err(|error| {
-                                    record_export_failure(
-                                        parts,
-                                        &plan,
-                                        format!("Could not publish hardcopy: {error}"),
-                                    )
+                                    record_export_failure(parts, &plan, error.to_string())
                                 })?;
                             let receipt = HardcopyReceipt::record(
                                 &plan,
@@ -199,7 +190,7 @@ pub(in crate::workbench::app::dialogs::hardcopy) fn poll_publication(
             parts.dialog.close();
         }
         Err(error) => {
-            parts.dialog.error = Some(error);
+            parts.dialog.error = Some(DialogError::output(error));
         }
     }
 }
@@ -211,7 +202,7 @@ fn decode_browser_publication(
     mut buffers: Vec<Vec<u8>>,
 ) -> Result<RenderedHardcopyPublication, String> {
     if buffers.len() < 2 {
-        return Err("Browser publication returned no artifact payload.".to_owned());
+        return Err(wording::own_error("the drawn pages came back empty"));
     }
     let manifest = buffers.remove(0);
     RenderedHardcopyPublication::from_worker_transfer(plan, source, &manifest, buffers)
@@ -226,7 +217,7 @@ pub(super) fn start_native_publication(
     publication: PendingNativePublication,
 ) -> Result<(), String> {
     if PUBLICATION.with(|active| active.borrow().is_some()) || waits_for_a_cancelled_job() {
-        return Err("A print or export is already being prepared.".to_owned());
+        return Err(wording::STILL_RUNNING.to_owned());
     }
     if a_job_is_stopping() {
         WAITING_PUBLICATION.with(|waiting| *waiting.borrow_mut() = Some(publication));
@@ -275,7 +266,7 @@ fn start_waiting_publication(parts: &mut HardcopyParts<'_>) {
         && let Err(error) = start_native_publication(parts, publication)
     {
         parts.dialog.busy = false;
-        parts.dialog.error = Some(error);
+        parts.dialog.error = Some(DialogError::output(error));
     }
 }
 
@@ -320,9 +311,7 @@ pub(in crate::workbench::app::dialogs::hardcopy) fn poll_publication(
     {
         parts.dialog.busy = false;
         if parts.dialog.open {
-            parts.dialog.error = Some(
-                "The hardcopy source or plan changed before native rendering completed.".to_owned(),
-            );
+            parts.dialog.error = Some(DialogError::output(wording::CHANGED_MEANWHILE));
         }
         return;
     }
@@ -332,7 +321,7 @@ pub(in crate::workbench::app::dialogs::hardcopy) fn poll_publication(
         Ok(completion) if completion.ticket != publication.ticket => Err(record_render_failure(
             parts,
             &plan,
-            "Native hardcopy rendering returned a stale completion ticket.".to_owned(),
+            wording::own_error("the drawn pages belong to another print or export"),
         )),
         Ok(completion) => match (publication.destination, completion.payload) {
             (
@@ -389,7 +378,7 @@ pub(in crate::workbench::app::dialogs::hardcopy) fn poll_publication(
             _ => Err(record_render_failure(
                 parts,
                 &plan,
-                "Native hardcopy rendering returned the wrong payload type.".to_owned(),
+                wording::own_error("the drawn pages are of another kind than was asked for"),
             )),
         },
     };
@@ -404,12 +393,9 @@ pub(in crate::workbench::app::dialogs::hardcopy) fn poll_publication(
                 Ok(ticket) => ticket,
                 Err(error) => {
                     parts.dialog.busy = false;
-                    parts.dialog.error = Some(record_native_finalization_failure(
-                        parts,
-                        &plan,
-                        &destination,
-                        error,
-                    ));
+                    let reason =
+                        record_native_finalization_failure(parts, &plan, &destination, error);
+                    parts.dialog.error = Some(DialogError::output(reason));
                     return;
                 }
             };
@@ -425,7 +411,7 @@ pub(in crate::workbench::app::dialogs::hardcopy) fn poll_publication(
         }
         Err(error) => {
             parts.dialog.busy = false;
-            parts.dialog.error = Some(error);
+            parts.dialog.error = Some(DialogError::output(error));
         }
     }
 }

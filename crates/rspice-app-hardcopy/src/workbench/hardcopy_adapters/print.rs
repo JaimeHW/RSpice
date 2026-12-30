@@ -116,7 +116,7 @@ impl PrinterPaperCapability {
         let display_name = checked_text("paper name", display_name.into())?;
         if platform_id <= 0 || width_um == 0 || height_um == 0 {
             return Err(HardcopyPrintError::InvalidCapabilitySnapshot(
-                "printer paper identity and dimensions must be positive".to_owned(),
+                "it lists a paper without a size".to_owned(),
             ));
         }
         let (portrait_width_um, portrait_height_um) = if width_um <= height_um {
@@ -140,7 +140,7 @@ impl PrinterPaperCapability {
             || edges.top.saturating_add(edges.bottom) >= self.portrait_height_um
         {
             return Err(HardcopyPrintError::InvalidCapabilitySnapshot(
-                "a paper's unprintable margins must leave a printable area".to_owned(),
+                "it lists a paper it cannot print on".to_owned(),
             ));
         }
         self.unprintable_um = Some(edges);
@@ -183,7 +183,7 @@ impl PrinterTrayCapability {
     ) -> Result<Self, HardcopyPrintError> {
         if platform_id <= 0 {
             return Err(HardcopyPrintError::InvalidCapabilitySnapshot(
-                "printer tray identity must be positive".to_owned(),
+                "it lists a tray without a number".to_owned(),
             ));
         }
         Ok(Self {
@@ -213,7 +213,7 @@ impl PrinterResolutionCapability {
     pub fn try_new(horizontal_dpi: u16, vertical_dpi: u16) -> Result<Self, HardcopyPrintError> {
         if !(72..=9_600).contains(&horizontal_dpi) || !(72..=9_600).contains(&vertical_dpi) {
             return Err(HardcopyPrintError::InvalidCapabilitySnapshot(format!(
-                "printer resolution {horizontal_dpi}x{vertical_dpi} DPI is outside 72..=9600"
+                "it lists a resolution of {horizontal_dpi} by {vertical_dpi} DPI, outside 72 to 9600 DPI"
             )));
         }
         Ok(Self {
@@ -356,7 +356,7 @@ impl PrinterCapabilitySnapshot {
         let mut duplex_modes = descriptor.duplex_modes;
         if papers.is_empty() || resolutions.is_empty() {
             return Err(HardcopyPrintError::InvalidCapabilitySnapshot(
-                "printer must report at least one paper and one resolution".to_owned(),
+                "it lists no paper or no resolution".to_owned(),
             ));
         }
         if papers.len() > MAX_CAPABILITIES_PER_DEVICE
@@ -364,12 +364,12 @@ impl PrinterCapabilitySnapshot {
             || resolutions.len() > MAX_CAPABILITIES_PER_DEVICE
         {
             return Err(HardcopyPrintError::InvalidCapabilitySnapshot(
-                "printer capability count exceeds the supported limit".to_owned(),
+                "it lists more papers, trays or resolutions than a printer can have".to_owned(),
             ));
         }
         if !(1..=999).contains(&descriptor.maximum_copies) {
             return Err(HardcopyPrintError::InvalidCapabilitySnapshot(
-                "maximum copies must be in 1..=999".to_owned(),
+                "it states no number of copies from 1 to 999".to_owned(),
             ));
         }
         papers.sort_by(|left, right| {
@@ -567,6 +567,11 @@ impl PrinterDiscoveryReport {
     pub fn printers(&self) -> &[PrinterCatalogEntry] {
         &self.printers
     }
+
+    /// The printers that could not be read, with why.
+    pub(crate) fn failures(&self) -> &[PrinterDiscoveryFailure] {
+        &self.failures
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -671,41 +676,45 @@ pub enum HardcopyPrintError {
     #[error("printing is not available: {}", platform_unavailable_text(.0))]
     #[cfg_attr(target_os = "windows", allow(dead_code))]
     PlatformUnavailable(HardcopyPlatformUnavailableReason),
-    #[error("invalid printer capability snapshot: {0}")]
+    #[error("the printer cannot be used: {0}")]
     InvalidCapabilitySnapshot(String),
-    #[error("hardcopy plan is not a native system-printer plan")]
+    #[error("the pages were not prepared for a printer")]
     NativePrinterPlanRequired,
-    #[error("hardcopy plan is not a browser print-document plan")]
+    #[error("the pages were not prepared for the browser")]
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     BrowserPrintPlanRequired,
-    #[error("printer capability snapshot belongs to {observed}, expected {expected}")]
+    #[error("the pages were prepared for the printer {expected}, not for {observed}")]
     PrinterIdentityMismatch { expected: String, observed: String },
-    #[error("printer capabilities changed after the print plan was prepared")]
+    #[error(
+        "the printer's settings changed after the pages were prepared; check the preview and try again"
+    )]
     PrinterCapabilitiesChanged,
-    #[error("printer does not support the planned paper dimensions")]
+    #[error("the printer has no paper of this size")]
     UnsupportedPaper,
     #[error("a printer takes one paper size per job, and these sheets differ in size")]
     MixedAuthoredMediaUnsupported,
-    #[error("selected printer paper '{0}' is invalid or unavailable")]
+    #[error("the printer no longer has the chosen paper ({0})")]
     UnsupportedPaperIdentity(String),
-    #[error("printer does not support the planned media source: {0}")]
+    #[error("the printer cannot take its paper from this source: {0}")]
     UnsupportedMediaSource(String),
-    #[error("printer does not support the planned {0} DPI resolution")]
+    #[error("the printer does not print at {0} DPI")]
     UnsupportedResolution(u16),
-    #[error("printer does not support the planned {} printing", duplex_mode_text(.0))]
+    #[error("the printer does not do {} printing", duplex_mode_text(.0))]
     UnsupportedDuplex(DuplexMode),
-    #[error("printer supports at most {supported} copies, but the plan requires {requested}")]
+    #[error(
+        "the printer makes at most {supported} copies at a time, and {requested} are asked for"
+    )]
     UnsupportedCopyCount { requested: u16, supported: u16 },
-    #[error("printer does not support collation")]
+    #[error("the printer does not collate copies")]
     UnsupportedCollation,
-    #[error("rendered printer output does not match the print plan: {0}")]
+    #[error("the drawn pages do not match the print settings: {0}")]
     PrinterPublicationMismatch(String),
-    #[error("browser print document does not match the print plan: {0}")]
+    #[error("the drawn pages do not match the print settings: {0}")]
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     BrowserPublicationMismatch(String),
-    #[error("{operation} failed with Windows error {code}")]
+    #[error("Windows answered with error {code} ({operation})")]
     Windows { operation: &'static str, code: u32 },
-    #[error("CUPS failed while {operation}: {message}")]
+    #[error("the printing system failed while {operation}: {message}")]
     #[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
     Cups {
         operation: &'static str,
@@ -713,24 +722,24 @@ pub enum HardcopyPrintError {
     },
     #[error("page {page} could not be rendered: {message}")]
     PageNotRendered { page: u32, message: String },
-    #[error("printer driver rejected {operation}")]
+    #[error("the printer's driver refused a request ({operation})")]
     DriverRejected { operation: &'static str },
-    #[error("printer driver reported invalid physical or printable raster geometry: {0}")]
+    #[error("the printer's driver gives a page that cannot be right: {0}")]
     InvalidDriverGeometry(String),
-    #[error("spool operation failed ({original}); abort cleanup also failed ({cleanup})")]
+    #[error("{original}; the job could not be taken out of the queue either: {cleanup}")]
     SpoolCleanupFailed { original: String, cleanup: String },
-    #[error("browser rejected {operation}: {message}")]
+    #[error("the browser refused {operation}: {message}")]
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     Browser {
         operation: &'static str,
         message: String,
     },
-    #[error("desktop print handoff failed while {operation}: {message}")]
+    #[error("the pages could not be opened in the web browser while {operation}: {message}")]
     DesktopHandoff {
         operation: &'static str,
         message: String,
     },
-    #[error("could not verify the printer capabilities: {0}")]
+    #[error("the printer's settings could not be compared: {0}")]
     Digest(String),
 }
 
@@ -738,7 +747,7 @@ pub enum HardcopyPrintError {
 /// platform boundary. `pages_completed` counts only pages for which GDI
 /// accepted `EndPage`; the current page is never guessed as complete.
 #[derive(Debug, thiserror::Error, Clone, PartialEq, Eq)]
-#[error("{error} after {pages_completed} completed page(s)")]
+#[error("{error}")]
 pub struct HardcopySpoolFailure {
     error: HardcopyPrintError,
     pages_completed: u32,
@@ -993,7 +1002,7 @@ fn checked_text(field: &'static str, value: String) -> Result<String, HardcopyPr
             .any(|character| character == '\0' || (character.is_control() && character != '\t'))
     {
         Err(HardcopyPrintError::InvalidCapabilitySnapshot(format!(
-            "{field} is empty, untrimmed, contains control characters, or is too long"
+            "its {field} is empty, too long or not text"
         )))
     } else {
         Ok(value)
@@ -1249,7 +1258,7 @@ fn handoff_desktop_print_document_with(
     }
     directory_builder
         .create(&directory)
-        .map_err(|error| desktop_io_error("creating a private print handoff directory", error))?;
+        .map_err(|error| desktop_io_error("making a folder for them", error))?;
     let document = directory.join("document.html");
     let result = (|| {
         let mut options = std::fs::OpenOptions::new();
@@ -1296,23 +1305,19 @@ fn validate_print_document_publication<'a>(
         || publication.page_count() != plan.pagination().pages().len() as u32
     {
         return Err(HardcopyPrintError::BrowserPublicationMismatch(
-            "format or page count differs from the plan".to_owned(),
+            "the format or the number of pages".to_owned(),
         ));
     }
     let part = publication.single_part().ok_or_else(|| {
-        HardcopyPrintError::BrowserPublicationMismatch(
-            "desktop print handoff must contain exactly one HTML document".to_owned(),
-        )
+        HardcopyPrintError::BrowserPublicationMismatch("one page file".to_owned())
     })?;
     if part.media_type() != "text/html" {
         return Err(HardcopyPrintError::BrowserPublicationMismatch(
-            "desktop print handoff publication is not HTML".to_owned(),
+            "the kind of the file".to_owned(),
         ));
     }
     let html = std::str::from_utf8(part.bytes()).map_err(|error| {
-        HardcopyPrintError::BrowserPublicationMismatch(format!(
-            "desktop print handoff HTML is not UTF-8: {error}"
-        ))
+        HardcopyPrintError::BrowserPublicationMismatch(format!("the text of the file: {error}"))
     })?;
     if !html.contains(&format!(
         "name=\"rspice-plan-digest\" content=\"{}\"",
@@ -1321,7 +1326,7 @@ fn validate_print_document_publication<'a>(
         || html.to_ascii_lowercase().contains("<script")
     {
         return Err(HardcopyPrintError::BrowserPublicationMismatch(
-            "desktop print handoff is not the expected self-contained document".to_owned(),
+            "what the file refers to".to_owned(),
         ));
     }
     Ok(html)
@@ -1343,16 +1348,16 @@ fn prepare_handoff_root(root: &std::path::Path) -> Result<(), HardcopyPrintError
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(error) => {
-                return Err(desktop_io_error("creating the print handoff root", error));
+                return Err(desktop_io_error("making a folder for them", error));
             }
         }
     }
     let metadata = std::fs::symlink_metadata(root)
-        .map_err(|error| desktop_io_error("inspecting the print handoff root", error))?;
+        .map_err(|error| desktop_io_error("reading the folder for them", error))?;
     if !metadata.is_dir() || metadata.file_type().is_symlink() {
         return Err(HardcopyPrintError::DesktopHandoff {
-            operation: "validating the print handoff root",
-            message: "the temporary handoff root is not a private directory".to_owned(),
+            operation: "reading the folder for them",
+            message: "the temporary folder is not one of RSpice's own".to_owned(),
         });
     }
     #[cfg(unix)]
@@ -1360,8 +1365,8 @@ fn prepare_handoff_root(root: &std::path::Path) -> Result<(), HardcopyPrintError
         use std::os::unix::fs::PermissionsExt as _;
         if metadata.permissions().mode() & 0o077 != 0 {
             return Err(HardcopyPrintError::DesktopHandoff {
-                operation: "validating the print handoff root",
-                message: "the temporary handoff root grants access to other users".to_owned(),
+                operation: "reading the folder for them",
+                message: "the temporary folder is open to other users".to_owned(),
             });
         }
     }
@@ -1506,7 +1511,7 @@ fn spool_transaction<B: NativeSpoolBackend>(
         return Ok(HardcopyOutcome::Cancelled {
             phase: CancellationPhase::Preparing,
             pages_completed: 0,
-            reason: Some("Cancelled before the native spool job was opened".to_owned()),
+            reason: Some("Cancelled before the job was sent to the printer".to_owned()),
         });
     }
     backend
@@ -1522,7 +1527,7 @@ fn spool_transaction<B: NativeSpoolBackend>(
             return Ok(HardcopyOutcome::Cancelled {
                 phase: CancellationPhase::Spooling,
                 pages_completed,
-                reason: Some("Cancelled while submitting pages to the native spooler".to_owned()),
+                reason: Some("Cancelled while the pages were sent to the printer".to_owned()),
             });
         }
         if let Err(error) = spool_page(backend, page, &mut digest) {
@@ -1538,7 +1543,7 @@ fn spool_transaction<B: NativeSpoolBackend>(
         return Ok(HardcopyOutcome::Cancelled {
             phase: CancellationPhase::Spooling,
             pages_completed,
-            reason: Some("Cancelled before the native spool job was committed".to_owned()),
+            reason: Some("Cancelled before the last page was sent to the printer".to_owned()),
         });
     }
     let job_id = match backend.finish_job() {
@@ -1633,23 +1638,19 @@ mod browser_backend {
             || publication.page_count() != plan.pagination().pages().len() as u32
         {
             return Err(HardcopyPrintError::BrowserPublicationMismatch(
-                "format or page count differs from the plan".to_owned(),
+                "the format or the number of pages".to_owned(),
             ));
         }
         let part = publication.single_part().ok_or_else(|| {
-            HardcopyPrintError::BrowserPublicationMismatch(
-                "browser print publication must contain exactly one HTML document".to_owned(),
-            )
+            HardcopyPrintError::BrowserPublicationMismatch("one page file".to_owned())
         })?;
         if part.media_type() != "text/html" {
             return Err(HardcopyPrintError::BrowserPublicationMismatch(
-                "browser print publication is not HTML".to_owned(),
+                "the kind of the file".to_owned(),
             ));
         }
         let html = std::str::from_utf8(part.bytes()).map_err(|error| {
-            HardcopyPrintError::BrowserPublicationMismatch(format!(
-                "browser print HTML is not UTF-8: {error}"
-            ))
+            HardcopyPrintError::BrowserPublicationMismatch(format!("the text of the file: {error}"))
         })?;
         if !html.contains(&format!(
             "name=\"rspice-plan-digest\" content=\"{}\"",
@@ -1658,7 +1659,7 @@ mod browser_backend {
             || html.contains("<script")
         {
             return Err(HardcopyPrintError::BrowserPublicationMismatch(
-                "browser print HTML is not the expected self-contained document".to_owned(),
+                "what the file refers to".to_owned(),
             ));
         }
 

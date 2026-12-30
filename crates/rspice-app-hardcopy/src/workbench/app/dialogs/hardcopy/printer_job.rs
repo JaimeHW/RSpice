@@ -160,6 +160,10 @@ impl HardcopyDialogState {
                 .or_else(|| printers.first())
                 .map(|entry| entry.capabilities().clone())
         });
+        let unusable = report
+            .as_ref()
+            .and_then(|report| report.failures().first())
+            .cloned();
         self.printer_report = report;
         if !to_printer {
             return;
@@ -169,9 +173,21 @@ impl HardcopyDialogState {
             return;
         }
         self.clear_printer();
-        self.error = Some(refusal.unwrap_or_else(|| {
-            "The printing system reports no printer whose capabilities can be read.".to_owned()
-        }));
+        let refusal = refusal.unwrap_or_else(|| {
+            unusable.map_or_else(
+                || "No printer is installed on this computer.".to_owned(),
+                |refused| format!("{} cannot be used: {}.", refused.device_id, refused.message),
+            )
+        });
+        self.error = Some(DialogError::printer(refusal));
+    }
+
+    /// Whether what the dialog makes is a file: an export, or a print to one.
+    pub(crate) const fn goes_to_a_file(&self) -> bool {
+        !matches!(
+            self.format,
+            OutputFormat::NativePrinter | OutputFormat::BrowserPrintDocument
+        )
     }
 
     /// Fit a page with nothing saved to the paper the chosen printer gives

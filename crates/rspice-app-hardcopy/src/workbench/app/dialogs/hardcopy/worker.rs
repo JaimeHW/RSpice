@@ -19,6 +19,7 @@ mod browser {
     use wasm_bindgen::JsCast as _;
     use wasm_bindgen::prelude::*;
 
+    use super::super::wording;
     use super::{
         HARDCOPY_WORKER_PROTOCOL_VERSION, HardcopyWorkerCommand, HardcopyWorkerOperation,
         HardcopyWorkerRequest, publication_part_count, validate_response_buffer_lengths,
@@ -146,14 +147,15 @@ mod browser {
         repaint: egui::Context,
     ) -> Result<HardcopyWorkerTicket, String> {
         if ACTIVE_WORKER.with(|active| active.borrow().is_some()) {
-            return Err("A browser hardcopy worker operation is already active.".to_owned());
+            return Err(wording::STILL_RUNNING.to_owned());
         }
         let id = allocate_request_id();
         let request = HardcopyWorkerRequest::try_new(id, epoch, generation, command)?;
         let operation = request.operation();
         let expected_buffer_count = Some(request.expected_response_buffer_count());
-        let metadata = serde_wasm_bindgen::to_value(&request)
-            .map_err(|error| format!("Could not encode hardcopy worker request: {error}"))?;
+        let metadata = serde_wasm_bindgen::to_value(&request).map_err(|error| {
+            wording::own_error(&format!("the request could not be written ({error})"))
+        })?;
         let worker_url = worker_url()?;
         let options = web_sys::WorkerOptions::new();
         options.set_type(web_sys::WorkerType::Module);
@@ -179,10 +181,9 @@ mod browser {
                         complete_once(
                             &message_result,
                             &message_repaint,
-                            Err(
-                                "Browser hardcopy worker returned a stale outer response id."
-                                    .to_owned(),
-                            ),
+                            Err(wording::own_error(
+                                "the answer of the background worker belongs to another request",
+                            )),
                         );
                         return;
                     }
@@ -199,8 +200,9 @@ mod browser {
                         complete_once(
                             &message_result,
                             &message_repaint,
-                            Err("Browser hardcopy worker returned a stale outer error id."
-                                .to_owned()),
+                            Err(wording::own_error(
+                                "the answer of the background worker belongs to another request",
+                            )),
                         );
                         return;
                     }
@@ -209,13 +211,15 @@ mod browser {
                         &message_repaint,
                         Err(string_property(&data, "error")
                             .or_else(|| string_property(&data, "message"))
-                            .unwrap_or_else(|| "Browser hardcopy worker failed.".to_owned())),
+                            .unwrap_or_else(|| wording::own_error("the background worker failed"))),
                     );
                 } else if message_type.as_deref() != Some("ready") {
                     complete_once(
                         &message_result,
                         &message_repaint,
-                        Err("Browser hardcopy worker returned an unexpected message.".to_owned()),
+                        Err(wording::own_error(
+                            "the answer of the background worker is of an unknown kind",
+                        )),
                     );
                 }
             },
@@ -230,7 +234,7 @@ mod browser {
                     &error_result,
                     &error_repaint,
                     Err(if event.message().is_empty() {
-                        "Browser hardcopy worker failed.".to_owned()
+                        wording::own_error("the background worker failed")
                     } else {
                         event.message()
                     }),
@@ -246,7 +250,9 @@ mod browser {
                 complete_once(
                     &message_error_result,
                     &message_error_repaint,
-                    Err("Browser hardcopy worker returned an unreadable message.".to_owned()),
+                    Err(wording::own_error(
+                        "the answer of the background worker could not be read",
+                    )),
                 );
             },
         ));
@@ -300,7 +306,7 @@ mod browser {
         if let Err(error) = worker.post_message_with_transfer(&message, &transfer) {
             cancel();
             return Err(format!(
-                "Could not dispatch browser hardcopy work: {}",
+                "The background worker did not take the request: {}",
                 js_error_message(error)
             ));
         }
@@ -319,7 +325,7 @@ mod browser {
             {
                 active.take();
                 return Some(Err(
-                    "Browser hardcopy worker exceeded its bounded execution deadline.".to_owned(),
+                    "Drawing the pages took too long and was stopped.".to_owned()
                 ));
             }
             let result = active
@@ -347,30 +353,42 @@ mod browser {
         expected: HardcopyWorkerTicket,
     ) -> Result<Vec<Vec<u8>>, String> {
         if numeric_property(response, "protocolVersion") != Some(HARDCOPY_WORKER_PROTOCOL_VERSION) {
-            return Err("Browser hardcopy worker returned an unsupported protocol.".to_owned());
+            return Err(wording::own_error(
+                "the answer of the background worker is of another version",
+            ));
         }
         if numeric_property(response, "id") != Some(expected.id) {
-            return Err("Browser hardcopy worker returned a stale response id.".to_owned());
+            return Err(wording::own_error(
+                "the answer of the background worker belongs to another request",
+            ));
         }
         if string_property(response, "epoch") != Some(expected.epoch.to_string()) {
-            return Err("Browser hardcopy worker returned a stale epoch.".to_owned());
+            return Err(wording::own_error(
+                "the answer of the background worker belongs to another request",
+            ));
         }
         if string_property(response, "generation") != Some(expected.generation.to_string()) {
-            return Err("Browser hardcopy worker returned a stale generation.".to_owned());
+            return Err(wording::own_error(
+                "the answer of the background worker belongs to another request",
+            ));
         }
         if string_property(response, "operation").as_deref() != Some(expected.operation.as_str()) {
-            return Err("Browser hardcopy worker returned the wrong operation.".to_owned());
+            return Err(wording::own_error(
+                "the answer of the background worker belongs to another request",
+            ));
         }
         let buffers = Reflect::get(response, &JsValue::from_str("buffers"))
             .map_err(js_error_message)?
             .dyn_into::<Array>()
-            .map_err(|_| "Browser hardcopy response buffers are not an array.".to_owned())?;
+            .map_err(|_| {
+                wording::own_error("the answer of the background worker is in another form")
+            })?;
         let buffer_count = buffers.length() as usize;
         let mut views = Vec::with_capacity(buffer_count);
         let mut lengths = Vec::with_capacity(buffer_count);
         for index in 0..buffers.length() {
             let view = buffers.get(index).dyn_into::<Uint8Array>().map_err(|_| {
-                "Browser hardcopy response contains a non-Uint8Array buffer.".to_owned()
+                wording::own_error("the answer of the background worker is in another form")
             })?;
             lengths.push(view.byte_length() as usize);
             views.push(view);
@@ -411,7 +429,7 @@ mod browser {
         .map_err(js_error_message)?
         .as_string()
         .filter(|url| !url.trim().is_empty())
-        .ok_or_else(|| "Browser hardcopy worker URL is unavailable.".to_owned())
+        .ok_or_else(|| wording::own_error("the background worker is not part of this page"))
     }
 
     fn string_property(value: &JsValue, property: &str) -> Option<String> {

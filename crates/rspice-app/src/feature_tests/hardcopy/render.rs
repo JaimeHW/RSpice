@@ -11,6 +11,7 @@ use rspice_app_hardcopy::workbench::app::dialogs::hardcopy::HardcopyWorkflow;
 use rspice_app_hardcopy::workbench::app::dialogs::hardcopy::MarginsChoice;
 use rspice_app_hardcopy::workbench::app::dialogs::hardcopy::publish;
 use rspice_app_hardcopy::workbench::app::dialogs::hardcopy::render::*;
+use rspice_app_hardcopy::workbench::app::dialogs::hardcopy::wording::DialogError;
 #[cfg(not(target_arch = "wasm32"))]
 use rspice_ui_kit::raster::HeadlessContext as _;
 
@@ -115,7 +116,7 @@ fn no_widget_changes_its_id_as_the_studio_changes() {
     // publication that fails late raises one over a plan that stayed valid.
     for refusal in [true, false] {
         app.state.hardcopy.hardcopy.error =
-            refusal.then(|| "the publication was refused".to_owned());
+            refusal.then(|| DialogError::output("the publication was refused"));
         record(&render_studio(&ctx, &mut app, viewport));
         record(&render_studio(&ctx, &mut app, viewport));
     }

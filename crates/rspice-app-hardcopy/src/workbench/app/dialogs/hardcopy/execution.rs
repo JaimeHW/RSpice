@@ -14,6 +14,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
+use super::wording;
 use crate::product::ContentDigest;
 use crate::workbench::hardcopy_adapters::sources::ResolvedHardcopyDocument;
 use rspice_hardcopy::render::{
@@ -23,7 +24,6 @@ use rspice_hardcopy::render::{
 use rspice_hardcopy_contract::{HardcopyPlan, OutputFormat};
 
 const NATIVE_EXECUTION_THREAD_NAME: &str = "rspice-hardcopy-render";
-const CANCELLED_MESSAGE: &str = "Native hardcopy rendering was cancelled.";
 
 /// The exact renderer entry point owned by a native execution ticket.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,7 +119,7 @@ pub(crate) fn start(
     };
     let mut active = active_execution()
         .lock()
-        .map_err(|_| "The native hardcopy execution owner is unavailable.".to_owned())?;
+        .map_err(|_| wording::own_error("an earlier print or export broke off"))?;
     ensure_execution_slot_available(&mut active)?;
 
     let cancelled = Arc::new(AtomicBool::new(false));
@@ -144,7 +144,7 @@ pub(crate) fn start(
             let _ = sender.send(WorkerEnvelope { ticket, result });
             repaint.request_repaint();
         })
-        .map_err(|error| format!("Could not start native hardcopy rendering: {error}"))?;
+        .map_err(|error| format!("The drawing of the pages could not start: {error}"))?;
 
     *active = Some(ActiveExecution {
         ticket,
@@ -162,9 +162,9 @@ pub(crate) fn poll(expected: ExecutionTicket) -> Option<Result<ExecutionCompleti
     let mut active = match active_execution().lock() {
         Ok(active) => active,
         Err(_) => {
-            return Some(Err(
-                "The native hardcopy execution owner is unavailable.".to_owned()
-            ));
+            return Some(Err(wording::own_error(
+                "an earlier print or export broke off",
+            )));
         }
     };
     let current = active.as_ref()?;
@@ -177,12 +177,12 @@ pub(crate) fn poll(expected: ExecutionTicket) -> Option<Result<ExecutionCompleti
             let was_cancelled = current.cancelled.load(Ordering::Acquire);
             active.take();
             if !tickets_match(expected, envelope.ticket) {
-                return Some(Err(
-                    "Native hardcopy rendering returned a stale completion identity.".to_owned(),
-                ));
+                return Some(Err(wording::own_error(
+                    "the drawn pages belong to another print or export",
+                )));
             }
             if was_cancelled {
-                return Some(Err(CANCELLED_MESSAGE.to_owned()));
+                return Some(Err(wording::CANCELLED.to_owned()));
             }
             Some(envelope.result.map(|payload| ExecutionCompletion {
                 ticket: envelope.ticket,
@@ -192,9 +192,9 @@ pub(crate) fn poll(expected: ExecutionTicket) -> Option<Result<ExecutionCompleti
         Err(mpsc::TryRecvError::Empty) => None,
         Err(mpsc::TryRecvError::Disconnected) => {
             active.take();
-            Some(Err(
-                "Native hardcopy rendering disconnected before returning a result.".to_owned(),
-            ))
+            Some(Err(wording::own_error(
+                "the drawing of the pages broke off",
+            )))
         }
     }
 }
@@ -257,37 +257,35 @@ fn validate_start(
 ) -> Result<(), String> {
     validate_generation(generation)?;
     if plan.source() != source.authority() {
-        return Err("The source document no longer matches the prepared print plan.".to_owned());
+        return Err(wording::CHANGED_MEANWHILE.to_owned());
     }
     if plan.content_extent()
         != source
             .content_extent_for_setup(plan.setup().schematic())
             .map_err(|error| error.to_string())?
     {
-        return Err(
-            "The source document's extent no longer matches the prepared print plan.".to_owned(),
-        );
+        return Err(wording::CHANGED_MEANWHILE.to_owned());
     }
     validate_operation(plan.setup().render().format(), operation)
 }
 
 fn validate_generation(generation: u64) -> Result<(), String> {
     if generation == 0 {
-        return Err("Native hardcopy generation must be non-zero.".to_owned());
+        return Err(wording::own_error("the print or export has no number"));
     }
     Ok(())
 }
 
 fn validate_operation(format: OutputFormat, operation: ExecutionOperation) -> Result<(), String> {
     match operation {
-        ExecutionOperation::Publication if format == OutputFormat::NativePrinter => {
-            Err("A native-printer plan must use native printer-page rendering.".to_owned())
-        }
-        ExecutionOperation::NativePrinter { .. } if format != OutputFormat::NativePrinter => {
-            Err("Native printer-page rendering requires a native-printer plan.".to_owned())
-        }
+        ExecutionOperation::Publication if format == OutputFormat::NativePrinter => Err(
+            wording::own_error("pages for a printer were asked for as a file"),
+        ),
+        ExecutionOperation::NativePrinter { .. } if format != OutputFormat::NativePrinter => Err(
+            wording::own_error("a file was asked for as pages for a printer"),
+        ),
         ExecutionOperation::NativePrinter { dpi } if !(72..=9_600).contains(&dpi) => Err(format!(
-            "Native printer resolution {dpi} DPI is outside the supported 72-9600 DPI range."
+            "{dpi} DPI is outside the 72 to 9600 DPI RSpice prints at."
         )),
         _ => Ok(()),
     }
@@ -302,7 +300,7 @@ fn execute_owned(
     cancelled: &AtomicBool,
 ) -> Result<ExecutionPayload, String> {
     if cancelled.load(Ordering::Acquire) {
-        return Err(CANCELLED_MESSAGE.to_owned());
+        return Err(wording::CANCELLED.to_owned());
     }
     validate_worker_identity(plan, source, ticket)?;
 
@@ -319,12 +317,12 @@ fn execute_owned(
         }
     }
     .map_err(|error| match error {
-        HardcopyRenderError::Cancelled => CANCELLED_MESSAGE.to_owned(),
+        HardcopyRenderError::Cancelled => wording::CANCELLED.to_owned(),
         error => error.to_string(),
     })?;
 
     if cancelled.load(Ordering::Acquire) {
-        return Err(CANCELLED_MESSAGE.to_owned());
+        return Err(wording::CANCELLED.to_owned());
     }
     validate_worker_identity(plan, source, ticket)?;
     Ok(payload)
@@ -335,9 +333,7 @@ fn validate_worker_identity(
     source: &ResolvedHardcopyDocument,
     ticket: ExecutionTicket,
 ) -> Result<(), String> {
-    validate_generation(ticket.generation).map_err(|_| {
-        "Native hardcopy rendering rejected a stale plan or source identity.".to_owned()
-    })?;
+    validate_generation(ticket.generation).map_err(|_| wording::CHANGED_MEANWHILE.to_owned())?;
     if ticket.plan_digest != plan.content_digest()
         || ticket.source_digest != source.authority().content_digest()
         || plan.source() != source.authority()
@@ -346,9 +342,7 @@ fn validate_worker_identity(
                 .content_extent_for_setup(plan.setup().schematic())
                 .map_err(|error| error.to_string())?
     {
-        return Err(
-            "Native hardcopy rendering rejected a stale plan or source identity.".to_owned(),
-        );
+        return Err(wording::CHANGED_MEANWHILE.to_owned());
     }
     Ok(())
 }
@@ -361,13 +355,13 @@ fn catch_worker_panic(
     execute: impl FnOnce() -> Result<ExecutionPayload, String>,
 ) -> Result<ExecutionPayload, String> {
     catch_unwind(AssertUnwindSafe(execute))
-        .unwrap_or_else(|_| Err("Native hardcopy rendering terminated unexpectedly.".to_owned()))
+        .unwrap_or_else(|_| Err(wording::own_error("the pages could not be drawn")))
 }
 
 fn ensure_execution_slot_available(active: &mut Option<ActiveExecution>) -> Result<(), String> {
     reap_finished_cancellation(active);
     if active.is_some() {
-        return Err("A native hardcopy render operation is already active.".to_owned());
+        return Err(wording::STILL_RUNNING.to_owned());
     }
     Ok(())
 }
@@ -466,7 +460,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         assert_eq!(
             ensure_execution_slot_available(&mut active),
-            Err("A native hardcopy render operation is already active.".to_owned())
+            Err(wording::STILL_RUNNING.to_owned())
         );
         assert_eq!(
             active.as_ref().map(|current| current.ticket),
@@ -510,7 +504,7 @@ mod tests {
         let completion = poll(exact).expect("cancelled completion must be terminal");
         assert!(matches!(
             completion,
-            Err(ref error) if error == CANCELLED_MESSAGE
+            Err(ref error) if error == wording::CANCELLED
         ));
         assert!(!is_active());
     }
@@ -560,8 +554,7 @@ mod tests {
         assert!(matches!(
             completion,
             Err(ref error)
-                if error
-                    == "Native hardcopy rendering disconnected before returning a result."
+                if *error == wording::own_error("the drawing of the pages broke off")
         ));
         assert!(!is_active());
     }
@@ -594,7 +587,7 @@ mod tests {
         });
         assert!(matches!(
             result,
-            Err(ref error) if error == "Native hardcopy rendering terminated unexpectedly."
+            Err(ref error) if *error == wording::own_error("the pages could not be drawn")
         ));
     }
 
@@ -602,40 +595,38 @@ mod tests {
     fn generation_and_operation_contracts_fail_closed() {
         assert_eq!(
             validate_generation(0),
-            Err("Native hardcopy generation must be non-zero.".to_owned())
+            Err(wording::own_error("the print or export has no number"))
         );
         assert_eq!(validate_generation(1), Ok(()));
 
         assert_eq!(
             validate_operation(OutputFormat::NativePrinter, ExecutionOperation::Publication),
-            Err("A native-printer plan must use native printer-page rendering.".to_owned())
+            Err(wording::own_error(
+                "pages for a printer were asked for as a file"
+            ))
         );
         assert_eq!(
             validate_operation(
                 OutputFormat::PdfVector,
                 ExecutionOperation::NativePrinter { dpi: 600 }
             ),
-            Err("Native printer-page rendering requires a native-printer plan.".to_owned())
+            Err(wording::own_error(
+                "a file was asked for as pages for a printer"
+            ))
         );
         assert_eq!(
             validate_operation(
                 OutputFormat::NativePrinter,
                 ExecutionOperation::NativePrinter { dpi: 71 }
             ),
-            Err(
-                "Native printer resolution 71 DPI is outside the supported 72-9600 DPI range."
-                    .to_owned()
-            )
+            Err("71 DPI is outside the 72 to 9600 DPI RSpice prints at.".to_owned())
         );
         assert_eq!(
             validate_operation(
                 OutputFormat::NativePrinter,
                 ExecutionOperation::NativePrinter { dpi: 9_601 }
             ),
-            Err(
-                "Native printer resolution 9601 DPI is outside the supported 72-9600 DPI range."
-                    .to_owned()
-            )
+            Err("9601 DPI is outside the 72 to 9600 DPI RSpice prints at.".to_owned())
         );
         assert_eq!(
             validate_operation(OutputFormat::PdfVector, ExecutionOperation::Publication),

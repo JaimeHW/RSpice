@@ -4,6 +4,7 @@
 //! to the project. Preview and publication are resolved from the same sealed
 //! plan so the dialog cannot preview one layout and emit another.
 
+use self::wording::DialogError;
 use crate::workbench::hardcopy_adapters::sources::{
     HardcopySemanticDocument, ResolvedHardcopyDocument,
 };
@@ -30,6 +31,7 @@ pub mod render;
 #[cfg(test)]
 mod setting_effects;
 mod unsaved_sheet;
+pub mod wording;
 #[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) mod worker;
 /// Resolution a raster export starts at when the setup carries none. It is a
@@ -323,20 +325,18 @@ impl HardcopyWorkflow {
         }
     }
 
-    pub(crate) const fn primary_label(self) -> &'static str {
-        match self {
-            Self::Print => "Print",
-            Self::Export => "Save…",
-        }
+    /// What the button does: a print can go to a file as an export does.
+    pub(crate) const fn primary_label(to_file: bool) -> &'static str {
+        if to_file { "Save…" } else { "Print" }
     }
 
     /// The dialog's purpose, for assistive technology.
     pub(crate) const fn purpose(self) -> &'static str {
         match self {
             Self::Print => {
-                "Print the document on a printer or to a PDF or SVG file, with a preview of each page."
+                "Print the document on a printer or to a file, with a preview of each page."
             }
-            Self::Export => "Save the document as a PDF or SVG file, with a preview of each page.",
+            Self::Export => "Save the document as a PDF or an image, with a preview of each page.",
         }
     }
 }
@@ -523,7 +523,7 @@ pub struct HardcopyDialogState {
     pub(crate) body_scroll_offset: f32,
     pub busy: bool,
     pub(crate) cancellation: crate::workbench::hardcopy_adapters::print::HardcopyCancellationToken,
-    pub error: Option<String>,
+    pub error: Option<DialogError>,
     /// The rail entry [`Self::error`] belongs to, where the contract named one.
     /// Written only where the draft is validated, so a section is never marked
     /// while its fields compile.
@@ -1157,7 +1157,7 @@ impl HardcopyDialogState {
             Err(blocked) => {
                 self.preview_plan = None;
                 self.lacks_printer = blocked.lacks_printer;
-                self.error = Some(blocked.message);
+                self.error = Some(DialogError::settings(blocked.message));
                 self.error_section = blocked.section;
             }
         }
@@ -1167,11 +1167,13 @@ impl HardcopyDialogState {
     /// keeps its type until this returns, so the studio can say which section a
     /// blocked configuration is about instead of only that it is blocked.
     fn compile_preview_plan(&self) -> Result<HardcopyPlan, BlockedSetup> {
-        let (source, fallback_extent) = self
-            .source
-            .clone()
-            .zip(self.content_extent)
-            .ok_or_else(|| BlockedSetup::dialog("The active document has no hardcopy adapter."))?;
+        let (source, fallback_extent) =
+            self.source
+                .clone()
+                .zip(self.content_extent)
+                .ok_or_else(|| {
+                    BlockedSetup::dialog("The document in front cannot be printed or exported.")
+                })?;
         let setup = self.build_setup()?;
         let extent = self.resolved_document.as_ref().map_or_else(
             || Ok(fallback_extent),
@@ -1379,7 +1381,7 @@ mod tests {
         assert!(!draft.opening_source_pending());
 
         draft.begin_open(HardcopyWorkflow::Print, Vec::new());
-        draft.error = Some("The source could not be read.".to_owned());
+        draft.error = Some(DialogError::document("The source could not be read."));
         assert!(!draft.opening_source_pending());
     }
 

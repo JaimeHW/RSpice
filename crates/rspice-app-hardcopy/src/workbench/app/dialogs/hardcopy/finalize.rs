@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex, mpsc};
 
 use sha2::{Digest as _, Sha256};
 
+use super::wording;
 use crate::product::ContentDigest;
 use crate::workbench::hardcopy_adapters::print::{
     HardcopyCancellationToken, HardcopyPrintError, discover_native_printers,
@@ -32,7 +33,6 @@ use rspice_hardcopy_contract::{
 };
 
 const NATIVE_FINALIZATION_THREAD_NAME: &str = "rspice-hardcopy-finalize";
-const CANCELLED_MESSAGE: &str = "Native hardcopy finalization was cancelled.";
 const MAX_MEDIA_TYPE_BYTES: usize = 128;
 const MAX_PRINTER_ID_BYTES: usize = 256;
 
@@ -117,22 +117,31 @@ pub(crate) struct FinalizationCompletion {
 pub(crate) enum FinalizationFailure {
     #[error("{0}")]
     Message(String),
-    #[error("native hardcopy finalization was cancelled after {pages_completed} completed page(s)")]
+    #[error("{}{}", wording::CANCELLED.trim_end_matches('.'), after_pages(.pages_completed))]
     Cancelled {
         phase: CancellationPhase,
         pages_completed: u32,
         reason: Option<String>,
     },
-    #[error("{error} after {pages_completed} completed page(s)")]
+    #[error("{error}{}", after_pages(.pages_completed))]
     Print {
         error: HardcopyPrintError,
         pages_completed: u32,
     },
-    #[error("the selected printer '{printer_id}' is no longer available")]
+    #[error("the printer '{printer_id}' is no longer installed on this computer")]
     DeviceUnavailable {
         printer_id: String,
         pages_completed: u32,
     },
+}
+
+/// How far a job came, where it had begun: ", after 2 pages".
+fn after_pages(pages_completed: &u32) -> String {
+    if *pages_completed == 0 {
+        String::new()
+    } else {
+        format!(", after {}", wording::pages(*pages_completed as usize))
+    }
 }
 
 impl FinalizationFailure {
@@ -156,11 +165,10 @@ impl FinalizationFailure {
                 pages_completed,
             } => Some(error.failure_outcome(*pages_completed)),
             Self::DeviceUnavailable {
-                printer_id,
-                pages_completed,
+                pages_completed, ..
             } => Some(HardcopyOutcome::Failed {
                 code: HardcopyFailureCode::DeviceUnavailable,
-                message: format!("The selected printer '{printer_id}' is no longer available."),
+                message: self.to_string(),
                 pages_completed: *pages_completed,
                 retryable: true,
             }),
@@ -232,9 +240,7 @@ pub(crate) fn start(
     let cancellation_phase = pre_boundary_cancellation_phase(&operation);
     let print_cancellation = operation.cancellation().cloned();
     let mut active = active_finalization().lock().map_err(|_| {
-        FinalizationFailure::Message(
-            "The native hardcopy finalization owner is unavailable.".to_owned(),
-        )
+        FinalizationFailure::Message(wording::own_error("an earlier print or export broke off"))
     })?;
     ensure_finalization_slot_available(&mut active).map_err(FinalizationFailure::Message)?;
 
@@ -262,7 +268,7 @@ pub(crate) fn start(
         })
         .map_err(|error| {
             FinalizationFailure::Message(format!(
-                "Could not start native hardcopy finalization: {error}"
+                "The writing of the pages could not start: {error}"
             ))
         })?;
 
@@ -288,9 +294,9 @@ pub(crate) fn poll(
     let mut active = match active_finalization().lock() {
         Ok(active) => active,
         Err(_) => {
-            return Some(Err(FinalizationFailure::Message(
-                "The native hardcopy finalization owner is unavailable.".to_owned(),
-            )));
+            return Some(Err(FinalizationFailure::Message(wording::own_error(
+                "an earlier print or export broke off",
+            ))));
         }
     };
     let current = active.as_ref()?;
@@ -305,14 +311,14 @@ pub(crate) fn poll(
             let cancellation_phase = current.cancellation_phase;
             active.take();
             if !tickets_match(expected, envelope.ticket) {
-                return Some(Err(FinalizationFailure::Message(
-                    "Native hardcopy finalization returned a stale completion identity.".to_owned(),
-                )));
+                return Some(Err(FinalizationFailure::Message(wording::own_error(
+                    "what was written belongs to another print or export",
+                ))));
             }
             if cancelled && !boundary_started {
                 return Some(Err(cancelled_failure(
                     cancellation_phase,
-                    CANCELLED_MESSAGE,
+                    wording::CANCELLED,
                 )));
             }
             Some(envelope.result.map(|payload| FinalizationCompletion {
@@ -323,9 +329,9 @@ pub(crate) fn poll(
         Err(mpsc::TryRecvError::Empty) => None,
         Err(mpsc::TryRecvError::Disconnected) => {
             active.take();
-            Some(Err(FinalizationFailure::Message(
-                "Native hardcopy finalization disconnected before returning a result.".to_owned(),
-            )))
+            Some(Err(FinalizationFailure::Message(wording::own_error(
+                "the writing of the pages broke off",
+            ))))
         }
     }
 }
@@ -364,7 +370,7 @@ fn execute_owned(
         cancelled,
         operation.cancellation(),
         pre_boundary_cancellation_phase(&operation),
-        "Cancelled before native hardcopy finalization began",
+        "Cancelled before anything was printed or saved",
     )?;
     validate_worker_identity(plan, ticket, &operation)?;
 
@@ -382,7 +388,7 @@ fn execute_owned(
                 cancelled,
                 None,
                 CancellationPhase::CommittingArtifact,
-                "Cancelled before the hardcopy artifact was committed",
+                "Cancelled before the file was saved",
             )?;
             validate_export_metadata(
                 plan,
@@ -439,7 +445,7 @@ fn execute_owned(
                 cancelled,
                 Some(&cancellation),
                 CancellationPhase::Preparing,
-                "Cancelled before the native spool job was opened",
+                "Cancelled before the job was sent to the printer",
             )?;
             validate_print_metadata(
                 plan,
@@ -483,7 +489,7 @@ fn execute_owned(
                 cancelled,
                 None,
                 CancellationPhase::Preparing,
-                "Cancelled before the desktop print handoff",
+                "Cancelled before the pages were opened in the browser",
             )?;
             validate_desktop_handoff_metadata(plan, &publication)
                 .map_err(FinalizationFailure::Message)?;
@@ -563,7 +569,9 @@ fn validate_desktop_handoff_metadata(
         RenderTarget::BrowserPrintDialog
     ) || plan.setup().render().format() != OutputFormat::BrowserPrintDocument
     {
-        return Err("Desktop print handoff requires a browser-print-document plan.".to_owned());
+        return Err(wording::own_error(
+            "pages for a browser were asked for as another kind",
+        ));
     }
     if publication.format() != OutputFormat::BrowserPrintDocument
         || publication.page_count() != plan.pagination().pages().len() as u32
@@ -572,10 +580,9 @@ fn validate_desktop_handoff_metadata(
             .single_part()
             .is_none_or(|part| part.media_type() != "text/html")
     {
-        return Err(
-            "The rendered desktop print document does not match the prepared print plan."
-                .to_owned(),
-        );
+        return Err(wording::own_error(
+            "the drawn pages do not match the print settings",
+        ));
     }
     Ok(())
 }
@@ -590,7 +597,7 @@ fn validate_export_metadata(
     multi_part: bool,
 ) -> Result<(), String> {
     if !matches!(plan.setup().render().target(), RenderTarget::ExportArtifact) {
-        return Err("Hardcopy export finalization requires an export-artifact plan.".to_owned());
+        return Err(wording::own_error("a print was to be saved as a file"));
     }
     let format = plan.setup().render().format();
     if matches!(
@@ -598,16 +605,15 @@ fn validate_export_metadata(
         OutputFormat::NativePrinter | OutputFormat::BrowserPrintDocument
     ) || publication_format != format
     {
-        return Err(
-            "The rendered hardcopy publication format does not match the export plan.".to_owned(),
-        );
+        return Err(wording::own_error(
+            "the drawn pages are of another format than the file",
+        ));
     }
     let planned_pages = plan.pagination().pages().len() as u32;
     if page_count != planned_pages || page_count == 0 {
-        return Err(
-            "The rendered hardcopy publication page count does not match the export plan."
-                .to_owned(),
-        );
+        return Err(wording::own_error(
+            "the number of drawn pages does not match the settings",
+        ));
     }
     let expected_multi_part =
         matches!(format, OutputFormat::SvgVector | OutputFormat::Png { .. }) && planned_pages > 1;
@@ -615,13 +621,12 @@ fn validate_export_metadata(
         || (multi_part && part_count != planned_pages as usize)
         || (!multi_part && part_count != 1)
     {
-        return Err(
-            "The rendered hardcopy publication part contract does not match the export plan."
-                .to_owned(),
-        );
+        return Err(wording::own_error(
+            "the number of drawn files does not match the settings",
+        ));
     }
     if destination.path().as_os_str().is_empty() {
-        return Err("Hardcopy export destination must not be empty.".to_owned());
+        return Err("Choose where to save the file.".to_owned());
     }
     validate_media_type(media_type, format, multi_part)
 }
@@ -636,7 +641,7 @@ fn validate_print_metadata(
     if already_cancelled {
         return Err(cancelled_failure(
             CancellationPhase::Preparing,
-            "Cancelled before native hardcopy finalization began",
+            "Cancelled before anything was printed or saved",
         ));
     }
     if printer_id.is_empty()
@@ -645,7 +650,7 @@ fn validate_print_metadata(
     {
         return Err(FinalizationFailure::Print {
             error: HardcopyPrintError::InvalidCapabilitySnapshot(
-                "native hardcopy printer identity is invalid".to_owned(),
+                "it has no usable name".to_owned(),
             ),
             pages_completed: 0,
         });
@@ -683,9 +688,7 @@ fn validate_print_metadata(
     }
     if page_count == 0 || page_count != plan.pagination().pages().len() {
         return Err(FinalizationFailure::Print {
-            error: HardcopyPrintError::PrinterPublicationMismatch(
-                "rendered page count does not match the prepared print plan".to_owned(),
-            ),
+            error: HardcopyPrintError::PrinterPublicationMismatch("the number of pages".to_owned()),
             pages_completed: 0,
         });
     }
@@ -702,7 +705,7 @@ fn validate_media_type(
         || !media_type.is_ascii()
         || media_type.trim() != media_type
     {
-        return Err("Hardcopy export media type is invalid.".to_owned());
+        return Err(wording::own_error("the kind of the file is not known"));
     }
     let expected = if multi_part {
         "application/zip"
@@ -713,14 +716,16 @@ fn validate_media_type(
             OutputFormat::Png { .. } => "image/png",
             OutputFormat::Tiff { .. } => "image/tiff",
             OutputFormat::NativePrinter | OutputFormat::BrowserPrintDocument => {
-                return Err("Printer formats cannot be exported as files.".to_owned());
+                return Err(wording::own_error(
+                    "pages for a printer were to be saved as a file",
+                ));
             }
         }
     };
     if media_type != expected {
-        return Err(format!(
-            "Hardcopy export media type '{media_type}' does not match the required '{expected}'."
-        ));
+        return Err(wording::own_error(&format!(
+            "the file is a '{media_type}' and has to be a '{expected}'"
+        )));
     }
     Ok(())
 }
@@ -770,7 +775,7 @@ fn cancelled_failure(phase: CancellationPhase, reason: impl Into<String>) -> Fin
 
 fn validate_generation(generation: u64) -> Result<(), String> {
     if generation == 0 {
-        Err("Native hardcopy finalization generation must be non-zero.".to_owned())
+        Err(wording::own_error("the print or export has no number"))
     } else {
         Ok(())
     }
@@ -793,7 +798,7 @@ fn validate_worker_ticket(
         || ticket.plan_digest != plan.content_digest()
         || ticket.operation_digest != observed_operation_digest
     {
-        Err("Native hardcopy finalization rejected a stale operation identity.".to_owned())
+        Err(wording::CHANGED_MEANWHILE.to_owned())
     } else {
         Ok(())
     }
@@ -908,9 +913,9 @@ fn catch_worker_panic(
     execute: impl FnOnce() -> Result<FinalizationPayload, FinalizationFailure>,
 ) -> Result<FinalizationPayload, FinalizationFailure> {
     catch_unwind(AssertUnwindSafe(execute)).unwrap_or_else(|_| {
-        Err(FinalizationFailure::Message(
-            "Native hardcopy finalization terminated unexpectedly.".to_owned(),
-        ))
+        Err(FinalizationFailure::Message(wording::own_error(
+            "the pages could not be written",
+        )))
     })
 }
 
@@ -919,7 +924,7 @@ fn ensure_finalization_slot_available(
 ) -> Result<(), String> {
     reap_finished_pre_boundary_cancellation(active);
     if active.is_some() {
-        Err("A native hardcopy finalization is already active.".to_owned())
+        Err(wording::STILL_RUNNING.to_owned())
     } else {
         Ok(())
     }
@@ -1059,7 +1064,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         assert_eq!(
             ensure_finalization_slot_available(&mut active),
-            Err("A native hardcopy finalization is already active.".to_owned())
+            Err(wording::STILL_RUNNING.to_owned())
         );
         assert_eq!(active.as_ref().map(|current| current.ticket), Some(exact));
     }
@@ -1164,7 +1169,7 @@ mod tests {
 
         assert_eq!(
             ensure_finalization_slot_available(&mut active),
-            Err("A native hardcopy finalization is already active.".to_owned())
+            Err(wording::STILL_RUNNING.to_owned())
         );
         assert!(active.is_some());
     }
@@ -1178,8 +1183,7 @@ mod tests {
         assert!(matches!(
             poll(exact),
             Some(Err(ref error))
-                if error.to_string()
-                    == "Native hardcopy finalization disconnected before returning a result."
+                if error.to_string() == wording::own_error("the writing of the pages broke off")
         ));
         assert!(!is_active());
     }
@@ -1213,8 +1217,7 @@ mod tests {
         assert!(matches!(
             result,
             Err(ref error)
-                if error.to_string()
-                    == "Native hardcopy finalization terminated unexpectedly."
+                if error.to_string() == wording::own_error("the pages could not be written")
         ));
     }
 
@@ -1271,7 +1274,7 @@ mod tests {
             &AtomicBool::new(false),
             Some(&cancellation),
             CancellationPhase::Preparing,
-            "Cancelled before the native spool job was opened",
+            "Cancelled before the job was sent to the printer",
         )
         .expect_err("cancelled print token must fail closed");
         assert!(matches!(
@@ -1285,7 +1288,7 @@ mod tests {
 
         let failure = cancelled_failure(
             CancellationPhase::Preparing,
-            "Cancelled before the native spool job was opened",
+            "Cancelled before the job was sent to the printer",
         );
         assert!(matches!(
             &failure,
@@ -1293,7 +1296,7 @@ mod tests {
                 phase: CancellationPhase::Preparing,
                 pages_completed: 0,
                 reason: Some(reason),
-            } if reason == "Cancelled before the native spool job was opened"
+            } if reason == "Cancelled before the job was sent to the printer"
         ));
         assert!(matches!(
             failure.hardcopy_outcome(),
@@ -1301,7 +1304,7 @@ mod tests {
                 phase: CancellationPhase::Preparing,
                 pages_completed: 0,
                 reason: Some(reason),
-            }) if reason == "Cancelled before the native spool job was opened"
+            }) if reason == "Cancelled before the job was sent to the printer"
         ));
     }
 
@@ -1344,15 +1347,14 @@ mod tests {
     fn generation_export_contract_and_media_type_fail_closed() {
         assert_eq!(
             validate_generation(0),
-            Err("Native hardcopy finalization generation must be non-zero.".to_owned())
+            Err(wording::own_error("the print or export has no number"))
         );
         assert_eq!(validate_generation(1), Ok(()));
         assert_eq!(
             validate_media_type("image/png", OutputFormat::PdfVector, false),
-            Err(
-                "Hardcopy export media type 'image/png' does not match the required 'application/pdf'."
-                    .to_owned()
-            )
+            Err(wording::own_error(
+                "the file is a 'image/png' and has to be a 'application/pdf'"
+            ))
         );
         assert_eq!(
             validate_media_type("application/zip", OutputFormat::SvgVector, true),
@@ -1391,8 +1393,8 @@ mod tests {
                 false,
             ),
             Err(ref error)
-                if error
-                    == "The rendered hardcopy publication format does not match the export plan."
+                if *error
+                    == wording::own_error("the drawn pages are of another format than the file")
         ));
         assert!(matches!(
             validate_export_metadata(
@@ -1405,8 +1407,8 @@ mod tests {
                 false,
             ),
             Err(ref error)
-                if error
-                    == "The rendered hardcopy publication page count does not match the export plan."
+                if *error
+                    == wording::own_error("the number of drawn pages does not match the settings")
         ));
     }
 

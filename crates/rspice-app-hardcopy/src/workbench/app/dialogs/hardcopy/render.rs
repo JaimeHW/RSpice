@@ -41,6 +41,7 @@ use rspice_hardcopy_contract::{
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 use rspice_hardcopy_contract::{DuplexMode, PrinterMediaSource};
 
+use super::wording::DialogError;
 use super::{
     BlockedSetup, DEFAULT_RASTER_DPI, HardcopyDialogPage, HardcopyDialogState, HardcopyParts,
     HardcopyWorkflow, MarginsChoice, PaperDraft, publish,
@@ -187,7 +188,7 @@ pub fn render_hardcopy_dialog(parts: &mut HardcopyParts<'_>, ctx: &Context) {
     let (title, primary, secondary): (&str, &str, Option<&str>) = match page {
         HardcopyDialogPage::Main => (
             parts.dialog.workflow.title(),
-            parts.dialog.workflow.primary_label(),
+            HardcopyWorkflow::primary_label(parts.dialog.goes_to_a_file()),
             None,
         ),
         HardcopyDialogPage::PrinterProperties => {
@@ -242,17 +243,14 @@ pub fn render_hardcopy_dialog(parts: &mut HardcopyParts<'_>, ctx: &Context) {
     if let Some(label) = secondary {
         dialog = dialog.secondary(label);
     }
-    if let Some(error) = error.as_deref() {
+    if let Some(error) = error.as_ref() {
         // The strip is the only thing on screen that explains a disabled
         // primary.
-        let title = match parts.dialog.workflow {
-            HardcopyWorkflow::Print => "Cannot print with these settings",
-            HardcopyWorkflow::Export => "Cannot export with these settings",
-        };
+        let title = error.heading(parts.dialog.workflow, parts.dialog.goes_to_a_file());
         dialog = dialog.transaction_state(
             DialogTransactionTone::Error,
             title.to_owned(),
-            sentence_case(error),
+            sentence(error),
         );
     }
     #[cfg(not(target_arch = "wasm32"))]
@@ -325,7 +323,7 @@ pub fn render_hardcopy_dialog(parts: &mut HardcopyParts<'_>, ctx: &Context) {
                     }
                     Ok(crate::workbench::hardcopy_adapters::print::PrinterDriverPropertiesOutcome::Cancelled) => {}
                     Err(error) => {
-                        parts.dialog.error = Some(error.to_string());
+                        parts.dialog.error = Some(DialogError::printer(error.to_string()));
                     }
                 }
             }
@@ -346,14 +344,13 @@ pub fn render_hardcopy_dialog(parts: &mut HardcopyParts<'_>, ctx: &Context) {
                 && parts.dialog.format == OutputFormat::NativePrinter
                 && !parts.dialog.remake_printer_job()
             {
-                parts.dialog.error = Some(
-                    "The selected paper, orientation, and resolution are not supported by the current printer."
-                        .to_owned(),
-                );
+                parts.dialog.error = Some(DialogError::settings(
+                    "The printer does not print on this paper with this orientation and resolution.",
+                ));
                 return;
             }
             if let Err(error) = parts.dialog.accept_subflow() {
-                parts.dialog.error = Some(error.to_string());
+                parts.dialog.error = Some(DialogError::settings(error.to_string()));
             }
         }
         DialogChoice::Secondary | DialogChoice::Cancelled if page != HardcopyDialogPage::Main => {
@@ -436,7 +433,7 @@ fn ensure_preview(ctx: &Context, draft: &mut HardcopyDialogState) {
             Ok(_) => {}
             Err(blocked) => {
                 draft.preview_failed_generation = Some(completed_generation);
-                draft.error = Some(blocked.message);
+                draft.error = Some(DialogError::settings(blocked.message));
                 draft.error_section = blocked.section;
             }
         }
@@ -523,7 +520,9 @@ fn ensure_preview(ctx: &Context, draft: &mut HardcopyDialogState) {
         .map_or_else(
             |error| {
                 draft.preview_failed_generation = Some(generation);
-                draft.error = Some(format!("Could not start preview worker: {error}"));
+                draft.error = Some(DialogError::preview(format!(
+                    "The drawing of the preview could not start: {error}"
+                )));
                 draft.error_section = None;
             },
             |_| {
@@ -639,12 +638,14 @@ fn ensure_preview(ctx: &Context, draft: &mut HardcopyDialogState) {
             }
             Ok(_) => {
                 draft.preview_failed_generation = Some(ticket.generation);
-                draft.error = Some("Browser preview returned no selected page.".to_owned());
+                draft.error = Some(DialogError::preview(wording::own_error(
+                    "the preview came back without its page",
+                )));
                 draft.error_section = None;
             }
             Err(blocked) => {
                 draft.preview_failed_generation = Some(ticket.generation);
-                draft.error = Some(blocked.message);
+                draft.error = Some(DialogError::settings(blocked.message));
                 draft.error_section = blocked.section;
             }
         }
@@ -705,7 +706,7 @@ fn ensure_preview(ctx: &Context, draft: &mut HardcopyDialogState) {
         }),
         Err(error) => {
             draft.preview_failed_generation = Some(draft.preview_generation);
-            draft.error = Some(format!("Could not start browser preview worker: {error}"));
+            draft.error = Some(DialogError::preview(error));
             draft.error_section = None;
         }
     }
@@ -790,11 +791,17 @@ pub(super) fn schematic_sheet_relationship(draft: &HardcopyDialogState) -> Optio
 /// A refusal as the strip states it, in sentence case. The errors behind it
 /// are written as Rust errors are, in lower case, and the strip read
 /// "choose a printer to print to".
-fn sentence_case(text: &str) -> String {
+/// `text` as a sentence: a capital first, and a full stop last where it has
+/// no end of its own.
+fn sentence(text: &str) -> String {
     let mut chars = text.chars();
-    chars.next().map_or_else(String::new, |first| {
-        first.to_uppercase().chain(chars).collect()
-    })
+    let mut said = chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect::<String>()
+    });
+    if !said.is_empty() && !said.ends_with(['.', '!', '?', ':']) {
+        said.push('.');
+    }
+    said
 }
 
 fn dialog_split(ui: &mut Ui, mut render_column: impl FnMut(&mut Ui, usize)) {

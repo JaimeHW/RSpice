@@ -7,6 +7,7 @@
 
 use super::HardcopyParts;
 use super::HardcopyWorkflow;
+use super::wording::{self, DialogError};
 use crate::diagnostics::{LogSeverity, LogSource};
 
 thread_local! {
@@ -256,7 +257,7 @@ pub fn open_hardcopy_workflow(parts: &mut HardcopyParts<'_>, workflow: HardcopyW
         None,
     ) {
         parts.dialog.busy = false;
-        parts.dialog.error = Some(error);
+        parts.dialog.error = Some(DialogError::document(error));
     }
 }
 
@@ -273,7 +274,7 @@ pub(super) fn select_retained_source(
         ) {
             Ok(prepared) => prepared,
             Err(error) => {
-                parts.dialog.error = Some(error.to_string());
+                parts.dialog.error = Some(DialogError::document(error.to_string()));
                 return;
             }
         };
@@ -289,7 +290,7 @@ pub(super) fn select_retained_source(
         None,
     ) {
         parts.dialog.busy = false;
-        parts.dialog.error = Some(error);
+        parts.dialog.error = Some(DialogError::document(error));
     }
 }
 
@@ -316,7 +317,7 @@ fn start_source_resolution(
                 let _ = sender.send(result);
             }
         })
-        .map_err(|error| format!("Could not start hardcopy source worker: {error}"))?;
+        .map_err(|error| format!("The reading of the document could not start: {error}"))?;
     SOURCE_RESOLUTION.with(|active| {
         debug_assert!(active.borrow().is_none());
         *active.borrow_mut() = Some(ActiveSourceResolution {
@@ -383,7 +384,7 @@ pub(super) fn poll_source_resolution(parts: &mut HardcopyParts<'_>) {
                     worker.source_key.clone(),
                     worker.scope.clone(),
                     worker.expected.clone(),
-                    Err("The hardcopy source-resolution worker disconnected.".to_owned()),
+                    Err(wording::own_error("the reading of the document broke off")),
                 )),
                 Err(std::sync::mpsc::TryRecvError::Empty) => None,
             });
@@ -414,7 +415,7 @@ pub(super) fn poll_source_resolution(parts: &mut HardcopyParts<'_>) {
                     Err(error) => {
                         parts.dialog.busy = false;
                         clear_pending_authentication(purpose);
-                        parts.dialog.error = Some(error.to_string());
+                        parts.dialog.error = Some(stopped_while(purpose, error.to_string()));
                         return;
                     }
                 };
@@ -428,7 +429,7 @@ pub(super) fn poll_source_resolution(parts: &mut HardcopyParts<'_>) {
             ) {
                 parts.dialog.busy = false;
                 clear_pending_authentication(purpose);
-                parts.dialog.error = Some(error);
+                parts.dialog.error = Some(stopped_while(purpose, error));
             }
         }
         Ok(resolved) => {
@@ -441,26 +442,25 @@ pub(super) fn poll_source_resolution(parts: &mut HardcopyParts<'_>) {
             if expected.as_ref() != Some(&resolved) {
                 parts.dialog.busy = false;
                 clear_pending_authentication(purpose);
-                parts.dialog.error =
-                    Some("The source document changed while it was being checked.".to_owned());
+                parts.dialog.error = Some(stopped_while(purpose, wording::CHANGED_MEANWHILE));
                 return;
             }
             match purpose {
                 SourceResolutionPurpose::Open(workflow) => {
                     if let Err(error) = apply_open_resolved(parts, workflow, resolved) {
-                        parts.dialog.error = Some(error);
+                        parts.dialog.error = Some(DialogError::document(error));
                     }
                 }
                 SourceResolutionPurpose::Select => {
                     if let Err(error) = apply_selected_resolved(parts, resolved) {
-                        parts.dialog.error = Some(error);
+                        parts.dialog.error = Some(DialogError::document(error));
                     }
                 }
                 SourceResolutionPurpose::Publish => {
                     if let Err(error) = finish_publication_authentication(parts, resolved) {
                         parts.dialog.busy = false;
                         clear_pending_publication();
-                        parts.dialog.error = Some(error);
+                        parts.dialog.error = Some(DialogError::output(error));
                     }
                 }
             }
@@ -468,7 +468,7 @@ pub(super) fn poll_source_resolution(parts: &mut HardcopyParts<'_>) {
         Err(error) => {
             parts.dialog.busy = false;
             clear_pending_authentication(purpose);
-            parts.dialog.error = Some(error);
+            parts.dialog.error = Some(stopped_while(purpose, error));
         }
     }
 }
@@ -487,10 +487,9 @@ pub(super) fn poll_source_resolution(parts: &mut HardcopyParts<'_>) {
                     worker.expected.clone(),
                     result.and_then(|buffers| {
                         if buffers.len() != 1 {
-                            return Err(
-                                "Browser hardcopy source resolution returned the wrong buffer count."
-                                    .to_owned(),
-                            );
+                            return Err(wording::own_error(
+                                "the document came back in another form",
+                            ));
                         }
                         ResolvedHardcopyDocument::from_worker_snapshot_json(&buffers[0])
                             .map_err(|error| error.to_string())
@@ -525,7 +524,7 @@ pub(super) fn poll_source_resolution(parts: &mut HardcopyParts<'_>) {
                     Err(error) => {
                         parts.dialog.busy = false;
                         clear_pending_authentication(purpose);
-                        parts.dialog.error = Some(error.to_string());
+                        parts.dialog.error = Some(stopped_while(purpose, error.to_string()));
                         return;
                     }
                 };
@@ -539,7 +538,7 @@ pub(super) fn poll_source_resolution(parts: &mut HardcopyParts<'_>) {
             ) {
                 parts.dialog.busy = false;
                 clear_pending_authentication(purpose);
-                parts.dialog.error = Some(error);
+                parts.dialog.error = Some(stopped_while(purpose, error));
             }
         }
         Ok(resolved) => {
@@ -552,26 +551,25 @@ pub(super) fn poll_source_resolution(parts: &mut HardcopyParts<'_>) {
             if expected.as_ref() != Some(&resolved) {
                 parts.dialog.busy = false;
                 clear_pending_authentication(purpose);
-                parts.dialog.error =
-                    Some("The source document changed while it was being checked.".to_owned());
+                parts.dialog.error = Some(stopped_while(purpose, wording::CHANGED_MEANWHILE));
                 return;
             }
             match purpose {
                 SourceResolutionPurpose::Open(workflow) => {
                     if let Err(error) = apply_open_resolved(parts, workflow, resolved) {
-                        parts.dialog.error = Some(error);
+                        parts.dialog.error = Some(DialogError::document(error));
                     }
                 }
                 SourceResolutionPurpose::Select => {
                     if let Err(error) = apply_selected_resolved(parts, resolved) {
-                        parts.dialog.error = Some(error);
+                        parts.dialog.error = Some(DialogError::document(error));
                     }
                 }
                 SourceResolutionPurpose::Publish => {
                     if let Err(error) = finish_publication_authentication(parts, resolved) {
                         parts.dialog.busy = false;
                         clear_pending_publication();
-                        parts.dialog.error = Some(error);
+                        parts.dialog.error = Some(DialogError::output(error));
                     }
                 }
             }
@@ -579,7 +577,7 @@ pub(super) fn poll_source_resolution(parts: &mut HardcopyParts<'_>) {
         Err(error) => {
             parts.dialog.busy = false;
             clear_pending_authentication(purpose);
-            parts.dialog.error = Some(error);
+            parts.dialog.error = Some(stopped_while(purpose, error));
         }
     }
 }
@@ -725,7 +723,7 @@ pub fn active_retained_source_selection(
         },
         _ => None,
     }
-    .ok_or_else(|| "The active surface has no retained hardcopy source.".to_owned())?;
+    .ok_or_else(|| "There is no document in front to print or export.".to_owned())?;
     if let RetainedHardcopySourceAvailability::Unavailable { reason } = &selected.availability {
         return Err(reason.clone());
     }
@@ -741,7 +739,7 @@ pub fn active_retained_source_selection(
             )
         })
         .cloned()
-        .ok_or_else(|| "The active source has no publishable active extent.".to_owned())?;
+        .ok_or_else(|| "The document in front has nothing to print or export.".to_owned())?;
     Ok((selected.source_key.clone(), scope))
 }
 
@@ -791,8 +789,9 @@ pub(super) fn refresh_printer_catalog(parts: &mut HardcopyParts<'_>) {
     {
         parts.dialog.printer_report = None;
         parts.dialog.clear_printer();
-        parts.dialog.error =
-            Some("System printers are available on Windows, macOS and Linux only.".to_owned());
+        parts.dialog.error = Some(DialogError::printer(
+            "System printers are available on Windows, macOS and Linux only.",
+        ));
         return;
     }
     if parts.dialog.printer_discovery_busy {
@@ -809,7 +808,9 @@ pub(super) fn refresh_printer_catalog(parts: &mut HardcopyParts<'_>) {
             PRINTER_DISCOVERY.with(|slot| *slot.borrow_mut() = Some(receiver));
         }
         Err(error) => {
-            parts.dialog.error = Some(format!("Could not start printer discovery: {error}"));
+            parts.dialog.error = Some(DialogError::printer(format!(
+                "The search for printers could not start: {error}"
+            )));
         }
     }
 }
@@ -822,9 +823,9 @@ pub(super) fn poll_printer_catalog(parts: &mut HardcopyParts<'_>) {
             .as_ref()
             .and_then(|receiver| match receiver.try_recv() {
                 Ok(result) => Some(result),
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(Err(
-                    "The printer discovery worker stopped unexpectedly.".to_owned(),
-                )),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    Some(Err(wording::own_error("the search for printers broke off")))
+                }
                 Err(std::sync::mpsc::TryRecvError::Empty) => None,
             });
         if result.is_some() {
@@ -858,7 +859,7 @@ pub(super) fn commit_hardcopy_workflow(parts: &mut HardcopyParts<'_>) {
             Ok(reservation) => Some(reservation),
             Err(error) => {
                 parts.dialog.busy = false;
-                parts.dialog.error = Some(error.to_string());
+                parts.dialog.error = Some(DialogError::output(error.to_string()));
                 return;
             }
         }
@@ -885,7 +886,7 @@ pub(super) fn commit_hardcopy_workflow(parts: &mut HardcopyParts<'_>) {
         }
         Err(error) => {
             parts.dialog.busy = false;
-            parts.dialog.error = Some(error);
+            parts.dialog.error = Some(DialogError::output(error));
         }
     }
 }
@@ -907,7 +908,7 @@ pub fn current_plan(
         .dialog
         .preview_plan
         .as_ref()
-        .ok_or_else(|| "The hardcopy preview has no sealed publication plan.".to_owned())?;
+        .ok_or_else(|| "The preview is not ready yet.".to_owned())?;
     let sections = source
         .hardcopy_sections_for_setup(setup.schematic())
         .map_err(|error| error.to_string())?;
@@ -932,10 +933,7 @@ pub fn current_plan(
     }
     .map_err(|error| error.to_string())?;
     if candidate != **preview_plan {
-        return Err(
-            "The hardcopy source or settings no longer match the sealed preview plan. Review the updated preview before publishing."
-                .to_owned(),
-        );
+        return Err(wording::CHANGED_MEANWHILE.to_owned());
     }
     Ok(preview_plan.clone())
 }
@@ -945,7 +943,7 @@ pub fn current_metadata(parts: &HardcopyParts<'_>) -> Result<HardcopySceneMetada
         .dialog
         .metadata
         .clone()
-        .ok_or_else(|| "The dialog has no validated hardcopy identity block.".to_owned())
+        .ok_or_else(|| "The preview is not ready yet.".to_owned())
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -954,7 +952,7 @@ pub fn begin_publication_authentication(
     pending: PendingBrowserPublication,
 ) -> Result<(), String> {
     if PENDING_PUBLICATION.with(|slot| slot.borrow().is_some()) {
-        return Err("A browser print is already being prepared.".to_owned());
+        return Err(wording::STILL_RUNNING.to_owned());
     }
     let prepared =
         crate::workbench::hardcopy_adapters::sources::prepare_retained_hardcopy_resolution(
@@ -982,7 +980,7 @@ pub fn begin_publication_authentication(
     pending: PendingNativePublication,
 ) -> Result<(), String> {
     if PENDING_PUBLICATION.with(|slot| slot.borrow().is_some()) {
-        return Err("A print or export is already being prepared.".to_owned());
+        return Err(wording::STILL_RUNNING.to_owned());
     }
     let prepared =
         crate::workbench::hardcopy_adapters::sources::prepare_retained_hardcopy_resolution(
@@ -1011,13 +1009,13 @@ fn finish_publication_authentication(
 ) -> Result<(), String> {
     let pending = PENDING_PUBLICATION
         .with(|slot| slot.borrow_mut().take())
-        .ok_or_else(|| "The pending browser print was lost.".to_owned())?;
+        .ok_or_else(|| wording::own_error("the print was lost while it was prepared"))?;
     if resolved != *pending.opened_source {
-        return Err("The source document changed while the output was being prepared.".to_owned());
+        return Err(wording::CHANGED_MEANWHILE.to_owned());
     }
     let plan = current_plan(parts, &resolved)?;
     if plan != pending.plan {
-        return Err("The print settings changed while the output was being prepared.".to_owned());
+        return Err(wording::CHANGED_MEANWHILE.to_owned());
     }
     start_browser_publication(
         parts,
@@ -1035,13 +1033,13 @@ fn finish_publication_authentication(
 ) -> Result<(), String> {
     let pending = PENDING_PUBLICATION
         .with(|slot| slot.borrow_mut().take())
-        .ok_or_else(|| "The pending print or export was lost.".to_owned())?;
+        .ok_or_else(|| wording::own_error("the print or export was lost while it was prepared"))?;
     if resolved != *pending.opened_source {
-        return Err("The source document changed while the output was being prepared.".to_owned());
+        return Err(wording::CHANGED_MEANWHILE.to_owned());
     }
     let plan = current_plan(parts, &resolved)?;
     if plan != pending.plan {
-        return Err("The print settings changed while the output was being prepared.".to_owned());
+        return Err(wording::CHANGED_MEANWHILE.to_owned());
     }
     start_native_publication(
         parts,
@@ -1080,14 +1078,13 @@ fn publish_print(
         .dialog
         .resolved_document
         .clone()
-        .ok_or_else(|| "The dialog has no source document.".to_owned())?;
+        .ok_or_else(|| "The document has not been read yet.".to_owned())?;
     let plan = current_plan(parts, &source)?;
     let metadata = current_metadata(parts)?;
     #[cfg(target_arch = "wasm32")]
     {
-        let reservation = reservation.ok_or_else(|| {
-            "The browser print window was not reserved by the user action.".to_owned()
-        })?;
+        let reservation = reservation
+            .ok_or_else(|| "The browser did not open a window to print from.".to_owned())?;
         begin_publication_authentication(
             parts,
             PendingBrowserPublication {
@@ -1121,17 +1118,15 @@ fn publish_print(
             .dialog
             .printer_capabilities
             .clone()
-            .ok_or_else(|| "The selected printer has no capability snapshot.".to_owned())?;
+            .ok_or_else(|| "The printer has not answered yet.".to_owned())?;
         if capabilities.device_id() != parts.dialog.printer_id {
-            return Err(
-                "The selected printer does not match the capabilities read for it.".to_owned(),
-            );
+            return Err("The printer has not answered yet.".to_owned());
         }
         let dpi = parts
             .dialog
             .printer_job
             .as_ref()
-            .ok_or_else(|| "Select printer properties before printing.".to_owned())?
+            .ok_or_else(|| "The printer has not answered yet.".to_owned())?
             .resolution_dpi();
         let cancellation = parts.dialog.cancellation.clone();
         begin_publication_authentication(
@@ -1206,7 +1201,7 @@ fn publish_export(parts: &mut HardcopyParts<'_>) -> Result<PublicationCompletion
         .dialog
         .resolved_document
         .clone()
-        .ok_or_else(|| "The dialog has no source document.".to_owned())?;
+        .ok_or_else(|| "The document has not been read yet.".to_owned())?;
     let draft_plan = current_plan(parts, &initial_source)?;
     let format = draft_plan.setup().render().format();
     let multi_part = matches!(format, OutputFormat::SvgVector | OutputFormat::Png { .. })
@@ -1277,6 +1272,17 @@ fn publish_export(parts: &mut HardcopyParts<'_>) -> Result<PublicationCompletion
 }
 
 mod execution;
+/// The error of a document read again while `purpose` waited for it: a print
+/// or export under way stops with it.
+fn stopped_while(purpose: SourceResolutionPurpose, reason: impl Into<String>) -> DialogError {
+    match purpose {
+        SourceResolutionPurpose::Publish => DialogError::output(reason),
+        SourceResolutionPurpose::Open(_) | SourceResolutionPurpose::Select => {
+            DialogError::document(reason)
+        }
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 use execution::start_browser_publication;
 #[cfg(not(target_arch = "wasm32"))]
@@ -1322,14 +1328,20 @@ fn poll_native_finalization(parts: &mut HardcopyParts<'_>) -> bool {
     {
         parts.dialog.busy = false;
         if parts.dialog.open {
-            parts.dialog.error = Some(
-                "The hardcopy source or plan changed before native finalization completed."
-                    .to_owned(),
-            );
+            parts.dialog.error = Some(DialogError::output(wording::CHANGED_MEANWHILE));
         }
         return true;
     }
     let plan = publication.plan;
+    let workflow = match publication.destination {
+        NativePublicationDestination::Export { .. } => HardcopyWorkflow::Export,
+        NativePublicationDestination::Print { .. }
+        | NativePublicationDestination::DesktopPrintHandoff => HardcopyWorkflow::Print,
+    };
+    let cancelled = matches!(
+        result,
+        Err(super::finalize::FinalizationFailure::Cancelled { .. })
+    );
     let completion = match result {
         Err(error) => Err(record_native_finalization_failure(
             parts,
@@ -1340,7 +1352,7 @@ fn poll_native_finalization(parts: &mut HardcopyParts<'_>) -> bool {
         Ok(completion) if completion.ticket != publication.ticket => Err(record_render_failure(
             parts,
             &plan,
-            "Native hardcopy finalization returned a stale completion ticket.".to_owned(),
+            wording::own_error("what was written belongs to another print or export"),
         )),
         Ok(completion) => match (publication.destination, completion.payload) {
             (
@@ -1356,22 +1368,18 @@ fn poll_native_finalization(parts: &mut HardcopyParts<'_>) -> bool {
                     HardcopyOutcome::SpoolAccepted { pages_accepted, .. }
                         if *pages_accepted as usize == accepted =>
                     {
-                        format!(
-                            "The printing system accepted {accepted} page{} for {display_name}.",
-                            if accepted == 1 { "" } else { "s" }
-                        )
+                        format!("Sent {} to {display_name}.", wording::pages(accepted))
                     }
                     HardcopyOutcome::Cancelled {
                         pages_completed, ..
                     } if *pages_completed as usize == accepted => format!(
-                        "Printing to {display_name} was cancelled after {accepted} completed page{}.",
-                        if accepted == 1 { "" } else { "s" }
+                        "Printing on {display_name} was cancelled after {}.",
+                        wording::pages(accepted)
                     ),
                     _ => {
-                        return Err(
-                            "Native hardcopy finalization returned an inconsistent print outcome."
-                                .to_owned(),
-                        );
+                        return Err(wording::own_error(
+                            "the printer's answer does not match the job",
+                        ));
                     }
                 };
                 let receipt = HardcopyReceipt::record(&plan, outcome, faces_used)
@@ -1389,23 +1397,21 @@ fn poll_native_finalization(parts: &mut HardcopyParts<'_>) -> bool {
             ) => (|| {
                 let HardcopyOutcome::DesktopPrintHandoffAccepted { pages_accepted, .. } = &outcome
                 else {
-                    return Err(
-                        "Desktop hardcopy finalization returned an inconsistent handoff outcome."
-                            .to_owned(),
-                    );
+                    return Err(wording::own_error(
+                        "the browser's answer does not match the job",
+                    ));
                 };
                 if *pages_accepted as usize != accepted {
-                    return Err(
-                        "Desktop hardcopy finalization returned an inconsistent page count."
-                            .to_owned(),
-                    );
+                    return Err(wording::own_error(
+                        "the browser was given another number of pages",
+                    ));
                 }
                 let receipt = HardcopyReceipt::record(&plan, outcome, faces_used)
                     .map_err(|error| error.to_string())?;
                 retain_hardcopy_receipt(parts, receipt)?;
                 Ok(format!(
-                    "Opened a print-ready document containing {accepted} page{} in the system browser. Use the browser's Print command to continue.",
-                    if accepted == 1 { "" } else { "s" }
+                    "Opened {} in the web browser. Print from there.",
+                    wording::pages(accepted)
                 ))
             })(),
             (
@@ -1437,12 +1443,26 @@ fn poll_native_finalization(parts: &mut HardcopyParts<'_>) -> bool {
             _ => Err(record_render_failure(
                 parts,
                 &plan,
-                "Native hardcopy finalization returned the wrong payload type.".to_owned(),
+                wording::own_error("what was written is of another kind than was asked for"),
             )),
         },
     };
-    conclude_native_finalization(parts, completion, abandoned);
+    let end = match completion {
+        Ok(message) => JobEnd::Done(message),
+        Err(_) if cancelled => JobEnd::Cancelled,
+        Err(reason) => JobEnd::Failed(reason),
+    };
+    conclude_native_finalization(parts, workflow, end, abandoned);
     true
+}
+
+/// How a print or export that was started ended.
+#[cfg(not(target_arch = "wasm32"))]
+pub enum JobEnd {
+    Done(String),
+    /// The reader stopped it before anything was printed or saved.
+    Cancelled,
+    Failed(String),
 }
 
 /// State how a finalization that outlived its checks ended.
@@ -1454,15 +1474,16 @@ fn poll_native_finalization(parts: &mut HardcopyParts<'_>) -> bool {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn conclude_native_finalization(
     parts: &mut HardcopyParts<'_>,
-    completion: Result<String, String>,
+    workflow: HardcopyWorkflow,
+    end: JobEnd,
     abandoned: bool,
 ) {
     let in_its_dialog = parts.dialog.open && !abandoned;
     if !abandoned {
         parts.dialog.busy = false;
     }
-    match completion {
-        Ok(message) => {
+    match end {
+        JobEnd::Done(message) => {
             parts
                 .model
                 .record(LogSeverity::Info, LogSource::Studio, message);
@@ -1470,11 +1491,14 @@ pub fn conclude_native_finalization(
                 parts.dialog.close();
             }
         }
-        Err(error) => {
+        JobEnd::Cancelled => {}
+        JobEnd::Failed(reason) => {
             if in_its_dialog {
-                parts.dialog.error = Some(error);
-            } else if !error.contains("was cancelled") {
-                parts.model.report_failure("Hardcopy failed", error);
+                parts.dialog.error = Some(DialogError::output(reason));
+            } else {
+                parts
+                    .model
+                    .report_failure(workflow.not_done_title(), reason);
             }
         }
     }
@@ -1497,11 +1521,11 @@ fn record_native_finalization_failure(
             Ok(receipt) => match retain_hardcopy_receipt(parts, receipt) {
                 Ok(()) => error.to_string(),
                 Err(receipt_error) => {
-                    format!("{error}; hardcopy outcome history failed: {receipt_error}")
+                    format!("{error}. It could not be added to the print history: {receipt_error}")
                 }
             },
             Err(receipt_error) => {
-                format!("{error}; the typed print outcome could not be recorded: {receipt_error}")
+                format!("{error}. It could not be added to the print history: {receipt_error}")
             }
         };
     }
@@ -1562,9 +1586,9 @@ impl ActiveBrowserPublication {
 fn export_bytes_and_identity(
     publication: &RenderedHardcopyPublication,
 ) -> Result<(Vec<u8>, HardcopyArtifactIdentity), String> {
-    let part = publication.single_part().ok_or_else(|| {
-        "The renderer returned multiple files for a single-file format.".to_owned()
-    })?;
+    let part = publication
+        .single_part()
+        .ok_or_else(|| wording::own_error("one file was asked for and several were drawn"))?;
     Ok((
         part.bytes().to_vec(),
         publication.identity().map_err(|error| error.to_string())?,
@@ -1604,8 +1628,7 @@ pub fn format_file_contract(
         OutputFormat::Png { .. } => Ok(("png", "image/png", "PNG image")),
         OutputFormat::Tiff { .. } => Ok(("tiff", "image/tiff", "TIFF image")),
         OutputFormat::NativePrinter | OutputFormat::BrowserPrintDocument => Err(
-            "Printer formats cannot be exported as files; choose an artifact output format."
-                .to_owned(),
+            wording::own_error("pages for a printer were to be saved as a file"),
         ),
     }
 }

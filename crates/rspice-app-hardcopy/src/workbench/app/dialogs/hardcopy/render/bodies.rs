@@ -226,7 +226,7 @@ pub(super) fn custom_paper_body(ui: &mut Ui, draft: &mut HardcopyDialogState) {
                 // the choice is kept and they are set again in the new one.
                 draft.margins_choice = Some(super::settings::margins_choice(draft));
                 if let Err(error) = draft.set_display_unit(target) {
-                    draft.error = Some(error.to_string());
+                    draft.error = Some(DialogError::settings(error.to_string()));
                 }
             }
             enum_combo(
