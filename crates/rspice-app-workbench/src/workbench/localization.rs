@@ -1183,7 +1183,7 @@ define_messages! {
     NetlistCompletionPinNote => "{order}. Pin {position} of {count} is {pin}.",
     NetlistCompletionPinDetail => "{subcircuit} pin {position} of {count}",
     NetlistCompletionAsPin => "as {pin}",
-    NetlistCompletionNodeNote => "Node {name} of this deck.",
+    NetlistCompletionNodeNote => "A node of this deck.",
     NetlistCompletionDeviceNote => "Device {name} of this deck.",
     NetlistCompletionParameterNote => "Deck parameter {name} (.param).",
     NetlistCompletionModelParameterNote => "{type} model parameter {name}: {description}.",

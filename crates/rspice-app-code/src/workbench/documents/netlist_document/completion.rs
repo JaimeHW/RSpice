@@ -2181,7 +2181,7 @@ mod tests {
         // The nodes come before the deck's other names.
         let (rows, note) = offered(&format!("{DECK}.print tran v(ou"), "ou");
         assert_eq!(rows[0].1, "out");
-        assert_eq!(note, "Node out of this deck.");
+        assert_eq!(note, "A node of this deck.");
         assert!(rows.iter().any(|(_, label, _)| label == "out_max"));
     }
 
