@@ -7,7 +7,7 @@ use rspice_publication::check::{MAX_PAGE_BYTES, PageError};
 use rspice_publication::format::{Axis, Colour, Data, Order, PictureLine};
 use rspice_publication::numbers::{Curves, passes};
 use rspice_results::plot_axis::XScale;
-use rspice_results::waveform::SharedWaveformValues;
+use rspice_results::waveform::{SharedWaveformValues, SharingKey};
 
 use super::{Progress, Writer};
 use crate::BuildError;
@@ -20,35 +20,13 @@ pub(crate) type Column = SharedWaveformValues;
 #[derive(Default)]
 pub(crate) struct Sheaves {
     sheaves: Vec<Sheaf>,
-    by_x: HashMap<Samples, usize>,
+    by_x: HashMap<SharingKey, usize>,
 }
 
 struct Sheaf {
     x: Column,
     columns: Vec<Column>,
-    by_y: HashMap<Samples, u32>,
-}
-
-/// Which samples a column is, without reading them.
-#[derive(PartialEq, Eq, Hash)]
-enum Samples {
-    Memory(usize, usize),
-    Stored(usize, String),
-}
-
-impl Samples {
-    fn of(column: &Column) -> Self {
-        match column.stored_window() {
-            Some((source, window)) => Self::Stored(
-                std::sync::Arc::as_ptr(source).cast::<()>() as usize,
-                format!("{window:?}"),
-            ),
-            None => {
-                let held = column.in_memory().unwrap_or_default();
-                Self::Memory(held.as_ptr() as usize, held.len())
-            }
-        }
-    }
+    by_y: HashMap<SharingKey, u32>,
 }
 
 impl Sheaves {
@@ -58,7 +36,7 @@ impl Sheaves {
         if x.is_empty() || x.len() != y.len() {
             return None;
         }
-        let index = *self.by_x.entry(Samples::of(x)).or_insert_with(|| {
+        let index = *self.by_x.entry(x.sharing_key()).or_insert_with(|| {
             self.sheaves.push(Sheaf {
                 x: x.clone(),
                 columns: Vec::new(),
@@ -67,7 +45,7 @@ impl Sheaves {
             self.sheaves.len() - 1
         });
         let sheaf = &mut self.sheaves[index];
-        let column = *sheaf.by_y.entry(Samples::of(y)).or_insert_with(|| {
+        let column = *sheaf.by_y.entry(y.sharing_key()).or_insert_with(|| {
             sheaf.columns.push(y.clone());
             sheaf.columns.len() as u32 - 1
         });
