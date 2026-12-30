@@ -93,15 +93,18 @@ pub(super) fn collect_noise(
     };
     for (point, scattering) in points.iter().zip(&result.data) {
         ensure_not_aborted(abort)?;
-        let covariance = if config.mixed_mode {
+        let modal = |correlation: &[Vec<Complex64>]| -> ServiceRunResult<Vec<Vec<Complex64>>> {
             let mut converted = vec![vec![Complex64::ZERO; count]; count];
             for (row, values) in converted.iter_mut().enumerate() {
                 ensure_not_aborted(abort)?;
                 for (column, value) in values.iter_mut().enumerate() {
-                    *value = mixed_entry(row, column, bands, |r, c| point.wave_correlation[r][c]);
+                    *value = mixed_entry(row, column, bands, |r, c| correlation[r][c]);
                 }
             }
-            converted
+            Ok(converted)
+        };
+        let covariance = if config.mixed_mode {
+            modal(&point.wave_correlation)?
         } else {
             point.wave_correlation.clone()
         };
@@ -120,11 +123,16 @@ pub(super) fn collect_noise(
                 }
             }
             // TUNUSED=PORTS is refused with mixed mode, so one temperature
-            // stands for every other channel.
+            // stands for every other channel, reported or not.
+            let intrinsic = modal(&point.with_unreported_terminations(
+                reference,
+                &result.termination_noise_temperatures_kelvin,
+                boltzmann,
+            ))?;
             parameters.push(
                 s_param::derive_periodic_port_noise_with_abort(
                     &mixed,
-                    &covariance,
+                    &intrinsic,
                     &references,
                     result.sideband_min,
                     result.sideband_max,

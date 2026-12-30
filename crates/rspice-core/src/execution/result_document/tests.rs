@@ -1269,6 +1269,9 @@ fn psp_result() -> crate::engine::PspAnalysisResult {
                         .collect()
                 })
                 .collect(),
+            unreported_terminations: [1.0e-3, 2.0e-3]
+                .map(|value| vec![vec![Complex64::new(value, 0.0); channels]; channels])
+                .to_vec(),
         })
         .collect();
     let points = offsets

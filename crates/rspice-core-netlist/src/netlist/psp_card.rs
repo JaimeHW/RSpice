@@ -49,7 +49,8 @@ pub struct PspCard {
     /// every port the circuit declares, in number order.
     pub ports: Vec<usize>,
     /// `MAXSIDEBAND=k`: each port's sidebands from -k to k are wave channels
-    /// of the matrix, and the conversion is solved over that window.
+    /// of the matrix. The conversion is solved over as many more as the
+    /// matrix and its noise need.
     pub max_sideband: u32,
     pub reltol: Value,
     pub abstol: Value,

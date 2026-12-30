@@ -1,7 +1,7 @@
 //! Port noise and mixed mode: against HBSP with the second tone silent, and
 //! against the closed forms of thermal networks the pumps do not reach.
 use super::*;
-use crate::analysis::s_param::{PeriodicPortNoiseReference, derive_periodic_port_noise_with_abort};
+use crate::analysis::s_param::PeriodicPortNoiseReference;
 
 fn noisy(mut request: QpspRequest, reference: Option<QpspNoiseReference>) -> QpspRequest {
     request.noise_correlations = true;
@@ -33,7 +33,8 @@ fn hbsp_with_noise(
             PacConfig::new()
                 .with_sweep(offset, offset, 1)
                 .with_sweep_type(PacSweepType::Linear)
-                .with_sidebands(-sidebands, sidebands),
+                .with_sidebands(-sidebands, sidebands)
+                .with_tolerances(1e-9, 1e-15),
             &point.operating_point,
             true,
             &NoAbort,
@@ -49,13 +50,19 @@ fn relative(value: Complex64, expected: Complex64, scale: Value) -> Value {
 }
 
 /// QPSP's noise waves and noise parameters with a silent second tone
-/// against HBSP's, sideband for sideband; returns the largest relative
-/// differences of the correlations and of the parameters.
-fn compare_noise_with_hbsp(deck: &str, solved: usize) -> (Value, Value) {
+/// against HBSP's, sideband for sideband on the `reported` ones; returns the
+/// largest relative differences of the correlations and of the parameters.
+/// Both read the terminations' noise at every solved sideband into the
+/// parameters.
+fn compare_noise_with_hbsp(
+    deck: &str,
+    solved: usize,
+    reported: i32,
+    terminations_at_ports: bool,
+) -> (Value, Value) {
     let offset = 0.13e6;
-    let periodic = hbsp_with_noise(deck, 2 * solved, solved as i32, offset);
-    let hb_bands = 2 * solved + 1;
-    let reported = solved as i32;
+    let periodic = hbsp_with_noise(deck, 2 * solved, reported, offset);
+    let hb_bands = 2 * reported as usize + 1;
     let tuples = (-reported..=reported).map(|k| [k, 0]).collect::<Vec<_>>();
     let (netlist, engine, point) = steady(deck, [solved, 1], None);
     let result = qpsp(
@@ -70,6 +77,7 @@ fn compare_noise_with_hbsp(deck: &str, solved: usize) -> (Value, Value) {
                 input_lattice: None,
                 output_lattice: Some(vec![1, 0]),
                 image_lattice: Some(vec![-1, 0]),
+                terminations_at_ports,
                 ..Default::default()
             }),
         ),
@@ -94,29 +102,21 @@ fn compare_noise_with_hbsp(deck: &str, solved: usize) -> (Value, Value) {
             }
         }
     }
-    let references = periodic
-        .ports
-        .iter()
-        .map(|port| port.z0)
-        .collect::<Vec<_>>();
-    let expected = derive_periodic_port_noise_with_abort(
-        &periodic.data[0],
-        correlation,
-        &references,
-        -reported,
-        reported,
-        &PeriodicPortNoiseReference {
-            input_port: 1,
-            output_port: 2,
-            input_sideband: 0,
-            output_sideband: 1,
-            image_sideband: Some(-1),
-            ..Default::default()
-        },
-        crate::constants::K_BOLTZMANN,
-        &NoAbort,
-    )
-    .unwrap();
+    let expected = periodic
+        .derive_noise_parameters_with_abort(
+            &PeriodicPortNoiseReference {
+                input_port: 1,
+                output_port: 2,
+                input_sideband: 0,
+                output_sideband: 1,
+                image_sideband: Some(-1),
+                terminations_at_ports,
+                ..Default::default()
+            },
+            crate::constants::K_BOLTZMANN,
+            &NoAbort,
+        )
+        .unwrap()[0];
     let value = result.noise_parameters.as_ref().unwrap()[0];
     let single = expected.single_sideband;
     let mut worst_parameter: Value = 0.0;
@@ -152,14 +152,17 @@ CB b 0 1n
 P2 b 0 portnum=2 z0=50
 .end
 ";
-    let (correlations, parameters) = compare_noise_with_hbsp(matched, 2);
-    eprintln!(
-        "QPSP against HBSP, matched: correlations {correlations:e}, parameters {parameters:e}"
-    );
-    assert!(
-        correlations < 1e-9 && parameters < 1e-9,
-        "matched: correlations {correlations:e}, parameters {parameters:e}"
-    );
+    for (reported, at_ports) in [(2, false), (2, true), (1, false), (1, true)] {
+        let (correlations, parameters) = compare_noise_with_hbsp(matched, 2, reported, at_ports);
+        eprintln!(
+            "QPSP against HBSP, matched, {reported} reported: correlations {correlations:e}, \
+             parameters {parameters:e}"
+        );
+        assert!(
+            correlations < 1e-9 && parameters < 1e-9,
+            "matched, {reported} reported: correlations {correlations:e}, parameters {parameters:e}"
+        );
+    }
     // Port 1 terminated in half its reference: each noise wave is carried
     // through the mismatch with the conversion terms of S', as PSP carries it.
     let mismatched = "one-LO multiplier off its reference
@@ -176,14 +179,17 @@ CB b 0 1n
 P2 b 0 portnum=2 z0=50
 .end
 ";
-    let (correlations, parameters) = compare_noise_with_hbsp(mismatched, 2);
-    eprintln!(
-        "QPSP against HBSP, mismatched: correlations {correlations:e}, parameters {parameters:e}"
-    );
-    assert!(
-        correlations < 1e-9 && parameters < 1e-9,
-        "mismatched: correlations {correlations:e}, parameters {parameters:e}"
-    );
+    for (reported, at_ports) in [(2, false), (2, true), (1, false), (1, true)] {
+        let (correlations, parameters) = compare_noise_with_hbsp(mismatched, 2, reported, at_ports);
+        eprintln!(
+            "QPSP against HBSP, mismatched, {reported} reported: correlations {correlations:e}, \
+             parameters {parameters:e}"
+        );
+        assert!(
+            correlations < 1e-9 && parameters < 1e-9,
+            "mismatched, {reported} reported: correlations {correlations:e}, parameters {parameters:e}"
+        );
+    }
 }
 
 #[test]

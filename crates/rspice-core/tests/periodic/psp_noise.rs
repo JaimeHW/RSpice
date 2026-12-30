@@ -1,6 +1,7 @@
 //! Periodic intrinsic port noise: independent circuit laws and load invariance.
 use rspice_core::abort_signal::{CountingAbort, NoAbort};
 use rspice_core::analysis::pac::{PacConfig, PacSweepType};
+use rspice_core::analysis::s_param::PeriodicPortNoiseReference;
 use rspice_core::analysis::{HbConfig, PssConfig};
 use rspice_core::engine::{Engine, PspAnalysisResult, SimulationError};
 use rspice_core::{Complex64, Netlist};
@@ -241,6 +242,145 @@ C1 out 0 1n
             );
         }
     }
+    // Its resistor's noise stays the port's own, at every sideband.
+    for reference in both_termination_rules() {
+        let [f, g] = [matched, multiplied].map(|report| noise_parameters(report, &reference));
+        for (f, g) in f.into_iter().zip(g) {
+            assert!(
+                (f - g).norm() < 1e-9 * f.norm(),
+                "{reference:?}: {f} != {g}"
+            );
+        }
+    }
+}
+
+/// One temperature for every unselected channel, and each port's own.
+fn both_termination_rules() -> [PeriodicPortNoiseReference; 2] {
+    [false, true].map(|terminations_at_ports| PeriodicPortNoiseReference {
+        terminations_at_ports,
+        ..Default::default()
+    })
+}
+
+/// The noise factor, its minimum, the noise resistance and the optimum source
+/// reflection at the first offset.
+fn noise_parameters(
+    report: &PspAnalysisResult,
+    reference: &PeriodicPortNoiseReference,
+) -> [Complex64; 4] {
+    let noise = report
+        .derive_noise_parameters_with_abort(
+            reference,
+            rspice_core::constants::K_BOLTZMANN,
+            &NoAbort,
+        )
+        .unwrap()[0]
+        .single_sideband;
+    [
+        noise.noise_factor.into(),
+        noise.minimum_noise_factor.into(),
+        noise.noise_resistance.into(),
+        noise.optimum_source_reflection,
+    ]
+}
+
+/// A termination makes noise at every sideband, and a pumped diode converts it
+/// into the output from the ones a run does not report too.
+#[test]
+fn the_noise_parameters_do_not_depend_on_the_reported_sidebands() {
+    let netlist = Netlist::parse(
+        "pumped diode with a tap
+P1 a 0 DC 0 SIN(0 3 1Meg) portnum=1 z0=50 noisetemp=400
+P2 b 0 portnum=2 z0=50
+P3 tap 0 portnum=3 z0=50 noisetemp=77
+D1 a b DM
+RB b 0 200
+RT tap a 100
+.model DM D(IS=1e-14 RS=5 CJO=2p)
+.end
+",
+    )
+    .unwrap();
+    let engine = Engine::default();
+    let pss = engine
+        .run_pss_operating_point_with_abort(
+            &netlist,
+            PssConfig::new(1e6).with_points_per_period(128),
+            &NoAbort,
+        )
+        .unwrap();
+    let hb = engine
+        .run_hb(
+            &netlist,
+            HbConfig::new(1e6).with_harmonics(32).with_oversample(4),
+        )
+        .unwrap()
+        .operating_point;
+    let around_pss = |bands| {
+        engine.prepare_psp_from_pss_with_noise_and_abort(
+            &netlist,
+            sweep(bands),
+            &pss,
+            true,
+            &NoAbort,
+        )
+    };
+    let around_hb = |bands| {
+        engine.prepare_psp_from_hb_with_noise_and_abort(&netlist, sweep(bands), &hb, true, &NoAbort)
+    };
+    let reltol = sweep(1).reltol;
+    for (carrier, reports) in [
+        (".pss", [1, 12].map(around_pss)),
+        (".hb", [1, 12].map(around_hb)),
+    ] {
+        let [mut narrow, wide] =
+            reports.map(|prepared| prepared.unwrap().run_with_abort(&NoAbort).unwrap());
+        assert_eq!(narrow.termination_noise_temperatures_kelvin[0], 400.0);
+        // What the narrow report counts beside its scattering is the wide
+        // one's scattering from the sidebands between, and what that counts
+        // beside its own.
+        let [a, b] = [&narrow, &wide].map(|report| &report.noise.as_ref().unwrap()[0]);
+        let channel = |index: usize| (index / 3) * 25 + 11 + index % 3;
+        for port in 0..3 {
+            for output in 0..9 {
+                for input in 0..9 {
+                    let (row, column) = (channel(output), channel(input));
+                    let mut expected = b.unreported_terminations[port][row][column];
+                    for band in (0..11).chain(14..25) {
+                        let from = port * 25 + band + 1;
+                        expected += wide.data[0].get(row + 1, from)
+                            * wide.data[0].get(column + 1, from).conj();
+                    }
+                    let value = a.unreported_terminations[port][output][input];
+                    assert!(
+                        (value - expected).norm() <= reltol,
+                        "{carrier}, port {port} on [{output},{input}]: {value} against {expected}"
+                    );
+                }
+            }
+        }
+        let counted = both_termination_rules().map(|reference| {
+            let [f, g] = [&narrow, &wide].map(|report| noise_parameters(report, &reference));
+            for (f, g) in f.into_iter().zip(g) {
+                assert!(
+                    (f - g).norm() <= reltol * g.norm(),
+                    "{carrier}, {reference:?}: {f} at three sidebands, {g} at twenty-five"
+                );
+            }
+            f[0].re
+        });
+        // The reported channels alone miss far more of it than the tolerance.
+        narrow.noise.as_mut().unwrap()[0]
+            .unreported_terminations
+            .clear();
+        for (reference, counted) in both_termination_rules().iter().zip(counted) {
+            let truncated = noise_parameters(&narrow, reference)[0].re;
+            assert!(
+                truncated < (1.0 - 10.0 * reltol) * counted,
+                "{carrier}: {truncated} of {counted}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -286,7 +426,7 @@ R1 p 0 100
         assert_eq!(abort.polls_after_abort(), 0);
     }
     let mut config = rspice_core::SimulationConfig::default();
-    // Enough for the carrier and S matrix, but not scattering + covariance.
+    // Enough for the carrier and S matrix, but not for the noise beside it.
     config.resource_limits.max_result_values = 70;
     let engine = Engine::new(config);
     let point = engine
@@ -304,7 +444,7 @@ R1 p 0 100
             &NoAbort,
         )
         .err()
-        .expect("joint noise and scattering need 100 scalar result values");
+        .expect("joint noise and scattering need 150 scalar result values");
     assert!(
         error.to_string().contains("result_values limit exceeded"),
         "{error}"

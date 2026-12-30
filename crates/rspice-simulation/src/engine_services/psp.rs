@@ -595,15 +595,7 @@ fn keep_reported_ports(
     }
     for (index, point) in result.noise.iter_mut().flatten().enumerate() {
         poll_periodically(abort, index)?;
-        point.wave_correlation = channels
-            .iter()
-            .map(|from_row| {
-                channels
-                    .iter()
-                    .map(|from_column| point.wave_correlation[*from_row][*from_column])
-                    .collect()
-            })
-            .collect();
+        *point = point.of_ports(reported, sidebands);
     }
     result.ports = reported
         .iter()
@@ -964,6 +956,59 @@ mod tests {
                 (path.values[0] - Complex64::new(expected, 0.0)).norm() < 1e-8,
                 "{name}: {:?}",
                 path.values[0]
+            );
+        }
+    }
+
+    /// A mixed-mode noise figure counts the terminations' noise at every
+    /// solved sideband, as a single-ended one does.
+    #[test]
+    fn a_mixed_mode_noise_figure_does_not_depend_on_the_reported_sidebands() {
+        let deck = "* balanced switched pair\n\
+                    P1 a 0 PORT=1 Z0=50\n\
+                    P2 b 0 PORT=2 Z0=50\n\
+                    P3 c 0 PORT=3 Z0=50\n\
+                    P4 d 0 PORT=4 Z0=50\n\
+                    VLO ctl 0 SIN(0 1 1Meg)\n\
+                    S1 a c ctl 0 SWMOD\n\
+                    S2 b d ctl 0 SWMOD\n\
+                    C1 c 0 1n\n\
+                    C2 d 0 1n\n\
+                    .model SWMOD SW VT=0 RON=10 ROFF=100k SMOOTH=1\n\
+                    .end\n";
+        let [narrow, wide] = [1, 4].map(|max_sideband| {
+            let request = PspRunConfig {
+                start_freq: 1e4,
+                stop_freq: 1e4,
+                points_per_unit: 1,
+                sweep: FrequencySweep::Linear,
+                ports: Vec::new(),
+                max_sideband,
+                mixed_mode: true,
+                noise_parameters: true,
+                noise_reference: Some(s_param::PeriodicPortNoiseReference {
+                    input_port: 1,
+                    output_port: 3,
+                    ..Default::default()
+                }),
+                ..config()
+            };
+            hbsp_fixture_request(deck, &request)
+                .expect("mixed-mode HBSP completes")
+                .noise
+                .unwrap()
+                .parameters
+                .unwrap()[0]
+                .single_sideband
+        });
+        for (narrow, wide) in [
+            (narrow.noise_factor, wide.noise_factor),
+            (narrow.minimum_noise_factor, wide.minimum_noise_factor),
+            (narrow.noise_resistance, wide.noise_resistance),
+        ] {
+            assert!(
+                (narrow - wide).abs() <= config().reltol * wide,
+                "{narrow} at three sidebands, {wide} at nine"
             );
         }
     }

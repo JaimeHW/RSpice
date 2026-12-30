@@ -67,6 +67,11 @@ pub struct PspPayload {
     /// own terminations, in the channel order of `scattering`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub noise_correlations: Option<Vec<Vec<Complex64>>>,
+    /// Beside every matrix of `noise_correlations`, one matrix for each port:
+    /// what its termination adds to that matrix from the solved sidebands
+    /// that are not reported, for one watt per hertz entering at each.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unreported_terminations: Option<Vec<Vec<Vec<Complex64>>>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub noise_parameters: Option<PspNoiseRecord>,
     /// The sidebands solved to report these, and why no more. Absent on
@@ -82,6 +87,15 @@ impl PspPayload {
             usize::try_from(i64::from(result.sideband_max) - i64::from(result.sideband_min) + 1)
                 .unwrap_or(0);
         let channels = result.ports.len() * bands;
+        // A matrix of another size keeps no entries, which `validate`
+        // refuses.
+        let row_major = |rows: &Vec<Vec<Complex64>>| {
+            if rows.len() == channels && rows.iter().all(|row| row.len() == channels) {
+                rows.concat()
+            } else {
+                Vec::new()
+            }
+        };
         Self {
             fundamental_hz: result.fundamental_freq,
             sideband_min: result.sideband_min,
@@ -97,8 +111,6 @@ impl PspPayload {
                 })
                 .collect(),
             offsets_hz: result.data.iter().map(|matrix| matrix.frequency).collect(),
-            // A matrix of another size keeps no entries, which `validate`
-            // refuses.
             scattering: result
                 .data
                 .iter()
@@ -114,13 +126,18 @@ impl PspPayload {
             noise_correlations: result.noise.as_ref().map(|points| {
                 points
                     .iter()
+                    .map(|point| row_major(&point.wave_correlation))
+                    .collect()
+            }),
+            unreported_terminations: result.noise.as_ref().map(|points| {
+                points
+                    .iter()
                     .map(|point| {
-                        let rows = &point.wave_correlation;
-                        if rows.len() == channels && rows.iter().all(|row| row.len() == channels) {
-                            rows.concat()
-                        } else {
-                            Vec::new()
-                        }
+                        point
+                            .unreported_terminations
+                            .iter()
+                            .map(row_major)
+                            .collect()
                     })
                     .collect()
             }),
@@ -244,12 +261,11 @@ impl PspPayload {
             return Err("an offset is not finite".into());
         }
         let squares = self.channels() * self.channels();
-        let shaped = |name: &str, matrices: &[Vec<Complex64>]| {
-            if matrices.len() != self.offsets_hz.len() {
+        let shaped = |name: &str, matrices: &[Vec<Complex64>], count: usize, of: &str| {
+            if matrices.len() != count {
                 return Err(format!(
-                    "{} {name} matrices for {} offsets",
-                    matrices.len(),
-                    self.offsets_hz.len()
+                    "{} {name} matrices for {count} {of}",
+                    matrices.len()
                 ));
             }
             if matrices.iter().any(|matrix| matrix.len() != squares) {
@@ -264,9 +280,24 @@ impl PspPayload {
             }
             Ok(())
         };
-        shaped("scattering", &self.scattering)?;
+        let offsets = self.offsets_hz.len();
+        shaped("scattering", &self.scattering, offsets, "offsets")?;
         if let Some(correlations) = &self.noise_correlations {
-            shaped("noise correlation", correlations)?;
+            shaped("noise correlation", correlations, offsets, "offsets")?;
+        }
+        match (&self.noise_correlations, &self.unreported_terminations) {
+            (None, None) => {}
+            (Some(_), Some(terminations)) if terminations.len() == offsets => {
+                for matrices in terminations {
+                    shaped("termination noise", matrices, self.ports.len(), "ports")?;
+                }
+            }
+            _ => {
+                return Err(
+                    "the terminations' noise is not kept beside every noise correlation matrix"
+                        .into(),
+                );
+            }
         }
         if let Some(noise) = &self.noise_parameters {
             if self.noise_correlations.is_none() {

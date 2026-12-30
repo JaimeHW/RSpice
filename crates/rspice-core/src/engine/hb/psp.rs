@@ -61,9 +61,11 @@ impl PspAnalysisResult {
     /// The noise parameters `reference` asks for at each offset, read on
     /// the reported single-ended ports: their scattering, their intrinsic
     /// noise waves, and each termination at the temperature the reference
-    /// gives it. Every port must be reported, since a port left out still
-    /// terminates the network and its noise reaches the output through
-    /// channels the reported matrix no longer holds; the caller checks that.
+    /// gives it, at every solved sideband, so the parameters do not depend on
+    /// how many sidebands are reported. Every port must be reported, since a
+    /// port left out still terminates the network and its noise reaches the
+    /// output through channels the reported matrix no longer holds; the
+    /// caller checks that.
     pub fn derive_noise_parameters_with_abort(
         &self,
         reference: &crate::analysis::s_param::PeriodicPortNoiseReference,
@@ -87,10 +89,15 @@ impl PspAnalysisResult {
             if abort.is_aborted() {
                 return Err(NetworkError::Aborted);
             }
+            let intrinsic = point.with_unreported_terminations(
+                reference,
+                &self.termination_noise_temperatures_kelvin,
+                boltzmann,
+            );
             parameters.push(if reference.terminations_at_ports {
                 s_param::derive_periodic_port_noise_at_port_temperatures_with_abort(
                     scattering,
-                    &point.wave_correlation,
+                    &intrinsic,
                     &references,
                     self.sideband_min,
                     self.sideband_max,
@@ -102,7 +109,7 @@ impl PspAnalysisResult {
             } else {
                 s_param::derive_periodic_port_noise_with_abort(
                     scattering,
-                    &point.wave_correlation,
+                    &intrinsic,
                     &references,
                     self.sideband_min,
                     self.sideband_max,
@@ -140,6 +147,8 @@ struct PreparedNoise {
     sources: Vec<PeriodicNoiseSource>,
     /// The transposed system's unknowns that drive a pumped coefficient.
     edges: Vec<(usize, usize)>,
+    /// The unknown each port's source drives: its branch current.
+    drive_rows: Vec<usize>,
 }
 
 impl Engine {
@@ -306,12 +315,13 @@ impl Engine {
                     "PSP noise channel dimensions overflow this platform".into(),
                 )
             })?;
-            // Account for scattering plus covariance (two complex sweeps).
+            // Account for scattering plus covariance (two complex sweeps),
+            // and one more covariance for each port's unreported terminations.
             self.ensure_result_values(
                 channels
                     .checked_mul(channels)
                     .and_then(|n| n.checked_mul(frequencies.len()))
-                    .and_then(|n| n.checked_mul(4))
+                    .and_then(|n| n.checked_mul(4 + 2 * ports.len()))
                     .ok_or_else(|| {
                         SimulationError::Circuit(
                             "PSP noise result dimensions overflow this platform".into(),
@@ -327,6 +337,10 @@ impl Engine {
                     abort,
                 )?,
                 edges: conversion_edges(&mut solver, &state, config.reltol, true, "PSP")?,
+                drive_rows: branch_drives
+                    .iter()
+                    .map(|[(branch, _)]| node_names.len() + branch)
+                    .collect(),
             })
         } else {
             None

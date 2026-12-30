@@ -252,21 +252,8 @@ fn reported_ports(
         .collect();
     let noise = result.noise.map(|points| {
         points
-            .into_iter()
-            .map(|point| PspNoiseCorrelation {
-                frequency: point.frequency,
-                wave_correlation: channels
-                    .iter()
-                    .map(|from_row| {
-                        channels
-                            .iter()
-                            .map(|from_column| {
-                                point.wave_correlation[from_row - 1][from_column - 1]
-                            })
-                            .collect()
-                    })
-                    .collect(),
-            })
+            .iter()
+            .map(|point| point.of_ports(&indices, sidebands))
             .collect()
     });
     Ok(PspAnalysisResult {

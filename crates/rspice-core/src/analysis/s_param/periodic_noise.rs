@@ -103,6 +103,8 @@ pub struct PeriodicPortNoiseParameters {
 /// Intrinsic covariance is in W/Hz in the full scattering channel order.
 /// Other incident-channel thermal noise is added before reducing to two
 /// observations, so image conversion remains part of the SSB numerator.
+/// `scattering` carries only its own channels' terminations: what arrives
+/// from a sideband it leaves out belongs in `intrinsic`.
 ///
 /// A request with `terminations_at_ports` needs each port's own noise
 /// temperature, which [`derive_periodic_port_noise_at_port_temperatures_with_abort`]
