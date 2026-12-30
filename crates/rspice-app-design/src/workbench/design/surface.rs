@@ -887,7 +887,9 @@ fn canvas_banner_with_action(
                 }
                 let words = ui.label(message);
                 let pressed = action.is_some_and(|(action, refusal)| {
-                    let button = ui.add_enabled(refusal.is_none(), egui::Button::new(action));
+                    let button = crate::ui::widgets::Button::new(action)
+                        .enabled(refusal.is_none())
+                        .show(ui);
                     match refusal {
                         Some(reason) => button.on_disabled_hover_text(reason).clicked(),
                         None => button.clicked(),
