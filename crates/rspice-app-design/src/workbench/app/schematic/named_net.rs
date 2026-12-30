@@ -2,26 +2,36 @@
 //!
 //! A conductor does not own a durable object ID of its own. Its stable editing
 //! authority is therefore the exact set of authored net labels and interface
-//! ports that name it. Commands capture those objects by value and publish one
-//! guarded undo transaction; anonymous, ground-owned, stale, or ambiguous
-//! conductor selections are never guessed into an editable target.
+//! ports that name it. An off-sheet connector stands for the net it carries.
+//! Commands capture those objects by value and publish one guarded undo
+//! transaction; anonymous, ground-owned, stale, or ambiguous conductor
+//! selections are never guessed into an editable target.
 
 pub use crate::state::named_net::{
     NamedNetTarget, apply_named_net_rename, validate_named_net_rename,
 };
 use crate::state::named_net::{NetMembership, label_names_net, net_name_eq};
-use crate::state::{
-    Bus, BusDeclaration, Component, ComponentType, NetLabel, Point, SchematicState,
-};
+use crate::state::{Bus, BusDeclaration, ComponentType, NetLabel, SchematicState};
 use rspice_design::connectivity::summary::{DesignNet, NetClass};
+use rspice_design::schematic::document::SchematicDocument;
+use rspice_design::schematic::ground_names::is_ground_reference;
+use rspice_schematic_editor::object_properties::{counted, listed};
+use rspice_schematic_editor::view::design_view::object_is_on_active_sheet;
 
 use crate::workbench::app_state::Model;
 use crate::workbench::app_state::design_history::RenameReach;
 
-/// Resolve a wire/segment/vertex-only selection or one selected interface
-/// port to exactly one authored, non-ground net.
+/// Resolve a wire/segment/vertex-only selection, one selected interface port
+/// or one selected off-sheet connector to exactly one authored, non-ground net.
 pub fn selected_named_net_target(model: &Model) -> Option<NamedNetTarget> {
     let selection = &model.schematic.session.editor.selection;
+    if let Some(id) = selection.single_net_label() {
+        let mut labels = model.schematic.document().net_labels.iter();
+        let label = labels.find(|label| label.id == id)?;
+        return (label.kind.is_off_sheet() && !is_ground_reference(&label.name))
+            .then(|| connector_target(model, label))
+            .flatten();
+    }
     let selected_port = selection.single_component().and_then(|id| {
         model
             .schematic
@@ -73,7 +83,25 @@ pub fn selected_named_net_target(model: &Model) -> Option<NamedNetTarget> {
         return None;
     }
 
-    capture_target(model, net, selected_port, &wire_ids)
+    let mut net_wires = net.wire_ids.clone();
+    net_wires.sort_unstable();
+    net_wires.dedup();
+    let document = model.schematic.document();
+    let sheets = model.active_sheet_catalog();
+    let membership = NetMembership::resolve(document, sheets, &net_wires, selected_port);
+    capture_target(document, &net.name, &membership, net_wires)
+}
+
+/// The net a picked off-sheet connector carries. Its name is all that joins it
+/// to the connectors on the other sheets, so another name for the one picked
+/// alone would take this sheet off the net.
+fn connector_target(model: &Model, connector: &NetLabel) -> Option<NamedNetTarget> {
+    let document = model.schematic.document();
+    let membership = NetMembership::of_label(document, model.active_sheet_catalog(), connector);
+    let mut wires = membership.wires().to_vec();
+    wires.sort_unstable();
+    wires.dedup();
+    capture_target(document, &connector.name, &membership, wires)
 }
 
 /// What else takes the new name of `net`, for the form that asks for it;
@@ -95,9 +123,10 @@ pub(crate) fn net_label_rename_reach(model: &Model, label: &NetLabel) -> Option<
 /// [`named_net_rename_reach`] of the nets of a bus.
 pub(crate) fn bus_rename_reach(model: &Model, bus: &Bus) -> Option<String> {
     let old = bus.declaration.as_ref()?;
+    let on_sheet = |id| object_is_on_active_sheet(model.active_sheet_catalog(), id);
     rename_reach(model, &old.name, &|schematic, name| {
         BusDeclaration::new(name, old.msb, old.lsb, old.notation)
-            .and_then(|renamed| schematic.edit_bus_properties(bus, Some(renamed), &|_| true))
+            .and_then(|renamed| schematic.edit_bus_properties(bus, Some(renamed), &on_sheet))
             .map_err(|error| error.to_string())
     })
 }
@@ -130,11 +159,6 @@ fn rename_reach(
 
 /// The places of `reach`, as a sentence lists them.
 fn places(reach: RenameReach) -> Option<String> {
-    let counted = |count: usize, one: &str, many: &str| match count {
-        0 => None,
-        1 => Some(format!("1 {one}")),
-        count => Some(format!("{count} {many}")),
-    };
     let mut places = vec![
         counted(reach.saved_outputs, "saved output", "saved outputs"),
         counted(reach.test_fields, "test setting", "test settings"),
@@ -146,13 +170,7 @@ fn places(reach: RenameReach) -> Option<String> {
     } else {
         places.extend(reach.parts.into_iter().map(Some));
     }
-    let mut places = places.into_iter().flatten().collect::<Vec<_>>();
-    let last = places.pop()?;
-    Some(if places.is_empty() {
-        last
-    } else {
-        format!("{} and {last}", places.join(", "))
-    })
+    listed(places)
 }
 
 fn wire_geometry_only(model: &Model) -> bool {
@@ -188,78 +206,35 @@ fn resolve_wire_net<'a>(nets: &'a [DesignNet], wire_ids: &[u64]) -> Option<&'a D
     resolved_index.and_then(|index| nets.get(index))
 }
 
+/// What names the net of `membership`, called `name`: every label and port on
+/// it. A net without a wire is told by its name, for no wire leads to it.
 fn capture_target(
-    model: &Model,
-    net: &DesignNet,
-    selected_port: Option<&Component>,
-    selected_wire_ids: &[u64],
+    document: &SchematicDocument,
+    name: &str,
+    membership: &NetMembership,
+    wire_ids: Vec<u64>,
 ) -> Option<NamedNetTarget> {
-    let schematic = &model.schematic;
-    let mut wire_ids = net.wire_ids.clone();
-    wire_ids.sort_unstable();
-    wire_ids.dedup();
-    let membership = NetMembership::resolve(
-        schematic.document(),
-        model.active_sheet_catalog(),
-        &wire_ids,
-        selected_port,
-    );
-
-    let mut labels = schematic
-        .document()
-        .net_labels
-        .iter()
-        .filter(|label| {
-            membership.holds_label(label)
-                || (wire_ids.is_empty() && label_names_net(label, &net.name))
-        })
+    let by_name = wire_ids.is_empty();
+    let mut labels = (document.net_labels.iter())
+        .filter(|label| membership.holds_label(label) || (by_name && label_names_net(label, name)))
         .cloned()
         .collect::<Vec<_>>();
     labels.sort_by_key(|label| label.id);
-
-    let mut ports = schematic
-        .document()
-        .components
-        .iter()
+    let mut ports = (document.components.iter())
         .filter(|component| component.kind == ComponentType::Port)
         .filter(|component| {
-            let selected = selected_port.is_some_and(|port| port.id == component.id);
-            let attached = membership.holds_port(component);
-            let names_net = component
-                .port_spec()
-                .is_some_and(|port| net_name_eq(&port.name, &net.name));
-            selected || attached || (wire_ids.is_empty() && names_net)
+            let named = component.port_spec();
+            membership.holds_port(component)
+                || (by_name && named.is_some_and(|port| net_name_eq(&port.name, name)))
         })
         .cloned()
         .collect::<Vec<_>>();
     ports.sort_by_key(|port| port.id);
-
-    if labels.is_empty() && ports.is_empty() {
-        return None;
-    }
-    let preview_position = selected_port.map_or_else(
-        || {
-            selected_wire_ids
-                .iter()
-                .find_map(|id| {
-                    schematic
-                        .document()
-                        .wires
-                        .iter()
-                        .find(|wire| wire.id == *id)
-                        .and_then(|wire| wire.points.first().copied())
-                })
-                .or_else(|| labels.first().map(|label| label.pos))
-                .unwrap_or_else(Point::origin)
-        },
-        |port| port.pos,
-    );
-    Some(NamedNetTarget {
-        name: net.name.clone(),
+    (!labels.is_empty() || !ports.is_empty()).then(|| NamedNetTarget {
+        name: name.to_owned(),
         labels,
         ports,
         wire_ids,
-        preview_position,
     })
 }
 
@@ -271,7 +246,7 @@ fn exactly_one<'a>(mut values: impl Iterator<Item = &'a DesignNet>) -> Option<&'
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::{ComponentType, NetLabel, Point, Wire};
+    use crate::state::{Component, ComponentType, NetLabel, Point, Wire};
     use crate::workbench::design::test_host::DesignTestHost;
 
     fn named_wire_state(name: &str) -> DesignTestHost {

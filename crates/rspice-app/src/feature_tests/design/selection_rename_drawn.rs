@@ -42,7 +42,10 @@ fn the_object_row_names_the_object_without_its_internal_id() {
     let context = object_context(&target);
     assert_eq!(context, "Resistor R1");
     assert!(!context.contains("COMPONENT-"));
-    assert_eq!(rename_scope(&app.state.model.schematic, &target), None);
+    assert_eq!(
+        rename_scope(&app.state.model.schematic, &target, None),
+        None
+    );
 }
 
 #[test]

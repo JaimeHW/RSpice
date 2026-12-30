@@ -5,11 +5,13 @@ use super::{
         Bus, BusDeclaration, BusParseError, BusPropertyImpact, BusSlice, BusTap, BusTapOrientation,
         BusTargetKind,
     },
+    component_type::ComponentType,
     document::SchematicDocument,
     identity::SchematicIdentity,
     wire::Wire,
 };
 use rspice_design_model::Point;
+use std::collections::{HashMap, HashSet};
 
 /// Source attachment, destination and orientation for a tap request.
 #[derive(Debug, Clone, Copy)]
@@ -158,29 +160,41 @@ impl<'a> BusTapPlacement<'a> {
 #[derive(Debug)]
 pub struct BusPropertyEdit<'a> {
     document: &'a mut SchematicDocument,
+    candidate: BusCandidate,
+}
+
+/// What a bus edit makes of the drawing.
+#[derive(Debug)]
+struct BusCandidate {
     buses: Vec<Bus>,
     taps: Vec<BusTap>,
+    /// The new text of each label and interface port that wrote the old name.
+    labels: HashMap<u64, String>,
+    ports: HashMap<u64, String>,
+    impact: BusPropertyImpact,
 }
 
 impl<'a> BusPropertyEdit<'a> {
     /// `on_sheet` admits the objects drawn on the edited bus's sheet. A cell
     /// view's sheets share one coordinate space, so another sheet's bus can
     /// pass exactly where a tap here ends without being connected to it.
+    ///
+    /// Buses of one name are one bus wherever they are drawn, and a label or a
+    /// port joins a bit by writing it. A new name goes to all of them, or the
+    /// edit would take them off the bus.
     pub fn prepare(
         document: &'a mut SchematicDocument,
         expected: &Bus,
         declaration: Option<&BusDeclaration>,
         on_sheet: &dyn Fn(u64) -> bool,
     ) -> Result<Option<Self>, BusParseError> {
-        let (buses, taps, impact) =
-            build_bus_property_candidates(document, expected, declaration, on_sheet)?;
-        if !impact.has_changes() {
+        let candidate = build_bus_property_candidate(document, expected, declaration, on_sheet)?;
+        if !candidate.impact.has_changes() {
             return Ok(None);
         }
         Ok(Some(Self {
             document,
-            buses,
-            taps,
+            candidate,
         }))
     }
 
@@ -189,8 +203,19 @@ impl<'a> BusPropertyEdit<'a> {
     }
 
     pub fn commit(self) {
-        self.document.buses = self.buses;
-        self.document.bus_taps = self.taps;
+        let mut candidate = self.candidate;
+        self.document.buses = candidate.buses;
+        self.document.bus_taps = candidate.taps;
+        for label in &mut self.document.net_labels {
+            if let Some(name) = candidate.labels.remove(&label.id) {
+                label.name = name;
+            }
+        }
+        for port in &mut self.document.components {
+            if let Some(name) = candidate.ports.remove(&port.id) {
+                port.value = name;
+            }
+        }
     }
 }
 
@@ -244,8 +269,8 @@ pub fn validate_bus_properties(
     declaration: Option<&BusDeclaration>,
     on_sheet: &dyn Fn(u64) -> bool,
 ) -> Result<BusPropertyImpact, BusParseError> {
-    let (_, _, impact) = build_bus_property_candidates(document, expected, declaration, on_sheet)?;
-    Ok(impact)
+    build_bus_property_candidate(document, expected, declaration, on_sheet)
+        .map(|candidate| candidate.impact)
 }
 
 /// Validate a tap edit, including its expected object and destination contract.
@@ -261,12 +286,49 @@ pub fn validate_bus_tap_properties(
     Ok(&candidate != expected)
 }
 
-fn build_bus_property_candidates(
+/// The bus that `name` writes a bit of, with the number of the bit: a label or
+/// a port joins the bit only by the spelling the bus gives it.
+pub(crate) fn bus_of_bit<'a>(buses: &'a [Bus], name: &str) -> Option<(&'a BusDeclaration, u32)> {
+    let name = name.trim();
+    let bit = BusSlice::parse(name).ok().filter(BusSlice::is_scalar)?;
+    if !bit.to_string().eq_ignore_ascii_case(name) {
+        return None;
+    }
+    let mut declared = buses.iter().filter_map(|bus| bus.declaration.as_ref());
+    declared
+        .find(|bus| {
+            bus.name.eq_ignore_ascii_case(&bit.name)
+                && bus.notation == bit.notation
+                && bus.contains_index(bit.msb)
+        })
+        .map(|bus| (bus, bit.msb))
+}
+
+/// What a label or a port that writes `text` writes once the bus `before` is
+/// called as `after` is; `None` for one that writes no part of the bus, and
+/// for a bit none of the renamed `buses` has.
+fn follow_bus(
+    document: &SchematicDocument,
+    buses: &[Bus],
+    before: &BusDeclaration,
+    after: &BusDeclaration,
+    text: &str,
+) -> Option<String> {
+    let (bus, bit) = bus_of_bit(&document.buses, text)?;
+    if !bus.name.eq_ignore_ascii_case(&before.name) {
+        return None;
+    }
+    let name = BusSlice::new(after.name.clone(), bit, bit, after.notation).ok()?;
+    let name = name.to_string();
+    bus_of_bit(buses, &name).is_some().then_some(name)
+}
+
+fn build_bus_property_candidate(
     document: &SchematicDocument,
     expected: &Bus,
     declaration: Option<&BusDeclaration>,
     on_sheet: &dyn Fn(u64) -> bool,
-) -> Result<(Vec<Bus>, Vec<BusTap>, BusPropertyImpact), BusParseError> {
+) -> Result<BusCandidate, BusParseError> {
     let current = document
         .buses
         .iter()
@@ -311,8 +373,12 @@ fn build_bus_property_candidates(
                 bus.declaration = None;
             }
         }
-        let impact = property_impact(document, &candidate_buses, &candidate_taps, connected.len());
-        return Ok((candidate_buses, candidate_taps, impact));
+        return Ok(BusCandidate::of(
+            document,
+            candidate_buses,
+            candidate_taps,
+            connected.len(),
+        ));
     };
 
     for bus in &mut candidate_buses {
@@ -339,6 +405,26 @@ fn build_bus_property_candidates(
         declaration.validate()?;
     }
 
+    // The same bus drawn elsewhere, on this sheet or another, keeps its bits
+    // and takes the new name.
+    let renamed = current.declaration.as_ref().filter(|before| {
+        before.name != selected_declaration.name || before.notation != selected_declaration.notation
+    });
+    let mut namesakes = HashSet::new();
+    if let Some(before) = renamed {
+        let elsewhere = candidate_buses.iter_mut();
+        for bus in elsewhere.filter(|bus| !connected.contains(&bus.id)) {
+            let Some(declaration) = bus.declaration.as_mut() else {
+                continue;
+            };
+            if declaration.name.eq_ignore_ascii_case(&before.name) {
+                declaration.name.clone_from(&selected_declaration.name);
+                declaration.notation = selected_declaration.notation;
+                namesakes.insert(bus.id);
+            }
+        }
+    }
+
     let bus_indices: std::collections::HashMap<u64, usize> = candidate_buses
         .iter()
         .enumerate()
@@ -357,6 +443,10 @@ fn build_bus_property_candidates(
         .cloned()
         .collect();
     for tap in &mut candidate_taps {
+        if namesakes.contains(&tap.bus_id) {
+            tap.slice.name.clone_from(&selected_declaration.name);
+            tap.slice.notation = selected_declaration.notation;
+        }
         if !connected.contains(&tap.bus_id) {
             continue;
         }
@@ -413,8 +503,12 @@ fn build_bus_property_candidates(
         tap.validate_against_bus(source)?;
         validate_tap_destination(sheet_wires.iter(), sheet_buses.iter(), tap)?;
     }
-    let impact = property_impact(document, &candidate_buses, &candidate_taps, connected.len());
-    Ok((candidate_buses, candidate_taps, impact))
+    let mut candidate =
+        BusCandidate::of(document, candidate_buses, candidate_taps, connected.len());
+    if let Some(before) = renamed {
+        candidate.follow(document, before, selected_declaration);
+    }
+    Ok(candidate)
 }
 
 /// The tap as edited. `on_sheet` admits the objects of the tap's sheet:
@@ -565,26 +659,69 @@ fn reachable(
     reached
 }
 
-fn property_impact(
-    document: &SchematicDocument,
-    candidate_buses: &[Bus],
-    candidate_taps: &[BusTap],
-    connected_buses: usize,
-) -> BusPropertyImpact {
-    BusPropertyImpact {
-        connected_buses,
-        buses_changed: document
-            .buses
-            .iter()
-            .zip(candidate_buses)
-            .filter(|(stored, candidate)| stored != candidate)
-            .count(),
-        taps_changed: document
-            .bus_taps
-            .iter()
-            .zip(candidate_taps)
-            .filter(|(stored, candidate)| stored != candidate)
-            .count(),
+impl BusCandidate {
+    fn of(
+        document: &SchematicDocument,
+        buses: Vec<Bus>,
+        taps: Vec<BusTap>,
+        connected_buses: usize,
+    ) -> Self {
+        let impact = BusPropertyImpact {
+            connected_buses,
+            buses_changed: document
+                .buses
+                .iter()
+                .zip(&buses)
+                .filter(|(stored, candidate)| stored != candidate)
+                .count(),
+            taps_changed: document
+                .bus_taps
+                .iter()
+                .zip(&taps)
+                .filter(|(stored, candidate)| stored != candidate)
+                .count(),
+            ..BusPropertyImpact::default()
+        };
+        Self {
+            buses,
+            taps,
+            labels: HashMap::new(),
+            ports: HashMap::new(),
+            impact,
+        }
+    }
+
+    /// Take the labels and ports that write `before`, or a bit of it, along to
+    /// the name `after` has. A supply symbol writes a global, which is never a
+    /// bit of a bus.
+    fn follow(
+        &mut self,
+        document: &SchematicDocument,
+        before: &BusDeclaration,
+        after: &BusDeclaration,
+    ) {
+        let bit = |text: &str| follow_bus(document, &self.buses, before, after, text);
+        self.labels = (document.net_labels.iter())
+            .filter(|label| label.global_declaration().is_none())
+            .filter_map(|label| Some((label.id, bit(&label.name)?)))
+            .collect();
+        self.ports = (document.components.iter())
+            .filter(|component| component.kind == ComponentType::Port)
+            .filter_map(|port| {
+                let Ok(vector) = BusDeclaration::parse(&port.value) else {
+                    return Some((port.id, bit(&port.value)?));
+                };
+                let renamed = BusDeclaration {
+                    name: after.name.clone(),
+                    notation: after.notation,
+                    ..vector.clone()
+                };
+                (vector.name.eq_ignore_ascii_case(&before.name))
+                    .then(|| (port.id, renamed.to_string()))
+            })
+            .collect();
+        self.impact.labels_changed = self.labels.len();
+        self.impact.ports_changed = self.ports.len();
     }
 }
 
@@ -814,35 +951,95 @@ mod tests {
         assert_eq!(document.bus_taps[0].slice, slice("DATA[5]"));
     }
 
+    /// Buses of one name are one bus in the deck, touching or not and on
+    /// whichever sheet, so a new name goes to all of them.
     #[test]
-    fn a_bus_rename_carries_every_bus_drawn_touching_it() {
-        let mut document = touching_buses();
-        let edited = document.buses[0].clone();
+    fn a_new_name_goes_to_every_bus_of_the_old_one() {
         let renamed = BusDeclaration::parse("ADDR[7:0]").unwrap();
+        for hidden in [None, Some(2)] {
+            let mut document = touching_buses();
+            let edited = document.buses[0].clone();
+            let on_sheet = |id| Some(id) != hidden;
+            BusPropertyEdit::prepare(&mut document, &edited, Some(&renamed), &on_sheet)
+                .unwrap()
+                .unwrap()
+                .commit();
+            assert_eq!(declarations(&document), vec![declared("ADDR[7:0]"); 4]);
+            assert!(!has_range_conflict(&document));
+        }
+    }
 
-        let impact =
-            validate_bus_properties(&document, &edited, Some(&renamed), &|_| true).unwrap();
-        assert_eq!(
-            impact.buses_changed, 3,
-            "the T and the continuation rename with it"
-        );
-        let impact =
-            validate_bus_properties(&document, &edited, Some(&renamed), &|id| id != 2).unwrap();
-        assert_eq!(
-            impact.buses_changed, 2,
-            "a bus on another sheet is not touching"
-        );
+    /// A label and a port join a bit by writing it, so they take the new name
+    /// with the bus. What only looks like a bit stays: one the bus does not
+    /// have, one written another way, another bus's, and a supply's global.
+    #[test]
+    fn a_new_name_goes_to_what_writes_a_bit_of_the_bus() {
+        use crate::schematic::component::Component;
+        use crate::schematic::net_label::{NetLabel, SupplyGlyph};
+        let at = |x| Point::new(x, 200);
+        let bus = |id, y| {
+            let ends = [Point::new(0, y), Point::new(100, y)];
+            Bus::segment(id, ends[0], ends[1], declared("DATA[3:0]")).unwrap()
+        };
+        let buses = vec![bus(1, 0), bus(2, 100)];
+        let tap = |id, bus: &Bus, bits: &str| {
+            let from = Point::new(50, bus.points[0].y);
+            let to = from + Point::new(0, 10);
+            let slice = BusSlice::parse(bits).unwrap();
+            BusTap::new(id, bus, from, to, slice, BusTapOrientation::Down).unwrap()
+        };
+        let written = ["DATA[0]", "data[3]", "DATA[7]", "DATA<0>", "ADDR[0]"];
+        let mut labels = (10..)
+            .zip(written)
+            .map(|(id, name)| NetLabel::new(id, at(id as i32), name))
+            .collect::<Vec<_>>();
+        labels.push(NetLabel::supply(15, at(15), "DATA[0]", SupplyGlyph::Bar));
+        let port = |id, name: &str| {
+            Component::new(id, ComponentType::Port, at(id as i32)).with_name_value("P1", name)
+        };
+        let mut document = SchematicDocument {
+            bus_taps: vec![tap(3, &buses[0], "DATA[0]"), tap(4, &buses[1], "DATA[1]")],
+            buses,
+            net_labels: labels,
+            components: vec![port(20, "DATA[3:0]"), port(21, "DATA[2]"), port(22, "DATA")],
+            ..SchematicDocument::default()
+        };
+        let first_sheet = |id| id != 2 && id != 4;
+        let mut rename = |to: &str| {
+            let edited = document.buses[0].clone();
+            let to = declared(to);
+            let impact =
+                validate_bus_properties(&document, &edited, to.as_ref(), &first_sheet).unwrap();
+            BusPropertyEdit::prepare(&mut document, &edited, to.as_ref(), &first_sheet)
+                .unwrap()
+                .unwrap()
+                .commit();
+            let taps = document.bus_taps.iter().map(|tap| tap.slice.to_string());
+            let labels = document.net_labels.iter().map(|label| label.name.clone());
+            let ports = document.components.iter().map(|port| port.value.clone());
+            let names: Vec<Vec<String>> = vec![taps.collect(), labels.collect(), ports.collect()];
+            (impact, names)
+        };
 
-        BusPropertyEdit::prepare(&mut document, &edited, Some(&renamed), &|_| true)
-            .unwrap()
-            .unwrap()
-            .commit();
-        let addr = declared("ADDR[7:0]");
+        let (impact, names) = rename("BITS[3:0]");
+        assert_eq!(names[0], ["BITS[0]", "BITS[1]"]);
         assert_eq!(
-            declarations(&document),
-            vec![addr.clone(), addr.clone(), addr, declared("DATA[7:0]")]
+            names[1],
+            [
+                "BITS[0]", "BITS[3]", "DATA[7]", "DATA<0>", "ADDR[0]", "DATA[0]"
+            ]
         );
-        assert!(!has_range_conflict(&document));
+        assert_eq!(names[2], ["BITS[3:0]", "BITS[2]", "DATA"]);
+        assert_eq!((impact.buses_changed, impact.taps_changed), (2, 2));
+        assert_eq!((impact.labels_changed, impact.ports_changed), (2, 2));
+
+        // Another way to write the bits is another name for them too, and a
+        // new range is none.
+        let (_, names) = rename("BITS<3:0>");
+        assert_eq!(names[1][..2], ["BITS<0>", "BITS<3>"]);
+        assert_eq!(names[2][..2], ["BITS<3:0>", "BITS<2>"]);
+        let (impact, _) = rename("BITS<7:0>");
+        assert_eq!((impact.labels_changed, impact.ports_changed), (0, 0));
     }
 
     #[test]
@@ -850,6 +1047,13 @@ mod tests {
         let mut document = touching_buses();
         let edited = document.buses[0].clone();
         let widened = declared("DATA[15:0]");
+        let elsewhere = |id| id != 2;
+        let impact =
+            validate_bus_properties(&document, &edited, widened.as_ref(), &elsewhere).unwrap();
+        assert_eq!(
+            impact.buses_changed, 2,
+            "a bus on another sheet is not touching"
+        );
         BusPropertyEdit::prepare(&mut document, &edited, widened.as_ref(), &|_| true)
             .unwrap()
             .unwrap()

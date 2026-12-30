@@ -1,12 +1,11 @@
 //! Captured named-net authority, validation and atomic document-local rename.
 
 use super::super::{
-    component::Component, component_type::ComponentType, document::SchematicDocument,
-    net_label::NetLabel,
+    bus::BusMember, bus_edit::bus_of_bit, component::Component, component_type::ComponentType,
+    document::SchematicDocument, net_label::NetLabel,
 };
 use super::{DocumentEdit, Schematic};
-use crate::connectivity::{DrawnNets, extract_drawing};
-use rspice_design_model::Point;
+use crate::connectivity::{DrawnNets, deck_bit_name, extract_drawing};
 use rspice_design_model::design_management::SheetCatalog;
 use std::collections::HashSet;
 
@@ -38,6 +37,22 @@ impl NetMembership {
         Self { nets, net }
     }
 
+    /// Resolve the net that `label` stands on.
+    pub fn of_label(
+        schematic: &SchematicDocument,
+        sheets: Option<&SheetCatalog>,
+        label: &NetLabel,
+    ) -> Self {
+        let nets = extract_drawing(schematic, sheets);
+        let net = nets.of_label(label);
+        Self { nets, net }
+    }
+
+    /// The wires of the net.
+    pub fn wires(&self) -> &[u64] {
+        self.net.map_or(&[], |net| self.nets.wires(net))
+    }
+
     pub fn holds_label(&self, label: &NetLabel) -> bool {
         self.net.is_some() && self.nets.of_label(label) == self.net
     }
@@ -54,7 +69,6 @@ pub struct NamedNetTarget {
     pub labels: Vec<NetLabel>,
     pub ports: Vec<Component>,
     pub wire_ids: Vec<u64>,
-    pub preview_position: Point,
 }
 
 impl NamedNetTarget {
@@ -98,7 +112,65 @@ pub fn validate_named_net_rename(
     NetLabel::validate_name(candidate, schematic.document_policy.net_naming)
         .map_err(|reason| format!("Net name: {reason}."))?;
     reject_external_name_collision(schematic, target, candidate)?;
+    reject_leaving_a_bus(schematic, sheets, target, candidate)?;
     Ok(candidate.to_owned())
+}
+
+/// Refuse a new name that would part the net where it is a bit of a bus. A tap
+/// writes the bit's own name onto its wire, and a label elsewhere is on that
+/// net only by writing the same name.
+fn reject_leaving_a_bus(
+    schematic: &SchematicDocument,
+    sheets: Option<&SheetCatalog>,
+    target: &NamedNetTarget,
+    candidate: &str,
+) -> Result<(), String> {
+    let labels = target.labels.iter();
+    let labels = labels.filter(|label| label.global_declaration().is_none());
+    let mut names = labels
+        .map(|label| label.name.as_str())
+        .chain(target.ports.iter().map(|port| port.value.as_str()));
+    let Some((bus, index)) = names.find_map(|name| bus_of_bit(&schematic.buses, name)) else {
+        return Ok(());
+    };
+    let mut renamed = schematic.clone();
+    write_name(&mut renamed, target, candidate);
+    let nets = extract_drawing(&renamed, sheets);
+    let bit = nets.named(&deck_bit_name(&bus.name, index));
+    if bit.is_none() || bit == nets.named(candidate) {
+        return Ok(());
+    }
+    let bit = BusMember {
+        name: bus.name.clone(),
+        index,
+        notation: bus.notation,
+    };
+    Err(format!(
+        "{bit} is a bit of the bus {}. Rename the bus, or give its tap another bit.",
+        bus.name
+    ))
+}
+
+/// Give each label and port of `target` the name `candidate`. A pin that joins
+/// the net by its name keeps its connection.
+fn write_name(document: &mut SchematicDocument, target: &NamedNetTarget, candidate: &str) {
+    let labels = target.labels.iter().map(|label| label.id);
+    let labels = labels.collect::<HashSet<_>>();
+    let ports = target.ports.iter().map(|port| port.id);
+    let ports = ports.collect::<HashSet<_>>();
+    for label in &mut document.net_labels {
+        if labels.contains(&label.id) {
+            label.name = candidate.to_owned();
+        }
+    }
+    for component in &mut document.components {
+        if ports.contains(&component.id) {
+            component.value = candidate.to_owned();
+        }
+        if target.name.ends_with('!') {
+            component.rename_pin_net(&target.name, candidate);
+        }
+    }
 }
 
 fn validate_target_is_current(
@@ -253,31 +325,8 @@ pub fn apply_named_net_rename(
     {
         return Ok(None);
     }
-    let label_ids = target
-        .labels
-        .iter()
-        .map(|label| label.id)
-        .collect::<HashSet<_>>();
-    let port_ids = target
-        .ports
-        .iter()
-        .map(|port| port.id)
-        .collect::<HashSet<_>>();
     schematic.begin_operation("rename named net");
-    for label in &mut schematic.document.net_labels {
-        if label_ids.contains(&label.id) {
-            label.name = candidate.clone();
-        }
-    }
-    for component in &mut schematic.document.components {
-        if port_ids.contains(&component.id) {
-            component.value = candidate.clone();
-        }
-        // A pin that joins the net by its name keeps its connection.
-        if target.name.ends_with('!') {
-            component.rename_pin_net(&target.name, &candidate);
-        }
-    }
+    write_name(&mut schematic.document, &target, &candidate);
     schematic.invalidate_topology();
     Ok(Some(DocumentEdit {
         value: (),

@@ -329,30 +329,10 @@ fn rename_scope(
             if !impact.has_changes() {
                 return None;
             }
-            let buses = match impact.buses_changed {
-                0 => None,
-                1 => Some("1 bus".to_owned()),
-                count => Some(format!("{count} connected buses")),
-            };
-            let taps = match impact.taps_changed {
-                0 => None,
-                1 => Some("1 tap".to_owned()),
-                count => Some(format!("{count} taps")),
-            };
-            Some(format!("Renames {}.", clause(buses, taps)?))
+            Some(format!("Renames {}.", listed(bus_kinds(impact))?))
         }
         ObjectPropertiesDraft::NamedNet(draft) => {
-            let labels = match draft.original.labels.len() {
-                0 => None,
-                1 => Some("1 label".to_owned()),
-                count => Some(format!("{count} labels")),
-            };
-            let ports = match draft.original.ports.len() {
-                0 => None,
-                1 => Some("1 port".to_owned()),
-                count => Some(format!("{count} ports")),
-            };
-            Some(format!("Renames {}.", clause(labels, ports)?))
+            Some(format!("Renames {}.", listed(net_kinds(&draft.original))?))
         }
         ObjectPropertiesDraft::BusTap(_)
         | ObjectPropertiesDraft::NetLabel(_)
@@ -361,13 +341,43 @@ fn rename_scope(
     }
 }
 
-/// Two optional phrases joined by "and", or whichever one there is.
-pub fn clause(left: Option<String>, right: Option<String>) -> Option<String> {
-    match (left, right) {
-        (Some(left), Some(right)) => Some(format!("{left} and {right}")),
-        (Some(only), None) | (None, Some(only)) => Some(only),
-        (None, None) => None,
+/// What a bus edit changes, each kind counted.
+pub fn bus_kinds(impact: BusPropertyImpact) -> [Option<String>; 4] {
+    [
+        counted(impact.buses_changed, "bus", "buses"),
+        counted(impact.taps_changed, "tap", "taps"),
+        counted(impact.labels_changed, "label", "labels"),
+        counted(impact.ports_changed, "port", "ports"),
+    ]
+}
+
+/// What names a net, each kind counted.
+pub fn net_kinds(net: &NamedNetTarget) -> [Option<String>; 2] {
+    [
+        counted(net.labels.len(), "label", "labels"),
+        counted(net.ports.len(), "port", "ports"),
+    ]
+}
+
+/// So many of something, or nothing where there is none.
+pub fn counted(count: usize, one: &str, many: &str) -> Option<String> {
+    match count {
+        0 => None,
+        1 => Some(format!("1 {one}")),
+        count => Some(format!("{count} {many}")),
     }
+}
+
+/// The phrases there are, as a sentence lists them: "1 bus, 4 taps and 2
+/// labels".
+pub fn listed(phrases: impl IntoIterator<Item = Option<String>>) -> Option<String> {
+    let mut phrases = phrases.into_iter().flatten().collect::<Vec<_>>();
+    let last = phrases.pop()?;
+    Some(if phrases.is_empty() {
+        last
+    } else {
+        format!("{} and {last}", phrases.join(", "))
+    })
 }
 
 fn field_id(stable: &str) -> egui::Id {

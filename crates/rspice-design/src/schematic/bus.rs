@@ -20,6 +20,10 @@ pub struct BusPropertyImpact {
     pub connected_buses: usize,
     pub buses_changed: usize,
     pub taps_changed: usize,
+    /// Labels that write a bit of the bus, on every sheet.
+    pub labels_changed: usize,
+    /// Interface ports that name the bus or a bit of it.
+    pub ports_changed: usize,
 }
 
 impl BusPropertyImpact {

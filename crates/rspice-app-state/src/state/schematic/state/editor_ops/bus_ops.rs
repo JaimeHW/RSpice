@@ -128,7 +128,8 @@ impl SchematicState {
     /// any selected member would fall outside the new range.
     ///
     /// `on_sheet` admits the objects on the active sheet: another sheet's
-    /// bus under a tap end here is neither a destination nor renamed.
+    /// bus under a tap end here is no destination. A new name goes to every
+    /// bus of the old one, on any sheet, and to what writes its bits.
     pub fn edit_bus_properties(
         &mut self,
         expected: &Bus,

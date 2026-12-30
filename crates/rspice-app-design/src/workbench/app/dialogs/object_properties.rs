@@ -749,8 +749,8 @@ fn apply_commit(
     }
 }
 
-/// `sheets` is the catalog of the drawing: a bus edit reaches only the objects
-/// of the active sheet, and a net is asked for sheet by sheet.
+/// `sheets` is the catalog of the drawing: what a bus or a net touches is asked
+/// for sheet by sheet.
 fn validate_draft(
     schematic: &SchematicState,
     draft: &ObjectPropertiesDraft,
@@ -1181,7 +1181,6 @@ pub mod tests {
                 labels: vec![label],
                 ports: Vec::new(),
                 wire_ids: vec![91],
-                preview_position: Point::new(0, 0),
             },
             name: "sense_filtered".to_owned(),
         };

@@ -14,7 +14,7 @@ use egui::{Context, Id};
 
 use crate::state::{BusDeclaration, Component, NetLabel, SchematicState, SheetCatalog};
 use crate::ui::widgets::{CommandForm, DialogChoice, FieldLine};
-use rspice_schematic_editor::object_properties::clause;
+use rspice_schematic_editor::object_properties::{bus_kinds, listed, net_kinds};
 use rspice_schematic_editor::view::design_view::object_is_on_active_sheet;
 
 use crate::workbench::app::{bus_rename_reach, named_net_rename_reach, net_label_rename_reach};
@@ -62,8 +62,8 @@ pub struct RenameSelectionDialogState {
     pub(crate) active_schematic_epoch: u64,
     pub(crate) topology_version: u64,
     pub(crate) view_path: String,
-    /// What else the new name goes to, when the object names a net.
-    reach: Option<String>,
+    /// What else takes the new name, when the object names a net.
+    pub(crate) reach: Option<String>,
     pub(crate) validation_error: Option<String>,
 }
 
@@ -180,11 +180,16 @@ pub fn open_selected_object_rename(
         model.schematic.own_topology_version(),
         model.workspace.content.active_view.display_path(),
     );
-    dialog.reach = dialog.target.as_ref().and_then(|target| match target {
-        RenameSelectionTarget::Component(_) => None,
-        RenameSelectionTarget::NetLabel(label) => net_label_rename_reach(model, label),
-        RenameSelectionTarget::NamedNet(net) => named_net_rename_reach(model, net),
-        RenameSelectionTarget::Bus(bus) => bus_rename_reach(model, bus),
+    dialog.reach = dialog.target.as_ref().and_then(|target| {
+        let drawn = rename_scope(&model.schematic, target, model.active_sheet_catalog());
+        let read = match target {
+            RenameSelectionTarget::Component(_) => None,
+            RenameSelectionTarget::NetLabel(label) => net_label_rename_reach(model, label),
+            RenameSelectionTarget::NamedNet(net) => named_net_rename_reach(model, net),
+            RenameSelectionTarget::Bus(bus) => bus_rename_reach(model, bus),
+        };
+        let lines = drawn.into_iter().chain(read).collect::<Vec<_>>();
+        (!lines.is_empty()).then(|| lines.join(" "))
     });
     true
 }
@@ -254,11 +259,7 @@ pub(in crate::workbench) fn render_rename_selection_dialog(
     );
     let object = object_context(target);
     let previous = target.current_name().to_owned();
-    let scope = [rename_scope(&model.schematic, target), dialog.reach.clone()]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" ");
+    let reach = dialog.reach.clone();
     let validation_message = dialog
         .validation_error
         .as_deref()
@@ -278,8 +279,8 @@ pub(in crate::workbench) fn render_rename_selection_dialog(
             edited = response.changed();
             // How far the rename reaches is fixed by what it renames, so
             // the line is there for the form's whole life or never.
-            if !scope.is_empty() {
-                rows.field_line(Some(field), FieldLine::Derived(&scope));
+            if let Some(reach) = &reach {
+                rows.field_line(Some(field), FieldLine::Derived(reach));
             }
             Some(field)
         });
@@ -362,34 +363,30 @@ fn name_hint(target: &RenameSelectionTarget) -> &'static str {
     }
 }
 
-/// How far the rename reaches, for the two targets that carry other names
-/// with them. A component and a single label rename only themselves, and a
-/// form does not report that it is ordinary.
-pub fn rename_scope(schematic: &SchematicState, target: &RenameSelectionTarget) -> Option<String> {
+/// How far the rename reaches in the drawing, for the two targets that carry
+/// other names with them. A component and a single label rename only
+/// themselves, and a form does not report that it is ordinary.
+pub fn rename_scope(
+    schematic: &SchematicState,
+    target: &RenameSelectionTarget,
+    sheets: Option<&SheetCatalog>,
+) -> Option<String> {
     match target {
         RenameSelectionTarget::Component(_) | RenameSelectionTarget::NetLabel(_) => None,
         RenameSelectionTarget::NamedNet(net) => {
-            let labels = count(net.labels.len(), "label", "labels");
-            let ports = count(net.ports.len(), "port", "ports");
-            Some(format!("Renames {}.", clause(labels, ports)?))
+            Some(format!("Renames {}.", listed(net_kinds(net))?))
         }
         RenameSelectionTarget::Bus(bus) => {
-            let taps = schematic
-                .document()
-                .bus_taps
-                .iter()
-                .filter(|tap| tap.bus_id == bus.id)
-                .count();
-            Some(format!("Renames {} with it.", count(taps, "tap", "taps")?))
+            // What follows is the same whatever the new name is.
+            let mut renamed = bus.declaration.clone()?;
+            renamed.name.push('_');
+            let on_sheet = |id| object_is_on_active_sheet(sheets, id);
+            let mut impact = schematic
+                .validate_bus_properties(bus, Some(&renamed), &on_sheet)
+                .ok()?;
+            impact.buses_changed -= 1;
+            Some(format!("Renames {} with it.", listed(bus_kinds(impact))?))
         }
-    }
-}
-
-fn count(value: usize, one: &str, many: &str) -> Option<String> {
-    match value {
-        0 => None,
-        1 => Some(format!("1 {one}")),
-        value => Some(format!("{value} {many}")),
     }
 }
 
@@ -423,8 +420,8 @@ fn rename_session_error(dialog: &RenameSelectionDialogState, model: &Model) -> O
     })
 }
 
-/// `sheets` is the catalog of the drawing: a bus rename reaches only the
-/// objects of the active sheet, and a net is asked for sheet by sheet.
+/// `sheets` is the catalog of the drawing: what a bus or a net touches is asked
+/// for sheet by sheet.
 pub fn validate_draft(
     schematic: &SchematicState,
     target: &RenameSelectionTarget,
@@ -789,10 +786,7 @@ pub mod tests {
     /// Returns the tapped bus, the active-sheet destination, and the bus on
     /// the other sheet.
     #[cfg(test)]
-    fn tap_over_another_sheets_bus(
-        state: &mut DesignTestHost,
-        destination: bool,
-    ) -> (u64, u64, u64) {
+    fn tap_over_another_sheets_bus(state: &mut DesignTestHost) -> (u64, u64, u64) {
         use crate::state::{BusSlice, BusTapOrientation, SheetDefinition};
         let schematic = &mut state.model.schematic;
         let source = schematic
@@ -801,16 +795,12 @@ pub mod tests {
                 Some(declaration("DATA[7:0]")),
             )
             .unwrap();
-        let target = if destination {
-            schematic
-                .add_bus(
-                    vec![Point::new(0, 20), Point::new(100, 20)],
-                    Some(declaration("DATA[3:0]")),
-                )
-                .unwrap()
-        } else {
-            0
-        };
+        let target = schematic
+            .add_bus(
+                vec![Point::new(0, 20), Point::new(100, 20)],
+                Some(declaration("DATA[3:0]")),
+            )
+            .unwrap();
         schematic
             .place_bus_tap(
                 source,
@@ -862,7 +852,7 @@ pub mod tests {
     #[test]
     fn a_bus_rename_is_not_refused_over_another_sheets_bus() {
         let mut state = DesignTestHost::default();
-        let (source, target, hidden) = tap_over_another_sheets_bus(&mut state, true);
+        let (source, target, hidden) = tap_over_another_sheets_bus(&mut state);
 
         let commit = RenameCommit::Bus {
             expected: bus_by_id(&state, source),
@@ -875,31 +865,171 @@ pub mod tests {
             bus_by_id(&state, target).declaration,
             Some(declaration("ADDR[3:0]"))
         );
+        // The bus of that name on the other sheet is the same bus.
         assert_eq!(
             bus_by_id(&state, hidden).declaration,
-            Some(declaration("DATA[3:0]"))
+            Some(declaration("ADDR[3:0]"))
         );
     }
 
-    #[test]
-    fn a_bus_rename_never_renames_another_sheets_bus() {
-        let mut state = DesignTestHost::default();
-        let (source, _, hidden) = tap_over_another_sheets_bus(&mut state, false);
+    /// The form of the one selected object, as Edit opens it.
+    #[cfg(test)]
+    fn opened(state: &DesignTestHost) -> RenameSelectionDialogState {
+        let mut dialog = RenameSelectionDialogState::default();
+        assert!(open_selected_object_rename(
+            &mut dialog,
+            false,
+            &state.model
+        ));
+        dialog
+    }
 
-        let commit = RenameCommit::Bus {
-            expected: bus_by_id(&state, source),
-            declaration: declaration("ADDR[7:0]"),
+    /// Type `name` into the form and rename.
+    #[cfg(test)]
+    fn rename_to(state: &mut DesignTestHost, dialog: &RenameSelectionDialogState, name: &str) {
+        let target = dialog.target.as_ref().expect("an open form");
+        let sheets = state.model.active_sheet_catalog();
+        let validation = validate_draft(&state.model.schematic, target, name, sheets);
+        let RenameValidation::Valid(commit) = validation else {
+            panic!("{name} was refused: {validation:?}");
         };
-        apply_commit(&mut state, commit).unwrap();
+        assert!(apply_commit(state, *commit).unwrap());
+    }
 
+    /// A label elsewhere names a bit of the bus and is joined to it by that
+    /// name, so it is renamed with the bus and the form counts it.
+    #[test]
+    fn a_bus_takes_the_labels_of_its_bits_to_the_new_name() {
+        use crate::state::{BusSlice, BusTapOrientation};
+        let mut state = DesignTestHost::default();
+        let schematic = &mut state.model.schematic;
+        let ends = vec![Point::new(0, 0), Point::new(100, 0)];
+        let bus = schematic.add_bus(ends, Some(declaration("DATA[3:0]")));
+        let bus = bus.unwrap();
+        for bit in 0..4 {
+            let from = Point::new(20 * (bit + 1), 0);
+            let slice = BusSlice::parse(&format!("DATA[{bit}]")).unwrap();
+            let down = BusTapOrientation::Down;
+            let to = from + Point::new(0, 20);
+            schematic.place_bus_tap(bus, from, to, slice, down).unwrap();
+            let far = Point::new(300, 20 * bit);
+            schematic.add_net_label(far, format!("DATA[{bit}]"));
+        }
+        schematic.session.editor.selection.select_only_bus(bus);
+
+        let dialog = opened(&state);
+        let says = Some("Renames 4 taps and 4 labels with it.");
+        assert_eq!(dialog.reach.as_deref(), says);
+        rename_to(&mut state, &dialog, "BITS");
+        let document = state.model.schematic.document();
+        let taps = document.bus_taps.iter().map(|tap| tap.slice.to_string());
+        let labels = document.net_labels.iter().map(|label| label.name.clone());
+        let bits = ["BITS[0]", "BITS[1]", "BITS[2]", "BITS[3]"];
+        assert_eq!(taps.collect::<Vec<_>>(), bits);
+        assert_eq!(labels.collect::<Vec<_>>(), bits);
+    }
+
+    /// Two sheets, each with a wire that an off-sheet connector named `dac`
+    /// carries to the other. Returns the two connectors, the second on the
+    /// sheet in front.
+    #[cfg(test)]
+    fn connected_sheets(state: &mut DesignTestHost) -> [u64; 2] {
+        use crate::state::{NetLabel, Wire};
+        use rspice_design_model::design_management::CrossSheetPortDirection;
+        let ends = [Point::new(0, 0), Point::new(100, 0)];
+        let document = state.model.schematic.document_mut_for_test();
+        for (wire, label) in [(11, 21), (12, 22)] {
+            document.wires.push(Wire::new(wire, ends.to_vec()));
+            let direction = CrossSheetPortDirection::Output;
+            let connector = NetLabel::off_sheet(label, ends[1], "dac", direction);
+            document.net_labels.push(connector);
+        }
+        state.move_to_a_second_sheet(&[12, 22]);
+        [21, 22]
+    }
+
+    /// A connector's name is the net it carries, so its new name goes to the
+    /// connector on the other sheet, and so does the net's from its wire.
+    #[test]
+    fn a_net_is_renamed_on_every_sheet_its_connectors_carry_it_to() {
+        for by_wire in [false, true] {
+            let mut state = DesignTestHost::default();
+            let [_, picked] = connected_sheets(&mut state);
+            let selection = &mut state.model.schematic.session.editor.selection;
+            if by_wire {
+                selection.select_only_wire(12);
+            } else {
+                selection.select_only_net_label(picked);
+            }
+
+            let dialog = opened(&state);
+            assert_eq!(dialog.draft, "dac");
+            assert_eq!(dialog.reach.as_deref(), Some("Renames 2 labels."));
+            rename_to(&mut state, &dialog, "vout");
+            let labels = &state.model.schematic.document().net_labels;
+            assert!(labels.iter().all(|label| label.name == "vout"));
+        }
+    }
+
+    /// A plain label picked by itself is moved to another net by its new name,
+    /// and the label beside it keeps the old one.
+    #[test]
+    fn a_plain_label_picked_by_itself_renames_only_itself() {
+        let mut state = DesignTestHost::default();
+        let schematic = &mut state.model.schematic;
+        let picked = schematic.add_net_label(Point::new(0, 0), "sense".to_owned());
+        schematic.add_net_label(Point::new(100, 0), "sense".to_owned());
+        let selection = &mut schematic.session.editor.selection;
+        selection.select_only_net_label(picked);
+
+        let dialog = opened(&state);
+        assert_eq!(dialog.reach, None);
+        rename_to(&mut state, &dialog, "gain");
+        let labels = &state.model.schematic.document().net_labels;
+        assert_eq!([&labels[0].name, &labels[1].name], ["gain", "sense"]);
+    }
+
+    /// The bus names the wire at its tap, so a label elsewhere that writes the
+    /// bit cannot take the net to another name: the bus has to.
+    #[test]
+    fn a_bit_of_a_bus_is_renamed_by_its_bus() {
+        use crate::state::{BusSlice, BusTapOrientation, Wire};
+        let mut state = DesignTestHost::default();
+        let schematic = &mut state.model.schematic;
+        let ends = vec![Point::new(0, 0), Point::new(100, 0)];
+        let bus = schematic.add_bus(ends, Some(declaration("DATA[3:0]")));
+        let (from, tap) = (Point::new(20, 0), Point::new(20, 20));
+        let slice = BusSlice::parse("DATA[0]").unwrap();
+        let down = BusTapOrientation::Down;
+        schematic
+            .place_bus_tap(bus.unwrap(), from, tap, slice, down)
+            .unwrap();
+        let far = Point::new(300, 0);
+        let document = schematic.document_mut_for_test();
+        document
+            .wires
+            .push(Wire::new(101, vec![tap, Point::new(20, 80)]));
+        document
+            .wires
+            .push(Wire::new(102, vec![far, Point::new(300, 80)]));
+        schematic.add_net_label(far, "DATA[0]".to_owned());
+        let selection = &mut schematic.session.editor.selection;
+        selection.select_only_wire(102);
+
+        let target = opened(&state).target.expect("the net");
+        let schematic = &mut state.model.schematic;
+        let refused = validate_draft(schematic, &target, "ready", None);
         assert_eq!(
-            bus_by_id(&state, source).declaration,
-            Some(declaration("ADDR[7:0]"))
+            refused.message(),
+            Some("DATA[0] is a bit of the bus DATA. Rename the bus, or give its tap another bit.")
         );
-        assert_eq!(
-            bus_by_id(&state, hidden).declaration,
-            Some(declaration("DATA[3:0]")),
-            "the other sheet's bus kept its name"
-        );
+
+        // A label on the tapped wire too keeps the net whole under any name.
+        schematic.add_net_label(tap, "DATA[0]".to_owned());
+        let selection = &mut state.model.schematic.session.editor.selection;
+        selection.select_only_wire(102);
+        let dialog = opened(&state);
+        assert_eq!(dialog.reach.as_deref(), Some("Renames 2 labels."));
+        rename_to(&mut state, &dialog, "ready");
     }
 }

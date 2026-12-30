@@ -982,11 +982,14 @@ pub fn open_selected_object_properties_in(
             .iter()
             .find(|label| label.id == label_id)
     {
-        parts.object_properties.open_net_label(
-            label,
-            source,
-            model.workspace.content.active_view.display_path(),
-        );
+        let view_path = model.workspace.content.active_view.display_path();
+        // The name of an off-sheet connector is that of the net it carries.
+        match crate::workbench::app::selected_named_net_target(model) {
+            Some(net) => parts
+                .object_properties
+                .open_named_net(net, source, view_path),
+            None => (parts.object_properties).open_net_label(label, source, view_path),
+        }
         return true;
     }
     if model
