@@ -462,7 +462,9 @@ fn latest_run(cx: &Cx<'_, ProjectFeature>, netlist_first: bool) -> Vec<SummaryFa
     if !run.analyses.is_empty() {
         let analyses = run
             .analyses
-            .iter()
+            .chunk_by(|one, next| {
+                [one, next].map(is_a_member) == [true; 2] && swept_words(one) == swept_words(next)
+            })
             .map(analysis_words)
             .collect::<Vec<_>>()
             .join(" \u{b7} ");
@@ -473,19 +475,42 @@ fn latest_run(cx: &Cx<'_, ProjectFeature>, netlist_first: bool) -> Vec<SummaryFa
 
 /// An analysis in a few words: its kind, where it swept, and over how many
 /// points. "Transient to 1 ms · 1,001 points", "Corner sweep · 7 corners".
-fn analysis_words(analysis: &AnalysisResult) -> String {
-    let mut words = sentence_case(analysis.analysis_type.display_name());
-    if let Some(family) = family_words(analysis) {
-        return format!("{words} \u{b7} {family}");
-    }
-    if let Some(sweep) = sweep(analysis) {
-        words = format!("{words} {sweep}");
+/// One solved again at each step or trial of a deck is said once: "Transient
+/// to 1 ms · solved 4 times".
+fn analysis_words(solved: &[AnalysisResult]) -> String {
+    let [analysis] = solved else {
+        let words = solved.first().map(swept_words).unwrap_or_default();
+        return format!("{words} \u{b7} solved {} times", solved.len());
+    };
+    let words = swept_words(analysis);
+    if family_words(analysis).is_some() {
+        return words;
     }
     match points(analysis) {
         Some(points) if points > 1 => {
             format!("{words} \u{b7} {}", counted(points, "point", "points"))
         }
         _ => words,
+    }
+}
+
+/// Whether an analysis is one of a family a deck's `.step` or `.mc` made,
+/// each solved as an analysis of its own.
+fn is_a_member(analysis: &AnalysisResult) -> bool {
+    analysis
+        .provenance()
+        .is_some_and(|provenance| provenance.family_member().is_some())
+}
+
+/// An analysis's kind and where it swept.
+fn swept_words(analysis: &AnalysisResult) -> String {
+    let words = sentence_case(analysis.analysis_type.display_name());
+    if let Some(family) = family_words(analysis) {
+        return format!("{words} \u{b7} {family}");
+    }
+    match sweep(analysis) {
+        Some(sweep) => format!("{words} {sweep}"),
+        None => words,
     }
 }
 
