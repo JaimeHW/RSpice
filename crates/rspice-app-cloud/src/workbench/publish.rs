@@ -736,7 +736,7 @@ impl Work {
     /// Publish the form: make the page first where it is not made yet.
     fn publish(&mut self, ctx: &Context) {
         self.trouble = None;
-        match &self.sending {
+        match self.sending.as_ref().filter(|sending| sending.goes_on()) {
             Some(sending) => {
                 sending.go();
                 self.step = Step::Sending;

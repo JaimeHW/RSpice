@@ -150,7 +150,7 @@ impl Sending {
     pub(crate) fn start(server: Server, order: Order) -> Self {
         let total = order.packed.size();
         let sending = Self(Arc::new(Shared {
-            server,
+            server: server.for_this_person(),
             files: Mutex::default(),
             key: Mutex::new(Uuid::new_v4().to_string()),
             stage: Mutex::new(Stage::Uploading {
@@ -180,6 +180,11 @@ impl Sending {
             };
             shared.enter(end);
         });
+    }
+
+    /// Whether the person who began it is signed in.
+    pub(crate) fn goes_on(&self) -> bool {
+        self.0.server.signed_in().is_some()
     }
 
     /// Stop the upload. The files that are up are never published, and the

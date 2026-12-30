@@ -24,6 +24,13 @@ pub(crate) struct SignedIn {
     pub token: String,
 }
 
+impl SignedIn {
+    /// Whether this is `person`, as far as both are known.
+    pub fn is(&self, person: Option<Uuid>) -> bool {
+        self.account.is_none() || person.is_none() || self.account == person
+    }
+}
+
 struct Shared {
     held: watch::Sender<Option<SignedIn>>,
     renew: Mutex<Option<Box<dyn Fn() + Send>>>,
@@ -77,9 +84,7 @@ impl Access {
     /// `None` when that person is not signed in any more.
     pub async fn renewed(&self, held: &SignedIn) -> Option<SignedIn> {
         let mut follow = self.follow();
-        let is_new = |now: &Option<SignedIn>| {
-            !matches!(now, Some(now) if now.token == held.token)
-        };
+        let is_new = |now: &Option<SignedIn>| !matches!(now, Some(now) if now.token == held.token);
         let is_old = !is_new(&follow.borrow());
         if is_old
             && let Some(renew) = &*(self.0.renew.lock()).unwrap_or_else(PoisonError::into_inner)
@@ -90,8 +95,6 @@ impl Access {
         let Either::Left((Ok(now), _)) = select(new, std::pin::pin!(pause(RENEWAL))).await else {
             return None;
         };
-        now.clone().filter(|now| {
-            held.account.is_none() || now.account.is_none() || now.account == held.account
-        })
+        now.clone().filter(|now| now.is(held.account))
     }
 }

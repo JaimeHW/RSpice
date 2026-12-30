@@ -16,8 +16,9 @@ use std::time::Duration;
 
 use rspice_cloud_client::contract::ProblemCode;
 use rspice_cloud_client::{BearerToken, CloudClient, CloudError, CloudResponse};
+use rspice_cloud_live::Uuid;
 
-use super::access::Access;
+use super::access::{Access, SignedIn};
 use super::cloud_account::config::CloudAccountConfig;
 use super::pause::pause;
 pub use pages::{Found, Page, Removal};
@@ -113,6 +114,8 @@ impl Failure {
 pub struct Server {
     cloud: CloudClient,
     access: Access,
+    /// The only person in whose name it is asked, once it is asked for one.
+    person: Option<Uuid>,
     /// Where the pages are, without a slash at the end.
     origin: String,
     repaint: Option<egui::Context>,
@@ -128,9 +131,22 @@ impl Server {
         Self {
             cloud,
             access,
+            person: None,
             origin: configuration.pages_origin.clone(),
             repaint,
         }
+    }
+
+    /// The server for what the person who is signed in began. It is over for
+    /// everybody else who signs in.
+    fn for_this_person(mut self) -> Self {
+        self.person = self.access.now().and_then(|now| now.account);
+        self
+    }
+
+    /// Who is signed in, if this server is asked in their name.
+    fn signed_in(&self) -> Option<SignedIn> {
+        self.access.now().filter(|now| now.is(self.person))
     }
 
     /// Where the pages are, without a slash at the end.
@@ -158,7 +174,7 @@ impl Server {
         &self,
         call: impl AsyncFn(&CloudClient, &BearerToken<'_>) -> Result<CloudResponse<T>, CloudError>,
     ) -> Result<T, Failure> {
-        let mut held = self.access.now();
+        let mut held = self.signed_in();
         let mut renewed = false;
         loop {
             let Some(signed_in) = held else {
@@ -301,4 +317,40 @@ where
 pub(crate) async fn let_draw() {
     #[cfg(target_arch = "wasm32")]
     pause(Duration::from_millis(20)).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use rspice_cloud_client::ClientConfig;
+
+    use super::*;
+
+    /// What one person began is not finished in the name of the next.
+    #[test]
+    fn a_page_on_its_way_is_not_sent_by_somebody_else() {
+        let access = Access::default();
+        let client =
+            ClientConfig::loopback_development("http://127.0.0.1:9", "http://127.0.0.1:10");
+        let (ada, max) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        access.put(Some(ada), Some("ada"));
+        let server = Server {
+            cloud: CloudClient::new(client.unwrap()).unwrap(),
+            access: access.clone(),
+            person: None,
+            origin: String::new(),
+            repaint: None,
+        }
+        .for_this_person();
+        assert!(server.signed_in().is_some());
+        access.put(None, None);
+        assert!(server.signed_in().is_none());
+        access.put(Some(max), Some("max"));
+        assert!(server.signed_in().is_none());
+        access.put(Some(ada), Some("ada again"));
+        assert!(
+            server
+                .signed_in()
+                .is_some_and(|now| now.token == "ada again")
+        );
+    }
 }
