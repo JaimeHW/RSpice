@@ -234,7 +234,6 @@ pub fn draw_net_label_preview(
         viewport,
         &ghost,
         false,
-        false,
         true,
         &Tokens::get(painter.ctx()).color,
     );

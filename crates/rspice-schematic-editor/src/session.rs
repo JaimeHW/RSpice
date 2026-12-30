@@ -4,6 +4,7 @@ mod lifecycle;
 
 pub mod bus;
 pub mod drag;
+pub mod drawing_inputs;
 pub mod net_highlight;
 pub mod net_label_sequence;
 pub mod selection;

@@ -9,8 +9,6 @@
 //! without the edited instance: the editor draws that once, over the veil,
 //! lettered with the instance's own name, value and parameters.
 
-use std::collections::HashMap;
-
 use egui::{Rect, Ui};
 use rspice_design::symbol_resolver::SymbolResolver;
 use rspice_schematic_editor::symbol_editor::{SymbolViewport, draw_in_place};
@@ -245,21 +243,21 @@ fn draw_parent(
             hover: None,
             drawn_elsewhere: Some(session.instance_id),
             net_name_motion: None,
+            kept: None,
         },
         scene::SceneSymbols {
             library: symbol_library,
             context: &symbols,
         },
         scene::SceneOverlays {
-            net_class_colors: &HashMap::new(),
+            net_class_colors: &Default::default(),
             operating_point: scene::SolvedValues::default(),
-            operating_point_layout: None,
             operating_point_stale: false,
             probe_status: &unannotated_probe,
             selected_trace_expression: &|| None,
-            wire_traces: &HashMap::new(),
+            wire_traces: &Default::default(),
             probe_trace: &|_| None,
-            open_pins: &HashMap::new(),
+            open_pins: &Default::default(),
             stale_instances: &Default::default(),
             off_sheet_references: &Default::default(),
             swept_values: &Default::default(),

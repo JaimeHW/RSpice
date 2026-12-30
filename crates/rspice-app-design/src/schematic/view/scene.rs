@@ -235,6 +235,10 @@ pub(super) fn draw_scene(
             hover,
             drawn_elsewhere: None,
             net_name_motion: state.design.interaction.drag.net_name_motion(),
+            kept: Some(scene::KeptScene {
+                memo: &state.model.schematic.session.painted,
+                drawing: state.model.drawing_inputs(symbol_context),
+            }),
         },
         scene::SceneSymbols {
             library: symbol_library,
@@ -247,14 +251,6 @@ pub(super) fn draw_scene(
                 .shown()
                 .cloned()
                 .unwrap_or_default(),
-            operating_point_layout: Some(
-                state
-                    .model
-                    .schematic
-                    .session
-                    .operating_point_badges
-                    .layout(),
-            ),
             operating_point_stale: operating_point_is_stale(state.model),
             probe_status: &probe_status,
             selected_trace_expression: &selected_trace_expression,
@@ -302,7 +298,7 @@ pub(super) fn draw_scene(
 /// Each wire's colour from its net's plotted trace, with whether it is lit,
 /// and each plotted signal's colour by its expression.
 type TraceInks = (
-    HashMap<u64, (egui::Color32, bool)>,
+    Arc<HashMap<u64, (egui::Color32, bool)>>,
     HashMap<String, egui::Color32>,
 );
 
@@ -413,7 +409,7 @@ fn trace_inks(
             }
         }
     }
-    (wires, colours)
+    (Arc::new(wires), colours)
 }
 
 /// Each source of the open drawing that follows a stimulus, by part id, as

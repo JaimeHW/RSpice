@@ -199,6 +199,10 @@ pub struct SchematicSession {
     /// stands still.
     pub symbol_context: Box<super::symbol_context_cache::SymbolContextCache>,
 
+    /// What the canvas last painted of the drawing, kept while what it was
+    /// painted from stands still.
+    pub painted: Box<rspice_schematic_editor::view::scene::SceneMemo>,
+
     /// The canvas's operating-point voltage badges, kept while what they are
     /// read from stands still.
     pub operating_point_badges: Box<super::operating_point_memo::OperatingPointMemo>,

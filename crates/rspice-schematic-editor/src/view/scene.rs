@@ -10,9 +10,9 @@ use super::{
     drawing::{
         ConductorInk, JunctionPaint, ProbeEmphasis, ProbeVisualStatus, bus_band_width_pt,
         bus_tap_width_pt, chain_conductors, draw_bus, draw_bus_tap, draw_component, draw_conductor,
-        draw_hover_halo, draw_hover_outline, draw_junction, draw_lit_pin, draw_no_connect_marks,
-        draw_open_pin_marks, draw_probe, draw_stimulus_name, draw_wire_bridge, probe_world_bounds,
-        stale_instance_palette,
+        draw_hover_halo, draw_hover_outline, draw_junction, draw_junction_hover, draw_lit_pin,
+        draw_no_connect_marks, draw_open_pin_marks, draw_probe, draw_stimulus_name,
+        draw_wire_bridge, probe_world_bounds, stale_instance_palette,
     },
     net_labels::{NetLabelPaint, draw_net_label_attached, world_bounds as net_label_world_bounds},
     pointer_target::PointerTarget,
@@ -23,6 +23,8 @@ use crate::{
     session::{
         EditorSession,
         canvas_cache::ConductorGroups,
+        drawing_inputs::DrawingInputs,
+        net_highlight::NetHighlightState,
         selection::SchematicSelectionFilter,
         visibility::{SchematicNetHighlighting, SchematicParameterLabelVisibility},
     },
@@ -30,21 +32,27 @@ use crate::{
 };
 use egui::{Painter, Rect, Stroke};
 use rspice_design::schematic::design_note::DesignNoteRenderContext;
+use rspice_design::schematic::net_label::NetLabel;
 use rspice_design::schematic::off_sheet_references::PartnerReference;
 use rspice_design::schematic::probe::SchematicProbe;
+use rspice_design::schematic::wire::Wire;
 use rspice_design_model::Point;
 use rspice_design_model::design_management::SheetTextVariables;
 use rspice_ui_kit::{palette::Palette, tokens::Tokens};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
 mod annotations;
 mod empty;
 mod focus;
 mod probe_flags;
+mod still;
+use annotations::BadgeLayoutMemo;
 use annotations::draw_operating_point_annotations;
 pub use annotations::{
-    BadgeLayoutMemo, BadgeSubject, LabelsInPlace, OperatingPointCanvasAnnotation, SolvedValues,
-    StandingBadge, badge_quantity, sheet_values, standing_badges, values_are_lettered,
+    BadgeSubject, LabelsInPlace, OperatingPointCanvasAnnotation, SolvedValues, StandingBadge,
+    badge_quantity, sheet_values, standing_badges, values_are_lettered,
 };
 pub use empty::{HintCommand, draw_empty_hint};
 pub use focus::{
@@ -71,16 +79,31 @@ pub struct SceneView<'a> {
     pub drawn_elsewhere: Option<u64>,
     /// A local net name moving from its start, without moving its anchor.
     pub net_name_motion: Option<(u64, Point)>,
+    /// Where the host holds what was painted across frames; `None` paints
+    /// all of it afresh every frame.
+    pub kept: Option<KeptScene<'a>>,
+}
+
+/// What a canvas holds across frames, and the drawing as it stands now.
+#[derive(Clone, Copy)]
+pub struct KeptScene<'a> {
+    pub memo: &'a SceneMemo,
+    pub drawing: DrawingInputs,
+}
+
+/// What the canvas last painted of a drawing: its still part, and where the
+/// values of a run stand on it. A clone holds nothing.
+#[derive(Debug, Clone, Default)]
+pub struct SceneMemo {
+    still: still::StillPicture,
+    values: BadgeLayoutMemo,
 }
 
 /// The host resolves run provenance and probe materialization. The canvas only
 /// consumes display values and narrow probe-status/selected-trace lookups.
 pub struct SceneOverlays<'a> {
-    pub net_class_colors: &'a HashMap<u64, egui::Color32>,
+    pub net_class_colors: &'a Arc<HashMap<u64, egui::Color32>>,
     pub operating_point: SolvedValues,
-    /// Where the host holds the badges' last layout across frames; `None`
-    /// places them afresh every frame.
-    pub operating_point_layout: Option<&'a BadgeLayoutMemo>,
     /// Whether the drawing changed since the run the badges were read from,
     /// so they are drawn dimmed until the next run replaces them.
     pub operating_point_stale: bool,
@@ -88,19 +111,19 @@ pub struct SceneOverlays<'a> {
     pub selected_trace_expression: &'a dyn Fn() -> Option<&'a str>,
     /// The colour each wire takes from its net's trace while the plot shows
     /// it, and whether that trace is the one the reader is on.
-    pub wire_traces: &'a HashMap<u64, (egui::Color32, bool)>,
+    pub wire_traces: &'a Arc<HashMap<u64, (egui::Color32, bool)>>,
     /// The colour of the trace of a probe's signal while the plot shows it.
     pub probe_trace: &'a dyn Fn(&SchematicProbe) -> Option<egui::Color32>,
     /// Each instance's open terminals (nothing meets them), which take the
     /// open-pin mark.
-    pub open_pins: &'a HashMap<u64, Vec<Point>>,
+    pub open_pins: &'a Arc<HashMap<u64, Vec<Point>>>,
     /// The instances whose master's interface moved on since they were
     /// placed, which are drawn in the warning colour until updated.
-    pub stale_instances: &'a HashSet<u64>,
+    pub stale_instances: &'a Arc<HashSet<u64>>,
     /// Where each off-sheet connector's partners stand on the other sheets,
     /// such as `p2 B3`, and where by its flag that is lettered, by connector;
     /// absent for one with no partner.
-    pub off_sheet_references: &'a HashMap<u64, PartnerReference>,
+    pub off_sheet_references: &'a Arc<HashMap<u64, PartnerReference>>,
     /// What each part the run set sweeps letters in its value's place, such
     /// as `1k…10k (4)`, in the accent colour; absent for a part not swept.
     pub swept_values: &'a HashMap<u64, String>,
@@ -111,7 +134,7 @@ pub struct SceneOverlays<'a> {
 }
 
 /// One source that follows a stimulus, as the canvas draws it.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct FollowerDrive {
     /// The source as its stimulus drives it: what its symbol and value are
     /// drawn from.
@@ -135,37 +158,35 @@ pub fn draw_content(
     overlays: SceneOverlays<'_>,
     sheet_variables: impl Fn() -> SheetTextVariables,
 ) {
-    let symbol_library = symbols.library;
     let symbol_context = symbols.context;
     // Read once a frame: every element below paints from this context's
     // palette.
     let tokens = Tokens::get(painter.ctx());
     let palette = &tokens.color;
-    // A live rubber band draws what its release will select, through the
-    // same window and the same selection filter.
-    let band = view.editor.selection_rect.is_active().then(|| {
-        SelectionWindow::from_band(
-            view.editor.selection_rect.start,
-            view.editor.selection_rect.current,
-            view.editor.selection_crossing,
-        )
-    });
-    let filter = view.selection_filter;
-    let band_for = |family: bool| band.filter(|_| family);
-    let (band_wires, band_instances, band_labels, band_annotations) = (
-        band_for(filter.wires),
-        band_for(filter.instances),
-        band_for(filter.labels),
-        band_for(filter.annotations),
-    );
+    let band_annotations = live_band(view).filter(|_| view.selection_filter.annotations);
 
     // Viewport culling: only elements whose bounds intersect the visible
     // world rect are transformed and tessellated.
-    let (wx0, wy0, wx1, wy1) = viewport.visible_world_rect(CULL_MARGIN);
-    let cache = view.design.canvas_cache;
-    let visible_wire_indices = cache
-        .map(|cache| cache.wire_indices_in_world_rect(wx0, wy0, wx1, wy1))
-        .unwrap_or_else(|| (0..view.design.document.wires.len()).collect());
+    let world = viewport.visible_world_rect(CULL_MARGIN);
+    let (wx0, wy0, wx1, wy1) = world;
+
+    // The still part of the drawing, layer by layer. The pointer's marks and
+    // the values of a run go between the layers.
+    let paint = |painters: &still::LayerPainters, world: still::WorldRect| {
+        paint_still(
+            painters, viewport, view, &symbols, &overlays, palette, world,
+        );
+    };
+    let layers = match view.kept {
+        Some(kept) => {
+            let key = still_key(painter, viewport, view, &symbols, &overlays, kept.drawing);
+            kept.memo.still.layers(painter, viewport, key, paint)
+        }
+        None => Arc::new(still::record(painter, |painters| paint(painters, world))),
+    };
+    let paint_layer = |layer: still::Layer| {
+        painter.extend(layers[layer as usize].iter().cloned());
+    };
 
     // A filled shape's inside goes beneath everything it may enclose.
     let shape_in_view =
@@ -198,16 +219,230 @@ pub fn draw_content(
         _ => false,
     });
 
-    // The lit net: its wires, buses and taps, its labels and its pins.
-    let lit_net = view
-        .net_highlighting
-        .lights_selected_net()
-        .then_some(&view.editor.net_highlight);
-    let lit_palette = Palette {
+    paint_layer(still::Layer::Conductors);
+    paint_layer(still::Layer::Parts);
+    draw_part_hover(painter, viewport, view, symbol_context, &overlays, palette);
+
+    draw_operating_point_annotations(
+        painter,
+        available,
+        viewport,
+        &view.design,
+        symbol_context,
+        view.hover,
+        &overlays,
+        view.kept.map(|kept| &kept.memo.values),
+    );
+
+    // Presentation geometry is a background documentation layer. It remains
+    // selectable, but is intentionally painted below authored text and names.
+    for shape in view
+        .design
+        .document
+        .documentation_shapes
+        .iter()
+        .filter(|shape| shape_in_view(shape))
+    {
+        let selected = view.editor.selection.has_documentation_shape(shape.id)
+            || band_annotations.is_some_and(|band| band.takes_documentation_shape(shape));
+        draw_documentation_shape(
+            painter,
+            viewport,
+            shape,
+            selected,
+            view.hover == Some(PointerTarget::DocumentationShape(shape.id)),
+            palette,
+        );
+    }
+
+    // Net labels are authored text, not derived annotations. Paint them after
+    // junction and OP overlays so the source net name always remains legible.
+    paint_layer(still::Layer::Names);
+    draw_name_hover(painter, viewport, view, &overlays, palette);
+
+    // Documentation objects are painted above electrical names but below
+    // validation markers. They never participate in conductor rendering.
+    // The sheet's values are read once, and only when a note is drawn.
+    let mut note_variables = None;
+    for note in &view.design.document.design_notes {
+        if !view.design.object_is_visible(note.id) {
+            continue;
+        }
+        let (min, max) = design_note_world_bounds(note);
+        if (max.x as f32) < wx0
+            || (min.x as f32) > wx1
+            || (max.y as f32) < wy0
+            || (min.y as f32) > wy1
+        {
+            continue;
+        }
+        let selected = view.editor.selection.has_design_note(note.id)
+            || band_annotations.is_some_and(|band| band.takes_bounds(min, max));
+        let variables = note_variables.get_or_insert_with(&sheet_variables);
+        draw_design_note(
+            painter,
+            viewport,
+            note,
+            &DesignNoteRenderContext::for_document(view.design.document, variables),
+            selected,
+            view.hover == Some(PointerTarget::DesignNote(note.id)),
+            palette,
+        );
+    }
+
+    // Probe flags are durable output intent and remain visible above authored
+    // conductor/text layers. Their reference is the exact bound expression
+    // when resolved, otherwise the stable unbound P<n> marker identity.
+    for probe in &view.design.document.probes {
+        if !view.design.object_is_visible(probe.id) {
+            continue;
+        }
+        let (min, max) = probe_world_bounds(probe);
+        if (max.x as f32) < wx0
+            || (min.x as f32) > wx1
+            || (max.y as f32) < wy0
+            || (min.y as f32) > wy1
+        {
+            continue;
+        }
+        // The probe of the trace selected in Results is highlighted, not
+        // selected: Delete, Rotate and the inspector act on the selection.
+        // The band previews what its release selects, by the drawn marker.
+        let emphasis = if view.editor.selection.has_probe(probe.id)
+            || band_annotations.is_some_and(|band| {
+                let (min, max) = probe.layout_bounds();
+                band.takes_bounds(min, max)
+            }) {
+            ProbeEmphasis::Selected
+        } else if view.hover == Some(PointerTarget::Probe(probe.id)) {
+            ProbeEmphasis::Hovered
+        } else if (overlays.selected_trace_expression)()
+            .zip(probe.source_expression.as_deref())
+            .is_some_and(|(trace, expression)| {
+                normalized_probe_expression(trace) == normalized_probe_expression(expression)
+            })
+        {
+            ProbeEmphasis::Traced
+        } else {
+            ProbeEmphasis::Plain
+        };
+        draw_probe(
+            painter,
+            viewport,
+            probe,
+            (overlays.probe_status)(probe),
+            emphasis,
+            (overlays.probe_trace)(probe),
+            palette,
+        );
+    }
+
+    // The wire-vertex drag handle: a fixed-size ring, the same at every zoom.
+    if let Some((hx, hy)) = view.hover_wire_vertex {
+        let hover_pos = Point::new(hx, hy);
+        let is_junction = view.design.active_junction_at(hover_pos).is_some();
+        if !is_junction {
+            painter.circle_stroke(
+                viewport.schematic_to_screen(hover_pos),
+                VERTEX_HANDLE_RADIUS,
+                Stroke::new(1.0 / painter.pixels_per_point(), palette.canvas_select),
+            );
+        }
+    }
+}
+
+/// The window of a live rubber band.
+fn live_band(view: &SceneView<'_>) -> Option<SelectionWindow> {
+    let band = &view.editor.selection_rect;
+    let crossing = view.editor.selection_crossing;
+    (band.is_active()).then(|| SelectionWindow::from_band(band.start, band.current, crossing))
+}
+
+/// The lit net, while the canvas lights one.
+fn lit_net<'a>(view: &SceneView<'a>) -> Option<&'a NetHighlightState> {
+    (view.net_highlighting.lights_selected_net()).then_some(&view.editor.net_highlight)
+}
+
+/// The palette of what is on the lit net.
+fn lit_palette(palette: &Palette) -> Palette {
+    Palette {
         wire: palette.canvas_net_highlight,
         net_label: palette.canvas_net_highlight,
         ..*palette
-    };
+    }
+}
+
+/// Everything [`paint_still`] reads, to know what it painted again.
+fn still_key<'a>(
+    painter: &Painter,
+    viewport: &Viewport,
+    view: &'a SceneView<'_>,
+    symbols: &SceneSymbols<'_>,
+    overlays: &'a SceneOverlays<'_>,
+    drawing: DrawingInputs,
+) -> still::StillKey<'a> {
+    let ctx = painter.ctx();
+    still::StillKey {
+        drawing,
+        zoom: viewport.zoom,
+        corner: viewport.bounds.min,
+        pixels_per_point: painter.pixels_per_point(),
+        palette: Tokens::get(ctx).color,
+        tessellation: ctx.tessellation_options(|options| *options),
+        letters: still::Letters::of(painter),
+        library: (symbols.library).map(|library| std::ptr::from_ref(library).addr()),
+        parameter_labels: view.parameter_labels,
+        net_highlighting: view.net_highlighting,
+        net_highlight: Cow::Borrowed(&view.editor.net_highlight),
+        selection: Cow::Borrowed(&view.editor.selection),
+        band: live_band(view).map(|band| (band, view.selection_filter)),
+        drawn_elsewhere: view.drawn_elsewhere,
+        moving_name: view.net_name_motion.map(|(label, _)| label),
+        net_class_colors: Arc::clone(overlays.net_class_colors),
+        wire_traces: Arc::clone(overlays.wire_traces),
+        open_pins: Arc::clone(overlays.open_pins),
+        stale_instances: Arc::clone(overlays.stale_instances),
+        off_sheet_references: Arc::clone(overlays.off_sheet_references),
+        swept_values: Cow::Borrowed(overlays.swept_values),
+        drives: Cow::Borrowed(overlays.drives),
+    }
+}
+
+/// Paint what stands still under the pointer, each layer to its own painter:
+/// every conductor, part, junction and name that reaches into `world`. What
+/// it reads is in [`still_key`].
+fn paint_still(
+    [conductors, parts, names]: &still::LayerPainters,
+    viewport: &Viewport,
+    view: &SceneView<'_>,
+    symbols: &SceneSymbols<'_>,
+    overlays: &SceneOverlays<'_>,
+    palette: &Palette,
+    (wx0, wy0, wx1, wy1): still::WorldRect,
+) {
+    let symbol_library = symbols.library;
+    let symbol_context = symbols.context;
+    let moving_name = view.net_name_motion.map(|(label, _)| label);
+    // A live rubber band draws what its release will select, through the
+    // same window and the same selection filter.
+    let band = live_band(view);
+    let filter = view.selection_filter;
+    let band_for = |family: bool| band.filter(|_| family);
+    let (band_wires, band_instances, band_labels) = (
+        band_for(filter.wires),
+        band_for(filter.instances),
+        band_for(filter.labels),
+    );
+
+    let cache = view.design.canvas_cache;
+    let visible_wire_indices = cache
+        .map(|cache| cache.wire_indices_in_world_rect(wx0, wy0, wx1, wy1))
+        .unwrap_or_else(|| (0..view.design.document.wires.len()).collect());
+
+    let painter = conductors;
+    // The lit net: its wires, buses and taps, its labels and its pins.
+    let lit_net = lit_net(view);
+    let lit_palette = lit_palette(palette);
 
     for bus in &view.design.document.buses {
         if !view.design.object_is_visible(bus.id) {
@@ -267,29 +502,7 @@ pub fn draw_content(
         let is_selected = view.editor.selection.wires.contains(&wire.id)
             || band_wires.is_some_and(|band| band.takes_polyline(&wire.points));
 
-        let net_ink = match view.net_highlighting {
-            policy
-                if policy.lights_selected_net()
-                    && view.editor.net_highlight.is_wire_highlighted(wire.id) =>
-            {
-                ConductorInk::Highlighted
-            }
-            SchematicNetHighlighting::NetClassColors => overlays
-                .net_class_colors
-                .get(&wire.id)
-                .map_or(ConductorInk::Plain, |colour| ConductorInk::Class(*colour)),
-            SchematicNetHighlighting::SelectedNet
-            | SchematicNetHighlighting::SelectedNetAcrossHierarchy
-            | SchematicNetHighlighting::Off => ConductorInk::Plain,
-        };
-        let ink = match overlays.wire_traces.get(&wire.id) {
-            Some(&(colour, lit)) if lit || is_selected || net_ink == ConductorInk::Highlighted => {
-                ConductorInk::TracedLit(colour)
-            }
-            Some(&(colour, _)) => ConductorInk::Traced(colour),
-            None if is_selected => ConductorInk::Selected,
-            None => net_ink,
-        };
+        let ink = wire_ink(view, overlays, wire, is_selected);
         if ink != ConductorInk::Plain {
             inked_wires.insert(index, ink);
         }
@@ -368,6 +581,7 @@ pub fn draw_content(
         draw_bus_tap(painter, viewport, tap, selected, palette);
     }
 
+    let painter = parts;
     for component in &view.design.document.components {
         if !view.design.object_is_visible(component.id)
             || view.drawn_elsewhere == Some(component.id)
@@ -467,16 +681,6 @@ pub fn draw_content(
                 }
             }
         }
-        // The hover outline is the pick bounds the click tests.
-        if !is_selected && view.hover == Some(PointerTarget::Component(component.id)) {
-            draw_hover_outline(
-                painter,
-                Rect::from_two_pos(
-                    viewport.schematic_to_screen(min),
-                    viewport.schematic_to_screen(max),
-                ),
-            );
-        }
     }
 
     for junction in &view.design.document.junctions {
@@ -494,60 +698,18 @@ pub fn draw_content(
             JunctionPaint {
                 selected: view.editor.selection.has_junction(junction.pos)
                     || band_wires.is_some_and(|band| band.takes_point(junction.pos)),
-                hovered: view.hover == Some(PointerTarget::Junction(junction.pos))
-                    || view.hover_wire_vertex == Some((junction.pos.x, junction.pos.y)),
+                hovered: false,
                 incident: incident_ink(view, cache, &inked_wires, junction.pos),
             },
             palette,
         );
     }
 
-    draw_operating_point_annotations(
-        painter,
-        available,
-        viewport,
-        &view.design,
-        symbol_context,
-        view.hover,
-        &overlays,
-    );
-
-    // Presentation geometry is a background documentation layer. It remains
-    // selectable, but is intentionally painted below authored text and names.
-    for shape in view
-        .design
-        .document
-        .documentation_shapes
-        .iter()
-        .filter(|shape| shape_in_view(shape))
-    {
-        let selected = view.editor.selection.has_documentation_shape(shape.id)
-            || band_annotations.is_some_and(|band| band.takes_documentation_shape(shape));
-        draw_documentation_shape(
-            painter,
-            viewport,
-            shape,
-            selected,
-            view.hover == Some(PointerTarget::DocumentationShape(shape.id)),
-            palette,
-        );
-    }
-
-    // Net labels are authored text, not derived annotations. Paint them after
-    // junction and OP overlays so the source net name always remains legible.
+    let painter = names;
     for label in &view.design.document.net_labels {
-        if !view.design.object_is_visible(label.id) {
+        if !view.design.object_is_visible(label.id) || moving_name == Some(label.id) {
             continue;
         }
-        let mut preview;
-        let label = if let Some((_, delta)) = view.net_name_motion.filter(|(id, _)| *id == label.id)
-        {
-            preview = label.clone();
-            preview.text_offset = super::net_labels::dragged_name_offset(label, delta);
-            &preview
-        } else {
-            label
-        };
         let (min, max) = net_label_world_bounds(label);
         if (max.x as f32) < wx0
             || (min.x as f32) > wx1
@@ -556,111 +718,143 @@ pub fn draw_content(
         {
             continue;
         }
-        let selected = view.editor.selection.has_net_label(label.id)
-            || band_labels.is_some_and(|band| band.takes_bounds(min, max));
-        let lit = lit_net.is_some_and(|net| net.is_name_highlighted(&label.name));
-        draw_net_label_attached(
+        let banded = band_labels.is_some_and(|band| band.takes_bounds(min, max));
+        draw_name(painter, viewport, view, overlays, palette, label, banded);
+    }
+}
+
+/// The ink `wire` is drawn in, `selected` while it is or a live band takes it.
+fn wire_ink(
+    view: &SceneView<'_>,
+    overlays: &SceneOverlays<'_>,
+    wire: &Wire,
+    selected: bool,
+) -> ConductorInk {
+    let net_ink = match view.net_highlighting {
+        policy
+            if policy.lights_selected_net()
+                && view.editor.net_highlight.is_wire_highlighted(wire.id) =>
+        {
+            ConductorInk::Highlighted
+        }
+        SchematicNetHighlighting::NetClassColors => overlays
+            .net_class_colors
+            .get(&wire.id)
+            .map_or(ConductorInk::Plain, |colour| ConductorInk::Class(*colour)),
+        SchematicNetHighlighting::SelectedNet
+        | SchematicNetHighlighting::SelectedNetAcrossHierarchy
+        | SchematicNetHighlighting::Off => ConductorInk::Plain,
+    };
+    match overlays.wire_traces.get(&wire.id) {
+        Some(&(colour, lit)) if lit || selected || net_ink == ConductorInk::Highlighted => {
+            ConductorInk::TracedLit(colour)
+        }
+        Some(&(colour, _)) => ConductorInk::Traced(colour),
+        None if selected => ConductorInk::Selected,
+        None => net_ink,
+    }
+}
+
+/// Paint one net label's name as it stands, selected while it is or while a
+/// live band takes it.
+fn draw_name(
+    painter: &Painter,
+    viewport: &Viewport,
+    view: &SceneView<'_>,
+    overlays: &SceneOverlays<'_>,
+    palette: &Palette,
+    label: &NetLabel,
+    banded: bool,
+) {
+    let lit = lit_net(view).is_some_and(|net| net.is_name_highlighted(&label.name));
+    let lit_palette = lit_palette(palette);
+    draw_net_label_attached(
+        painter,
+        viewport,
+        label,
+        NetLabelPaint {
+            selected: view.editor.selection.has_net_label(label.id) || banded,
+            preview: false,
+            partners: overlays.off_sheet_references.get(&label.id),
+        },
+        if lit { &lit_palette } else { palette },
+    );
+}
+
+/// The name a drag moves, at its place now, and the outline of the label the
+/// pointer is on.
+fn draw_name_hover(
+    painter: &Painter,
+    viewport: &Viewport,
+    view: &SceneView<'_>,
+    overlays: &SceneOverlays<'_>,
+    palette: &Palette,
+) {
+    let labels = &view.design.document.net_labels;
+    let label = |id: u64| {
+        let label = labels.iter().find(|label| label.id == id)?;
+        view.design.object_is_visible(id).then_some(label)
+    };
+    if let Some((moving, delta)) = view.net_name_motion
+        && let Some(label) = label(moving)
+    {
+        let mut label = label.clone();
+        label.text_offset = super::net_labels::dragged_name_offset(&label, delta);
+        draw_name(painter, viewport, view, overlays, palette, &label, false);
+    }
+    if let Some(PointerTarget::NetLabel(id)) = view.hover
+        && !view.editor.selection.has_net_label(id)
+        && let Some(label) = label(id)
+    {
+        super::net_labels::draw_net_label_hover(painter, viewport, label);
+    }
+}
+
+/// The mark of the part or the junction the pointer is on. A part that is
+/// selected already draws nothing extra.
+fn draw_part_hover(
+    painter: &Painter,
+    viewport: &Viewport,
+    view: &SceneView<'_>,
+    symbol_context: &SchematicSymbolContext,
+    overlays: &SceneOverlays<'_>,
+    palette: &Palette,
+) {
+    let document = view.design.document;
+    if let Some(PointerTarget::Component(id)) = view.hover
+        && view.drawn_elsewhere != Some(id)
+        && !view.editor.selection.components.contains(&id)
+        && let Some(component) = document.components.iter().find(|part| part.id == id)
+    {
+        // The hover outline is the pick bounds the click tests.
+        let (min, max) = symbol_context.component_bounds(component);
+        draw_hover_outline(
             painter,
-            viewport,
-            label,
-            NetLabelPaint {
-                selected,
-                hovered: view.hover == Some(PointerTarget::NetLabel(label.id)),
-                preview: false,
-                partners: overlays.off_sheet_references.get(&label.id),
-            },
-            if lit { &lit_palette } else { palette },
+            Rect::from_two_pos(
+                viewport.schematic_to_screen(min),
+                viewport.schematic_to_screen(max),
+            ),
         );
     }
-
-    // Documentation objects are painted above electrical names but below
-    // validation markers. They never participate in conductor rendering.
-    // The sheet's values are read once, and only when a note is drawn.
-    let mut note_variables = None;
-    for note in &view.design.document.design_notes {
-        if !view.design.object_is_visible(note.id) {
-            continue;
-        }
-        let (min, max) = design_note_world_bounds(note);
-        if (max.x as f32) < wx0
-            || (min.x as f32) > wx1
-            || (max.y as f32) < wy0
-            || (min.y as f32) > wy1
-        {
-            continue;
-        }
-        let selected = view.editor.selection.has_design_note(note.id)
-            || band_annotations.is_some_and(|band| band.takes_bounds(min, max));
-        let variables = note_variables.get_or_insert_with(&sheet_variables);
-        draw_design_note(
-            painter,
-            viewport,
-            note,
-            &DesignNoteRenderContext::for_document(view.design.document, variables),
-            selected,
-            view.hover == Some(PointerTarget::DesignNote(note.id)),
-            palette,
-        );
-    }
-
-    // Probe flags are durable output intent and remain visible above authored
-    // conductor/text layers. Their reference is the exact bound expression
-    // when resolved, otherwise the stable unbound P<n> marker identity.
-    for probe in &view.design.document.probes {
-        if !view.design.object_is_visible(probe.id) {
-            continue;
-        }
-        let (min, max) = probe_world_bounds(probe);
-        if (max.x as f32) < wx0
-            || (min.x as f32) > wx1
-            || (max.y as f32) < wy0
-            || (min.y as f32) > wy1
-        {
-            continue;
-        }
-        // The probe of the trace selected in Results is highlighted, not
-        // selected: Delete, Rotate and the inspector act on the selection.
-        // The band previews what its release selects, by the drawn marker.
-        let emphasis = if view.editor.selection.has_probe(probe.id)
-            || band_annotations.is_some_and(|band| {
-                let (min, max) = probe.layout_bounds();
-                band.takes_bounds(min, max)
-            }) {
-            ProbeEmphasis::Selected
-        } else if view.hover == Some(PointerTarget::Probe(probe.id)) {
-            ProbeEmphasis::Hovered
-        } else if (overlays.selected_trace_expression)()
-            .zip(probe.source_expression.as_deref())
-            .is_some_and(|(trace, expression)| {
-                normalized_probe_expression(trace) == normalized_probe_expression(expression)
-            })
-        {
-            ProbeEmphasis::Traced
-        } else {
-            ProbeEmphasis::Plain
-        };
-        draw_probe(
-            painter,
-            viewport,
-            probe,
-            (overlays.probe_status)(probe),
-            emphasis,
-            (overlays.probe_trace)(probe),
-            palette,
-        );
-    }
-
-    // The wire-vertex drag handle: a fixed-size ring, the same at every zoom.
-    if let Some((hx, hy)) = view.hover_wire_vertex {
-        let hover_pos = Point::new(hx, hy);
-        let is_junction = view.design.active_junction_at(hover_pos).is_some();
-        if !is_junction {
-            painter.circle_stroke(
-                viewport.schematic_to_screen(hover_pos),
-                VERTEX_HANDLE_RADIUS,
-                Stroke::new(1.0 / painter.pixels_per_point(), palette.canvas_select),
-            );
-        }
+    let on = match view.hover {
+        Some(PointerTarget::Junction(at)) => Some(at),
+        _ => view.hover_wire_vertex.map(|(x, y)| Point::new(x, y)),
+    };
+    if let Some(at) = on.filter(|at| view.design.active_junction_at(*at).is_some())
+        && !view.editor.selection.has_junction(at)
+    {
+        let selected = &view.editor.selection.wires;
+        let ink = (view.design.canvas_cache)
+            .map_or_else(
+                || (0..document.wires.len()).collect(),
+                |cache| cache.wire_indices_at_point(at),
+            )
+            .into_iter()
+            .filter_map(|index| document.wires.get(index))
+            .filter(|wire| view.design.object_is_visible(wire.id) && wire.contains_point(at))
+            .map(|wire| wire_ink(view, overlays, wire, selected.contains(&wire.id)))
+            .fold(ConductorInk::Plain, ConductorInk::max);
+        draw_junction_hover(painter, viewport, at, ink, palette);
     }
 }
 
@@ -828,23 +1022,23 @@ mod band_tests {
                 hover: None,
                 drawn_elsewhere: None,
                 net_name_motion: None,
+                kept: None,
             },
             SceneSymbols {
                 library: None,
                 context: &context,
             },
             SceneOverlays {
-                net_class_colors: &HashMap::new(),
+                net_class_colors: &Arc::default(),
                 operating_point: SolvedValues::default(),
-                operating_point_layout: None,
                 operating_point_stale: false,
                 probe_status: &|_| ProbeVisualStatus::Materialized,
                 selected_trace_expression: &|| None,
-                wire_traces: &HashMap::new(),
+                wire_traces: &Arc::default(),
                 probe_trace: &|_| None,
-                open_pins: &HashMap::new(),
-                stale_instances: &HashSet::new(),
-                off_sheet_references: &HashMap::new(),
+                open_pins: &Arc::default(),
+                stale_instances: &Arc::default(),
+                off_sheet_references: &Arc::default(),
                 swept_values: &HashMap::new(),
                 drives: &HashMap::new(),
             },
@@ -974,23 +1168,23 @@ mod hover_tests {
                 hover,
                 drawn_elsewhere: None,
                 net_name_motion: None,
+                kept: None,
             },
             SceneSymbols {
                 library: None,
                 context: &context,
             },
             SceneOverlays {
-                net_class_colors: &HashMap::new(),
+                net_class_colors: &Arc::default(),
                 operating_point: SolvedValues::default(),
-                operating_point_layout: None,
                 operating_point_stale: false,
                 probe_status: &|_| ProbeVisualStatus::Materialized,
                 selected_trace_expression: &|| None,
-                wire_traces: &wire_traces,
+                wire_traces: &Arc::new(wire_traces),
                 probe_trace: &|_| None,
-                open_pins,
-                stale_instances: &HashSet::new(),
-                off_sheet_references: &HashMap::new(),
+                open_pins: &Arc::new(open_pins.clone()),
+                stale_instances: &Arc::default(),
+                off_sheet_references: &Arc::default(),
                 swept_values: &HashMap::new(),
                 drives: &HashMap::new(),
             },

@@ -227,8 +227,9 @@ mod tests {
 
         type Change = (&'static str, fn(&mut DesignTestHost));
         let changes: [Change; 3] = [
-            ("topology", |state| {
-                state.model.schematic.bump_topology_version()
+            ("an edit under way", |state| {
+                state.model.schematic.document_mut_for_test().wires[0].points[1] =
+                    Point::new(1_180, 120);
             }),
             ("committed content", |state| {
                 state.model.schematic.init_undo_history();

@@ -9,9 +9,7 @@
 use std::sync::Arc;
 
 use rspice_results::run_history::RunHistoryRevision;
-use rspice_schematic_editor::view::scene::{
-    BadgeLayoutMemo, OperatingPointCanvasAnnotation, SolvedValues,
-};
+use rspice_schematic_editor::view::scene::{OperatingPointCanvasAnnotation, SolvedValues};
 
 /// What the nets' values were read from: the kept runs, by the revision that
 /// any change to them moves, and a hash of the rest.
@@ -23,11 +21,6 @@ pub struct ValuesKey {
 
 /// The nets' values with what they were read from, and all the canvas letters
 /// now: the same values, with those of the selection.
-///
-/// It also holds where the canvas last placed the badges. Placing them
-/// against each other and against every label, name and body on the sheet
-/// is quadratic; the layout is reused while its inputs, compared by content,
-/// stand still.
 #[derive(Clone, Default)]
 pub struct OperatingPointMemo {
     nets: Option<(ValuesKey, Arc<Vec<OperatingPointCanvasAnnotation>>)>,
@@ -35,7 +28,6 @@ pub struct OperatingPointMemo {
     /// The nets' values answer for the drawing as it is, or as it was when
     /// the gesture now under way began.
     answers: bool,
-    layout: BadgeLayoutMemo,
 }
 
 impl std::fmt::Debug for OperatingPointMemo {
@@ -100,10 +92,5 @@ impl OperatingPointMemo {
     pub fn clear(&mut self) {
         self.nets = None;
         self.shown = None;
-    }
-
-    /// Where the canvas holds the badges' last layout.
-    pub const fn layout(&self) -> &BadgeLayoutMemo {
-        &self.layout
     }
 }

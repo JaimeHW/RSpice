@@ -823,8 +823,8 @@ mod tests {
                     .selection
                     .select_component(2);
             }),
-            ("topology", |state| {
-                state.model.schematic.bump_topology_version()
+            ("an edit under way", |state| {
+                state.model.schematic.document_mut_for_test().components[1].value = "9k".to_owned();
             }),
             ("committed content", |state| {
                 state.model.schematic.init_undo_history();
@@ -927,7 +927,9 @@ mod tests {
         );
         assert!(!Arc::ptr_eq(&first, &diff(&mut state, Point::new(0, 40))));
         let held = diff(&mut state, Point::new(0, 40));
-        state.model.schematic.bump_topology_version();
+        let label = crate::state::NetLabel::new(90, Point::new(900, 900), "FAR");
+        let document = state.model.schematic.document_mut_for_test();
+        document.net_labels.push(label);
         assert!(!Arc::ptr_eq(&held, &diff(&mut state, Point::new(0, 40))));
     }
 

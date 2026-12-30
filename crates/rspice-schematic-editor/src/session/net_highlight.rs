@@ -19,7 +19,7 @@ use rspice_design::schematic::bus::{Bus, BusDeclaration, BusTap};
 use std::collections::{HashMap, HashSet};
 
 /// State for tracking highlighted net
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct NetHighlightState {
     /// IDs of wires in the currently highlighted net
     pub highlighted_wires: HashSet<u64>,

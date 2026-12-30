@@ -373,7 +373,6 @@ pub fn draw_net_label(
     viewport: &Viewport,
     label: &NetLabel,
     selected: bool,
-    hovered: bool,
     preview: bool,
     palette: &Palette,
 ) {
@@ -383,7 +382,6 @@ pub fn draw_net_label(
         label,
         NetLabelPaint {
             selected,
-            hovered,
             preview,
             partners: None,
         },
@@ -395,7 +393,6 @@ pub fn draw_net_label(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NetLabelPaint<'a> {
     pub selected: bool,
-    pub hovered: bool,
     /// A ghost of a label being placed or moved.
     pub preview: bool,
     /// Where an off-sheet connector's partners stand, such as `p2 B3`,
@@ -417,7 +414,6 @@ pub fn draw_net_label_attached(
 ) {
     let NetLabelPaint {
         selected,
-        hovered,
         preview,
         partners,
     } = paint;
@@ -444,8 +440,6 @@ pub fn draw_net_label_attached(
             Stroke::new(1.0, palette.canvas_select),
             egui::StrokeKind::Inside,
         );
-    } else if hovered && !preview {
-        draw_hover_outline(painter, layout.decoration_rect.shrink(POINTER_SLOP));
     }
 
     if let Some(corners) = layout.flag {
@@ -548,6 +542,13 @@ pub fn draw_net_label_attached(
     {
         reference.paint(painter, palette.canvas_text_dim);
     }
+}
+
+/// Outline the label the pointer is on.
+pub fn draw_net_label_hover(painter: &Painter, viewport: &Viewport, label: &NetLabel) {
+    let color = Tokens::get(painter.ctx()).color.net_label;
+    let layout = screen_layout(painter.ctx(), viewport, label, color);
+    draw_hover_outline(painter, layout.decoration_rect.shrink(POINTER_SLOP));
 }
 
 /// Only the lettering can start a text-only drag. The attachment diamond
@@ -744,7 +745,7 @@ mod tests {
                     let palette = Tokens::get(painter.ctx()).color;
                     let color = palette.net_label;
                     layout = Some(screen_layout(painter.ctx(), viewport, label, color));
-                    draw_net_label(painter, viewport, label, false, false, false, &palette);
+                    draw_net_label(painter, viewport, label, false, false, &palette);
                 });
         });
         let layout = layout.expect("laid out");
@@ -794,8 +795,8 @@ mod tests {
         let before = hit_bounds(&ctx, &viewport, &label).expect("visible label");
         let palette = Tokens::get(&ctx).color;
 
-        draw_net_label(&painter, &viewport, &label, true, false, false, &palette);
-        draw_net_label(&painter, &viewport, &label, false, false, true, &palette);
+        draw_net_label(&painter, &viewport, &label, true, false, &palette);
+        draw_net_label(&painter, &viewport, &label, false, true, &palette);
 
         let after = hit_bounds(&ctx, &viewport, &label).expect("visible label");
         assert_eq!(before, after);

@@ -1929,9 +1929,10 @@ fn painted_sheet(state: &mut AppState) -> Vec<String> {
         match shape {
             egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, out)),
             egui::Shape::Text(text) => out.push(format!("{:?} {}", text.pos, text.galley.text())),
-            egui::Shape::LineSegment { .. } | egui::Shape::Path(_) | egui::Shape::Circle(_) => {
-                out.push(format!("{shape:?}"));
-            }
+            egui::Shape::LineSegment { .. }
+            | egui::Shape::Path(_)
+            | egui::Shape::Circle(_)
+            | egui::Shape::Mesh(_) => out.push(format!("{shape:?}")),
             _ => {}
         }
     }

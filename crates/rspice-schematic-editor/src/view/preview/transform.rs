@@ -131,7 +131,7 @@ pub fn draw_move_diff(
         );
     }
     for label in &diff.net_labels {
-        draw_net_label(painter, viewport, label, true, false, true, palette);
+        draw_net_label(painter, viewport, label, true, true, palette);
     }
     if !diff.design_notes.is_empty() {
         let variables = sheet_variables();
@@ -195,7 +195,7 @@ pub fn draw_array_candidate(
         );
     }
     for label in preview.net_labels() {
-        draw_net_label(painter, viewport, label, true, false, true, palette);
+        draw_net_label(painter, viewport, label, true, true, palette);
     }
     if !preview.design_notes().is_empty() {
         let variables = sheet_variables();

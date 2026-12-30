@@ -8,11 +8,10 @@ use std::sync::Arc;
 
 use rspice_design_model::cell_view::CellViewRef;
 use rspice_design_model::design_management::{SchematicSheetFormat, SheetId};
+use rspice_schematic_editor::session::drawing_inputs::DrawingInputs;
 use rspice_schematic_editor::view::drawing_sheet::{
     DrawingSheetGeometry, DrawingSheetOverflowSummary,
 };
-
-use super::transform_preview_memo::DrawingInputs;
 
 /// Everything the advisories are found from: the drawing, its symbols and
 /// active sheet, and the sheet's geometry.

@@ -2006,11 +2006,11 @@ pub(super) fn draw_operating_point_annotations(
     symbols: &SchematicSymbolContext,
     hover: Option<PointerTarget>,
     overlays: &super::SceneOverlays<'_>,
+    layout: Option<&BadgeLayoutMemo>,
 ) {
     use rspice_ui_kit::theme::{self, FontWeight};
 
     let annotations = &overlays.operating_point;
-    let layout = overlays.operating_point_layout;
     if annotations.is_empty() {
         return;
     }

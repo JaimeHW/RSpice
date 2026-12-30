@@ -1699,14 +1699,28 @@ pub fn draw_junction(
             Stroke::new(lod::mark_outline_pt(ppp), palette.canvas_select),
         );
     } else if paint.hovered {
-        painter.circle_stroke(
-            pos,
-            radius + 3.0,
-            Stroke::new(lod::hover_ring_pt(ppp), palette.canvas_select),
-        );
+        draw_junction_hover(painter, viewport, position, paint.incident, palette);
     }
 
     painter.circle_filled(pos, radius, paint.fill(palette));
+}
+
+/// The ring round the junction the pointer is on, clear of its dot, which is
+/// sized by the most emphasized conductor that meets it.
+pub fn draw_junction_hover(
+    painter: &Painter,
+    viewport: &Viewport,
+    position: Point,
+    incident: ConductorInk,
+    palette: &Palette,
+) {
+    let ppp = painter.pixels_per_point();
+    let incident_width = conductor_width_pt(viewport.zoom, ppp, incident.emphasis());
+    painter.circle_stroke(
+        viewport.schematic_to_screen(position),
+        lod::junction_radius_pt(viewport.zoom, incident_width) + 3.0,
+        Stroke::new(lod::hover_ring_pt(ppp), palette.canvas_select),
+    );
 }
 
 /// How far a hover outline stands off what it outlines, in points.

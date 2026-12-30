@@ -13,21 +13,9 @@ use rspice_design::schematic::{
     selection::Selection,
     stretch::{StretchOrthogonalPolicy, StretchTarget},
 };
-use rspice_design_model::{Point, design_management::SheetId};
+use rspice_design_model::Point;
+use rspice_schematic_editor::session::drawing_inputs::DrawingInputs;
 use rspice_schematic_editor::view::preview::TransformCandidateDiff;
-
-/// What a canvas derivation reads from the drawing besides its own inputs:
-/// the drawing as it stands, the symbols that give its pins and bounds, and
-/// the sheet whose objects it may reach. Shared by every memo that holds
-/// something derived from the open drawing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DrawingInputs {
-    pub topology_version: u64,
-    pub content_version: u64,
-    pub symbol_revision: u64,
-    pub active_sheet: Option<SheetId>,
-    pub sheet_catalog_revision: Option<u64>,
-}
 
 /// Everything one transform preview was computed from.
 #[derive(Debug, Clone, PartialEq)]

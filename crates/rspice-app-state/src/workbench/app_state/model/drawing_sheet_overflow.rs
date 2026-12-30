@@ -11,13 +11,13 @@ use std::sync::Arc;
 use super::{Model, SlotFacts};
 use crate::product::ContentDigest;
 use crate::state::overflow_memo::{OverflowKey, SheetOverflow, SheetsOverflowKey};
-use crate::state::transform_preview_memo::DrawingInputs;
 use crate::state::{CellViewRef, SheetId, ViewType};
 use crate::workbench::app_state::design_checks::model_design_view;
 use crate::workbench::app_state::diagnostic_store::{
     DiagnosticInputs, DiagnosticLevel, DiagnosticRecord, DiagnosticRoute, DiagnosticSubject,
     FindingKey, FindingVerb, OverflowStep, mint_canonical,
 };
+use rspice_schematic_editor::session::drawing_inputs::DrawingInputs;
 use rspice_schematic_editor::view::drawing_sheet::{
     self as sheet_view, ActiveDrawingSheet, DrawingSheetGeometry, DrawingSheetOverflowSummary,
     DrawingSheetOverflowTarget,
@@ -244,8 +244,7 @@ impl Model {
     pub fn drawing_inputs(&self, symbol_context: &SchematicSymbolContext) -> DrawingInputs {
         let catalog = self.active_sheet_catalog();
         DrawingInputs {
-            topology_version: self.schematic.topology_version(),
-            content_version: self.schematic.content_version(),
+            content: self.schematic.editor_ref().design.content_stamp(),
             symbol_revision: symbol_context.revision(),
             active_sheet: catalog.and_then(crate::state::SheetCatalog::active_sheet_id),
             sheet_catalog_revision: catalog.map(crate::state::SheetCatalog::revision),

@@ -6,20 +6,17 @@ use rspice_app_state::state::Point;
 use rspice_app_state::state::{Component, ComponentType};
 use rspice_ui_kit::raster::HeadlessContext as _;
 
-/// The centres of the open-pin squares one canvas frame paints, in
-/// schematic units: the view is at 100 % with the origin at the canvas's
-/// top-left corner.
-fn open_pin_marks(ctx: &egui::Context, state: &mut AppState) -> Vec<Point> {
+/// Which of `pins` one canvas frame marks with an open-pin square: the view is
+/// at 100 % with the origin at the canvas's top-left corner.
+fn marked_pins(ctx: &egui::Context, state: &mut AppState, pins: &[Point]) -> Vec<Point> {
+    let size = egui::vec2(800.0, 600.0);
     let editor = &mut state.model.schematic.session.editor;
     (editor.needs_fit, editor.needs_drawing_sheet_fit) = (false, false);
     (editor.pan, editor.zoom) = ((0.0, 0.0), 1.0);
     let mut canvas = Rect::NOTHING;
     let output = ctx.run_headless(
         egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(800.0, 600.0),
-            )),
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),
             ..Default::default()
         },
         |ui| {
@@ -31,23 +28,16 @@ fn open_pin_marks(ctx: &egui::Context, state: &mut AppState) -> Vec<Point> {
             );
         },
     );
-    let mut marks = output
-        .shapes
-        .iter()
-        .filter_map(|clipped| match &clipped.shape {
-            egui::Shape::Rect(square)
-                if square.fill == egui::Color32::TRANSPARENT
-                    && square.rect.width() < 10.0
-                    && (square.rect.width() - square.rect.height()).abs() < 0.01 =>
-            {
-                let centre = square.rect.center() - canvas.min;
-                Some(Point::new(centre.x.round() as i32, centre.y.round() as i32))
-            }
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    marks.sort_by_key(|point| (point.x, point.y));
-    marks
+    // The square's outline is a ring of about twenty pixels in the ink of the
+    // symbol; the lead alone crosses it on six.
+    let picture = rspice_ui_kit::raster::rasterize(ctx, size, &output);
+    let ink = rspice_ui_kit::tokens::Tokens::get(ctx).color.symbol;
+    let is_marked = |pin: &&Point| {
+        let at = canvas.min + egui::vec2(pin.x as f32, pin.y as f32);
+        let around = picture.pixels_in(Rect::from_center_size(at, egui::Vec2::splat(6.0)));
+        around.filter(|pixel| *pixel == ink).count() >= 12
+    };
+    pins.iter().filter(is_marked).copied().collect()
 }
 
 /// An open pin is marked on the terminal it belongs to, on every sheet.
@@ -78,7 +68,8 @@ fn an_open_pin_on_sheet_two_is_marked_at_its_own_point() {
     let ctx = egui::Context::default();
     rspice_app_workbench::ui::Theme::default().apply(&ctx);
 
-    assert_eq!(open_pin_marks(&ctx, &mut state), first_pins, "Sheet 1");
+    let pins = [first_pins.clone(), second_pins.clone()].concat();
+    assert_eq!(marked_pins(&ctx, &mut state, &pins), first_pins, "Sheet 1");
 
     let key = state
         .model
@@ -96,7 +87,7 @@ fn an_open_pin_on_sheet_two_is_marked_at_its_own_point() {
     let sheet_two = catalog.sheets()[1].id();
     catalog.set_active(sheet_two).expect("Sheet 2 opens");
     assert_eq!(
-        open_pin_marks(&ctx, &mut state),
+        marked_pins(&ctx, &mut state, &pins),
         second_pins,
         "Sheet 2's open pins are marked where the canvas draws them"
     );
