@@ -598,6 +598,10 @@ const WORKBENCH_LAYERS: &[&str] = &[
     // The status bar's platform segment, and the actions behind the menus.
     "chrome",
     "menu_bar",
+    // What the shell does for a live session: it opens and closes the host's
+    // project through the project transactions, and leaves the application as
+    // the menu does.
+    "session/live_session",
     // The state each feature owns, one slot per feature. A slot names the
     // dialog and draft types its feature renders, so it ranks above them;
     // the session aggregate that holds the slots reaches up to it.
@@ -605,6 +609,9 @@ const WORKBENCH_LAYERS: &[&str] = &[
     // The shell's list of registered features, which builds each one's
     // context from the application state.
     "features",
+    // Following somebody in a live session: it moves the features to what the
+    // other person looks at, and lends the cloud feature its context.
+    "session/live_follow",
     // The one dispatcher every command runs through: its prologue, then the
     // feature that declares the command, the part a routed command goes to,
     // or the shell itself for its own commands.
@@ -1144,6 +1151,7 @@ const PUBLIC_MODULES: &[(&str, &[(&str, &str)])] = &[
             ("lib.rs", "update_check"),
             ("lib.rs", "workbench"),
             ("workbench/cloud.rs", "commands"),
+            ("workbench/live_session.rs", "together"),
         ],
     ),
     (
