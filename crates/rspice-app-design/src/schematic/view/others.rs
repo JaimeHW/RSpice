@@ -1,5 +1,5 @@
 //! The others of a live session on the drawing: what each has selected or is
-//! editing, outlined in their colour under their name, and their pointers.
+//! editing, marked in their colour under their name, and their pointers.
 //!
 //! This is painted over the canvas in the window and nowhere else, so an
 //! export or a print of the drawing holds nothing of it.
@@ -24,6 +24,9 @@ const APART: f32 = 4.0;
 const LINE: f32 = 1.6;
 const DASH: f32 = 5.0;
 const GAP: f32 = 3.0;
+/// The band under a wire, which lets the colour of the wire through.
+const BAND: f32 = 8.0;
+const BAND_OPACITY: f32 = 0.35;
 /// What a name gets of a tag at most.
 const NAME: f32 = 180.0;
 /// A pointer this near to its person's tag needs no name of its own.
@@ -107,27 +110,28 @@ pub(crate) fn paint_others(
             .collect();
         objects.sort_unstable();
         objects.dedup();
-        let mut first: Option<Rect> = None;
+        // The name belongs on a part before a wire that only goes along.
+        let mut first: Option<(bool, Rect)> = None;
         for object in objects {
             let Some(shape) = shapes.get(&object) else {
                 continue;
             };
             let inside = taken.entry(object).or_default();
-            let away = AROUND + APART * *inside as f32;
+            let apart = APART * *inside as f32;
             *inside += 1;
-            let path = outline(shape, &viewport, away);
-            let bounds = Rect::from_points(&path);
+            let mark = Mark::of(shape, &viewport, apart);
+            let bounds = mark.bounds();
             if !area.intersects(bounds) {
                 continue;
             }
-            let held = holds.contains(&object);
-            draw_outline(&painter, path, Stroke::new(LINE, line), held);
-            let higher = |other: Rect| (bounds.top(), bounds.left()) < (other.top(), other.left());
-            if first.is_none_or(higher) {
-                first = Some(bounds);
+            mark.paint(&painter, line, holds.contains(&object));
+            let place = |(wire, bounds): (bool, Rect)| (wire, bounds.top(), bounds.left());
+            let here = (matches!(mark, Mark::Band(..)), bounds);
+            if first.is_none_or(|other| place(here) < place(other)) {
+                first = Some(here);
             }
         }
-        if let Some(bounds) = first {
+        if let Some((_, bounds)) = first {
             let words = tag_words(ui, &person.name, edits);
             let tag = room_for_tag(tag_size(&painter, &words), bounds, area, &tags);
             paint_tag(&painter, tag.min, &words, (line, ink));
@@ -210,73 +214,63 @@ fn tag_words(ui: &Ui, name: &str, edits: bool) -> String {
     }
 }
 
-/// The closed line around an object, `away` from it.
-fn outline(shape: &ObjectShape, viewport: &Viewport, away: f32) -> Vec<Pos2> {
-    match shape {
-        ObjectShape::Box(min, max) => {
-            let rect = Rect::from_two_pos(
-                viewport.schematic_to_screen(*min),
-                viewport.schematic_to_screen(*max),
-            )
-            .expand(away);
-            corners(rect)
-        }
-        ObjectShape::Line(points) => {
-            let mut points: Vec<Pos2> = (points.iter())
-                .map(|point| viewport.schematic_to_screen(*point))
-                .collect();
-            points.dedup();
-            around_line(&points, away)
+/// What shows that somebody has an object.
+enum Mark {
+    /// A line around a part.
+    Box(Rect),
+    /// A band along a wire, and how wide it is.
+    Band(Vec<Pos2>, f32),
+}
+
+impl Mark {
+    /// The mark of `shape`, `apart` from the one that another person has there.
+    fn of(shape: &ObjectShape, viewport: &Viewport, apart: f32) -> Self {
+        match shape {
+            ObjectShape::Box(min, max) => {
+                let rect = Rect::from_two_pos(
+                    viewport.schematic_to_screen(*min),
+                    viewport.schematic_to_screen(*max),
+                );
+                Self::Box(rect.expand(AROUND + apart))
+            }
+            ObjectShape::Line(points) => {
+                let points = (points.iter())
+                    .map(|point| viewport.schematic_to_screen(*point))
+                    .collect();
+                Self::Band(points, BAND + 2.0 * apart)
+            }
         }
     }
-}
 
-/// The outline of a line with corners, `away` from it on either side.
-fn around_line(points: &[Pos2], away: f32) -> Vec<Pos2> {
-    if let [] | [_] = points {
-        let around =
-            |point: &Pos2| corners(Rect::from_center_size(*point, Vec2::splat(2.0 * away)));
-        return points.first().map(around).unwrap_or_default();
+    fn bounds(&self) -> Rect {
+        match self {
+            Self::Box(rect) => *rect,
+            Self::Band(points, width) => Rect::from_points(points).expand(width * 0.5),
+        }
     }
-    let runs: Vec<Vec2> = (points.windows(2))
-        .map(|pair| (pair[1] - pair[0]).normalized())
-        .collect();
-    let corner = |at: usize| {
-        let before = runs[at.saturating_sub(1)].rot90();
-        let after = runs[at.min(runs.len() - 1)].rot90();
-        // A line that turns back on itself has no corner to go around.
-        (before + after) / (1.0 + before.dot(after)).max(0.2)
-    };
-    let beside = |at: usize, sign: f32| {
-        let end = if at == 0 {
-            -runs[0]
-        } else if at == points.len() - 1 {
-            runs[runs.len() - 1]
-        } else {
-            Vec2::ZERO
-        };
-        points[at] + (corner(at) * sign + end) * away
-    };
-    let there = (0..points.len()).map(|at| beside(at, 1.0));
-    let back = (0..points.len()).rev().map(|at| beside(at, -1.0));
-    there.chain(back).collect()
-}
 
-fn corners(rect: Rect) -> Vec<Pos2> {
-    vec![
-        rect.left_top(),
-        rect.right_top(),
-        rect.right_bottom(),
-        rect.left_bottom(),
-    ]
-}
-
-fn draw_outline(painter: &Painter, mut path: Vec<Pos2>, stroke: Stroke, dashed: bool) {
-    if dashed {
-        path.extend(path.first().copied());
-        painter.extend(Shape::dashed_line(&path, stroke, DASH, GAP));
-    } else {
-        painter.add(Shape::closed_line(path, stroke));
+    fn paint(&self, painter: &Painter, color: Color32, held: bool) {
+        match self {
+            Self::Box(rect) => {
+                let stroke = Stroke::new(LINE, color);
+                let mut path = vec![
+                    rect.left_top(),
+                    rect.right_top(),
+                    rect.right_bottom(),
+                    rect.left_bottom(),
+                ];
+                if held {
+                    path.push(path[0]);
+                    painter.extend(Shape::dashed_line(&path, stroke, DASH, GAP));
+                } else {
+                    painter.add(Shape::closed_line(path, stroke));
+                }
+            }
+            Self::Band(points, width) => {
+                let stroke = Stroke::new(*width, color.gamma_multiply(BAND_OPACITY));
+                painter.add(Shape::line(points.clone(), stroke));
+            }
+        }
     }
 }
 
