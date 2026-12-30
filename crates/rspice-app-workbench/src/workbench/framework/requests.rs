@@ -464,6 +464,19 @@ impl Request for ShowPlacedInstance {
     const DRAIN: Drain = Drain::AfterContribution;
 }
 
+/// Show the net or part a saved output reads on the drawing: `name` is the
+/// output's own, and `expression` what it saves. Raised by a row of
+/// Simulate's Outputs, and taken straight after the page that raised it.
+#[derive(Clone, Debug)]
+pub struct ShowSavedOutput {
+    pub name: String,
+    pub expression: String,
+}
+
+impl Request for ShowSavedOutput {
+    const DRAIN: Drain = Drain::AfterContribution;
+}
+
 /// Show the named definition in the Stimulus Library workspace. Raised by the
 /// Simulation Studio's Excitations rows, and taken straight after the page
 /// that raised it has drawn.

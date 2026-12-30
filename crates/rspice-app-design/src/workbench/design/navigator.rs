@@ -1288,7 +1288,7 @@ fn descend_to_placed(
 }
 
 /// Select and centre an instance of the drawing in front, on its own sheet.
-fn select_placed(
+pub(super) fn select_placed(
     design: &mut DesignState,
     model: &mut Model,
     wb: &mut WorkbenchSession,
@@ -1812,7 +1812,7 @@ fn named_signal_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) -> bool {
         let response =
             nav_row_indented_mono_response(ui, WorkbenchIcon::ArrowLeft, &name, false, None, 1);
         if response.clicked() {
-            reveal_probe_expression(cx, &name, &expression);
+            crate::workbench::design::saved_output::show_saved_output(cx, &name, &expression);
         }
         navigator_object_context_menu(
             &response,
@@ -1821,139 +1821,6 @@ fn named_signal_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) -> bool {
         );
     }
     true
-}
-
-/// Show where a named signal's row probes: the net or part, selected on the
-/// sheet that draws it. A probe placed inside a block names its signal by
-/// the engine's path through it, `V(x1.n1)`, so the row first descends to
-/// the occurrence the design draws for that block, as a Results row shows a
-/// signal read there. What has no one place on the drawing opens its row in
-/// the test's outputs, and a notice says why.
-fn reveal_probe_expression(cx: &mut Cx<'_, DesignFeature>, name: &str, expression: &str) {
-    let testbench = cx.model.plan_root_reference();
-    if let Some(scope) = cx.model.signal_read_outside(Some(&testbench), expression) {
-        let projection = cx.model.plan_execution_projection().ok();
-        let drawn = projection.and_then(|projection| {
-            let occurrence = projection.plan().engine_occurrence(&scope)?;
-            let drawn = occurrence.instance_path().clone();
-            Some((projection, drawn))
-        });
-        let Some((projection, drawn)) = drawn else {
-            outputs_instead(
-                cx,
-                name,
-                &format!("it is read inside {scope}, which this design does not draw"),
-            );
-            return;
-        };
-        hierarchy_tree::open_occurrence_in(cx.state, cx.model, cx.wb, cx.runs, &projection, &drawn);
-        if !cx
-            .model
-            .workspace
-            .content
-            .occurrence_path()
-            .same_engine_scope(&scope)
-        {
-            cx.wb.prompt_warning(format!(
-                "{drawn} could not be opened, so {name} cannot be shown there."
-            ));
-            return;
-        }
-    }
-    let Some(target) = raw_probe_target(expression) else {
-        outputs_instead(cx, name, "it is not one net or part");
-        return;
-    };
-    // The occurrence in front is the scope the signal is read in, so each
-    // name it gives is local to this sheet once that scope is off it.
-    let occurrence = cx.model.workspace.content.occurrence_path();
-    let local = |address: &str| match rspice_vocabulary::hierarchy_path::ProbeTarget::parse(address)
-    {
-        Ok(target) if target.scope.same_engine_scope(&occurrence) => target.leaf,
-        _ => address.to_owned(),
-    };
-
-    match target {
-        RawProbeTarget::Current(device) => {
-            // The engine's name for the part, `RC4` for a resistor drawn C4,
-            // or the drawing's own.
-            let device = local(device);
-            let Some(component) =
-                cx.model
-                    .schematic
-                    .document()
-                    .components
-                    .iter()
-                    .find(|component| {
-                        component.name.eq_ignore_ascii_case(&device)
-                            || component
-                                .engine_element_name()
-                                .eq_ignore_ascii_case(&device)
-                    })
-            else {
-                outputs_instead(cx, name, &format!("this sheet draws no part {device}"));
-                return;
-            };
-            let (id, position) = (component.id, component.pos);
-            show_navigator_component(cx, id, position);
-        }
-        RawProbeTarget::Voltage { positive, negative } => {
-            let projection = match cx.model.plan_execution_projection() {
-                Ok(projection) => projection,
-                Err(error) => {
-                    outputs_instead(cx, name, &error.to_string());
-                    return;
-                }
-            };
-            let nets = rspice_design::connectivity::summary::projection_nets(
-                cx.model.library_manager.catalog(),
-                &projection,
-                &cx.model.workspace.content.active_view.key(),
-            );
-            let requested = std::iter::once(positive)
-                .chain(negative)
-                .map(local)
-                .collect::<Vec<_>>();
-            let found = requested
-                .iter()
-                .map(|wanted| {
-                    nets.iter()
-                        .find(|net| net.name.eq_ignore_ascii_case(wanted))
-                        .ok_or(wanted)
-                })
-                .collect::<Result<Vec<_>, _>>();
-            let resolved = match found {
-                Ok(resolved) => resolved,
-                Err(missing) => {
-                    outputs_instead(cx, name, &format!("this sheet draws no net {missing}"));
-                    return;
-                }
-            };
-            let names = resolved
-                .iter()
-                .map(|net| net.name.as_str())
-                .collect::<Vec<_>>();
-            let wire_ids =
-                sorted_unique(resolved.iter().flat_map(|net| net.wire_ids.iter().copied()));
-            let component_ids = sorted_unique(
-                resolved
-                    .iter()
-                    .flat_map(|net| net.terminals.iter().map(|terminal| terminal.component_id)),
-            );
-            select_navigator_net(cx, &names, &wire_ids, &component_ids);
-        }
-    }
-}
-
-/// Open the test's outputs on a row the drawing cannot show, saying `why`
-/// once the page is open.
-fn outputs_instead(cx: &mut Cx<'_, DesignFeature>, name: &str, why: &str) {
-    open_outputs(cx);
-    cx.wb
-        .outbox
-        .push(crate::workbench::framework::requests::PromptAfterCommands(
-            format!("{name} is shown in the test's outputs: {why}."),
-        ));
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1994,9 +1861,19 @@ fn select_navigator_object(cx: &mut Cx<'_, DesignFeature>, object: &NavigatorObj
             name,
             wire_ids,
             component_ids,
-        } => select_navigator_net(cx, &[name.as_str()], wire_ids, component_ids),
+        } => {
+            select_net(
+                cx.state,
+                cx.model,
+                cx.wb,
+                cx.runs,
+                &[name.as_str()],
+                wire_ids,
+                component_ids,
+            );
+        }
         NavigatorObject::SavedOutput { name, expression } => {
-            reveal_probe_expression(cx, name, expression);
+            crate::workbench::design::saved_output::show_saved_output(cx, name, expression);
         }
     }
 }
@@ -2007,49 +1884,63 @@ fn select_navigator_design_net(cx: &mut Cx<'_, DesignFeature>, net: &DesignNet) 
         .iter()
         .map(|terminal| terminal.component_id)
         .collect::<Vec<_>>();
-    select_navigator_net(cx, &[net.name.as_str()], &net.wire_ids, &component_ids);
+    select_net(
+        cx.state,
+        cx.model,
+        cx.wb,
+        cx.runs,
+        &[net.name.as_str()],
+        &net.wire_ids,
+        &component_ids,
+    );
 }
 
 /// Select the nets on the sheet that draws them. Preserve the exact name
 /// for a single net, including one bit sharing bus geometry with its peers.
-fn select_navigator_net(
-    cx: &mut Cx<'_, DesignFeature>,
+/// Returns whether the drawing shows it.
+pub(in crate::workbench) fn select_net(
+    design: &mut DesignState,
+    model: &mut Model,
+    wb: &mut WorkbenchSession,
+    runs: &RunsState,
     names: &[&str],
     wire_ids: &[u64],
     component_ids: &[u64],
-) {
-    let selection = cx
-        .model
-        .design_net_selection(names, wire_ids, component_ids.iter().copied());
+) -> bool {
+    let selection = model.design_net_selection(names, wire_ids, component_ids.iter().copied());
     if selection.is_empty() && names.iter().any(|name| name.contains('#')) {
-        return;
+        return false;
     }
-    match cx.model.net_place(names, &selection) {
+    match model.net_place(names, &selection) {
         Some((point, sheet)) => {
-            if !show_on_canvas(cx, sheet, point, selection) {
-                return;
+            let cell_view = model.workspace.content.active_schematic_reference();
+            let shown =
+                design
+                    .navigation_parts(model, wb, runs)
+                    .show_on_schematic(ShowOnSchematic {
+                        cell_view,
+                        sheet,
+                        point,
+                        selection,
+                    });
+            if !shown {
+                return false;
             }
         }
         // A net nothing draws has nowhere to go; it is still selected.
         None => {
-            let editor = &mut cx.model.schematic.session.editor;
+            let editor = &mut model.schematic.session.editor;
             editor.selection = selection;
             editor.center_request = None;
         }
     }
     let wires = wire_ids.iter().copied().collect();
-    let highlight = &mut cx.model.schematic.session.editor.net_highlight;
+    let highlight = &mut model.schematic.session.editor.net_highlight;
     match names {
         [name] => highlight.highlight_named_wires(*name, wires),
         _ => highlight.highlight_wires(wires),
     }
-}
-
-fn sorted_unique(values: impl IntoIterator<Item = u64>) -> Vec<u64> {
-    let mut values = values.into_iter().collect::<Vec<_>>();
-    values.sort_unstable();
-    values.dedup();
-    values
+    true
 }
 
 pub fn navigator_net_selection_matches(model: &Model, net: &DesignNet) -> bool {
@@ -2204,43 +2095,6 @@ pub fn find_navigator_object_references(
     wb.navigator_visible = true;
     design.show_navigator();
     wb.outbox.push(FocusNavigatorSearch);
-}
-
-/// Open Simulate's Outputs page, which lists the test's outputs with what
-/// the shown run read of each: where a probe the drawing cannot show is
-/// found.
-fn open_outputs(cx: &mut Cx<'_, DesignFeature>) {
-    cx.execute(ids::SIMULATION_OUTPUTS);
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RawProbeTarget<'a> {
-    Voltage {
-        positive: &'a str,
-        negative: Option<&'a str>,
-    },
-    Current(&'a str),
-}
-
-fn raw_probe_target(expression: &str) -> Option<RawProbeTarget<'_>> {
-    let expression = expression.trim();
-    let open = expression.find('(')?;
-    let function = expression[..open].trim();
-    let body = expression.get(open + 1..)?.strip_suffix(')')?.trim();
-    let arguments = body.split(',').map(str::trim).collect::<Vec<_>>();
-    if arguments.iter().any(|argument| argument.is_empty()) {
-        return None;
-    }
-    if function.eq_ignore_ascii_case("V") && matches!(arguments.len(), 1 | 2) {
-        return Some(RawProbeTarget::Voltage {
-            positive: arguments[0],
-            negative: arguments.get(1).copied(),
-        });
-    }
-    if function.eq_ignore_ascii_case("I") && arguments.len() == 1 {
-        return Some(RawProbeTarget::Current(arguments[0]));
-    }
-    None
 }
 
 /// One rail's band: what the section is called, how many rows it stands over,

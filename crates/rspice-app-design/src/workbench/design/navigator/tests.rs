@@ -162,37 +162,6 @@ fn navigator_path_names_the_occurrence_and_the_master_bound_there() {
     assert_eq!(navigator_path(&workspace).0, "/XAFE/XBIAS");
 }
 
-#[test]
-fn raw_probe_targets_cover_scalar_differential_and_current_navigation() {
-    assert_eq!(
-        raw_probe_target("V(afe_out)"),
-        Some(RawProbeTarget::Voltage {
-            positive: "afe_out",
-            negative: None,
-        })
-    );
-    assert_eq!(
-        raw_probe_target(" v(VREF) "),
-        Some(RawProbeTarget::Voltage {
-            positive: "VREF",
-            negative: None,
-        })
-    );
-    assert_eq!(
-        raw_probe_target("V(out, in)"),
-        Some(RawProbeTarget::Voltage {
-            positive: "out",
-            negative: Some("in"),
-        })
-    );
-    assert_eq!(
-        raw_probe_target("I(VDD)"),
-        Some(RawProbeTarget::Current("VDD"))
-    );
-    assert_eq!(raw_probe_target("gain"), None);
-    assert_eq!(raw_probe_target("V(out,)"), None);
-}
-
 /// Every run of text a frame painted: what it says, where it landed, and the
 /// colour it was set in.
 ///

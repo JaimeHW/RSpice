@@ -373,7 +373,7 @@ fn identity(reference: &CellViewRef) -> String {
 /// The projection's materialized buffer for one cell view. The projection
 /// keys its buffers in the design's own spelling, so the lookup folds case
 /// rather than assuming one.
-fn materialized<'a>(
+pub(in crate::workbench::design) fn materialized<'a>(
     projection: &'a DesignProjection,
     reference: &CellViewRef,
 ) -> Option<&'a rspice_design::projection::ProjectedSchematic> {

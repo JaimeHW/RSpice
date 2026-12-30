@@ -1172,15 +1172,15 @@ fn the_pins_a_contract_update_places_are_listed_on_the_frame_the_click_repaints(
     );
 }
 
-/// A named signal's row shows its probe where the design draws it, never
-/// the test's outputs in its place: a probe placed inside block X1, whose
-/// row reads the engine's `V(x1.n1)`, descends to /X1 and selects the net,
-/// from the root and from /X1 itself; a current named by the engine's name
-/// for a resistor drawn C4, `RC4`, selects C4.
+/// A saved signal is shown where the design draws it: one read inside block
+/// X1, the engine's `V(x1.n1)`, descends to /X1 and selects the net, from the
+/// root and from /X1 itself; a current named by the engine's name for a
+/// resistor drawn C4, `RC4`, selects C4.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn a_named_signal_row_reveals_a_probe_inside_a_block() {
-    use rspice_app_state::state::{Component, NetLabel, Point, SavedOutput, Wire};
+fn a_saved_signal_read_inside_a_block_is_shown_there() {
+    use rspice_app_state::state::{Component, NetLabel, Point, Wire};
+    use rspice_app_workbench::workbench::framework::requests::ShowSavedOutput;
 
     let mut app = RSpiceApp::test_instance();
     let document = app.state.model.schematic.document_mut_for_test();
@@ -1199,62 +1199,44 @@ fn a_named_signal_row_reveals_a_probe_inside_a_block() {
         .net_labels
         .push(NetLabel::new(92, Point::new(70, 20), "N1"));
     add_master(&mut app.state.model, "work", "blk", block);
-    let model = &mut app.state.model;
-    let plan = model.sim_setup.stable_analysis_plan().unwrap().id();
-    for (name, expression) in [("V(/X1/N1)", "V(x1.n1)"), ("I(C4)", "I(RC4)")] {
-        let output = SavedOutput::new(
-            name,
-            expression,
-            rspice_app_state::state::SavedOutputCompatibility::AllCompatibleAnalyses,
-        )
-        .unwrap();
-        model
-            .workspace
-            .content
-            .add_saved_output(plan, output)
-            .unwrap();
-    }
-    app.state.workbench.activate(Workspace::Design);
-    let block_net = |panel: &mut NavigatorPanel, from: &str| {
-        panel.click("V(/X1/N1)");
-        panel.app.after_contribution();
-        let state = &panel.app.state;
+    app.state.workbench.activate(Workspace::Simulate);
+    let show = |app: &mut RSpiceApp, name: &str, expression: &str| {
+        app.state.workbench.outbox.push(ShowSavedOutput {
+            name: name.to_owned(),
+            expression: expression.to_owned(),
+        });
+        app.after_contribution();
         assert_eq!(
-            state.workbench.workspace,
+            app.state.workbench.workspace,
             Workspace::Design,
-            "from {from} the row stays on the drawing: {:?}",
-            state.prompt_text()
-        );
-        assert_eq!(
-            state.model.workspace.content.occurrence_path(),
-            InstancePath::parse("/X1").unwrap(),
-            "from {from} the row lands in X1"
-        );
-        assert!(
-            state.model.schematic.session.editor.selection.has_wire(91),
-            "from {from} the row selects X1's net"
+            "{name} is shown on the drawing: {:?}",
+            app.state.prompt_text()
         );
     };
-    let mut panel = NavigatorPanel::open(app);
-    block_net(&mut panel, "the root");
-    panel.pass(Vec::new());
-    block_net(&mut panel, "X1");
+    for from in ["the root", "X1"] {
+        show(&mut app, "V(/X1/N1)", "V(x1.n1)");
+        let model = &app.state.model;
+        assert_eq!(
+            model.workspace.content.occurrence_path(),
+            InstancePath::parse("/X1").unwrap(),
+            "from {from} the signal is shown in X1"
+        );
+        assert!(
+            model.schematic.session.editor.selection.has_wire(91),
+            "from {from} X1's net is selected"
+        );
+    }
 
-    let root = InstancePath::root();
     hierarchy_tree::open_occurrence(
-        &mut panel.app.state.design,
-        &mut panel.app.state.model,
-        &mut panel.app.state.workbench,
-        &panel.app.state.runs,
-        &root,
+        &mut app.state.design,
+        &mut app.state.model,
+        &mut app.state.workbench,
+        &app.state.runs,
+        &InstancePath::root(),
     );
-    panel.pass(Vec::new());
-    panel.click("I(C4)");
-    panel.app.after_contribution();
-    let state = &panel.app.state;
-    assert_eq!(state.workbench.workspace, Workspace::Design);
+    show(&mut app, "I(C4)", "I(RC4)");
     assert!(
-        state
+        app.state
             .model
             .schematic
             .session

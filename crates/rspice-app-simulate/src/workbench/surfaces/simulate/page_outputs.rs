@@ -39,13 +39,14 @@ mod save_panel;
 use egui::Ui;
 
 use crate::product::{SavedOutputId, SimulationPlanId};
-use crate::state::{OutputSelectionMode, SavedOutput};
+use crate::state::{OutputSelectionMode, SavedOutput, SavedOutputKind};
 use crate::ui::widgets::table::{
     CELL_PAD, Cell, CellEditor, Column, DataTable, EditOutcome, RowKey, TABLE_EDGE_INSET,
     TableState, fitted_standard_width,
 };
 use crate::ui::widgets::{Button, MenuRow, MenuRowReason, PROBLEM_MARK_SIDE, PageBarFilter};
 use crate::workbench::framework::feature::Cx;
+use crate::workbench::framework::requests::ShowSavedOutput;
 use crate::workbench::simulate::SimulateFeature;
 use crate::workbench::state::Workspace;
 use rspice_app_workbench::workbench::state::schematic_pick::{PickKind, PickRequest};
@@ -819,7 +820,8 @@ fn shown_cells(
 }
 
 /// The row menu: Plot and Open in Results while the run holds the output's
-/// traces, Copy expression, Copy and Paste of rows, Duplicate and Delete.
+/// traces, Show on the drawing for a saved voltage or current, Copy
+/// expression, Copy and Paste of rows, Duplicate and Delete.
 fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId) {
     let Some((Row::Stored(id), position)) = cx.state.outputs.menu else {
         cx.state.outputs.menu = None;
@@ -829,6 +831,7 @@ fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId
     enum Choice {
         Plot,
         OpenInResults,
+        ShowOnDrawing,
         CopyExpression,
         Copy,
         Paste,
@@ -874,6 +877,12 @@ fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId
         if results.clicked() {
             chosen = Some(Choice::OpenInResults);
         }
+        // A computed output has no one net or part to show.
+        if output.kind() == SavedOutputKind::RawVoltageOrCurrent
+            && ui.button("Show on the drawing").clicked()
+        {
+            chosen = Some(Choice::ShowOnDrawing);
+        }
         ui.separator();
         if ui.button("Copy expression").clicked() {
             chosen = Some(Choice::CopyExpression);
@@ -916,6 +925,10 @@ fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId
                 check::open_materialized_traces(cx, *analysis, indices);
             }
         }
+        Some(Choice::ShowOnDrawing) => cx.wb.outbox.push(ShowSavedOutput {
+            name: output.name.clone(),
+            expression: output.source_expression.clone(),
+        }),
         Some(Choice::CopyExpression) => ui.ctx().copy_text(output.source_expression.clone()),
         Some(Choice::Copy) => {
             let page = &mut cx.state.outputs;

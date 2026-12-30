@@ -359,55 +359,56 @@ fn a_name_the_design_lacks_is_flagged_on_its_row_and_by_check() {
     );
 }
 
-/// A probe the drawing cannot show, pressed in Design's navigator, opens
-/// Simulate's Outputs page, which lists it with why: the dock keeps its page,
-/// as Measurements stands only while Results is in front. A probe the
-/// drawing shows selects its net and leaves Design in front.
+/// A saved voltage's row menu shows its net on the drawing. One the drawing
+/// has no net for stays on the page with a notice that says why, and a
+/// computed output, which no one net or part answers, is not offered it.
 #[test]
-fn a_probe_the_drawing_cannot_show_opens_the_outputs_page() {
+fn an_outputs_row_menu_shows_its_signal_on_the_drawing() {
     use rspice_app_state::state::SimulationPage;
     use rspice_app_workbench::workbench::state::Workspace;
 
+    const SHOW: &str = "Show on the drawing";
     let mut engineer = Engineer::new_project("probes");
     let e = &mut engineer;
     one_pole_amplifier(e, &["1000"]);
     add_output(e, "typo", "V(outt)", true);
     add_output(e, "vout", "V(out)", true);
-    let dock = e.replay.app.state.workbench.console_page;
+    add_output(e, "gain", "db(V(out)/V(in))", true);
 
-    let press_probe = |e: &mut Engineer, name: &str| {
-        e.replay.app.state.simulate.simulation_page = SimulationPage::Variables;
-        e.replay.app.state.workbench.activate(Workspace::Design);
-        e.press("Navigator", Role::Tab);
-        let role = e
+    let open_menu = |e: &mut Engineer, name: &str| {
+        let words = format!("Name: {name},");
+        e.setup_page("Outputs");
+        let row = e
             .step(Vec::new())
             .iter()
-            .find(|control| control.label == name)
-            .map(|control| control.role)
-            .unwrap_or_else(|| panic!("the navigator lists the probe {name}"));
-        e.press(name, role);
-        e.step(Vec::new());
+            .find(|control| control.role == Role::Row && control.label.contains(&words))
+            .map(|control| control.label.clone())
+            .unwrap_or_else(|| panic!("the page lists {name}"));
+        e.context_menu(&row);
+        e.step(Vec::new())
+            .iter()
+            .any(|control| control.label == SHOW)
     };
 
-    press_probe(e, "vout");
-    assert_eq!(
-        e.replay.app.state.workbench.workspace,
-        Workspace::Design,
-        "a probe the drawing shows is shown there"
-    );
-    assert_eq!(
-        e.replay.app.state.simulate.simulation_page,
-        SimulationPage::Variables
-    );
+    assert!(!open_menu(e, "gain"), "a computed output names no one net");
+    e.key(Key::Escape, Modifiers::NONE);
 
-    press_probe(e, "typo");
+    assert!(open_menu(e, "typo"));
+    e.press(SHOW, Role::Button);
     let state = &e.replay.app.state;
     assert_eq!(state.workbench.workspace, Workspace::Simulate);
     assert_eq!(state.simulate.simulation_page, SimulationPage::Outputs);
     assert_eq!(
-        state.workbench.console_page, dock,
-        "the dock keeps the page it showed"
+        state.prompt_text(),
+        Some("typo cannot be shown on the drawing: top has no net outt.")
     );
+
+    assert!(open_menu(e, "vout"));
+    e.press(SHOW, Role::Button);
+    let state = &e.replay.app.state;
+    assert_eq!(state.workbench.workspace, Workspace::Design);
+    let highlight = &state.model.schematic.session.editor.net_highlight;
+    assert_eq!(highlight.selected_net_name.as_deref(), Some("out"));
 }
 
 /// The plan's output check is built once for the plan as it stands: two frames

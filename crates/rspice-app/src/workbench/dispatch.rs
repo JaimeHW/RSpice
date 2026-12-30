@@ -82,8 +82,8 @@ use rspice_app_workbench::workbench::framework::requests::{
     OpenTestAt, OpenWebPage, PrintActiveView, ProjectFileAction, PromptAfterCommands, ReplaceModel,
     RevealExecutedDeck, RevealModel, RevealUndefinedModel, RunPlanAnyway, SaveTraceAsStimulus,
     SetFamilyFilter, SheetRequest, ShowOnSchematic, ShowPlacedInstance, ShowProjectDeck,
-    ShowRunInVerify, ShowSchematicAnnotations, ShowSweepOutput, ShowWaveforms, StateFile,
-    VoidVerilogAEvidence,
+    ShowRunInVerify, ShowSavedOutput, ShowSchematicAnnotations, ShowSweepOutput, ShowWaveforms,
+    StateFile, VoidVerilogAEvidence,
 };
 
 /// The run Sweep value asked for, started in the next frame's preparation:
@@ -787,6 +787,13 @@ impl RSpiceApp {
                  component_id,
              }| {
                 show_placed_instance(app, Some(&occurrence), component_id);
+            },
+        );
+        requests::drain(
+            self,
+            |app| &mut app.state.workbench.outbox,
+            |app, ShowSavedOutput { name, expression }| {
+                DesignFeature::show_saved_output(&mut features::cx(app), &name, &expression);
             },
         );
         requests::drain(

@@ -5,6 +5,7 @@ pub mod commands;
 pub mod inspector;
 pub mod navigator;
 mod routed;
+mod saved_output;
 pub mod surface;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_host;
@@ -1880,6 +1881,11 @@ impl DesignFeature {
                 &request.users,
             );
         }
+    }
+
+    /// Show the net or part the saved output `name` reads on the drawing.
+    pub fn show_saved_output(cx: &mut Cx<'_, Self>, name: &str, expression: &str) {
+        saved_output::show_saved_output(cx, name, expression);
     }
 
     /// Select stimulus definition `name` in the Stimulus Library and bring
