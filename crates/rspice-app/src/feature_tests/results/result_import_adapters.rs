@@ -10,7 +10,7 @@ use rspice_app_state::state::ResultImportFormat;
 
 /// Stage one imported dataset and commit it, as the import review's Import
 /// does.
-pub(super) fn apply_imported_result_dataset(
+pub(in crate::feature_tests) fn apply_imported_result_dataset(
     state: &mut ResultsParts<'_>,
     source_name: &str,
     bytes: &[u8],

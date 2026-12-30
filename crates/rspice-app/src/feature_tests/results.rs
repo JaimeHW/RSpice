@@ -26,7 +26,7 @@ mod optimization_apply;
 mod persistent_document;
 mod plot_page;
 mod refusals;
-mod result_import_adapters;
+pub(super) mod result_import_adapters;
 mod result_import_workflow;
 mod retained_memo;
 mod run_facts;

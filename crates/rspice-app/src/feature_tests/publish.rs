@@ -1,0 +1,848 @@
+//! The published page made from the open project: what its list offers, what
+//! the page holds, and the project file that goes with it.
+
+use std::path::{Path, PathBuf};
+
+use rspice_app_publish::{
+    Built, Capture, Choices, Contents, EntryKind, EntryState, Outline, Progress, Reads,
+};
+use rspice_app_runs::simulation::controller::test_execution::{
+    plot_every_signal, run_manual_deck_in,
+};
+use rspice_app_simulate::workbench::simulate::commands::SimulateCommand;
+use rspice_app_state::workbench::examples::{EXAMPLES, Example};
+use rspice_publication::format::{Block, Cell, Content, Data, Rows, Strips};
+use rspice_publication::{Packed, check, pack};
+
+use super::results::result_import_adapters::apply_imported_result_dataset;
+use crate::workbench::app::RSpiceApp;
+use crate::workbench::app::veriloga_flow_tests::User;
+use crate::workbench::app_state::AppState;
+use crate::workbench::session::project_transactions::create_example_project;
+
+/// What a page is made from.
+fn contents(state: &AppState) -> Contents {
+    let reads = Reads {
+        project: state,
+        results: &*state.results,
+        labels: Default::default(),
+    };
+    let capture = Capture::of(reads).expect("the project is read");
+    // The rest runs away from the application, as it does in RSpice.
+    std::thread::spawn(move || capture.open(&Progress::default()))
+        .join()
+        .expect("the reading ends")
+        .expect("the project opens for its page")
+}
+
+/// The page of everything `contents` ticks by itself, and what the server
+/// reads of it.
+fn publish(contents: Contents, change: impl FnOnce(&mut Choices)) -> Built {
+    let mut choices = contents.choices();
+    assert_eq!(choices.author, "", "nothing in a project says who wrote it");
+    choices.author = "R. Reader".to_owned();
+    change(&mut choices);
+    let progress = Progress::default();
+    let built = contents
+        .build(&choices, None, &progress)
+        .expect("the page is made");
+    check::check(&built.packed.page).expect("the server takes the page");
+    assert_eq!(
+        pack::read(&built.packed.description).expect("the description reads back"),
+        built.packed.page
+    );
+    assert!(progress.fraction() > 0.99, "{}", progress.fraction());
+    let counted: u64 = built.bytes.values().sum();
+    assert!(counted <= built.packed.size(), "{:?}", built.bytes);
+    built
+}
+
+fn numbers(packed: &Packed, blocks: &[Block], length: u32) -> Vec<f64> {
+    let mut left = length as usize;
+    let mut values = Vec::new();
+    for block in blocks {
+        let bytes = packed.file(block.file).expect("the block is there");
+        let count = left.min(rspice_publication::format::BLOCK as usize);
+        let at = block.at as usize;
+        values.extend(
+            bytes[at..at + 8 * count]
+                .chunks_exact(8)
+                .map(|bytes| f64::from_le_bytes(bytes.try_into().expect("eight bytes"))),
+        );
+        left -= count;
+    }
+    assert_eq!(left, 0);
+    values
+}
+
+fn x_of(packed: &Packed, data: &Data) -> Vec<f64> {
+    numbers(packed, &data.x, data.length)
+}
+
+fn column(packed: &Packed, data: &Data, column: u32) -> Vec<f64> {
+    numbers(packed, &data.columns[column as usize], data.length)
+}
+
+fn bits(values: &[f64]) -> Vec<u64> {
+    values.iter().map(|value| value.to_bits()).collect()
+}
+
+fn text(packed: &Packed, name: &str) -> Option<String> {
+    let entry = packed.page.texts.iter().find(|entry| entry.name == name)?;
+    let bytes = packed.file(entry.file?)?;
+    Some(String::from_utf8(bytes).expect("a text"))
+}
+
+fn strips(built: &Built, result: usize) -> &Strips {
+    let figures = &built.packed.page.results[result].figures;
+    figures
+        .iter()
+        .find_map(|figure| match &figure.content {
+            Content::Strips(strips) => Some(strips),
+            _ => None,
+        })
+        .unwrap_or_else(|| {
+            let names: Vec<_> = figures.iter().map(|figure| &figure.name).collect();
+            panic!("a graph among {names:?}")
+        })
+}
+
+fn entry<'a>(outline: &'a Outline, name: &str) -> &'a rspice_app_publish::Entry {
+    let mut entries = outline.entries.iter();
+    entries.find(|entry| entry.name == name).unwrap_or_else(|| {
+        let names: Vec<&str> = outline.entries.iter().map(|e| e.name.as_str()).collect();
+        panic!("{name} among {names:?}")
+    })
+}
+
+/// The project file on the page, opened in RSpice.
+fn reopened(built: &Built, name: &str) -> (RSpiceApp, String) {
+    let index = built.packed.page.project.expect("the page has a project");
+    let bytes = built.packed.file(index).expect("the project unpacks");
+    let folder = folder(name);
+    let path = folder.join("downloaded.rspiceproj");
+    std::fs::write(&path, &bytes).expect("the download is written");
+    let mut app = RSpiceApp::test_instance();
+    assert!(app.state.load_project_from_path(&path), "{name} opens");
+    let _ = std::fs::remove_dir_all(folder);
+    (app, String::from_utf8(bytes).expect("a project is text"))
+}
+
+fn folder(name: &str) -> PathBuf {
+    let folder = std::env::temp_dir().join(format!("rspice_publish_{name}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).expect("a folder");
+    folder
+}
+
+/// Nothing of this computer is in a project another person opens.
+fn assert_names_no_folder(project: &str) {
+    let here = std::env::temp_dir();
+    let home = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME"));
+    for place in [Some(here.display().to_string()), home.ok()] {
+        let Some(place) = place.filter(|place| place.len() > 3) else {
+            continue;
+        };
+        let place = place.trim_end_matches(['/', '\\']).to_owned();
+        for spelled in [
+            place.clone(),
+            place.replace('\\', "\\\\"),
+            place.replace('\\', "/"),
+        ] {
+            assert!(!project.contains(&spelled), "{spelled} is in the project");
+        }
+    }
+}
+
+/// An example as a project, after a run of its own plan.
+fn solved(example: Example) -> User {
+    let mut app = RSpiceApp::test_instance();
+    create_example_project(&mut app.state, example).expect("the example opens as a project");
+    let mut user = User::new(app);
+    run(&mut user);
+    user
+}
+
+fn run(user: &mut User) {
+    let before = user.app.state.model.simulation.retained.runs.len();
+    user.app.execute_command_key(SimulateCommand::Run.key());
+    user.wait_for("the run", |app| {
+        let simulation = &app.state.model.simulation;
+        simulation.retained.runs.len() > before && !simulation.execution.has_active_execution()
+    });
+}
+
+/// A project that is the deck `source`, with a run of it.
+fn deck_project(source: &str, name: &str) -> RSpiceApp {
+    let mut app = RSpiceApp::test_instance();
+    assert!(app.state.open_test_deck(source.to_owned(), None, name));
+    let run = plot_every_signal(run_manual_deck_in(&mut app.state, source));
+    app.state.model.simulation.retained.runs = vec![run].into();
+    assert!(app.state.model.simulation.select_run(0));
+    app
+}
+
+/// Writes a page where the page's own program can be tried on it.
+fn keep(built: &Built, name: &str) {
+    let Ok(place) = std::env::var("RSPICE_PAGES_TO") else {
+        return;
+    };
+    let folder = Path::new(&place).join(name);
+    std::fs::create_dir_all(&folder).expect("a folder for the page");
+    std::fs::write(folder.join("page.json.gz"), &built.packed.description).expect("written");
+    for (index, part) in built.packed.parts.iter().enumerate() {
+        std::fs::write(folder.join(format!("part-{index}")), part).expect("written");
+    }
+}
+
+/// Every example is a page: its schematic, each result, the netlist, a
+/// project and a picture, and the curves are the run's own samples.
+#[test]
+fn every_example_becomes_a_page_with_the_samples_of_its_run() {
+    for example in EXAMPLES {
+        let user = solved(example);
+        let state = &user.app.state;
+        let contents = contents(state);
+        let outline = contents.outline(&contents.choices());
+        assert_eq!(entry(&outline, "Schematic").about, "1 sheet");
+        for held in &outline.entries {
+            match held.kind {
+                EntryKind::Notes => {}
+                _ => assert_eq!(held.state, EntryState::Ready, "{}: {held:?}", example.name),
+            }
+        }
+        let built = publish(contents, |_| {});
+        assert_eq!(built.left_out, [], "{}", example.name);
+        let page = &built.packed.page;
+        assert_eq!(page.title, example.name);
+        assert_eq!(page.sheets.len(), 1);
+        assert_eq!(page.opens.sheet, Some(0));
+        let netlist = text(&built.packed, "Netlist").expect("the netlist is a text");
+        assert!(netlist.contains(".end"), "{netlist}");
+        let picture = built
+            .packed
+            .file(page.card.expect("a picture"))
+            .expect("it");
+        assert_eq!(&picture[1..4], b"PNG");
+        assert_eq!(
+            &picture[16..24],
+            [0, 0, 4, 176, 0, 0, 2, 118],
+            "1200 by 630"
+        );
+
+        let run = &state.model.simulation.retained.runs[0];
+        assert_eq!(page.results.len(), run.analyses.len());
+        for (index, analysis) in run.analyses.iter().enumerate() {
+            if analysis.dc_op.is_some() {
+                continue;
+            }
+            let strips = strips(&built, index);
+            let mut compared = 0;
+            for trace in strips.strips.iter().flat_map(|strip| &strip.traces) {
+                let [drawn] = trace.runs.as_slice() else {
+                    panic!("{} is drawn once", trace.name);
+                };
+                let data = &strips.data[drawn.data as usize];
+                let y = bits(&column(&built.packed, data, drawn.y));
+                let x = bits(&x_of(&built.packed, data));
+                assert!(
+                    analysis.waveforms.iter().any(|wave| {
+                        bits(&wave.y.read_whole().expect("kept")) == y
+                            && bits(&wave.x.read_whole().expect("kept")) == x
+                    }),
+                    "{}: {} is no signal of the run",
+                    example.name,
+                    trace.name
+                );
+                compared += 1;
+            }
+            assert!(compared > 0, "{}: a graph has curves", example.name);
+        }
+        let (app, project) = reopened(&built, "example");
+        assert_names_no_folder(&project);
+        let again = &app.state.model.simulation.retained.runs[0];
+        assert_eq!(again.analyses.len(), run.analyses.len());
+        for (one, other) in again.analyses.iter().zip(&run.analyses) {
+            assert_eq!(one.waveforms.len(), other.waveforms.len());
+            for (one, other) in one.waveforms.iter().zip(&other.waveforms) {
+                assert_eq!(
+                    bits(&one.y.read_whole().expect("read")),
+                    bits(&other.y.read_whole().expect("kept"))
+                );
+            }
+        }
+        keep(&built, &example.name.to_lowercase().replace(' ', "-"));
+    }
+}
+
+/// The voltages, currents and powers in the table are the solved ones, and
+/// they are written on the schematic.
+#[test]
+fn an_operating_point_is_a_table_of_parts_with_the_solved_values() {
+    let user = solved(EXAMPLES[1]);
+    let built = publish(contents(&user.app.state), |_| {});
+    let result = &built.packed.page.results[0];
+    let figure = &result.figures[0];
+    let Content::Table(table) = &figure.content else {
+        panic!("an operating point is a table");
+    };
+    let Rows::Here(rows) = &table.rows else {
+        panic!("a short table is on the page");
+    };
+    let column = |name: &str| {
+        let mut columns = table.columns.iter();
+        columns
+            .position(|column| column.name == name)
+            .unwrap_or_else(|| panic!("a column {name}: {:?}", table.columns))
+    };
+    // 5 V over two resistors of 10 k: 2.5 V over each, and 250 uA and
+    // 1.25 mW from the supply.
+    let value = |part: &str, name: &str| -> Option<f64> {
+        let mut rows = rows.iter();
+        let row = rows
+            .find(|row| row.part == part)
+            .unwrap_or_else(|| panic!("{part} is in the table"));
+        match &row.cells[column(name)] {
+            Cell::Number(value) | Cell::WithUnit(value, _) | Cell::Sorted(_, value) => {
+                Some(value.abs())
+            }
+            Cell::Text(_) | Cell::None(()) => None,
+        }
+    };
+    for (part, volts) in [("R1", 2.5), ("R2", 2.5), ("VCC", 5.0)] {
+        let shown = value(part, "Voltage").expect("a voltage");
+        assert!((shown - volts).abs() < 1e-6, "{part}: {shown} V");
+    }
+    let shown = value("VCC", "Current").expect("a current");
+    assert!((shown - 250e-6).abs() < 1e-9, "{shown} A");
+    let written = &figure.on_circuit.notes;
+    assert!(
+        written.iter().any(|note| note.text.contains("2.5")),
+        "{written:?}"
+    );
+}
+
+/// A drawing used in more than one place is one sheet with a copy for each
+/// place, and every copy says what its nets are called in full.
+#[test]
+fn a_block_used_twice_is_one_sheet_with_two_copies() {
+    let reference = crate::workbench::examples::hierarchy_reference::build();
+    let contents = contents(&reference.state);
+    let outline = contents.outline(&contents.choices());
+    let schematic = entry(&outline, "Schematic");
+    let built = publish(contents, |_| {});
+    let page = &built.packed.page;
+    assert_eq!(schematic.parts.len(), page.sheets.len());
+    let paths = |cell: &str| -> Vec<Vec<&str>> {
+        let sheets = page.sheets.iter().filter(|sheet| sheet.name == cell);
+        sheets
+            .map(|sheet| sheet.copies.iter().map(|copy| copy.path.as_str()).collect())
+            .collect()
+    };
+    assert_eq!(paths("top"), [[""]]);
+    // One cell name in two libraries is two drawings.
+    assert_eq!(paths("filter (XF1)"), [["XF1."]]);
+    assert_eq!(paths("filter (XF2)"), [["XF2."]]);
+    let amp: Vec<_> = page
+        .sheets
+        .iter()
+        .filter(|sheet| sheet.copies.len() == 2)
+        .collect();
+    assert_eq!(amp.len(), 2, "the amplifier has two sheets");
+    for sheet in amp {
+        assert_eq!(sheet.depth, 1);
+        let paths: Vec<&str> = sheet.copies.iter().map(|copy| copy.path.as_str()).collect();
+        assert_eq!(paths, ["X1.", "X2."]);
+        let grounds = |copy: &rspice_publication::format::Copy| {
+            copy.nets.values().any(|full| full == "0") || copy.nets.is_empty()
+        };
+        assert!(sheet.copies.iter().all(grounds), "{:?}", sheet.copies);
+    }
+    keep(&built, "blocks");
+}
+
+const STEPS: usize = 200;
+
+/// Two hundred steps are two hundred curves, each with its name and its own
+/// samples, and the measured value of the stepped run is a range.
+#[test]
+fn a_run_of_two_hundred_steps_shows_every_step_by_name() {
+    let deck = "* stepped filter\n.param r=1k\nV1 in 0 PULSE(0 1 1u 10n 10n 50u 100u)\n\
+         R1 in out {r}\nC1 out 0 1n\n.tran 0.5u 20u\n.step param r 1k 200k 1k\n\
+         .meas tran half find V(out) at=10u\n.end\n";
+    let app = deck_project(deck, "stepped.cir");
+    let state = &app.state;
+    let built = publish(contents(state), |_| {});
+    let page = &built.packed.page;
+    assert!(page.sheets.is_empty(), "a deck has no schematic");
+    assert_eq!(page.results.len(), 1, "a stepped run is one result");
+    let strips = strips(&built, 0);
+    let output = strips
+        .strips
+        .iter()
+        .flat_map(|strip| &strip.traces)
+        .find(|trace| trace.name.to_lowercase().contains("out"))
+        .expect("the output is drawn");
+    assert_eq!(output.runs.len(), STEPS);
+    let run = &state.model.simulation.retained.runs[0];
+    let members: Vec<_> = (run.analyses.iter())
+        .filter(|analysis| !analysis.waveforms.is_empty())
+        .collect();
+    assert_eq!(members.len(), STEPS);
+    for (step, (drawn, member)) in output.runs.iter().zip(&members).enumerate() {
+        assert!(
+            drawn.name.contains(&format!("{}k", step + 1)),
+            "step {step} is called {}",
+            drawn.name
+        );
+        let data = &strips.data[drawn.data as usize];
+        let y = column(&built.packed, data, drawn.y);
+        assert!(
+            member
+                .waveforms
+                .iter()
+                .any(|wave| bits(&wave.y.read_whole().expect("kept")) == bits(&y)),
+            "step {step} has the samples of its own run"
+        );
+    }
+    // The first step settles in 10 us and the last one hardly starts.
+    let [half] = page.results[0].values.as_slice() else {
+        panic!("one value over every step: {:?}", page.results[0].values);
+    };
+    assert!(half.name.eq_ignore_ascii_case("half"), "{}", half.name);
+    let (least, most) = half.value.split_once(" to ").expect("a range");
+    assert!(
+        least.contains("mV") && most.ends_with('V'),
+        "{}",
+        half.value
+    );
+    let (app, project) = reopened(&built, "stepped");
+    assert_names_no_folder(&project);
+    let again = &app.state.model.simulation.retained.runs[0];
+    assert_eq!(again.analyses.len(), run.analyses.len());
+    assert!(text(&built.packed, "stepped.cir").is_some());
+    keep(&built, "stepped-filter");
+}
+
+/// One deck for each group of analyses, under the name of its page.
+const DECKS: [(&str, &str); 7] = [
+    (
+        "low-pass",
+        "* low-pass\nV1 in 0 DC 1 AC 1\nR1 in out 1k\nC1 out 0 1n\n.op\n.dc V1 0 5 0.5\n\
+         .ac dec 20 1k 10meg\n.noise v(out) V1 dec 10 1k 10meg\n.tf v(out) V1\n\
+         .sens v(out)\n.pz in 0 out 0 vol pz\n.end\n",
+    ),
+    (
+        "sine",
+        "* sine\nV1 in 0 SIN(0 1 1k)\nR1 in out 1k\nD1 out 0 dmod\n.model dmod D(IS=1e-14)\n\
+         .tran 2u 4m\n.four 1k V(out)\n.end\n",
+    ),
+    (
+        "loop",
+        "* single-pole loop\ne1 eo 0 ctrl 0 -1000\nvprobe eo x 0\nr1 x ctrl 1k\n\
+         c1 ctrl 0 159.154943091895n\n.stb dec 20 10 10meg probe=vprobe\n.end\n",
+    ),
+    (
+        "two-port",
+        "* two ports\nV1 in 0 dc 0 ac 1 portnum 1 z0 50\nV2 out 0 dc 0 ac 1 portnum 2 z0 75\n\
+         R1 in out 100\nC1 out 0 10p\n.sp dec 10 1meg 1g\n.end\n",
+    ),
+    (
+        "periodic",
+        "* driven filter\nV1 in 0 SIN(0 1 1Meg)\nR1 in out 1k\nC1 out 0 1n\n\
+         .pss fund=1Meg points=128 harms=8\n.pac dec 5 1k 10Meg input=V1 out=out\n\
+         .pnoise dec 5 1 1Meg out=out\n.pxf dec 5 1k 10Meg input=V1 out=out outsideband=1\n.end\n",
+    ),
+    (
+        "two-tones",
+        "* driven divider\nV1 in 0 SIN(1 .1 1k)\nR1 in out 1k\nR2 out 0 1k\nC1 out 0 100n\n\
+         .QPSS 1k 1.4142135623730951k HARMS=1\n\
+         .QPAC LIN 2 10 100 SOURCE=V1 OUT=V(out) INLATTICE=(0,0) OUTLATTICE=(0,0)\n\
+         .QPXF LIN 2 10 100 SOURCES=(V1) OUT=V(out) INLATTICES=((0,0)) OUTLATTICE=(0,0)\n\
+         .QPNOISE LIN 2 10 100 OUT=V(out) OUTLATTICE=(0,0)\n.end\n",
+    ),
+    (
+        "temperatures",
+        "* temperatures\nV1 in 0 DC 5\nR1 in out 1k TC1=1e-3\nR2 out 0 1k\n.dc V1 0 5 0.5\n\
+         .temp 25 125\n.end\n",
+    ),
+];
+
+/// Every analysis has something to show, and nothing of it is left out.
+#[test]
+fn every_analysis_a_deck_runs_is_a_result_on_the_page() {
+    for (name, deck) in DECKS {
+        let app = deck_project(deck, &format!("{name}.cir"));
+        let run = &app.state.model.simulation.retained.runs[0];
+        let contents = contents(&app.state);
+        let outline = contents.outline(&contents.choices());
+        let results: Vec<_> = (outline.entries.iter())
+            .filter(|entry| entry.kind == EntryKind::Result)
+            .collect();
+        let kinds: Vec<_> = (run.analyses.iter())
+            .map(|analysis| analysis.analysis_type)
+            .collect();
+        for result in &results {
+            assert_eq!(result.state, EntryState::Ready, "{name}: {result:?}");
+        }
+        let built = publish(contents, |_| {});
+        assert_eq!(built.left_out, [], "{name}");
+        let page = &built.packed.page;
+        assert_eq!(page.results.len(), results.len(), "{name}: {kinds:?}");
+        let ready: usize = results.iter().map(|result| result.parts.len()).sum();
+        let drawn: usize = page.results.iter().map(|result| result.figures.len()).sum();
+        assert!(drawn >= ready, "{name}: {drawn} figures of {ready} views");
+        if name != "temperatures" {
+            assert_eq!(results.len(), kinds.len(), "{name}: {kinds:?}");
+        }
+        if name == "low-pass" {
+            check_low_pass(&built);
+        }
+        keep(&built, name);
+        // RSpice keeps no run of a netlist over temperatures in a project
+        // file, and the page says so.
+        assert_eq!(built.not_in_project.is_empty(), name != "temperatures");
+        let (again, project) = reopened(&built, name);
+        assert_names_no_folder(&project);
+        if name == "temperatures" {
+            continue;
+        }
+        let again = &again.state.model.simulation.retained.runs[0];
+        assert_eq!(again.analyses.len(), run.analyses.len(), "{name}");
+    }
+}
+
+/// The gain on the page is the one that 1 k and 1 n have.
+fn check_low_pass(built: &Built) {
+    let results = &built.packed.page.results;
+    let words: Vec<&str> = results.iter().map(|result| result.about.as_str()).collect();
+    assert!(words.contains(&"1 kHz to 10 MHz, 81 points"), "{words:?}");
+    let gain = results
+        .iter()
+        .flat_map(|result| &result.figures)
+        .filter_map(|figure| match &figure.content {
+            Content::Strips(strips) => Some(strips),
+            _ => None,
+        })
+        .find_map(|strips| {
+            let mut decibels = strips.strips.iter().filter(|strip| strip.y.unit == "dB");
+            let trace = decibels.find_map(|strip| {
+                let mut traces = strip.traces.iter();
+                traces.find(|trace| trace.name.to_lowercase().contains("out"))
+            })?;
+            Some((strips, trace.runs.first()?))
+        });
+    let (strips, run) = gain.expect("the gain is drawn");
+    let data = &strips.data[run.data as usize];
+    let frequencies = x_of(&built.packed, data);
+    let decibels = column(&built.packed, data, run.y);
+    assert_eq!(frequencies.len(), 81);
+    for (frequency, decibels) in frequencies.iter().zip(&decibels) {
+        let turn = 2.0 * std::f64::consts::PI * frequency * 1e-6;
+        let expected = -10.0 * (1.0 + turn * turn).log10();
+        assert!(
+            (decibels - expected).abs() < 1e-6,
+            "{frequency} Hz: {decibels} dB, not {expected}"
+        );
+    }
+}
+
+/// Digital signals keep every change, with x, z and any width.
+#[test]
+fn a_digital_run_keeps_every_change() {
+    let mut app = RSpiceApp::test_instance();
+    app.state.open_project_session();
+    apply_imported_result_dataset(
+        &mut app.state.results_parts(),
+        "capture.vcd",
+        b"$timescale 1ns $end\n$scope module top $end\n$var wire 1 ! clk $end\n\
+          $var wire 4 # count $end\n$upscope $end\n$enddefinitions $end\n\
+          #0\n0!\nbxxxx #\n#1\n1!\nb0001 #\n#2\n0!\nbzz10 #\n#4\n1!\n",
+    )
+    .expect("the capture is read");
+    let contents = contents(&app.state);
+    let outline = contents.outline(&contents.choices());
+    assert_eq!(outline.entries[0].state, EntryState::Ready, "{outline:?}");
+    let built = publish(contents, |_| {});
+    assert_eq!(built.left_out, []);
+    let strips = strips(&built, 0);
+    let lanes: Vec<_> = strips
+        .strips
+        .iter()
+        .flat_map(|strip| &strip.lanes)
+        .collect();
+    let events = |name: &str| -> rspice_publication::format::Events {
+        let mut lanes = lanes.iter();
+        let lane = lanes.find(|lane| lane.name.contains(name)).expect("a lane");
+        let bytes = built.packed.file(lane.events).expect("its changes");
+        serde_json::from_slice(&bytes).expect("changes")
+    };
+    assert_eq!(events("clk").to, ["0", "1", "0", "1"]);
+    let count = events("count");
+    assert_eq!(count.to, ["xxxx", "0001", "zz10"]);
+    for (at, expected) in count.at.iter().zip([0.0, 1e-9, 2e-9]) {
+        assert!((at - expected).abs() < 1e-15, "{at} s");
+    }
+    keep(&built, "digital");
+}
+
+/// A deck project carries its deck and what the deck reads, each named
+/// without its folder, and opens again from what the page holds.
+#[test]
+fn a_deck_goes_with_the_files_it_reads() {
+    let place = folder("deck");
+    let models = place.join("vendor kit");
+    std::fs::create_dir_all(&models).expect("a folder");
+    std::fs::write(
+        models.join("diode.lib"),
+        "* diode\n.model dfast D(IS=1e-14)\n",
+    )
+    .expect("ok");
+    std::fs::write(place.join("load.inc"), "RL out 0 1k\n").expect("ok");
+    let include = models.join("diode.lib").display().to_string();
+    let deck = format!(
+        "* rectifier\nV1 in 0 SIN(0 5 1k)\nD1 in out dfast\n.include \"{include}\"\n\
+         .include load.inc\n.tran 10u 2m\n.end\n"
+    );
+    let path = place.join("rectifier.cir");
+    let mut app = RSpiceApp::test_instance();
+    assert!(
+        app.state
+            .open_test_deck(deck.clone(), Some(path), "rectifier.cir")
+    );
+    let contents_now = contents(&app.state);
+    let choices = contents_now.choices();
+    let outline = contents_now.outline(&choices);
+    let names: Vec<&str> = outline
+        .entries
+        .iter()
+        .map(|entry| entry.name.as_str())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "Notes",
+            "rectifier.cir",
+            "load.inc",
+            "diode.lib",
+            "Project file"
+        ]
+    );
+    let diode = entry(&outline, "diode.lib");
+    assert!(!choices.ticked.contains(&diode.id), "someone else's model");
+    assert!(choices.ticked.contains(&entry(&outline, "load.inc").id));
+
+    // Without the model: the page says that the circuit needs it, and
+    // neither the page nor its project holds a word of it.
+    let built = publish(contents_now, |_| {});
+    let page = &built.packed.page;
+    let needed = page.texts.iter().find(|text| text.name == "diode.lib");
+    assert_eq!(needed.expect("it is named").file, None);
+    let shown = text(&built.packed, "rectifier.cir").expect("the deck");
+    assert!(shown.contains(".include \"diode.lib\""), "{shown}");
+    let (_, project) = reopened(&built, "deck-without");
+    assert!(
+        !project.contains("IS=1e-14"),
+        "the model is not in the project"
+    );
+    assert_names_no_folder(&project);
+
+    // With it: the project opens and has the deck and both files.
+    let id = diode.id.clone();
+    let built = publish(contents(&app.state), |choices| {
+        choices.ticked.insert(id);
+    });
+    assert!(
+        text(&built.packed, "diode.lib")
+            .expect("the model")
+            .contains("IS=1e-14")
+    );
+    let (again, project) = reopened(&built, "deck-with");
+    assert!(project.contains("IS=1e-14"));
+    assert_names_no_folder(&project);
+    let [held] = again.state.model.workspace.content.decks.as_slice() else {
+        panic!("one deck");
+    };
+    let rspice_design::deck::DeckSource::Stored(held) = &held.source else {
+        panic!("the deck is in the project");
+    };
+    assert_eq!(held.files.len(), 2);
+    let _ = std::fs::remove_dir_all(place);
+}
+
+/// A model its maker encrypted cannot be ticked, one the author leaves out is
+/// named and nothing more, and what goes on the page is what the project file
+/// holds.
+#[test]
+fn a_model_that_is_left_out_is_nowhere_on_the_page() {
+    let place = folder("models");
+    let open = place.join("SECRETAMP.lib");
+    std::fs::write(
+        &open,
+        "* made by someone\n.subckt SECRETAMP inp inn out\nEhidden out 0 inp inn 123456\n.ends\n",
+    )
+    .expect("written");
+    let sealed = place.join("SEALED.lib");
+    std::fs::write(
+        &sealed,
+        ".subckt PLAIN a b\nR1 a b 1k\n.ends\n\
+         .subckt SEALED a b\n.prot\nsm94K2qq1\n.unprot\n.ends\n",
+    )
+    .expect("written");
+    let mut user = solved(EXAMPLES[0]);
+    for file in [&open, &sealed] {
+        user.app
+            .state
+            .model
+            .model_library_manager
+            .load_library_file(file, None)
+            .expect("the model file is read");
+    }
+    run(&mut user);
+    let contents = contents(&user.app.state);
+    let choices = contents.choices();
+    let outline = contents.outline(&choices);
+    let left = entry(&outline, "SECRETAMP.lib");
+    assert_eq!(left.about, "Model, not written by you");
+    assert_eq!(left.state, EntryState::Ready);
+    assert!(!choices.ticked.contains(&left.id));
+    let refused = entry(&outline, "SEALED.lib");
+    assert_eq!(
+        refused.state,
+        EntryState::LeftOut("Encrypted by its maker".to_owned())
+    );
+
+    // Ticking it all the same changes nothing.
+    let id = refused.id.clone();
+    let built = publish(contents, |choices| {
+        choices.ticked.insert(id);
+    });
+    let netlist = text(&built.packed, "Netlist").expect("the netlist is on the page");
+    for named in [".include \"SECRETAMP.lib\"", ".include \"SEALED.lib\""] {
+        assert!(netlist.contains(named), "{netlist}");
+    }
+    assert_names_no_folder(&netlist);
+    let (_, project) = reopened(&built, "models");
+    assert_names_no_folder(&project);
+    for hidden in ["Ehidden", "123456", "sm94K2qq1", "made by someone"] {
+        assert!(!project.contains(hidden), "{hidden} is in the project");
+        for index in 0..built.packed.page.store.len() as u32 {
+            let bytes = built.packed.file(index).expect("a file");
+            let held = String::from_utf8_lossy(&bytes);
+            assert!(
+                !held.contains(hidden),
+                "{hidden} is in file {index}: {held}"
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(place);
+}
+
+/// The project on the page holds the ticked results and nothing of the
+/// others, and says which page it came from.
+#[test]
+fn the_project_on_the_page_holds_only_what_is_ticked() {
+    let user = solved(EXAMPLES[1]);
+    let contents = contents(&user.app.state);
+    let all = contents.outline(&contents.choices());
+    let results: Vec<_> = all
+        .entries
+        .iter()
+        .filter(|entry| entry.kind == EntryKind::Result)
+        .collect();
+    let [point, sweep] = results.as_slice() else {
+        panic!("an operating point and a sweep: {results:?}");
+    };
+    let (point, sweep) = (point.id.clone(), sweep.id.clone());
+    let mut choices = contents.choices();
+    choices.author = "R. Reader".to_owned();
+    choices.ticked.remove(&sweep);
+    let built = contents
+        .build(&choices, Some("23456789abcd"), &Progress::default())
+        .expect("the page is made");
+    check::check(&built.packed.page).expect("the server takes the page");
+    assert_eq!(built.packed.page.results.len(), 1);
+    assert!(built.bytes.contains_key(&point) && !built.bytes.contains_key(&sweep));
+
+    let (mut app, _) = reopened(&built, "ticked");
+    let runs = &app.state.model.simulation.retained.runs;
+    assert_eq!(runs.len(), 1);
+    let [kept] = runs[0].analyses.as_slice() else {
+        panic!("one result is kept");
+    };
+    assert!(
+        kept.dc_op.is_some(),
+        "the operating point is the ticked one"
+    );
+    let based_on = &app.state.model.workspace.content.publication.based_on;
+    let from = based_on
+        .as_ref()
+        .expect("the copy says what it is based on");
+    assert_eq!(
+        (
+            from.title.as_str(),
+            from.author.as_str(),
+            from.slug.as_str()
+        ),
+        ("Voltage Divider", "R. Reader", "23456789abcd")
+    );
+    // Published in its turn, it is a new page that names the first one.
+    let contents = self::contents(&app.state);
+    let again = publish(contents, |choices| choices.title = "A copy".to_owned());
+    let named = again.packed.page.based_on.as_ref().expect("based on");
+    assert_eq!(named.slug, "23456789abcd");
+    app.state
+        .model
+        .workspace
+        .content
+        .set_publication(Default::default());
+    let alone = publish(self::contents(&app.state), |_| {});
+    assert_eq!(alone.packed.page.based_on, None);
+}
+
+/// Choices saved in the project start the next version, which can tell a new
+/// result from one that is gone.
+#[test]
+fn the_next_version_starts_from_the_last_one() {
+    let mut user = solved(EXAMPLES[1]);
+    let contents = contents(&user.app.state);
+    let choices = contents.choices();
+    let entries = contents.outline(&choices).as_published(&choices);
+    let mut held = user.app.state.model.workspace.content.publication.clone();
+    held.choices = Some(choices.clone());
+    held.version = Some(rspice_project::publication::PublishedVersion { number: 3, entries });
+    user.app.state.model.workspace.content.set_publication(held);
+
+    // The same results after another run are the same entries.
+    run(&mut user);
+    let next = self::contents(&user.app.state);
+    assert_eq!(next.choices(), choices);
+    let outline = next.outline(&choices);
+    assert_eq!(outline.version, Some(3));
+    assert_eq!(outline.gone, Vec::<String>::new());
+    let new: Vec<_> = outline
+        .entries
+        .iter()
+        .filter(|entry| entry.is_new)
+        .collect();
+    assert!(new.is_empty(), "{new:?}");
+
+    user.app.state.model.simulation.retained.runs = Vec::new().into();
+    let outline = self::contents(&user.app.state).outline(&choices);
+    assert_eq!(outline.gone.len(), 2, "both results are gone: {outline:?}");
+}
+
+/// Stopping ends the work with no page.
+#[test]
+fn stopping_makes_no_page() {
+    let user = solved(EXAMPLES[1]);
+    let contents = contents(&user.app.state);
+    let mut choices = contents.choices();
+    choices.author = "R. Reader".to_owned();
+    let progress = Progress::default();
+    progress.cancel();
+    assert!(matches!(
+        contents.build(&choices, None, &progress),
+        Err(rspice_app_publish::BuildError::Cancelled)
+    ));
+}

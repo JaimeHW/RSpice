@@ -20,6 +20,8 @@ mod hardcopy;
 mod model;
 mod models;
 mod project;
+#[cfg(not(target_arch = "wasm32"))]
+mod publish;
 // The browser jobs' clicks and keys through eframe's native test frame.
 #[cfg(not(target_arch = "wasm32"))]
 mod replay;

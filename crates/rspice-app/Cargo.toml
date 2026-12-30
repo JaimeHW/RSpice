@@ -98,6 +98,8 @@ rspice-app-workbench = { workspace = true, features = ["test-support"] }
 rspice-app-hardcopy = { workspace = true, features = ["test-support"] }
 rspice-app-cloud = { workspace = true, features = ["test-support"] }
 rspice-app-models = { workspace = true, features = ["test-support"] }
+rspice-app-publish.workspace = true
+rspice-publication.workspace = true
 rspice-app-simulate = { workspace = true, features = ["test-support"] }
 rspice-app-results = { workspace = true, features = ["test-support"] }
 rspice-app-settings = { workspace = true, features = ["test-support"] }
