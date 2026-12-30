@@ -496,9 +496,6 @@ fn prepare_loaded_schematic(
     Ok(schematic)
 }
 
-/// Load a complete schematic file structure
-///
-/// This is the low-level load function used by `load_schematic`.
 /// The digest of the file at `path` as it is now; none when it cannot be
 /// read.
 #[cfg(not(target_arch = "wasm32"))]
@@ -508,6 +505,9 @@ pub(crate) fn digest_on_disk(path: &Path) -> Option<crate::product::ContentDiges
     Some(file.digest())
 }
 
+/// Load a complete schematic file structure
+///
+/// This is the low-level load function used by `load_schematic`.
 fn load_schematic_file(
     path: &Path,
 ) -> Result<(SchematicFile, crate::product::ContentDigest), SchematicIoError> {
