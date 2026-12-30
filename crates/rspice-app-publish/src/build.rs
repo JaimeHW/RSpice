@@ -7,11 +7,11 @@ use rspice_project::without_folders;
 use rspice_publication::check::{
     MAX_NAME, MAX_PAGE_BYTES, MAX_PARAGRAPH, MAX_PART_BYTES, PageError, valid_slug,
 };
-use rspice_publication::pack::LongFile;
 use rspice_publication::format::{
     Content, Drawing, FORMAT, Figure, FigureRef, FileKind, FileRef, Item, Measured, Opens, Page,
     ResultSet, Shape, Sheet, TextFile,
 };
+use rspice_publication::pack::LongFile;
 use rspice_publication::{Packed, Packer};
 
 use crate::badges::Sheets;
@@ -172,7 +172,11 @@ impl<'a> Build<'a> {
         // The curves are written once for the page and once for its project,
         // and the last step is the link's picture.
         let with_project = ticked(PROJECT);
-        let of_project = if with_project { of_results * TEXT_WORK } else { 0 };
+        let of_project = if with_project {
+            of_results * TEXT_WORK
+        } else {
+            0
+        };
         let progress = self.out.progress;
         progress.expect(sheets + of_results + of_project + 1);
 

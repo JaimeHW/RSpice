@@ -126,7 +126,9 @@ pub(super) async fn nyquist(
     let mut picture = Picture::default();
     picture.line(ink(0), &real, &imaginary, XScale::Linear);
     picture.line(ink(0), &real, &mirrored, XScale::Linear);
-    let samples = out.columns(&frequency, &[real, imaginary, mirrored]).await?;
+    let samples = out
+        .columns(&frequency, &[real, imaginary, mirrored])
+        .await?;
     let (fitted_x, fitted_y) = critical_frame(Some(stability));
     let mut marks = vec![Mark {
         at: [-1.0, 0.0],

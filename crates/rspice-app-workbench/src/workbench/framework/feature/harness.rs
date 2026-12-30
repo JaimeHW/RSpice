@@ -42,8 +42,7 @@ use rspice_app_services::workbench::workflows::export_workflow::{
 
 use super::{
     CanvasGesturePort, CloudSessionPort, CodePort, Cx, DesignPort, Feature, FeatureCommand,
-    FeatureRegistry, LiveCursor, LowerHandles, ModelsPort, Peers,
-    Reads,
+    FeatureRegistry, LiveCursor, LowerHandles, ModelsPort, Peers, Reads,
 };
 use crate::workbench::framework::ports::{
     CapturedViewport, DisplayedDatasetView, ResultsPeer, ResultsPort, RunEventPort,

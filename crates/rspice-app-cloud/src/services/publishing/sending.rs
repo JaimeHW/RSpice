@@ -475,7 +475,9 @@ pub(super) async fn ask_for(
     };
     let key = IdempotencyKey::new(&pending.key).map_err(|_| Failure::Server)?;
     let published = server
-        .ask_patiently(ON_ITS_WAY, async |cloud, token| cloud.publish(token, &key, &request).await)
+        .ask_patiently(ON_ITS_WAY, async |cloud, token| {
+            cloud.publish(token, &key, &request).await
+        })
         .await?;
     Ok(Sent {
         version: published.version,

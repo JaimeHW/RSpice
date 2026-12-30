@@ -190,7 +190,9 @@ pub(super) async fn coefficients(
             .collect();
         figures.push(Drawn {
             part,
-            ..graph.finish(axis(name, unit, XScale::Linear, x), strips, out).await?
+            ..graph
+                .finish(axis(name, unit, XScale::Linear, x), strips, out)
+                .await?
         });
     }
     Ok(figures)
@@ -499,7 +501,9 @@ pub(super) async fn optimization(
             ..empty_strip()
         })
         .collect();
-    let mut drawn = graph.finish(axis("Iteration", "", XScale::Linear, None), strips, out).await?;
+    let mut drawn = graph
+        .finish(axis("Iteration", "", XScale::Linear, None), strips, out)
+        .await?;
     drawn.lists.push(list(
         "",
         vec![
@@ -609,5 +613,7 @@ pub(super) async fn spread(
         traces: trace.into_iter().collect(),
         ..empty_strip()
     };
-    graph.finish(axis("Frequency", "Hz", log, None), vec![strip], out).await
+    graph
+        .finish(axis("Frequency", "Hz", log, None), vec![strip], out)
+        .await
 }

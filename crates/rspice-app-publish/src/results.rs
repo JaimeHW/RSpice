@@ -232,7 +232,9 @@ pub(crate) async fn figures(
         SheetContent::PhaseNoise(curves, settings) => {
             one(spectra::phase_noise(view, curves, settings, spelling, out).await?)
         }
-        SheetContent::Histogram(sheet) => one(spectra::histogram(view, sheet, spelling, out).await?),
+        SheetContent::Histogram(sheet) => {
+            one(spectra::histogram(view, sheet, spelling, out).await?)
+        }
         SheetContent::Sweep(table, values) => spectra::sweep(view, table, values, out).await?,
         SheetContent::Eye(eye) => planes::eye(view, eye, spelling, out).await?,
         SheetContent::Population(plan) => match view.viewer {

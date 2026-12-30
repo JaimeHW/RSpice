@@ -20,7 +20,6 @@ fn default_project_name() -> String {
     "Untitled Project".to_owned()
 }
 
-
 /// A library membership change made ready before any live catalog state
 /// changes: the project revision it publishes and the library revision the
 /// change must reach.

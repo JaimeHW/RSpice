@@ -49,13 +49,15 @@ pub async fn write(packer: &mut Packer, x: &[f64], columns: &[&[f64]]) -> Result
         return Err(wrong("its columns differ in length"));
     }
     let mut curves = Curves::new(packer);
-    let data = curves.add(x.len(), columns.len(), async |column, range| {
-        let values = match column {
-            None => x,
-            Some(column) => columns[column],
-        };
-        Ok(Cow::Borrowed(&values[range]))
-    }).await?;
+    let data = curves
+        .add(x.len(), columns.len(), async |column, range| {
+            let values = match column {
+                None => x,
+                Some(column) => columns[column],
+            };
+            Ok(Cow::Borrowed(&values[range]))
+        })
+        .await?;
     curves.finish()?;
     Ok(data)
 }

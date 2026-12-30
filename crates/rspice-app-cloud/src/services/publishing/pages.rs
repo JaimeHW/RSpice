@@ -118,7 +118,9 @@ impl Server {
             let request =
                 PageRequest::new(AT_ONCE, cursor.as_deref()).map_err(|_| Failure::Server)?;
             let part = self
-                .ask_patiently(AT_A_WINDOW, async |cloud, token| cloud.list_publications(token, request).await)
+                .ask_patiently(AT_A_WINDOW, async |cloud, token| {
+                    cloud.list_publications(token, request).await
+                })
                 .await?;
             pages.extend(
                 (part.items.into_iter())
@@ -135,7 +137,9 @@ impl Server {
     pub(crate) async fn find(&self, address: &str) -> Result<Found, Failure> {
         let slug = slug(address)?;
         let answer = self
-            .ask_patiently(AT_A_WINDOW, async |cloud, token| cloud.get_publication(token, slug).await)
+            .ask_patiently(AT_A_WINDOW, async |cloud, token| {
+                cloud.get_publication(token, slug).await
+            })
             .await;
         match answer.map(Page::from) {
             Ok(page) if page.unpublished => Ok(Found::Unpublished),
@@ -186,8 +190,10 @@ impl Server {
 
     pub(crate) async fn unpublish(&self, address: &str) -> Result<(), Failure> {
         let slug = slug(address)?;
-        self.ask_patiently(AT_A_WINDOW, async |cloud, token| cloud.unpublish(token, slug).await)
-            .await
+        self.ask_patiently(AT_A_WINDOW, async |cloud, token| {
+            cloud.unpublish(token, slug).await
+        })
+        .await
     }
 
     pub(crate) async fn remove_version(&self, address: &str, version: u32) -> Result<(), Failure> {

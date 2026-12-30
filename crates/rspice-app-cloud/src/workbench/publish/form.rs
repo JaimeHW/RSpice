@@ -72,9 +72,7 @@ impl Form {
                 before.chose_listed,
                 before.is_new_page,
             ),
-            None => {
-                (contents.choices(), String::new(), 0, false, false)
-            }
+            None => (contents.choices(), String::new(), 0, false, false),
         };
         let outline = contents.outline(&choices);
         let has_something = (outline.entries.iter())
@@ -178,7 +176,11 @@ impl Form {
     /// Say what the entries add that make a page large.
     fn say_sizes(&mut self) {
         for entry in &mut self.outline.entries {
-            if let Some(bytes) = self.sizes.get(&entry.id).filter(|bytes| **bytes > 1_000_000) {
+            if let Some(bytes) = self
+                .sizes
+                .get(&entry.id)
+                .filter(|bytes| **bytes > 1_000_000)
+            {
                 entry.about = format!("{}, {}", entry.about, megabytes(*bytes));
             }
         }
