@@ -1851,6 +1851,50 @@ impl ResultsState {
     }
 }
 
+/// A curve just plotted, and the strip it was asked onto.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StripPlacement {
+    pub(crate) analysis: AnalysisPresentationKey,
+    pub(crate) curve: PlacedCurve,
+    pub(crate) onto: StripChoice,
+}
+
+/// A curve by what draws it: a signal's name or an expression's text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PlacedCurve {
+    Signal(String),
+    Expression(String),
+}
+
+/// The strip a curve is put on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum StripChoice {
+    /// One of its own.
+    Own,
+    /// The pane this unit names.
+    Pane(String),
+}
+
+impl ResultsState {
+    /// Have the curve of the expression `text` over `analysis` put on `onto`
+    /// once the strips draw it, or left on the strip of its unit. A logic lane
+    /// stands on no strip.
+    pub(crate) fn place_expression(
+        &mut self,
+        analysis: AnalysisPresentationKey,
+        text: &str,
+        onto: Option<StripChoice>,
+    ) {
+        self.placement_pending = onto
+            .filter(|_| !rspice_results_ui::waves::logic::convert::draws_as_logic(text))
+            .map(|onto| StripPlacement {
+                analysis,
+                curve: PlacedCurve::Expression(text.to_owned()),
+                onto,
+            });
+    }
+}
+
 pub(crate) use rspice_results::renderability::StructuralGate;
 
 /// One structural gate answered by walking the evidence, for callers that
@@ -2103,9 +2147,10 @@ pub struct ResultsState {
     /// The differences a two-net probe named while no run was shown, by the
     /// plan whose next run's view takes them in. Transient.
     pub(crate) next_run_expressions: Vec<(crate::product::SimulationPlanId, String)>,
-    /// The signal a Command-click with the Probe tool plotted, until the plot
-    /// draws it and its curve is given a strip of its own. Transient.
-    pub(crate) own_strip_pending: Option<SourceWaveformPresentationKey>,
+    /// The signal a Command-click with the Probe tool plotted, or the
+    /// expression the calculator did, until the plot draws it and its curve is
+    /// put on the strip asked for. Transient.
+    pub(crate) placement_pending: Option<StripPlacement>,
     /// The output being computed on the reader's request. Transient.
     pub(crate) output_job: Option<output_job::OutputJob>,
     /// Evaluated expression series, keyed by (stable analysis, expression);

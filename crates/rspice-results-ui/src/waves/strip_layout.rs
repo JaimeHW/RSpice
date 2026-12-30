@@ -297,6 +297,20 @@ fn give(strip: &mut Strip, unit: &str, member: StripMember) -> Result<(), String
     Ok(())
 }
 
+/// Why the drawn strip `pane` cannot take a curve that reads in `unit`: it
+/// already reads against as many units as a strip may. `None` when it can.
+pub fn refuses_unit(model: &StripModel, pane: usize, unit: &str) -> Option<String> {
+    let mut arranging = Arranging::of(model);
+    let at = match arranging.index(pane) {
+        Ok(at) => at,
+        Err(reason) => return Some(reason),
+    };
+    let asked = StripMember::Expression {
+        text: String::new(),
+    };
+    give(&mut arranging.strips[at], unit, asked).err()
+}
+
 /// The curve's member, the unit of the axis it reads against, and where it
 /// is among the strips written down.
 fn locate(

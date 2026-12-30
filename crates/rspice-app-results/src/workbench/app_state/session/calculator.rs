@@ -393,8 +393,6 @@ pub struct CalculatorPanel {
     /// Expressions kept under a name, the first kept first. The data
     /// browser's Expressions tab lists them.
     pub(in crate::workbench) kept: Vec<KeptExpression>,
-    /// Where a waveform result is plotted.
-    pub(in crate::workbench) plot_into: PlotInto,
     /// The columns of the shown analysis the signal list draws, and what they
     /// were filtered from.
     listed: Option<(ShownResult, String, Arc<[usize]>)>,
@@ -454,11 +452,11 @@ pub(in crate::workbench) struct MemberResults {
 
 /// Where a waveform result is plotted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(in crate::workbench) enum PlotInto {
+pub enum PlotInto {
     /// The pane of its unit, a new pane when the strip has none.
     #[default]
     Pane,
-    /// The active pane, whatever its unit.
+    /// The active pane, on an axis of its unit.
     ActivePane,
     /// A strip of its own under the others.
     NewStrip,

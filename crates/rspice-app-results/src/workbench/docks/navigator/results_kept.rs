@@ -7,7 +7,7 @@
 use egui::Ui;
 
 use super::results_tree::BrowserQuery;
-use crate::workbench::app_state::session::calculator::{CalculatorPanel, KeptExpression};
+use crate::workbench::app_state::session::calculator::{CalculatorPanel, KeptExpression, PlotInto};
 use crate::workbench::documents::result_document::{ResultsParts, expression_plot_refusal};
 use crate::workbench::results::calculator::plot_expression;
 use rspice_ui_kit::widgets::table::{Cell, Column, DataTable, RowKey, TableState, fitted_width};
@@ -95,7 +95,7 @@ fn row_menu(ui: &mut Ui, state: &mut ResultsParts<'_>, kept: &KeptExpression) {
         // What the calculator holds stays as it is.
         let mut panel = CalculatorPanel::new();
         panel.expression.clone_from(&kept.text);
-        plot_expression(&mut panel, state);
+        plot_expression(&mut panel, state, PlotInto::Pane);
         ui.close();
     }
     if ui.button("Copy").clicked() {

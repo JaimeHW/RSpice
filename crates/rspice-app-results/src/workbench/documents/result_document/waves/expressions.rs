@@ -769,7 +769,7 @@ impl rspice_results::calculator::evaluator::UnitContext for AnalysisUnits<'_> {
 
 /// The unit an expression reads in by unit algebra, as its pane names it
 /// (empty for a plain number), or why none can be stated.
-pub(super) fn expression_unit(
+pub(crate) fn expression_unit(
     text: &str,
     analysis: &AnalysisResult,
     x_unit: &str,

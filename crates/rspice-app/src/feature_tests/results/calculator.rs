@@ -5,7 +5,7 @@ use rspice_app_results::workbench::results::calculator::*;
 /// Press the calculator's Plot.
 fn plot(state: &mut crate::workbench::app_state::AppState) {
     let mut panel = std::mem::take(&mut state.results.calculator_panel);
-    plot_expression(&mut panel, &mut state.results_parts());
+    plot_expression(&mut panel, &mut state.results_parts(), PlotInto::Pane);
     state.results.calculator_panel = panel;
 }
 

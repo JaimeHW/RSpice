@@ -1,7 +1,9 @@
 //! Retained-history invalidation and source selection for waveform projections.
 use super::{ComplexNumberDisplay, ResultsState, SimulationState, StripModel, Tokens};
 use crate::product::DatasetId;
-use crate::workbench::documents::result_document::{EvidenceReading, evidence_reading_over};
+use crate::workbench::documents::result_document::{
+    EvidenceReading, PlacedCurve, StripChoice, evidence_reading_over,
+};
 use rspice_results::result_presentation::SourceWaveformPresentationKey;
 use rspice_results_ui::derived::DerivedSeries;
 use rspice_results_ui::waves::ProjectionOptions;
@@ -10,46 +12,60 @@ use rspice_results_ui::waves::cache::{
 };
 use std::sync::Arc;
 
-pub(in crate::workbench::documents::result_document) fn cached_models(
+pub(crate) fn cached_models(
     simulation: &SimulationState,
     results: &mut ResultsState,
     complex_display: ComplexNumberDisplay,
     t: &Tokens,
 ) -> Arc<Vec<StripModel>> {
     let models = built_models(simulation, results, complex_display, t);
-    if give_own_strip(results, &models) {
+    if place_pending_curve(results, &models) {
         return built_models(simulation, results, complex_display, t);
     }
     models
 }
 
-/// Give the curve a Command-click probe plotted a strip of its own, once the
-/// models draw it. Whether the strips were arranged anew.
-fn give_own_strip(results: &mut ResultsState, models: &[StripModel]) -> bool {
-    let Some(key) = results.own_strip_pending.as_ref() else {
+/// Put the curve a Command-click probe or the calculator plotted on the strip
+/// that was asked for, once the models draw it. Whether the strips were
+/// arranged anew.
+fn place_pending_curve(results: &mut ResultsState, models: &[StripModel]) -> bool {
+    use rspice_results_ui::waves::strip_layout::{self, Curve};
+    let Some(asked) = results.placement_pending.as_ref() else {
         return false;
     };
-    let Some((model, index)) = models
+    let drawn = |model: &StripModel| match &asked.curve {
+        PlacedCurve::Signal(name) => model
+            .traces
+            .iter()
+            .position(|trace| {
+                !trace.overlay && !trace.is_expression() && trace.source_waveform_name == *name
+            })
+            .map(Curve::Trace),
+        PlacedCurve::Expression(text) => model
+            .expression_panes
+            .iter()
+            .find(|expression| expression.text == *text)
+            .map(|expression| Curve::Expression(expression.slot)),
+    };
+    let Some((model, curve)) = models
         .iter()
-        .filter(|model| model.analysis_key == key.analysis())
-        .find_map(|model| {
-            model
-                .traces
-                .iter()
-                .position(|trace| {
-                    !trace.overlay
-                        && !trace.is_expression()
-                        && trace.source_waveform_name == key.source_name()
-                })
-                .map(|index| (model, index))
-        })
+        .filter(|model| model.analysis_key == asked.analysis)
+        .find_map(|model| Some((model, drawn(model)?)))
     else {
         return false;
     };
-    results.own_strip_pending = None;
-    let curve = rspice_results_ui::waves::strip_layout::Curve::Trace(index);
-    // A curve that is alone on its strip already keeps it.
-    let Ok(strips) = rspice_results_ui::waves::strip_layout::move_to_new_strip(model, curve) else {
+    // A curve that is where it was asked for already stays there.
+    let strips = match &asked.onto {
+        StripChoice::Own => strip_layout::move_to_new_strip(model, curve),
+        StripChoice::Pane(unit) => model
+            .unit_panes()
+            .iter()
+            .position(|pane| pane.unit == unit)
+            .ok_or_else(String::new)
+            .and_then(|pane| strip_layout::move_to_strip(model, curve, pane)),
+    };
+    results.placement_pending = None;
+    let Ok(strips) = strips else {
         return false;
     };
     results

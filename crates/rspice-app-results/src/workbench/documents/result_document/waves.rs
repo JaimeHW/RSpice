@@ -39,7 +39,8 @@ pub use lanes::{event_net_plotted, set_event_net_plotted};
 pub(super) mod marker_dialog;
 mod model_cache;
 pub(crate) mod pointer;
-pub(super) use model_cache::{Withheld, cached_models};
+pub(super) use model_cache::Withheld;
+pub(crate) use model_cache::cached_models;
 mod readout;
 mod viewport;
 

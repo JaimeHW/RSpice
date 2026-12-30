@@ -11,10 +11,16 @@ mod panel;
 
 use egui::Ui;
 
+use crate::state::SimulationState;
 use crate::ui::tokens::Tokens;
+pub use crate::workbench::app_state::session::calculator::PlotInto;
 use crate::workbench::app_state::session::calculator::{CalculatorPanel, unreadable};
-use crate::workbench::documents::result_document::ResultsParts;
 use crate::workbench::documents::result_document::document_edit::measurement::send_to_outputs;
+use crate::workbench::documents::result_document::{
+    AnalysisPresentationKey, ResultsParts, StripChoice, waves,
+};
+use rspice_results_ui::session::ResultViewerState;
+use rspice_results_ui::waves::StripModel;
 
 /// A column `size` big whose parts stand top to bottom.
 fn column(ui: &mut Ui, size: egui::Vec2, add: impl FnOnce(&mut Ui)) {
@@ -67,6 +73,10 @@ pub fn dock_page(ui: &mut Ui, panel: &mut CalculatorPanel, state: &mut ResultsPa
             .request_repaint_after(std::time::Duration::from_millis(30));
     }
     let mut asks = composer::Asks::default();
+    let complex_display = state
+        .results_reads()
+        .presentation_policy()
+        .complex_number_display();
     console::toolbar(ui, |ui| {
         ui.horizontal(|ui| {
             let simulation = &state.model.simulation;
@@ -74,11 +84,22 @@ pub fn dock_page(ui: &mut Ui, panel: &mut CalculatorPanel, state: &mut ResultsPa
             let verbs = CalculatorPanel::verbs_width(ui) + 8.0;
             let width = (ui.available_width() - verbs).max(320.0);
             panel.expression_line(ui, width, simulation, cursors);
-            asks = panel.verbs(ui, simulation, cursors, test.as_deref(), plot_refusal);
+            asks = panel.verbs(
+                ui,
+                simulation,
+                cursors,
+                test.as_deref(),
+                plot_refusal,
+                |text| {
+                    let models =
+                        waves::cached_models(simulation, state.results, complex_display, &t);
+                    active_pane_refuses(simulation, &models, &state.results.session, text)
+                },
+            );
         });
     });
-    if asks.plot {
-        plot_expression(panel, state);
+    if let Some(into) = asks.plot {
+        plot_expression(panel, state, into);
     }
     if asks.add_to_outputs {
         send_to_outputs(state, &panel.expression);
@@ -134,13 +155,35 @@ pub fn dock_page(ui: &mut Ui, panel: &mut CalculatorPanel, state: &mut ResultsPa
     }
 }
 
+/// Why the active pane, among the strips `models` the sheet draws, cannot
+/// take the curve of `text` over the analysis shown, if it cannot.
+fn active_pane_refuses(
+    simulation: &SimulationState,
+    models: &[StripModel],
+    session: &ResultViewerState,
+    text: &str,
+) -> Option<String> {
+    use rspice_results_ui::waves::stack::{StripSurface, active_pane};
+    let shown = simulation
+        .active_run()
+        .zip(simulation.active_analysis())
+        .map(|(run, analysis)| AnalysisPresentationKey::new(run.dataset_id, analysis));
+    let Some((model, pane, _)) = active_pane(models, session, StripSurface::Sheet)
+        .filter(|(model, ..)| Some(model.analysis_key) == shown)
+    else {
+        return Some("No pane of this analysis is active. Click one on the plot first.".to_owned());
+    };
+    let unit = waves::expression_unit(text, simulation.active_analysis()?, &model.x_unit).ok()?;
+    rspice_results_ui::waves::strip_layout::refuses_unit(model, pane, &unit)
+}
+
 /// Hand the expression to the waves strips as an expression trace on the
-/// active analysis and show it. The strip evaluates it, away from the frame
-/// when it reads stored samples.
+/// active analysis, on the strip `into` names, and show it. The strip
+/// evaluates it, away from the frame when it reads stored samples.
 ///
 /// The tool stays open: plotting is a step in composing an expression, not
 /// the end of the task.
-pub fn plot_expression(panel: &mut CalculatorPanel, state: &mut ResultsParts<'_>) {
+pub fn plot_expression(panel: &mut CalculatorPanel, state: &mut ResultsParts<'_>, into: PlotInto) {
     let expression = panel.expression.trim().to_owned();
     if expression.is_empty() {
         return;
@@ -166,6 +209,17 @@ pub fn plot_expression(panel: &mut CalculatorPanel, state: &mut ResultsParts<'_>
         state.workbench.prompt_warning(error);
         return;
     }
+    let onto = match into {
+        PlotInto::Pane => None,
+        PlotInto::NewStrip => Some(StripChoice::Own),
+        PlotInto::ActivePane => state
+            .results
+            .session
+            .active_wave_pane
+            .as_ref()
+            .filter(|pane| pane.analysis == analysis_key)
+            .map(|pane| StripChoice::Pane(pane.unit.clone())),
+    };
     let added = crate::workbench::documents::result_document::keep_plotted_expression(
         state,
         analysis_key,
@@ -183,6 +237,10 @@ pub fn plot_expression(panel: &mut CalculatorPanel, state: &mut ResultsParts<'_>
         }
     };
     panel.recall(expression.clone());
+    // One plotted already is moved to where it is asked for now.
+    state
+        .results
+        .place_expression(analysis_key, &expression, onto);
     let (results, wb) = (&mut *state.results, &mut *state.workbench);
     results.session.viewer = crate::workbench::documents::result_document::ResultViewer::Waves;
     wb.activate(crate::workbench::state::Workspace::Results);
@@ -192,4 +250,116 @@ pub fn plot_expression(panel: &mut CalculatorPanel, state: &mut ResultsParts<'_>
     } else {
         format!("{expression} is already plotted")
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::{AnalysisResult, AnalysisType, RetainedTrace, SimulationRun};
+    use crate::ui::tokens::Tokens;
+    use crate::workbench::documents::result_document::ResultsTestHost;
+    use rspice_results::result_presentation::WavePanePresentationKey;
+
+    /// The strips the host's sheet draws, each by its curves: a signal by its
+    /// name, an expression by its text.
+    fn strips(host: &mut ResultsTestHost) -> Vec<Vec<String>> {
+        let models = waves::cached_models(
+            &host.model.simulation,
+            &mut host.results.results,
+            Default::default(),
+            &Tokens::default(),
+        );
+        let model = &models[0];
+        let named = |slot: usize| {
+            let held = model
+                .expression_panes
+                .iter()
+                .find(|expression| expression.slot == slot);
+            held.expect("a drawn expression").text.clone()
+        };
+        model
+            .unit_panes()
+            .iter()
+            .map(|pane| {
+                let axes = std::iter::once((&pane.traces[..], &pane.expressions)).chain(
+                    pane.secondary
+                        .iter()
+                        .map(|axis| (&axis.traces[..], &axis.expressions)),
+                );
+                axes.flat_map(|(traces, expressions)| {
+                    traces
+                        .iter()
+                        .map(|&trace| model.traces[trace].source_waveform_name.clone())
+                        .chain(expressions.iter().map(|&slot| named(slot)))
+                        .collect::<Vec<_>>()
+                })
+                .collect()
+            })
+            .collect()
+    }
+
+    /// Plot puts the curve where its menu says: on the strip of its unit, on
+    /// the strip that is active, or on a new one.
+    #[test]
+    fn a_plotted_expression_goes_where_the_menu_said() {
+        let trace = |name: &str, unit: &str| {
+            RetainedTrace::new(name, vec![0.0, 1.0], vec![0.0, 1.0], "#fff").with_unit(unit)
+        };
+        let mut run = SimulationRun::new(1);
+        run.add_analysis(
+            AnalysisResult::new(1, AnalysisType::Transient, "TRAN")
+                .with_waveforms(vec![trace("V(a)", "V"), trace("I(b)", "A")]),
+        );
+        let analysis = AnalysisPresentationKey::new(run.dataset_id, &run.analyses[0]);
+        let mut host = ResultsTestHost::default();
+        host.model.simulation.retained.runs = vec![run].into();
+        assert!(host.model.simulation.select_run(0));
+        host.quick_frame();
+        assert_eq!(strips(&mut host), [["V(a)"], ["I(b)"]]);
+        host.results.results.session.active_wave_pane = Some(WavePanePresentationKey {
+            analysis,
+            unit: "A".to_owned(),
+        });
+        for (text, into) in [
+            ("V(a)*2", PlotInto::Pane),
+            ("V(a)*3", PlotInto::ActivePane),
+            ("V(a)*4", PlotInto::NewStrip),
+        ] {
+            let mut panel = CalculatorPanel::new();
+            panel.expression = text.to_owned();
+            plot_expression(&mut panel, &mut host.results_parts(), into);
+            let _ = strips(&mut host);
+        }
+        assert_eq!(
+            strips(&mut host),
+            [
+                vec!["V(a)", "V(a)*2"],
+                vec!["V(a)*4"],
+                vec!["I(b)", "V(a)*3"],
+            ]
+        );
+    }
+
+    /// A signal the analysis does not hold is refused before anything is
+    /// plotted.
+    #[test]
+    fn an_expression_over_a_signal_the_analysis_does_not_hold_is_not_plotted() {
+        let mut run = SimulationRun::new(1);
+        run.add_analysis(
+            AnalysisResult::new(1, AnalysisType::Transient, "TRAN").with_waveforms(vec![
+                RetainedTrace::new("V(a)", vec![0.0, 1.0], vec![0.0, 1.0], "#fff"),
+            ]),
+        );
+        let mut host = ResultsTestHost::default();
+        host.model.simulation.retained.runs = vec![run].into();
+        assert!(host.model.simulation.select_run(0));
+        let mut panel = CalculatorPanel::new();
+        panel.expression = "V(a)-V(gone)".to_owned();
+        plot_expression(&mut panel, &mut host.results_parts(), PlotInto::Pane);
+        assert!(host.results.results.session.exprs.is_empty());
+        assert_eq!(
+            host.prompt_text(),
+            Some("Expression was not plotted: V(gone) is not a signal of TRAN.")
+        );
+    }
 }

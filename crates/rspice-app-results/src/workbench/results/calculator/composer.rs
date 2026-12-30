@@ -50,7 +50,7 @@ const RECENT_MOST: f32 = 420.0;
 /// reach beyond the panel.
 #[derive(Default)]
 pub(super) struct Asks {
-    pub(super) plot: bool,
+    pub(super) plot: Option<PlotInto>,
     /// Add the expression to the outputs of the open test.
     pub(super) add_to_outputs: bool,
 }
@@ -311,7 +311,8 @@ impl CalculatorPanel {
 
     /// The verbs, laid right to left from the right end of the row. `test`
     /// is the open test an expression is added to as an output, if any;
-    /// `plot_refusal` why nothing can be plotted now, if so.
+    /// `plot_refusal` why nothing can be plotted now, if so, and
+    /// `active_pane_refusal` why the active pane cannot take the expression.
     pub(super) fn verbs(
         &mut self,
         ui: &mut Ui,
@@ -319,6 +320,7 @@ impl CalculatorPanel {
         cursors: CursorPair,
         test: Option<&str>,
         plot_refusal: Option<String>,
+        active_pane_refusal: impl FnOnce(&str) -> Option<String>,
     ) -> Asks {
         let mut asks = Asks::default();
         let empty = self.expression.trim().is_empty();
@@ -333,10 +335,17 @@ impl CalculatorPanel {
             crate::ui::widgets::menu_popup(&plot)
                 .align(egui::RectAlign::BOTTOM_END)
                 .show(|ui| {
+                    let refusal = active_pane_refusal(self.expression.trim());
                     for into in PlotInto::ALL {
-                        if ui.radio(self.plot_into == into, into.label()).clicked() {
-                            self.plot_into = into;
-                            asks.plot = true;
+                        let refusal = refusal.as_deref().filter(|_| into == PlotInto::ActivePane);
+                        let row =
+                            ui.add_enabled(refusal.is_none(), egui::Button::new(into.label()));
+                        let row = match refusal {
+                            Some(refusal) => row.on_disabled_hover_text(refusal),
+                            None => row,
+                        };
+                        if row.clicked() {
+                            asks.plot = Some(into);
                             ui.close();
                         }
                     }

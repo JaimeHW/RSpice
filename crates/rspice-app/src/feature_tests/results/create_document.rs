@@ -1827,6 +1827,7 @@ fn plot(state: &mut crate::workbench::app_state::AppState, expression: &str) {
     rspice_app_results::workbench::results::calculator::plot_expression(
         &mut panel,
         &mut state.results_parts(),
+        rspice_app_results::workbench::results::calculator::PlotInto::Pane,
     );
     state.results.calculator_panel = panel;
 }

@@ -205,7 +205,11 @@ pub fn plot_on_own_strip(state: &mut ResultsParts<'_>, key: SourceWaveformPresen
         &ResultBrowserSelectionKey::Waveform(key.clone()),
         true,
     );
-    state.results.own_strip_pending = Some(key);
+    state.results.placement_pending = Some(super::StripPlacement {
+        analysis: key.analysis(),
+        curve: super::PlacedCurve::Signal(key.source_name().to_owned()),
+        onto: super::StripChoice::Own,
+    });
     state.results.models.invalidate();
 }
 
