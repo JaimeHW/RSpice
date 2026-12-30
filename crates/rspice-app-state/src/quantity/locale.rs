@@ -11,8 +11,14 @@ use super::UiNumberLocale;
 #[must_use]
 pub fn platform_number_locale() -> UiNumberLocale {
     UiNumberLocale {
-        decimal_separator: platform_decimal_separator(),
+        decimal_separator: platform_decimal_separator().map(typed_mark),
     }
+}
+
+/// The mark a reader whose system writes `mark` types: a comma, or the point
+/// every SPICE user can type.
+const fn typed_mark(mark: char) -> char {
+    if mark == ',' { ',' } else { '.' }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -71,11 +77,54 @@ fn platform_decimal_separator() -> Option<char> {
         .flatten()
 }
 
-#[cfg(all(not(windows), not(target_arch = "wasm32")))]
+/// An application macOS starts has no locale in its environment, so the
+/// system is asked.
+#[cfg(target_os = "macos")]
 fn platform_decimal_separator() -> Option<char> {
-    ["LC_NUMERIC", "LC_ALL", "LANG"]
+    use std::ffi::c_void;
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        static kCFLocaleDecimalSeparator: *const c_void;
+        fn CFLocaleCopyCurrent() -> *const c_void;
+        fn CFLocaleGetValue(locale: *const c_void, key: *const c_void) -> *const c_void;
+        fn CFStringGetLength(text: *const c_void) -> isize;
+        fn CFStringGetCharacterAtIndex(text: *const c_void, index: isize) -> u16;
+        fn CFRelease(object: *const c_void);
+    }
+
+    // SAFETY: the locale is this function's own reference until it is
+    // released. The mark is a string the locale owns, read before that and
+    // only where it holds a character.
+    unsafe {
+        let locale = CFLocaleCopyCurrent();
+        if locale.is_null() {
+            return None;
+        }
+        let mark = CFLocaleGetValue(locale, kCFLocaleDecimalSeparator);
+        let first = (!mark.is_null() && CFStringGetLength(mark) > 0)
+            .then(|| CFStringGetCharacterAtIndex(mark, 0));
+        CFRelease(locale);
+        first.and_then(|unit| char::from_u32(u32::from(unit)))
+    }
+}
+
+#[cfg(all(not(any(windows, target_os = "macos")), not(target_arch = "wasm32")))]
+fn platform_decimal_separator() -> Option<char> {
+    decimal_separator_of_environment(|name| std::env::var(name).ok())
+}
+
+/// The mark of the first locale set for numbers, in the order POSIX reads
+/// them. One that is empty is not set.
+#[cfg(any(
+    test,
+    all(not(any(windows, target_os = "macos")), not(target_arch = "wasm32"))
+))]
+fn decimal_separator_of_environment(value: impl Fn(&str) -> Option<String>) -> Option<char> {
+    ["LC_ALL", "LC_NUMERIC", "LANG"]
         .into_iter()
-        .find_map(|name| std::env::var(name).ok())
+        .filter_map(value)
+        .find(|locale| !locale.is_empty())
         .and_then(|locale| decimal_separator_for_locale_tag(&locale))
 }
 
@@ -140,7 +189,10 @@ fn display_languages() -> Vec<String> {
     languages
 }
 
-#[cfg(any(test, all(not(windows), not(target_arch = "wasm32"))))]
+#[cfg(any(
+    test,
+    all(not(any(windows, target_os = "macos")), not(target_arch = "wasm32"))
+))]
 fn decimal_separator_for_locale_tag(locale: &str) -> Option<char> {
     let normalized = locale
         .split(['.', '@'])
@@ -155,10 +207,20 @@ fn decimal_separator_for_locale_tag(locale: &str) -> Option<char> {
     let language = parts.next()?;
     let region = parts.find(|part| part.len() == 2 || part.len() == 3);
 
-    // CLDR decimal conventions. Swiss locales are the material exception
-    // among the comma-decimal language families used here.
-    if region == Some("ch") {
-        return Some('.');
+    // CLDR decimal conventions, and the regions that write numbers unlike
+    // the rest of their language.
+    match (language, region) {
+        (_, Some("ch"))
+        | (
+            "es",
+            Some(
+                "419" | "cu" | "do" | "gt" | "hn" | "mx" | "ni" | "pa" | "pe" | "pr" | "sv" | "us",
+            ),
+        ) => {
+            return Some('.');
+        }
+        ("en", Some("za")) => return Some(','),
+        _ => {}
     }
     let comma = matches!(
         language,
@@ -214,6 +276,30 @@ mod tests {
         assert_eq!(decimal_separator_for_locale_tag("de-CH"), Some('.'));
         assert_eq!(decimal_separator_for_locale_tag("en_US.UTF-8"), Some('.'));
         assert_eq!(decimal_separator_for_locale_tag("C"), Some('.'));
+        assert_eq!(decimal_separator_for_locale_tag("es_ES.UTF-8"), Some(','));
+        assert_eq!(decimal_separator_for_locale_tag("es_MX.UTF-8"), Some('.'));
+        assert_eq!(decimal_separator_for_locale_tag("es-US"), Some('.'));
+        assert_eq!(decimal_separator_for_locale_tag("en_ZA"), Some(','));
+    }
+
+    #[test]
+    fn a_mark_no_reader_types_stands_for_the_point() {
+        let typed = ['.', ',', '\u{66b}', '\'', ';'].map(typed_mark);
+        assert_eq!(typed, ['.', ',', '.', '.', '.']);
+    }
+
+    #[test]
+    fn the_environment_is_read_in_the_order_posix_gives_it() {
+        let of = |set: &[(&str, &str)]| {
+            decimal_separator_of_environment(|name| {
+                let found = set.iter().find(|(held, _)| *held == name);
+                found.map(|(_, value)| (*value).to_owned())
+            })
+        };
+        assert_eq!(of(&[("LC_ALL", "C"), ("LC_NUMERIC", "de_DE")]), Some('.'));
+        assert_eq!(of(&[("LC_NUMERIC", ""), ("LANG", "de_DE")]), Some(','));
+        assert_eq!(of(&[("LC_NUMERIC", "de_DE"), ("LANG", "C")]), Some(','));
+        assert_eq!(of(&[]), None);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
