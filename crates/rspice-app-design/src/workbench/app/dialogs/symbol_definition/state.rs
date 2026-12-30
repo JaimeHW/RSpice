@@ -28,18 +28,10 @@ pub struct SymbolImportDialogState {
     pub(crate) libraries: Vec<String>,
     pub(crate) source_error: Option<String>,
     pub(crate) validation_error: Option<String>,
-    #[cfg(target_arch = "wasm32")]
-    pub(crate) picker_token: Option<crate::workbench::browser::file_import::TextImportToken>,
 }
 
 impl SymbolImportDialogState {
     pub(crate) fn close_and_discard(&mut self) {
-        #[cfg(target_arch = "wasm32")]
-        if let Some(token) = self.picker_token.take()
-            && crate::workbench::browser::file_import::text_import_is_current(token)
-        {
-            let _ = crate::workbench::browser::file_import::cancel_active_text_import();
-        }
         self.model_file.cancel();
         *self = Self::default();
     }
@@ -59,6 +51,14 @@ impl SymbolImportDialogState {
         {
             self.picking = None;
         }
+    }
+
+    /// Say why the file chosen was not read. The one chosen before goes: its
+    /// symbol would stand beside a reason that is not about it.
+    pub(crate) fn refuse_source(&mut self, reason: String) {
+        self.accept_source(String::new(), String::new());
+        self.cell_name.clear();
+        self.source_error = Some(reason);
     }
 
     /// Take the file `path` read as `text`, whose model file may lie beside

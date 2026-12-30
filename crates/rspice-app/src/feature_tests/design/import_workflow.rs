@@ -328,6 +328,50 @@ fn a_model_file_not_beside_the_symbol_is_chosen() {
     }
 }
 
+/// A symbol LTspice saved with a micro sign in it is chosen as any other. A
+/// file that cannot be read then takes its place: its reason stands alone,
+/// not beside the first file's drawing.
+#[test]
+fn a_symbol_that_cannot_be_read_does_not_leave_the_one_before_it() {
+    let vendor = Vendor::new();
+    let symbol = vendor.0.join("testamp.asy");
+    let mut bytes = testamp_asy().into_bytes();
+    bytes.extend_from_slice(b"TEXT 0 0 Left 2 1\xb5F\n");
+    std::fs::write(&symbol, bytes).unwrap();
+    let mut replay = importing(&vendor.model_file());
+    let choose = |replay: &mut Replay, file: PathBuf| {
+        script_next_choice(ScriptedChoice::Chose(file));
+        let buttons = replay.frames(Vec::new());
+        let at = (buttons.iter())
+            .filter(|control| control.role == Role::Button && control.label == BROWSE)
+            .map(|control| control.center)
+            .min_by(|one, other| one.y.total_cmp(&other.y))
+            .expect("a button for the symbol");
+        replay.press_at(at);
+        replay.frames(Vec::new());
+    };
+
+    choose(&mut replay, symbol);
+    let draft = &replay.app.state.design.symbol_import;
+    assert_eq!(draft.source_name, "testamp.asy");
+    assert!(draft.source_text.contains("1\u{b5}F"));
+
+    choose(&mut replay, vendor.0.join("not there.asy"));
+    let draft = &replay.app.state.design.symbol_import;
+    assert_eq!(
+        (draft.source_name.as_str(), draft.source_text.as_str()),
+        ("", "")
+    );
+    let shown = replay.frames(Vec::new());
+    let says = |text: &str| {
+        shown
+            .iter()
+            .any(|control| control.label.contains(text) || control.value.contains(text))
+    };
+    assert!(says("The symbol file could not be opened"));
+    assert!(!says("the symbol, 5 pins"), "nothing of the first is drawn");
+}
+
 /// File > Import > LTspice symbol (.asy)... opens Import LTspice symbol,
 /// drawn in the frame that chose it, on a library the reader may write.
 #[test]

@@ -1,123 +1,44 @@
-//! Choosing the symbol source file.
-//!
-//! Native and browser variants: a file dialog on the desktop, a file input
-//! in the browser.
+//! Choosing the symbol source file, through the picker every import shares.
 
+use egui::{Context, Id};
 use rspice_design::foreign_schematic::decode_foreign_text;
 
 use super::state::SymbolImportDialogState;
-#[cfg(not(target_arch = "wasm32"))]
-use crate::io::file_exchange::MAX_SYMBOL_DEFINITION_IMPORT_BYTES;
+use crate::io::file_exchange::{self, FileKind, MAX_SYMBOL_DEFINITION_IMPORT_BYTES};
 
-const SYMBOL_SOURCE_FILTER_NAME: &str = "LTspice symbol";
-const SYMBOL_SOURCE_EXTENSIONS: &[&str] = &["asy"];
+const SYMBOL_SOURCE: FileKind = FileKind {
+    label: "LTspice symbol",
+    extensions: &["asy"],
+    subject: "The symbol file",
+    fallback_name: "symbol.asy",
+};
 
-#[cfg(not(target_arch = "wasm32"))]
-pub(super) fn pick_symbol_source(state: &mut SymbolImportDialogState) {
-    let Some(path) = crate::io::native_window::FileDialog::new()
-        .add_filter(SYMBOL_SOURCE_FILTER_NAME, SYMBOL_SOURCE_EXTENSIONS)
-        .pick_file()
-    else {
-        return;
+fn exchange() -> Id {
+    Id::new("import-ltspice-symbol-source")
+}
+
+/// Ask for the symbol's file, which [`take_symbol_source`] takes up.
+pub(super) fn pick_symbol_source(ctx: &Context) {
+    let limit = MAX_SYMBOL_DEFINITION_IMPORT_BYTES as usize;
+    // Refused only while a picker is open, which is what the press asked for.
+    let _ = file_exchange::open_binary_file(ctx, exchange(), SYMBOL_SOURCE, limit);
+}
+
+/// Take the file the reader chose, once it is read.
+pub(super) fn take_symbol_source(draft: &mut SymbolImportDialogState, ctx: &Context) {
+    let file = match file_exchange::take_opened_binary(ctx, exchange()) {
+        None | Some(Ok(None)) => return,
+        Some(Err(reason)) => return draft.refuse_source(reason),
+        Some(Ok(Some(file))) => file,
     };
-    let name = path
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| path.display().to_string());
-    let result = std::fs::metadata(&path)
-        .map_err(|error| format!("Could not inspect {name}: {error}"))
-        .and_then(|metadata| {
-            if metadata.len() > MAX_SYMBOL_DEFINITION_IMPORT_BYTES {
-                Err(format!(
-                    "Selected {name} exceeds the supported {MAX_SYMBOL_DEFINITION_IMPORT_BYTES}-byte size limit"
-                ))
-            } else {
-                std::fs::read(&path)
-                    .map(|bytes| decode_foreign_text(&bytes))
-                    .map_err(|error| format!("Could not read {name}: {error}"))
-            }
-        });
-    match result {
-        Ok(text) => state.accept_file(&path, text),
-        Err(error) => state.source_error = Some(error),
+    let text = decode_foreign_text(&file.bytes);
+    match file.folder {
+        Some(folder) => draft.accept_file(&folder.join(file.name), text),
+        None => draft.accept_source(file.name, text),
     }
 }
 
-#[cfg(target_arch = "wasm32")]
-#[derive(Debug)]
-enum BrowserSymbolImportResult {
-    Cancelled,
-    Failed(String),
-    Loaded(crate::workbench::browser::file_import::PickedTextFile),
-}
-
-#[cfg(target_arch = "wasm32")]
-#[derive(Debug)]
-struct BrowserSymbolImportCompletion {
-    token: crate::workbench::browser::file_import::TextImportToken,
-    result: BrowserSymbolImportResult,
-}
-
-#[cfg(target_arch = "wasm32")]
-thread_local! {
-    static BROWSER_SYMBOL_IMPORT_RESULT: std::cell::RefCell<Option<BrowserSymbolImportCompletion>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-#[cfg(target_arch = "wasm32")]
-pub(super) fn pick_symbol_source(state: &mut SymbolImportDialogState) {
-    if state.picker_token.is_some() {
-        state.source_error = Some("A symbol definition picker is already open".to_owned());
-        return;
-    }
-    let token = match crate::workbench::browser::file_import::try_begin_text_import(
-        crate::workbench::browser::file_import::BrowserTextImportKind::SymbolDefinition,
-    ) {
-        Ok(token) => token,
-        Err(error) => {
-            state.source_error = Some(error);
-            return;
-        }
-    };
-    state.picker_token = Some(token);
-    state.source_error = None;
-    crate::workbench::browser::file_import::pick_text_file(
-        SYMBOL_SOURCE_FILTER_NAME,
-        SYMBOL_SOURCE_EXTENSIONS,
-        move |result| {
-            if !crate::workbench::browser::file_import::text_import_is_current(token) {
-                return;
-            }
-            let result = match result {
-                Ok(Some(file)) => BrowserSymbolImportResult::Loaded(file),
-                Ok(None) => BrowserSymbolImportResult::Cancelled,
-                Err(error) => BrowserSymbolImportResult::Failed(error),
-            };
-            BROWSER_SYMBOL_IMPORT_RESULT.with(|slot| {
-                *slot.borrow_mut() = Some(BrowserSymbolImportCompletion { token, result });
-            });
-        },
-    );
-}
-
-#[cfg(target_arch = "wasm32")]
-pub(super) fn consume_symbol_source_result(state: &mut SymbolImportDialogState) {
-    let Some(completion) = BROWSER_SYMBOL_IMPORT_RESULT.with(|slot| slot.borrow_mut().take())
-    else {
-        return;
-    };
-    if state.picker_token != Some(completion.token)
-        || !crate::workbench::browser::file_import::finish_text_import(completion.token)
-    {
-        return;
-    }
-    state.picker_token = None;
-    match completion.result {
-        BrowserSymbolImportResult::Cancelled => {}
-        BrowserSymbolImportResult::Failed(error) => state.source_error = Some(error),
-        BrowserSymbolImportResult::Loaded(file) => {
-            let text = decode_foreign_text(&file.original_bytes.unwrap_or_default());
-            state.accept_source(file.name, text);
-        }
-    }
+/// Leave a file still being chosen unread: the form it was for is closed.
+pub(super) fn discard_symbol_source(ctx: &Context) {
+    file_exchange::discard_exchange(ctx, exchange());
 }

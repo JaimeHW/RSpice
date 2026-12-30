@@ -5,6 +5,9 @@ use super::*;
 pub struct OpenedBinaryFile {
     pub name: String,
     pub bytes: Vec<u8>,
+    /// The folder the file is in, where there is one to read beside it: a
+    /// browser's pick is the file alone.
+    pub folder: Option<std::path::PathBuf>,
 }
 
 pub fn open_binary_file(
@@ -21,6 +24,7 @@ pub fn open_binary_file(
                 Some(OpenedBinaryFile {
                     name: chosen_name(&path, kind),
                     bytes,
+                    folder: path.parent().map(Path::to_path_buf),
                 })
             }),
             None => Ok(None),
@@ -73,6 +77,7 @@ async fn read_browser_file(
     Ok(OpenedBinaryFile {
         name: file.file_name(),
         bytes: bytes.to_vec(),
+        folder: None,
     })
 }
 
@@ -122,11 +127,13 @@ impl PickedBinary {
             } => read_bounded_bytes(&path, kind, max_bytes).map(|bytes| OpenedBinaryFile {
                 name: self.name,
                 bytes,
+                folder: path.parent().map(Path::to_path_buf),
             }),
             #[cfg(target_arch = "wasm32")]
             Held::Bytes(bytes) => Ok(OpenedBinaryFile {
                 name: self.name,
                 bytes,
+                folder: None,
             }),
         }
     }

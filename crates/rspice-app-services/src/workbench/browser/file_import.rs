@@ -20,7 +20,6 @@ pub enum BrowserTextImportKind {
     Project,
     ResultDataset,
     Schematic,
-    SymbolDefinition,
     VerilogA,
 }
 
@@ -32,7 +31,6 @@ impl BrowserTextImportKind {
             Self::Project => "project",
             Self::ResultDataset => "result dataset",
             Self::Schematic => "schematic",
-            Self::SymbolDefinition => "symbol definition",
             Self::VerilogA => "Verilog, Verilog-A/AMS or SystemVerilog source",
         }
     }
@@ -41,7 +39,6 @@ impl BrowserTextImportKind {
     pub(crate) const fn max_bytes(self) -> u64 {
         match self {
             Self::ResultDataset => crate::io::file_exchange::BROWSER_PAGE_BYTES,
-            Self::SymbolDefinition => crate::io::file_exchange::MAX_SYMBOL_DEFINITION_IMPORT_BYTES,
             Self::Netlist | Self::Project | Self::Schematic | Self::VerilogA => {
                 crate::io::project_io::BROWSER_FILE_BYTES
             }
@@ -174,14 +171,10 @@ fn decode_picked_file(
             })
             .map_err(|error| format!("Selected SPICE deck could not be decoded: {error}"));
     }
-    if matches!(
-        import_kind,
-        Some(BrowserTextImportKind::ResultDataset | BrowserTextImportKind::SymbolDefinition)
-    ) {
-        // Result formats include binary containers, and LTspice writes a
-        // symbol in more than one encoding. Preserve exact bytes and provide
-        // text only as a convenience for the implemented text adapters; the
-        // reader of either consumes `original_bytes`.
+    if import_kind == Some(BrowserTextImportKind::ResultDataset) {
+        // Result formats include binary containers. Preserve exact bytes and
+        // provide text only as a convenience for the implemented text
+        // adapters; the reader consumes `original_bytes`.
         let contents = String::from_utf8(bytes.clone()).unwrap_or_default();
         return Ok(PickedTextFile {
             name,
@@ -456,10 +449,6 @@ mod tests {
             .expect("result dataset starts");
         assert_eq!(result_dataset.kind, BrowserTextImportKind::ResultDataset);
         assert!(finish_text_import(result_dataset));
-        let symbol = try_begin_text_import(BrowserTextImportKind::SymbolDefinition)
-            .expect("symbol definition starts");
-        assert_eq!(symbol.kind, BrowserTextImportKind::SymbolDefinition);
-        assert!(finish_text_import(symbol));
         let veriloga =
             try_begin_text_import(BrowserTextImportKind::VerilogA).expect("Verilog-A starts");
         assert!(finish_text_import(veriloga));

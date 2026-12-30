@@ -44,6 +44,7 @@ pub(super) fn render_symbol_import_dialog(
     if !draft.open {
         return;
     }
+    source_picker::take_symbol_source(draft, ctx);
     draft.follow_model_file(model, ctx);
     let preview = (!draft.source_text.is_empty()).then(|| import_candidate(draft, model));
     let reading = draft.model_file.reading();
@@ -143,7 +144,7 @@ pub(super) fn render_symbol_import_dialog(
             Some(cell)
         });
     if browse {
-        source_picker::pick_symbol_source(draft);
+        source_picker::pick_symbol_source(ctx);
     }
     if browse_model_file {
         draft.choose_model_file(model, ctx);
@@ -162,6 +163,9 @@ pub(super) fn render_symbol_import_dialog(
         DialogChoice::Primary => commit_symbol_import(draft, model, workbench),
         DialogChoice::Ghost | DialogChoice::Cancelled => draft.close_and_discard(),
         DialogChoice::Secondary | DialogChoice::None => {}
+    }
+    if !draft.open {
+        source_picker::discard_symbol_source(ctx);
     }
 }
 
