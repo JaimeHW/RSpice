@@ -11,6 +11,7 @@
 use std::cell::RefCell;
 
 use rspice_app_services::io::ProjectSnapshot;
+use rspice_app_services::workbench::app_state::session::browser_session::tabs::TabSession;
 use rspice_app_services::workbench::app_state::session::browser_session::{self, RestoredRuns};
 #[cfg(any(target_arch = "wasm32", test))]
 use rspice_app_services::workbench::lifecycle::project_checkpoint;
@@ -19,6 +20,8 @@ use rspice_app_state::diagnostics::{LogSeverity, LogSource};
 use crate::workbench::app_state::AppState;
 
 thread_local! {
+    /// The session this tab keeps, taken before the application started.
+    static TAB_AT_START: RefCell<TabSession> = RefCell::new(TabSession::default());
     /// The runs record the browser read before the application started.
     static READ_AT_START: RefCell<Option<String>> = const { RefCell::new(None) };
     /// The autosave the session names in place of its project, by its
@@ -27,17 +30,30 @@ thread_local! {
         const { RefCell::new(None) };
 }
 
-/// Read the runs the browser kept for the session, and the autosave record
-/// `named_autosave` its session names in place of its project, before the
-/// application starts.
+/// Take the session this tab keeps, and read what its start needs of it,
+/// before the application starts.
+#[cfg(target_arch = "wasm32")]
+pub async fn start_browser_session() {
+    let tab = browser_session::tabs::take_tab_session().await;
+    let named_autosave = web_sys::window()
+        .and_then(|window| window.local_storage().ok().flatten())
+        .and_then(|local| local.get_item(&tab.autosave_key()).ok().flatten());
+    read_browser_session(tab, named_autosave).await;
+}
+
+/// The application starts with the session `tab` keeps: read the runs the
+/// browser kept for it, and the autosave record `named_autosave` it names in
+/// place of its project.
 #[cfg(any(target_arch = "wasm32", test))]
-pub async fn read_browser_session(named_autosave: Option<String>) {
+pub(crate) async fn read_browser_session(tab: TabSession, named_autosave: Option<String>) {
+    let runs_key = tab.runs_key();
+    TAB_AT_START.with(|start| *start.borrow_mut() = tab);
     let Some(records) =
         rspice_app_services::workbench::lifecycle::durable_records::browser_records()
     else {
         return;
     };
-    let runs = browser_session::read_runs(&*records.session).await;
+    let runs = browser_session::read_runs(&*records.session, &runs_key).await;
     READ_AT_START.with(|read| *read.borrow_mut() = runs);
     let mut autosave = None;
     if let Some(key) = named_autosave {
@@ -52,15 +68,9 @@ pub async fn read_browser_session(named_autosave: Option<String>) {
     AUTOSAVE_AT_START.with(|read| *read.borrow_mut() = autosave);
 }
 
-/// The autosave record the session in this browser's local storage names in
-/// place of its project.
-#[cfg(target_arch = "wasm32")]
-pub fn autosave_named_by_session() -> Option<String> {
-    web_sys::window()?
-        .local_storage()
-        .ok()??
-        .get_item(browser_session::PROJECT_AUTOSAVE_KEY)
-        .ok()?
+/// The session this tab starts with.
+pub(super) fn tab_at_start() -> TabSession {
+    TAB_AT_START.with(|start| start.borrow().clone())
 }
 
 impl AppState {
@@ -71,8 +81,8 @@ impl AppState {
     /// a newer autosave is still found for it.
     pub(crate) fn restore_browser_project(&mut self, storage: Option<&dyn eframe::Storage>) {
         let read = AUTOSAVE_AT_START.with(|read| read.borrow_mut().take());
-        let Some(named) =
-            storage.and_then(|storage| storage.get_string(browser_session::PROJECT_AUTOSAVE_KEY))
+        let Some(named) = storage
+            .and_then(|storage| storage.get_string(&self.platform.tab_session.autosave_key()))
         else {
             return;
         };
@@ -109,7 +119,7 @@ impl AppState {
     /// keeping are said to be lost.
     pub(crate) fn restore_browser_runs(&mut self, storage: Option<&dyn eframe::Storage>) {
         let expected = storage
-            .and_then(|storage| storage.get_string(browser_session::RUNS_RECORD_KEY))
+            .and_then(|storage| storage.get_string(&self.platform.tab_session.runs_record_key()))
             .and_then(|record| record.parse::<u64>().ok());
         let stored = READ_AT_START.with(|read| read.borrow_mut().take());
         match browser_session::restore_runs(

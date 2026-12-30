@@ -1610,6 +1610,7 @@ const PUBLIC_MODULES: &[(&str, &[(&str, &str)])] = &[
             ("lib.rs", "system_notification"),
             ("lib.rs", "workbench"),
             ("lib.rs", "workflows"),
+            ("workbench/app_state/session/browser_session.rs", "tabs"),
         ],
     ),
     (

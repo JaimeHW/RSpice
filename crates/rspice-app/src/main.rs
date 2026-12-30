@@ -282,7 +282,7 @@ fn main() {
         // project, are kept in the browser's durable records, which answer
         // later: they are read before the application starts.
         set_web_startup_status(&document, "Restoring your session…");
-        rspice_app::read_browser_session(rspice_app::autosave_named_by_session()).await;
+        rspice_app::start_browser_session().await;
 
         set_web_startup_status(&document, "Starting WebGPU graphics…");
         let app_document = document.clone();

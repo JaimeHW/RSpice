@@ -7,6 +7,7 @@
 
 use crate::workbench::app_state::AppState;
 use rspice_app_services::io::{ProjectExecutionContext, ProjectSimulationResults};
+use rspice_app_services::workbench::app_state::session::browser_session::tabs::TabSession;
 use rspice_app_services::workbench::lifecycle::project_lifecycle;
 use rspice_app_state::diagnostics::{LogSeverity, LogSource};
 
@@ -76,22 +77,33 @@ impl AppState {
     /// project and layout vanish without a word. The decoder's own account,
     /// a position in the stored text, goes to the log.
     pub(crate) fn restore_eframe_session(storage: &dyn eframe::Storage) -> Option<Self> {
-        let mut text = storage.get_string(eframe::APP_KEY)?;
-        // The browser keeps the project's part of the session beside it.
-        if let Some(project) = storage.get_string(
-            rspice_app_services::workbench::app_state::session::browser_session::PROJECT_PART_KEY,
-        ) {
-            text = joined_session(&text, &project);
-        }
+        let text = storage.get_string(eframe::APP_KEY)?;
         // A stored run's results are read from the folder the instance that stored the session
         // kept them in.
         #[cfg(not(target_arch = "wasm32"))]
         rspice_app_services::io::result_segments::read_stored_session_segments();
-        let state = serde_json::from_str::<Self>(&text)
-            .unwrap_or_else(|error| Self::in_place_of_a_session(&error, ""));
+        let state = Self::restore_session_text(&text);
         #[cfg(not(target_arch = "wasm32"))]
         state.keep_restored_results();
         Some(state)
+    }
+
+    /// Restore the session the browser tab `tab` keeps, the project's part of
+    /// it from beside it. As [`Self::restore_eframe_session`] otherwise.
+    pub(crate) fn restore_tab_session(
+        storage: &dyn eframe::Storage,
+        tab: &TabSession,
+    ) -> Option<Self> {
+        let mut text = storage.get_string(&tab.shell_key())?;
+        if let Some(project) = storage.get_string(&tab.project_key()) {
+            text = joined_session(&text, &project);
+        }
+        Some(Self::restore_session_text(&text))
+    }
+
+    fn restore_session_text(text: &str) -> Self {
+        serde_json::from_str::<Self>(text)
+            .unwrap_or_else(|error| Self::in_place_of_a_session(&error, ""))
     }
 
     /// Put the runs a session kept back, each checked against the simulation

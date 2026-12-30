@@ -24,8 +24,8 @@ use crate::workbench::app_state::services_access::initialize_from_session;
 use crate::workbench::app_state::session::session_store::read_browser_session;
 use rspice_app_project::workbench::project::library_dialogs::new_cell::create_new_cell;
 use rspice_app_project::workbench::workflows::project_workflow::SaveRequestOutcome;
-use rspice_app_services::workbench::app_state::session::browser_session::{
-    PROJECT_AUTOSAVE_KEY, PROJECT_PART_KEY, RUNS_KEY,
+use rspice_app_services::workbench::app_state::session::browser_session::tabs::{
+    SESSIONS_KEY, TabSession,
 };
 use rspice_app_services::workbench::lifecycle::durable_records::{
     BrowserRecords, DurableRecords, KeptInMemory, MemoryOrigin, MemoryRecords, Record, RecordError,
@@ -83,6 +83,8 @@ impl eframe::Storage for LocalStorage {
 /// checkpoint records under one quota.
 struct Browser {
     local: LocalStorage,
+    /// The tab the page is open in.
+    tab: TabSession,
     origin: Rc<MemoryOrigin>,
     session: Rc<MemoryRecords>,
     checkpoints: Rc<MemoryRecords>,
@@ -100,6 +102,7 @@ impl Browser {
         });
         Self {
             local: LocalStorage::default(),
+            tab: TabSession::default(),
             origin,
             session,
             checkpoints,
@@ -118,7 +121,7 @@ impl Browser {
     }
 
     fn session_text(&self) -> Option<String> {
-        eframe::Storage::get_string(&self.local, eframe::APP_KEY)
+        eframe::Storage::get_string(&self.local, &self.tab.shell_key())
     }
 
     /// The page is left: eframe saves, as it does when the page is hidden.
@@ -139,10 +142,10 @@ impl Browser {
     /// application starts, the session from local storage, and the project
     /// it holds bound again.
     fn reload(&self) -> RSpiceApp {
-        block_on(read_browser_session(eframe::Storage::get_string(
-            &self.local,
-            PROJECT_AUTOSAVE_KEY,
-        )));
+        block_on(read_browser_session(
+            self.tab.clone(),
+            eframe::Storage::get_string(&self.local, &self.tab.autosave_key()),
+        ));
         let mut app = RSpiceApp::test_instance();
         app.state = AppState::restore_with_store(Some(&self.local), None);
         initialize_from_session(&mut app.state);
@@ -589,12 +592,12 @@ fn when_the_browser_is_full_the_autosave_is_kept_and_the_runs_left_out_are_named
     let ctx = offscreen();
     browser.leave_the_page(&ctx, &mut app, true);
     assert!(
-        browser.session.record(RUNS_KEY).is_some(),
+        browser.session.record(&browser.tab.runs_key()).is_some(),
         "the runs are kept apart from the session"
     );
     let runs = browser
         .session
-        .record(RUNS_KEY)
+        .record(&browser.tab.runs_key())
         .map(|record| record.stored_len())
         .unwrap_or_default();
 
@@ -609,7 +612,7 @@ fn when_the_browser_is_full_the_autosave_is_kept_and_the_runs_left_out_are_named
     autosave_interval_passes(&ctx, &mut app);
     assert_eq!(browser.autosaves(&app), 1, "the autosave is kept");
     assert!(
-        browser.session.record(RUNS_KEY).is_none(),
+        browser.session.record(&browser.tab.runs_key()).is_none(),
         "the runs gave way"
     );
     let left_out = "Run results are not kept for the next session";
@@ -621,7 +624,7 @@ fn when_the_browser_is_full_the_autosave_is_kept_and_the_runs_left_out_are_named
 
     // Leaving the page keeps the session without them, saying nothing more.
     browser.leave_the_page(&ctx, &mut app, true);
-    assert!(browser.session.record(RUNS_KEY).is_none());
+    assert!(browser.session.record(&browser.tab.runs_key()).is_none());
     assert_eq!(
         lines_containing(&app, LogSeverity::Warning, left_out),
         1,
@@ -688,7 +691,7 @@ fn in_the_browser_the_session_keeps_its_runs_apart_and_brings_them_back() {
     app_frame(&ctx, &mut app, Vec::new());
     let runs = browser
         .session
-        .record(RUNS_KEY)
+        .record(&browser.tab.runs_key())
         .expect("the finished run is kept");
 
     browser.leave_the_page(&ctx, &mut app, true);
@@ -700,7 +703,7 @@ fn in_the_browser_the_session_keeps_its_runs_apart_and_brings_them_back() {
     // Unchanged runs are not written again; the browser's record stays.
     browser.origin.set_quota(Some(browser.origin.used()));
     browser.leave_the_page(&ctx, &mut app, true);
-    assert_eq!(browser.session.record(RUNS_KEY), Some(runs));
+    assert_eq!(browser.session.record(&browser.tab.runs_key()), Some(runs));
     assert_eq!(lines_containing(&app, LogSeverity::Warning, "not kept"), 0);
     drop(app);
 
@@ -743,6 +746,41 @@ fn a_run_the_page_was_left_before_keeping_is_named_at_the_reload() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// Two tabs of one browser hold two projects. One is left with nothing more
+/// changed after the other was, and each reloads into its own project and its
+/// own run.
+#[test]
+fn each_browser_tab_reloads_into_its_own_session() {
+    let mut browser = Browser::open();
+    let ctx = offscreen();
+    let (mut first, first_root) = saved_project("browser-tab-first");
+    let (mut second, second_root) = saved_project("browser-tab-second");
+    let project = |app: &RSpiceApp| app.state.model.workspace.content.project.id().to_string();
+    let first_project = project(&first);
+    let second_project = project(&second);
+    second.state.platform.tab_session = TabSession::new("second");
+    for app in [&mut first, &mut second] {
+        app.state.platform.autosave_minutes = 0;
+        app_frame(&ctx, app, Vec::new());
+    }
+    browser.leave_the_page(&ctx, &mut first, true);
+    keep_a_run(&mut second, 50);
+    browser.leave_the_page(&ctx, &mut second, true);
+    browser.leave_the_page(&ctx, &mut first, true);
+    drop((first, second));
+
+    let first = browser.reload();
+    assert_eq!(project(&first), first_project);
+    assert!(first.state.model.simulation.retained.runs.is_empty());
+    drop(first);
+    browser.tab = TabSession::new("second");
+    let second = browser.reload();
+    assert_eq!(project(&second), second_project);
+    assert_eq!(second.state.model.simulation.retained.runs.len(), 1);
+    let _ = std::fs::remove_dir_all(first_root);
+    let _ = std::fs::remove_dir_all(second_root);
+}
+
 /// The writes local storage took, by key, since `before`.
 fn writes_since(browser: &Browser, before: &HashMap<String, usize>) -> Vec<(String, usize)> {
     let mut writes = browser
@@ -768,7 +806,18 @@ fn a_session_kept_with_nothing_changed_writes_nothing() {
     let ctx = offscreen();
     app_frame(&ctx, &mut app, Vec::new());
     browser.leave_the_page(&ctx, &mut app, true);
-    assert!(browser.local.writes.contains_key(PROJECT_PART_KEY));
+    assert!(
+        browser
+            .local
+            .writes
+            .contains_key(&browser.tab.project_key())
+    );
+    // The list of stored sessions says when each was last kept.
+    let one_of = |key: String| {
+        let mut written = vec![(SESSIONS_KEY.to_owned(), 1), (key, 1)];
+        written.sort();
+        written
+    };
 
     let before = browser.local.writes.clone();
     browser.leave_the_page(&ctx, &mut app, true);
@@ -784,7 +833,7 @@ fn a_session_kept_with_nothing_changed_writes_nothing() {
     browser.leave_the_page(&ctx, &mut app, true);
     assert_eq!(
         writes_since(&browser, &before),
-        vec![(eframe::APP_KEY.to_owned(), 1)],
+        one_of(browser.tab.shell_key()),
         "the layout alone"
     );
 
@@ -793,7 +842,7 @@ fn a_session_kept_with_nothing_changed_writes_nothing() {
     browser.leave_the_page(&ctx, &mut app, true);
     assert_eq!(
         writes_since(&browser, &before),
-        vec![(PROJECT_PART_KEY.to_owned(), 1)],
+        one_of(browser.tab.project_key()),
         "the project alone"
     );
 
@@ -803,7 +852,7 @@ fn a_session_kept_with_nothing_changed_writes_nothing() {
     browser.leave_the_page(&ctx, &mut app, true);
     assert_eq!(
         writes_since(&browser, &before),
-        vec![(PROJECT_AUTOSAVE_KEY.to_owned(), 1)],
+        one_of(browser.tab.autosave_key()),
         "the autosave named in place of the project"
     );
     let _ = std::fs::remove_dir_all(root);
@@ -842,7 +891,7 @@ fn a_page_left_with_unsaved_work_reopens_with_it() {
     autosave_interval_passes(&ctx, &mut app);
     browser.leave_the_page(&ctx, &mut app, true);
     assert!(
-        eframe::Storage::get_string(&browser.local, PROJECT_AUTOSAVE_KEY).is_some(),
+        eframe::Storage::get_string(&browser.local, &browser.tab.autosave_key()).is_some(),
         "the session names the autosave"
     );
     drop(app);
@@ -876,7 +925,7 @@ fn a_session_naming_an_autosave_that_is_gone_reopens_with_the_work_kept_beside_i
     edit(&mut app, 2);
     autosave_interval_passes(&ctx, &mut app);
     browser.leave_the_page(&ctx, &mut app, true);
-    assert!(eframe::Storage::get_string(&browser.local, PROJECT_AUTOSAVE_KEY).is_some());
+    assert!(eframe::Storage::get_string(&browser.local, &browser.tab.autosave_key()).is_some());
     let project_id = app.state.model.workspace.content.project.id().to_string();
     drop(app);
     for checkpoint in block_on(list_records(&*browser.checkpoints, &project_id))

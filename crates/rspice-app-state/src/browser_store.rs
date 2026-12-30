@@ -574,6 +574,70 @@ mod browser {
         .map_err(|error| format!("failed: {error}"))
     }
 
+    /// Holds the lock `name` for as long as this page is open, waiting up to
+    /// `wait_ms` for a page that holds it to go. Whether it is held: a page
+    /// that stays keeps it. The browser releases it however the page ends. An
+    /// error says that this browser has no locks, or did not answer.
+    pub async fn hold_while_open(name: &str, wait_ms: u32) -> Result<bool, String> {
+        let window = web_sys::window().ok_or_else(|| "browser window is unavailable".to_owned())?;
+        let property = |of: &JsValue, name: &str| {
+            js_sys::Reflect::get(of, &JsValue::from_str(name)).map_err(js_error)
+        };
+        let navigator = property(&window, "navigator")?;
+        let locks = property(&navigator, "locks")?;
+        if locks.is_null() || locks.is_undefined() {
+            return Err("this browser has no locks".to_owned());
+        }
+        // Asked to wait, the request ends when the time is up; a browser that
+        // cannot end it so is not made to wait.
+        let ends = (wait_ms > 0)
+            .then(|| property(&window, "AbortSignal"))
+            .and_then(Result::ok)
+            .and_then(|signal| {
+                call(&signal, "timeout", &[JsValue::from_f64(f64::from(wait_ms))]).ok()
+            });
+        let options = js_sys::Object::new();
+        let (option, value) = match ends {
+            Some(signal) => ("signal", signal),
+            None => ("ifAvailable", JsValue::TRUE),
+        };
+        js_sys::Reflect::set(&options, &JsValue::from_str(option), &value).map_err(js_error)?;
+
+        let mut request = Err("the lock was not asked for".to_owned());
+        let answered = js_sys::Promise::new(&mut |resolve, _reject| {
+            let granted = Closure::once_into_js(move |lock: JsValue| -> JsValue {
+                let held = !lock.is_null() && !lock.is_undefined();
+                let _ = resolve.call1(&JsValue::UNDEFINED, &JsValue::from_bool(held));
+                if held {
+                    // A promise that never settles: the lock goes with the page.
+                    js_sys::Promise::new(&mut |_resolve, _reject| {}).into()
+                } else {
+                    JsValue::UNDEFINED
+                }
+            });
+            request = call(
+                &locks,
+                "request",
+                &[JsValue::from_str(name), options.clone().into(), granted],
+            );
+        });
+        // The request itself settles first only when its time is up.
+        let settled = js_sys::Array::new();
+        settled.push(&answered);
+        settled.push(&js_sys::Promise::resolve(&request?));
+        let answer = await_promise(
+            js_sys::Promise::race(&settled),
+            "browser LockManager.request()",
+            wait_ms + 15_000,
+        )
+        .await;
+        match answer {
+            Ok(answer) => Ok(answer.as_bool().unwrap_or(false)),
+            Err(_) if wait_ms > 0 => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Awaits a promise, or gives up on it after `timeout_ms`.
     pub async fn await_promise(
         promise: js_sys::Promise,

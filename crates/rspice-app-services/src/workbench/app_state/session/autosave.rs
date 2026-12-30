@@ -384,13 +384,11 @@ fn start_writing(
             saved_generation(parts.platform),
         )?
         .superseding(parts.platform.project_autosave.written.clone());
+        let runs_key = parts.platform.tab_session.runs_key();
         return Ok(spawn_task_into(ctx, async move {
             let gives_way: &dyn DurableRecords = &*records.session;
             capture
-                .publish(
-                    &*records.checkpoints,
-                    Some((gives_way, browser_session::RUNS_KEY)),
-                )
+                .publish(&*records.checkpoints, Some((gives_way, &runs_key)))
                 .await
                 .map(|written| AutosaveWritten {
                     summary: written.summary,

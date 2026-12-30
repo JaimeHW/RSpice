@@ -16,6 +16,8 @@
 //! from them. When the project's autosave holds the work as the session
 //! leaves it, the session names that record instead of encoding the project
 //! again, as it names its runs record.
+//!
+//! Each tab keeps a session of its own ([`tabs`]).
 
 use egui::Context;
 
@@ -27,22 +29,10 @@ use crate::workbench::lifecycle::durable_records::{self, DurableRecords, Record,
 use crate::workbench::lifecycle::project_lifecycle::{PlatformState, WorkingStamp};
 use rspice_app_state::workbench::app_state::model::Model;
 
-/// The record that holds the session's runs.
-pub const RUNS_KEY: &str = "runs";
-/// The local-storage key, beside the session's, naming the runs record the
-/// session was kept with.
-pub const RUNS_RECORD_KEY: &str = "rspice.session.runs";
-
-/// The local-storage key, beside the session's, of the open project's part
-/// of the session: its working content, written only when it changed.
-pub const PROJECT_PART_KEY: &str = "rspice.session.project";
-/// The local-storage key, beside the session's, naming the autosave record
-/// that holds the session's project as the session left it. The project
-/// part beside it, if any, is older.
-pub const PROJECT_AUTOSAVE_KEY: &str = "rspice.session.autosave";
+pub mod tabs;
 
 /// What local storage holds of the session, as this page last kept it.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct KeptParts {
     /// The layout and selections around the project, as written.
     pub shell: Option<String>,
@@ -88,10 +78,10 @@ struct StoredRuns {
     results: ProjectSimulationResults,
 }
 
-/// Read the runs record. A store that cannot be read keeps none, said in
-/// the log.
-pub async fn read_runs(records: &dyn DurableRecords) -> Option<String> {
-    match records.get(RUNS_KEY).await {
+/// Read the runs record kept under `key`. A store that cannot be read keeps
+/// none, said in the log.
+pub async fn read_runs(records: &dyn DurableRecords, key: &str) -> Option<String> {
+    match records.get(key).await {
         Ok(record) => record.and_then(Record::into_text),
         Err(error) => {
             log::warn!("the stored runs could not be read: {error}");
@@ -185,26 +175,27 @@ pub enum RunsWritten {
     Failed(String),
 }
 
-/// Write the runs record, or remove it when `runs` is `None`.
+/// Write the runs record under `key`, or remove it when `runs` is `None`.
 async fn write_runs(
     records: &dyn DurableRecords,
+    key: &str,
     generation: u64,
     runs: Option<String>,
 ) -> RunsWritten {
     let Some(runs) = runs else {
-        return match records.delete(RUNS_KEY).await {
+        return match records.delete(key).await {
             Ok(()) => RunsWritten::Removed,
             Err(error) => RunsWritten::Failed(error.to_string()),
         };
     };
     let refused = match records
-        .put(RUNS_KEY, Record::Text(runs_record(generation, &runs)))
+        .put(key, Record::Text(runs_record(generation, &runs)))
         .await
     {
         Ok(()) => return RunsWritten::Kept,
         Err(refused) => refused,
     };
-    let removed = records.delete(RUNS_KEY).await;
+    let removed = records.delete(key).await;
     match (refused, removed) {
         (RecordError::Full, Ok(())) => RunsWritten::Refused,
         (refused, Ok(())) => RunsWritten::Failed(refused.to_string()),
@@ -258,13 +249,14 @@ pub fn keep_runs(model: &Model, platform: &mut PlatformState, ctx: Option<&Conte
     kept.history = Some(history.clone());
     kept.record = results.is_some().then_some(generation);
     kept.writing = true;
+    let key = platform.tab_session.runs_key();
     durable_records::spawn_task(ctx, async move {
         let runs = results.and_then(|results| {
             rspice_formats::project_results::saving_file(|| serde_json::to_string(&results))
                 .inspect_err(|error| log::warn!("the session's runs could not be encoded: {error}"))
                 .ok()
         });
-        let written = write_runs(&*records.session, generation, runs).await;
+        let written = write_runs(&*records.session, &key, generation, runs).await;
         FINISHED.with(|finished| {
             finished.borrow_mut().push(FinishedRuns {
                 written,
@@ -359,6 +351,8 @@ mod tests {
     use super::*;
     use crate::workbench::lifecycle::durable_records::{MemoryOrigin, block_on};
 
+    const RUNS: &str = "runs.tab";
+
     fn results() -> String {
         serde_json::to_string(&ProjectSimulationResults::default()).expect("results encode")
     }
@@ -370,10 +364,10 @@ mod tests {
         let origin = MemoryOrigin::new(None);
         let records = origin.store();
         assert_eq!(
-            block_on(write_runs(&*records, 7, Some(results()))),
+            block_on(write_runs(&*records, RUNS, 7, Some(results()))),
             RunsWritten::Kept
         );
-        let stored = block_on(read_runs(&*records));
+        let stored = block_on(read_runs(&*records, RUNS));
 
         let mut kept = KeptRuns::default();
         let restored = restore_runs(Some(7), stored.as_deref(), &mut kept);
@@ -399,11 +393,11 @@ mod tests {
     fn runs_the_store_refuses_leave_none_kept() {
         let origin = MemoryOrigin::new(None);
         let records = origin.store();
-        block_on(write_runs(&*records, 1, Some(results())));
+        block_on(write_runs(&*records, RUNS, 1, Some(results())));
         origin.set_quota(Some(origin.used() + 16));
-        let written = block_on(write_runs(&*records, 2, Some("x".repeat(1_000))));
+        let written = block_on(write_runs(&*records, RUNS, 2, Some("x".repeat(1_000))));
         assert_eq!(written, RunsWritten::Refused);
-        assert_eq!(block_on(read_runs(&*records)), None);
+        assert_eq!(block_on(read_runs(&*records, RUNS)), None);
     }
 
     #[test]

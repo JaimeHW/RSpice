@@ -28,6 +28,9 @@ pub struct PlatformState {
     /// What the last save of the session kept. Like `autosave_failing`, it
     /// makes a refusal said when it starts, not at every save. Transient.
     pub session_kept: crate::services::session::SessionKept,
+    /// The session this browser tab keeps, and the keys it is kept under.
+    /// Transient.
+    pub tab_session: crate::workbench::app_state::session::browser_session::tabs::TabSession,
     /// The runs the browser keeps for the session, written only when they
     /// changed. Transient.
     pub session_runs: crate::workbench::app_state::session::browser_session::KeptRuns,
@@ -116,6 +119,7 @@ impl Default for PlatformState {
             autosave_minutes: 5,
             autosave_failing: false,
             session_kept: Default::default(),
+            tab_session: Default::default(),
             session_runs: Default::default(),
             session_parts: Box::default(),
             recovery_catalog: Default::default(),

@@ -3,9 +3,11 @@
 //! The initial [`AppState`], and the default model library and analysis
 //! viewers behind it; and the state a launch starts from.
 
+use super::session_store::tab_at_start;
 use crate::workbench::app_state::AppState;
 use rspice_app_results::workbench::app_state::session::calculator::CalculatorPanel;
 use rspice_app_results::workbench::app_state::viewer_capabilities::AnalysisWorkspaceState;
+use rspice_app_services::workbench::lifecycle::durable_records;
 use rspice_app_settings::workbench::app_state::session::preferences_file::PreferencesStore;
 use rspice_app_state::diagnostics::{LogSeverity, LogSource};
 
@@ -54,11 +56,14 @@ impl AppState {
         storage: Option<&dyn eframe::Storage>,
         store: Option<PreferencesStore>,
     ) -> Self {
-        Self::start_from(
-            storage.and_then(Self::restore_eframe_session),
-            storage,
-            store,
-        )
+        let restored = storage.and_then(|storage| {
+            if durable_records::browser_records().is_some() {
+                Self::restore_tab_session(storage, &tab_at_start())
+            } else {
+                Self::restore_eframe_session(storage)
+            }
+        });
+        Self::start_from(restored, storage, store)
     }
 
     fn start_from(
@@ -70,7 +75,8 @@ impl AppState {
         let mut state = restored.unwrap_or_default();
         // The browser keeps the session's runs apart from it, in its durable
         // records.
-        if rspice_app_services::workbench::lifecycle::durable_records::browser_records().is_some() {
+        if durable_records::browser_records().is_some() {
+            state.platform.tab_session = tab_at_start();
             state.restore_browser_project(storage);
             state.restore_browser_runs(storage);
         }

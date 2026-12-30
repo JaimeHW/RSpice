@@ -620,13 +620,20 @@ impl AppState {
     /// as it is, the name of that record in its place; and the layout and
     /// selections around it. A session kept with nothing changed writes
     /// nothing.
+    ///
+    /// It is kept under the keys of this tab, and the list of stored sessions
+    /// says when.
     pub(crate) fn keep_browser_session(&mut self, storage: &mut dyn eframe::Storage) {
-        use rspice_app_services::workbench::app_state::session::browser_session;
+        use rspice_app_services::workbench::app_state::session::browser_session::{
+            self,
+            tabs::{SESSIONS_KEY, StoredSessions},
+        };
         if rspice_app_services::workbench::lifecycle::durable_records::browser_records().is_none() {
             return;
         }
         autosave::write_now(self, None);
         browser_session::keep_runs(&self.model, &mut self.platform, None);
+        let before = self.platform.session_parts.clone();
         let kept = if self.state_safe_mode_session_snapshot().is_some() {
             self.keep_whole_session(storage)
         } else {
@@ -639,24 +646,32 @@ impl AppState {
         };
         let record = self.platform.session_runs.record;
         if kept && self.platform.session_parts.runs_record != Some(record) {
+            let key = self.platform.tab_session.runs_record_key();
             match record {
-                Some(record) => {
-                    storage.set_string(browser_session::RUNS_RECORD_KEY, record.to_string());
-                }
-                None => storage.remove_string(browser_session::RUNS_RECORD_KEY),
+                Some(record) => storage.set_string(&key, record.to_string()),
+                None => storage.remove_string(&key),
             }
             self.platform.session_parts.runs_record = Some(record);
+        }
+        if kept && self.platform.session_parts != before {
+            let stored = storage.get_string(SESSIONS_KEY);
+            let mut sessions = StoredSessions::read(stored.as_deref());
+            sessions.keep(
+                &self.platform.tab_session,
+                rspice_app_state::time_compat::unix_epoch().as_secs(),
+            );
+            storage.set_string(SESSIONS_KEY, sessions.text());
         }
         browser_session::session_written(&mut self.model, &mut self.platform, kept);
     }
 
     /// Safe mode keeps the session it replaced, whole, in place of the parts.
     fn keep_whole_session(&mut self, storage: &mut dyn eframe::Storage) -> Option<bool> {
-        use rspice_app_services::workbench::app_state::session::browser_session;
-        let kept = kept_in(storage, eframe::APP_KEY, encoded(&WithoutRuns(self))?);
+        let tab = self.platform.tab_session.clone();
+        let kept = kept_in(storage, &tab.shell_key(), encoded(&WithoutRuns(self))?);
         if kept {
-            storage.remove_string(browser_session::PROJECT_PART_KEY);
-            storage.remove_string(browser_session::PROJECT_AUTOSAVE_KEY);
+            storage.remove_string(&tab.project_key());
+            storage.remove_string(&tab.autosave_key());
             *self.platform.session_parts = Default::default();
         }
         Some(kept)
@@ -666,9 +681,8 @@ impl AppState {
     /// them. The project goes first: a part refused for want of room leaves
     /// the session as it was kept before.
     fn keep_session_parts(&mut self, storage: &mut dyn eframe::Storage) -> Option<bool> {
-        use rspice_app_services::workbench::app_state::session::browser_session::{
-            KeptProject, PROJECT_AUTOSAVE_KEY, PROJECT_PART_KEY,
-        };
+        use rspice_app_services::workbench::app_state::session::browser_session::KeptProject;
+        let tab = self.platform.tab_session.clone();
         let stamp = project_lifecycle::working_stamp(self);
         let holding = self
             .platform
@@ -687,7 +701,7 @@ impl AppState {
             let named = holding.filter(|_| parts.project_part_of.as_ref() == Some(&project_id));
             let kept = match named {
                 Some(record) => {
-                    if !kept_in(storage, PROJECT_AUTOSAVE_KEY, record.clone()) {
+                    if !kept_in(storage, &tab.autosave_key(), record.clone()) {
                         return Some(false);
                     }
                     KeptProject {
@@ -697,10 +711,10 @@ impl AppState {
                 }
                 None => {
                     let project = encoded(&PartOfSession(self, SessionPart::Project))?;
-                    if !kept_in(storage, PROJECT_PART_KEY, project) {
+                    if !kept_in(storage, &tab.project_key(), project) {
                         return Some(false);
                     }
-                    storage.remove_string(PROJECT_AUTOSAVE_KEY);
+                    storage.remove_string(&tab.autosave_key());
                     self.platform.session_parts.project_part_of = Some(project_id);
                     KeptProject {
                         stamp,
@@ -712,7 +726,7 @@ impl AppState {
         }
         let shell = encoded(&PartOfSession(self, SessionPart::Shell))?;
         if self.platform.session_parts.shell.as_ref() != Some(&shell) {
-            if !kept_in(storage, eframe::APP_KEY, shell.clone()) {
+            if !kept_in(storage, &tab.shell_key(), shell.clone()) {
                 return Some(false);
             }
             self.platform.session_parts.shell = Some(shell);
