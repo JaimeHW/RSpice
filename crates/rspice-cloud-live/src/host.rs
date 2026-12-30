@@ -593,6 +593,10 @@ impl Host {
                 ..
             }) if *editor != ask.seat => Refusal::Busy { editor: *editor },
             Some(_) if self.in_hand.as_ref() == Some(&ask.document) => {
+                // Whoever comes back asks again, and is answered once.
+                self.waiting.retain(|earlier| {
+                    (earlier.seat, &earlier.document) != (ask.seat, &ask.document)
+                });
                 self.waiting.push(ask);
                 return;
             }

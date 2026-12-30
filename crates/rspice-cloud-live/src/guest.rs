@@ -239,9 +239,15 @@ impl Guest {
         self.room.send(LiveFrameClass::Request, None, request, &[]);
     }
 
-    /// Ask for the right to edit a sheet.
+    /// Ask for the right to edit a sheet, or keep it while the last strokes
+    /// are still on their way.
     pub fn edit(&mut self, name: &str) {
-        if self.mine.contains_key(name) {
+        if let Some(mine) = self.mine.get_mut(name) {
+            if mem::take(&mut mine.done) && mine.given {
+                self.tell(GuestEvent::MayEdit {
+                    document: name.to_owned(),
+                });
+            }
             return;
         }
         if !self.is_current(name) {

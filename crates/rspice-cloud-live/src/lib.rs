@@ -13,6 +13,8 @@
 mod guest;
 mod host;
 mod message;
+#[cfg(test)]
+mod right_to_edit_tests;
 mod room;
 mod transfer;
 

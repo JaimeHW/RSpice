@@ -1,6 +1,6 @@
 {
   "source_repository": "JaimeHW/RSpice-Cloud",
-  "source_sha": "202b0732fe9eaa74e357e57973e274f8144627b6",
+  "source_sha": "ef1312a7c32e2499822b163d0f60481385cbd90b",
   "crates": [
     "rspice-cloud-domain",
     "rspice-cloud-contract",
@@ -8,7 +8,7 @@
     "rspice-cloud-live"
   ],
   "files": {
-    "crates/rspice-cloud-client/Cargo.toml": "fc4143722053367c2f3e08a4a43878325bcfdddb9f293682fd3a9ea5bd2d86f7",
+    "crates/rspice-cloud-client/Cargo.toml": "8566223dd6996956019bc4af3c8f64dd3e8986f19d8a9a607ac73306e84cab59",
     "crates/rspice-cloud-client/README.md": "0aba07c0b162866f12ab25d1ace534aff8983dd35792ef92f5a636fe5f493806",
     "crates/rspice-cloud-client/src/artifacts.rs": "e3b685544cd2abc1e655008f7fb1d1aa888ea8bb1850db11db5d41de75fbe595",
     "crates/rspice-cloud-client/src/auth.rs": "3c62b57e9ce880f879655db7d30618a3348f7b7aca0e2109e47e16e38df128ee",
@@ -29,23 +29,24 @@
     "crates/rspice-cloud-client/src/validation.rs": "5b359f22b5aae913093e5d80eb331d60106dfcb409d4f94d89320525a61659fe",
     "crates/rspice-cloud-client/src/wasm_transfer.rs": "c6774b0426af5b5c61155cafdc133f4125d4b0b8b9419091b2d147ec806c9d5d",
     "crates/rspice-cloud-client/src/wasm_transport.rs": "1ad312306f054d66433d7e16fbd34c19be8659c410e0b628744e62cc0613f549",
-    "crates/rspice-cloud-contract/Cargo.toml": "c46636959616fefe5d1ac2ec2cbccc051b64ab20786144adf213a96657fda821",
+    "crates/rspice-cloud-contract/Cargo.toml": "a1c195aebe618e9955e59b300d5fe44c00708799b9d90fdd1e22792fb39d0af8",
     "crates/rspice-cloud-contract/README.md": "0e573b0a53061d3547e1d1f23a298ce96d0d24fa6c68917749567d151f63adf5",
     "crates/rspice-cloud-contract/src/lib.rs": "5c00bb07d5857917e4195d3a88fa1508ddcb0445e150a785fb88b5d1c79097ff",
     "crates/rspice-cloud-contract/src/live.rs": "05116df42d5bd290e044275fefabfd74dd45e1d4ca0ee65763335753b7785231",
-    "crates/rspice-cloud-domain/Cargo.toml": "08a654013d077d2514a9f26a2a30f1e7d2fcd864816f0d4607142da4e8dcdbb8",
+    "crates/rspice-cloud-domain/Cargo.toml": "cc4245ee7dba18db22dc22b12876c90c7688df3e6e33110b32a3532b857d02eb",
     "crates/rspice-cloud-domain/README.md": "3e6caf20d256d43e30010bccf8cfc3274b4261817132ea73bdfce9d23dbb8207",
     "crates/rspice-cloud-domain/src/execution.rs": "4142dfb992410f41af523524610b032d635ce22078908115997f33d1b02ee579",
     "crates/rspice-cloud-domain/src/lib.rs": "953d45e90c32f7070afaa047e3e9dbde825f97c92962a5abf377df2602d3c6fe",
     "crates/rspice-cloud-domain/src/policy.rs": "c5ac38cf15c515c0d3ca1773538fb90719df3d0eb80d47bd5124473933b680fb",
     "crates/rspice-cloud-domain/src/revision.rs": "df8ac9a9b8c9080a80db44a34374adbaed6bf3d1cd34a205c70f84c88d5fede7",
     "crates/rspice-cloud-domain/src/simulation.rs": "88eac156a31b600faa69598d6c660b79966e3e02d5e1df4c083935e4c4c84971",
-    "crates/rspice-cloud-live/Cargo.toml": "4420644617b6f72b8c0f7b71cfb6ed78f9342673d228fbb52f38c92b7bb9dbbf",
+    "crates/rspice-cloud-live/Cargo.toml": "73f9ffb885de6e1c36070954a0f1279c6f5498bc07d94f5dbc93ddb2732a55e0",
     "crates/rspice-cloud-live/README.md": "99b0e12f527d4e33e0ae1135893eda97a0ad54c86c1f15f14a071ca4386446aa",
-    "crates/rspice-cloud-live/src/guest.rs": "db183b1aced714869c5d4e454b054e7c153fe4ee18248dd3190cead1fda2ed57",
-    "crates/rspice-cloud-live/src/host.rs": "b35b25476bed0b3a0776208441fa026a01c08c6da5cb21c330cc321150bee147",
-    "crates/rspice-cloud-live/src/lib.rs": "d373b6f8d9a3686c5d7105868c8efb558c50d833cc5698f7fe8cc929650559df",
+    "crates/rspice-cloud-live/src/guest.rs": "334c6675019a16faaa1d89c0f69249ea5ac782fb113ee90b0462a122ca44ee93",
+    "crates/rspice-cloud-live/src/host.rs": "fb413b9b1ac96b6b382cd195b924fb9ea858c0dd14990d2cccffa35f737c9358",
+    "crates/rspice-cloud-live/src/lib.rs": "48d25d136ecba9b6d4248c64a537ee0f13b5cba9d15b9ec1f80c175c779a2e70",
     "crates/rspice-cloud-live/src/message.rs": "5bfefe67e8ae7f064a2feac2c205b7eff5126c62245e822725de5dd4d84e10b3",
+    "crates/rspice-cloud-live/src/right_to_edit_tests.rs": "bd886b1748085e4d80ad66d6f826bcbc39f16c21a199cec6d6e16e57ab671b99",
     "crates/rspice-cloud-live/src/room.rs": "84db2d8a6d98f4c5c6e1c194c1a348bbb1d1fa69a392162a81933ff99993b39e",
     "crates/rspice-cloud-live/src/transfer.rs": "862ce2aee1ae37503703182835592812327b71b96f9625847aa6e724d5b5e974"
   }
