@@ -254,6 +254,49 @@ fn a_power_mosfet_subcircuit_is_measured_as_a_mosfet() {
     );
 }
 
+/// A fit measures a transistor at the size its curves are drawn at, so the
+/// two agree about it.
+#[test]
+fn a_fit_measures_a_transistor_at_the_size_its_curves_have() {
+    let ctx = egui::Context::default();
+    let reads = RunReads::default();
+    let mut state = ModelCurvesState::default();
+    for (card, micrometres) in [
+        (
+            ".model M NMOS(LEVEL=1 LMIN=2u LMAX=4u WMIN=3u WMAX=9u)",
+            Some((3.0, 2.0)),
+        ),
+        (".model M NMOS(LEVEL=1 W=20u L=5u)", Some((20.0, 5.0))),
+        (".model M NMOS(LEVEL=14)", Some((5.0, 5.0))),
+        (".model M VDMOS(VTO=3 KP=5)", None),
+        (".model M D(IS=1n)", None),
+    ] {
+        let part = TextPart {
+            edited: EditedText {
+                library: None,
+                part_id: "M",
+                kind: LibraryPartKind::Model,
+                site: None,
+                saved: "",
+                text: card,
+            },
+            fitting: false,
+            datasheet: &[],
+        };
+        let drawn = part.subject(&ctx, &reads, &mut state);
+        let drawn = drawn.expect("it is read").expect("it has a bench");
+        let fitted = part.curve_model(&reads, &state).expect("it has a bench");
+        let rounded = |metres: f64| (metres * 1e12).round() / 1e6;
+        let size = drawn.size;
+        let size = size.map(|size| (rounded(size.width), rounded(size.length)));
+        assert_eq!(size, micrometres, "{card}");
+        let placed = &drawn.model.instance_parameters;
+        assert_eq!(placed.is_empty(), size.is_none(), "{card}");
+        assert_eq!(&fitted.instance_parameters, placed, "{card}");
+        state = ModelCurvesState::default();
+    }
+}
+
 /// A foundry's diode: each corner reads the section of the same file that
 /// holds the card, and the card reads a switch it does not set.
 const KIT: &str = ".lib typical\n.lib 'kit.lib' diode_t\n.param dscale=1\n.endl typical\n\

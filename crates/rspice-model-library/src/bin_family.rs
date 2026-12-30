@@ -163,6 +163,14 @@ impl<'a> BindableModel<'a> {
             Self::Family(family) => &family.bins,
         }
     }
+
+    /// Whether one of its cards is for an instance of this geometry, by the
+    /// test circuit construction applies at its tolerance.
+    #[must_use]
+    pub fn holds(&self, length: Option<f64>, width: Option<f64>, nfin: Option<f64>) -> bool {
+        let mut cards = self.cards().iter();
+        cards.any(|card| bin_geometry(card).contains(length, width, nfin))
+    }
 }
 
 /// A bin card's window as the engine reads it.

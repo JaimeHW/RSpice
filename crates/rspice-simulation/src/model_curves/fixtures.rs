@@ -8,6 +8,8 @@
 use std::collections::HashMap;
 use std::f64::consts::PI;
 
+use rspice_model_library::model_bin_family;
+
 use super::deck::{instance, number};
 use super::solve::Solved;
 use super::{
@@ -237,8 +239,9 @@ pub(super) struct CardFacts {
 }
 
 impl CardFacts {
-    /// Read the card `model` names out of its text. A text the parser
-    /// refuses states nothing; the run that follows reports the refusal.
+    /// Read the card `model` names out of its text, of a transistor written
+    /// as size bins the first. A text the parser refuses states nothing; the
+    /// run that follows reports the refusal.
     pub(super) fn read(
         model: &CurveModel,
         text: &str,
@@ -257,10 +260,12 @@ impl CardFacts {
         ) else {
             return Self::default();
         };
-        let Some(card) = netlist
-            .models
-            .iter()
-            .find(|card| card.name.eq_ignore_ascii_case(&model.name))
+        let mut cards = netlist.models.iter();
+        let named = |name: &str| name.eq_ignore_ascii_case(&model.name);
+        let Some(card) = cards
+            .clone()
+            .find(|card| named(&card.name))
+            .or_else(|| cards.find(|card| model_bin_family(&card.name).is_some_and(named)))
         else {
             return Self::default();
         };

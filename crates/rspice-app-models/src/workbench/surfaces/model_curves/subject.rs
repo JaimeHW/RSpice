@@ -14,6 +14,7 @@ use rspice_simulation::model_curves::{
     Polarity, Terminal,
 };
 
+use super::size::is_sized;
 use crate::state::model_library::{
     DeviceModel, LibraryPartKind, ModelLevel, ModelLibrary, ModelSubcircuitInterface, ModelType,
 };
@@ -43,9 +44,11 @@ impl NoBench {
 /// run looks a name up in, with the sections it reads of each at its
 /// nominal point. A part's curves read the same, so they measure it with
 /// the parameters, cards and subcircuits the rest of the project gives it.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct RunReads<'a> {
     libraries: Vec<(&'a ModelLibrary, Vec<String>)>,
+    /// The session, whose design says what size its transistors have.
+    pub(super) model: Option<&'a Model>,
 }
 
 impl<'a> RunReads<'a> {
@@ -67,6 +70,7 @@ impl<'a> RunReads<'a> {
                     (library, sections)
                 })
                 .collect(),
+            model: Some(model),
         }
     }
 
@@ -185,6 +189,19 @@ pub fn curve_model_of_part(
             instance_parameters: String::new(),
         },
     ))
+}
+
+/// The card of `part_id`, where its curves are those of one size.
+pub(super) fn sized_card<'a>(
+    reads: &RunReads<'_>,
+    library: &'a ModelLibrary,
+    part_id: &str,
+    kind: LibraryPartKind,
+) -> Option<&'a DeviceModel> {
+    (kind == LibraryPartKind::Model)
+        .then(|| card_of(library, part_id, &reads.run_of(library)))?
+        .map(|(card, _)| card)
+        .filter(|card| is_sized(card))
 }
 
 /// The card `part_id` names, and the sections of its file a deck reads it
@@ -566,6 +583,16 @@ pub fn curve_model_of_text(
             instance_parameters: String::new(),
         },
     ))
+}
+
+/// The card `edited.text` writes, where its curves are those of one size.
+pub(super) fn sized_card_of_text(edited: &EditedText<'_>) -> Option<DeviceModel> {
+    if edited.kind != LibraryPartKind::Model {
+        return None;
+    }
+    let read = rspice_core::library::LibParser::new("/").parse_string(edited.text);
+    let card = read.top_level_models.first()?;
+    Some(DeviceModel::from_parsed(card, Path::new("model.lib"), None)).filter(is_sized)
 }
 
 /// The name the text being edited gives its part, and the device it is, a

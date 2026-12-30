@@ -15,6 +15,7 @@
 
 pub(crate) mod fitting;
 pub(super) mod panes;
+mod size;
 mod solving;
 pub(super) mod strip;
 mod subject;
@@ -27,7 +28,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use egui::{Align, Layout, RichText, Ui, vec2};
-use rspice_model_library::DatasheetCurve;
+use rspice_model_library::{BindableModel, DatasheetCurve};
 use rspice_simulation::model_curves::{
     Biases, CurveDevice, CurveKey, CurveModel, CurveRequest, CurveRunError, CurveSet,
     DatasheetBiases, DatasheetPoints, Fixture,
@@ -39,6 +40,8 @@ use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::{Button, IconButton, busy_mark, narrow_select, select_value_width};
 
+pub use size::DeviceSize;
+use size::{GivenSize, InDesign, family_of};
 use solving::Solving;
 pub use subject::{EditedText, NoBench, RunReads, curve_model_of_part};
 
@@ -50,6 +53,8 @@ pub struct CurveSubject {
     /// Which part it is, the same while its text is edited.
     part: u64,
     model: Arc<CurveModel>,
+    /// The size a transistor's curves are those of.
+    size: Option<DeviceSize>,
     digest: [u8; 32],
     original: Option<(Arc<CurveModel>, [u8; 32])>,
     datasheet: Arc<[DatasheetPoints]>,
@@ -63,9 +68,16 @@ impl CurveSubject {
             part,
             digest: model.digest(),
             model: Arc::new(model),
+            size: None,
             original: None,
             datasheet: Arc::default(),
         }
+    }
+
+    /// The model, whose instance has the size `size`.
+    fn at_size(mut self, size: Option<DeviceSize>) -> Self {
+        self.size = size;
+        self
     }
 
     /// The model with `datasheet` laid over the curves each of its curves
@@ -88,6 +100,14 @@ impl CurveSubject {
             .then(|| (Arc::new(original), digest));
         self
     }
+}
+
+/// `model`, its instance `size` large.
+fn sized(mut model: CurveModel, size: Option<DeviceSize>) -> CurveModel {
+    if let Some(size) = size {
+        model.instance_parameters = size.on_instance();
+    }
+    model
 }
 
 /// What a bench drew of a model, or why it drew nothing.
@@ -145,6 +165,8 @@ pub struct ModelCurvesState {
     /// The part as a fit under way last left it, drawn in place of the text
     /// while the page still reads the text.
     fitted: Option<ReadPart>,
+    /// The size the design gives the transistor last shown.
+    in_design: Option<InDesign>,
     /// The text the reader typed last, which `part` does not read yet, and
     /// when they typed it.
     typed: Option<(u64, f64)>,
@@ -197,6 +219,28 @@ impl ModelCurvesState {
         if let Some(Ok(subject)) = self.part.as_ref().map(|part| &part.subject) {
             self.chosen.remove(&(subject.part, fixture));
         }
+    }
+
+    /// The size the design gives the transistor `part`, as it was last
+    /// looked up.
+    fn given(&self, part: u64) -> Option<GivenSize> {
+        let held = self.in_design.as_ref().filter(|held| held.part == part);
+        held.and_then(|held| held.given)
+    }
+
+    /// The size the design `reads` belong to gives the transistor `part` of
+    /// `library`, which it runs as `runs`.
+    fn look_up<'a>(
+        &mut self,
+        part: u64,
+        reads: &RunReads<'_>,
+        library: &ModelLibrary,
+        runs: impl FnOnce() -> Option<BindableModel<'a>>,
+    ) -> Option<GivenSize> {
+        let model = reads.model?;
+        let held = self.in_design.take();
+        let looked_up = InDesign::looked_up(held, part, model, &library.name, runs);
+        self.in_design.insert(looked_up).given
     }
 
     /// The answer last drawn for the part `part` on `fixture`.
@@ -345,6 +389,15 @@ pub fn show_part_curves(
     state: &mut ModelCurvesState,
 ) {
     let part = part_identity(Some(library), part_id, kind);
+    // The page shows a transistor written as size bins as one part, so its
+    // curves are those of the bin its size falls in.
+    let family = (kind == LibraryPartKind::Model)
+        .then(|| family_of(library, part_id))
+        .flatten();
+    let card = || subject::sized_card(reads, library, part_id, kind);
+    let given = state.look_up(part, reads, library, || {
+        family.clone().or_else(|| card().map(BindableModel::Card))
+    });
     let key = {
         let mut hasher = DefaultHasher::new();
         part.hash(&mut hasher);
@@ -352,13 +405,21 @@ pub fn show_part_curves(
         library.source_contents.len().hash(&mut hasher);
         datasheet.hash(&mut hasher);
         reads.hash_into(&mut hasher);
+        given.map(GivenSize::bits).hash(&mut hasher);
         hasher.finish()
     };
     // Text no reader types reads as it stands.
     state.typed = None;
     if (state.part.as_ref()).is_none_or(|held| (held.beside, held.text) != (key, 0)) {
-        let subject = curve_model_of_part(reads, library, part_id, kind)
-            .map(|model| CurveSubject::new(part, model).with_datasheet(datasheet));
+        let size = card().map(|card| DeviceSize::at_first(card, given));
+        let subject = curve_model_of_part(reads, library, part_id, kind).map(|mut model| {
+            if let (Some(family), Some(_)) = (&family, size) {
+                family.name().clone_into(&mut model.name);
+            }
+            CurveSubject::new(part, sized(model, size))
+                .at_size(size)
+                .with_datasheet(datasheet)
+        });
         state.part = Some(ReadPart {
             beside: key,
             text: 0,
@@ -411,9 +472,28 @@ pub struct TextPart<'a> {
 
 impl TextPart<'_> {
     /// The model as the text writes it, among what a run of the open test
-    /// `reads`: what a fit of its parameters measures.
-    pub fn curve_model(&self, reads: &RunReads<'_>) -> Result<CurveModel, NoBench> {
-        subject::curve_model_of_text(reads, self.edited)
+    /// `reads`, at the size `state` last drew it: what a fit of its
+    /// parameters measures.
+    pub fn curve_model(
+        &self,
+        reads: &RunReads<'_>,
+        state: &ModelCurvesState,
+    ) -> Result<CurveModel, NoBench> {
+        let EditedText {
+            library,
+            part_id,
+            kind,
+            ..
+        } = self.edited;
+        let size = self.size(state.given(part_identity(library, part_id, kind)));
+        subject::curve_model_of_text(reads, self.edited).map(|model| sized(model, size))
+    }
+
+    /// The size the part's curves are those of, where the design gives it
+    /// `given`.
+    fn size(&self, given: Option<GivenSize>) -> Option<DeviceSize> {
+        let card = subject::sized_card_of_text(&self.edited)?;
+        Some(DeviceSize::at_first(&card, given))
     }
 
     /// Whether the part's curves are missing because its file no longer
@@ -480,6 +560,11 @@ impl TextPart<'_> {
             text,
         } = self.edited;
         let part = part_identity(library, part_id, kind);
+        let given = library.and_then(|library| {
+            state.look_up(part, reads, library, || {
+                subject::sized_card(reads, library, part_id, kind).map(BindableModel::Card)
+            })
+        });
         let beside = {
             let mut hasher = DefaultHasher::new();
             part.hash(&mut hasher);
@@ -487,6 +572,7 @@ impl TextPart<'_> {
             saved.hash(&mut hasher);
             self.datasheet.hash(&mut hasher);
             reads.hash_into(&mut hasher);
+            given.map(GivenSize::bits).hash(&mut hasher);
             hasher.finish()
         };
         let written = {
@@ -516,17 +602,18 @@ impl TextPart<'_> {
             }
         };
         let read = if stands { held } else { None }.unwrap_or_else(|| {
+            let size = self.size(given);
             let read = |text: &str| {
-                subject::curve_model_of_text(
-                    reads,
-                    EditedText {
-                        text,
-                        ..self.edited
-                    },
-                )
+                let edited = EditedText {
+                    text,
+                    ..self.edited
+                };
+                subject::curve_model_of_text(reads, edited).map(|model| sized(model, size))
             };
             let subject = read(text).map(|model| {
-                let subject = CurveSubject::new(part, model).with_datasheet(self.datasheet);
+                let subject = CurveSubject::new(part, model)
+                    .at_size(size)
+                    .with_datasheet(self.datasheet);
                 let changed = !saved.is_empty() && saved != text;
                 match changed.then(|| read(saved)) {
                     Some(Ok(original)) => subject.over(original),

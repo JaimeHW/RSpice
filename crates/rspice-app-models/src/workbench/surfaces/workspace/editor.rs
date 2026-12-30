@@ -1031,13 +1031,14 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalo
     }
     let fit_said = {
         let reads = RunReads::of(cx.model);
+        let shown = &cx.state.model_curves;
         let make = |text: &str| {
             TextPart {
                 edited: EditedText { text, ..drawn },
                 fitting: true,
                 datasheet: &[],
             }
-            .curve_model(&reads)
+            .curve_model(&reads, shown)
             .map_err(|none| none.why)
         };
         datasheet::follow_fit(ui.ctx(), edit, &fit_card, &make)

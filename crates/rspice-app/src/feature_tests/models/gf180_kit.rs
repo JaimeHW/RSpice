@@ -360,10 +360,11 @@ fn a_gf180mcu_parts_curves_read_what_a_run_reads_and_draw_what_the_run_draws() {
          .lib \"{kit}/sm141064.ngspice\" typical\n\
          VG g 0 DC 0\n\
          VD d 0 DC {drain}\n\
-         M1 d g 0 0 {}\n\
+         M1 d g 0 0 {} {}\n\
          .dc VG {from} {to} {}\n\
          .end\n",
         model.name,
+        model.instance_parameters,
         (to - from) / (points - 1) as f64,
     );
     let scratch = Scratch::new("transfer.cir", &deck);
