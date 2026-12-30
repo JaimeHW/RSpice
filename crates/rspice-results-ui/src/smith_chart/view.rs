@@ -71,10 +71,10 @@ impl SmithSource {
         match self {
             Self::Network => "This analysis kept no network coefficients",
             Self::Responses { retained: true } => {
-                "No traces yet — use + Response to pick a response, or + Trace to plot an expression such as V(in)/I(Vin)"
+                "No traces yet — use + Response to pick a response, or + Trace to plot an expression such as -V(in)/I(Vin)"
             }
             Self::Responses { retained: false } => {
-                "No traces yet — use + Trace to plot an expression such as V(in)/I(Vin)"
+                "No traces yet — use + Trace to plot an expression such as -V(in)/I(Vin)"
             }
         }
     }
@@ -295,7 +295,7 @@ fn expression_field(
         if Button::new(strip::EXPRESSION_ACTION_LABEL)
             .show(ui)
             .on_hover_text(
-                "Add a trace calculated from the run's signals, e.g. V(in)/I(Vin) read as Z",
+                "Add a trace calculated from the run's signals, e.g. -V(in)/I(Vin) read as Z",
             )
             .clicked()
         {
@@ -309,7 +309,7 @@ fn expression_field(
             .id_salt("rspice.results.smith.expression")
             .desired_width(140.0)
             .font(theme::field_mono())
-            .hint_text("V(in)/I(Vin)"),
+            .hint_text("-V(in)/I(Vin)"),
     );
     if text.is_empty() && !field.has_focus() && !field.lost_focus() {
         field.request_focus();
@@ -944,7 +944,7 @@ pub fn show(
     }
     if traces.is_empty() {
         let hint = if sheet.responses.is_empty() {
-            "Add a retained response, or a calculated trace such as V(in)/I(Vin)"
+            "Add a retained response, or a calculated trace such as -V(in)/I(Vin)"
         } else {
             "None of the listed responses evaluates on this analysis"
         };

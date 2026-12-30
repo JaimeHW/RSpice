@@ -78,7 +78,7 @@ pub struct SmithSheetState {
     pub reference_ohm: f64,
     /// The responses an AC or harmonic-balance sheet draws, in order, as
     /// calculator expressions. A retained trace name is the simplest one;
-    /// `V(in)/I(Vin)` is an input impedance.
+    /// `-V(in)/I(Vin)` is an input impedance.
     pub responses: Vec<String>,
     /// The expression field's text while it is open.
     pub expression_draft: Option<String>,
