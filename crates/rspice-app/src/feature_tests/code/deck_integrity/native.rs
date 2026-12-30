@@ -820,7 +820,9 @@ mod canonical {
         fs::rename(&moved, &path).unwrap();
         let blocked = deck_files::hold_next_file_task();
         start(&mut app);
-        let external = [old.as_slice(), b"\n"].concat();
+        let mut external: serde_json::Value = serde_json::from_slice(&old).unwrap();
+        external["workspace"]["project"]["name"] = "Renamed elsewhere".into();
+        let external = serde_json::to_vec(&external).unwrap();
         fs::write(&path, &external).unwrap();
         drop(blocked);
         assert!(matches!(land(&mut app), SaveContinuationEvent::Failed(..)));
