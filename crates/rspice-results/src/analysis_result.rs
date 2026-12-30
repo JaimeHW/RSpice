@@ -48,6 +48,9 @@ pub struct RunChecks {
     /// A transient's verdict on each rule of the plan's SOA limits, judged
     /// over its own solve, by device then parameter.
     pub soa: Vec<crate::soa_evidence::SoaEvaluationEvidence>,
+    /// The devices none of those limits applied to, by kind; `None` for an
+    /// analysis that carried no limits.
+    pub soa_unchecked: Option<Vec<crate::soa_evidence::SoaUnchecked>>,
 }
 
 /// How many expected outputs a vector file's report says were due after the
@@ -65,8 +68,8 @@ pub enum CheckVerdict {
     Passed,
     /// Nothing failed, and a `$warning` or a warning-level `.ASSERT`
     /// violation was reported, a vector file's expected outputs fell after
-    /// the stop time and were not checked, or an SOA rule came within its
-    /// warning margin.
+    /// the stop time and were not checked, an SOA rule came within its
+    /// warning margin, or the SOA limits applied to no device.
     Warned,
     /// A `$error` or `$fatal` was reported, a `$fatal` ended the run, an
     /// error-level `.ASSERT` was violated, an assertion could not be
@@ -81,6 +84,14 @@ impl RunChecks {
             && self.assertions.is_empty()
             && self.finish.is_none()
             && self.soa.is_empty()
+            && self.soa_unchecked.is_none()
+    }
+
+    /// Whether the analysis carried SOA limits and none of them applied to a
+    /// device of its circuit, so that it checked nothing.
+    #[must_use]
+    pub fn soa_checked_nothing(&self) -> bool {
+        self.soa_unchecked.is_some() && self.soa.is_empty()
     }
 
     /// Whether the checks left a message for the reader: a `$warning`,
@@ -153,6 +164,7 @@ impl RunChecks {
         hdl.chain(assertions)
             .chain(finish)
             .chain(soa)
+            .chain(self.soa_checked_nothing().then_some(CheckVerdict::Warned))
             .max()
             .unwrap_or(CheckVerdict::Passed)
     }

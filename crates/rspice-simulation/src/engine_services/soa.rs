@@ -14,6 +14,7 @@ use rspice_results::safety::{
     SoADefinition, SoAEvaluation, SoALimit, SoAParameter, SoaCurrentEnvelope, SoaLimitTrace,
     SoaVoltageBasis, evaluate_soa_limit,
 };
+use rspice_results::soa_evidence::{SoaDeviceKind, SoaUnchecked};
 use std::collections::HashMap;
 
 mod model_ratings;
@@ -176,13 +177,13 @@ pub(crate) fn run_soa_analysis_with_context(
     config.validate().map_err(ServiceRunError::Failure)?;
     let mut netlist = context.parse(netlist_text)?;
     let engine = rspice_core::engine::Engine::new(context.engine_config(&netlist));
-    let Some(mut watch) = SoaWatch::resolve(&netlist, config, context.limits, &engine, abort)?
-    else {
+    let mut watch = SoaWatch::resolve(&netlist, config, context.limits, &engine, abort)?;
+    if watch.checks_nothing() {
         return Err(ServiceRunError::Failure(
             "SOA analysis found no semiconductor device with an applicable enabled rule"
                 .to_string(),
         ));
-    };
+    }
     watch.observe(&mut netlist, config, abort)?;
 
     // The check reads every accepted sample, and its transient needs no
@@ -210,7 +211,6 @@ pub(crate) fn run_soa_analysis_with_context(
     })
 }
 
-/// What an SOA check keeps of the deck's own output selection.
 /// The devices one SOA check judges, resolved against the deck it reads.
 ///
 /// The check is resolved before its transient solves, adds what it reads to
@@ -227,14 +227,14 @@ pub(crate) struct SoaWatch {
 
 impl SoaWatch {
     /// Resolve `config`'s rules against the devices of `netlist`'s expanded
-    /// hierarchy. `None` when no device in it has a rule that applies.
+    /// hierarchy.
     pub(crate) fn resolve(
         netlist: &rspice_core::Netlist,
         config: &SoaRunConfig,
         limits: rspice_core::ResourceLimits,
         engine: &rspice_core::engine::Engine,
         abort: &dyn AbortSignal,
-    ) -> ServiceRunResult<Option<Self>> {
+    ) -> ServiceRunResult<Self> {
         // The solver evaluates the expanded hierarchy. Register and observe those
         // same concrete instances, including devices inside PDK subcircuits.
         let flattened = rspice_core::netlist::flatten_netlist_with_models_config_with_abort(
@@ -279,16 +279,71 @@ impl SoaWatch {
                 )));
             }
         }
-        if resolved.is_empty() {
-            return Ok(None);
-        }
-        Ok(Some(Self {
+        Ok(Self {
             elements: flattened.elements,
             resolved,
             layouts,
             current_probes: HashMap::new(),
             probe_signals: Vec::new(),
-        }))
+        })
+    }
+
+    /// Whether no device of the deck has a rule that applies, so that the
+    /// check reads nothing of the transient.
+    pub(crate) fn checks_nothing(&self) -> bool {
+        self.resolved.is_empty()
+    }
+
+    /// The devices of the selection no rule applies to, by kind: diodes and
+    /// transistors, and the instances of Verilog modules, which no rule can
+    /// judge. A module all but one of whose pins are on nets that `result`
+    /// solved as events carries no voltage to limit.
+    pub(crate) fn unchecked(
+        &self,
+        result: &TransientResult,
+        config: &SoaRunConfig,
+        ground: GroundPolicy,
+    ) -> Vec<SoaUnchecked> {
+        let checked: std::collections::HashSet<usize> =
+            self.resolved.iter().map(|(index, _)| *index).collect();
+        let events: std::collections::HashSet<String> = result
+            .node_names
+            .iter()
+            .zip(&result.event_only_nodes)
+            .filter(|(_, kind)| kind.is_some())
+            .map(|(name, _)| node_key(name))
+            .collect();
+        let selected =
+            !config.observation.devices.is_empty() || !config.observation.models.is_empty();
+        let mut by_kind = std::collections::BTreeMap::<SoaDeviceKind, Vec<String>>::new();
+        for (index, element) in self.elements.iter().enumerate() {
+            let kind = match &element.kind {
+                ElementKind::Subcircuit { subckt_name, .. } => {
+                    let carries_voltage = element
+                        .nodes
+                        .iter()
+                        .filter(|node| ground.is_ground(node) || !events.contains(&node_key(node)))
+                        .count()
+                        > 1;
+                    if selected || !carries_voltage {
+                        continue;
+                    }
+                    SoaDeviceKind::VerilogModule(subckt_name.clone())
+                }
+                _ if checked.contains(&index) || !config.observation.includes(element) => continue,
+                ElementKind::Diode { .. } => SoaDeviceKind::Diode,
+                ElementKind::Bjt { .. } => SoaDeviceKind::BipolarTransistor,
+                ElementKind::Mosfet { .. } => SoaDeviceKind::Mosfet,
+                ElementKind::Jfet { .. } => SoaDeviceKind::Jfet,
+                ElementKind::Mesfet { .. } => SoaDeviceKind::Mesfet,
+                _ => continue,
+            };
+            by_kind.entry(kind).or_default().push(element.name.clone());
+        }
+        by_kind
+            .into_iter()
+            .map(|(kind, devices)| SoaUnchecked { kind, devices })
+            .collect()
     }
 
     /// Add to `netlist` what the check reads: each checked device's terminal
@@ -370,7 +425,7 @@ impl SoaWatch {
     /// them, so the check holds the samples of one rule, however many devices
     /// it reads.
     pub(crate) fn evaluate(
-        self,
+        &self,
         result: &TransientResult,
         config: &SoaRunConfig,
         ground: GroundPolicy,

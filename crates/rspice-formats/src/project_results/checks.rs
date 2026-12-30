@@ -22,6 +22,10 @@ pub struct ProjectRunChecks {
     /// A transient's verdict on each rule of the plan's SOA limits.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub soa: Vec<rspice_results::soa_evidence::SoaEvaluationEvidence>,
+    /// The devices none of those limits applied to; absent for an analysis
+    /// that carried no limits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub soa_unchecked: Option<Vec<rspice_results::soa_evidence::SoaUnchecked>>,
 }
 
 /// One `.ASSERT` report for one checked instance.
@@ -92,6 +96,7 @@ impl From<&RunChecks> for ProjectRunChecks {
                 .collect(),
             finish: checks.finish.clone(),
             soa: checks.soa.clone(),
+            soa_unchecked: checks.soa_unchecked.clone(),
         }
     }
 }
@@ -142,6 +147,7 @@ impl ProjectRunChecks {
                 .collect::<Result<_, _>>()?,
             finish: self.finish,
             soa: self.soa,
+            soa_unchecked: self.soa_unchecked,
         })
     }
 
@@ -150,6 +156,7 @@ impl ProjectRunChecks {
             && self.assertions.is_empty()
             && self.finish.is_none()
             && self.soa.is_empty()
+            && self.soa_unchecked.is_none()
         {
             return Err(format!(
                 "{prefix} is empty; a result without checks omits the field"

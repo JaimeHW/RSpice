@@ -135,6 +135,7 @@ fn the_checks_line_counts_violations_and_warnings_apart() {
                 ..row.clone()
             })
             .collect(),
+        soa_unchecked: None,
     };
     use CheckStatus::{Error, Fail, Info, Pass, Warning};
     assert_eq!(

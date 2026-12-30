@@ -95,6 +95,10 @@ fn checks() -> RunChecks {
             description: "Vgs".into(),
             verdict: rspice_results::soa_evidence::SoaRuleVerdictEvidence::Violation,
         }],
+        soa_unchecked: Some(vec![rspice_results::soa_evidence::SoaUnchecked {
+            kind: rspice_results::soa_evidence::SoaDeviceKind::VerilogModule("ganfet".into()),
+            devices: vec!["XQ1".into()],
+        }]),
     }
 }
 
@@ -126,6 +130,14 @@ fn run_checks_survive_the_project_file_and_are_sealed_into_the_result_digest() {
     assert_ne!(
         judged.analyses[0].result_data_digest, without.analyses[0].result_data_digest,
         "a transient's SOA verdicts are part of its identity"
+    );
+    let left_out = persisted(RunChecks {
+        soa_unchecked: checks().soa_unchecked,
+        ..RunChecks::default()
+    });
+    assert_ne!(
+        left_out.analyses[0].result_data_digest, without.analyses[0].result_data_digest,
+        "so are the devices its limits leave out"
     );
     let current = ProjectSimulationResults::from(ProjectSimulationResultsData {
         runs: vec![with].into(),

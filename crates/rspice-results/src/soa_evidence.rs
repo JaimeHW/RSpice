@@ -206,6 +206,79 @@ pub struct SoaEvaluationEvidence {
     pub verdict: SoaRuleVerdictEvidence,
 }
 
+/// The devices of one kind that no SOA limit was applied to.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SoaUnchecked {
+    pub kind: SoaDeviceKind,
+    /// Their names, as the flat circuit names them.
+    pub devices: Vec<String>,
+}
+
+/// A kind of device a reader looks for among a check's devices.
+#[derive(
+    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum SoaDeviceKind {
+    Diode,
+    BipolarTransistor,
+    Mosfet,
+    Jfet,
+    Mesfet,
+    /// An instance of the Verilog module of this name.
+    VerilogModule(String),
+}
+
+impl SoaDeviceKind {
+    /// `count` devices of the kind in words: `3 diodes`.
+    fn counted(&self, count: usize) -> String {
+        let s = if count == 1 { "" } else { "s" };
+        match self {
+            Self::Diode => format!("{count} diode{s}"),
+            Self::BipolarTransistor => format!("{count} bipolar transistor{s}"),
+            Self::Mosfet => format!("{count} MOSFET{s}"),
+            Self::Jfet => format!("{count} JFET{s}"),
+            Self::Mesfet => format!("{count} MESFET{s}"),
+            Self::VerilogModule(name) => {
+                format!("{count} instance{s} of the Verilog module {name}")
+            }
+        }
+    }
+}
+
+/// What an analysis's SOA limits leave out, in a sentence: how many devices
+/// of each kind, then which. `checked` is whether the limits applied to any
+/// device at all. `None` where they leave out nothing.
+#[must_use]
+pub fn soa_coverage(checked: bool, unchecked: &[SoaUnchecked]) -> Option<String> {
+    let kinds = unchecked
+        .iter()
+        .map(|group| group.kind.counted(group.devices.len()))
+        .collect::<Vec<_>>();
+    let Some((last, others)) = kinds.split_last() else {
+        return (!checked).then(|| {
+            "No SOA limit was checked: the circuit has no diode, transistor or Verilog device."
+                .to_owned()
+        });
+    };
+    let counted = if others.is_empty() {
+        last.clone()
+    } else {
+        format!("{} and {last}", others.join(", "))
+    };
+    let named = unchecked
+        .iter()
+        .flat_map(|group| group.devices.iter().map(String::as_str))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(if checked {
+        format!("No SOA limit applies to {counted}: {named}.")
+    } else {
+        format!("No SOA limit was checked. None applies to {counted}: {named}.")
+    })
+}
+
 impl SoaEvaluationEvidence {
     /// Check one analysis's SOA verdicts: each rule states finite, consistent
     /// evidence, and names its device and parameter once, in canonical order.
@@ -400,5 +473,45 @@ impl SoaParameterEvidence {
             SoaParameterEvidence::CollectorCurrentPositive => SoAParameter::IcPositive,
             SoaParameterEvidence::CollectorCurrentNegative => SoAParameter::IcNegative,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_devices_no_limit_applies_to_are_counted_by_kind_and_named() {
+        let group = |kind, devices: &[&str]| SoaUnchecked {
+            kind,
+            devices: devices.iter().map(|name| (*name).to_owned()).collect(),
+        };
+        assert_eq!(soa_coverage(true, &[]), None);
+        assert_eq!(
+            soa_coverage(true, &[group(SoaDeviceKind::Diode, &["D1"])]).as_deref(),
+            Some("No SOA limit applies to 1 diode: D1.")
+        );
+        let module = SoaDeviceKind::VerilogModule("ganfet".to_owned());
+        assert_eq!(
+            soa_coverage(
+                false,
+                &[
+                    group(SoaDeviceKind::Diode, &["D1", "D2"]),
+                    group(module, &["X1.XQ", "X2.XQ"]),
+                ]
+            )
+            .as_deref(),
+            Some(
+                "No SOA limit was checked. None applies to 2 diodes and 2 instances of the \
+                 Verilog module ganfet: D1, D2, X1.XQ, X2.XQ."
+            )
+        );
+        assert_eq!(
+            soa_coverage(false, &[]).as_deref(),
+            Some(
+                "No SOA limit was checked: the circuit has no diode, transistor or Verilog \
+                 device."
+            )
+        );
     }
 }

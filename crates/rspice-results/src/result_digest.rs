@@ -517,6 +517,10 @@ where
             encode_soa_evaluation_verdicts(&mut writer, &self.checks.soa);
             encode_soa_evaluation_evidence(&mut writer, &self.checks.soa);
         }
+        if let Some(unchecked) = &self.checks.soa_unchecked {
+            writer.string("run-soa-unchecked/v1");
+            encode_soa_unchecked(&mut writer, unchecked);
+        }
         writer
     }
 }
@@ -574,6 +578,32 @@ fn encode_soa_evaluation_verdicts(
         writer.string(&evaluation.unit);
         writer.string(&evaluation.description);
         writer.u8(soa_rule_verdict_tag(evaluation.verdict));
+    }
+}
+
+/// The devices no SOA limit applied to, by kind.
+fn encode_soa_unchecked(
+    writer: &mut ResultDigestWriter,
+    unchecked: &[crate::soa_evidence::SoaUnchecked],
+) {
+    use crate::soa_evidence::SoaDeviceKind;
+    writer.sequence(unchecked.len());
+    for group in unchecked {
+        writer.u8(match group.kind {
+            SoaDeviceKind::Diode => 0,
+            SoaDeviceKind::BipolarTransistor => 1,
+            SoaDeviceKind::Mosfet => 2,
+            SoaDeviceKind::Jfet => 3,
+            SoaDeviceKind::Mesfet => 4,
+            SoaDeviceKind::VerilogModule(_) => 5,
+        });
+        if let SoaDeviceKind::VerilogModule(name) = &group.kind {
+            writer.string(name);
+        }
+        writer.sequence(group.devices.len());
+        for device in &group.devices {
+            writer.string(device);
+        }
     }
 }
 

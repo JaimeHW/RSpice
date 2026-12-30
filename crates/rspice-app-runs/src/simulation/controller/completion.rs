@@ -642,6 +642,25 @@ impl SimulationController {
                     facts,
                 );
             }
+            // Said once for the run: its other points and trials run the
+            // same circuit.
+            let said = state
+                .model()
+                .simulation
+                .retained
+                .run_by_sequence(run_sequence)
+                .is_some_and(|run| {
+                    run.analyses
+                        .iter()
+                        .any(|analysis| analysis.checks.soa_checked_nothing())
+                });
+            if analysis_result.checks.soa_checked_nothing()
+                && !said
+                && let Some(unchecked) = &analysis_result.checks.soa_unchecked
+                && let Some(line) = rspice_results::soa_evidence::soa_coverage(false, unchecked)
+            {
+                self.run_line(state.model_mut(), LogSeverity::Warning, line);
+            }
         }
         let retention_error = analysis_result.error_message.clone();
         let mut retained = None;
@@ -1336,6 +1355,37 @@ mod tests {
             .collect()
     }
 
+    /// A run whose SOA limits apply to no device of its circuit says so,
+    /// rather than pass checks it never made.
+    #[test]
+    fn a_run_whose_soa_limits_apply_to_nothing_warns() {
+        let (state, run_sequence) =
+            complete_with_checks(rspice_simulation::results::SimulationChecks {
+                soa_unchecked: Some(Vec::new()),
+                ..Default::default()
+            });
+        let run = state
+            .model
+            .simulation
+            .retained
+            .run_by_sequence(run_sequence);
+        let run = run.expect("the run is kept");
+        assert_eq!(
+            run.check_verdict(),
+            Some(rspice_results::analysis_result::CheckVerdict::Warned)
+        );
+        let said = run
+            .log
+            .lines()
+            .iter()
+            .filter(|line| {
+                line.severity == LogSeverity::Warning
+                    && line.message.starts_with("No SOA limit was checked")
+            })
+            .count();
+        assert_eq!(said, 1);
+    }
+
     /// A testbench that called `$error` and `$warning`, violated an
     /// error-level `.ASSERT` and ended on `$fatal` gives exactly four
     /// Problems rows, each with its severity, its time, its scope and its
@@ -1390,6 +1440,7 @@ mod tests {
                 message: Some("giving up".into()),
             }),
             soa: Vec::new(),
+            soa_unchecked: None,
         };
         let (state, run_sequence) = complete_with_checks(checks);
 
@@ -1486,6 +1537,7 @@ mod tests {
             assertions: Vec::new(),
             finish: None,
             soa: Vec::new(),
+            soa_unchecked: None,
         };
         let (state, run_sequence) = complete_with_checks(checks);
         assert_eq!(
@@ -1563,6 +1615,7 @@ mod tests {
                 message: None,
             }),
             soa: Vec::new(),
+            soa_unchecked: None,
         };
         let (state, run_sequence) = complete_with_checks(checks);
         let rows = check_rows(&state, run_sequence);

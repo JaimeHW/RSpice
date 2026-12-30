@@ -22,6 +22,8 @@ pub(crate) struct WorkerChecks {
     finish: Option<rspice_core::ModelFinish>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     soa: Vec<rspice_results::soa_evidence::SoaEvaluationEvidence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    soa_unchecked: Option<Vec<rspice_results::soa_evidence::SoaUnchecked>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -88,6 +90,7 @@ impl WorkerChecks {
             && self.assertions.is_empty()
             && self.finish.is_none()
             && self.soa.is_empty()
+            && self.soa_unchecked.is_none()
     }
 
     /// Refuse checks the JSON envelope cannot carry exactly: a non-finite
@@ -165,6 +168,7 @@ impl From<SimulationChecks> for WorkerChecks {
                 .collect(),
             finish: checks.finish,
             soa: checks.soa,
+            soa_unchecked: checks.soa_unchecked,
         }
     }
 }
@@ -180,6 +184,7 @@ impl From<WorkerChecks> for SimulationChecks {
                 .collect(),
             finish: checks.finish,
             soa: checks.soa,
+            soa_unchecked: checks.soa_unchecked,
         }
     }
 }

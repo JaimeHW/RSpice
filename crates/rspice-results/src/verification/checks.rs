@@ -13,7 +13,9 @@ use super::points::{Point, RunPoints};
 use crate::analysis_result::{AnalysisResult, HdlDiagnostic, samples_after_stop};
 use crate::run::SimulationRun;
 use crate::safety::{SoaDurationEvidence, SoaPowerDeratingEvidence};
-use crate::soa_evidence::{SoaEvaluationEvidence, SoaParameterEvidence, SoaRuleVerdictEvidence};
+use crate::soa_evidence::{
+    SoaEvaluationEvidence, SoaParameterEvidence, SoaRuleVerdictEvidence, SoaUnchecked,
+};
 use crate::waveform::RetainedWaveform;
 
 /// What one check says of the run, from best to worst.
@@ -143,6 +145,9 @@ pub struct Checks {
     /// In run order, each analysis's SOA rules, then its `.ASSERT` cards,
     /// then its HDL records.
     pub rows: Vec<CheckRow>,
+    /// The devices no SOA limit of the plan applied to, by kind, over every
+    /// analysis that carried the limits; `None` where none did.
+    pub soa_unchecked: Option<Vec<SoaUnchecked>>,
 }
 
 impl Checks {
@@ -156,7 +161,11 @@ impl Checks {
         let analyses = run.analyses.iter().map(AsRef::as_ref).collect::<Vec<_>>();
         let points = RunPoints::collect(analyses.iter().copied(), |_| true, &[]);
         let mut rows = Vec::new();
+        let mut soa_unchecked = None;
         for (position, analysis) in analyses.iter().enumerate() {
+            if let Some(unchecked) = &analysis.checks.soa_unchecked {
+                add_unchecked(soa_unchecked.get_or_insert_default(), unchecked);
+            }
             let point = points.of_analysis(position);
             let mut push = |status, check| {
                 rows.push(CheckRow {
@@ -196,6 +205,7 @@ impl Checks {
         Self {
             points: points.points,
             rows,
+            soa_unchecked,
         }
     }
 
@@ -230,6 +240,22 @@ impl Checks {
             }
         }
         counts
+    }
+}
+
+/// Add one analysis's unchecked devices to `all`: the trials of one circuit
+/// leave out the same ones.
+fn add_unchecked(all: &mut Vec<SoaUnchecked>, more: &[SoaUnchecked]) {
+    for group in more {
+        let Some(held) = all.iter_mut().find(|held| held.kind == group.kind) else {
+            all.push(group.clone());
+            continue;
+        };
+        if held.devices != group.devices {
+            held.devices.extend_from_slice(&group.devices);
+            held.devices.sort();
+            held.devices.dedup();
+        }
     }
 }
 

@@ -8,7 +8,10 @@ use rspice_core::{ModelFinish, ModelFinishPoint, ModelFinishTask};
 use super::*;
 use crate::analysis_result::{CheckVerdict, HdlDiagnostic, RunChecks};
 use crate::safety::SoaThresholds;
-use crate::soa_evidence::{SoaEvaluationEvidence, SoaParameterEvidence, SoaRuleVerdictEvidence};
+use crate::soa_evidence::{
+    SoaDeviceKind, SoaEvaluationEvidence, SoaParameterEvidence, SoaRuleVerdictEvidence,
+    SoaUnchecked,
+};
 use crate::verification::{AssertionOutcome, Check, CheckCounts, CheckStatus, Checks};
 
 /// The rows from each analysis's own checks grade it as
@@ -151,6 +154,45 @@ fn an_soa_rule_is_a_check_at_its_point() {
     assert!((broken.margin.expect("a nonzero limit") + 0.1).abs() < 1e-12);
     assert_eq!(checks.rows[1].point, Some(0));
     assert_eq!(checks.points[0].sections.as_deref(), Some("SS"));
+}
+
+/// The devices the limits leave out are named once however many analyses ran
+/// the circuit, and a run whose limits applied to none of its devices has
+/// not passed.
+#[test]
+fn the_devices_no_soa_limit_applies_to_are_gathered_over_the_run() {
+    let group = |kind, devices: &[&str]| SoaUnchecked {
+        kind,
+        devices: devices.iter().map(|name| (*name).to_owned()).collect(),
+    };
+    let left_out = |unchecked| {
+        checked(
+            None,
+            RunChecks {
+                soa_unchecked: Some(unchecked),
+                ..RunChecks::default()
+            },
+        )
+    };
+    let run = history(vec![
+        left_out(vec![group(SoaDeviceKind::Diode, &["D1", "D2"])]),
+        left_out(vec![group(SoaDeviceKind::Diode, &["D1", "D2"])]),
+        left_out(vec![
+            group(SoaDeviceKind::Diode, &["D0", "D2"]),
+            group(SoaDeviceKind::Jfet, &["J1"]),
+        ]),
+    ]);
+    assert_eq!(
+        Checks::of(&run).soa_unchecked,
+        Some(vec![
+            group(SoaDeviceKind::Diode, &["D0", "D1", "D2"]),
+            group(SoaDeviceKind::Jfet, &["J1"]),
+        ])
+    );
+    assert_eq!(run.analyses[0].checks.verdict(), CheckVerdict::Warned);
+    let without = history(vec![checked(None, RunChecks::default())]);
+    assert_eq!(Checks::of(&without).soa_unchecked, None);
+    assert_eq!(without.analyses[0].checks.verdict(), CheckVerdict::Passed);
 }
 
 #[test]

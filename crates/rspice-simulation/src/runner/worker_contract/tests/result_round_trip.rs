@@ -249,6 +249,10 @@ fn checks_cross_the_worker_field_for_field() {
                 }
             },
         ],
+        soa_unchecked: Some(vec![rspice_results::soa_evidence::SoaUnchecked {
+            kind: rspice_results::soa_evidence::SoaDeviceKind::Diode,
+            devices: vec!["D1".to_owned()],
+        }]),
     };
 
     let expected = checks(AssertAnalysis::Op, HdlPoint::OperatingPoint);

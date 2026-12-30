@@ -89,6 +89,58 @@ fn round_trip_checks(retained: &AnalysisResult) {
     SoaEvaluationEvidence::validate_all(&restored.checks.soa).unwrap();
 }
 
+/// The devices no limit applies to are kept with the verdicts, by kind and
+/// name: a diode under limits written for transistors, and a device written
+/// in Verilog-A, which no limit can judge. They are kept as well where the
+/// limits judge nothing at all.
+#[test]
+fn soa_names_the_devices_its_limits_leave_out() {
+    use rspice_results::soa_evidence::{SoaDeviceKind, SoaUnchecked};
+    use rspice_simulation_contract::soa_draft::{SoaConfig, SoaDialogState, SoaTiming};
+
+    let directory =
+        std::env::temp_dir().join(format!("rspice-soa-left-out-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("leak.va");
+    std::fs::write(
+        &path,
+        "`include \"disciplines.vams\"\nmodule leak(a, c);\n  inout a, c;\n  electrical a, c;\n  \
+         analog I(a, c) <+ V(a, c) * 1e-6;\nendmodule\n",
+    )
+    .unwrap();
+    let config = SoaConfig {
+        stop_time: 1e-9,
+        step_time: 1e-10,
+        ..Default::default()
+    };
+    let draft = SoaDialogState::from_config(&config);
+    let run = |transistor: &str| {
+        let deck = format!(
+            "* left out\n.hdl \"{}\"\nV1 d 0 1\nVG g 0 1\n{transistor}D1 d 0 DM\nX1 d 0 leak\n\
+             .model NM NMOS(VTO=0.5 KP=1m)\n.model DM D\n.end\n",
+            path.display().to_string().replace('\\', "/")
+        );
+        execute(&draft, &SoaTiming::of(&config), &deck).checks
+    };
+    let checked = run("M1 d g 0 0 NM W=1u L=1u\n");
+    let nothing = run("");
+    let _ = std::fs::remove_dir_all(&directory);
+
+    let named = |kind, device: &str| SoaUnchecked {
+        kind,
+        devices: vec![device.to_owned()],
+    };
+    let left_out = Some(vec![
+        named(SoaDeviceKind::Diode, "D1"),
+        named(SoaDeviceKind::VerilogModule("leak".to_owned()), "X1"),
+    ]);
+    assert!(checked.soa.iter().all(|rule| rule.device_id == "M1"));
+    assert!(!checked.soa.is_empty());
+    assert_eq!(checked.soa_unchecked, left_out);
+    assert!(nothing.soa.is_empty() && nothing.soa_checked_nothing());
+    assert_eq!(nothing.soa_unchecked, left_out);
+}
+
 #[test]
 fn soa_directional_limits_survive_draft_preparation_worker_requests_and_retained_results() {
     use rspice_results::safety::SoAParameter;

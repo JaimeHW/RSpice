@@ -24,6 +24,9 @@ pub struct SimulationChecks {
     /// A transient's verdict on each rule of the plan's SOA limits, judged
     /// over its own solve, by device then parameter.
     pub soa: Vec<rspice_results::soa_evidence::SoaEvaluationEvidence>,
+    /// The devices none of those limits applied to, by kind; `None` for an
+    /// analysis that carried no limits.
+    pub soa_unchecked: Option<Vec<rspice_results::soa_evidence::SoaUnchecked>>,
 }
 
 impl SimulationChecks {
@@ -39,6 +42,7 @@ impl SimulationChecks {
             assertions,
             finish: None,
             soa: Vec::new(),
+            soa_unchecked: None,
         }
     }
 
@@ -54,6 +58,7 @@ impl SimulationChecks {
             && self.assertions.is_empty()
             && self.finish.is_none()
             && self.soa.is_empty()
+            && self.soa_unchecked.is_none()
     }
 
     /// The checks as a retained analysis result keeps them.
@@ -75,6 +80,7 @@ impl SimulationChecks {
             assertions: self.assertions,
             finish: self.finish,
             soa: self.soa,
+            soa_unchecked: self.soa_unchecked,
         }
     }
 }

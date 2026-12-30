@@ -173,10 +173,10 @@ impl EngineBridge {
                 let engine = self.engine_for_netlist(&deck);
                 let check =
                     soa_checks::SoaCheck::observe(checks, &mut deck, &engine, limits, abort)?;
-                if check.is_some() {
+                if check.reads_samples() {
                     observed = Some(deck);
                 }
-                check
+                Some(check)
             }
             None => None,
         };
@@ -957,6 +957,9 @@ fn convert_stored_transient(
     // The SOA check reads the whole run: it is read back for it, a chunk of
     // the store at a time, then dropped.
     let verdicts = match soa {
+        Some(check) if !check.reads_samples() => {
+            Some(check.judge(&stored.shell, netlist, abort)?)
+        }
         Some(check) => {
             stored.drop_rows(device_traces);
             stored.read_rows(abort)?;
