@@ -1540,13 +1540,7 @@ impl NetlistDocumentState {
                 .iter()
                 .any(|reading| reading.id == id && is_include_file_name(&reading.name));
         };
-        is_include_file_name(&deck.root.name())
-            && !deck
-                .root
-                .text
-                .as_str()
-                .lines()
-                .any(|line| line.trim().eq_ignore_ascii_case(".end"))
+        is_include_file_name(&deck.root.name()) && !deck.root.text.has_end_card()
     }
 
     /// What Run runs: the deck it was last pointed at while that deck is

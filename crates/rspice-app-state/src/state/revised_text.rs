@@ -45,6 +45,9 @@ struct Body {
     /// The line break an edit inserts in the text, once it was made ready
     /// for an editor ([`RevisedText::ready_for_editor`]).
     newline: OnceLock<&'static str>,
+    /// Whether a line of the text is a deck's `.end`, once it was asked
+    /// ([`RevisedText::has_end_card`]).
+    end_card: OnceLock<bool>,
 }
 
 impl Body {
@@ -53,6 +56,7 @@ impl Body {
             rope: OnceLock::new(),
             string: OnceLock::from(text),
             newline: OnceLock::new(),
+            end_card: OnceLock::new(),
         }
     }
 
@@ -61,6 +65,7 @@ impl Body {
             rope: OnceLock::from(rope),
             string: OnceLock::new(),
             newline: OnceLock::new(),
+            end_card: OnceLock::new(),
         }
     }
 
@@ -203,6 +208,20 @@ impl RevisedText {
     /// from the rope, which a text held only in one piece makes once.
     pub fn line_count(&self) -> usize {
         self.body.rope().len_lines()
+    }
+
+    /// Whether a line of the text is `.end`, which a deck to run ends with
+    /// and a file to include does not. Read once for every clone of a text,
+    /// without putting it in one piece.
+    pub fn has_end_card(&self) -> bool {
+        let is_end = |line: &str| line.trim().eq_ignore_ascii_case(".end");
+        *self
+            .body
+            .end_card
+            .get_or_init(|| match self.body.string.get() {
+                Some(text) => text.lines().any(is_end),
+                None => (self.body.held_rope().lines()).any(|line| is_end(&Cow::from(line))),
+            })
     }
 
     /// The byte character `char_index` starts at, its length just past its
@@ -604,6 +623,19 @@ mod tests {
     /// Where a line starts and ends, a stretch of the text and how many
     /// lines it has read the same from a rope as from the text in one
     /// piece: a line ends at `\n`, whatever other breaks the rope counts.
+    #[test]
+    fn a_text_says_whether_it_has_an_end_card_until_it_is_written() {
+        let mut text = RevisedText::new("* models\n.model d d\n".to_owned());
+        assert!(!text.has_end_card());
+        text.replace_range(text.len()..text.len(), "  .END \n");
+        assert!(text.has_end_card());
+        let rope = RevisedText::from_snapshot(&text.snapshot());
+        assert!(rope.has_end_card());
+        assert!(!rope.is_in_one_piece(), "read as the rope it is");
+        text.set(".ends\n* .end\n".to_owned());
+        assert!(!text.has_end_card());
+    }
+
     #[test]
     fn a_line_is_found_the_same_in_a_rope_as_in_one_piece() {
         let text = "title\r\nR1 a b 1k\rC1 b 0 1p\n+ ic=0\u{2028}more\n\nlast";
