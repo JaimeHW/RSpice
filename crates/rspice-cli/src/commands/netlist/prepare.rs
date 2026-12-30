@@ -54,10 +54,8 @@ pub(super) fn prepare(
         path: args.project.clone(),
         message,
     };
-    if let Some(repair) = &file.load_repair_warning
-        && file.libraries.references().next().is_none()
-    {
-        return Err(invalid(repair.clone()));
+    if !file.load_repairs.is_empty() && file.libraries.references().next().is_none() {
+        return Err(invalid(file.load_repairs.join(" ")));
     }
     let context = file.execution_context.take().ok_or_else(|| {
         invalid("Save a project with an open simulation test before exporting".into())

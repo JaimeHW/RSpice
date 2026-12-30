@@ -111,7 +111,7 @@ fn document_digests_with_results_cache(
         version: _,
         // What this load found, which is never written.
         simulation_results_warning: _,
-        load_repair_warning: _,
+        load_repairs: _,
         // Edits not in the project's own documents: the libraries kept in
         // folders and the model editor each say what is unsaved in them.
         unsaved_library_files: _,

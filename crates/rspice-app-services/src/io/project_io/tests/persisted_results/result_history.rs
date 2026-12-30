@@ -286,14 +286,9 @@ fn project_load_clears_legacy_regression_baseline_after_result_migration() {
             .is_none()
     );
     assert!(
-        loaded
-            .file
-            .load_repair_warning
-            .as_deref()
-            .unwrap_or_default()
-            .contains(
-                "no longer has a reference run, because that run does not record a test it ran"
-            )
+        loaded.file.load_repairs.join(" ").contains(
+            "no longer has a reference run, because that run does not record a test it ran"
+        )
     );
     serialize_project_file(&loaded).expect("cleaned project reserializes");
 }
@@ -331,14 +326,9 @@ fn project_load_clears_dangling_regression_baseline_without_rejecting_project() 
             .is_none()
     );
     assert!(
-        loaded
-            .file
-            .load_repair_warning
-            .as_deref()
-            .unwrap_or_default()
-            .contains(
-                "no longer has a reference run, because the project no longer holds that run"
-            )
+        loaded.file.load_repairs.join(" ").contains(
+            "no longer has a reference run, because the project no longer holds that run"
+        )
     );
     serialize_project_file(&loaded).expect("cleaned project reserializes");
 }
@@ -1458,9 +1448,10 @@ fn an_analysis_a_test_does_not_have_is_dropped_and_named_when_the_file_opens() {
         }
     );
     assert!(outputs[1].save);
-    let said = loaded.file.load_repair_warning.as_deref();
+    let said = &loaded.file.load_repairs;
     assert!(
-        said.is_some_and(|said| said.contains("2 outputs (both and alone) named an analysis")),
+        said.iter()
+            .any(|said| said.contains("2 outputs (both and alone) named an analysis")),
         "{said:?}"
     );
     serialize_project_file(&loaded).expect("the repaired project is saved");

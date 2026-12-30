@@ -843,7 +843,7 @@ fn a_save_drops_and_names_what_a_test_names_and_the_project_no_longer_holds() {
         "{said:?}"
     );
     let saved = crate::io::load_project_file(&path).expect("reload the save");
-    assert_eq!(saved.file.load_repair_warning, None);
+    assert!(saved.file.load_repairs.is_empty());
     let data = saved.file.workspace.plan_data(test).expect("its data");
     assert_eq!(data.regression_baseline_run, None);
     let output = &data.saved_outputs[0];

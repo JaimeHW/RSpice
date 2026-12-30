@@ -1153,6 +1153,39 @@ fn logged(app: &RSpiceApp, text: &str) -> bool {
         .any(|entry| entry.message == text)
 }
 
+/// What one open could not read is one notice that says how many things need
+/// a look, and the Console lists each.
+#[test]
+fn an_open_says_in_one_notice_what_it_could_not_read() {
+    let (app, folders) = kept_in_a_folder("library-open-one-notice");
+    let mut file = saved(&folders.project);
+    file.as_object_mut()
+        .and_then(|file| file.remove("execution_context"))
+        .expect("the file holds its simulation setup");
+    file["workspace"]["simulation_plan_payloads"] = serde_json::json!([]);
+    std::fs::write(&folders.project, file.to_string()).expect("the project file is written");
+    std::fs::remove_dir_all(&folders.folder).expect("the library's folder goes");
+    drop(app);
+
+    let mut app = RSpiceApp::test_instance();
+    assert!(app.state.load_project_from_path(&folders.project));
+    let notices = app.state.model.notices.take();
+    let [notice] = notices.as_slice() else {
+        panic!("one notice for the open: {notices:?}");
+    };
+    assert!(notice.detail.starts_with("2 things"), "{notice:?}");
+    assert!(logged(
+        &app,
+        &format!(
+            "The library '{LIBRARY}' could not be read. Relink it under Project \u{b7} Dependencies."
+        )
+    ));
+    assert!(logged(
+        &app,
+        "This project has no saved simulation setup, so it starts on a Transient analysis with no model file."
+    ));
+}
+
 /// A project saved with a view of a library open, whose folder then moved,
 /// reopens without that view and says so, as Virtuoso reopens no window of
 /// a library it cannot find; Relink then reads the folder at once.
@@ -1181,7 +1214,8 @@ fn a_reopen_leaves_closed_the_views_of_a_library_it_cannot_read_and_says_so() {
         logged(
             &app,
             &format!(
-                "Did not reopen {LIBRARY}/amp/schematic: library '{LIBRARY}' could not be read. \
+                "The project did not open as it was saved: \
+                 Did not reopen {LIBRARY}/amp/schematic: library '{LIBRARY}' could not be read. \
                  Relink it under Project \u{b7} Dependencies."
             )
         ),

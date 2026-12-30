@@ -85,7 +85,7 @@ fn a_placed_converter_opens_as_it_was_saved() {
 
     let loaded = load_project_text(&json, None).expect("the project opens");
 
-    assert_eq!(loaded.file.load_repair_warning, None);
+    assert!(loaded.file.load_repairs.is_empty());
     let restored = loaded.file.workspace.schematic_buffers[&top.key()].document();
     assert_eq!(restored.components, saved.components);
     assert_eq!(restored.wires, saved.wires);
@@ -137,10 +137,7 @@ fn load_repairs_missing_instance_master() {
         binding.module_name.is_none() && binding.source_path.is_none(),
         "nothing may netlist a master the project no longer holds"
     );
-    let warning = loaded
-        .file
-        .load_repair_warning
-        .expect("a silent repair is not a repair");
+    let warning = loaded.file.load_repairs.join(" ");
     assert!(
         warning.contains("user/ghost/schematic"),
         "the warning has to name the missing master: {warning}"
@@ -192,10 +189,7 @@ fn load_breaks_an_instantiation_cycle_and_names_both_ends() {
         placements, 1,
         "exactly the edge that closes the loop is cut"
     );
-    let warning = loaded
-        .file
-        .load_repair_warning
-        .expect("a silent repair is not a repair");
+    let warning = loaded.file.load_repairs.join(" ");
     assert!(
         warning.contains("user/top/schematic") && warning.contains("user/amp/schematic"),
         "a broken loop has to name both of its ends: {warning}"
@@ -238,10 +232,9 @@ fn unresolved_generated_veriloga_bindings_survive_project_save_and_reload() {
     assert!(
         loaded
             .file
-            .load_repair_warning
-            .as_deref()
-            .unwrap()
-            .contains("Preserved 1 generated Verilog-A binding(s) as unresolved")
+            .load_repairs
+            .iter()
+            .any(|said| said.contains("Preserved 1 generated Verilog-A binding(s) as unresolved"))
     );
 
     let saved = serialize_project_file(&loaded).expect("unresolved evidence remains saveable");

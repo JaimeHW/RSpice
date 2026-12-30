@@ -1318,8 +1318,8 @@ pub struct LoadedProjectRestore {
     result_signal_sets: Vec<crate::state::result_presentation::SignalSet>,
     accepted_baseline: ProjectSnapshot,
     simulation_results_warning: Option<String>,
-    load_repair_warning: Option<String>,
-    execution_warnings: Vec<String>,
+    needs_a_look: Vec<String>,
+    model_file_notes: Vec<String>,
 }
 
 /// Validate a project read for opening against the replacement
@@ -1359,7 +1359,8 @@ pub fn prepare_loaded_project(
         .map(|context| context.read_path_variables(model.preferences.path_variables()))
         .unwrap_or_default();
     let accepted_execution_context = project.file.execution_context.clone();
-    let (simulation_plan, model_library_manager, mut execution_warnings) = match project
+    let mut needs_a_look = std::mem::take(&mut project.file.load_repairs);
+    let (simulation_plan, model_library_manager, mut model_file_notes) = match project
         .file
         .execution_context
         .take()
@@ -1382,21 +1383,26 @@ pub fn prepare_loaded_project(
             }
         },
         None => {
-            let warnings = vec![
+            needs_a_look.push(
                 "This project has no saved simulation setup, so it starts on a Transient analysis with no model file."
                     .to_owned(),
-            ];
+            );
             let manager = crate::workbench::app_state::default_model_library_manager();
             (
                 crate::workbench::app_state::SimSetupState::new_with_user_preferences(
                     &model.preferences,
                 ),
                 manager,
-                warnings,
+                Vec::new(),
             )
         }
     };
-    execution_warnings.extend(unread_model_files);
+    model_file_notes.extend(unread_model_files);
+    // The desktop says in a notice of its own which model files are not where
+    // the project links them. A browser reads none of them.
+    if cfg!(target_arch = "wasm32") {
+        needs_a_look.append(&mut model_file_notes);
+    }
     project.ensure_library_model();
     match origin {
         #[cfg(not(target_arch = "wasm32"))]
@@ -1426,12 +1432,16 @@ pub fn prepare_loaded_project(
     let unsaved_library_files = std::mem::take(&mut project.file.unsaved_library_files);
     let unsaved_model_edit = project.file.unsaved_model_edit.take();
     let mut library_files = model.read_referenced_libraries(&mut project.file);
-    execution_warnings.extend(not_reopened_warning(
-        &crate::workbench::app_state::model::close_views_of_unread_libraries(
-            &mut project.file,
-            &library_files,
-        ),
-    ));
+    let closed = crate::workbench::app_state::model::close_views_of_unread_libraries(
+        &mut project.file,
+        &library_files,
+    );
+    needs_a_look.extend(
+        library_files
+            .libraries()
+            .filter(|(_, reading)| !reading.load.is_read())
+            .map(|(library, _)| unread_library_warning(library, &closed)),
+    );
     let mut accepted_baseline = project.clone();
     accepted_baseline.file.execution_context = accepted_execution_context;
     model.restore_unsaved_library_files(
@@ -1463,36 +1473,29 @@ pub fn prepare_loaded_project(
             result_signal_sets: project.file.result_signal_sets,
             accepted_baseline,
             simulation_results_warning: project.file.simulation_results_warning,
-            load_repair_warning: project.file.load_repair_warning,
-            execution_warnings,
+            needs_a_look,
+            model_file_notes,
         },
     })
 }
 
-/// What the open says of the views it did not reopen, each of a library it
-/// could not read.
-fn not_reopened_warning(closed: &[crate::state::CellViewRef]) -> Option<String> {
-    if closed.is_empty() {
-        return None;
-    }
+/// What the open says of `library`, which it could not read, and of the
+/// views of it that it did not reopen.
+fn unread_library_warning(library: &str, closed: &[crate::state::CellViewRef]) -> String {
     let views = closed
         .iter()
+        .filter(|view| view.library == library)
         .map(crate::state::CellViewRef::display_path)
         .collect::<Vec<_>>()
         .join(", ");
-    let libraries = closed
-        .iter()
-        .map(|view| format!("'{}'", view.library))
-        .collect::<std::collections::BTreeSet<_>>()
-        .into_iter()
-        .collect::<Vec<_>>();
-    let (libraries, them) = match libraries.as_slice() {
-        [one] => (format!("library {one}"), "it"),
-        many => (format!("libraries {}", many.join(", ")), "them"),
-    };
-    Some(format!(
-        "Did not reopen {views}: {libraries} could not be read. Relink {them} under Project \u{00b7} Dependencies."
-    ))
+    let library = format!(
+        "library '{library}' could not be read. Relink it under Project \u{00b7} Dependencies."
+    );
+    if views.is_empty() {
+        format!("The {library}")
+    } else {
+        format!("Did not reopen {views}: {library}")
+    }
 }
 
 /// Make a loaded project's libraries, workspace, plan and model catalog the
@@ -1518,9 +1521,11 @@ pub struct OpenedProject {
 
 /// What an opened project has to say once it is open.
 pub struct OpenedProjectReport {
-    load_repair_warning: Option<String>,
     simulation_results_warning: Option<String>,
-    execution_warnings: Vec<String>,
+    /// What the open repaired, left out or could not read, each a sentence.
+    pub needs_a_look: Vec<String>,
+    /// What there is to say of its model files beside those not found.
+    model_file_notes: Vec<String>,
 }
 
 /// Restore an installed project's simulation: a fresh simulation state, then
@@ -1534,8 +1539,8 @@ pub fn restore_loaded_simulation(
         result_signal_sets,
         accepted_baseline,
         mut simulation_results_warning,
-        load_repair_warning,
-        execution_warnings,
+        needs_a_look,
+        model_file_notes,
     } = restore;
     model.simulation = crate::state::SimulationState::default();
     if let Err(error) =
@@ -1550,16 +1555,16 @@ pub fn restore_loaded_simulation(
         result_signal_sets,
         accepted_baseline,
         report: OpenedProjectReport {
-            load_repair_warning,
             simulation_results_warning,
-            execution_warnings,
+            needs_a_look,
+            model_file_notes,
         },
     }
 }
 
 /// Report an opened project: remember the file it came from, then say which
-/// of its models RSpice has newer ones of, what its load lost and what its
-/// plan's migration dropped.
+/// of its models RSpice has newer ones of, what there is to say of its model
+/// files, and what the open repaired, left out or could not read.
 pub fn report_opened_project(
     model: &mut Model,
     platform: &mut PlatformState,
@@ -1577,15 +1582,42 @@ pub fn report_opened_project(
     if let Some(line) = model.parts_index().older_models_line() {
         model.record(LogSeverity::Info, LogSource::Studio, line);
     }
-    for warning in report
-        .load_repair_warning
-        .into_iter()
-        .chain(report.execution_warnings)
-    {
-        model.record(LogSeverity::Warning, LogSource::Studio, warning);
+    for note in report.model_file_notes {
+        model.record(LogSeverity::Warning, LogSource::Studio, note);
     }
-    if let Some(warning) = report.simulation_results_warning {
-        model.report_warning(rspice_project::RESULTS_DID_NOT_OPEN, warning);
+    report_what_needs_a_look(
+        model,
+        report.needs_a_look,
+        report.simulation_results_warning,
+    );
+}
+
+/// Say in one notice what an open repaired, left out or could not read. Of
+/// several things the Console lists each, right above the notice's own line,
+/// which the notice leads to.
+fn report_what_needs_a_look(model: &mut Model, mut things: Vec<String>, results: Option<String>) {
+    const TITLE: &str = "The project did not open as it was saved";
+    let title = if things.is_empty() {
+        rspice_project::RESULTS_DID_NOT_OPEN
+    } else {
+        TITLE
+    };
+    things.extend(results);
+    match things.as_slice() {
+        [] => {}
+        [_] => model.report_warning(title, things.remove(0)),
+        many => {
+            let count = many.len();
+            for thing in things {
+                model.record(LogSeverity::Warning, LogSource::Studio, thing);
+            }
+            model.report_warning(
+                TITLE,
+                format!(
+                    "{count} things were repaired, left out or could not be read. The Console lists each of them."
+                ),
+            );
+        }
     }
 }
 

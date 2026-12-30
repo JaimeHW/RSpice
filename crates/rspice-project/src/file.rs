@@ -165,7 +165,7 @@ pub struct ProjectFile {
     /// anything. Like the results warning it describes this load rather than
     /// the project, so it is never written back.
     #[serde(skip)]
-    pub load_repair_warning: Option<String>,
+    pub load_repairs: Vec<String>,
     /// Edits to libraries kept in folders of their own not yet saved to
     /// their folders: held by a recovery checkpoint and a copy made of one,
     /// and by a project saved while such a library could not be read.
@@ -193,7 +193,7 @@ impl ProjectFile {
             result_signal_sets: Vec::new(),
             execution_context: None,
             simulation_results_warning: None,
-            load_repair_warning: None,
+            load_repairs: Vec::new(),
             unsaved_library_files: Vec::new(),
             unsaved_model_edit: None,
             path_variables: std::collections::BTreeMap::new(),
@@ -214,7 +214,7 @@ impl ProjectFile {
             result_signal_sets: Vec::new(),
             execution_context: None,
             simulation_results_warning: None,
-            load_repair_warning: None,
+            load_repairs: Vec::new(),
             unsaved_library_files: Vec::new(),
             unsaved_model_edit: None,
             path_variables: std::collections::BTreeMap::new(),
@@ -236,7 +236,7 @@ impl ProjectFile {
             result_signal_sets: Vec::new(),
             execution_context: Some(execution_context),
             simulation_results_warning: None,
-            load_repair_warning: None,
+            load_repairs: Vec::new(),
             unsaved_library_files: Vec::new(),
             unsaved_model_edit: None,
             path_variables: std::collections::BTreeMap::new(),
@@ -1729,7 +1729,7 @@ pub(crate) fn finish_decoding(
     );
     project.simulation_results_warning = (!warnings.is_empty()).then(|| warnings.join(" "));
     load_repairs.extend(project.clear_reference_runs_that_cannot_stand());
-    project.load_repair_warning = (!load_repairs.is_empty()).then(|| load_repairs.join(" "));
+    project.load_repairs = load_repairs;
     match source_path {
         Some(path) => project.workspace.project.set_path(path.to_path_buf()),
         None => project.workspace.project.path = None,

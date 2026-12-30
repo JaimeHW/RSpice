@@ -828,6 +828,8 @@ impl AppState {
         // recovered work, and when a file cannot be read.
         #[cfg(not(target_arch = "wasm32"))]
         let mut project = project;
+        #[cfg(target_arch = "wasm32")]
+        let unread: Vec<String> = Vec::new();
         #[cfg(not(target_arch = "wasm32"))]
         let unread = {
             let folder = project
@@ -868,8 +870,9 @@ impl AppState {
         let OpenedProject {
             result_signal_sets,
             accepted_baseline,
-            report,
+            mut report,
         } = project_workflow::restore_loaded_simulation(&mut self.model, restore);
+        report.needs_a_look.extend(unread);
         self.restore_result_signal_sets(result_signal_sets);
         rspice_app_results::workbench::documents::result_document::forget_replaced_project(
             &mut self.results_parts(),
@@ -882,11 +885,6 @@ impl AppState {
         );
         self.model.report_missing_model_files();
         services_access::accept_loaded_project(self, accepted_baseline, binding);
-        #[cfg(not(target_arch = "wasm32"))]
-        for problem in unread {
-            self.model
-                .record(LogSeverity::Warning, LogSource::VerilogA, problem);
-        }
         // What the stored rule deck holds that this build does not apply, on the
         // page before anything is checked under it.
         self.publish_rule_deck_issues();

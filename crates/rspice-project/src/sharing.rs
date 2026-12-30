@@ -32,7 +32,7 @@ impl ProjectFile {
             .leave_this_computer()
             .map_err(|error| ProjectIoError::InvalidData(error.to_string()))?;
         self.simulation_results_warning = None;
-        self.load_repair_warning = None;
+        self.load_repairs.clear();
         self.unsaved_library_files.clear();
         self.unsaved_model_edit = None;
         self.path_variables.clear();
