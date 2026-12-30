@@ -101,6 +101,7 @@ const PROGRAM: &[Asset] = program![
     "report.js"
     "roots.js"
     "rows.js"
+    "scroll.js"
     "series.js"
     "shapes.js"
     "sheet.js"

@@ -40,7 +40,7 @@ export class List {
     const { sheets, figures, texts, page } = design;
     const depths = sheets.map((sheet) => sheet.depth);
     this.sections = [
-      ['Schematic', 28, sheets.map((sheet, i) => ({ find: sheet.name, make: () => this.#sheet(sheet, i, rails(depths, i)) }))],
+      ['Schematic', 28, sheets.map((sheet, i) => ({ find: sheet.name, make: () => this.#sheet(sheet, i, rails(depths, i), depths[i + 1] > depths[i]) }))],
       ['Results', 45, figures.map((entry) => ({ find: `${entry.title} ${entry.under}`, make: () => this.#figure(entry) }))],
       [texts.length > 1 ? 'Notes and files' : 'Text', 28, [
         ...design.tops.filter((top) => top.is === 'notes').map((top) => ({ find: 'notes', make: () => this.#row(top, 'notes', h('span', null, 'Notes')) })),
@@ -126,12 +126,14 @@ export class List {
     return row;
   }
 
-  #sheet(sheet, i, lines) {
+  #sheet(sheet, i, lines, open) {
     const top = this.design.topOf(i);
     const count = sheet.copies.length;
     const row = this.#row(top, sheet.depth ? 'block' : 'page', h('span', null, name(middle(sheet.name, 26))), count > 1 && h('i.x', { title: `Used ${counted(count, 'time')}` }, `×${count}`));
     row.title = sheet.name;
     row.prepend(...lines.map((line) => h(line ? `s.${line}` : 's')));
+    // From under its sign down to the sheets inside it.
+    if (open) row.append(h(sheet.depth ? 's.stem' : 's.stem.page', { style: { left: `${21 + 16 * sheet.depth}px` } }));
     return row;
   }
 

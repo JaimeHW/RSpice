@@ -37,7 +37,7 @@ export const name = (text) => h('bdi', null, text);
 const ICONS = {
   info: 'M1.5 2.5h13v11h-13zM10 2.5v11M11.8 5.3h1M11.8 7.8h1',
   page: 'M3.5 1.5h6l3 3v10h-9zM9.5 1.5v3h3',
-  block: 'M4.5 4h7v8h-7zM1.5 6.2h3M1.5 9.8h3M11.5 8h3',
+  block: 'M4.5 4h7v8h-7zM1.5 8h3M11.5 8h3',
   code: 'M3.5 1.5h9v13h-9zM5.8 5h4.4M5.8 8h4.4M5.8 11h2.4',
   notes: 'M2.5 3h11M2.5 6.4h11M2.5 9.8h11M2.5 13.2h6',
   share: 'M5 9v4h7V9M8.5 10V2M5.5 5l3-3 3 3',

@@ -8,6 +8,7 @@ import { $, closePanel, h, icon, name } from './dom.js';
 import { usePaper } from './ink.js';
 import { List } from './list.js';
 import { reportWindow } from './report.js';
+import { scrollBar } from './scroll.js';
 import { Store } from './store.js';
 import { View } from './view.js';
 
@@ -104,4 +105,5 @@ const foot = ({ title, author }) =>
     h('i', null, name(author)),
     h('a', { href: location.pathname, target: '_blank', rel: 'noopener' }, 'Open the page'));
 
+scrollBar();
 start();
