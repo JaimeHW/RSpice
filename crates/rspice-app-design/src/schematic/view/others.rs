@@ -1,5 +1,6 @@
 //! The others of a live session on the drawing: what each has selected or is
-//! editing, marked in their colour under their name, and their pointers.
+//! editing, marked in their colour under their name, and their pointers. Whom
+//! this window follows has no name here: the status bar says it.
 //!
 //! This is painted over the canvas in the window and nowhere else, so an
 //! export or a print of the drawing holds nothing of it.
@@ -128,7 +129,9 @@ pub(crate) fn paint_others(
                 paint_conductor(&painter, on_screen(&way, &viewport), stroke);
             }
         }
-        if let Some((_, bounds)) = first {
+        if let Some((_, bounds)) = first
+            && !person.followed
+        {
             let words = tag_words(ui, &person.name, edits);
             let tag = room_for_tag(tag_size(&painter, &words), bounds, area, &tags);
             paint_tag(&painter, tag.min, &words, (line, ink));
@@ -170,7 +173,7 @@ pub(crate) fn paint_others(
         let faded = |color: Color32| color.gamma_multiply(alpha);
         paint_pointer(&painter, tip, faded(line), faded(palette.canvas_bg));
         let near = (tag_of.get(&person.window)).is_some_and(|tag| tag.distance_to_pos(tip) < NEAR);
-        if !near {
+        if !near && !person.followed {
             let words = tag_words(ui, &person.name, false);
             let size = tag_size(&painter, &words);
             let at = pos2(
