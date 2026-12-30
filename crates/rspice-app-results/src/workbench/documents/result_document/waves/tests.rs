@@ -1554,6 +1554,73 @@ fn ac_magnitude_and_frequency_axis_follow_the_reader_choice() {
     );
 }
 
+/// A drawing saves its outputs as `V(out)`, and a frequency run gives such an
+/// output, and a ratio of two, a magnitude as it gives `|V(out)|` one: each
+/// follows the choice of decibels, plotted by the run or ticked. A power has
+/// no such level.
+#[test]
+fn a_saved_output_of_a_frequency_run_follows_the_magnitude_choice() {
+    let output = |name: &str, unit: &str, visible: bool| {
+        let mut trace = RetainedTrace::new(name, vec![1.0, 10.0], vec![1.0, 10.0], "#fff")
+            .with_unit(unit)
+            .with_complex_components(name, vec![0.0, 6.0], vec![1.0, 8.0]);
+        trace.visible = visible;
+        trace
+    };
+    let mut simulation = SimulationState::default();
+    simulation.start_run().add_analysis(
+        AnalysisResult::new(1, AnalysisType::Ac, "AC").with_waveforms(vec![
+            output("V(out)", "V", true),
+            output("gain", "1", true),
+            output("power", "W", true),
+            output("I(R1)", "A", false),
+        ]),
+    );
+    let run = &simulation.retained.runs[0];
+    let analysis = AnalysisPresentationKey::new(run.dataset_id, &run.analyses[0]);
+    let ticks = std::collections::HashMap::from([(
+        SourceWaveformPresentationKey::new(analysis, "I(R1)"),
+        true,
+    )]);
+    let drawn = |linear_magnitude| {
+        let models = build_shown_models(
+            &simulation,
+            &mut DerivedSeries::default(),
+            &Tokens::default(),
+            rspice_results_ui::waves::ProjectionOptions {
+                phase_continuous: false,
+                complex_display: ComplexNumberDisplay::MagnitudePhaseDegrees,
+                ac: rspice_results_ui::waves::AcDisplay {
+                    linear_magnitude,
+                    linear_frequency: false,
+                },
+                selection: None,
+                hidden_family_traces: &HashSet::new(),
+                waveform_visibility: &ticks,
+                signals: None,
+            },
+        );
+        models[0]
+            .traces
+            .iter()
+            .map(|trace| {
+                let y = trace.y.read_whole().unwrap().to_vec();
+                (trace.source_waveform_name.clone(), y)
+            })
+            .collect::<Vec<_>>()
+    };
+    let read = |values: [[f64; 2]; 4]| {
+        ["V(out)", "gain", "power", "I(R1)"]
+            .into_iter()
+            .zip(values)
+            .map(|(name, y)| (name.to_owned(), y.to_vec()))
+            .collect::<Vec<_>>()
+    };
+    let (level, value) = ([0.0, 20.0], [1.0, 10.0]);
+    assert_eq!(drawn(false), read([level, level, value, level]));
+    assert_eq!(drawn(true), read([value; 4]));
+}
+
 /// The retired radians index reads back as magnitude and phase; the phase
 /// pane then follows the angle unit under Units.
 #[test]

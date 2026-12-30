@@ -405,7 +405,6 @@ fn column_kind(
     ac: AcDisplay,
 ) -> TraceKind {
     let is_phase = waveform.name.starts_with("phase(");
-    let is_mag = waveform.name.starts_with('|');
     let is_time_complex_phase = || {
         analysis.analysis_type.is_time_domain()
             && is_phase
@@ -416,6 +415,14 @@ fn column_kind(
             })
     };
     let unit = analysis.display_unit(waveform);
+    // The outputs a drawing saves are named `V(out)`: a complex voltage,
+    // current or ratio is held as its magnitude under any name. A power or
+    // an impedance is no level in decibels.
+    let is_mag = || {
+        waveform.name.starts_with('|')
+            || waveform.complex.is_some()
+                && matches!(unit.as_deref(), None | Some("1" | "ratio" | "V" | "A"))
+    };
     let density = matches!(
         unit.as_deref(),
         None | Some("A²/Hz" | "A^2/Hz" | "V²/Hz" | "V^2/Hz" | "s²/Hz" | "s^2/Hz")
@@ -432,8 +439,8 @@ fn column_kind(
         // Drawn in degrees; the pane shows the reader's angle unit.
         TraceKind::PhaseDeg
     } else if analysis.analysis_type.uses_complex_bode_projection()
-        && is_mag
         && !ac.linear_magnitude
+        && is_mag()
     {
         TraceKind::MagnitudeDb
     } else if density
