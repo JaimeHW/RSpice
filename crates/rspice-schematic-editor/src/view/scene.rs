@@ -47,7 +47,7 @@ pub use annotations::{
 };
 pub use empty::{HintCommand, draw_empty_hint};
 pub use focus::{
-    ObjectShape, draw_keyboard_focus, keyboard_focus_matches_selection, object_shape,
+    ObjectShape, draw_keyboard_focus, keyboard_focus_matches_selection, object_shapes,
 };
 pub use probe_flags::place_probe_flag;
 

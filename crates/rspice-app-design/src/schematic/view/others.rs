@@ -4,10 +4,10 @@
 //! This is painted over the canvas in the window and nowhere else, so an
 //! export or a print of the drawing holds nothing of it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use egui::{Color32, Id, Painter, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2, pos2, vec2};
-use rspice_schematic_editor::view::scene::{ObjectShape, object_shape};
+use rspice_schematic_editor::view::scene::{ObjectShape, object_shapes};
 
 use super::{
     CanvasFrame, drawing::ProbeVisualStatus, frame_symbol_context, viewport::Viewport,
@@ -85,12 +85,20 @@ pub(crate) fn paint_others(
     let design = facts.design_view();
     let painter = ui.painter_at(area);
 
+    let shown: HashSet<u64> = (people.iter())
+        .flat_map(|person| person.holds.iter().chain(&person.selected))
+        .copied()
+        .collect();
+    let shapes = object_shapes(&design, &symbols, &shown, &|_| {
+        ProbeVisualStatus::Materialized
+    });
     let mut taken: HashMap<u64, usize> = HashMap::new();
     let mut tags = covered.to_vec();
     let mut tag_of: HashMap<u128, Rect> = HashMap::new();
     for person in people {
         let (line, ink) = person.color.on_canvas(&palette);
         let edits = !person.holds.is_empty();
+        let holds: HashSet<u64> = person.holds.iter().copied().collect();
         let mut objects: Vec<u64> = person
             .holds
             .iter()
@@ -101,20 +109,18 @@ pub(crate) fn paint_others(
         objects.dedup();
         let mut first: Option<Rect> = None;
         for object in objects {
-            let Some(shape) = object_shape(&design, &symbols, object, &|_| {
-                ProbeVisualStatus::Materialized
-            }) else {
+            let Some(shape) = shapes.get(&object) else {
                 continue;
             };
             let inside = taken.entry(object).or_default();
             let away = AROUND + APART * *inside as f32;
             *inside += 1;
-            let path = outline(&shape, &viewport, away);
+            let path = outline(shape, &viewport, away);
             let bounds = Rect::from_points(&path);
             if !area.intersects(bounds) {
                 continue;
             }
-            let held = person.holds.contains(&object);
+            let held = holds.contains(&object);
             draw_outline(&painter, path, Stroke::new(LINE, line), held);
             let higher = |other: Rect| (bounds.top(), bounds.left()) < (other.top(), other.left());
             if first.is_none_or(higher) {

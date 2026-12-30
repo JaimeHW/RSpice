@@ -1,5 +1,7 @@
 //! Selection-bound keyboard focus geometry on the active sheet.
 
+use std::collections::{HashMap, HashSet};
+
 use super::super::{
     design_notes::conservative_world_bounds as design_note_world_bounds,
     design_view::DesignView,
@@ -113,7 +115,8 @@ fn keyboard_focus_bounds(
         | SchematicKeyboardFocus::DesignNote(id)
         | SchematicKeyboardFocus::DocumentationShape(id) => id,
     };
-    match object_shape(view, symbol_context, id, probe_status)? {
+    let shapes = object_shapes(view, symbol_context, &HashSet::from([id]), probe_status);
+    match shapes.into_values().next()? {
         ObjectShape::Box(min, max) => Some((min, max)),
         ObjectShape::Line(points) => points_bounds(&points),
     }
@@ -128,40 +131,54 @@ pub enum ObjectShape {
     Line(Vec<Point>),
 }
 
-/// The shape of the object `id` on the page in front, whichever kind of
-/// object it is.
-pub fn object_shape(
+/// The shapes of those of `ids` that are on the page in front, whichever kind
+/// of object each is.
+pub fn object_shapes(
     view: &DesignView<'_>,
     symbol_context: &SchematicSymbolContext,
-    id: u64,
+    ids: &HashSet<u64>,
     probe_status: &dyn Fn(&SchematicProbe) -> ProbeVisualStatus,
-) -> Option<ObjectShape> {
-    if !view.object_is_visible(id) {
-        return None;
+) -> HashMap<u64, ObjectShape> {
+    let mut shapes = HashMap::with_capacity(ids.len());
+    if ids.is_empty() {
+        return shapes;
     }
     let document = view.document;
-    let line = |points: &[Point]| ObjectShape::Line(points.to_vec());
+    let visible = view.visibility_test();
+    let wanted = |id: u64| ids.contains(&id) && visible(id);
     let bounds = |(min, max)| ObjectShape::Box(min, max);
-    let part = (document.components.iter()).find(|object| object.id == id);
-    let wire = || (document.wires.iter()).find(|object| object.id == id);
-    let bus = || (document.buses.iter()).find(|object| object.id == id);
-    let tap = || (document.bus_taps.iter()).find(|object| object.id == id);
-    let label = || (document.net_labels.iter()).find(|object| object.id == id);
-    let probe = || (document.probes.iter()).find(|object| object.id == id);
-    let note = || {
-        let notes = view.visible_design_notes();
-        let note = notes.iter().find(|object| object.id == id);
-        note.map(|note| bounds(design_note_world_bounds(note)))
+    let mut keep = |id: u64, shape: &dyn Fn() -> ObjectShape| {
+        if wanted(id) {
+            shapes.insert(id, shape());
+        }
     };
-    let shape = || (document.documentation_shapes.iter()).find(|object| object.id == id);
-    part.map(|part| bounds(symbol_context.component_bounds(part)))
-        .or_else(|| wire().map(|wire| line(&wire.points)))
-        .or_else(|| bus().map(|bus| line(&bus.points)))
-        .or_else(|| tap().map(|tap| line(&crate::bus_geometry::bus_tap_route_points(tap))))
-        .or_else(|| label().map(|label| bounds(net_label_world_bounds(label))))
-        .or_else(|| probe().map(|probe| bounds(probe_drawn_bounds(probe, probe_status(probe)))))
-        .or_else(note)
-        .or_else(|| shape().map(|shape| bounds(documentation_shape_bounds(shape))))
+    for part in &document.components {
+        keep(part.id, &|| bounds(symbol_context.component_bounds(part)));
+    }
+    for wire in &document.wires {
+        keep(wire.id, &|| ObjectShape::Line(wire.points.clone()));
+    }
+    for bus in &document.buses {
+        keep(bus.id, &|| ObjectShape::Line(bus.points.clone()));
+    }
+    for tap in &document.bus_taps {
+        let way = || crate::bus_geometry::bus_tap_route_points(tap).to_vec();
+        keep(tap.id, &|| ObjectShape::Line(way()));
+    }
+    for label in &document.net_labels {
+        keep(label.id, &|| bounds(net_label_world_bounds(label)));
+    }
+    for probe in &document.probes {
+        let drawn = || probe_drawn_bounds(probe, probe_status(probe));
+        keep(probe.id, &|| bounds(drawn()));
+    }
+    for note in view.visible_design_notes().iter() {
+        keep(note.id, &|| bounds(design_note_world_bounds(note)));
+    }
+    for shape in &document.documentation_shapes {
+        keep(shape.id, &|| bounds(documentation_shape_bounds(shape)));
+    }
+    shapes
 }
 
 fn points_bounds(points: &[Point]) -> Option<(Point, Point)> {
