@@ -7,7 +7,7 @@ use super::{
     reference_from_key, result_fingerprint, sheets_digest,
 };
 use crate::workspace::WorkspaceContent;
-use crate::{ProjectExecutionContext, ProjectFile};
+use crate::{ProjectExecutionContext, ProjectFile, ProjectModelLibrary};
 use rspice_design::deck::DeckText;
 use rspice_design::library::View;
 use rspice_design::project_sources::{
@@ -18,6 +18,7 @@ use rspice_design_model::cell_view::CellViewRef;
 use rspice_simulation_contract::plan_payload::SimulationPlanPayloadRecord;
 use rspice_simulation_contract::setup_state::SimulationSetup;
 use rspice_vocabulary::product::ContentDigest;
+use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 
 #[cfg(any(test, feature = "document-fingerprint-observation"))]
@@ -228,8 +229,52 @@ pub(super) fn model_catalog_digest(
         let older = (context.library_devices.iter())
             .filter(|device| !device.is_this_builds())
             .collect::<Vec<_>>();
-        (&context.model_libraries, older)
+        let libraries = (context.model_libraries.iter())
+            .map(library_share)
+            .collect::<Vec<_>>();
+        (libraries, older)
     }))
+}
+
+/// What a model file counts for in the catalog's digest. The bytes it keeps
+/// count by the digests its pins hold of them, which a capture checks them
+/// against, and so do the definitions, which are those bytes read; a file
+/// that keeps no bytes counts by the definitions it holds.
+fn library_share(library: &ProjectModelLibrary) -> impl Serialize + '_ {
+    let ProjectModelLibrary {
+        name,
+        pdk_name,
+        technology_node,
+        root_path,
+        source_authority,
+        source_closure,
+        source_contents,
+        source_edges,
+        models,
+        top_level_models,
+        section_models,
+        subcircuits,
+        model_definition_metadata,
+        datasheets,
+        corners,
+        declared_sections,
+        skipped_definitions,
+        version,
+    } = library;
+    let definitions = source_contents.is_empty().then_some((
+        models,
+        top_level_models,
+        section_models,
+        subcircuits,
+        declared_sections,
+        skipped_definitions,
+    ));
+    (
+        (name, pdk_name, technology_node, version),
+        (root_path, source_authority, source_closure, source_edges),
+        (model_definition_metadata, datasheets, corners),
+        definitions,
+    )
 }
 
 /// The stimulus definitions ride the project document rather than a

@@ -128,7 +128,7 @@ impl ProjectWorkingSet<'_> {
         )
         .with_result_signal_sets(signal_sets());
         project
-            .validate()
+            .validate_around_a_captured_setup()
             .map_err(|error| ProjectLifecycleError::InvalidState(error.to_string()))?;
         if records == RunRecords::Whole {
             project

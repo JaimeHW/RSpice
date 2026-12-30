@@ -2,16 +2,18 @@
 //! keeps the file.
 //!
 //! Every capture of a project, and an unsaved-work check makes one whenever
-//! something moved, lists the sections of each kept file and checks its
-//! closure from the bytes kept. A process kit takes seconds to read and is
-//! the same kit each time, so a file is read once and its reading answers
-//! for as long as the bytes and the paths between them are the ones read.
+//! something moved, checks each kept file and lists its sections from the
+//! bytes kept. A process kit takes seconds to read and is the same kit each
+//! time, so a file is read and checked once, and its reading answers for as
+//! long as the bytes and the paths between them are the ones read.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use rspice_core::library::{LibParser, ResolvedLibDependency};
-use rspice_model_library::{ModelLibrary, ModelSourceEdge, refuse_unimportable_parse};
+use rspice_model_library::{
+    ModelCatalog, ModelLibrary, ModelSourceEdge, SourceBytes, refuse_unimportable_parse,
+};
 
 use super::ProjectModelLibrary;
 
@@ -23,13 +25,15 @@ pub(super) struct KeptReading {
     root: PathBuf,
     edges: Vec<ModelSourceEdge>,
     /// Every source the reading consumed, with the bytes it read.
-    pub(super) sources: Vec<(PathBuf, Arc<[u8]>)>,
+    pub(super) sources: Vec<(PathBuf, SourceBytes)>,
     /// The path each source names another by, as the reading followed it.
     pub(super) dependencies: Vec<ResolvedLibDependency>,
     /// What the closure defines, as adding the file reads it: a definition
     /// that cannot be read is left out and listed.
     pub(super) definitions: ModelLibrary,
-    /// Why the closure as a whole cannot be used, when it cannot.
+    /// Why the closure as a whole cannot be used, when it cannot: a source
+    /// of it is no text, or in a dialect RSpice does not read, or what they
+    /// hold is no model file.
     pub(super) refusal: Option<String>,
 }
 
@@ -78,6 +82,18 @@ impl KeptReadings {
 
 impl KeptReading {
     fn read(library: &ProjectModelLibrary, root: &Path) -> Result<Self, String> {
+        if let Err(refusal) = refuse_unread_sources(library) {
+            return Ok(Self {
+                root: root.to_path_buf(),
+                edges: library.source_edges.clone(),
+                sources: (library.source_contents.iter())
+                    .map(|content| (content.path.clone(), content.bytes.clone()))
+                    .collect(),
+                dependencies: Vec::new(),
+                definitions: ModelLibrary::new(library.name.clone()),
+                refusal: Some(refusal),
+            });
+        }
         let sources = library
             .source_contents
             .iter()
@@ -101,7 +117,13 @@ impl KeptReading {
             sources: parsed
                 .resolved_sources
                 .into_iter()
-                .map(|source| (source.path, source.bytes))
+                .map(|source| {
+                    let kept = (library.source_contents.iter())
+                        .find(|content| content.path == source.path)
+                        .map(|content| content.bytes.clone());
+                    let bytes = kept.unwrap_or_else(|| source.bytes.to_vec().into());
+                    (source.path, bytes)
+                })
                 .collect(),
             dependencies: parsed.resolved_dependencies,
             definitions,
@@ -110,9 +132,9 @@ impl KeptReading {
     }
 
     /// Whether this is what `library`, rooted at `root`, reads as: the same
-    /// paths between the same bytes. The bytes themselves are compared. A
-    /// file keeping a source the reading never consumed is not answered
-    /// for, and is read again.
+    /// paths between the same bytes. Bytes the library shares with the
+    /// reading are the same without a look at them. A file keeping a source
+    /// the reading never consumed is not answered for, and is read again.
     fn is_of(&self, library: &ProjectModelLibrary, root: &Path) -> bool {
         self.root == root
             && self.edges == library.source_edges
@@ -121,9 +143,22 @@ impl KeptReading {
                 library
                     .source_contents
                     .binary_search_by(|content| content.path.cmp(path))
-                    .is_ok_and(|at| library.source_contents[at].bytes[..] == bytes[..])
+                    .is_ok_and(|at| library.source_contents[at].bytes == *bytes)
             })
     }
+}
+
+/// Why a source `library` keeps is none a run reads, for the first that is
+/// not: it is no text, or it is written in another simulator's language.
+fn refuse_unread_sources(library: &ProjectModelLibrary) -> Result<(), String> {
+    for content in &library.source_contents {
+        let text = content
+            .bytes
+            .read()
+            .map_err(|error| format!("'{}' is not text: {error}", content.path.display()))?;
+        ModelCatalog::validate_model_source_dialect(&content.path, text)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

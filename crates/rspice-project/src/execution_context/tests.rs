@@ -122,6 +122,7 @@ fn each_tests_model_file_choices_are_saved() {
 #[test]
 fn a_subcircuits_card_outside_its_body_is_read_again_on_reopening() {
     use rspice_model_library::{ModelLibrary, ModelSourceContent, ModelSourcePin};
+    use sha2::{Digest as _, Sha256};
 
     let root = std::path::Path::new("/kits/fets.lib");
     let text = ".model SI_VD VDMOS(pchan Vto=-1)\n\

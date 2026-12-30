@@ -231,6 +231,25 @@ impl ProjectFile {
     }
 
     pub fn validate(&self) -> Result<(), ProjectIoError> {
+        self.validate_but_the_setup()?;
+        if let Some(context) = &self.execution_context {
+            context.validate().map_err(|error| {
+                ProjectIoError::InvalidData(format!("execution context is invalid: {error}"))
+            })?;
+        }
+        self.validate_simulation_configuration_references()?;
+        Ok(())
+    }
+
+    /// [`Self::validate`] for a project around a setup and model files just
+    /// captured, which their capture validated: a process kit is not gone
+    /// through twice for one answer.
+    pub(crate) fn validate_around_a_captured_setup(&self) -> Result<(), ProjectIoError> {
+        self.validate_but_the_setup()?;
+        self.validate_simulation_configuration_references()
+    }
+
+    fn validate_but_the_setup(&self) -> Result<(), ProjectIoError> {
         if !self.version.is_compatible() {
             return Err(ProjectIoError::IncompatibleVersion {
                 file_version: self.version,
@@ -246,14 +265,7 @@ impl ProjectFile {
             .map_err(|error| ProjectIoError::InvalidData(error.to_string()))?;
         let view_index = self.validate_library_tree()?;
         self.validate_project_source_owners(&view_index)?;
-        self.validate_workspace_references(&view_index)?;
-        if let Some(context) = &self.execution_context {
-            context.validate().map_err(|error| {
-                ProjectIoError::InvalidData(format!("execution context is invalid: {error}"))
-            })?;
-        }
-        self.validate_simulation_configuration_references()?;
-        Ok(())
+        self.validate_workspace_references(&view_index)
     }
 
     /// Bring every hierarchical placement in the loaded workspace back to

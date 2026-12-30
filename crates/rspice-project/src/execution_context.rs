@@ -9,7 +9,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest as _, Sha256};
 
 use rspice_model_library::shipped::KeptDevice;
 use rspice_model_library::{
@@ -618,10 +617,7 @@ fn validate_model_libraries(libraries: &[ProjectModelLibrary]) -> Result<(), Str
                             pin.path.display()
                         ));
                     }
-                    let digest = rspice_vocabulary::product::ContentDigest::from_bytes(
-                        Sha256::digest(&content.bytes).into(),
-                    );
-                    if digest != pin.digest {
+                    if content.bytes.digest() != pin.digest {
                         return Err(format!(
                             "{context}.source_contents[{source_index}] bytes do not match the pinned SHA-256"
                         ));
@@ -844,7 +840,6 @@ fn read_kept_closure(
         .root_path
         .as_ref()
         .expect("authenticated closure validation requires a root path");
-    validate_retained_model_source_dialects(library, context)?;
     let reading = KEPT_READINGS
         .of(library, root)
         .map_err(|error| format!("{context}.source_contents cannot be authenticated: {error}"))?;
@@ -892,24 +887,6 @@ fn reread_kept_library(
         .skipped_definitions
         .clone_from(&definitions.skipped_definitions);
     Ok(lost)
-}
-
-fn validate_retained_model_source_dialects(
-    library: &ProjectModelLibrary,
-    context: &str,
-) -> Result<(), String> {
-    for content in &library.source_contents {
-        let source =
-            rspice_core::netlist::decode_source_bytes(&content.bytes).map_err(|error| {
-                format!(
-                    "{context} member '{}' cannot be decoded for dialect validation: {error}",
-                    content.path.display()
-                )
-            })?;
-        rspice_model_library::ModelCatalog::validate_model_source_dialect(&content.path, &source)
-            .map_err(|error| format!("{context} rejects source dialect: {error}"))?;
-    }
-    Ok(())
 }
 
 fn validate_model_authoring_records(

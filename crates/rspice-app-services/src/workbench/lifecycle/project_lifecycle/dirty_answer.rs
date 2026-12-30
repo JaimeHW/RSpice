@@ -397,7 +397,9 @@ fn compare(
     let mut documents = dirty_answer.documents.borrow_mut();
     // Over no held digests, every document is compared.
     let previous = previous.filter(|_| !documents.documents().is_empty());
-    let changed = match validity(state, &stamp).and(stamp.presentation.clone()) {
+    let mut captured = None;
+    let valid = validity(state, &stamp, &mut captured);
+    let changed = match valid.and(stamp.presentation.clone()) {
         Ok(presentation) => {
             let source = working_source(state, &stamp, presentation);
             let result_history = || {
@@ -411,11 +413,12 @@ fn compare(
             documents
                 .update(
                     &source,
-                    || {
-                        crate::io::capture_execution_context(
+                    || match captured {
+                        Some(captured) => Ok(captured),
+                        None => crate::io::capture_execution_context(
                             &state.model.sim_setup,
                             &state.model.model_library_manager,
-                        )
+                        ),
                     },
                     result_history,
                 )
@@ -491,8 +494,14 @@ fn settle(
 /// validates it. A capture answers when anything but the editor's drawing
 /// and the result views moved since the last one; when only those moved,
 /// under a valid project, the project stays valid: a view's transaction
-/// checks what it changed and keeps a valid view valid.
-fn validity(state: &LifecycleView<'_>, stamp: &WorkingStamp) -> Result<(), String> {
+/// checks what it changed and keeps a valid view valid. The setup and model
+/// files a capture read are left in `captured`, for the comparison to
+/// digest: it reads the same project.
+fn validity(
+    state: &LifecycleView<'_>,
+    stamp: &WorkingStamp,
+    captured: &mut Option<rspice_project::ProjectExecutionContext>,
+) -> Result<(), String> {
     let held = &state.platform.project_lifecycle.dirty_answer.validity;
     if held.borrow().as_ref().is_some_and(|(then, valid)| {
         valid.is_ok() && then.differs_only_in_the_drawing_or_views(stamp)
@@ -500,7 +509,7 @@ fn validity(state: &LifecycleView<'_>, stamp: &WorkingStamp) -> Result<(), Strin
         return Ok(());
     }
     let valid = headers_snapshot(state)
-        .map(drop)
+        .map(|snapshot| *captured = snapshot.file.execution_context)
         .map_err(|error| error.to_string());
     *held.borrow_mut() = Some((stamp.clone(), valid.clone()));
     valid

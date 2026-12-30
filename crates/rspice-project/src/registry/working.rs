@@ -500,11 +500,11 @@ impl WorkingDocuments {
             workspace_moved || execution_moved,
             &mut || plan_digest(workspace, &execution_context),
         )?;
-        document(
-            ProjectDocumentId::ModelCatalog,
-            execution_moved,
-            &mut || model_catalog_digest(Some(&execution_context)),
-        )?;
+        // A setup edit moves the setup alone: the model files stand.
+        let models_moved = held.is_none_or(|held| held.execution[1] != source.execution_stamp[1]);
+        document(ProjectDocumentId::ModelCatalog, models_moved, &mut || {
+            model_catalog_digest(Some(&execution_context))
+        })?;
         let views_moved = held.is_none_or(|held| !views_stand(&held.views, workspace));
         let results_moved = workspace_moved
             || views_moved
