@@ -241,6 +241,25 @@ impl DeckReading {
         }
     }
 
+    /// How a deck that does not read says it is read: by the dialect its
+    /// options declare, else by the source they name, else as RSpice's own.
+    #[must_use]
+    pub fn declared(text: &str, spectre: bool) -> Self {
+        if spectre {
+            return Self::Spectre;
+        }
+        let declared = rspice_core::netlist::root_spice_declarations(text);
+        let source = declared.as_ref().and_then(|declared| declared.source);
+        let dialect = declared
+            .and_then(|declared| declared.profile)
+            .unwrap_or(match source {
+                Some(SourceSimulator::Ltspice) => Dialect::Ltspice,
+                Some(SourceSimulator::Qspice) => Dialect::Qspice,
+                _ => Dialect::Rspice,
+            });
+        Self::Declared { dialect, source }
+    }
+
     /// Preserve legacy source-only labels. Where a profile was specified,
     /// display the one the parser resolved, even with a separate source marker.
     #[must_use]

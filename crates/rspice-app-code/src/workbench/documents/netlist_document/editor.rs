@@ -950,8 +950,8 @@ fn validate_visible_source_in(
 /// text it read.
 fn publish_check(netlist: &mut super::NetlistDocumentState, checked: CheckedSource) {
     netlist.diag_basis = checked.basis;
-    // A check that could not read the text keeps the reading of the last one
-    // that could, so a slip while typing does not flip the chip.
+    // A check that could not read an include keeps the reading of the last
+    // one that could, so a slip while typing does not flip the cell.
     let reading = checked.reading.or_else(|| netlist.diagnostics.reading());
     netlist.diagnostics = Arc::new(
         checked
@@ -1667,6 +1667,16 @@ impl SourceCheck {
         if stop.is_aborted() {
             return CheckedSource::stopped(revision, basis);
         }
+        // A deck that does not read is read as it says all the same: its
+        // dialect may be what is wrong, and stays there to choose.
+        let reading = reading.or_else(|| {
+            (!is_dependency).then(|| {
+                let path = source_path.as_deref().or(shown_path.as_deref());
+                let spectre =
+                    rspice_core::netlist::is_spectre_source(path.unwrap_or(Path::new("")), &buffer);
+                DeckReading::declared(&buffer, spectre)
+            })
+        });
         // A shadowed include is reported from what this check walked when it
         // read the deck's includes, else from the last run's walk.
         let walked = includes.as_ref().map(|includes| {
@@ -2205,13 +2215,16 @@ fn parse_findings(
         return (vec![Diagnostic::error(words)], None, None, None, None);
     }
     match parsed {
-        Ok(netlist) if !netlist.refused_cards.is_empty() => (
-            refused_card_findings(&netlist, parse_source, buffer, given, messages),
-            None,
-            None,
-            None,
-            None,
-        ),
+        Ok(netlist) if !netlist.refused_cards.is_empty() => {
+            let reading = DeckReading::of(&netlist, buffer, spectre);
+            (
+                refused_card_findings(&netlist, parse_source, buffer, reading, given, messages),
+                None,
+                None,
+                Some(reading),
+                None,
+            )
+        }
         Ok(netlist) => {
             let mut lines = netlist.root_reading();
             // A name in a branch no instance takes is asked for by nothing,
@@ -2264,20 +2277,45 @@ fn parse_findings(
 }
 
 /// The findings of `buffer`, read as `netlist` without the cards that do not
-/// read: each of those cards, and what the others get wrong whatever the
+/// read: each of those cards, with the dialect that reads it where another
+/// than the deck's `reading` does, and what the others get wrong whatever the
 /// missing ones say. The engine's warnings can follow from a missing card,
 /// so they wait until every card reads.
 fn refused_card_findings(
     netlist: &rspice_core::Netlist,
     parse_source: Option<&Path>,
     buffer: &str,
+    reading: DeckReading,
     given: Option<&ModelLookup>,
     messages: MessageCatalog,
 ) -> Vec<Diagnostic> {
     let mut diagnostics = netlist
         .refused_cards
         .iter()
-        .flat_map(|card| refused_card_diagnostics(card, parse_source, messages))
+        .flat_map(|card| {
+            let mut findings =
+                refused_card_diagnostics(card, parse_source, messages).collect::<Vec<_>>();
+            let here = card.origin.path.is_none() || card.origin.path == netlist.source_path;
+            if here
+                && let Some(read_as) = reading.dialect()
+                && let Some(finding) = findings.first_mut()
+                && let Some(other) =
+                    super::dialect::other_that_reads(buffer, card.origin.line, read_as)
+            {
+                finding.message = messages.format(
+                    MessageId::NetlistOtherDialectReadsLine,
+                    &[
+                        ("finding", finding.message.trim_end_matches('.')),
+                        (
+                            "program",
+                            &messages.text(super::dialect::program_name(other)),
+                        ),
+                    ],
+                );
+                finding.refresh_canonical_location();
+            }
+            findings
+        })
         .collect::<Vec<_>>();
     diagnostics.extend(connection_count_findings(netlist, parse_source));
     // A card refused in an included file may define a name used here.

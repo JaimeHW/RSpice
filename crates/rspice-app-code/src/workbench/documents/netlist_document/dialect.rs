@@ -79,6 +79,15 @@ pub(crate) const fn dialect_name(dialect: Dialect) -> MessageId {
     }
 }
 
+/// What the program whose decks `dialect` reads is called.
+pub(crate) const fn program_name(dialect: Dialect) -> MessageId {
+    match dialect {
+        Dialect::Ltspice => MessageId::NetlistDialectLtspiceProgram,
+        Dialect::Qspice => MessageId::NetlistDialectQspiceProgram,
+        dialect => dialect_name(dialect),
+    }
+}
+
 pub(crate) const fn reading_name(reading: DeckReading) -> MessageId {
     match reading {
         DeckReading::Declared { dialect, .. } => dialect_name(dialect),
@@ -204,6 +213,37 @@ pub(crate) fn declare(deck: &str, dialect: Dialect) -> Option<DeckEdit> {
         None => format!("{base}\n{card}"),
     };
     DeckEdit::between(deck, &after)
+}
+
+/// The first other dialect that reads the card at the one-based `line` of
+/// `deck`, which is read as `read_as` and does not. Each is given the card
+/// alone, so a card refused for what the rest of the deck holds names none.
+pub(crate) fn other_that_reads(deck: &str, line: usize, read_as: Dialect) -> Option<Dialect> {
+    let mut lines = deck.lines().skip(line.checked_sub(1)?);
+    let mut card = lines.next()?.to_owned();
+    // A card that names a file is refused for the file.
+    if rspice_core::netlist::parse_include_directive(&card).is_some()
+        || rspice_core::netlist::parse_lib_directive(&card).is_some()
+    {
+        return None;
+    }
+    for more in lines.take_while(|line| line.trim_start().starts_with('+')) {
+        card.push('\n');
+        card.push_str(more);
+    }
+    let reads = |dialect: Dialect| {
+        let alone = format!(
+            "card\n.options rspice_dialect={}\n{card}\n.end\n",
+            dialect.name()
+        );
+        rspice_core::Netlist::parse(&alone).is_ok()
+    };
+    if reads(read_as) {
+        return None;
+    }
+    DeckReading::CHOICES
+        .into_iter()
+        .find(|&dialect| dialect != read_as && reads(dialect))
 }
 
 /// What a deck that declares no dialect says of the program that wrote it.

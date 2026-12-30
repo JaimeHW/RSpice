@@ -25,9 +25,10 @@ pub struct DialectCell {
     pub menu: bool,
 }
 
-/// The dialect cell for the file the page shows, as its last check read it;
-/// `None` before the first check, for a comparison, which is no deck, and
-/// with every tab closed.
+/// The dialect cell for the file the page shows, as its last check read it,
+/// or as the deck declares it when the check found an error; `None` before
+/// the first check, for a comparison, which is no deck, and with every tab
+/// closed.
 pub fn dialect_cell(
     model: &Model,
     netlist: &NetlistDocumentState,

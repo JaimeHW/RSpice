@@ -7,7 +7,7 @@ use crate::ui::theme::{self, FontWeight};
 use crate::ui::widgets::Button;
 use crate::workbench::app_state::Model;
 use crate::workbench::documents::netlist_document::dialect::{
-    Dialect, DialectHint, declare, dialect_name, shown_source_in,
+    Dialect, DialectHint, declare, dialect_name, program_name, shown_source_in,
 };
 use crate::workbench::documents::netlist_document::{
     NetlistDocumentState, active_netlist_source_is_editable_in, editor_id_in,
@@ -66,10 +66,7 @@ fn dialect_hint_band(
     {
         return None;
     }
-    let program = messages.text(match hint.dialect {
-        Dialect::Ltspice => MessageId::NetlistDialectLtspiceProgram,
-        dialect => dialect_name(dialect),
-    });
+    let program = messages.text(program_name(hint.dialect));
     let line = hint.line.to_string();
     let mut read = false;
     let mut dismiss = false;

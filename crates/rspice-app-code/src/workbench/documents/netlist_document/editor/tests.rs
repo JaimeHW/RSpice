@@ -879,6 +879,44 @@ fn every_line_that_does_not_read_is_marked_with_the_unknown_names() {
     assert!(marked[1].1.contains("dmissing"), "{marked:?}");
 }
 
+/// A deck with an error keeps its dialect in the status bar, to be chosen
+/// there, and a line another dialect reads names it.
+#[test]
+fn a_deck_with_an_error_keeps_its_dialect_and_says_which_reads_the_line() {
+    use crate::workbench::chrome::status_bar::code::dialect_cell;
+    let messages =
+        crate::workbench::MessageCatalog::new(crate::workbench::UiTextLocale::EnglishUnitedStates);
+    let bad = ".meas tran vavg AVG V(out) TD=1m";
+    for (options, name) in [
+        ("* none", "RSpice"),
+        (".options rspice_dialect=ngspice", "ngspice"),
+        (".options rspice_source=qspice", "QSPICE (partial)"),
+    ] {
+        // A block left open refuses the deck whole.
+        for fault in ["R1 a", ".enddata"] {
+            let harness = validated(&format!("amp\n{options}\nV1 a 0 1\n{fault}\n.op\n.end\n"));
+            let cell = dialect_cell(&harness.model, &harness.state.netlist, messages);
+            assert_eq!(
+                cell.map(|cell| cell.name).as_deref(),
+                Some(name),
+                "{options}, {fault}"
+            );
+        }
+    }
+    let marked = marked_errors(&format!("amp\nV1 out 0 1\n{bad}\nR1 a\n.end\n"));
+    assert_eq!(
+        marked.iter().map(|(line, _)| *line).collect::<Vec<_>>(),
+        [3, 4]
+    );
+    assert!(
+        marked[0]
+            .1
+            .ends_with(". ngspice reads this line; the status bar sets the deck's dialect."),
+        "{marked:?}"
+    );
+    assert!(!marked[1].1.contains("reads this line"), "{marked:?}");
+}
+
 /// What the reference lint calls an unknown model or subcircuit in `deck`.
 fn unknown_references(deck: &str) -> Vec<String> {
     validated(deck)
