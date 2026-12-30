@@ -28,6 +28,7 @@ use crate::workbench::lifecycle::project_lifecycle::{
 use crate::workbench::state::WorkbenchSession;
 use crate::workbench::workflows::file_workflow::file_name_string;
 use rspice_app_services::workbench::slots::platform::remember_recent_file;
+use rspice_app_state::state::notices::NoticeSubject;
 #[cfg(not(target_arch = "wasm32"))]
 use rspice_project::ProjectIoError;
 
@@ -528,7 +529,11 @@ pub fn native_save_destination(
         Err(ProjectIoError::Cancelled) => Err(SaveRequestOutcome::Cancelled),
         Err(error) => {
             let message = error.to_string();
-            model.report_failure("Project save failed", message.clone());
+            model.report_failure_about(
+                NoticeSubject::ProjectSave,
+                "Project save failed",
+                message.clone(),
+            );
             Err(SaveRequestOutcome::Failed(message))
         }
     }
@@ -582,6 +587,8 @@ pub fn report_native_save(
             let LifecycleParts {
                 model, platform, ..
             } = parts.lifecycle;
+            // What an earlier save failed for is answered.
+            model.withdraw_notices(NoticeSubject::ProjectSave);
             let canonical =
                 crate::workbench::lifecycle::project_lifecycle::canonical_native_path(platform)
                     .unwrap_or_else(|| path.to_path_buf());
@@ -604,7 +611,11 @@ pub fn report_native_save(
                 "The project is saved and holds these edits until they can be written to their library: {}.",
                 held.join("; ")
             );
-            model.report_warning("Library files not saved", why.clone());
+            model.report_warning_about(
+                NoticeSubject::ProjectSave,
+                "Library files not saved",
+                why.clone(),
+            );
             Err(why)
         }
         Err(error) => {
@@ -628,7 +639,7 @@ pub fn report_native_save(
                 parts.lifecycle.platform.project_lifecycle.save_conflict = Some(conflict);
                 return Err(message);
             }
-            report_lifecycle_error(
+            report_save_error(
                 parts.lifecycle.model,
                 parts.workbench,
                 error,
@@ -722,7 +733,7 @@ fn start_browser_project_save(
         Ok(prepared) => prepared,
         Err(error) => {
             let message = error.to_string();
-            report_lifecycle_error(
+            report_save_error(
                 parts.lifecycle.model,
                 parts.workbench,
                 error,
@@ -832,7 +843,7 @@ fn start_browser_project_save(
                 platform,
                 transaction,
             );
-            model.report_failure("Project save failed", error);
+            model.report_failure_about(NoticeSubject::ProjectSave, "Project save failed", error);
             SaveRequestOutcome::Failed(message)
         }
     }
@@ -853,29 +864,38 @@ thread_local! {
 #[cfg(target_arch = "wasm32")]
 pub fn poll_browser_project_save(mut parts: SaveParts<'_>) -> Option<SaveContinuationEvent> {
     let completion = BROWSER_PROJECT_SAVE_RESULTS.with(|queue| queue.borrow_mut().pop_front())?;
-    // What the file names and the browser's store could not be given is said
-    // with every save that wrote it, or a project reopened without its
-    // results would be the first to say so.
+    let project_copy = completion.prepared.save.is_project_copy();
+    let current =
+        crate::workbench::lifecycle::project_lifecycle::browser_operation_context_is_current(
+            parts.lifecycle.model,
+            parts.lifecycle.platform,
+            completion.prepared.save.context(),
+        );
+    // A copy, or a save of a project no longer open here, says nothing of how
+    // this one is saved.
+    let own_save = (current && !project_copy).then_some(NoticeSubject::ProjectSave);
     if matches!(
         completion.result,
         crate::workbench::lifecycle::project_lifecycle::BrowserWriteResult::Saved { .. }
             | crate::workbench::lifecycle::project_lifecycle::BrowserWriteResult::SavedSessionOnly { .. }
-    ) && let Some(without) =
-        rspice_app_state::state::run_store::browser::saved_without(&parts.lifecycle.model.simulation)
-    {
-        parts
-            .lifecycle
-            .model
-            .report_warning("Results not saved", without);
+    ) {
+        let model = &mut *parts.lifecycle.model;
+        // What an earlier save failed for is answered.
+        if let Some(subject) = own_save.clone() {
+            model.withdraw_notices(subject);
+        }
+        // What the file names and the browser's store could not be given is
+        // said with every save that wrote it, or a project reopened without
+        // its results would be the first to say so.
+        if let Some(without) =
+            rspice_app_state::state::run_store::browser::saved_without(&model.simulation)
+        {
+            model.report_warning_about(own_save.clone(), "Results not saved", without);
+        }
     }
-    let project_copy = completion.prepared.save.is_project_copy();
     let transaction = completion.prepared.save.transaction();
     let named_from = completion.prepared.named_from.clone();
-    if !crate::workbench::lifecycle::project_lifecycle::browser_operation_context_is_current(
-        parts.lifecycle.model,
-        parts.lifecycle.platform,
-        completion.prepared.save.context(),
-    ) {
+    if !current {
         let terminal = match &completion.result {
             crate::workbench::lifecycle::project_lifecycle::BrowserWriteResult::Saved { .. }
             | crate::workbench::lifecycle::project_lifecycle::BrowserWriteResult::SavedSessionOnly { .. } => {
@@ -992,11 +1012,12 @@ pub fn poll_browser_project_save(mut parts: SaveParts<'_>) -> Option<SaveContinu
             }
             Err(error) => {
                 let message = error.to_string().trim_end_matches('.').to_owned();
-                report_lifecycle_error(
+                answer_lifecycle_error(
                     parts.lifecycle.model,
                     parts.workbench,
                     error,
                     "Project save did not finish",
+                    own_save.clone(),
                 );
                 if !project_copy {
                     continuation = Some(SaveContinuationEvent::PublishedButNotAdopted(
@@ -1048,7 +1069,8 @@ pub fn poll_browser_project_save(mut parts: SaveParts<'_>) -> Option<SaveContinu
                         ),
                     );
                 } else {
-                    parts.lifecycle.model.report_warning(
+                    parts.lifecycle.model.report_warning_about(
+                        own_save.clone(),
                         "Project will not reopen on restart",
                         format!(
                             "Saved {display_name}, but browser storage failed: \
@@ -1062,11 +1084,12 @@ pub fn poll_browser_project_save(mut parts: SaveParts<'_>) -> Option<SaveContinu
             }
             Err(error) => {
                 let message = error.to_string().trim_end_matches('.').to_owned();
-                report_lifecycle_error(
+                answer_lifecycle_error(
                     parts.lifecycle.model,
                     parts.workbench,
                     error,
                     "Project save did not finish",
+                    own_save.clone(),
                 );
                 if !project_copy {
                     continuation = Some(SaveContinuationEvent::PublishedButNotAdopted(
@@ -1100,7 +1123,8 @@ pub fn poll_browser_project_save(mut parts: SaveParts<'_>) -> Option<SaveContinu
                 parts.lifecycle.platform,
                 transaction,
             );
-            parts.lifecycle.model.report_failure(
+            parts.lifecycle.model.report_failure_about(
+                own_save.clone(),
                 "Project save failed",
                 "its file changed since it was opened here, so nothing was written. Keep the \
                  work here with Save as, or reopen the file from the recent list to take its \
@@ -1115,7 +1139,8 @@ pub fn poll_browser_project_save(mut parts: SaveParts<'_>) -> Option<SaveContinu
                 parts.lifecycle.platform,
                 transaction,
             );
-            parts.lifecycle.model.report_failure(
+            parts.lifecycle.model.report_failure_about(
+                own_save,
                 "Project save failed",
                 format!("{error}. Use File > Download a copy to keep a local copy."),
             );
@@ -2130,6 +2155,28 @@ pub fn report_lifecycle_error(
     error: ProjectLifecycleError,
     context: &str,
 ) {
+    answer_lifecycle_error(model, workbench, error, context, None);
+}
+
+/// [`report_lifecycle_error`] for a save of the project, whose notice stands
+/// until one succeeds.
+pub fn report_save_error(
+    model: &mut Model,
+    workbench: &mut WorkbenchSession,
+    error: ProjectLifecycleError,
+    context: &str,
+) {
+    let subject = Some(NoticeSubject::ProjectSave);
+    answer_lifecycle_error(model, workbench, error, context, subject);
+}
+
+fn answer_lifecycle_error(
+    model: &mut Model,
+    workbench: &mut WorkbenchSession,
+    error: ProjectLifecycleError,
+    context: &str,
+    subject: Option<NoticeSubject>,
+) {
     match error {
         ProjectLifecycleError::NoProject
         | ProjectLifecycleError::ReadOnly(_)
@@ -2140,7 +2187,7 @@ pub fn report_lifecycle_error(
         | ProjectLifecycleError::BrowserBindingRestorePending => {
             workbench.prompt_warning(format!("{context}: {error}"));
         }
-        _ => model.report_failure(context, error.to_string()),
+        _ => model.report_failure_about(subject, context, error.to_string()),
     }
 }
 

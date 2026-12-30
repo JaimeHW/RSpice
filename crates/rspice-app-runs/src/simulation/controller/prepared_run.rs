@@ -471,6 +471,7 @@ pub enum CampaignOutcome {
     /// A test that was skipped, with why and the Console line that says it.
     MemberRefused {
         test: String,
+        plan: crate::product::SimulationPlanId,
         reason: String,
         log_id: u64,
     },
@@ -1615,6 +1616,7 @@ impl SimulationController {
             .run_watch
             .campaign_outcome(CampaignOutcome::MemberRefused {
                 test: member.name.to_owned(),
+                plan: member.test,
                 reason: error.to_owned(),
                 log_id: line,
             });

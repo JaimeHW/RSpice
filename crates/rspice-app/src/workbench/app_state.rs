@@ -367,6 +367,10 @@ impl AppState {
             self.workbench.prompt(remark);
             ctx.request_repaint();
         }
+        for answered in self.model.notices.take_answered() {
+            self.workbench.toasts.withdraw(egui::Id::new(answered));
+            ctx.request_repaint();
+        }
         let notices = self.model.notices.take();
         if !notices.is_empty() {
             ctx.request_repaint();
@@ -384,13 +388,20 @@ impl AppState {
                 NoticeOffer::Save => NotificationAction::Save,
                 NoticeOffer::ShowInProblems => NotificationAction::ShowInProblems,
             };
-            self.workbench.toasts.notify_with_action(
-                ctx,
-                kind,
-                notice.title,
-                notice.detail,
-                action,
-            );
+            let toasts = &mut self.workbench.toasts;
+            match notice.subject {
+                Some(subject) => toasts.notify_about(
+                    ctx,
+                    kind,
+                    notice.title,
+                    notice.detail,
+                    action,
+                    egui::Id::new(subject),
+                ),
+                None => {
+                    toasts.notify_with_action(ctx, kind, notice.title, notice.detail, action);
+                }
+            }
         }
         self.workbench.raise_refusals(ctx);
     }

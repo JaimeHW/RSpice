@@ -16,6 +16,7 @@ use rspice_app_results::workbench::results::ResultsFeature;
 use rspice_app_results::workbench::results::commands::ResultsCommand;
 use rspice_app_runs::workbench::preflight;
 use rspice_app_state::diagnostics::LogSeverity;
+use rspice_app_state::state::notices::NoticeSubject;
 use rspice_app_state::workbench::preferences::{BackgroundTaskAttention, TogglePreference};
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::ui::tokens::Tokens;
@@ -751,12 +752,22 @@ fn announce_run_completion(ctx: &Context, app: &mut RSpiceApp) {
     if ended.is_empty() && campaigns.is_empty() {
         return;
     }
+    // A run that ended answers what is still said of the earlier runs of its
+    // deck or test, whether it says anything itself or not.
+    let answered = ended
+        .iter()
+        .filter_map(|run_id| answered_by_run(&app.state, *run_id))
+        .collect::<Vec<_>>();
     let notices = ended
         .into_iter()
         .filter_map(|run_id| run_notice(&app.state, run_id))
         .map(|notice| offer_hidden_plot(notice, pressed.plot_hidden))
         .chain(campaigns.into_iter().map(campaign_notice))
         .collect::<Vec<_>>();
+    let said = notices.iter().filter_map(|notice| notice.subject.clone());
+    for subject in answered.into_iter().chain(said) {
+        app.state.workbench.toasts.withdraw(egui::Id::new(subject));
+    }
     // The reader's Task attention setting says which outcomes may interrupt
     // them.
     let attention = app
@@ -803,6 +814,7 @@ fn announce_run_completion(ctx: &Context, app: &mut RSpiceApp) {
             notice.title,
             notice.detail,
             notice.action,
+            notice.subject.map(egui::Id::new),
         );
     }
     // Once a frame, as urgently as the most serious outcome asks. The window
@@ -814,6 +826,25 @@ fn announce_run_completion(ctx: &Context, app: &mut RSpiceApp) {
             egui::ViewportCommand::RequestUserAttention(urgency),
         );
     }
+}
+
+/// What the end of the run `run_id` answers: the notices of the earlier runs
+/// of its deck or its test. `None` for a run the reader stopped, which tells
+/// nothing of either, and for one that names neither.
+fn answered_by_run(
+    state: &AppState,
+    run_id: rspice_app_state::product::RunId,
+) -> Option<NoticeSubject> {
+    let run = state.model.simulation.retained.run_by_stable_id(run_id)?;
+    if run.lifecycle == rspice_app_state::state::SimulationRunLifecycle::Aborted {
+        return None;
+    }
+    if let Some(facts) = run.facts.as_ref().filter(|facts| !facts.deck.is_empty()) {
+        return Some(NoticeSubject::DeckRun(facts.deck.clone()));
+    }
+    run.prepared_receipt()
+        .and_then(|receipt| receipt.simulation_plan_id())
+        .map(NoticeSubject::TestRun)
 }
 
 /// A run that finished on a page that plots in the dock, with the dock put
@@ -868,6 +899,8 @@ struct RunNotice {
     title: String,
     detail: String,
     action: Option<rspice_app_workbench::ui::widgets::NotificationAction>,
+    /// What a later outcome of the same thing takes this back for.
+    subject: Option<NoticeSubject>,
     /// How long the work took, in seconds.
     elapsed_seconds: f64,
 }
@@ -1057,6 +1090,7 @@ fn run_notice(state: &AppState, run_id: rspice_app_state::product::RunId) -> Opt
         title,
         detail,
         action,
+        subject: answered_by_run(state, run_id),
         elapsed_seconds,
     })
 }
@@ -1073,6 +1107,7 @@ fn campaign_notice(
     match outcome {
         CampaignOutcome::MemberRefused {
             test,
+            plan,
             reason,
             log_id,
         } => RunNotice {
@@ -1080,6 +1115,7 @@ fn campaign_notice(
             title: format!("{test} was skipped"),
             detail: reason,
             action: Some(NotificationAction::ShowInConsole { log_id }),
+            subject: Some(NoticeSubject::TestRefused(plan)),
             // Skipped before it ran; the tests' end speaks for the wait.
             elapsed_seconds: 0.0,
         },
@@ -1132,6 +1168,7 @@ fn campaign_notice(
                     },
                     None => NotificationAction::ShowInConsole { log_id },
                 }),
+                subject: Some(NoticeSubject::EnabledTests),
                 elapsed_seconds,
             }
         }
@@ -1963,6 +2000,68 @@ mod tests {
             ],
             "each run once, in the order they ended"
         );
+    }
+
+    /// The end of a test's run takes back what is still said of the earlier
+    /// runs of that test, though it is not said itself where the reader has
+    /// Results in front; another test's notice stays, and a run the reader
+    /// stopped answers nothing.
+    #[test]
+    fn a_newer_run_of_a_test_takes_the_notices_of_its_earlier_runs_away() {
+        use rspice_app_state::state::SimulationRunLifecycle as Lifecycle;
+
+        let ctx = Context::default();
+        let mut app = RSpiceApp::test_instance();
+        let mut test = |name: &str| {
+            let setup = &mut app.state.model.sim_setup;
+            setup.create_plan(name).expect("a plan to run")
+        };
+        let (gain, noise) = (test("Gain"), test("Noise"));
+        let mut run = |plan, ending| {
+            let simulation = &mut app.state.model.simulation;
+            simulation
+                .start_prepared_run(plan_receipt(plan))
+                .expect("a prepared run")
+                .lifecycle = Lifecycle::Running;
+            announce_run_completion(&ctx, &mut app);
+            app.state.model.simulation.retained.runs[0].lifecycle = ending;
+            announce_run_completion(&ctx, &mut app);
+            let raised = app.state.workbench.toasts.queued().iter();
+            raised
+                .map(|toast| toast.title().to_owned())
+                .collect::<Vec<_>>()
+        };
+
+        run(gain, Lifecycle::Failed);
+        assert_eq!(
+            run(noise, Lifecycle::Failed),
+            ["Run 1 failed", "Run 2 failed"]
+        );
+        assert_eq!(
+            run(gain, Lifecycle::Aborted),
+            ["Run 1 failed", "Run 2 failed"]
+        );
+        assert_eq!(
+            run(gain, Lifecycle::Failed),
+            ["Run 2 failed", "Run 4 failed"]
+        );
+        assert_eq!(
+            run(gain, Lifecycle::Completed),
+            ["Run 2 failed", "Run 5 complete"]
+        );
+        run(gain, Lifecycle::Failed);
+        app.state.workbench.workspace = Workspace::Results;
+        let simulation = &mut app.state.model.simulation;
+        simulation
+            .start_prepared_run(plan_receipt(gain))
+            .expect("a prepared run")
+            .lifecycle = Lifecycle::Running;
+        announce_run_completion(&ctx, &mut app);
+        app.state.model.simulation.retained.runs[0].lifecycle = Lifecycle::Completed;
+        announce_run_completion(&ctx, &mut app);
+        let raised = app.state.workbench.toasts.queued();
+        assert_eq!(raised.len(), 1, "{raised:?}");
+        assert_eq!(raised[0].title(), "Run 2 failed");
     }
 
     /// A run that opens and ends between two frames was never seen running

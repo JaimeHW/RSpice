@@ -66,6 +66,7 @@ use crate::workbench::workflows::netlist_workflow::record_include_resolutions;
 use rspice_app_runs::simulation::ManualDeckCopy;
 use rspice_app_runs::workbench::slots::runs::{DiskWait, PreparingDeck};
 use rspice_app_runs::workbench::waiting;
+use rspice_app_state::state::notices::NoticeSubject;
 use rspice_simulation::execution::run_memory::{MemoryWarning, RunOf};
 use rspice_simulation::preparation::PreparationError;
 
@@ -317,15 +318,26 @@ fn bring_project_deck(cx: &mut Cx<'_, SourceFeature>, action: DeckAction) -> boo
         });
     if let Some(notice) = notice {
         let title = messages.text(MessageId::NetlistDeckNotOpenedTitle);
-        cx.model.report_failure(title, notice);
+        let refused = refused_deck(cx);
+        cx.model.report_failure_about(refused, title, notice);
     }
     false
+}
+
+/// What a notice that a press of Run or Check stopped is about: the deck Run
+/// runs, or the one in front that has not opened.
+fn refused_deck(cx: &Cx<'_, SourceFeature>) -> Option<NoticeSubject> {
+    let netlist = &cx.state.netlist;
+    let deck = netlist.run_deck().map(|deck| deck.id);
+    deck.or_else(|| netlist.front_deck_id())
+        .map(NoticeSubject::DeckRefused)
 }
 
 /// Say that the deck Run runs did not read, and why, as a failure notice.
 fn report_unread_deck(cx: &mut Cx<'_, SourceFeature>, refusal: String) {
     let title = cx.wb.messages().text(MessageId::NetlistDeckNotReadTitle);
-    cx.model.report_failure(title, refusal);
+    let refused = refused_deck(cx);
+    cx.model.report_failure_about(refused, title, refusal);
 }
 
 /// Keep the press cancellable without blocking the frame on a slow open.
@@ -474,7 +486,8 @@ fn land_deck_saves(cx: &mut Cx<'_, SourceFeature>) {
         if let Some(why) = deck_files::land_saved_before_run(&mut cx.state.netlist, saved) {
             reveal_conflict(cx, None);
             let title = cx.wb.messages().text(MessageId::NetlistDeckNotSavedTitle);
-            cx.model.report_failure(title, why);
+            let refused = refused_deck(cx);
+            cx.model.report_failure_about(refused, title, why);
         }
     }
 }
@@ -497,6 +510,10 @@ fn press_looking(cx: &mut Cx<'_, SourceFeature>, action: DeckAction, look: bool)
     let Some((deck, edited)) = take_deck(cx, action, look) else {
         return;
     };
+    // What an earlier press of the deck was refused for is this one's to
+    // answer.
+    cx.model
+        .withdraw_notices(NoticeSubject::DeckRefused(deck.id));
     let before: BeforePreparing = match action {
         DeckAction::Check => Box::new(|cancelled| !cancelled),
         DeckAction::Run => save_before_preparing(cx, edited),
@@ -866,7 +883,9 @@ fn refuse(
         messages.format(whole, &[("name", name), ("error", reason)])
     };
     list_refusal(cx, place, said);
-    cx.model.report_listed_failure(messages.text(title), notice);
+    let title = messages.text(title);
+    let refused = refused_deck(cx);
+    cx.model.report_listed_failure(refused, title, notice);
 }
 
 /// Where a failure is: the line, from 1, and the file the deck includes that

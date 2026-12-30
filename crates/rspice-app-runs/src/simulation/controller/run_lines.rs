@@ -8,6 +8,7 @@
 
 use super::*;
 use crate::diagnostics::{LogAnchor, LogSeverity, LogSource};
+use rspice_app_state::state::notices::NoticeSubject;
 use rspice_simulation::runner::RowsLeftOut;
 use rspice_vocabulary::run_log::RunLogLine;
 
@@ -111,6 +112,9 @@ pub(super) fn announce_run_start(
     // Watched from here, so a run that ends before a frame has seen it
     // running is still announced when it ends.
     let run_id = run.run_id;
+    let test = run
+        .prepared_receipt()
+        .and_then(|receipt| receipt.simulation_plan_id());
     let netlisted = run
         .prepared_receipt()
         .and_then(|receipt| receipt.configuration())
@@ -143,6 +147,12 @@ pub(super) fn announce_run_start(
         started,
         LogAnchor::ResultRun { run_sequence },
     );
+    // What kept an earlier press from starting this test keeps it no longer.
+    if let Some(test) = test {
+        state
+            .model_mut()
+            .withdraw_notices(NoticeSubject::TestRefused(test));
+    }
     state.runs_mut().run_watch.run_started(run_id);
 }
 

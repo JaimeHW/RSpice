@@ -97,7 +97,7 @@ pub use veriloga_parameters::{
     instance_multiplicity_definition, is_instance_multiplicity, states_compiled_parameters,
 };
 
-use crate::state::notices::{Notice, NoticeKind, NoticeOffer, NoticeQueue};
+use crate::state::notices::{Notice, NoticeKind, NoticeOffer, NoticeQueue, NoticeSubject};
 use crate::state::{SchematicState, SimulationState, ViewType};
 
 use super::design_checks::DesignCheckRuntime;
@@ -468,24 +468,41 @@ impl Model {
     /// Report a failure of something the user asked for, as
     /// [`AppState::report_failure`](super::AppState::report_failure) states it.
     pub fn report_failure(&mut self, title: impl Into<String>, detail: impl Into<String>) {
+        self.report_failure_about(None, title, detail);
+    }
+
+    /// [`Self::report_failure`] of `subject`, whose next outcome answers it.
+    pub fn report_failure_about(
+        &mut self,
+        subject: impl Into<Option<NoticeSubject>>,
+        title: impl Into<String>,
+        detail: impl Into<String>,
+    ) {
         self.report(
             NoticeKind::Error,
             title.into(),
             detail.into(),
             None,
             NoticeOffer::default(),
+            subject.into(),
         );
     }
 
-    /// [`Self::report_failure`] of something Problems lists, which the notice
-    /// leads to.
-    pub fn report_listed_failure(&mut self, title: impl Into<String>, detail: impl Into<String>) {
+    /// [`Self::report_failure_about`] for something Problems lists, which the
+    /// notice leads to.
+    pub fn report_listed_failure(
+        &mut self,
+        subject: Option<NoticeSubject>,
+        title: impl Into<String>,
+        detail: impl Into<String>,
+    ) {
         self.report(
             NoticeKind::Error,
             title.into(),
             detail.into(),
             None,
             NoticeOffer::ShowInProblems,
+            subject,
         );
     }
 
@@ -504,19 +521,37 @@ impl Model {
             detail.into(),
             cause,
             NoticeOffer::default(),
+            None,
         );
     }
 
     /// Report something that completed, but not the way the user asked: saved
     /// as a download, not kept for the next session.
     pub fn report_warning(&mut self, title: impl Into<String>, detail: impl Into<String>) {
+        self.report_warning_about(None, title, detail);
+    }
+
+    /// [`Self::report_warning`] of `subject`, whose next outcome answers it.
+    pub fn report_warning_about(
+        &mut self,
+        subject: impl Into<Option<NoticeSubject>>,
+        title: impl Into<String>,
+        detail: impl Into<String>,
+    ) {
         self.report(
             NoticeKind::Warning,
             title.into(),
             detail.into(),
             None,
             NoticeOffer::default(),
+            subject.into(),
         );
+    }
+
+    /// Take back what the notices say of `subject`: it has been put right.
+    /// The Console keeps their lines.
+    pub fn withdraw_notices(&mut self, subject: NoticeSubject) {
+        self.notices.withdraw(subject);
     }
 
     /// [`Self::report_warning`] of something `offer` puts right.
@@ -532,6 +567,7 @@ impl Model {
             detail.into(),
             None,
             offer,
+            None,
         );
     }
 
@@ -545,6 +581,7 @@ impl Model {
         detail: String,
         cause: Option<&str>,
         offer: NoticeOffer,
+        subject: Option<NoticeSubject>,
     ) {
         use crate::diagnostics::{LogSeverity, LogSource};
 
@@ -563,6 +600,7 @@ impl Model {
             detail,
             log_id,
             offer,
+            subject,
         });
     }
 

@@ -201,6 +201,7 @@ fn the_enabled_tests_report_their_skipped_tests_and_their_end_to_the_shell() {
             test,
             reason,
             log_id,
+            ..
         } = outcome
         else {
             panic!("a skipped test first: {outcome:?}");

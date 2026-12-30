@@ -43,7 +43,7 @@ impl AppState {
             Ok(task) => task?,
             Err(error) => {
                 let message = error.to_string();
-                lifecycle_error(self, error, "Project save failed");
+                save_error(self, error, "Project save failed");
                 return Some(SaveRequestOutcome::Failed(message));
             }
         };
@@ -51,7 +51,7 @@ impl AppState {
             Ok(id) => id,
             Err(error) => {
                 let message = error.to_string();
-                lifecycle_error(self, error, "Project save failed");
+                save_error(self, error, "Project save failed");
                 return Some(SaveRequestOutcome::Failed(message));
             }
         };
@@ -68,7 +68,11 @@ impl AppState {
             Err(why) => {
                 let why = why.text(self.workbench.messages());
                 project_lifecycle::cancel_transaction_if(&mut self.platform, id);
-                self.report_failure("Project save failed", why.clone());
+                self.model.report_failure_about(
+                    NoticeSubject::ProjectSave,
+                    "Project save failed",
+                    why.clone(),
+                );
                 return Some(SaveRequestOutcome::Failed(why));
             }
         };
@@ -113,7 +117,11 @@ impl AppState {
             Err(_) if cancelled => return Some(SaveContinuationEvent::Cancelled(id)),
             Err(why) => {
                 let why = why.text(self.workbench.messages());
-                self.report_failure("Project save failed", why.clone());
+                self.model.report_failure_about(
+                    NoticeSubject::ProjectSave,
+                    "Project save failed",
+                    why.clone(),
+                );
                 return Some(SaveContinuationEvent::Failed(id, why));
             }
             Ok(Ok(None)) => return Some(SaveContinuationEvent::Cancelled(id)),

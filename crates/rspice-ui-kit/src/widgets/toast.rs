@@ -104,6 +104,8 @@ pub struct Toast {
     kind: ToastKind,
     /// Where this notice offers to go, when it offers anywhere.
     action: Option<NotificationAction>,
+    /// What it is about, where a later outcome of the same thing answers it.
+    subject: Option<Id>,
     /// Absolute time (egui clock) at which the toast was created.
     created: f64,
     /// Absolute time at which it leaves, or `None` for a notice that stays
@@ -291,7 +293,7 @@ impl Toasts {
     /// Queue a transient notice titled by its severity.
     pub fn notify(&mut self, ctx: &Context, kind: ToastKind, message: impl Into<String>) {
         let message = message.into();
-        self.enqueue(ctx, kind, kind.label(), message, None, false);
+        self.enqueue(ctx, kind, kind.label(), message, None, None, false);
     }
 
     /// Queue a titled transient notice. A repeated tone and title replaces
@@ -303,7 +305,7 @@ impl Toasts {
         title: impl Into<String>,
         message: impl Into<String>,
     ) {
-        self.enqueue(ctx, kind, title, message, None, true);
+        self.enqueue(ctx, kind, title, message, None, None, true);
     }
 
     /// Queue a notice that is one text, the answer to what the reader just
@@ -327,12 +329,27 @@ impl Toasts {
         message: impl Into<String>,
         action: NotificationAction,
     ) {
-        self.enqueue(ctx, kind, title, message, Some(action), true);
+        self.enqueue(ctx, kind, title, message, Some(action), None, true);
+    }
+
+    /// [`Self::notify_with_action`] for a notice about `subject`, which
+    /// [`Self::withdraw`] takes back once that is put right.
+    pub fn notify_about(
+        &mut self,
+        ctx: &Context,
+        kind: ToastKind,
+        title: impl Into<String>,
+        message: impl Into<String>,
+        action: NotificationAction,
+        subject: Id,
+    ) {
+        self.enqueue(ctx, kind, title, message, Some(action), Some(subject), true);
     }
 
     /// Queue the outcome of a piece of work the reader is not watching: a
     /// clean finish leaves after a few seconds, and a warning or a failure
-    /// stays until the reader dismisses it or takes its offer.
+    /// stays until the reader dismisses it or takes its offer, or until a
+    /// later outcome of the same `subject` takes it back.
     pub fn notify_outcome(
         &mut self,
         ctx: &Context,
@@ -340,8 +357,9 @@ impl Toasts {
         title: impl Into<String>,
         message: impl Into<String>,
         action: Option<NotificationAction>,
+        subject: Option<Id>,
     ) {
-        self.enqueue(ctx, kind, title, message, action, true);
+        self.enqueue(ctx, kind, title, message, action, subject, true);
         if kind != ToastKind::Success
             && let Some(toast) = self.queue.last_mut()
         {
@@ -350,6 +368,7 @@ impl Toasts {
         }
     }
 
+    #[expect(clippy::too_many_arguments)]
     fn enqueue(
         &mut self,
         ctx: &Context,
@@ -357,6 +376,7 @@ impl Toasts {
         title: impl Into<String>,
         message: impl Into<String>,
         action: Option<NotificationAction>,
+        subject: Option<Id>,
         deduplicate_visible_title: bool,
     ) {
         let title = title.into();
@@ -377,6 +397,7 @@ impl Toasts {
             message,
             kind,
             action,
+            subject,
             created,
             expires: toast_lifetime(kind).map(|lifetime| created + lifetime),
             lifetime: toast_lifetime(kind),
@@ -411,6 +432,18 @@ impl Toasts {
                 toast.action = None;
             }
         }
+    }
+
+    /// Take back the notices about `subject`: what they say has been
+    /// answered since.
+    pub fn withdraw(&mut self, subject: Id) {
+        self.queue.retain(|toast| toast.subject != Some(subject));
+    }
+
+    /// Take back every notice that is about something, as the project those
+    /// things belong to is closed.
+    pub fn withdraw_every_subject(&mut self) {
+        self.queue.retain(|toast| toast.subject.is_none());
     }
 
     /// Render all live toasts and drop expired ones. Chrome metrics are passed
@@ -816,7 +849,7 @@ mod tests {
             (ToastKind::Warn, "Run 2 complete with 2 warnings"),
             (ToastKind::Error, "Run 3 failed"),
         ] {
-            toasts.notify_outcome(&ctx, kind, title, "1 analysis saved", None);
+            toasts.notify_outcome(&ctx, kind, title, "1 analysis saved", None, None);
         }
         let focused = egui::ViewportInfo {
             focused: Some(true),

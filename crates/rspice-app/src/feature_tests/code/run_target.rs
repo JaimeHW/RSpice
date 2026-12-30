@@ -157,6 +157,27 @@ fn a_deck_with_an_error_does_not_run_and_the_notice_names_the_line() {
     );
 }
 
+/// The notice that a deck did not run goes once the deck is pressed again
+/// with its error gone, by Run or by Check and netlist.
+#[test]
+fn a_deck_pressed_again_with_its_error_gone_is_no_longer_said_not_to_run() {
+    for again in [ids::RUN_SIMULATION, ids::CHECK_AND_NETLIST] {
+        let source = "standalone\nV1 out 0 1\nQ1 out out 0 qn2\n.op\n.end\n";
+        let mut app = netlist_session_with_deck(source, "amp_tb.cir");
+        press_run(&mut app);
+        assert_eq!(super::notices_said(&mut app).len(), 1);
+
+        edit_deck(&mut app, DECK);
+        app.execute_command_key(again);
+
+        let left = super::notices_said(&mut app);
+        assert!(
+            left.iter().all(|(title, _)| title != "Deck did not run"),
+            "{again:?}: {left:?}"
+        );
+    }
+}
+
 /// An empty deck file greys Run and Check and netlist, each saying the deck
 /// is empty before it is pressed; their keys still say it, and nothing
 /// starts.

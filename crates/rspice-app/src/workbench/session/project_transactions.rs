@@ -38,6 +38,8 @@ use rspice_app_services::workbench::lifecycle::project_lifecycle::{
 };
 use rspice_app_state::diagnostics::{LogSeverity, LogSource};
 use rspice_app_state::product::TransactionId;
+#[cfg(not(target_arch = "wasm32"))]
+use rspice_app_state::state::notices::NoticeSubject;
 use rspice_app_state::state::write_policy::LocalSafeModeOptions;
 use rspice_app_state::state::{SchematicState, ViewType};
 #[cfg(test)]
@@ -1583,7 +1585,11 @@ impl AppState {
             }
             Err(rspice_results::store_reader::PlaceError::Io(error)) => {
                 let message = format!("the results could not be kept beside the project: {error}");
-                self.report_failure("Project save failed", message.clone());
+                self.model.report_failure_about(
+                    NoticeSubject::ProjectSave,
+                    "Project save failed",
+                    message.clone(),
+                );
                 SaveContinuationEvent::Failed(transaction, message)
             }
             Ok(()) => match save.then {
@@ -1690,7 +1696,7 @@ impl AppState {
             Ok(Some(_)) => return true,
             Ok(None) => {}
             Err(error) => {
-                lifecycle_error(self, error, "Project Save As failed");
+                save_error(self, error, "Project Save As failed");
                 return false;
             }
         }
@@ -1793,6 +1799,12 @@ pub(super) fn lifecycle_error(state: &mut AppState, error: ProjectLifecycleError
     );
 }
 
+/// [`lifecycle_error`] for a save of the project.
+#[cfg(not(target_arch = "wasm32"))]
+fn save_error(state: &mut AppState, error: ProjectLifecycleError, context: &str) {
+    project_workflow::report_save_error(&mut state.model, &mut state.workbench, error, context);
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn save_scope_for_platform(state: &mut AppState, scope: SaveScope) -> SaveRequestOutcome {
     match project_workflow::native_save_destination(
@@ -1843,7 +1855,7 @@ fn save_scope_at(
             Ok(None) => {}
             Err(error) => {
                 let message = error.to_string();
-                lifecycle_error(state, error, "Project save failed");
+                save_error(state, error, "Project save failed");
                 return SaveRequestOutcome::Failed(message);
             }
         }

@@ -1625,6 +1625,41 @@ fn save_project_to_path_rejects_invalid_simulation_results_without_publishing() 
     );
 }
 
+/// The notice of a save that failed goes once a save succeeds, and with the
+/// project when it is closed; a notice about nothing of the project stays.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_failed_save_is_no_longer_said_once_one_succeeds_or_the_project_closes() {
+    fn said(state: &mut AppState) -> Vec<String> {
+        state.drain_notices(&egui::Context::default());
+        let raised = state.workbench.toasts.queued().iter();
+        raised.map(|toast| toast.title().to_owned()).collect()
+    }
+
+    let folder = std::env::temp_dir().join(format!("rspice-said-save-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&folder).expect("the test folder is made");
+    let mut state = AppState::default();
+    let path = folder.join("amp.rspiceproj");
+    assert!(state.save_project_to_path(&path));
+    // A file where the project's folder would be: nothing can be written.
+    let taken = folder.join("taken");
+    std::fs::write(&taken, "a file").expect("the file is written");
+    let fail = |state: &mut AppState| {
+        assert!(!state.save_project_as_to_path(&taken.join("amp.rspiceproj")));
+        said(state)
+    };
+
+    state.report_failure("Print failed", "The printer is off.");
+    assert_eq!(fail(&mut state), ["Print failed", "Project save failed"]);
+    assert!(state.save_project_to_path(&path));
+    assert_eq!(said(&mut state), ["Print failed"]);
+
+    assert_eq!(fail(&mut state), ["Print failed", "Project save failed"]);
+    assert!(state.close_project_discard(ProjectCloseDestination::EmptyWorkbench));
+    assert_eq!(said(&mut state), ["Print failed"]);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_project_that_cannot_be_read_is_reported_when_it_is_opened() {

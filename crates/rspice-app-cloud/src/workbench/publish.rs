@@ -490,9 +490,18 @@ fn poll_work(
         work.follow(&sending, is_open, saving);
     }
     let ended = was_under_way && !work.is_under_way();
-    if ended && !is_shown {
-        say_end(cx, ctx, id, is_open);
+    if ended {
+        // How the attempt before it ended is no news any more.
+        cx.wb.toasts.withdraw(notices_about(id));
+        if !is_shown {
+            say_end(cx, ctx, id, is_open);
+        }
     }
+}
+
+/// What the notices on how the publishing of the page `id` ended are about.
+fn notices_about(id: &str) -> egui::Id {
+    egui::Id::new(("published page", id))
 }
 
 /// Say how a page ended whose window is closed.
@@ -525,6 +534,7 @@ fn say_end(cx: &mut Cx<'_, CloudFeature>, ctx: &Context, id: &str, is_open: bool
                 format!("“{title}” was not published"),
                 why,
                 is_open.then_some(NotificationAction::ShowPublishing),
+                Some(notices_about(id)),
             );
         }
     }

@@ -33,6 +33,7 @@ use super::*;
 use crate::product::ContentDigest;
 use crate::simulation::execution::{PreparationError, PreparationStage, PreparedRunSnapshot};
 use crate::simulation::plan::AnalysisDraft;
+use rspice_app_state::state::notices::NoticeSubject;
 use rspice_design::stimulus_library::definition::StoredDataFile;
 use rspice_results::transient_checkpoint::TransientCheckpointEvidence;
 use rspice_simulation::netlist_gen::{NetlistSourceHost, TableRoute};
@@ -50,9 +51,18 @@ pub(crate) const DECK_CHANGED_SINCE_CHECK: &str =
 /// start, and in the run status as the refusal for moved inputs it is, or as
 /// a blocked run.
 pub(super) fn state_refused_dispatch(state: &mut impl RunHost, error: &PreparationError) {
+    let refused = match state.model().simulation.execution.run_intent {
+        SimulationRunIntent::SimulateRunSet => {
+            let test = state.model().sim_setup.analysis_plan.as_ref();
+            test.map(|test| NoticeSubject::TestRefused(test.id()))
+        }
+        SimulationRunIntent::ManualDeck => state
+            .manual_deck()
+            .map(|deck| NoticeSubject::DeckRefused(deck.id)),
+    };
     state
         .model_mut()
-        .report_failure("Run did not start", error.to_string());
+        .report_failure_about(refused, "Run did not start", error.to_string());
     state.model_mut().simulation.execution.status =
         [DESIGN_CHANGED_SINCE_CHECK, DECK_CHANGED_SINCE_CHECK]
             .into_iter()

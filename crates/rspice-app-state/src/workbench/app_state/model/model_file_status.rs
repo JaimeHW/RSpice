@@ -269,6 +269,7 @@ impl Model {
             detail,
             Some(&paths),
             offer,
+            None,
         );
     }
 

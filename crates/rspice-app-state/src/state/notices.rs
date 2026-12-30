@@ -33,6 +33,25 @@ pub enum NoticeOffer {
     ShowInProblems,
 }
 
+/// What a notice is about, where a later outcome of the same thing answers
+/// it: a new notice about it takes the place of the one on screen, and what
+/// puts it right takes that one away though it says nothing itself.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum NoticeSubject {
+    /// Saving this project.
+    ProjectSave,
+    /// A press of Run or of Check that this deck stopped.
+    DeckRefused(crate::state::DeckId),
+    /// The runs of the deck a run names, its file or its name.
+    DeckRun(String),
+    /// A press of Run that did not start this test.
+    TestRefused(crate::product::SimulationPlanId),
+    /// The runs of this test.
+    TestRun(crate::product::SimulationPlanId),
+    /// The enabled tests, run together.
+    EnabledTests,
+}
+
 /// One notice, and the Console line that keeps it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Notice {
@@ -43,12 +62,16 @@ pub struct Notice {
     /// so the mirrored copy of that line is the same notice, not another.
     pub log_id: u64,
     pub offer: NoticeOffer,
+    pub subject: Option<NoticeSubject>,
 }
 
 /// Notices raised and not yet shown, oldest first.
 #[derive(Debug, Default)]
 pub struct NoticeQueue {
     pending: Vec<Notice>,
+    /// What has been answered since the last frame: the notices about it on
+    /// screen go.
+    answered: Vec<NoticeSubject>,
     /// What an edit did beside what it was asked for, for the status bar.
     remark: Option<String>,
 }
@@ -62,8 +85,26 @@ impl Clone for NoticeQueue {
 }
 
 impl NoticeQueue {
+    /// Queue `notice`. The first about its subject since the last frame takes
+    /// the place of those on screen; another says more of the same outcome,
+    /// and stands beside it.
     pub(crate) fn push(&mut self, notice: Notice) {
+        if let Some(subject) = &notice.subject
+            && !self
+                .pending
+                .iter()
+                .any(|held| held.subject == notice.subject)
+        {
+            self.answered.push(subject.clone());
+        }
         self.pending.push(notice);
+    }
+
+    /// Take back what has been said about `subject`, shown or not.
+    pub(crate) fn withdraw(&mut self, subject: NoticeSubject) {
+        self.pending
+            .retain(|held| held.subject.as_ref() != Some(&subject));
+        self.answered.push(subject);
     }
 
     pub(crate) fn remark(&mut self, remark: String) {
@@ -78,7 +119,13 @@ impl NoticeQueue {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.pending.is_empty() && self.remark.is_none()
+        self.pending.is_empty() && self.answered.is_empty() && self.remark.is_none()
+    }
+
+    /// The subjects answered since the last frame, whose notices on screen go
+    /// before the pending ones are shown.
+    pub fn take_answered(&mut self) -> Vec<NoticeSubject> {
+        std::mem::take(&mut self.answered)
     }
 
     /// Every pending notice, oldest first, leaving the queue empty.
@@ -86,10 +133,18 @@ impl NoticeQueue {
         std::mem::take(&mut self.pending)
     }
 
-    /// Put `earlier`, raised before anything queued here, ahead of it.
+    /// Put `earlier`, raised before anything queued here, ahead of it, but
+    /// for what has been answered here.
     pub fn prepend(&mut self, mut earlier: NoticeQueue) {
+        earlier.pending.retain(|held| {
+            held.subject
+                .as_ref()
+                .is_none_or(|subject| !self.answered.contains(subject))
+        });
         earlier.pending.append(&mut self.pending);
         self.pending = earlier.pending;
+        earlier.answered.append(&mut self.answered);
+        self.answered = earlier.answered;
         self.remark = self.remark.take().or(earlier.remark);
     }
 }
@@ -105,7 +160,37 @@ mod tests {
             detail: "detail".to_owned(),
             log_id,
             offer: NoticeOffer::ShowInConsole,
+            subject: None,
         }
+    }
+
+    fn save_notice(title: &str, log_id: u64) -> Notice {
+        Notice {
+            subject: Some(NoticeSubject::ProjectSave),
+            ..notice(title, log_id)
+        }
+    }
+
+    /// What is put right takes the notice about it with it, one not shown
+    /// yet too; what the thing that put it right has to say itself stays.
+    #[test]
+    fn a_notice_is_taken_back_once_its_subject_is_answered() {
+        let mut queue = NoticeQueue::default();
+        queue.push(notice("other", 1));
+        queue.push(save_notice("failed", 2));
+        queue.withdraw(NoticeSubject::ProjectSave);
+        queue.push(save_notice("library not saved", 3));
+        queue.push(save_notice("results not saved", 4));
+
+        assert!(queue.take_answered().contains(&NoticeSubject::ProjectSave));
+        let ids: Vec<_> = queue.take().into_iter().map(|n| n.log_id).collect();
+        assert_eq!(ids, [1, 3, 4]);
+
+        let mut earlier = NoticeQueue::default();
+        earlier.push(save_notice("failed", 5));
+        queue.withdraw(NoticeSubject::ProjectSave);
+        queue.prepend(earlier);
+        assert!(queue.take().is_empty(), "answered in the candidate");
     }
 
     #[test]

@@ -37,10 +37,13 @@ impl AppState {
         self.model.workspace.content.decks.clear();
         self.model.workspace.content.decks_dirty = false;
         self.model.simulation = rspice_app_state::state::SimulationState::default();
+        // What is said of a save, a deck or a test of this design is about
+        // nothing the next one holds.
+        self.workbench.toasts.withdraw_every_subject();
         // A notice's "Open in Results", "Open in Verify" or "Show plot" names its run by number, and the new
         // history numbers its runs from one again: kept, the offer would
-        // open this design's run of the same number. The notices stay, as
-        // does "Show in Console": the session's log outlives the design.
+        // open this design's run of the same number. The other notices stay,
+        // as does "Show in Console": the session's log outlives the design.
         self.workbench.toasts.retire_offers(|action| {
             matches!(
                 action,
