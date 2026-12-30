@@ -1,12 +1,11 @@
 //! Writes samples into a page, a block at a time from wherever they are kept.
 
-use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Range;
 
 use rspice_publication::check::{MAX_PAGE_BYTES, PageError};
-use rspice_publication::format::{Axis, Colour, Data, PictureLine};
-use rspice_publication::numbers::Curves;
+use rspice_publication::format::{Axis, Colour, Data, Order, PictureLine};
+use rspice_publication::numbers::{Curves, passes};
 use rspice_results::plot_axis::XScale;
 use rspice_results::waveform::SharedWaveformValues;
 
@@ -75,63 +74,80 @@ impl Sheaves {
         Some((index as u32, column))
     }
 
-    pub fn write(&self, out: &mut Writer<'_>) -> Result<Vec<Data>, BuildError> {
+    pub async fn write(&self, out: &mut Writer<'_>) -> Result<Vec<Data>, BuildError> {
         let sheaves = self.sheaves.iter();
         out.curves(sheaves.map(|sheaf| (&sheaf.x, sheaf.columns.as_slice())))
+            .await
     }
 }
 
 impl Writer<'_> {
     /// Writes columns that share an x.
-    pub fn columns(&mut self, x: &Column, columns: &[Column]) -> Result<Data, BuildError> {
-        let mut curves = Curves::new(&mut self.packer);
-        let data = add(&mut curves, &self.progress, x, columns)?;
-        curves.finish()?;
-        Ok(data)
+    pub async fn columns(&mut self, x: &Column, columns: &[Column]) -> Result<Data, BuildError> {
+        let mut data = self.curves(std::iter::once((x, columns))).await?;
+        Ok(data.remove(0))
     }
 
     /// Writes the curves of one figure, each an x and the columns over it.
-    pub fn curves<'c>(
+    pub async fn curves<'c>(
         &mut self,
         sheaves: impl Iterator<Item = (&'c Column, &'c [Column])>,
     ) -> Result<Vec<Data>, BuildError> {
         let mut curves = Curves::new(&mut self.packer);
-        let data = sheaves
-            .map(|(x, columns)| add(&mut curves, &self.progress, x, columns))
-            .collect::<Result<_, _>>()?;
+        let mut data = Vec::new();
+        for (x, columns) in sheaves {
+            // What a page cannot hold is only counted.
+            let bytes = (x.len() as u64) * 8 * (columns.len() as u64 + 1);
+            if curves.size() + self.beyond + bytes > MAX_PAGE_BYTES {
+                self.beyond += bytes;
+                data.push(nothing(columns.len()));
+            } else {
+                data.push(add(&mut curves, self.progress, x, columns).await?);
+            }
+        }
         curves.finish()?;
         Ok(data)
     }
 }
 
-fn add(
+fn nothing(columns: usize) -> Data {
+    Data {
+        length: 0,
+        order: Order::Free,
+        x: Vec::new(),
+        columns: vec![Vec::new(); columns],
+        levels: Vec::new(),
+    }
+}
+
+async fn add(
     curves: &mut Curves<'_>,
     progress: &Progress,
     x: &Column,
     columns: &[Column],
 ) -> Result<Data, BuildError> {
-    // A page that cannot fit is refused before its samples are read.
-    let bytes = (x.len() as u64) * 8 * (columns.len() as u64 + 1);
-    let size = curves.size() + bytes;
-    if size > MAX_PAGE_BYTES {
-        return Err(BuildError::Page(PageError::PageTooLarge { size }));
-    }
+    // Each sample of a column is a step of the work, however often it is read.
+    let (from, work) = (progress.done(), (x.len() * columns.len()) as u64);
+    let reads = (x.len() * (columns.len() + 1) * passes(x.len())) as u64;
+    let mut read_so_far = 0;
     let mut failure = None;
-    let read = |column: Option<usize>, range: Range<usize>| -> Result<Cow<'_, [f64]>, _> {
+    let read = async |column: Option<usize>, range: Range<usize>| {
         let values = column.map_or(x, |column| &columns[column]);
-        if progress.is_cancelled() {
-            failure = Some(BuildError::Cancelled);
-        } else {
-            progress.advance(range.len() as u64);
-            match values.read_range(range) {
-                Ok(values) => return Ok(values),
-                Err(error) => failure = Some(BuildError::Samples(error.to_string())),
-            }
-        }
-        Err(PageError::Unreadable(String::new()))
+        read_so_far += range.len() as u64;
+        progress.reach(from + work * read_so_far / reads.max(1));
+        let read = match progress.pause().await {
+            Ok(()) => (values.read_range(range))
+                .map_err(|error| BuildError::Samples(error.to_string())),
+            Err(stopped) => Err(stopped),
+        };
+        read.map_err(|error| {
+            failure = Some(error);
+            PageError::Unreadable(String::new())
+        })
     };
     curves
         .add(x.len(), columns.len(), read)
+        .await
         .map_err(|error| failure.take().unwrap_or(BuildError::Page(error)))
 }
 

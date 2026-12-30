@@ -35,7 +35,7 @@ use super::{Drawn, Writer};
 use crate::BuildError;
 
 /// The graphs of the analysis `view` shows.
-pub(super) fn strips(
+pub(super) async fn strips(
     view: &SheetView,
     models: &[StripModel],
     expressions: &[ResolvedExpr],
@@ -117,7 +117,7 @@ pub(super) fn strips(
                 shown(SHARED_X_SLOT).x,
             ),
             strips,
-            data: data.write(out)?,
+            data: data.write(out).await?,
             cursors,
             network: None,
         }))
@@ -411,7 +411,7 @@ fn dash(style: &TraceStyle) -> Vec<u8> {
 }
 
 /// Adds the network's parameters, for the numbers at the pointer.
-pub(super) fn with_network(
+pub(super) async fn with_network(
     mut drawn: Drawn,
     analysis: &AnalysisResult,
     out: &mut Writer<'_>,
@@ -422,14 +422,14 @@ pub(super) fn with_network(
         let drawn: Vec<_> = traces
             .map(|trace| (trace.name.trim_matches('|').to_owned(), trace.colour))
             .collect();
-        strips.network = network(analysis, &drawn, &mut strips.data, out)?;
+        strips.network = network(analysis, &drawn, &mut strips.data, out).await?;
     }
     Ok(drawn)
 }
 
 /// The scattering parameters of `analysis`, each in the colour that `drawn`
 /// has for it, with their samples added to `data`.
-pub(super) fn network(
+pub(super) async fn network(
     analysis: &AnalysisResult,
     drawn: &[(String, Colour)],
     data: &mut Vec<Data>,
@@ -472,7 +472,7 @@ pub(super) fn network(
     if parameters.is_empty() {
         return Ok(None);
     }
-    data.push(out.columns(&first.x, &columns)?);
+    data.push(out.columns(&first.x, &columns).await?);
     Ok(Some(Network {
         data: data.len() as u32 - 1,
         parameters,

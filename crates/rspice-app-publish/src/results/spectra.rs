@@ -67,13 +67,13 @@ impl Graph {
         })
     }
 
-    fn finish(
+    async fn finish(
         self,
         x: rspice_publication::format::Axis,
         strips: Vec<Strip>,
         out: &mut Writer<'_>,
     ) -> Result<Drawn, BuildError> {
-        let data = self.data.write(out)?;
+        let data = self.data.write(out).await?;
         Ok(Drawn {
             picture: self.picture.draw(),
             ..Drawn::new(Content::Strips(Strips {
@@ -110,7 +110,7 @@ fn levels_within(x: &[f64], y: &[f64], span: (f64, f64)) -> Option<(f64, f64)> {
         })
 }
 
-pub(super) fn spectrum(
+pub(super) async fn spectrum(
     view: &SheetView,
     fft: &FftState,
     spelling: &Spelling,
@@ -150,10 +150,10 @@ pub(super) fn spectrum(
         ..empty_strip()
     };
     let x = axis("Frequency", "Hz", log, shown.x.or(Some(opening)));
-    graph.finish(x, vec![strip], out)
+    graph.finish(x, vec![strip], out).await
 }
 
-pub(super) fn coefficients(
+pub(super) async fn coefficients(
     view: &SheetView,
     model: &HarmonicBalanceModel,
     settings: &CoefficientSettings,
@@ -190,7 +190,7 @@ pub(super) fn coefficients(
             .collect();
         figures.push(Drawn {
             part,
-            ..graph.finish(axis(name, unit, XScale::Linear, x), strips, out)?
+            ..graph.finish(axis(name, unit, XScale::Linear, x), strips, out).await?
         });
     }
     Ok(figures)
@@ -236,7 +236,7 @@ fn coefficient_strip(
     }
 }
 
-pub(super) fn phase_noise(
+pub(super) async fn phase_noise(
     view: &SheetView,
     curves: &[PhaseNoiseCurve],
     settings: &PhaseNoiseSettings,
@@ -273,12 +273,12 @@ pub(super) fn phase_noise(
         ..empty_strip()
     };
     let x = axis("Offset from the carrier", "Hz", XScale::Log10, shown.x);
-    let mut drawn = graph.finish(x, vec![strip], out)?;
+    let mut drawn = graph.finish(x, vec![strip], out).await?;
     drawn.lists.push(carriers);
     Ok(drawn)
 }
 
-pub(super) fn histogram(
+pub(super) async fn histogram(
     view: &SheetView,
     sheet: &HistogramSheet,
     spelling: &Spelling,
@@ -366,12 +366,12 @@ pub(super) fn histogram(
         rows.push(row("Within the limits", passing));
     }
     let x = axis(&histogram.name, unit, XScale::Linear, shown.x);
-    let mut drawn = graph.finish(x, vec![strip], out)?;
+    let mut drawn = graph.finish(x, vec![strip], out).await?;
     drawn.lists.push(list("", rows));
     Ok(drawn)
 }
 
-pub(super) fn sweep(
+pub(super) async fn sweep(
     view: &SheetView,
     table: &SweepTable,
     values: &[Option<f64>],
@@ -407,7 +407,7 @@ pub(super) fn sweep(
             ..empty_strip()
         };
         let x = axis(&sweep.x.name, &sweep.x.unit, log, shown.x);
-        figures.push(graph.finish(x, vec![strip], out)?);
+        figures.push(graph.finish(x, vec![strip], out).await?);
     }
     figures.push(swept_values(table, values, view, out)?);
     Ok(figures)
@@ -463,7 +463,7 @@ fn swept_values(
     super::tables::table("points", columns, rows.collect(), out)
 }
 
-pub(super) fn optimization(
+pub(super) async fn optimization(
     analysis: &AnalysisResult,
     out: &mut Writer<'_>,
 ) -> Result<Vec<Drawn>, BuildError> {
@@ -499,7 +499,7 @@ pub(super) fn optimization(
             ..empty_strip()
         })
         .collect();
-    let mut drawn = graph.finish(axis("Iteration", "", XScale::Linear, None), strips, out)?;
+    let mut drawn = graph.finish(axis("Iteration", "", XScale::Linear, None), strips, out).await?;
     drawn.lists.push(list(
         "",
         vec![
@@ -516,7 +516,7 @@ pub(super) fn optimization(
         ],
     ));
     let columns: Vec<Column> = histories.iter().map(|(_, _, y)| (*y).clone()).collect();
-    let data = out.columns(&iterations, &columns)?;
+    let data = out.columns(&iterations, &columns).await?;
     let heads = std::iter::once(("Iteration", ""))
         .chain(histories.iter().map(|(name, unit, _)| (*name, *unit)));
     let candidates = Table {
@@ -544,7 +544,7 @@ pub(super) fn optimization(
 }
 
 /// The error rate of an eye against where it is sampled.
-pub(super) fn bathtub(
+pub(super) async fn bathtub(
     drawn: rspice_results_ui::eye_diagram::view::DrawnBathtub,
     rate: f64,
     out: &mut Writer<'_>,
@@ -580,12 +580,12 @@ pub(super) fn bathtub(
     let x = axis("Sampled at", "UI", XScale::Linear, Some((0.0, 1.0)));
     Ok(Drawn {
         part: "bathtub",
-        ..graph.finish(x, vec![strip], out)?
+        ..graph.finish(x, vec![strip], out).await?
     })
 }
 
 /// The spread of an AC response over its band.
-pub(super) fn spread(
+pub(super) async fn spread(
     evidence: &rspice_results::ac_mismatch::AcMismatchEvidence,
     out: &mut Writer<'_>,
 ) -> Result<Drawn, BuildError> {
@@ -609,5 +609,5 @@ pub(super) fn spread(
         traces: trace.into_iter().collect(),
         ..empty_strip()
     };
-    graph.finish(axis("Frequency", "Hz", log, None), vec![strip], out)
+    graph.finish(axis("Frequency", "Hz", log, None), vec![strip], out).await
 }

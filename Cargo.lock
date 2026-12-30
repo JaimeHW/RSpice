@@ -5187,6 +5187,8 @@ name = "rspice-app-publish"
 version = "0.1.0"
 dependencies = [
  "egui",
+ "gloo-timers",
+ "js-sys",
  "rspice-app-runs",
  "rspice-app-services",
  "rspice-app-state",
@@ -5211,6 +5213,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "uuid",
+ "web-sys",
 ]
 
 [[package]]

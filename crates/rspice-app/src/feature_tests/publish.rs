@@ -22,6 +22,15 @@ use crate::workbench::app::veriloga_flow_tests::User;
 use crate::workbench::app_state::AppState;
 use crate::workbench::session::project_transactions::create_example_project;
 
+/// What `work` comes to. Only a browser makes it wait, to draw.
+fn now<T>(work: impl Future<Output = T>) -> T {
+    let mut waits = std::task::Context::from_waker(std::task::Waker::noop());
+    match std::pin::pin!(work).poll(&mut waits) {
+        std::task::Poll::Ready(done) => done,
+        std::task::Poll::Pending => panic!("the work waits for something"),
+    }
+}
+
 /// What a page is made from.
 fn contents(state: &AppState) -> Contents {
     let reads = Reads {
@@ -31,7 +40,7 @@ fn contents(state: &AppState) -> Contents {
     };
     let capture = Capture::of(reads).expect("the project is read");
     // The rest runs away from the application, as it does in RSpice.
-    std::thread::spawn(move || capture.open(&Progress::default()))
+    std::thread::spawn(move || now(capture.open(&Progress::default())))
         .join()
         .expect("the reading ends")
         .expect("the project opens for its page")
@@ -45,9 +54,7 @@ fn publish(contents: Contents, change: impl FnOnce(&mut Choices)) -> Built {
     choices.author = "R. Reader".to_owned();
     change(&mut choices);
     let progress = Progress::default();
-    let built = contents
-        .build(&choices, None, &progress)
-        .expect("the page is made");
+    let built = now(contents.build(&choices, None, &progress)).expect("the page is made");
     check::check(&built.packed.page).expect("the server takes the page");
     assert_eq!(
         pack::read(&built.packed.description).expect("the description reads back"),
@@ -846,8 +853,8 @@ fn the_project_on_the_page_holds_only_what_is_ticked() {
     let mut choices = contents.choices();
     choices.author = "R. Reader".to_owned();
     choices.ticked.remove(&sweep);
-    let built = contents
-        .build(&choices, Some("23456789abcd"), &Progress::default())
+    let progress = Progress::default();
+    let built = now(contents.build(&choices, Some("23456789abcd"), &progress))
         .expect("the page is made");
     check::check(&built.packed.page).expect("the server takes the page");
     assert_eq!(built.packed.page.results.len(), 1);
@@ -898,13 +905,15 @@ fn the_project_of_a_page_opens_as_a_new_one_and_names_no_file() {
     use rspice_app_services::io::{ProjectSnapshot, project_io::load_project_text};
     use rspice_app_state::workbench::app_state::model::LibraryReference;
     use rspice_design::library::folder::LibraryPath;
-    use rspice_formats::project_results::writing_samples;
+    use rspice_formats::project_results::TextWithSamples;
 
     let written = |project: &ProjectSnapshot| {
         let savable = project.file.savable().expect("the project can be saved");
-        let mut bytes = Vec::new();
-        writing_samples(|| savable.write_to(&mut bytes)).expect("the project is written");
-        String::from_utf8(bytes).expect("a project is text")
+        let text = TextWithSamples::of(|text| savable.write_to(text));
+        let text = text.expect("the project is written");
+        let pieces = text.pieces().map(|piece| piece.expect("its samples are read").text);
+        String::from_utf8(pieces.flat_map(|text| text.into_owned()).collect())
+            .expect("a project is text")
     };
     let user = solved(EXAMPLES[1]);
     let built = publish(contents(&user.app.state), |_| {});
@@ -997,7 +1006,7 @@ fn stopping_makes_no_page() {
     let progress = Progress::default();
     progress.cancel();
     assert!(matches!(
-        contents.build(&choices, None, &progress),
+        now(contents.build(&choices, None, &progress)),
         Err(rspice_app_publish::BuildError::Cancelled)
     ));
 }

@@ -7,6 +7,7 @@ use rspice_project::without_folders;
 use rspice_publication::check::{
     MAX_NAME, MAX_PAGE_BYTES, MAX_PARAGRAPH, MAX_PART_BYTES, PageError, valid_slug,
 };
+use rspice_publication::pack::LongFile;
 use rspice_publication::format::{
     Content, Drawing, FORMAT, Figure, FigureRef, FileKind, FileRef, Item, Measured, Opens, Page,
     ResultSet, Shape, Sheet, TextFile,
@@ -20,12 +21,15 @@ use crate::outline::shows;
 use crate::results::listed::Listed;
 use crate::results::{self, Progress, Spelling, Writer, values};
 use crate::texts::{Origin, Text};
-use crate::{BuildError, card, paragraphs, project};
+use crate::{BuildError, Largest, card, paragraphs, project};
 
 /// A sheet's share of the work, compared with the samples of the curves.
 const SHEET_WORK: u64 = 20_000;
 /// A result's share besides its samples.
 const RESULT_WORK: u64 = 1_000;
+/// How much more work a sample is in the project file, where it is text that
+/// is packed.
+const TEXT_WORK: u64 = 6;
 
 /// A page ready to be published.
 pub struct Built {
@@ -61,7 +65,7 @@ impl Contents {
     /// Writes the page `choices` describes. `address` is the last part of the
     /// page's address, when it has one already: the project file on the page
     /// names it as what a copy is based on.
-    pub fn build(
+    pub async fn build(
         &self,
         choices: &PageChoices,
         address: Option<&str>,
@@ -72,6 +76,7 @@ impl Contents {
             choices,
             out: Writer {
                 packer: Packer::new(),
+                beyond: 0,
                 progress,
                 circuit: &self.circuit,
             },
@@ -83,7 +88,7 @@ impl Contents {
             left_out: Vec::new(),
             not_in_project: Vec::new(),
         };
-        let written = build.all(address);
+        let written = build.all(address).await;
         let Build {
             out,
             bytes,
@@ -132,27 +137,29 @@ impl Contents {
     /// Says how large a page that is too large would be, and what of it is
     /// the most.
     fn too_large(&self, error: BuildError, bytes: &BTreeMap<String, u64>) -> BuildError {
-        let largest = || {
-            let (id, size) = bytes.iter().max_by_key(|(_, size)| **size)?;
-            let result = self.results.iter().find(|result| result.id == *id)?;
-            Some((result.name.clone(), *size))
-        };
+        let largest = (self.results.iter())
+            .filter_map(|result| {
+                Some(Largest {
+                    id: result.id.clone(),
+                    name: result.name.clone(),
+                    bytes: *bytes.get(&result.id)?,
+                })
+            })
+            .max_by_key(|largest| largest.bytes);
         match error {
             BuildError::Page(PageError::PageTooLarge { size }) => BuildError::TooLarge {
                 bytes: size,
-                largest: largest(),
+                largest,
+                each: bytes.clone(),
             },
-            BuildError::ProjectTooLarge { bytes, .. } => BuildError::ProjectTooLarge {
-                bytes,
-                largest: largest(),
-            },
+            BuildError::ProjectTooLarge { .. } => BuildError::ProjectTooLarge { largest },
             error => error,
         }
     }
 }
 
 impl<'a> Build<'a> {
-    fn all(&mut self, address: Option<&str>) -> Result<(), BuildError> {
+    async fn all(&mut self, address: Option<&str>) -> Result<(), BuildError> {
         let ticked = |id: &str| self.choices.ticked.contains(id);
         let results: Vec<&'a Listed> = self.contents.ticked_results(self.choices).collect();
         let work: Vec<u64> = results.iter().map(|result| self.work_of(result)).collect();
@@ -164,23 +171,28 @@ impl<'a> Build<'a> {
         // The curves are written once for the page and once for its project,
         // and the last step is the link's picture.
         let with_project = ticked(PROJECT);
+        let of_project = if with_project { of_results * TEXT_WORK } else { 0 };
         let progress = self.out.progress;
-        progress.expect(sheets + of_results * (1 + u64::from(with_project)) + 1);
+        progress.expect(sheets + of_results + of_project + 1);
 
         if ticked(SCHEMATIC) {
-            self.schematic()?;
+            self.schematic().await?;
         }
         for (result, work) in results.iter().zip(&work) {
             let done = progress.done();
-            self.result(result)?;
+            self.result(result).await?;
             progress.reach(done + work);
+        }
+        let size = self.out.size();
+        if size > PAGE_LIMIT {
+            return Err(PageError::PageTooLarge { size }.into());
         }
         if ticked(NOTES) {
             self.page.notes = paragraphs(&self.choices.note);
         }
-        self.texts()?;
+        self.texts().await?;
         if with_project {
-            self.project(address, &results, &work)?;
+            self.project(address, &results, &work).await?;
         }
         self.page.opens = self.opens();
         if let Some(sheet) = &self.first_sheet
@@ -193,27 +205,27 @@ impl<'a> Build<'a> {
     }
 
     /// Writes with `write` and counts what it added for the entry `id`.
-    fn count<T>(
+    async fn count<T>(
         &mut self,
         id: &str,
-        write: impl FnOnce(&mut Self) -> Result<T, BuildError>,
+        write: impl AsyncFnOnce(&mut Self) -> Result<T, BuildError>,
     ) -> Result<T, BuildError> {
-        self.out.progress.check()?;
-        let before = self.out.packer.size();
-        let written = write(self);
-        *self.bytes.entry(id.to_owned()).or_default() += self.out.packer.size() - before;
+        self.out.progress.pause().await?;
+        let before = self.out.size();
+        let written = write(self).await;
+        *self.bytes.entry(id.to_owned()).or_default() += self.out.size() - before;
         written
     }
 
-    fn schematic(&mut self) -> Result<(), BuildError> {
-        self.count(SCHEMATIC, |build| {
+    async fn schematic(&mut self) -> Result<(), BuildError> {
+        self.count(SCHEMATIC, async |build| {
             let contents = build.contents;
             let circuit = &contents.circuit;
             // Every sheet has its place before one of them says what a block
             // on it opens.
             let mut drawn = Vec::new();
             for index in 0..circuit.sheets.len() {
-                build.out.progress.check()?;
+                build.out.progress.pause().await?;
                 drawn.push(drawing::draw(
                     &contents.model,
                     contents.labels,
@@ -244,13 +256,15 @@ impl<'a> Build<'a> {
             }
             Ok(())
         })
+        .await
     }
 
-    fn result(&mut self, result: &Listed) -> Result<(), BuildError> {
-        self.count(&result.id, |build| build.write_result(result))
+    async fn result(&mut self, result: &Listed) -> Result<(), BuildError> {
+        self.count(&result.id, async |build| build.write_result(result).await)
+            .await
     }
 
-    fn write_result(&mut self, result: &Listed) -> Result<(), BuildError> {
+    async fn write_result(&mut self, result: &Listed) -> Result<(), BuildError> {
         let contents = self.contents;
         let model = &contents.model;
         let run = &model.simulation.retained.runs[result.run];
@@ -284,12 +298,12 @@ impl<'a> Build<'a> {
             if !shows(self.choices, &result.id, &view.id) {
                 continue;
             }
-            self.out.progress.check()?;
+            self.out.progress.pause().await?;
             let drawn = match reader.read(view.request) {
                 Ok(sheet) => {
                     // A family is drawn from the analysis its window opens on.
                     let shown = run.analyses.get(sheet.analysis).unwrap_or(analysis);
-                    results::figures(&sheet, shown, &spelling, &sheets, &mut self.out)
+                    results::figures(&sheet, shown, &spelling, &sheets, &mut self.out).await
                 }
                 Err(reason) => Err(BuildError::Nothing(reason)),
             };
@@ -343,7 +357,7 @@ impl<'a> Build<'a> {
         Ok(())
     }
 
-    fn texts(&mut self) -> Result<(), BuildError> {
+    async fn texts(&mut self) -> Result<(), BuildError> {
         let contents = self.contents;
         let choices = self.choices;
         let is_ticked = |text: &Text| text.refused.is_none() && choices.ticked.contains(&text.id);
@@ -361,7 +375,7 @@ impl<'a> Build<'a> {
                 }
                 continue;
             }
-            self.count(&text.id, |build| {
+            self.count(&text.id, async |build| {
                 for file in contents.texts.files_of(text, is_ticked).iter() {
                     let stored = build.text_file(&file.text)?;
                     build.page.texts.push(TextFile {
@@ -372,7 +386,8 @@ impl<'a> Build<'a> {
                     });
                 }
                 Ok(())
-            })?;
+            })
+            .await?;
         }
         Ok(())
     }
@@ -383,40 +398,53 @@ impl<'a> Build<'a> {
         Ok(self.out.packer.add(FileKind::Text, text.as_bytes())?)
     }
 
-    fn project(
+    async fn project(
         &mut self,
         address: Option<&str>,
         results: &[&Listed],
         work: &[u64],
     ) -> Result<(), BuildError> {
         let progress = self.out.progress;
-        progress.check()?;
-        let reduced = project::write(self.contents, self.choices, address, progress)?;
+        progress.pause().await?;
+        let reduced = project::write(self.contents, self.choices, address)?;
         self.not_in_project = reduced.refused;
+        let all: u64 = work.iter().sum();
+        let (from, samples) = (progress.done(), reduced.text.sample_count().max(1));
+        let too_long = |error| match error {
+            PageError::FileTooLarge { .. } => BuildError::ProjectTooLarge { largest: None },
+            error => error.into(),
+        };
+        let mut file = LongFile::new(FileKind::Project);
+        let (mut written, mut of_samples) = (0, 0);
+        for piece in reduced.text.pieces() {
+            progress.pause().await?;
+            let piece = piece.map_err(|error| BuildError::Samples(error.to_string()))?;
+            file.write(&piece.text).map_err(too_long)?;
+            if file.size() > project::LONGEST {
+                return Err(BuildError::ProjectTooLarge { largest: None });
+            }
+            if piece.samples > 0 {
+                written += piece.samples as u64;
+                of_samples += piece.text.len() as u64;
+            }
+            let done = (all * TEXT_WORK) as f64 * written as f64 / samples as f64;
+            progress.reach(from + done as u64);
+        }
+        let share_of_samples = of_samples as f64 / file.size().max(1) as f64;
         let before = self.out.packer.size();
-        let stored = (self.out.packer)
-            .add(FileKind::Project, &reduced.bytes)
-            .map_err(|error| match error {
-                PageError::FileTooLarge { size } => BuildError::ProjectTooLarge {
-                    bytes: size,
-                    largest: None,
-                },
-                error => error.into(),
-            })?;
+        let stored = self.out.packer.add_long(file).map_err(too_long)?;
         self.page.project = Some(stored);
         let added = self.out.packer.size() - before;
         // Each result has the part of the file that its samples are, as nearly
         // as their number says it.
-        let of_results =
-            (added as f64 * reduced.results as f64 / reduced.bytes.len().max(1) as f64) as u64;
-        let all: u64 = work.iter().sum();
+        let of_results = (added as f64 * share_of_samples) as u64;
         for (result, work) in results.iter().zip(work) {
             let share = (of_results as f64 * *work as f64 / all.max(1) as f64) as u64;
             *self.bytes.entry(result.id.clone()).or_default() += share;
         }
         self.bytes
             .insert(PROJECT.to_owned(), added.saturating_sub(of_results));
-        progress.advance(all);
+        progress.reach(from + all * TEXT_WORK);
         Ok(())
     }
 
@@ -543,7 +571,7 @@ fn fit_figure(figure: &mut Figure) {
 }
 
 /// "310 MB", with one decimal under ten.
-pub(crate) fn megabytes(bytes: u64) -> String {
+pub fn megabytes(bytes: u64) -> String {
     let megabytes = bytes as f64 / 1e6;
     match megabytes < 10.0 {
         true => format!("{megabytes:.1} MB"),

@@ -1,7 +1,7 @@
 //! Results that are read as a list.
 
 use rspice_app_state::state::AnalysisResult;
-use rspice_publication::format::{Cell, Content, Data, Row, Rows, Table, TableColumn};
+use rspice_publication::format::{Cell, Content, Row, Rows, Table, TableColumn};
 use rspice_results::ac_mismatch::AcMismatchEvidence;
 use rspice_results::analysis_payload::AnalysisResultPayload;
 use rspice_results::dc_mismatch::DcMismatchEvidence;
@@ -80,7 +80,7 @@ fn sorted_by(mut drawn: Drawn, column: u32) -> Drawn {
 }
 
 /// The samples behind the curves shown, one table for each x they have.
-pub(super) fn samples(
+pub(super) async fn samples(
     view: &SheetView,
     models: &[StripModel],
     out: &mut Writer<'_>,
@@ -116,20 +116,19 @@ pub(super) fn samples(
     if groups.is_empty() {
         return Err(BuildError::nothing("No curve is shown."));
     }
-    groups
-        .into_iter()
-        .map(|(x, columns, values)| {
-            let data: Data = out.columns(x, &values)?;
-            Ok(Drawn::new(Content::Table(Table {
-                columns,
-                rows: Rows::Samples {
-                    data,
-                    columns: (0..values.len() as u32).collect(),
-                },
-                sort: None,
-            })))
-        })
-        .collect()
+    let mut tables = Vec::new();
+    for (x, columns, values) in groups {
+        let data = out.columns(x, &values).await?;
+        tables.push(Drawn::new(Content::Table(Table {
+            columns,
+            rows: Rows::Samples {
+                data,
+                columns: (0..values.len() as u32).collect(),
+            },
+            sort: None,
+        })));
+    }
+    Ok(tables)
 }
 
 /// The words of a table that its window writes out itself.
@@ -239,7 +238,7 @@ pub(super) fn noise(
 }
 
 /// How much each part's value changes the result.
-pub(super) fn contributions(
+pub(super) async fn contributions(
     analysis: &AnalysisResult,
     spelling: &Spelling,
     out: &mut Writer<'_>,
@@ -285,7 +284,7 @@ pub(super) fn contributions(
             Ok(vec![mismatch(evidence, spelling, out)?])
         }
         Some(AnalysisResultPayload::AcMismatch { evidence }) => {
-            let mut drawn = super::spectra::spread(evidence, out)?;
+            let mut drawn = super::spectra::spread(evidence, out).await?;
             let band = band_label(evidence, &spelling.quantities);
             drawn.lists.push(list("", vec![row("Band", band)]));
             Ok(vec![drawn, ac_contributors(evidence, out)?])

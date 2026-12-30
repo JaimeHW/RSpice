@@ -68,11 +68,12 @@ impl Capture {
     }
 
     /// Reads what could go on the page.
-    pub fn open(self, progress: &Progress) -> Result<Contents, BuildError> {
+    pub async fn open(self, progress: &Progress) -> Result<Contents, BuildError> {
+        progress.pause().await?;
         let circuit = Circuit::read(&self.model);
-        progress.check()?;
+        progress.pause().await?;
         let texts = gather(&self.model, self.netlist);
-        progress.check()?;
+        progress.pause().await?;
         let mut results = list(&self.model);
         progress.expect(results.iter().map(|result| result.views.len() as u64).sum());
         let mut reader = self.sheets.as_ref().map(|open| open());
@@ -102,7 +103,7 @@ impl Capture {
             if result.refused.is_none() && result.views.is_empty() {
                 result.refused = why.or_else(|| Some("There is nothing to show".to_owned()));
             }
-            progress.check()?;
+            progress.pause().await?;
         }
         drop(reader);
         Ok(Contents {
@@ -145,9 +146,15 @@ impl Contents {
     #[must_use]
     pub fn choices(&self) -> PageChoices {
         let published = &self.file.workspace.publication;
-        if let Some(choices) = &published.choices {
-            return choices.clone();
-        }
+        published
+            .choices
+            .clone()
+            .unwrap_or_else(|| self.first_choices())
+    }
+
+    /// What a page that is new starts with.
+    #[must_use]
+    pub fn first_choices(&self) -> PageChoices {
         let mut choices = PageChoices {
             title: self.title(),
             summary: String::new(),
@@ -269,7 +276,12 @@ impl Contents {
             parts: (result.views.iter())
                 .map(|view| EntryPart {
                     id: view.id.clone(),
-                    name: view.name.clone(),
+                    // The page calls the only figure of a result by the
+                    // result's name.
+                    name: match result.views.len() {
+                        1 => result.name.clone(),
+                        _ => view.name.clone(),
+                    },
                 })
                 .collect(),
         }

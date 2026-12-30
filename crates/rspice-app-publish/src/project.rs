@@ -1,29 +1,23 @@
 //! The project file on the page: a copy that holds what is ticked.
 
 use std::collections::{HashMap, HashSet};
-use std::io::{self, Write};
 
 use rspice_design::deck::DeckSource;
-use rspice_formats::project_results::writing_samples;
+use rspice_formats::project_results::TextWithSamples;
 use rspice_project::publication::PageChoices;
 use rspice_project::{ProjectFile, ProjectModelLibrary};
 use rspice_publication::format::BasedOn;
 
 use crate::BuildError;
 use crate::contents::Contents;
-use crate::results::Progress;
 use crate::texts::Origin;
 
-/// More than this does not pack into one file of a page, so it is not worth
-/// writing to its end.
-const LONGEST: usize = 1 << 30;
-
-type Written = (Vec<u8>, Vec<(String, String)>);
+/// The longest project file that RSpice opens from a page, in bytes before
+/// it is packed.
+pub const LONGEST: u64 = 1 << 30;
 
 pub(crate) struct Reduced {
-    pub bytes: Vec<u8>,
-    /// How much of `bytes` is results.
-    pub results: usize,
+    pub text: TextWithSamples,
     /// The runs that are not in the file because they would not open again,
     /// by name, and why.
     pub refused: Vec<(String, String)>,
@@ -35,7 +29,6 @@ pub(crate) fn write(
     contents: &Contents,
     choices: &PageChoices,
     address: Option<&str>,
-    progress: &Progress,
 ) -> Result<Reduced, BuildError> {
     let mut file = contents.file.clone();
     let failed = |error: String| BuildError::Project(error);
@@ -54,7 +47,6 @@ pub(crate) fn write(
             .is_some_and(|dataset| kept.contains(&(dataset, analysis.id)))
     })
     .map_err(failed)?;
-    progress.check()?;
     file.leave_this_computer()
         .map_err(|error| failed(error.to_string()))?;
     file.workspace.publication.based_on = Some(BasedOn {
@@ -62,16 +54,14 @@ pub(crate) fn write(
         author: choices.author.trim().to_owned(),
         slug: address.unwrap_or_default().to_owned(),
     });
-    let (bytes, refused) = text_of(&file, progress)?;
-    file.simulation_results = Default::default();
-    file.workspace.visualization_documents.clear();
-    let results = bytes
-        .len()
-        .saturating_sub(text_of(&file, progress)?.0.len());
+    let savable = file.savable().map_err(|error| failed(error.to_string()))?;
+    let text = TextWithSamples::of(|text| savable.write_to(text))
+        .map_err(|error| failed(error.to_string()))?;
+    let refused = savable.refused_runs.iter();
+    let refused = refused.map(|run| (run.label.clone(), run.reason.clone()));
     Ok(Reduced {
-        bytes,
-        results,
-        refused,
+        text,
+        refused: refused.collect(),
     })
 }
 
@@ -148,46 +138,4 @@ fn leave_out_texts(
         }
     }
     Ok(())
-}
-
-/// The file, and the runs that are not in it.
-fn text_of(file: &ProjectFile, progress: &Progress) -> Result<Written, BuildError> {
-    let failed = |reason: String| BuildError::Project(reason);
-    let savable = file.savable().map_err(|error| failed(error.to_string()))?;
-    let mut text = Text {
-        bytes: Vec::new(),
-        progress,
-    };
-    let written = writing_samples(|| savable.write_to(&mut text));
-    progress.check()?;
-    if text.bytes.len() > LONGEST {
-        return Err(BuildError::ProjectTooLarge {
-            bytes: text.bytes.len() as u64,
-            largest: None,
-        });
-    }
-    written.map_err(|error| failed(error.to_string()))?;
-    let refused = savable.refused_runs.iter();
-    let refused = refused.map(|run| (run.label.clone(), run.reason.clone()));
-    Ok((text.bytes, refused.collect()))
-}
-
-/// Collects the file until it is too long or no longer wanted.
-struct Text<'a> {
-    bytes: Vec<u8>,
-    progress: &'a Progress,
-}
-
-impl Write for Text<'_> {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.bytes.extend_from_slice(bytes);
-        if self.progress.is_cancelled() || self.bytes.len() > LONGEST {
-            return Err(io::Error::other("the file is not finished"));
-        }
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
 }

@@ -33,6 +33,9 @@ pub struct Progress {
     cancelled: AtomicBool,
     done: AtomicU64,
     total: AtomicU64,
+    /// When the window could draw last, in milliseconds.
+    #[cfg(target_arch = "wasm32")]
+    drawn: AtomicU64,
 }
 
 impl Progress {
@@ -70,6 +73,29 @@ impl Progress {
         self.done.fetch_max(done, Ordering::Relaxed);
     }
 
+    /// A place where the work can stop. In a browser it shares its thread with
+    /// the window, so it also lets the window draw there.
+    pub(crate) async fn pause(&self) -> Result<(), BuildError> {
+        #[cfg(target_arch = "wasm32")]
+        self.let_draw().await;
+        self.check()
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    async fn let_draw(&self) {
+        // A browser holds up the timers of a tab that nobody looks at, so
+        // there the work goes on for longer at a time.
+        let is_hidden = web_sys::window()
+            .and_then(|window| window.document())
+            .is_some_and(|document| document.hidden());
+        let at_a_time = if is_hidden { 1_000 } else { 20 };
+        let now = || js_sys::Date::now() as u64;
+        if now().saturating_sub(self.drawn.load(Ordering::Relaxed)) >= at_a_time {
+            gloo_timers::future::TimeoutFuture::new(0).await;
+            self.drawn.store(now(), Ordering::Relaxed);
+        }
+    }
+
     pub(crate) fn check(&self) -> Result<(), BuildError> {
         if self.is_cancelled() {
             return Err(BuildError::Cancelled);
@@ -81,11 +107,19 @@ impl Progress {
 /// Where the parts of a page go as they are made.
 pub(crate) struct Writer<'a> {
     pub packer: Packer,
+    /// The bytes of the curves that are not written, because the page cannot
+    /// hold them.
+    pub beyond: u64,
     pub progress: &'a Progress,
     pub circuit: &'a Circuit,
 }
 
 impl Writer<'_> {
+    /// How large the page is so far, or would be.
+    pub fn size(&self) -> u64 {
+        self.packer.size() + self.beyond
+    }
+
     /// What the page calls the net whose voltage the curve `name` is, or
     /// nothing for a curve that is not a net's voltage.
     fn net_of(&self, name: &str) -> String {
@@ -132,7 +166,7 @@ impl Drawn {
 }
 
 /// The figures of one sheet.
-pub(crate) fn figures(
+pub(crate) async fn figures(
     view: &SheetView,
     analysis: &AnalysisResult,
     spelling: &Spelling,
@@ -148,36 +182,36 @@ pub(crate) fn figures(
             ResultViewer::Table if analysis.waveforms.is_empty() => {
                 one(tables::operating_point(analysis, out)?)
             }
-            ResultViewer::Table => tables::samples(view, models, out)?,
+            ResultViewer::Table => tables::samples(view, models, out).await?,
             ResultViewer::NoiseContrib => {
-                let mut figures = one(strips::strips(view, models, expressions, out)?);
+                let mut figures = one(strips::strips(view, models, expressions, out).await?);
                 figures.extend(tables::noise(analysis, spelling, out)?);
                 figures
             }
             ResultViewer::SParameters => {
-                let drawn = strips::strips(view, models, expressions, out)?;
-                one(strips::with_network(drawn, analysis, out)?)
+                let drawn = strips::strips(view, models, expressions, out).await?;
+                one(strips::with_network(drawn, analysis, out).await?)
             }
-            _ => one(strips::strips(view, models, expressions, out)?),
+            _ => one(strips::strips(view, models, expressions, out).await?),
         },
-        SheetContent::Spectrum(fft) => one(spectra::spectrum(view, fft, spelling, out)?),
+        SheetContent::Spectrum(fft) => one(spectra::spectrum(view, fft, spelling, out).await?),
         SheetContent::Coefficients(model, settings) => {
-            spectra::coefficients(view, model, settings, out)?
+            spectra::coefficients(view, model, settings, out).await?
         }
         SheetContent::PhaseNoise(curves, settings) => {
-            one(spectra::phase_noise(view, curves, settings, spelling, out)?)
+            one(spectra::phase_noise(view, curves, settings, spelling, out).await?)
         }
-        SheetContent::Histogram(sheet) => one(spectra::histogram(view, sheet, spelling, out)?),
-        SheetContent::Sweep(table, values) => spectra::sweep(view, table, values, out)?,
-        SheetContent::Eye(eye) => planes::eye(view, eye, spelling, out)?,
+        SheetContent::Histogram(sheet) => one(spectra::histogram(view, sheet, spelling, out).await?),
+        SheetContent::Sweep(table, values) => spectra::sweep(view, table, values, out).await?,
+        SheetContent::Eye(eye) => planes::eye(view, eye, spelling, out).await?,
         SheetContent::Population(plan) => match view.viewer {
             ResultViewer::BoxViolin => one(planes::boxes(view, plan)?),
-            _ => one(planes::cloud(view, plan, out)?),
+            _ => one(planes::cloud(view, plan, out).await?),
         },
         SheetContent::Nyquist(data, stability) => {
-            one(planes::nyquist(view, data, *stability, spelling, out)?)
+            one(planes::nyquist(view, data, *stability, spelling, out).await?)
         }
-        SheetContent::Loci(loci) => one(planes::loci(view, loci, analysis, out)?),
+        SheetContent::Loci(loci) => one(planes::loci(view, loci, analysis, out).await?),
         SheetContent::PoleZero(data) => one(roots::pole_zero(data, spelling)?),
         SheetContent::Floquet(data) => one(roots::floquet(data, spelling)?),
         SheetContent::Listed => match view.viewer {
@@ -185,9 +219,9 @@ pub(crate) fn figures(
             ResultViewer::TransferFunction => {
                 one(transfer::on_circuit(analysis, spelling, sheets)?)
             }
-            ResultViewer::Contribution => tables::contributions(analysis, spelling, out)?,
+            ResultViewer::Contribution => tables::contributions(analysis, spelling, out).await?,
             ResultViewer::Events => one(tables::events(analysis, out)?),
-            ResultViewer::Optimization => spectra::optimization(analysis, out)?,
+            ResultViewer::Optimization => spectra::optimization(analysis, out).await?,
             _ => tables::printed(&view.tables, out)?,
         },
     };

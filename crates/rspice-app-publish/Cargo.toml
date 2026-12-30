@@ -39,6 +39,9 @@ uuid = { version = "1", features = ["v4", "v5", "serde"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 uuid = { version = "1", features = ["v4", "v5", "js", "serde"] }
+gloo-timers = { workspace = true, features = ["futures"] }
+js-sys.workspace = true
+web-sys = { workspace = true, features = ["Document", "Window"] }
 
 [dev-dependencies]
 rspice-app-services = { workspace = true, features = ["test-support"] }

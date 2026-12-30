@@ -7,16 +7,13 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
+use rspice_app_publish::LONGEST_PROJECT;
 use rspice_app_services::io::ProjectSnapshot;
 use rspice_publication::check::{MAX_DESCRIPTION_BYTES, check, valid_slug};
 use rspice_publication::format::{BasedOn, FORMAT, Page};
 
 /// What a link to a page starts with that RSpice opens.
 pub const SCHEME: &str = "rspice://share/";
-
-/// The most bytes of a project file, unpacked. RSpice makes none that is
-/// longer.
-const LONGEST: u64 = 1 << 30;
 
 /// The link of a page.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -139,7 +136,7 @@ pub(crate) async fn load(
     let _ = load.title.set(page.title.clone());
     let index = page.project.ok_or(Refused::NoProject)?;
     let file = (page.store.get(index as usize)).ok_or(Refused::NoProject)?;
-    if u64::from(file.size) > LONGEST {
+    if u64::from(file.size) > LONGEST_PROJECT {
         return Err(Refused::TooLarge);
     }
     load.read.store(0, Ordering::Relaxed);
@@ -293,7 +290,11 @@ async fn get(url: &str, _origin: &str, limit: u64, load: &Load) -> Result<Answer
             let chunk = chunk.map_err(lost)?.unchecked_into::<js_sys::Uint8Array>();
             let start = body.len();
             let length = start + chunk.length() as usize;
-            if load.is_stopped() || length as u64 > limit {
+            if load.is_stopped() {
+                controller.abort();
+                return Err(Refused::NoConnection);
+            }
+            if length as u64 > limit {
                 controller.abort();
                 return Err(Refused::TooLarge);
             }

@@ -9,6 +9,8 @@
 
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
+use std::collections::BTreeMap;
+
 mod badges;
 mod build;
 mod card;
@@ -23,9 +25,11 @@ mod results;
 mod texts;
 
 pub use build::Built;
-use build::{FILE_LIMIT, PAGE_LIMIT, megabytes};
+pub use build::megabytes;
+use build::{FILE_LIMIT, PAGE_LIMIT};
 pub use contents::{Capture, Contents, Reads};
 pub use outline::{Entry, EntryKind, EntryPart, EntryState, Outline, part_id};
+pub use project::LONGEST as LONGEST_PROJECT;
 pub use results::Progress;
 /// What the author chose for the page.
 pub use rspice_project::publication::PageChoices as Choices;
@@ -40,10 +44,10 @@ pub enum BuildError {
     #[error("{0}")]
     Nothing(String),
     /// A curve could not be read from where it is kept.
-    #[error("The samples of a curve could not be read: {0}")]
+    #[error("The results could not be read. Run the circuit again.")]
     Samples(String),
-    /// The page is larger than a page can be. `largest` is the result that
-    /// takes the most of it.
+    /// The page is larger than a page can be. `each` has the bytes of every
+    /// entry of the list, by its id.
     #[error(
         "This page would be {}. The most a page can hold is {}.{}",
         megabytes(*bytes),
@@ -52,18 +56,17 @@ pub enum BuildError {
     )]
     TooLarge {
         bytes: u64,
-        largest: Option<(String, u64)>,
+        largest: Option<Largest>,
+        each: BTreeMap<String, u64>,
     },
     #[error(
-        "The project file on this page would be {}. The most it can be is {}.{}",
-        megabytes(*bytes),
+        "The project file would be larger than {}, which is the most it can be.{}",
         megabytes(FILE_LIMIT),
-        most_of_it(largest)
+        largest.as_ref().map_or_else(String::new, |largest| {
+            format!(" {} is the largest result in it.", largest.name)
+        })
     )]
-    ProjectTooLarge {
-        bytes: u64,
-        largest: Option<(String, u64)>,
-    },
+    ProjectTooLarge { largest: Option<Largest> },
     /// The project file of the page could not be written.
     #[error("The project file of the page could not be written: {0}")]
     Project(String),
@@ -73,10 +76,18 @@ pub enum BuildError {
     Cancelled,
 }
 
+/// The result that takes the most of a page.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Largest {
+    pub id: String,
+    pub name: String,
+    pub bytes: u64,
+}
+
 /// " Component spread is 290 MB of it."
-fn most_of_it(largest: &Option<(String, u64)>) -> String {
-    largest.as_ref().map_or_else(String::new, |(name, bytes)| {
-        format!(" {name} is {} of it.", megabytes(*bytes))
+fn most_of_it(largest: &Option<Largest>) -> String {
+    largest.as_ref().map_or_else(String::new, |largest| {
+        format!(" {} is {} of it.", largest.name, megabytes(largest.bytes))
     })
 }
 

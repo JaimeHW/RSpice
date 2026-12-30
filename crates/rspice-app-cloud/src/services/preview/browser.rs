@@ -71,7 +71,6 @@ impl Preview {
         });
         let listener = answers.as_ref().unchecked_ref();
         workers.add_event_listener_with_callback("message", listener)?;
-        workers.start_messages();
 
         let frame: HtmlIFrameElement = document.create_element("iframe")?.dyn_into()?;
         frame.set_attribute("title", "Preview of the page")?;

@@ -27,7 +27,7 @@ fn opacity(passes: usize) -> f32 {
     (4.0 / (passes.max(1) as f32).sqrt()).clamp(0.06, 1.0)
 }
 
-pub(super) fn eye(
+pub(super) async fn eye(
     view: &SheetView,
     eye: &EyeDiagramState,
     spelling: &Spelling,
@@ -53,7 +53,7 @@ pub(super) fn eye(
         );
     }
     let time = Column::from(time);
-    let data_of_passes = out.columns(&time, &[time.clone(), level.into()])?;
+    let data_of_passes = out.columns(&time, &[time.clone(), level.into()]).await?;
     let mut lists = vec![list(
         "",
         metric_rows(&eye.measurements, settings.opening_ber, spelling.digits)
@@ -104,12 +104,12 @@ pub(super) fn eye(
     }];
     if !eye.measurements.bathtub.measured.is_empty() {
         let drawn = DrawnBathtub::of(eye);
-        figures.push(super::spectra::bathtub(drawn, settings.opening_ber, out)?);
+        figures.push(super::spectra::bathtub(drawn, settings.opening_ber, out).await?);
     }
     Ok(figures)
 }
 
-pub(super) fn nyquist(
+pub(super) async fn nyquist(
     view: &SheetView,
     data: &NyquistData,
     stability: NyquistStability,
@@ -126,7 +126,7 @@ pub(super) fn nyquist(
     let mut picture = Picture::default();
     picture.line(ink(0), &real, &imaginary, XScale::Linear);
     picture.line(ink(0), &real, &mirrored, XScale::Linear);
-    let samples = out.columns(&frequency, &[real, imaginary, mirrored])?;
+    let samples = out.columns(&frequency, &[real, imaginary, mirrored]).await?;
     let (fitted_x, fitted_y) = critical_frame(Some(stability));
     let mut marks = vec![Mark {
         at: [-1.0, 0.0],
@@ -175,7 +175,7 @@ pub(super) fn nyquist(
 }
 
 /// A Smith chart or a polar plot.
-pub(super) fn loci(
+pub(super) async fn loci(
     view: &SheetView,
     loci: &[Locus],
     analysis: &AnalysisResult,
@@ -215,11 +215,12 @@ pub(super) fn loci(
     if curves.is_empty() {
         return Err(BuildError::nothing("No curve is shown."));
     }
-    let mut data = out.curves(samples.iter().map(|(x, columns)| (x, columns.as_slice())))?;
+    let samples = samples.iter().map(|(x, columns)| (x, columns.as_slice()));
+    let mut data = out.curves(samples).await?;
     let drawn: Vec<_> = (curves.iter())
         .map(|curve| (curve.name.clone(), curve.colour))
         .collect();
-    let network = network(analysis, &drawn, &mut data, out)?;
+    let network = network(analysis, &drawn, &mut data, out).await?;
     // The chart has one impedance in its middle, so ports of different ones
     // leave it unsaid.
     let mut references = loci.iter().filter_map(|locus| locus.reference_ohm);
@@ -246,7 +247,7 @@ pub(super) fn loci(
 }
 
 /// One measured value of each run against another.
-pub(super) fn cloud(
+pub(super) async fn cloud(
     view: &SheetView,
     plan: &PopulationData,
     out: &mut Writer<'_>,
@@ -289,7 +290,7 @@ pub(super) fn cloud(
         if trials.is_empty() {
             continue;
         }
-        let samples = out.columns(&trials.into(), &[x.into(), y.into()])?;
+        let samples = out.columns(&trials.into(), &[x.into(), y.into()]).await?;
         plane.data.push(samples);
         plane.curves.push(PlaneCurve {
             point: Some(axis("Run", "", XScale::Linear, None)),
@@ -307,9 +308,8 @@ pub(super) fn cloud(
         let ends = [cloud.x_range.0, cloud.x_range.1];
         let line = ends.map(|x| slope * x + offset);
         let x = Column::from(ends.to_vec());
-        plane
-            .data
-            .push(out.columns(&x, &[x.clone(), line.to_vec().into()])?);
+        let line = out.columns(&x, &[x.clone(), line.to_vec().into()]).await?;
+        plane.data.push(line);
         plane.curves.push(curve(
             "Least squares",
             colour(Tokens::default().color.text),
