@@ -860,20 +860,12 @@ pub(super) fn followed_model(state: &ResultViewerState, source: ReadoutInput<'_>
         })
 }
 
-/// The X window a strip shows: the reader's zoom, or its whole record.
+/// The X window `model`'s strip shows: the one the reader put it in, else all
+/// its visible traces span, which a stored run answers without its samples.
 pub(super) fn shown_x_window(state: &ResultViewerState, model: &StripModel) -> Option<(f64, f64)> {
-    super::stack::shared_x_view(state, model.analysis_key).or_else(|| {
-        let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
-        for trace in readout_traces(model) {
-            if let Some((xs, _)) = trace.held()
-                && let (Some(first), Some(last)) = (xs.first(), xs.last())
-            {
-                low = low.min(first.min(*last));
-                high = high.max(first.max(*last));
-            }
-        }
-        (low < high).then_some((low, high))
-    })
+    super::stack::shared_x_view(state, model.analysis_key)
+        .or(model.x_range)
+        .filter(|(low, high)| low < high)
 }
 
 /// The point `fraction` of the way across `window`, evenly on the strip's

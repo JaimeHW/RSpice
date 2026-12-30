@@ -10,6 +10,7 @@ use super::pane::{PanePlot, pane_auto_y, show_plot};
 use super::stack::pane_y_range;
 use super::*;
 use crate::derived::{DerivedSeries, FRAME_EXTENTS};
+use crate::session::ResultViewerState;
 use rspice_results::analysis_result::AnalysisResult;
 use rspice_results::analysis_type::AnalysisType;
 use rspice_results::sampling::SweepClass;
@@ -582,6 +583,40 @@ fn the_marker_dialog_reads_a_stored_trace_s_level_from_the_rows_around_the_marke
         (level - (row as f64 * 1.0e-4).sin()).abs() < 1.0e-9,
         "{level}"
     );
+}
+
+/// The Add list puts a marker in the middle of what the strip shows of a
+/// stored run, and a cursor pair a third and two thirds across it.
+#[test]
+fn the_add_list_places_on_a_stored_run() {
+    let time = counted("time", vec![0.0, 1.0e-3, 2.0e-3, 3.0e-3]);
+    let out = counted("V(out)", vec![0.0, 1.0, 2.0, 3.0]);
+    let mut run = rspice_results::run::SimulationRun::new(
+        1,
+        0.0,
+        rspice_results::run::ExecutionTarget::LocalDesktop,
+    );
+    run.analyses.push(
+        AnalysisResult::new(1, AnalysisType::Transient, "Tran", 0.0).with_waveforms(vec![
+            RetainedTrace::new("V(out)", stored(&time), stored(&out), "#fff"),
+        ]),
+    );
+    let models = Arc::new(models(&run));
+    let source = dock::ReadoutInput {
+        models: &models,
+        models_generation: 1,
+        on_screen_strips: &[models[0].analysis_key],
+        presentation: Default::default(),
+        quantity_policy: Default::default(),
+        display_name: &|name| name.into(),
+        unkept_strips: &[],
+    };
+    let mut state = ResultViewerState::default();
+    let spot = cursor_table::marker_spot(&state, source).expect("the strip shows a range");
+    assert_eq!(spot.x, 1.5e-3);
+    cursor_table::add_delta_pair(&mut state, source);
+    assert_eq!(state.cursors.a, Some(1.0e-3));
+    assert_eq!(state.cursors.b, Some(2.0e-3));
 }
 
 /// A peak marker is found once where it was put, not on every frame the
