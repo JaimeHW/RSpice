@@ -23,11 +23,15 @@ const CANVAS: Vec2 = Vec2::new(1_200.0, 800.0);
 /// Draw the schematic canvas for one frame at `time` seconds, filling a
 /// [`CANVAS`]-sized window from its origin, and return every text it paints.
 fn draw_canvas(state: &mut AppState, time: f64) -> Vec<String> {
-    let ctx = egui::Context::default();
-    rspice_app_workbench::ui::Theme::default().apply(&ctx);
+    draw_canvas_in(&egui::Context::default(), state, CANVAS, time)
+}
+
+/// [`draw_canvas`] in a window of `size` that has shown what `ctx` remembers.
+fn draw_canvas_in(ctx: &egui::Context, state: &mut AppState, size: Vec2, time: f64) -> Vec<String> {
+    rspice_app_workbench::ui::Theme::default().apply(ctx);
     let output = ctx.run_headless(
         egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, CANVAS)),
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),
             time: Some(time),
             ..Default::default()
         },
@@ -245,6 +249,46 @@ fn zoom_previous_steps_back_through_its_own_sheet() {
         camera(&app.state),
         opened,
         "and has the view it opened with"
+    );
+}
+
+/// Two drawings in two tabs, one with a strip over its canvas, each come back
+/// where they were left, however often the reader goes to and fro and though
+/// a dock opened under one of them.
+#[test]
+fn two_drawings_shown_in_turn_stay_where_they_were_left() {
+    let ctx = egui::Context::default();
+    let (mut strip, _, _) = two_sheet_app(&[]);
+    let (mut plain, _, _) = two_sheet_app(&[]);
+    plain.state.model.workspace.content.active_view.cell = "plain".to_owned();
+    let (whole, under_strip) = (CANVAS, CANVAS - egui::vec2(0.0, 40.0));
+    let over_dock = CANVAS - egui::vec2(0.0, 300.0);
+    let left_at = (2.0, (-300.0, -100.0));
+    let mut time = 0.0;
+    let mut show = |app: &mut RSpiceApp, size: Vec2| {
+        time += 1.0;
+        draw_canvas_in(&ctx, &mut app.state, size, time);
+    };
+    show(&mut strip, under_strip);
+    show(&mut plain, whole);
+    for app in [&mut strip, &mut plain] {
+        let editor = &mut app.state.model.schematic.session.editor;
+        (editor.zoom, editor.pan) = left_at;
+    }
+    for _ in 0..5 {
+        show(&mut strip, under_strip);
+        show(&mut plain, whole);
+        assert_eq!(
+            (camera(&strip.state), camera(&plain.state)),
+            (left_at, left_at)
+        );
+    }
+    show(&mut plain, over_dock);
+    show(&mut strip, under_strip);
+    show(&mut plain, whole);
+    assert_eq!(
+        (camera(&strip.state), camera(&plain.state)),
+        (left_at, left_at)
     );
 }
 

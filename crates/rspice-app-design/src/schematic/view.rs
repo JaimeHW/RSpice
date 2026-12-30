@@ -462,7 +462,14 @@ pub fn render_schematic_view(
     let editor = &mut canvas.model.schematic.session.editor;
     let mut fit_content = std::mem::take(&mut editor.needs_fit);
     let mut fit_sheet = std::mem::take(&mut editor.needs_drawing_sheet_fit);
-    let resize_id = egui::Id::new(("rspice.schematic.canvas", canvas.model.active_sheet_id()));
+    // The size is noted for the drawing it was shown at: two cells may both
+    // have a first sheet, and one of them a strip over its canvas.
+    let resize_id = egui::Id::new((
+        "rspice.schematic.canvas",
+        ui.ctx().viewport_id(),
+        canvas.model.workspace.content.active_schematic_reference(),
+        canvas.model.active_sheet_id(),
+    ));
     match follow_the_resize(ui, canvas, resize_id, available, fit_content || fit_sheet) {
         Some(Fitted::Content) => fit_content = true,
         Some(Fitted::Sheet) => fit_sheet = true,
