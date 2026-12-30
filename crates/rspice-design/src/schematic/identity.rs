@@ -108,6 +108,16 @@ impl SchematicIdentity {
         self.pass(live_ids(drawing));
     }
 
+    pub const fn range(&self) -> Option<&Range<u64>> {
+        self.range.as_ref()
+    }
+
+    /// The highest id that an object of `drawing` has or had.
+    pub fn highest_id(&self, drawing: &SchematicDocument) -> u64 {
+        let live = live_ids(drawing).into_iter().max().unwrap_or_default();
+        live.max(self.next_id.saturating_sub(1))
+    }
+
     /// Go on behind the highest of the ids `in_use` that this app gives.
     fn pass(&mut self, in_use: impl IntoIterator<Item = u64>) {
         let (first, end) = self.bounds();

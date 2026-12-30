@@ -214,6 +214,18 @@ pub enum ObjectPropertiesDraft {
 }
 
 impl ObjectPropertiesDraft {
+    /// The object that it is about. A net is no object of its own.
+    pub fn object(&self) -> Option<u64> {
+        match self {
+            Self::Bus(draft) => Some(draft.original.id),
+            Self::BusTap(draft) => Some(draft.original.id),
+            Self::NetLabel(draft) => Some(draft.original.id),
+            Self::NamedNet(_) => None,
+            Self::DesignNote(draft) => Some(draft.original.id),
+            Self::DocumentationShape(draft) => Some(draft.original.id),
+        }
+    }
+
     pub fn is_modified(&self) -> bool {
         match self {
             Self::Bus(draft) => {

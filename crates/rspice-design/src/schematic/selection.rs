@@ -4,6 +4,9 @@ use rspice_design_model::Point;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
+use super::change::Change;
+use super::document::SchematicDocument;
+
 /// Selection of a specific wire segment
 ///
 /// Used for fine-grained wire manipulation where the user wants to
@@ -612,6 +615,77 @@ impl Selection {
     /// Check if any wire-related items are selected
     pub fn has_any_wire_selection(&self) -> bool {
         !self.wires.is_empty() || !self.wire_segments.is_empty() || !self.wire_vertices.is_empty()
+    }
+
+    /// The objects of `document` that are selected whole or in part. A dot is
+    /// selected by where it is.
+    pub fn objects(&self, document: &SchematicDocument) -> HashSet<u64> {
+        let dots = (document.junctions.iter())
+            .filter(|dot| self.has_junction(dot.pos))
+            .map(|dot| dot.id);
+        (self.components.iter())
+            .chain(&self.wires)
+            .chain(self.wire_segments.iter().map(|part| &part.wire_id))
+            .chain(self.wire_vertices.iter().map(|part| &part.wire_id))
+            .chain(&self.buses)
+            .chain(&self.bus_taps)
+            .chain(&self.net_labels)
+            .chain(&self.design_notes)
+            .chain(&self.documentation_shapes)
+            .chain(&self.probes)
+            .copied()
+            .chain(dots)
+            .collect()
+    }
+
+    /// Whether the object `id`, which is no dot, is selected whole or in part.
+    pub fn has_object(&self, id: u64) -> bool {
+        self.components.contains(&id)
+            || self.wires.contains(&id)
+            || self.wire_segments.iter().any(|part| part.wire_id == id)
+            || self.wire_vertices.iter().any(|part| part.wire_id == id)
+            || self.buses.contains(&id)
+            || self.bus_taps.contains(&id)
+            || self.net_labels.contains(&id)
+            || self.design_notes.contains(&id)
+            || self.documentation_shapes.contains(&id)
+            || self.probes.contains(&id)
+    }
+
+    /// Let go of what `change` took away from `document`, and of parts of a
+    /// wire that it laid anew.
+    pub fn let_go(&mut self, change: &Change, document: &SchematicDocument) {
+        if self.is_empty() {
+            return;
+        }
+        for one in change.objects() {
+            let stays = one.after.is_some();
+            let as_it_was = match (&one.before, &one.after) {
+                (Some(before), Some(after)) => before.object.stands_like(&after.object),
+                _ => false,
+            };
+            if !as_it_was {
+                self.wire_segments.retain(|part| part.wire_id != one.id);
+                self.wire_vertices.retain(|part| part.wire_id != one.id);
+            }
+            if stays {
+                continue;
+            }
+            for selected in [
+                &mut self.components,
+                &mut self.wires,
+                &mut self.buses,
+                &mut self.bus_taps,
+                &mut self.net_labels,
+                &mut self.design_notes,
+                &mut self.documentation_shapes,
+                &mut self.probes,
+            ] {
+                selected.remove(&one.id);
+            }
+        }
+        self.junctions
+            .retain(|dot| document.junctions.iter().any(|there| there.pos == dot.pos));
     }
 
     /// Get all selected wire IDs (including from segments and vertices)

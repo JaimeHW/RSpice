@@ -182,6 +182,17 @@ pub struct CrossSheetPortDefinition {
     pub discipline: CrossSheetDiscipline,
 }
 
+impl CrossSheetPortDefinition {
+    /// Whether both ends are still on the sheet they were on when it was made,
+    /// with `pages` saying which sheet each object is on.
+    #[must_use]
+    pub fn stands_on(&self, pages: &BTreeMap<u64, SheetId>) -> bool {
+        [&self.first, &self.second]
+            .iter()
+            .all(|end| pages.get(&end.object_id()) == Some(&end.sheet_id))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CrossSheetPortContract {
@@ -1180,10 +1191,7 @@ impl SheetCatalog {
             return Ok(false);
         }
         let mut candidate = self.clone();
-        candidate.cross_sheet_ports.retain(|port| {
-            assignments.contains_key(&port.definition.first.object_id())
-                && assignments.contains_key(&port.definition.second.object_id())
-        });
+        (candidate.cross_sheet_ports).retain(|port| port.definition.stands_on(&assignments));
         candidate.object_assignments = assignments;
         candidate.bump_revision("sheet catalog")?;
         candidate.validate()?;

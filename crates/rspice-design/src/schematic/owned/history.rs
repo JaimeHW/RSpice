@@ -90,6 +90,13 @@ impl EditHistory {
         id
     }
 
+    /// The drawing as the operation that is under way found it.
+    pub(super) fn found(&self) -> Option<&SchematicSnapshot> {
+        self.pending
+            .as_ref()
+            .map(|pending| &pending.before_snapshot)
+    }
+
     pub(super) fn end(&mut self, document: &SchematicDocument) -> bool {
         let after_snapshot = SchematicSnapshot::capture(document);
         if let Some(pending) = self.pending.as_mut()

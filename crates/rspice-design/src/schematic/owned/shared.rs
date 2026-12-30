@@ -9,6 +9,7 @@ use rspice_design_model::design_management::SheetId;
 use super::super::automatic_nets::AutomaticNets;
 use super::super::change::{
     Change, Conflict, Drawing, DrawingView, DrawnObject, ObjectChange, Pages, Placed,
+    objects_between,
 };
 use super::super::component_references::prepare_component_renames;
 use super::super::document::SchematicDocument;
@@ -22,6 +23,15 @@ impl Schematic {
         self.identity.give_ids_from(range, next, &self.document);
     }
 
+    pub fn gives_ids_from(&self, range: Option<&Range<u64>>) -> bool {
+        self.identity.range() == range
+    }
+
+    /// No object of the drawing has a higher id, and none that it had.
+    pub fn highest_id(&self) -> u64 {
+        self.identity.highest_id(&self.document)
+    }
+
     /// Put in what somebody else did, whole or not at all. It is no step of
     /// this history, and none of its steps takes it back.
     pub fn take_in(&mut self, change: &Change, pages: &mut Pages) -> Result<(), Conflict> {
@@ -33,6 +43,20 @@ impl Schematic {
         change.put(&mut self.document, pages);
         self.changed_by_somebody_else(change);
         Ok(())
+    }
+
+    /// The objects that the operation under way has changed or taken away so
+    /// far, with the wires that moved along.
+    pub fn being_changed(&self) -> Vec<u64> {
+        let Some(found) = self.history.found() else {
+            return Vec::new();
+        };
+        let pages = Pages::new();
+        objects_between(found.into(), self.document().into(), &pages, &pages)
+            .into_iter()
+            .filter(|one| one.before.is_some())
+            .map(|one| one.id)
+            .collect()
     }
 
     /// [`Self::take_in`] for whoever decides what the drawing is: a new part
@@ -78,13 +102,17 @@ impl Schematic {
     }
 
     /// What others did since the counters stood at `content` and `topology`
-    /// is of no concern to what was begun here. It moved the revision of the
-    /// drawing's pages by `pages`.
-    pub fn pass_over(&mut self, content: u64, topology: u64, pages: u64) {
+    /// is of no concern to what was begun here.
+    pub fn pass_over(&mut self, content: u64, topology: u64) {
         let passed = &mut self.by_others;
         passed.content += self.content_version.wrapping_sub(content);
         passed.topology += self.topology_version.wrapping_sub(topology);
-        passed.pages += pages;
+    }
+
+    /// The same for the revision of the drawing's pages, which moved by
+    /// `pages`.
+    pub fn pass_over_pages(&mut self, pages: u64) {
+        self.by_others.pages += pages;
     }
 
     /// Record anew which wire ends on which pin, on the pages that `change`

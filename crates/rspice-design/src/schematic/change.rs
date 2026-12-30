@@ -27,6 +27,7 @@ use order::Order;
 
 use super::automatic_nets::NetChange;
 use super::component_references::prepare_component_renames;
+use super::component_type::ComponentType;
 use super::document::SchematicDocument;
 use super::document_policy::SchematicDocumentPolicy;
 use super::history::SchematicSnapshot;
@@ -103,6 +104,13 @@ pub struct ObjectChange {
 }
 
 impl ObjectChange {
+    /// Whether it is about a port, which the symbol of the cell shows.
+    pub fn is_about_a_port(&self) -> bool {
+        (self.before.iter().chain(&self.after)).any(|placed| {
+            matches!(&placed.object, DrawnObject::Component(part) if part.kind == ComponentType::Port)
+        })
+    }
+
     pub const fn new(id: u64, before: Option<Placed>, after: Option<Placed>) -> Self {
         Self {
             id,
@@ -162,17 +170,8 @@ pub struct Conflict {
 impl Change {
     /// What leads from `before` to `after`.
     pub fn between(before: DrawingView<'_>, after: DrawingView<'_>) -> Self {
-        let mut objects = Vec::new();
-        let pages = (before.pages != after.pages).then_some((before.pages, after.pages));
         let (from, to) = (Lists::from(before.document), Lists::from(after.document));
-        let page_of = |id| before.pages.get(&id).copied();
-        let page_in = |id| after.pages.get(&id).copied();
-        macro_rules! compare {
-            ($($kind:ident $variant:ident $list:ident,)+) => {
-                $(compare(from.$list, to.$list, pages.is_some(), &page_of, &page_in, &mut objects);)+
-            };
-        }
-        kinds!(compare);
+        let mut objects = objects_between(from, to, before.pages, after.pages);
         note_shared_names(&mut objects, after.document);
         let (from, to) = (before.document, after.document);
         let nets = from.automatic_nets.changes_to(&to.automatic_nets);
@@ -210,7 +209,7 @@ impl Change {
     /// Let go of what is after the change as it was before.
     pub fn drop_unchanged(&mut self) {
         (self.objects).retain(|one| one.before != one.after || one.order.is_some());
-        self.settings.take_if(|(before, after)| before == after);
+        self.settings.take_if(|settings| settings.0 == settings.1);
     }
 
     /// The objects that the change is about, as `drawing` has them.
@@ -615,6 +614,28 @@ fn with_name(text: &str, from: &str, to: &str) -> String {
     }
     written.push_str(rest);
     written
+}
+
+/// What leads from the objects of one document to those of another.
+pub(super) fn objects_between(
+    from: Lists<'_>,
+    to: Lists<'_>,
+    pages_before: &Pages,
+    pages_after: &Pages,
+) -> Vec<ObjectChange> {
+    let mut objects = Vec::new();
+    let pages_differ = pages_before != pages_after;
+    let page_before = |id| pages_before.get(&id).copied();
+    let page_after = |id| pages_after.get(&id).copied();
+    macro_rules! compare {
+        ($($kind:ident $variant:ident $list:ident,)+) => {
+            $(compare(
+                from.$list, to.$list, pages_differ, &page_before, &page_after, &mut objects,
+            );)+
+        };
+    }
+    kinds!(compare);
+    objects
 }
 
 /// Note what leads from the list `before` to the list `after`.
