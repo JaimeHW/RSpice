@@ -1,6 +1,5 @@
-//! Undoable schematic snapshots, bounded committed history, and shared transaction order.
+//! Undoable schematic snapshots, committed history, and shared transaction order.
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -18,13 +17,10 @@ use super::component::Component;
 use super::design_note::DesignNote;
 use super::document::SchematicDocument;
 use super::documentation_shape::DocumentationShape;
+use super::kept::{HeldStep, HeldSteps, KeptDrawing, Weighed};
 use super::net_label::{Junction, NetLabel};
 use super::probe::SchematicProbe;
 use super::wire::{Wire, WireConnection};
-
-/// Maximum number of undo steps to keep
-/// Matches commercial tool defaults (Cadence Virtuoso uses 50-100)
-pub const MAX_UNDO_STEPS: usize = 100;
 
 // =============================================================================
 // Global undo sequence
@@ -61,6 +57,12 @@ pub const WIRES_CARRIED: &str = "move wires with symbol pins";
 thread_local! {
     /// The sequence every boundary draws while [`one_undo_step`] runs.
     static ONE_STEP: std::cell::Cell<Option<UndoSequence>> = const { std::cell::Cell::new(None) };
+}
+
+/// The newest sequence drawn: the same one again means that no history
+/// recorded, undid or redid a step in between.
+pub fn newest_undo_sequence() -> UndoSequence {
+    NEXT_UNDO_SEQUENCE.load(Ordering::Relaxed) - 1
 }
 
 /// Draw the next global sequence. Every commit boundary — this module's
@@ -333,13 +335,16 @@ fn differing_objects<T: PartialEq>(
 
 /// A single entry in the undo/redo stack.
 ///
-/// Snapshots are `Arc`-shared: cloning the history (workspace buffering,
-/// autosave) bumps refcounts instead of deep-copying up to `MAX_UNDO_STEPS`
-/// full copies of the design.
+/// Drawings are `Arc`-shared: cloning the history (workspace buffering,
+/// autosave) bumps refcounts instead of copying the design.
 #[derive(Debug, Clone)]
 struct UndoEntry {
-    /// Snapshot of state BEFORE the operation
-    before: Arc<SchematicSnapshot>,
+    /// The drawing as it was BEFORE the operation
+    before: Arc<KeptDrawing>,
+    /// What `before` holds in memory, and the part of that the entry under
+    /// this one does not hold too.
+    whole: usize,
+    apart: usize,
     /// Human-readable description of the operation
     description: String,
     /// Where this entry sits in the one order Undo arbitrates over. Only
@@ -368,16 +373,16 @@ pub struct Restored {
     pub kept: Vec<u64>,
 }
 
-/// Bounded committed schematic history with shared immutable snapshots.
+/// Committed schematic history with shared immutable drawings. It has no
+/// limit of its own: every history's steps have one together, which drops the
+/// oldest of them all through [`Self::forget_steps_through`].
 /// Pending gestures and their cancellation state belong to the editor.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct SchematicHistory {
     /// Undo stack (past operations)
     undo_stack: VecDeque<UndoEntry>,
     /// Redo stack (undone operations available for redo)
     redo_stack: Vec<UndoEntry>,
-    /// Maximum undo steps to keep
-    max_size: usize,
     /// Whether the history has been initialized
     initialized: bool,
     /// Where the newest step committed here sits in the global order, or
@@ -392,17 +397,8 @@ pub struct SchematicHistory {
     /// Sheet membership carried by the step this history applied last, held
     /// for that same boundary and cleared when it takes it.
     restored_sheet_assignments: BTreeMap<u64, SheetId>,
-    /// The newest step dropped from the oldest end of the undo stack, or
-    /// [`UNSTAMPED_UNDO_SEQUENCE`] while none has been.
-    horizon: UndoSequence,
     /// What others did to the drawing between the steps held here.
     others: Others,
-}
-
-impl Default for SchematicHistory {
-    fn default() -> Self {
-        Self::new(MAX_UNDO_STEPS)
-    }
 }
 
 impl SchematicHistory {
@@ -411,21 +407,6 @@ impl SchematicHistory {
         snapshot
             .sheet_assignments
             .clone_from(&self.live_sheet_assignments);
-    }
-
-    /// Create a new undo history with specified max size
-    pub fn new(max_size: usize) -> Self {
-        Self {
-            undo_stack: VecDeque::new(),
-            redo_stack: Vec::new(),
-            max_size,
-            initialized: false,
-            committed: UNSTAMPED_UNDO_SEQUENCE,
-            live_sheet_assignments: BTreeMap::new(),
-            restored_sheet_assignments: BTreeMap::new(),
-            horizon: UNSTAMPED_UNDO_SEQUENCE,
-            others: Others::default(),
-        }
     }
 
     /// Initialize the history (call once at startup or after file load)
@@ -459,17 +440,18 @@ impl SchematicHistory {
 
         // Create undo entry with the "before" snapshot
         let since = self.others.now();
-        let entry = Self::stamped(before_snapshot, before_state, description, since);
+        let under = self.undo_stack.back();
+        let entry = Self::stamped(
+            before_snapshot,
+            before_state,
+            description,
+            since,
+            under,
+            None,
+        );
         self.committed = entry.sequence;
 
         self.undo_stack.push_back(entry);
-
-        // Enforce max size
-        while self.undo_stack.len() > self.max_size {
-            if let Some(dropped) = self.undo_stack.pop_front() {
-                self.horizon = self.horizon.max(dropped.sequence);
-            }
-        }
 
         // Clear redo stack - new operation invalidates redo
         self.redo_stack.clear();
@@ -486,14 +468,23 @@ impl SchematicHistory {
     }
 
     /// The only way an [`UndoEntry`] comes into existence, so no stack can
-    /// hold one that arbitration would sort as oldest by accident.
+    /// hold one that arbitration would sort as oldest by accident. It goes on
+    /// the stack over `under`; with none there it shares what it can with
+    /// `beside`, the step being taken.
     fn stamped(
         before: SchematicSnapshot,
         state: Option<u64>,
         description: String,
         since: u64,
+        under: Option<&UndoEntry>,
+        beside: Option<&UndoEntry>,
     ) -> UndoEntry {
+        let over = under.or(beside).map(|entry| &*entry.before);
+        let before = KeptDrawing::keep(before, over);
+        let whole = before.bytes();
         let entry = UndoEntry {
+            whole,
+            apart: under.map_or(whole, |under| before.bytes_beside(&under.before)),
             before: Arc::new(before),
             description,
             sequence: next_undo_sequence(),
@@ -531,7 +522,7 @@ impl SchematicHistory {
             .undo_stack
             .pop_back()
             .expect("the non-empty undo stack still holds its newest entry");
-        let restored = self.bring_up_to_date(entry, &current_snapshot);
+        let restored = self.bring_up_to_date(&entry, &current_snapshot);
 
         // Save current state for redo. The redo entry takes a fresh sequence:
         // Redo has to reverse the order things were undone in, which is not
@@ -542,6 +533,8 @@ impl SchematicHistory {
             current_state,
             restored.description.clone(),
             since,
+            self.redo_stack.last(),
+            Some(&entry),
         ));
 
         self.adopt_restored_sheet_assignments(&restored.snapshot.sheet_assignments);
@@ -573,7 +566,7 @@ impl SchematicHistory {
             .redo_stack
             .pop()
             .expect("the non-empty redo stack still holds its newest entry");
-        let restored = self.bring_up_to_date(entry, &current_snapshot);
+        let restored = self.bring_up_to_date(&entry, &current_snapshot);
 
         // Save current state for undo, freshly stamped for the same reason
         // `undo` restamps: the redone step is now the most recent one.
@@ -583,6 +576,8 @@ impl SchematicHistory {
             current_state,
             restored.description.clone(),
             since,
+            self.undo_stack.back(),
+            Some(&entry),
         ));
 
         self.adopt_restored_sheet_assignments(&restored.snapshot.sheet_assignments);
@@ -591,20 +586,15 @@ impl SchematicHistory {
     }
 
     /// The step's drawing as if what others did since had always been there.
-    fn bring_up_to_date(&mut self, entry: UndoEntry, current: &SchematicSnapshot) -> Restored {
-        let UndoEntry {
-            before,
-            description,
-            sequence: _,
-            state,
-            since,
-        } = entry;
-        let snapshot = unwrap_snapshot(before);
+    fn bring_up_to_date(&mut self, entry: &UndoEntry, current: &SchematicSnapshot) -> Restored {
+        let snapshot = entry.before.snapshot();
+        let description = entry.description.clone();
+        let since = entry.since;
         if !self.others.did_something_since(since) {
             return Restored {
                 snapshot,
                 description,
-                state,
+                state: entry.state,
                 changed_by_others: Default::default(),
                 kept: Vec::new(),
             };
@@ -699,7 +689,7 @@ impl SchematicHistory {
 
     fn is_empty_step(&self, entry: &UndoEntry, current: &SchematicSnapshot) -> bool {
         self.others.did_something_since(entry.since) && {
-            let step = (*entry.before).clone();
+            let step = entry.before.snapshot();
             let step = self.others.bring_up_to_date(step, entry.since, current);
             step.drawing.looks_like(current)
         }
@@ -783,53 +773,53 @@ impl SchematicHistory {
 
     /// The drawing the next undo puts back in place of `current`, with where
     /// each of its objects sat.
-    pub fn undo_snapshot(&self, current: &SchematicDocument) -> Option<Cow<'_, SchematicSnapshot>> {
+    pub fn undo_snapshot(&self, current: &SchematicDocument) -> Option<SchematicSnapshot> {
         let entry = self.undo_stack.back()?;
         Some(self.up_to_date_snapshot(entry, current))
     }
 
     /// The drawing the next redo puts back in place of `current`, with where
     /// each of its objects sat.
-    pub fn redo_snapshot(&self, current: &SchematicDocument) -> Option<Cow<'_, SchematicSnapshot>> {
+    pub fn redo_snapshot(&self, current: &SchematicDocument) -> Option<SchematicSnapshot> {
         let entry = self.redo_stack.last()?;
         Some(self.up_to_date_snapshot(entry, current))
     }
 
-    fn up_to_date_snapshot<'a>(
-        &'a self,
-        entry: &'a UndoEntry,
+    fn up_to_date_snapshot(
+        &self,
+        entry: &UndoEntry,
         current: &SchematicDocument,
-    ) -> Cow<'a, SchematicSnapshot> {
+    ) -> SchematicSnapshot {
+        let step = entry.before.snapshot();
         if !self.others.did_something_since(entry.since) {
-            return Cow::Borrowed(&*entry.before);
+            return step;
         }
         let current = self.current_snapshot(current);
-        let step = (*entry.before).clone();
-        let step = self.others.bring_up_to_date(step, entry.since, &current);
-        Cow::Owned(step.drawing)
+        self.others
+            .bring_up_to_date(step, entry.since, &current)
+            .drawing
     }
 
-    /// The newest step this history dropped from its oldest end, or `None`
-    /// while it has dropped none. Undo holds one order over every history,
-    /// so it has one horizon: the project's history drops its own steps as
-    /// old or older.
-    pub fn horizon(&self) -> Option<UndoSequence> {
-        (self.horizon != UNSTAMPED_UNDO_SEQUENCE).then_some(self.horizon)
+    /// Add what this history's steps hold to `held`.
+    pub fn count_steps(&self, held: &mut HeldSteps) {
+        held.add(self.undo_stack.iter().map(UndoEntry::held));
+        held.add(self.redo_stack.iter().map(UndoEntry::held));
     }
 
-    /// Drop every undo step as old as `horizon` or older: the newest step
-    /// another history in the one order dropped, which Undo can no longer
-    /// take back, so it never takes back one made before it.
+    /// About what this history's steps hold in memory together.
+    pub fn bytes(&self) -> usize {
+        let mut held = HeldSteps::default();
+        self.count_steps(&mut held);
+        held.bytes()
+    }
+
+    /// Drop every step as old as `horizon` or older. Undo holds one order
+    /// over every history, so each drops its own up to the same step: Undo
+    /// never takes back a step made before one it can no longer take back,
+    /// and Redo never takes one over a step that is gone.
     pub fn forget_steps_through(&mut self, horizon: UndoSequence) {
-        let mut dropped = UNSTAMPED_UNDO_SEQUENCE;
-        self.undo_stack.retain(|entry| {
-            let kept = entry.sequence > horizon;
-            if !kept {
-                dropped = dropped.max(entry.sequence);
-            }
-            kept
-        });
-        self.horizon = self.horizon.max(dropped);
+        self.undo_stack.retain(|entry| entry.sequence > horizon);
+        self.redo_stack.retain(|entry| entry.sequence > horizon);
         self.forget_old_changes_of_others();
     }
 
@@ -895,11 +885,14 @@ impl SchematicHistory {
     }
 }
 
-/// Take the snapshot out of its `Arc` — zero-copy when this history holds
-/// the only reference (the common case; clones exist only in workspace
-/// buffers).
-fn unwrap_snapshot(snapshot: Arc<SchematicSnapshot>) -> SchematicSnapshot {
-    Arc::try_unwrap(snapshot).unwrap_or_else(|shared| (*shared).clone())
+impl UndoEntry {
+    fn held(&self) -> HeldStep {
+        HeldStep {
+            sequence: self.sequence,
+            whole: self.whole,
+            apart: self.apart,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -990,48 +983,15 @@ mod tests {
         assert_eq!(history.undo_count(), 0);
     }
 
+    /// No count limits the steps a drawing keeps. Told the oldest step to
+    /// drop, it drops those as old or older from both stacks, and each step
+    /// left still restores its own drawing.
     #[test]
-    fn history_is_capped_at_max_undo_steps() {
+    fn a_history_keeps_every_step_until_it_is_told_which_to_drop() {
         let mut history = SchematicHistory::default();
         history.initialize();
-
-        // Push 105 distinct operations; the 5 oldest must be evicted.
-        for i in 0..105 {
-            assert!(history.commit(
-                snapshot_with(i),
-                None,
-                &snapshot_with(i + 1),
-                format!("Op {i}")
-            ));
-        }
-        assert_eq!(history.undo_count(), MAX_UNDO_STEPS);
-        assert_eq!(history.undo_description(), Some("Op 104"));
-
-        // Unwind the full depth; the oldest surviving entry is op 5.
-        let mut last = None;
-        for _ in 0..MAX_UNDO_STEPS {
-            last = history.undo(snapshot_with(0), None);
-            assert!(last.is_some());
-        }
-        let Restored {
-            snapshot: oldest,
-            description: desc,
-            ..
-        } = last.unwrap();
-        assert_eq!(desc, "Op 5");
-        assert!(oldest.is_equal(&snapshot_with(5)));
-        assert!(!history.can_undo());
-        assert_eq!(history.redo_count(), MAX_UNDO_STEPS);
-    }
-
-    /// The step the limit drops is the history's horizon, and a horizon
-    /// another history states drops every step as old or older here.
-    #[test]
-    fn a_dropped_step_is_the_horizon_and_another_horizon_drops_older_steps() {
-        let mut history = SchematicHistory::new(2);
-        history.initialize();
         let mut sequences = Vec::new();
-        for i in 0..3 {
+        for i in 0..150 {
             assert!(history.commit(
                 snapshot_with(i),
                 None,
@@ -1040,12 +1000,26 @@ mod tests {
             ));
             sequences.push(history.undo_sequence().expect("stamped"));
         }
-        assert_eq!(history.horizon(), Some(sequences[0]), "Op 0 went");
+        assert_eq!(history.undo_count(), 150);
+        history.undo(snapshot_with(150), None).expect("Op 149");
+        let farthest = history.redo_sequence().expect("stamped");
+        history.undo(snapshot_with(149), None).expect("Op 148");
 
-        history.forget_steps_through(sequences[1]);
-        assert_eq!(history.undo_count(), 1);
-        assert_eq!(history.undo_description(), Some("Op 2"));
-        assert_eq!(history.horizon(), Some(sequences[1]));
+        history.forget_steps_through(sequences[4]);
+        assert_eq!((history.undo_count(), history.redo_count()), (143, 2));
+        for i in (5..148).rev() {
+            let restored = history.undo(snapshot_with(i + 1), None).expect("a step");
+            assert_eq!(restored.description, format!("Op {i}"));
+            assert!(restored.snapshot.is_equal(&snapshot_with(i)));
+        }
+        assert!(!history.can_undo());
+
+        history.forget_steps_through(farthest);
+        for i in 5..149 {
+            let restored = history.redo(snapshot_with(i), None).expect("a step");
+            assert!(restored.snapshot.is_equal(&snapshot_with(i + 1)));
+        }
+        assert!(!history.can_redo(), "Op 149 went from the far end");
     }
 
     #[test]

@@ -328,7 +328,7 @@ fn fold_name_into_placement(
         return false;
     };
     placed.step = format!("Place pin {name}");
-    symbol.history.record_edit(key, placed, usize::MAX);
+    symbol.history.record_edit(key, placed);
     true
 }
 

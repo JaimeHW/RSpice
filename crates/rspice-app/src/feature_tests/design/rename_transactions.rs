@@ -335,6 +335,48 @@ fn undo_goes_on_through_a_rename_to_the_setup_steps_before_it() {
     }
 }
 
+/// A long run of renames takes nothing from the drawing work before it: each
+/// keeps about what it changed, so forty of them fit in the memory of a few
+/// copies of the drawing, and Undo goes back through them all to the edit
+/// before the first.
+#[test]
+fn undo_goes_back_through_forty_renames_to_the_drawing_step_before_them() {
+    let (mut app, expected, configuration, plan) = fixture();
+    let schematic = &mut app.state.model.schematic;
+    schematic.with_undo("place resistors", |schematic| {
+        for at in 0..400 {
+            let place = Point::new(1000 + 40 * (at % 20), 1000 + 40 * (at / 20));
+            schematic.add_component(ComponentType::Resistor, place);
+        }
+    });
+    let placed = schematic.document().components.len();
+    for at in 0..40 {
+        let part = app.state.model.schematic.document().components[0].clone();
+        app.state
+            .model
+            .rename_component_transaction(&part, format!("V{}", 10 + at))
+            .unwrap();
+    }
+    let drawing = rspice_design::schematic::kept::held_bytes(app.state.model.schematic.document());
+    let symbols = &mut app.state.design.symbol.history;
+    app.state.model.keep_histories_within(symbols, 8 * drawing);
+
+    for _ in 0..40 {
+        app.execute_command_key(ids::UNDO);
+    }
+    assert_reference(&app, configuration, plan, "V1");
+    assert_eq!(
+        app.state.model.schematic.document().components.len(),
+        placed
+    );
+    app.execute_command_key(ids::UNDO);
+    assert_eq!(app.state.model.schematic.document().components[0], expected);
+    assert_eq!(
+        app.state.model.schematic.document().components.len(),
+        placed - 400
+    );
+}
+
 #[test]
 fn rename_starts_a_new_history_branch_without_stale_local_redo() {
     let (mut app, expected, configuration, plan) = fixture();

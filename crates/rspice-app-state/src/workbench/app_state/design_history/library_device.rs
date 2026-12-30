@@ -17,6 +17,13 @@ pub struct LibraryDeviceRecord {
     after: ProjectDevices,
 }
 
+impl LibraryDeviceRecord {
+    /// About what the step holds in memory: the texts the project kept.
+    pub(super) fn rest_bytes(&self) -> usize {
+        held_bytes(self.before.kept()) + held_bytes(self.after.kept())
+    }
+}
+
 impl Model {
     /// Give the project the text this build ships of the device `name` in
     /// place of the older one it keeps, for every part that names it, as one

@@ -7,6 +7,7 @@ use crate::library::View;
 use crate::schematic::component::Component;
 use crate::schematic::document::SchematicDocument;
 use crate::schematic::history::{SchematicSnapshot, UndoSequence, next_undo_sequence};
+use crate::schematic::kept::{HeldStep, HeldSteps, held_bytes};
 use crate::schematic::moved_pins::MovedPins;
 use crate::schematic::redrawn_pins::pins_by_name;
 use rspice_design_model::{Point, cell_view::CellViewRef, port::PortSpec};
@@ -173,13 +174,25 @@ pub struct SymbolHistory {
 struct SymbolHistoryRecord {
     sequence: UndoSequence,
     snapshot: SymbolDocumentSnapshot,
+    /// About what the step holds in memory.
+    bytes: usize,
 }
 
 impl SymbolHistoryRecord {
     /// `snapshot`, stamped as it crosses onto a stack now.
     fn stamped(snapshot: SymbolDocumentSnapshot) -> Self {
+        let metadata = [
+            &snapshot.symbol_document_metadata,
+            &snapshot.symbol_editor_metadata,
+            &snapshot.generated_metadata,
+            &snapshot.ports_metadata,
+        ];
+        let metadata = metadata.into_iter().flatten().map(String::len);
         Self {
             sequence: next_undo_sequence(),
+            bytes: std::mem::size_of::<Self>()
+                + held_bytes(&snapshot.document)
+                + metadata.sum::<usize>(),
             snapshot,
         }
     }
@@ -214,13 +227,34 @@ impl SymbolHistory {
         self.undo_stacks.get(key).map_or(0, Vec::len)
     }
 
-    pub fn record_edit(&mut self, key: String, snapshot: SymbolDocumentSnapshot, max_len: usize) {
-        let undo_stack = self.undo_stacks.entry(key.clone()).or_default();
-        undo_stack.push(SymbolHistoryRecord::stamped(snapshot));
-        if undo_stack.len() > max_len {
-            undo_stack.remove(0);
-        }
+    pub fn record_edit(&mut self, key: String, snapshot: SymbolDocumentSnapshot) {
         self.redo_stacks.remove(&key);
+        self.undo_stacks
+            .entry(key)
+            .or_default()
+            .push(SymbolHistoryRecord::stamped(snapshot));
+    }
+
+    /// Add what the steps of every symbol hold to `held`.
+    pub fn count_steps(&self, held: &mut HeldSteps) {
+        for stack in self.undo_stacks.values().chain(self.redo_stacks.values()) {
+            held.add(stack.iter().map(|record| HeldStep {
+                sequence: record.sequence,
+                whole: record.bytes,
+                apart: record.bytes,
+            }));
+        }
+    }
+
+    /// Drop every step as old as `horizon` or older, as every other history
+    /// does.
+    pub fn forget_steps_through(&mut self, horizon: UndoSequence) {
+        for stacks in [&mut self.undo_stacks, &mut self.redo_stacks] {
+            for stack in stacks.values_mut() {
+                stack.retain(|record| record.sequence > horizon);
+            }
+            stacks.retain(|_, stack| !stack.is_empty());
+        }
     }
 
     pub fn record_inverse_renames(&mut self, key: &str, renames: &BTreeMap<String, String>) {
@@ -841,7 +875,7 @@ mod tests {
 
         let earlier = crate::schematic::history::next_undo_sequence();
         let snapshot = SymbolDocumentSnapshot::from_document(&SymbolDocument::default());
-        history.record_edit(key.clone(), snapshot, 8);
+        history.record_edit(key.clone(), snapshot);
         let recorded = history.undo_sequence(&key).expect("the edit is stamped");
         assert!(recorded > earlier, "the edit came after the earlier step");
 

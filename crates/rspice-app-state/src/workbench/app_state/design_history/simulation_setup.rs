@@ -28,6 +28,7 @@ use super::*;
 use crate::product::SimulationPlanId;
 use crate::simulation::plan::{OptionsDialogState, SimulationPlan};
 use crate::state::{CellViewRef, UndoSequence, next_undo_sequence};
+use rspice_design::schematic::kept::HeldStep;
 use rspice_model_library::ModelFileChoice;
 use rspice_simulation_contract::design_configuration::DesignConfiguration;
 use rspice_simulation_contract::options::SimulationOptions;
@@ -185,13 +186,14 @@ struct SetupHistory {
 /// most a 32-bit browser page can address.
 const ADDRESS_SPACE_WITHOUT_A_MACHINE: u64 = 4 << 30;
 
-/// How much of the memory installed the setup steps may hold together: a
-/// hundredth, which keeps thousands of steps of an ordinary plan and leaves
-/// the rest to the runs.
+/// How much of the memory installed the steps of Undo and Redo may hold
+/// together, the project's, every drawing's, every symbol's and every test's
+/// setup: a hundredth, which keeps thousands of ordinary steps and leaves the
+/// rest to the runs.
 const SHARE_OF_MEMORY: u64 = 100;
 
-/// What every test's setup steps may hold together on this machine.
-pub(super) fn setup_history_budget() -> usize {
+/// What the steps of every history may hold together on this machine.
+pub(super) fn history_budget() -> usize {
     let installed = rspice_simulation::execution::run_memory::machine_memory()
         .map_or(ADDRESS_SPACE_WITHOUT_A_MACHINE, |memory| {
             memory.installed_bytes
@@ -272,106 +274,37 @@ impl SetupHistories {
             .retain(|aside| leads_back(aside.test, aside.left));
     }
 
-    /// Drop the oldest steps, whichever test holds them, until every test's
-    /// steps together hold no more than `budget` bytes. The newest step is
-    /// kept whatever it holds. An undo step is dropped from the oldest end of
-    /// its test's list and a redo step from the far end of its, the last it
-    /// would redo, so what is left still steps in order.
-    pub(super) fn trim(&mut self, budget: usize) {
-        /// Who holds a step.
-        #[derive(Clone, Copy)]
-        enum Holder {
-            Test(SimulationPlanId),
-            Aside(usize),
-            List,
+    /// Add what every test's steps, and the tests list's own, hold to `held`.
+    pub(super) fn count_steps(&self, held: &mut HeldSteps) {
+        let alone = |sequence, bytes| HeldStep {
+            sequence,
+            whole: bytes,
+            apart: bytes,
+        };
+        let setup = |step: &SimulationSetupRecord| alone(step.sequence, step.bytes);
+        let list = |step: &TestCatalogRecord| alone(step.sequence, step.bytes);
+        let aside = self.aside.iter().map(|aside| &aside.history);
+        for history in self.tests.values().chain(aside) {
+            held.add(history.undo.iter().map(setup));
+            held.add(history.redo.iter().map(setup));
         }
-        let mut held: usize = self
-            .tests
-            .values()
-            .chain(self.aside.iter().map(|aside| &aside.history))
-            .flat_map(|history| history.undo.iter().chain(&history.redo))
-            .map(|record| record.bytes)
-            .chain(
-                self.catalog
-                    .undo
-                    .iter()
-                    .chain(&self.catalog.redo)
-                    .map(|record| record.bytes),
-            )
-            .sum();
-        let newest = self.recorded;
-        while held > budget {
-            let aside = self.aside.iter().enumerate();
-            let oldest = self
-                .tests
-                .iter()
-                .map(|(plan, history)| (Holder::Test(*plan), history))
-                .chain(aside.map(|(at, aside)| (Holder::Aside(at), &aside.history)))
-                .flat_map(|(holder, history)| {
-                    [
-                        history.undo.front().map(|step| (step.order, holder, false)),
-                        history.redo.first().map(|step| (step.order, holder, true)),
-                    ]
-                })
-                .chain([
-                    self.catalog
-                        .undo
-                        .front()
-                        .map(|step| (step.order, Holder::List, false)),
-                    self.catalog
-                        .redo
-                        .first()
-                        .map(|step| (step.order, Holder::List, true)),
-                ])
-                .flatten()
-                .filter(|(order, ..)| *order != newest)
-                .min_by_key(|(order, ..)| *order);
-            let Some((_, holder, redo)) = oldest else {
-                break;
-            };
-            let history = match holder {
-                Holder::Test(plan) => self.tests.get_mut(&plan),
-                Holder::Aside(at) => self.aside.get_mut(at).map(|aside| &mut aside.history),
-                Holder::List => None,
-            };
-            let dropped = match history {
-                Some(history) if redo => {
-                    (!history.redo.is_empty()).then(|| history.redo.remove(0).bytes)
-                }
-                Some(history) => history.undo.pop_front().map(|step| step.bytes),
-                None if redo => {
-                    (!self.catalog.redo.is_empty()).then(|| self.catalog.redo.remove(0).bytes)
-                }
-                None => self.catalog.undo.pop_front().map(|step| step.bytes),
-            };
-            let Some(dropped) = dropped else {
-                break;
-            };
-            held = held.saturating_sub(dropped);
+        held.add(self.catalog.undo.iter().map(list));
+        held.add(self.catalog.redo.iter().map(list));
+    }
+
+    /// Drop every step as old as `horizon` or older, whichever test holds it.
+    pub(super) fn forget_steps_through(&mut self, horizon: UndoSequence) {
+        let aside = self.aside.iter_mut().map(|aside| &mut aside.history);
+        for history in self.tests.values_mut().chain(aside) {
+            history.undo.retain(|step| step.sequence > horizon);
+            history.redo.retain(|step| step.sequence > horizon);
         }
+        self.catalog.undo.retain(|step| step.sequence > horizon);
+        self.catalog.redo.retain(|step| step.sequence > horizon);
         let holds = |history: &SetupHistory| !history.undo.is_empty() || !history.redo.is_empty();
         self.tests.retain(|_, history| holds(history));
         self.aside.retain(|aside| holds(&aside.history));
     }
-}
-
-/// About how many bytes `value` holds: the length of its JSON, which counts
-/// every string, list and number it owns.
-pub(super) fn held_bytes(value: &impl serde::Serialize) -> usize {
-    struct Count(usize);
-    impl std::io::Write for Count {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0 += bytes.len();
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let mut count = Count(0);
-    // A value JSON cannot spell is counted as far as it got.
-    let _ = serde_json::to_writer(&mut count, value);
-    count.0
 }
 
 impl SetupSnapshot {
@@ -528,7 +461,6 @@ impl Model {
         history.undo.push_back(record);
         history.redo.clear();
         histories.catalog.redo.clear();
-        histories.trim(setup_history_budget());
     }
 
     /// The active test's setup steps, `None` when it has none.
@@ -1141,52 +1073,39 @@ mod tests {
     }
 
     #[test]
-    fn the_oldest_steps_go_first_whichever_test_holds_them() {
+    fn a_step_to_forget_takes_every_older_one_whichever_test_holds_it() {
         let (first, second) = (SimulationPlanId::new(), SimulationPlanId::new());
         let mut histories = SetupHistories::default();
-        // The first test made steps 1, 3 and 5 and took 5 and 3 back; the
-        // second made steps 2, 4 and 6, the newest.
+        // The first test made step 1, then took back two later ones, the
+        // last of them as 6; the second made steps 2 and 4.
         let first_steps = histories.tests.entry(first).or_default();
         first_steps.undo.push_back(step(first, 1, 10));
         first_steps
             .redo
-            .extend([step(first, 5, 10), step(first, 3, 10)]);
+            .extend([step(first, 5, 10), step(first, 6, 10)]);
         let second_steps = histories.tests.entry(second).or_default();
         second_steps
             .undo
-            .extend([2, 4, 6].map(|order| step(second, order, 10)));
-        histories.recorded = 6;
+            .extend([2, 4].map(|order| step(second, order, 10)));
+        let forget = |histories: &SetupHistories, budget| {
+            let mut held = HeldSteps::default();
+            histories.count_steps(&mut held);
+            held.oldest_to_forget(budget)
+        };
+        assert_eq!(forget(&histories, 50), None);
 
-        histories.trim(60);
-        assert_eq!(orders(&histories, first), (vec![1], vec![5, 3]));
-        assert_eq!(orders(&histories, second), (vec![2, 4, 6], vec![]));
+        assert_eq!(forget(&histories, 30), Some(2));
+        histories.forget_steps_through(2);
+        assert_eq!(orders(&histories, first), (vec![], vec![5, 6]));
+        assert_eq!(orders(&histories, second), (vec![4], vec![]));
 
-        histories.trim(40);
+        assert_eq!(forget(&histories, 0), Some(5));
+        histories.forget_steps_through(5);
         assert_eq!(
             orders(&histories, first),
-            (vec![], vec![5, 3]),
-            "step 1 goes first"
-        );
-        assert_eq!(
-            orders(&histories, second),
-            (vec![4, 6], vec![]),
-            "then step 2, in the other test"
-        );
-
-        histories.trim(20);
-        assert_eq!(orders(&histories, second), (vec![6], vec![]));
-        assert_eq!(
-            orders(&histories, first),
-            (vec![], vec![3]),
+            (vec![], vec![6]),
             "a redo list loses the step it would redo last"
         );
-
-        histories.trim(0);
-        assert!(!histories.tests.contains_key(&first));
-        assert_eq!(
-            orders(&histories, second),
-            (vec![6], vec![]),
-            "the newest step stays whatever it holds"
-        );
+        assert!(!histories.tests.contains_key(&second));
     }
 }

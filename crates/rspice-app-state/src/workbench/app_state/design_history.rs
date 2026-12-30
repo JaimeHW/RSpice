@@ -27,6 +27,7 @@ mod configuration_edit;
 mod design_policy_edit;
 mod hierarchy_extraction;
 mod instance_removal;
+mod kept_records;
 mod library_device;
 mod library_operation;
 mod library_reference_edit;
@@ -69,8 +70,9 @@ use crate::state::{
 };
 
 use crate::workbench::app_state::model::Model;
-
-const MAX_PROJECT_DESIGN_STEPS: usize = 32;
+use rspice_design::schematic::history::newest_undo_sequence;
+use rspice_design::schematic::kept::{HeldSteps, Kept, KeptDrawing, held_bytes, spelled_bytes};
+use rspice_design::symbol::edit::SymbolHistory;
 
 #[derive(Debug, Clone, Default)]
 pub struct ProjectDesignHistory {
@@ -82,9 +84,9 @@ pub struct ProjectDesignHistory {
     /// Where the newest transaction committed here sits in the global order.
     /// Undo and redo only move records between the stacks, so they leave it.
     committed: Option<UndoSequence>,
-    /// The newest step dropped from the oldest end of the undo stack, by its
-    /// own limit or a drawing's: no drawing keeps a step older than it.
-    horizon: Option<UndoSequence>,
+    /// The newest step any history had taken when what they hold was last
+    /// counted against their limit.
+    counted: UndoSequence,
 }
 
 /// One project transaction: where it sits in the global undo order and which
@@ -97,6 +99,8 @@ pub struct ProjectDesignRecord {
     /// own. Empty when the record is committed and refilled at every crossing;
     /// see [`StrandedPlacement`].
     stranded: Vec<StrandedPlacement>,
+    /// What the record holds in memory, counted as it went onto its stack.
+    held: Vec<kept_records::HeldPart>,
 }
 
 /// One placement a project transaction stranded, with the master identity the
@@ -147,9 +151,9 @@ pub struct HierarchyExtractionRecord {
     parent_ref: CellViewRef,
     target_schematic_ref: CellViewRef,
     target_open_ref: CellViewRef,
-    before_parent: SchematicSnapshot,
-    after_parent: SchematicSnapshot,
-    child: SchematicSnapshot,
+    before_parent: KeptDrawing,
+    after_parent: KeptDrawing,
+    child: KeptDrawing,
     child_template: SchematicState,
     target_cell: Cell,
     tabs_before: library_operation::Tabs,
@@ -165,8 +169,8 @@ pub struct DesignManagementRecord {
     owner: CellViewRef,
     before: DesignManagementCatalog,
     after: DesignManagementCatalog,
-    before_schematics: BTreeMap<String, SchematicSnapshot>,
-    after_schematics: BTreeMap<String, SchematicSnapshot>,
+    before_schematics: BTreeMap<String, KeptDrawing>,
+    after_schematics: BTreeMap<String, KeptDrawing>,
     references: ReferenceChanges,
 }
 
@@ -198,12 +202,13 @@ pub struct ModelDefinitionRecord {
     after: Option<ModelLibrary>,
 }
 
-/// One guarded replacement of the complete loaded model-library set.
+/// One guarded replacement of the complete loaded model-library set, which
+/// holds each library that did not change once.
 #[derive(Debug, Clone)]
 pub struct ModelLibrariesRecord {
     description: String,
-    before: Vec<ModelLibrary>,
-    after: Vec<ModelLibrary>,
+    before: Kept<ModelLibrary>,
+    after: Kept<ModelLibrary>,
 }
 
 pub(crate) struct SymbolDefinitionHistoryEntry {
@@ -431,6 +436,9 @@ pub fn publish_model_library_set_candidate(
     if model_library_snapshots_match(&before, &after) {
         return Ok(None);
     }
+    let history = &state.project_design_history;
+    let before = kept_records::keep_model_files(before, history.kept_model_files());
+    let after = kept_records::keep_model_files(after, Some(&before));
     let committed_revision = state
         .workspace
         .content
@@ -623,66 +631,58 @@ impl Model {
     /// Push one freshly committed transaction, stamped into the global order
     /// by its header, and retire the redo stack the way any new step does.
     fn push_project_record(&mut self, header: RecordHeader, body: ProjectDesignBody) {
-        self.project_design_history.committed = Some(header.sequence());
-        self.project_design_history.undo.push(ProjectDesignRecord {
+        let history = &mut self.project_design_history;
+        history.committed = Some(header.sequence());
+        let record = ProjectDesignRecord {
             header,
             body,
             stranded: Vec::new(),
-        });
-        if self.project_design_history.undo.len() > MAX_PROJECT_DESIGN_STEPS {
-            let dropped = self.project_design_history.undo.remove(0);
-            self.project_design_history.horizon = self
-                .project_design_history
-                .horizon
-                .max(Some(dropped.header.sequence()));
-        }
-        self.project_design_history.redo.clear();
-        self.settle_history_horizon();
-        let history = &mut self.project_design_history;
-        let (undo, redo) = (&history.undo, &history.redo);
-        history.setup.forget_unreachable(|test, revision| {
-            undo.iter().chain(redo).any(|record| match &record.body {
-                ProjectDesignBody::ComponentRename(rename) => rename.leads_back_to(test, revision),
-                _ => false,
-            })
-        });
+            held: Vec::new(),
+        };
+        record.stack_on(&mut history.undo, true);
+        history.redo.clear();
+        history.forget_unreachable_setups();
     }
 
-    /// Give the one ordered history one horizon. A step dropped from the
-    /// oldest end of a drawing's history takes every project step as old or
-    /// older with it, and one dropped from the project's takes every drawing
-    /// step as old or older: Undo never takes a step back while a newer one it
-    /// stood on is gone, as a drawing step that brought back a source's link
-    /// to a stimulus whose deletion can no longer be undone would.
-    ///
-    /// Drawings drop their oldest steps as they commit, so Undo and Redo call
-    /// this before choosing a step, and every project step after it lands.
-    pub fn settle_history_horizon(&mut self) {
-        let drawings = std::iter::once(self.schematic.history().horizon())
-            .chain(
-                self.workspace
-                    .content
-                    .schematic_buffers
-                    .values()
-                    .map(|drawing| drawing.history().horizon()),
-            )
-            .flatten()
-            .max();
-        let history = &mut self.project_design_history;
-        if let Some(drawings) = drawings {
-            let mut dropped = None;
-            history.undo.retain(|record| {
-                let kept = record.header.sequence() > drawings;
-                if !kept {
-                    dropped = dropped.max(Some(record.header.sequence()));
-                }
-                kept
-            });
-            history.horizon = history.horizon.max(dropped);
+    /// Hold every history to the one limit they have together, a share of the
+    /// machine's memory: the project's, every drawing's, every test's setup
+    /// and, in `symbols`, every symbol's. Nothing is counted again until one
+    /// of them takes a step.
+    pub fn settle_histories(&mut self, symbols: &mut SymbolHistory) {
+        let newest = newest_undo_sequence();
+        if self.project_design_history.counted == newest {
+            return;
         }
-        let Some(horizon) = history.horizon else {
+        self.project_design_history.counted = newest;
+        self.keep_histories_within(symbols, simulation_setup::history_budget());
+    }
+
+    /// Drop the oldest steps, whichever history holds them, until those left
+    /// hold no more than `budget` bytes. Undo and Redo hold one order over
+    /// every history, so all of them drop their steps up to the same one:
+    /// Undo never takes a step back while a newer one it stood on is gone, as
+    /// a drawing step that brought back a source's link to a stimulus whose
+    /// deletion can no longer be undone would.
+    pub fn keep_histories_within(&mut self, symbols: &mut SymbolHistory, budget: usize) {
+        let mut held = HeldSteps::default();
+        self.schematic.history().count_steps(&mut held);
+        for (_, drawing) in self.other_sheets() {
+            drawing.count_steps(&mut held);
+        }
+        let history = &mut self.project_design_history;
+        kept_records::count_steps(&history.undo, &mut held);
+        kept_records::count_steps(&history.redo, &mut held);
+        history.setup.count_steps(&mut held);
+        symbols.count_steps(&mut held);
+        let Some(horizon) = held.oldest_to_forget(budget) else {
             return;
         };
+        for stack in [&mut history.undo, &mut history.redo] {
+            stack.retain(|record| record.header.sequence() > horizon);
+        }
+        history.setup.forget_steps_through(horizon);
+        history.forget_unreachable_setups();
+        symbols.forget_steps_through(horizon);
         self.schematic.forget_steps_through(horizon);
         for drawing in self.workspace.content.schematic_buffers.values_mut() {
             drawing.forget_steps_through(horizon);
@@ -702,6 +702,15 @@ impl Model {
             Some(entry.parent_ref.clone()),
             Some(entry.target_open_ref.clone()),
         );
+        let parent = entry.parent_ref.key();
+        let before_parent = KeptDrawing::keep(
+            SchematicSnapshot::capture(entry.before_parent.document()),
+            self.project_design_history.kept_drawing(&parent),
+        );
+        let after_parent = KeptDrawing::keep(
+            SchematicSnapshot::capture(entry.after_parent.document()),
+            Some(&before_parent),
+        );
         self.push_project_record(
             header,
             ProjectDesignBody::HierarchyExtraction(Box::new(HierarchyExtractionRecord {
@@ -717,9 +726,9 @@ impl Model {
                 parent_ref: entry.parent_ref,
                 target_schematic_ref: entry.target_schematic_ref,
                 target_open_ref: entry.target_open_ref,
-                before_parent: SchematicSnapshot::capture(entry.before_parent.document()),
-                after_parent: SchematicSnapshot::capture(entry.after_parent.document()),
-                child: SchematicSnapshot::capture(entry.child.document()),
+                before_parent,
+                after_parent,
+                child: KeptDrawing::keep(SchematicSnapshot::capture(entry.child.document()), None),
                 child_template: entry.child,
                 target_cell: entry.target_cell,
             })),
@@ -753,6 +762,11 @@ impl Model {
             Some(entry.owner.clone()),
             Some(entry.owner.clone()),
         );
+        let (before_schematics, after_schematics) = kept_records::keep_new_drawings(
+            &self.project_design_history,
+            entry.before_schematics,
+            entry.after_schematics,
+        );
         self.push_project_record(
             header,
             ProjectDesignBody::DesignManagement(Box::new(DesignManagementRecord {
@@ -760,8 +774,8 @@ impl Model {
                 owner: entry.owner,
                 before: entry.before,
                 after: entry.after,
-                before_schematics: capture_schematic_map(entry.before_schematics),
-                after_schematics: capture_schematic_map(entry.after_schematics),
+                before_schematics,
+                after_schematics,
                 references: entry.references,
             })),
         );
@@ -801,9 +815,6 @@ impl Model {
     }
 
     fn record_model_libraries_transaction(&mut self, record: ModelLibrariesRecord) {
-        if model_library_snapshots_match(&record.before, &record.after) {
-            return;
-        }
         self.push_project_record(
             RecordHeader::project_only(),
             ProjectDesignBody::ModelLibraries(Box::new(record)),
@@ -1115,11 +1126,13 @@ impl Model {
         }
         record.header.restamp();
         let description = record.body.description().to_owned();
-        if forward {
-            self.project_design_history.undo.push(record);
+        let history = &mut self.project_design_history;
+        let stack = if forward {
+            &mut history.undo
         } else {
-            self.project_design_history.redo.push(record);
-        }
+            &mut history.redo
+        };
+        record.stack_on(stack, forward);
         Ok(description)
     }
 
@@ -1520,13 +1533,16 @@ impl ProjectDesignBody {
 
 impl ModelLibrariesRecord {
     fn after_design_matches(&self, state: &Model) -> bool {
-        model_library_snapshots_match(&state.model_library_manager.library_snapshot(), &self.after)
+        model_library_snapshots_match(
+            &state.model_library_manager.library_snapshot(),
+            self.after.iter(),
+        )
     }
 
     fn before_design_matches(&self, state: &Model) -> bool {
         model_library_snapshots_match(
             &state.model_library_manager.library_snapshot(),
-            &self.before,
+            self.before.iter(),
         )
     }
 
@@ -1551,7 +1567,7 @@ impl ModelLibrariesRecord {
             );
         }
         self.validate_mutation(state, "undone")?;
-        replace_model_library_snapshot(state, &self.before)
+        replace_model_library_snapshot(state, self.before.to_vec())
     }
 
     fn apply_after(&mut self, state: &mut Model) -> Result<(), String> {
@@ -1561,7 +1577,7 @@ impl ModelLibrariesRecord {
             );
         }
         self.validate_mutation(state, "redone")?;
-        replace_model_library_snapshot(state, &self.after)
+        replace_model_library_snapshot(state, self.after.to_vec())
     }
 }
 
@@ -1675,17 +1691,22 @@ fn model_library_sources_match(
     }
 }
 
-fn model_library_snapshots_match(observed: &[ModelLibrary], expected: &[ModelLibrary]) -> bool {
-    observed.len() == expected.len()
-        && observed.iter().zip(expected).all(|(observed, expected)| {
+fn model_library_snapshots_match<'a>(
+    observed: &[ModelLibrary],
+    expected: impl IntoIterator<Item = &'a ModelLibrary>,
+) -> bool {
+    let mut expected = expected.into_iter();
+    observed.iter().all(|observed| {
+        expected.next().is_some_and(|expected| {
             observed.name == expected.name
                 && model_library_semantics_match(Some(observed), Some(expected))
         })
+    }) && expected.next().is_none()
 }
 
 fn replace_model_library_snapshot(
     state: &mut Model,
-    replacement: &[ModelLibrary],
+    replacement: Vec<ModelLibrary>,
 ) -> Result<(), String> {
     let revision = state
         .workspace
@@ -1695,7 +1716,7 @@ fn replace_model_library_snapshot(
         .map_err(|error| error.to_string())?;
     state
         .model_library_manager
-        .replace_library_snapshot(replacement.to_vec())?;
+        .replace_library_snapshot(replacement)?;
     state
         .workspace
         .content
@@ -2119,19 +2140,10 @@ impl DesignManagementRecord {
     }
 }
 
-fn capture_schematic_map(
-    schematics: BTreeMap<String, SchematicState>,
-) -> BTreeMap<String, SchematicSnapshot> {
-    schematics
-        .into_iter()
-        .map(|(key, schematic)| (key, SchematicSnapshot::capture(schematic.document())))
-        .collect()
-}
-
 /// Whether each drawing `expected` names holds the design recorded for it.
 /// The wire-to-pin connections are no part of the design: they are rebuilt
 /// whenever a drawing is opened.
-fn schematic_map_matches(state: &Model, expected: &BTreeMap<String, SchematicSnapshot>) -> bool {
+fn schematic_map_matches(state: &Model, expected: &BTreeMap<String, KeptDrawing>) -> bool {
     let active_key = state.workspace.content.active_schematic_reference().key();
     expected.iter().all(|(key, snapshot)| {
         if key.eq_ignore_ascii_case(&active_key) {
@@ -2150,11 +2162,12 @@ fn schematic_map_matches(state: &Model, expected: &BTreeMap<String, SchematicSna
 
 fn apply_schematic_map(
     state: &mut Model,
-    snapshots: &BTreeMap<String, SchematicSnapshot>,
+    drawings: &BTreeMap<String, KeptDrawing>,
     preserve_selection: bool,
 ) -> Result<(), String> {
     let active_key = state.workspace.content.active_schematic_reference().key();
-    for (key, snapshot) in snapshots {
+    for (key, drawing) in drawings {
+        let snapshot = &drawing.snapshot();
         if key.eq_ignore_ascii_case(&active_key) {
             let selection =
                 preserve_selection.then(|| state.schematic.session.editor.selection.clone());
@@ -2191,7 +2204,7 @@ fn apply_schematic_map(
         }
     }
     for open in &mut state.workspace.content.open_views {
-        if snapshots
+        if drawings
             .keys()
             .any(|key| key.eq_ignore_ascii_case(&open.reference.key()))
         {

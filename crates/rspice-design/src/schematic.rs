@@ -39,6 +39,7 @@ pub mod ink;
 pub mod interface_repair;
 pub mod junction_candidates;
 pub mod junction_edit;
+pub mod kept;
 pub mod kept_nets;
 mod label_cover;
 pub mod label_layout;

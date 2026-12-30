@@ -22,8 +22,8 @@ pub struct ComponentRenameRecord {
     origin: Origin,
     pub(super) description: String,
     document: CellViewRef,
-    before: BTreeMap<String, SchematicSnapshot>,
-    after: BTreeMap<String, SchematicSnapshot>,
+    before: BTreeMap<String, KeptDrawing>,
+    after: BTreeMap<String, KeptDrawing>,
     references: ReferenceChanges,
     /// The tests' names the rename carries: each test's analyses, run-set
     /// targets, initial conditions and node sets.
@@ -282,12 +282,17 @@ impl Model {
             .map(|setup| setup.prepare(self, true, description))
             .transpose()?
             .flatten();
+        let (before, after) = kept_records::keep_new_drawings(
+            &self.project_design_history,
+            transaction.before,
+            transaction.after,
+        );
         let record = ComponentRenameRecord {
             origin,
             description: description.to_owned(),
             document: document.clone(),
-            before: capture_schematic_map(transaction.before),
-            after: capture_schematic_map(transaction.after),
+            before,
+            after,
             references: transaction.references,
             setup,
         };
@@ -400,8 +405,17 @@ impl ComponentRenameRecord {
         })
     }
 
-    pub(super) fn reference_schematics(&self) -> &BTreeMap<String, SchematicSnapshot> {
+    pub(super) fn reference_schematics(&self) -> &BTreeMap<String, KeptDrawing> {
         &self.after
+    }
+
+    pub(super) fn drawings(&self) -> [&BTreeMap<String, KeptDrawing>; 2] {
+        [&self.before, &self.after]
+    }
+
+    /// About what the step holds in memory beside its drawings.
+    pub(super) fn rest_bytes(&self) -> usize {
+        spelled_bytes(&self.references) + spelled_bytes(&self.setup)
     }
 
     /// Whether undoing or redoing the rename takes `test` back to the setup

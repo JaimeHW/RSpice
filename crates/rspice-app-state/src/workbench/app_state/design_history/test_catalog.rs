@@ -14,7 +14,6 @@ mod shared_variables;
 use std::collections::VecDeque;
 
 use self::shared_variables::SharedChange;
-use super::simulation_setup::{held_bytes, setup_history_budget};
 use super::*;
 use crate::product::SimulationPlanId;
 use crate::state::{UndoSequence, next_undo_sequence};
@@ -493,7 +492,6 @@ impl Model {
             bytes,
         });
         histories.catalog.redo.clear();
-        histories.trim(setup_history_budget());
     }
 }
 

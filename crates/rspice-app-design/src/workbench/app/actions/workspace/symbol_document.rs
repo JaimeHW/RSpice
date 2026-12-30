@@ -630,11 +630,10 @@ pub fn generate_active_symbol_document(
 }
 
 fn record_symbol_metadata_edit(symbol: &mut SymbolUiState, model: &Model, before: &SymbolDocument) {
-    const MAX_SYMBOL_UNDO: usize = 128;
     let key = model.workspace.content.active_key();
     let mut snapshot = active_symbol_metadata_snapshot(model, before);
     snapshot.step = "Generate symbol".to_owned();
-    push_symbol_undo_snapshot(symbol, key, snapshot, MAX_SYMBOL_UNDO);
+    symbol.history.record_edit(key, snapshot);
 }
 
 pub fn store_active_symbol_document(
@@ -1050,20 +1049,10 @@ pub fn record_symbol_edit(
     before: &SymbolDocument,
     step: &str,
 ) {
-    const MAX_SYMBOL_UNDO: usize = 128;
     let key = model.workspace.content.active_key();
     let mut snapshot = active_symbol_snapshot(model, before);
     snapshot.step = step.to_owned();
-    push_symbol_undo_snapshot(symbol, key, snapshot, MAX_SYMBOL_UNDO);
-}
-
-fn push_symbol_undo_snapshot(
-    symbol: &mut SymbolUiState,
-    key: String,
-    snapshot: SymbolDocumentSnapshot,
-    max_len: usize,
-) {
-    symbol.history.record_edit(key, snapshot, max_len);
+    symbol.history.record_edit(key, snapshot);
 }
 
 /// How many pin findings stand against the active symbol view, or `None`

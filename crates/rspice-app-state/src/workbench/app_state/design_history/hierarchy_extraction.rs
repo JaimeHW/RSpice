@@ -173,7 +173,7 @@ impl HierarchyExtractionRecord {
 /// Whether the drawing `reference` holds the design recorded as `expected`.
 /// The wire-to-pin connections are no part of the design: they are rebuilt
 /// whenever a drawing is opened.
-fn schematic_matches(state: &Model, reference: &CellViewRef, expected: &SchematicSnapshot) -> bool {
+fn schematic_matches(state: &Model, reference: &CellViewRef, expected: &KeptDrawing) -> bool {
     if state.workspace.content.active_schematic_reference() == *reference {
         expected.holds_design_of(state.schematic.document())
     } else {
@@ -189,8 +189,9 @@ fn schematic_matches(state: &Model, reference: &CellViewRef, expected: &Schemati
 pub(super) fn apply_design_snapshot(
     state: &mut Model,
     reference: &CellViewRef,
-    snapshot: &SchematicSnapshot,
+    drawing: &KeptDrawing,
 ) -> Result<(), String> {
+    let snapshot = &drawing.snapshot();
     if state.workspace.content.active_schematic_reference() == *reference {
         state.schematic.apply_snapshot(snapshot);
         state

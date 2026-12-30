@@ -567,6 +567,9 @@ impl RSpiceApp {
         if !self.state.application_modal_open() {
             self.state.model.take_in_run_compiles();
         }
+        self.state
+            .model
+            .settle_histories(&mut self.state.design.symbol.history);
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(event) = self.state.poll_results_save(ctx) {
             self.handle_save_continuation_event(event);

@@ -116,7 +116,7 @@ enum Drawing {
     /// one, its history and its view of it with it.
     Whole(Box<SchematicState>),
     /// The operation changed what it holds, its placements' bindings.
-    Content(Box<SchematicSnapshot>),
+    Content(Box<KeptDrawing>),
 }
 
 /// The open tabs, each with the occurrence it is reached through, and the
@@ -479,7 +479,7 @@ impl Crossing {
                 }
                 Drawing::Content(snapshot) => {
                     if let Some(mut stored) = state.workspace.schematic_editor_mut(key) {
-                        stored.editor.apply_snapshot(snapshot);
+                        stored.editor.apply_snapshot(&snapshot.snapshot());
                         stored.editor.session.is_dirty = true;
                     }
                 }
@@ -624,6 +624,41 @@ impl Side {
                     .design_of_plan(*test)
                     .is_some_and(|design| design.cell == Some(cell))
             })
+    }
+}
+
+impl LibraryOperationRecord {
+    /// The drawings the step changed, each as it was and as it became.
+    pub(super) fn drawings(&self) -> impl Iterator<Item = (&str, &KeptDrawing, &KeptDrawing)> {
+        self.before.drawings.iter().filter_map(|(key, was)| {
+            match (was, self.after.drawings.get(key)?) {
+                (Drawing::Content(was), Drawing::Content(is)) => {
+                    Some((key.as_str(), &**was, &**is))
+                }
+                _ => None,
+            }
+        })
+    }
+
+    /// About what the step holds in memory beside those.
+    pub(super) fn rest_bytes(&self) -> usize {
+        let files = self.files.iter().map(ReplacedFile::bytes).sum::<usize>();
+        files + self.before.rest_bytes() + self.after.rest_bytes()
+    }
+}
+
+impl Side {
+    fn rest_bytes(&self) -> usize {
+        let whole = self.drawings.values().map(|drawing| match drawing {
+            Drawing::Whole(drawing) => kept_records::editor_bytes(drawing),
+            Drawing::Absent | Drawing::Content(_) => 0,
+        });
+        self.libraries.values().map(held_bytes).sum::<usize>()
+            + self.cells.values().map(held_bytes).sum::<usize>()
+            + self.configurations.values().map(held_bytes).sum::<usize>()
+            + self.sheets.values().map(held_bytes).sum::<usize>()
+            + self.sources.values().map(held_bytes).sum::<usize>()
+            + whole.sum::<usize>()
     }
 }
 
@@ -783,9 +818,13 @@ fn sides(state: &Model, start: &LibraryOperationStart) -> (Side, Side) {
             (Some(was), Some(is)) => {
                 let was = SchematicSnapshot::capture(was.document());
                 (!was.holds_design_of(is.document())).then(|| {
+                    let was =
+                        KeptDrawing::keep(was, state.project_design_history.kept_drawing(key));
+                    let is =
+                        KeptDrawing::keep(SchematicSnapshot::capture(is.document()), Some(&was));
                     (
                         Drawing::Content(Box::new(was)),
-                        Drawing::Content(Box::new(SchematicSnapshot::capture(is.document()))),
+                        Drawing::Content(Box::new(is)),
                     )
                 })
             }

@@ -17,6 +17,7 @@ use super::SchematicSnapshot;
 use crate::fast_hash::FastSet;
 use crate::schematic::change::object::{Lists, Reach};
 use crate::schematic::change::{Change, DrawnObject, ObjectChange, Placed};
+use crate::schematic::kept::KeptDrawing;
 use crate::schematic::wire::Wire;
 
 /// The changes of others, in their order. The steps of the history lie
@@ -86,8 +87,8 @@ impl Others {
 
     /// Whether the newest step at `step` can have come to nothing with
     /// `change`: it drew what somebody else has now drawn otherwise.
-    pub fn may_undo_themselves(change: &Change, step: &SchematicSnapshot) -> bool {
-        let then = Lists::from(step).find(&change.objects().iter().map(|one| one.id).collect());
+    pub fn may_undo_themselves(change: &Change, step: &KeptDrawing) -> bool {
+        let then = step.find(&change.objects().iter().map(|one| one.id).collect());
         (change.objects().iter())
             .any(|one| then.get(&one.id) != one.before.as_ref().map(|before| &before.object))
     }

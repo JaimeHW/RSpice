@@ -14,6 +14,11 @@ pub struct ReplacedFile {
 }
 
 impl ReplacedFile {
+    /// How many bytes the two texts of the file take.
+    pub(crate) fn bytes(&self) -> usize {
+        self.before.len() + self.after.len()
+    }
+
     /// The file at `path`, which is to hold what the file `from` holds:
     /// `None` when it does already.
     pub fn by(path: &Path, from: &Path) -> std::io::Result<Option<Self>> {

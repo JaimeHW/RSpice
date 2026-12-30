@@ -463,10 +463,16 @@ fn deleting_a_stimulus_with_a_symbol_in_front_rewrites_the_saved_drawing() {
     );
 }
 
-/// The project's history keeps fewer steps than a drawing's, and the one
-/// order has one horizon: when the project's history drops a stimulus's
-/// deletion, the older drawing step that made its follower local goes too,
-/// so no Undo gives the source back a link to a stimulus that is gone.
+/// Drop every step but the newest, as the memory the steps may hold runs out.
+fn keep_the_newest_step(app: &mut RSpiceApp) {
+    let symbols = &mut app.state.design.symbol.history;
+    app.state.model.keep_histories_within(symbols, 0);
+}
+
+/// The one order has one horizon: when the project's history drops a
+/// stimulus's deletion, the older drawing step that made its follower local
+/// goes too, so no Undo gives the source back a link to a stimulus that is
+/// gone.
 #[test]
 fn a_drawing_step_older_than_a_dropped_project_step_is_dropped_with_it() {
     use rspice_app_design::workbench::app::actions::stimulus::edit_field;
@@ -477,18 +483,15 @@ fn a_drawing_step_older_than_a_dropped_project_step_is_dropped_with_it() {
     app.state.model.make_local_copy(id).expect("local copy");
     app.state.model.delete_stimulus(held).expect("deleted");
     let other = stimulus(&app, "load_step_50u").expect("fixture");
-    for n in 0..32 {
-        edit_field(
-            other,
-            &mut app.state.model,
-            &mut app.state.workbench,
-            "td",
-            &format!("{}n", 101 + n),
-        );
-    }
-    for _ in 0..32 {
-        step(&mut app, Workspace::Stimulus, true);
-    }
+    edit_field(
+        other,
+        &mut app.state.model,
+        &mut app.state.workbench,
+        "td",
+        "101n",
+    );
+    keep_the_newest_step(&mut app);
+    step(&mut app, Workspace::Stimulus, true);
     step(&mut app, Workspace::Design, true);
 
     assert_eq!(stimulus(&app, "bridge_cal_step"), None);
@@ -515,12 +518,11 @@ fn a_project_step_older_than_a_dropped_drawing_step_is_dropped_with_it() {
         "123n",
     );
     assert!(app.state.model.project_undo_sequence().is_some());
-    for n in 0..101 {
-        let schematic = &mut app.state.model.schematic;
-        schematic.begin_operation("place resistor");
-        schematic.add_component(ComponentType::Resistor, Point::new(40 * n, 40));
-        assert!(schematic.end_operation());
-    }
+    let schematic = &mut app.state.model.schematic;
+    schematic.begin_operation("place resistor");
+    schematic.add_component(ComponentType::Resistor, Point::new(40, 40));
+    assert!(schematic.end_operation());
+    keep_the_newest_step(&mut app);
     step(&mut app, Workspace::Design, true);
 
     assert_eq!(

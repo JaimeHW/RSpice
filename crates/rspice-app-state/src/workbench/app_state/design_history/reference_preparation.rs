@@ -5,22 +5,29 @@ use crate::state::workspace::ReferenceEdit;
 pub(super) use crate::state::workspace::reference_from_key;
 
 pub(super) struct PreparedReferenceHistory {
-    pub(super) before: BTreeMap<String, SchematicSnapshot>,
-    pub(super) after: BTreeMap<String, SchematicSnapshot>,
+    pub(super) before: BTreeMap<String, KeptDrawing>,
+    pub(super) after: BTreeMap<String, KeptDrawing>,
     pub(super) changes: ReferenceChanges,
     pub(super) references: crate::state::workspace::PreparedReferences,
 }
 
 impl SchematicReferenceTransaction {
-    fn into_history(self, forward: bool) -> PreparedReferenceHistory {
+    /// The transaction as the step it takes again, which kept its drawings as
+    /// `was_before` and `was_after`.
+    fn into_history(
+        self,
+        forward: bool,
+        was_before: &BTreeMap<String, KeptDrawing>,
+        was_after: &BTreeMap<String, KeptDrawing>,
+    ) -> PreparedReferenceHistory {
         let (before, after, changes) = if forward {
             (self.before, self.after, self.references)
         } else {
             (self.after, self.before, self.references.reversed())
         };
         PreparedReferenceHistory {
-            before: capture_schematic_map(before),
-            after: capture_schematic_map(after),
+            before: kept_records::keep_drawings(before, |key| was_before.get(key)),
+            after: kept_records::keep_drawings(after, |key| was_after.get(key)),
             changes,
             references: self.prepared_references,
         }
@@ -33,8 +40,8 @@ impl Model {
     /// the original commit; their current roots and occurrences remain authority.
     pub(super) fn prepare_reference_history(
         &self,
-        before: &BTreeMap<String, SchematicSnapshot>,
-        after: &BTreeMap<String, SchematicSnapshot>,
+        before: &BTreeMap<String, KeptDrawing>,
+        after: &BTreeMap<String, KeptDrawing>,
         forward: bool,
     ) -> Result<PreparedReferenceHistory, String> {
         let (expected, destination) = if forward {
@@ -55,12 +62,12 @@ impl Model {
             let source = schematic_for_reference(self, &reference)
                 .ok_or_else(|| format!("Reference document '{key}' is unavailable."))?;
             validate_reference_document(self, key, source)?;
-            let candidate = source.reference_history_candidate(target);
+            let candidate = source.reference_history_candidate(&target.snapshot());
             sources.insert(key.clone(), source.clone_editor());
             candidates.insert(key.clone(), candidate);
         }
         self.prepare_schematic_reference_transaction(sources, candidates, ReferenceEdit::History)
-            .map(|transaction| transaction.into_history(forward))
+            .map(|transaction| transaction.into_history(forward, before, after))
     }
 
     pub(super) fn schematic_reference_sources(

@@ -91,6 +91,31 @@ pub struct KeptFile {
     bytes: std::sync::Arc<[u8]>,
 }
 
+impl StimulusLibraryRecord {
+    /// About what the step holds in memory: the stimuli it changed, which the
+    /// project does not hold with it, and the files it wrote.
+    pub(super) fn rest_bytes(&self) -> usize {
+        let changed = |here: &StimulusLibrary, there: &StimulusLibrary| {
+            let stimuli = here.definitions().iter();
+            let own = stimuli.filter(|stimulus| {
+                !there
+                    .get(stimulus.id())
+                    .is_some_and(|same| std::ptr::eq(same, &***stimulus))
+            });
+            own.map(|stimulus| held_bytes(&**stimulus)).sum::<usize>()
+        };
+        changed(&self.before, &self.after)
+            + changed(&self.after, &self.before)
+            + self
+                .files
+                .iter()
+                .map(|file| file.bytes.len())
+                .sum::<usize>()
+            + spelled_bytes(&self.sources)
+            + spelled_bytes(&self.choices)
+    }
+}
+
 impl KeptFile {
     #[must_use]
     pub fn new(path: std::path::PathBuf, bytes: std::sync::Arc<[u8]>) -> Self {
