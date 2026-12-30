@@ -21,7 +21,7 @@
 //! A picked binary rawfile streams into the store from an import worker the page starts for the
 //! import ([`import_in_worker`]): the page relays the worker's write and reads nothing of the file.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, Weak};
@@ -44,7 +44,7 @@ use rspice_simulation_contract::worker_transport::{
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 
-use crate::state::{ResultsStorageStop, SimulationState};
+use crate::state::{AnalysisResult, ResultsStorageStop, SimulationState};
 
 mod import;
 pub use import::import_in_worker;
@@ -110,6 +110,8 @@ struct Client {
     /// Segments the project's runs read that its store does not keep, asked of the other
     /// projects' stores ([`adopt_now`]) once while this store is open.
     sought: HashSet<[u8; 32]>,
+    /// The asks of the other projects' stores without an answer yet.
+    seeking: usize,
     /// Segments loaded and not yet read again by the runs that name them.
     loaded: Vec<Arc<Segment>>,
     /// The kept segments whose reads are made in the worker, by digest.
@@ -491,6 +493,26 @@ fn write_queued() {
         with(|client| client.writing = false);
         repaint();
     });
+}
+
+/// Whether runs of the open project are still to get their samples from its store. Until then
+/// they read as runs whose samples are gone.
+pub fn is_loading(simulation: &SimulationState) -> bool {
+    let unread = segments_read(simulation, true);
+    with(|client| match client.standing {
+        Standing::HeldElsewhere | Standing::Unavailable(_) => false,
+        Standing::Unasked | Standing::Opening => !unread.is_empty(),
+        Standing::Held => unread.iter().any(|digest| {
+            let is_coming = if client.kept.contains_key(digest) {
+                client.loading.contains(digest)
+                    || !client.loaded.is_empty()
+                    || rspice_results::store_reader::kept_segment(SegmentDigest(*digest)).is_none()
+            } else {
+                client.seeking > 0 || !client.sought.contains(digest)
+            };
+            is_coming && !client.unloadable.contains_key(digest)
+        }),
+    })
 }
 
 /// Whether every segment made so far has been written, or given up on.
@@ -979,9 +1001,13 @@ fn load_unread(simulation: &mut SimulationState) {
         seek
     });
     if !seek.is_empty() {
-        let store = with(|client| client.store.clone());
+        let store = with(|client| {
+            client.seeking += 1;
+            client.store.clone()
+        });
         wasm_bindgen_futures::spawn_local(async move {
             let adopted = adopt_now(&seek).await;
+            with(|client| client.seeking -= 1);
             if adopted.is_empty() {
                 return;
             }
@@ -1131,7 +1157,7 @@ impl Pieces {
             }
             self.bytes += piece.len() as u64;
         }
-        let budget = super::super::run_reader::run_reader().budget() / 4;
+        let budget = pieces_budget();
         while self.bytes > budget {
             let Some(oldest) = self
                 .held
@@ -1196,6 +1222,60 @@ async fn fetch_pieces(digest: [u8; 32], first: u64, count: u64, size: u64) -> Re
     }
     pieces().hold(digest, first, &chunk.to_vec());
     Ok(())
+}
+
+thread_local! {
+    /// Whether the reads made now are for work that has no later frame ([`reading_at_once`]).
+    static AT_ONCE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Bring the segments that `analyses` read into the page's memory, for [`reading_at_once`].
+/// Segments larger than the pieces the page may hold stay where they are.
+pub async fn bring_in(analyses: &[AnalysisResult]) {
+    let mut digests = HashSet::new();
+    for analysis in analyses {
+        segments_of(analysis, &mut digests);
+    }
+    let segments: Vec<([u8; 32], u64)> = with(|client| {
+        let stubs = digests.intersection(&client.stubs);
+        stubs
+            .filter_map(|digest| Some((*digest, *client.kept.get(digest)?)))
+            .collect()
+    });
+    if segments.iter().map(|(_, size)| size).sum::<u64>() > pieces_budget() {
+        return;
+    }
+    for (digest, size) in segments {
+        let count = size.div_ceil(PIECE);
+        for first in (0..count).step_by((BYTES_PER_READ / PIECE) as usize) {
+            let some = (count - first).min(BYTES_PER_READ / PIECE);
+            if !holds(digest, first..first + some)
+                && let Err(reason) = fetch_pieces(digest, first, some, size).await
+            {
+                log::debug!("results store segment {}: {reason}", SegmentDigest(digest));
+                return;
+            }
+        }
+    }
+}
+
+/// Make the reads of `read` here and now where the page holds what they need ([`bring_in`]),
+/// rather than in the worker, whose answer only a later frame would find.
+pub fn reading_at_once<T>(read: impl FnOnce() -> T) -> T {
+    let outer = AT_ONCE.replace(true);
+    let value = read();
+    AT_ONCE.set(outer);
+    value
+}
+
+fn holds(digest: [u8; 32], mut range: std::ops::Range<u64>) -> bool {
+    let pieces = pieces();
+    range.all(|piece| pieces.held.contains_key(&(digest, piece)))
+}
+
+/// The bytes of pieces the page may hold.
+fn pieces_budget() -> u64 {
+    super::super::run_reader::run_reader().budget() / 4
 }
 
 /// Fetch every wanted piece, one run after another, and ask for a frame as each arrives, so the
@@ -1337,6 +1417,10 @@ pub(crate) fn series_request(
         || !with(|client| client.stubs.contains(&digest))
         || rspice_results::store_reader::kept_segment(SegmentDigest(digest)).is_none()
     {
+        return None;
+    }
+    let size = with(|client| client.kept.get(&digest).copied());
+    if AT_ONCE.get() && size.is_some_and(|size| holds(digest, 0..size.div_ceil(PIECE))) {
         return None;
     }
     let read = match read {
@@ -1545,46 +1629,51 @@ pub fn saved(
 /// Every segment the history's runs read (`unread_only`: only the runs that cannot read their
 /// samples), by digest.
 fn segments_read(simulation: &SimulationState, unread_only: bool) -> HashSet<[u8; 32]> {
-    use rspice_results::analysis_payload::AnalysisResultPayload;
     let mut read = HashSet::new();
     for run in &*simulation.retained.runs {
         if unread_only && run.unread_results().is_none() {
             continue;
         }
         for analysis in &run.data.analyses {
-            for waveform in &analysis.data.waveforms {
-                let waveform = &waveform.data;
-                let complex = waveform
-                    .complex
-                    .iter()
-                    .flat_map(|complex| [&complex.real, &complex.imag]);
-                for values in [&waveform.x, &waveform.y].into_iter().chain(complex) {
-                    if let Some((source, _)) = values.stored_window()
-                        && let Some((digest, _)) = source.identity()
-                    {
-                        read.insert(digest);
-                    }
-                }
-            }
-            if let Some(AnalysisResultPayload::TransientEvents {
-                digital_traces,
-                real_traces,
-                ..
-            }) = analysis.data.result_payload.as_ref()
-            {
-                let digital = digital_traces
-                    .iter()
-                    .map(|trace| trace.points.stored_source());
-                let real = real_traces.iter().map(|trace| trace.points.stored_source());
-                for source in digital.chain(real).flatten() {
-                    if let Some((digest, _)) = source.identity() {
-                        read.insert(digest);
-                    }
-                }
-            }
+            segments_of(analysis, &mut read);
         }
     }
     read
+}
+
+/// Every segment `analysis` reads, by digest.
+fn segments_of(analysis: &AnalysisResult, read: &mut HashSet<[u8; 32]>) {
+    use rspice_results::analysis_payload::AnalysisResultPayload;
+    for waveform in &analysis.data.waveforms {
+        let waveform = &waveform.data;
+        let complex = waveform
+            .complex
+            .iter()
+            .flat_map(|complex| [&complex.real, &complex.imag]);
+        for values in [&waveform.x, &waveform.y].into_iter().chain(complex) {
+            if let Some((source, _)) = values.stored_window()
+                && let Some((digest, _)) = source.identity()
+            {
+                read.insert(digest);
+            }
+        }
+    }
+    if let Some(AnalysisResultPayload::TransientEvents {
+        digital_traces,
+        real_traces,
+        ..
+    }) = analysis.data.result_payload.as_ref()
+    {
+        let digital = digital_traces
+            .iter()
+            .map(|trace| trace.points.stored_source());
+        let real = real_traces.iter().map(|trace| trace.points.stored_source());
+        for source in digital.chain(real).flatten() {
+            if let Some((digest, _)) = source.identity() {
+                read.insert(digest);
+            }
+        }
+    }
 }
 
 // The worker that keeps the stores, and the requests it has not answered.

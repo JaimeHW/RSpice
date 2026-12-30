@@ -135,12 +135,11 @@ async fn add(
         let values = column.map_or(x, |column| &columns[column]);
         read_so_far += range.len() as u64;
         progress.reach(from + work * read_so_far / reads.max(1));
-        let read = match progress.pause().await {
-            Ok(()) => (values.read_range(range))
-                .map_err(|error| BuildError::Samples(error.to_string())),
-            Err(stopped) => Err(stopped),
+        let read = || {
+            let read = values.read_range(range.clone());
+            read.map_err(|failure| failure.cause)
         };
-        read.map_err(|error| {
+        progress.read(read).await.map_err(|error| {
             failure = Some(error);
             PageError::Unreadable(String::new())
         })

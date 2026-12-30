@@ -91,9 +91,10 @@ struct Work {
 enum Step {
     /// The window is closed. Only what was filled in is kept.
     Closed,
-    /// The project is being read.
+    /// The project is being read. There is nothing to wait for until its
+    /// results are there.
     Reading {
-        answer: Answer<Result<Contents, BuildError>>,
+        answer: Option<Answer<Result<Contents, BuildError>>>,
         progress: Arc<Progress>,
         since: crate::time_compat::Instant,
     },
@@ -229,6 +230,18 @@ impl Work {
         }
     }
 
+    /// Since when it waits for the results of the project, if it does.
+    fn waits(&self) -> Option<crate::time_compat::Instant> {
+        match &self.step {
+            Step::Reading {
+                answer: None,
+                since,
+                ..
+            } => Some(*since),
+            _ => None,
+        }
+    }
+
     /// Whether the page is being made or sent.
     fn is_under_way(&self) -> bool {
         match self.step {
@@ -294,31 +307,56 @@ pub(crate) fn open(cx: &mut Cx<'_, CloudFeature>) {
     if known.is_some_and(|work| !matches!(work.step, Step::Closed | Step::Nothing(_))) {
         return;
     }
-    let capture = Capture::of(Reads {
-        project: &lifecycle_view(cx),
-        results: cx.peers.results(),
-        labels: cx.peers.design().parameter_labels(),
-    });
-    let repaint = cx.own.publishing.repaint.clone();
-    let mut work = Work::new(match capture {
-        Err(error) => Step::Nothing(error.to_string()),
-        Ok(capture) => {
-            let progress = Arc::new(Progress::default());
-            let reading = Arc::clone(&progress);
-            Step::Reading {
-                answer: Answer::of(repaint, move || async move {
-                    capture.open(&reading).await
-                }),
-                progress,
-                since: crate::time_compat::Instant::now(),
-            }
-        }
-    });
+    let since = crate::time_compat::Instant::now();
+    let mut work = Work::new(read_project(cx, since));
     if let Some(before) = cx.own.publishing.works.remove(&project) {
         work.form = before.form;
         work.tell = before.tell;
     }
     cx.own.publishing.works.insert(project, work);
+}
+
+/// Begin to read the open project.
+fn read_project(cx: &Cx<'_, CloudFeature>, since: crate::time_compat::Instant) -> Step {
+    let progress = Arc::new(Progress::default());
+    if samples_are_coming(cx) {
+        return Step::Reading {
+            answer: None,
+            progress,
+            since,
+        };
+    }
+    let capture = Capture::of(Reads {
+        project: &lifecycle_view(cx),
+        results: cx.peers.results(),
+        labels: cx.peers.design().parameter_labels(),
+    });
+    match capture {
+        Err(error) => Step::Nothing(error.to_string()),
+        Ok(capture) => {
+            let reading = Arc::clone(&progress);
+            let repaint = cx.own.publishing.repaint.clone();
+            Step::Reading {
+                answer: Some(Answer::of(repaint, move || async move {
+                    capture.open(&reading).await
+                })),
+                progress,
+                since,
+            }
+        }
+    }
+}
+
+/// Whether the project is open and its results are still being fetched. Only a
+/// browser opens a project that way.
+fn samples_are_coming(cx: &Cx<'_, CloudFeature>) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    return rspice_app_state::state::run_store::browser::is_loading(&cx.model.simulation);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = cx;
+        false
+    }
 }
 
 /// Take what the threads beside the window finished. Runs every frame.
@@ -330,6 +368,14 @@ pub(crate) fn poll(cx: &mut Cx<'_, CloudFeature>, ctx: &Context) {
     sign_in::come_back(cx);
     let open_id = open_project(cx);
     let is_shown = cx.state.windows.publish;
+    if let Some(since) = cx.own.publishing.works.get(&open_id).and_then(Work::waits)
+        && !samples_are_coming(cx)
+    {
+        let step = read_project(cx, since);
+        if let Some(work) = cx.own.publishing.works.get_mut(&open_id) {
+            work.step = step;
+        }
+    }
     let ids: Vec<String> = cx.own.publishing.works.keys().cloned().collect();
     for id in ids {
         let is_open = id == open_id;
@@ -407,7 +453,7 @@ fn poll_work(
     let was_under_way = work.is_under_way();
     match &work.step {
         Step::Reading { answer, .. } => {
-            if let Some(read) = answer.take() {
+            if let Some(read) = answer.as_ref().and_then(Answer::take) {
                 work.read(read, account.snapshot());
             }
         }

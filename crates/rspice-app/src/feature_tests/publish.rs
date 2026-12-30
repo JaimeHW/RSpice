@@ -911,7 +911,7 @@ fn the_project_of_a_page_opens_as_a_new_one_and_names_no_file() {
         let savable = project.file.savable().expect("the project can be saved");
         let text = TextWithSamples::of(|text| savable.write_to(text));
         let text = text.expect("the project is written");
-        let pieces = text.pieces().map(|piece| piece.expect("its samples are read").text);
+        let pieces = text.pieces().map(|piece| piece.text().expect("its samples are read"));
         String::from_utf8(pieces.flat_map(|text| text.into_owned()).collect())
             .expect("a project is text")
     };

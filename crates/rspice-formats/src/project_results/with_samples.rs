@@ -8,6 +8,7 @@
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::io;
+use std::ops::Range;
 
 use rspice_results::waveform::SharedWaveformValues;
 use serde::Serializer;
@@ -41,10 +42,43 @@ pub struct TextWithSamples {
 }
 
 /// Some of the file.
-pub struct Piece<'a> {
-    pub text: Cow<'a, [u8]>,
-    /// How many samples of a waveform `text` is.
-    pub samples: usize,
+pub enum Piece<'a> {
+    Rest(&'a [u8]),
+    /// Some samples of a waveform.
+    Samples(&'a SharedWaveformValues, Range<usize>),
+}
+
+impl<'a> Piece<'a> {
+    /// How many samples of a waveform it is.
+    pub fn samples(&self) -> usize {
+        match self {
+            Self::Rest(_) => 0,
+            Self::Samples(_, range) => range.len(),
+        }
+    }
+
+    /// What stands in the file, or why its samples cannot be read. In a browser they can still
+    /// be on their way ([`is_pending_read`]), and are there when it is asked again.
+    ///
+    /// [`is_pending_read`]: rspice_results::waveform::is_pending_read
+    pub fn text(&self) -> Result<Cow<'a, [u8]>, String> {
+        let (column, range) = match self {
+            Self::Rest(text) => return Ok(Cow::Borrowed(text)),
+            Self::Samples(column, range) => (column, range.clone()),
+        };
+        let start = range.start;
+        let samples = column.read_range(range).map_err(|failure| failure.cause)?;
+        if samples.iter().any(|sample| sample.is_infinite()) {
+            return Err("infinite waveform sample".to_owned());
+        }
+        // A list of its own, which the next piece goes on with. An unavailable sample is null.
+        let mut text = serde_json::to_vec(&samples).map_err(|error| error.to_string())?;
+        text.pop();
+        if start > 0 {
+            text[0] = b',';
+        }
+        Ok(Cow::Owned(text))
+    }
 }
 
 impl TextWithSamples {
@@ -79,44 +113,22 @@ impl TextWithSamples {
     }
 
     /// The file from its start to its end.
-    pub fn pieces(&self) -> impl Iterator<Item = io::Result<Piece<'_>>> {
+    pub fn pieces(&self) -> impl Iterator<Item = Piece<'_>> {
         let between = self.text.split(self.mark.as_str());
         between.enumerate().flat_map(|(index, text)| {
-            let text = text.as_bytes().chunks(TEXT_AT_ONCE).map(rest);
+            let text = text.as_bytes().chunks(TEXT_AT_ONCE).map(Piece::Rest);
             text.chain(self.columns.get(index).into_iter().flat_map(samples_of))
         })
     }
 }
 
-fn rest(text: &[u8]) -> io::Result<Piece<'_>> {
-    Ok(Piece {
-        text: Cow::Borrowed(text),
-        samples: 0,
-    })
-}
-
-/// The samples of a waveform as a list, an unavailable one as null.
-fn samples_of(column: &SharedWaveformValues) -> impl Iterator<Item = io::Result<Piece<'_>>> {
+/// The samples of a waveform as a list.
+fn samples_of(column: &SharedWaveformValues) -> impl Iterator<Item = Piece<'_>> {
     let starts = (0..column.len()).step_by(AT_ONCE);
-    let samples = starts.map(|start| {
-        let range = start..column.len().min(start + AT_ONCE);
-        let samples = column.read_range(range).map_err(io::Error::other)?;
-        if samples.iter().any(|sample| sample.is_infinite()) {
-            return Err(io::Error::other("infinite waveform sample"));
-        }
-        // A list of its own, which the next piece goes on with.
-        let mut text = serde_json::to_vec(&samples)?;
-        text.pop();
-        if start > 0 {
-            text[0] = b',';
-        }
-        Ok(Piece {
-            text: Cow::Owned(text),
-            samples: samples.len(),
-        })
-    });
+    let samples =
+        starts.map(|start| Piece::Samples(column, start..column.len().min(start + AT_ONCE)));
     let end: &[u8] = if column.is_empty() { b"[]" } else { b"]" };
-    samples.chain(std::iter::once(rest(end)))
+    samples.chain(std::iter::once(Piece::Rest(end)))
 }
 
 /// Whether the file being written holds samples.

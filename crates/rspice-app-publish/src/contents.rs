@@ -16,6 +16,7 @@ use rspice_simulation_contract::run_setup::TestSetup;
 
 use crate::circuit::{Circuit, drawing_of};
 use crate::drawing;
+use crate::here;
 use crate::made;
 use crate::outline::{
     Entry, EntryKind, EntryPart, EntryState, Outline, count, part_id, shows, since_last_version,
@@ -80,6 +81,7 @@ impl Capture {
         for result in &mut results {
             let mut why = None;
             let mut opens = false;
+            here::bring_in(&self.model.simulation.retained.runs[result.run]).await;
             result.views.retain(|view| {
                 if progress.is_cancelled() || result.refused.is_some() {
                     return false;
@@ -89,7 +91,7 @@ impl Capture {
                     return false;
                 }
                 let read = match &mut reader {
-                    Some(reader) => reader.read(view.request).map(|_| ()),
+                    Some(reader) => here::read(&mut **reader, view.request).map(|_| ()),
                     None => Err("The results are not open".to_owned()),
                 };
                 match &read {

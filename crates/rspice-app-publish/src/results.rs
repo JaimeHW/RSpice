@@ -38,6 +38,10 @@ pub struct Progress {
     drawn: AtomicU64,
 }
 
+/// How long the browser has for one read of samples, in milliseconds.
+#[cfg(target_arch = "wasm32")]
+const MOST_FOR_A_READ: f64 = 20_000.0;
+
 impl Progress {
     /// Stops the work at its next step.
     pub fn cancel(&self) {
@@ -79,6 +83,33 @@ impl Progress {
         #[cfg(target_arch = "wasm32")]
         self.let_draw().await;
         self.check()
+    }
+
+    /// Reads samples with `read`, which gives the cause when it cannot. A
+    /// browser keeps the samples of a long run outside the memory of the page,
+    /// so there the read is made again until they are here.
+    pub(crate) async fn read<T>(
+        &self,
+        mut read: impl FnMut() -> Result<T, String>,
+    ) -> Result<T, BuildError> {
+        self.pause().await?;
+        #[cfg(not(target_arch = "wasm32"))]
+        let samples = read();
+        #[cfg(target_arch = "wasm32")]
+        let samples = {
+            let began = js_sys::Date::now();
+            let mut samples = read();
+            while let Err(cause) = &samples
+                && rspice_results::waveform::is_pending_read(cause)
+                && js_sys::Date::now() - began < MOST_FOR_A_READ
+            {
+                gloo_timers::future::TimeoutFuture::new(4).await;
+                self.check()?;
+                samples = read();
+            }
+            samples
+        };
+        samples.map_err(BuildError::Samples)
     }
 
     #[cfg(target_arch = "wasm32")]

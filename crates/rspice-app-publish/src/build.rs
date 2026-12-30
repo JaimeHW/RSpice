@@ -17,6 +17,7 @@ use rspice_publication::{Packed, Packer};
 use crate::badges::Sheets;
 use crate::contents::{Contents, NOTES, PROJECT, SCHEMATIC};
 use crate::drawing::{self, Scale};
+use crate::here;
 use crate::outline::shows;
 use crate::results::listed::Listed;
 use crate::results::{self, Progress, Spelling, Writer, values};
@@ -293,13 +294,14 @@ impl<'a> Build<'a> {
         let Some(open) = &contents.sheets else {
             return Ok(());
         };
+        here::bring_in(run).await;
         let mut reader = open();
         for view in &result.views {
             if !shows(self.choices, &result.id, &view.id) {
                 continue;
             }
             self.out.progress.pause().await?;
-            let drawn = match reader.read(view.request) {
+            let drawn = match here::read(&mut *reader, view.request) {
                 Ok(sheet) => {
                     // A family is drawn from the analysis its window opens on.
                     let shown = run.analyses.get(sheet.analysis).unwrap_or(analysis);
@@ -417,15 +419,14 @@ impl<'a> Build<'a> {
         let mut file = LongFile::new(FileKind::Project);
         let (mut written, mut of_samples) = (0, 0);
         for piece in reduced.text.pieces() {
-            progress.pause().await?;
-            let piece = piece.map_err(|error| BuildError::Samples(error.to_string()))?;
-            file.write(&piece.text).map_err(too_long)?;
+            let text = progress.read(|| piece.text()).await?;
+            file.write(&text).map_err(too_long)?;
             if file.size() > project::LONGEST {
                 return Err(BuildError::ProjectTooLarge { largest: None });
             }
-            if piece.samples > 0 {
-                written += piece.samples as u64;
-                of_samples += piece.text.len() as u64;
+            if piece.samples() > 0 {
+                written += piece.samples() as u64;
+                of_samples += text.len() as u64;
             }
             let done = (all * TEXT_WORK) as f64 * written as f64 / samples as f64;
             progress.reach(from + done as u64);
