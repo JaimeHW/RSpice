@@ -421,8 +421,8 @@ fn prepare(
                 .find(id)
                 .ok_or_else(|| "That configuration was deleted already.".to_owned())?;
             let name = committed.name().to_owned();
-            if current.active_configuration_id() == Some(id) {
-                return Err(delete_refusal(&name));
+            if let Some(refusal) = delete_refusal(model, id, &name) {
+                return Err(refusal);
             }
             let mut candidate = current.clone();
             candidate
@@ -433,11 +433,28 @@ fn prepare(
     }
 }
 
-/// Why the configuration used for runs cannot be deleted, and what to do.
-pub fn delete_refusal(name: &str) -> String {
-    format!(
-        "Runs use {name}, so it cannot be deleted. Use another configuration, or Default, for runs first."
-    )
+/// Why the configuration `id`, called `name`, cannot be deleted, and what to
+/// do first: runs use it, or a test names it as the one it runs.
+pub fn delete_refusal(model: &Model, id: ConfigurationSetId, name: &str) -> Option<String> {
+    let current: &ConfigurationSetCatalog = &model.workspace.content.configuration_sets;
+    if current.active_configuration_id() == Some(id) {
+        return Some(format!(
+            "Runs use {name}, so it cannot be deleted. Use another configuration, or Default, for runs first."
+        ));
+    }
+    let tests = model.tests_naming_configuration(id);
+    let (tests, run, them) = match tests.as_slice() {
+        [] => return None,
+        [test] => (format!("The test {test}"), "runs", "it"),
+        [tests @ .., last] => (
+            format!("The tests {} and {last}", tests.join(", ")),
+            "run",
+            "them",
+        ),
+    };
+    Some(format!(
+        "{tests} {run} {name}, so it cannot be deleted. Choose another configuration for {them} in Simulate first."
+    ))
 }
 
 /// Finish adding configuration `id` to `candidate`: runs use it when asked,

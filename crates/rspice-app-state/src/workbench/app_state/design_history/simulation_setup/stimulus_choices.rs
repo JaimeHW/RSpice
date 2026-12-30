@@ -461,6 +461,27 @@ impl Model {
         }
     }
 
+    /// The names of the tests that run `configuration` by their own choice,
+    /// not because runs use it, in the order the project lists the tests.
+    #[must_use]
+    pub fn tests_naming_configuration(
+        &self,
+        configuration: crate::state::ConfigurationSetId,
+    ) -> Vec<String> {
+        use rspice_simulation_contract::design_configuration::DesignConfiguration;
+        self.sim_setup
+            .plan_order()
+            .into_iter()
+            .filter(|&test| {
+                self.sim_setup.design_of_plan(test).is_some_and(|design| {
+                    design.configuration == DesignConfiguration::Named(configuration)
+                })
+            })
+            .filter_map(|test| self.sim_setup.plan_name(test))
+            .map(|name| name.as_str().to_owned())
+            .collect()
+    }
+
     /// The cell each test that names one simulates, by test.
     pub(crate) fn simulated_by_test(&self) -> Vec<(crate::product::SimulationPlanId, CellViewRef)> {
         self.sim_setup

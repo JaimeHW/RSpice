@@ -757,7 +757,7 @@ fn delete_dialog(
         return (DialogChoice::Cancelled, None);
     };
     let name = configuration.name().to_owned();
-    let in_use = used_for_runs(catalog, ConfigurationSelection::Configuration(id));
+    let in_use = delete_refusal(model, id, &name);
     let title = format!("Delete {name}?");
     let count = |count: usize, what: &str| {
         format!(
@@ -777,8 +777,8 @@ fn delete_dialog(
         .description("Delete a configuration from the project.")
         .size(DialogSize::Confirmation)
         .ghost("Cancel")
-        .primary_enabled(write_allowed && !in_use);
-    let problem = refusal.or_else(|| in_use.then(|| delete_refusal(&name)));
+        .primary_enabled(write_allowed && in_use.is_none());
+    let problem = refusal.or(in_use);
     if let Some(problem) = problem.as_deref() {
         dialog = dialog.transaction_state(
             DialogTransactionTone::Error,

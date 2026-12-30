@@ -190,9 +190,10 @@ fn deleting_what_runs_use_says_why_it_cannot() {
     );
     let words = announced(&mut app);
     assert!(
-        words
-            .iter()
-            .any(|word| word.contains(&delete_refusal("Reference hierarchy"))),
+        words.iter().any(|word| word.contains(
+            &delete_refusal(&app.state.model, id, "Reference hierarchy")
+                .expect("runs use the configuration")
+        )),
         "{words:#?}"
     );
 }

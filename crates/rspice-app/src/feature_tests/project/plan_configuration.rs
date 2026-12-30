@@ -214,6 +214,27 @@ fn a_picked_configuration_is_the_plans_and_undo_restores_the_choice() {
     assert_eq!(deck(&app), picked);
 }
 
+/// A configuration a test names is not deleted under it: the refusal names
+/// the test, and once the test runs another the configuration goes.
+#[test]
+fn a_configuration_a_test_names_is_deleted_only_once_no_test_runs_it() {
+    use rspice_app_project::workbench::app::dialogs::project::configuration::delete_refusal;
+    let ctx = offscreen();
+    let (mut app, _, vendor) = analyses_app();
+    let test = app.state.model.sim_setup.active_plan_name().to_string();
+    assert_eq!(delete_refusal(&app.state.model, vendor, VENDOR), None);
+    let output = settle(&ctx, &mut app, Vec::new());
+    pick(&ctx, &mut app, &output, "Configuration", VENDOR);
+
+    let refusal = delete_refusal(&app.state.model, vendor, VENDOR).expect("a test runs it");
+    assert!(
+        refusal.contains(&format!("The test {test} runs {VENDOR}")),
+        "{refusal}"
+    );
+    app.execute_command_key(ids::UNDO);
+    assert_eq!(delete_refusal(&app.state.model, vendor, VENDOR), None);
+}
+
 /// Run presses the whole preflight. A plan whose configuration was deleted
 /// since it was picked is refused there, with the reason and where to choose
 /// another, before anything is prepared or solved: no run is created, and

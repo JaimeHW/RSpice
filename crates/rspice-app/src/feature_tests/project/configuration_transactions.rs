@@ -6,8 +6,7 @@ use std::time::{Duration, Instant};
 
 use crate::workbench::app::RSpiceApp;
 use rspice_app_project::workbench::app::dialogs::project::configuration::{
-    Committed, ConfigurationTransaction, commit_configuration, delete_refusal,
-    finish_configuration_check,
+    Committed, ConfigurationTransaction, commit_configuration, finish_configuration_check,
 };
 use rspice_app_project::workbench::project::configuration_state::ConfigurationSelection;
 use rspice_app_state::state::{
@@ -442,7 +441,6 @@ fn the_configuration_used_for_runs_cannot_be_deleted() {
     let before = app.state.model.workspace.content.configuration_sets.clone();
     let refusal = commit_configuration_transaction(&mut app, ConfigurationTransaction::Delete(id))
         .expect_err("deleting what runs use is refused");
-    assert_eq!(refusal, delete_refusal("Reference hierarchy"));
     assert!(refusal.contains("Use another configuration, or Default, for runs first"));
     assert_eq!(app.state.model.workspace.content.configuration_sets, before);
 
