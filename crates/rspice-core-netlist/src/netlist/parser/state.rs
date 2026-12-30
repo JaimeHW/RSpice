@@ -280,6 +280,8 @@ pub(super) struct ParseState {
     pub(super) instance_names: Option<std::sync::Arc<super::instance_names::InstanceNames>>,
     /// What the branches its instances decide are filed under, in upper case.
     pub(super) branch_scopes: rustc_hash::FxHashSet<String>,
+    /// The cards refused so far, in a parse that reads past them.
+    pub(super) refused_cards: Option<super::refused_cards::RefusedCards>,
 }
 
 impl ParseState {
@@ -347,6 +349,7 @@ impl ParseState {
             library_models: Vec::new(),
             instance_names: None,
             branch_scopes: Default::default(),
+            refused_cards: None,
         }
     }
 
@@ -463,6 +466,7 @@ impl ParseState {
             parameter_direction: self.parameter_direction,
             parse_dialect: self.spice_dialect,
             skip_unreferenced_models: false,
+            refused_cards: Default::default(),
             skipped_model_cards: self.skipped_model_cards,
             library_models: self.library_models,
             replay_source: None,

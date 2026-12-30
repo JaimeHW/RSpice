@@ -836,6 +836,7 @@ fn clone_netlist_with_abort(
         parameter_direction: None,
         parse_dialect: source.parse_dialect,
         skip_unreferenced_models: source.skip_unreferenced_models,
+        refused_cards: source.refused_cards.clone(),
         skipped_model_cards: source.skipped_model_cards,
         library_models: source.library_models.clone(),
         replay_source: None,

@@ -949,6 +949,12 @@ pub enum ParseError {
     #[error("{}", one_a_line(.0))]
     MissingSources(Vec<ParseError>),
 
+    /// Every card that does not read, in the order written, of a deck that
+    /// cannot be finished without them, as a parse that reads past them
+    /// refuses it ([`NetlistParseOptions::read_past_refused_cards`]).
+    #[error("{}", one_a_line(.0))]
+    RefusedCards(Vec<RefusedCard>),
+
     #[error("Unknown device type: {0}")]
     UnknownDevice(String),
 
@@ -1081,6 +1087,7 @@ impl ParseError {
                 origin.clone()
             }
             Self::MissingSources(missing) => missing.first().and_then(Self::source_location),
+            Self::RefusedCards(cards) => cards.first().map(|card| card.origin.clone()),
             Self::DuplicateName { duplicate_line, .. } => {
                 Some(NetlistSourceLocation::in_memory(*duplicate_line))
             }
@@ -1127,7 +1134,7 @@ fn for_instance(instance: &Option<String>) -> String {
 }
 
 /// Several failures, each on its own line.
-fn one_a_line(errors: &[ParseError]) -> String {
+fn one_a_line(errors: &[impl ToString]) -> String {
     errors
         .iter()
         .map(ToString::to_string)
@@ -1809,6 +1816,10 @@ pub struct Netlist {
     /// Whether the deck was read without the `.model` cards nothing names
     /// ([`NetlistParseOptions::skip_unreferenced_models`]); replay keeps it.
     pub(crate) skip_unreferenced_models: bool,
+    /// Each card this netlist was read without, and why, in a parse
+    /// that reads past them ([`NetlistParseOptions::read_past_refused_cards`]);
+    /// any other parse stops at the first.
+    pub refused_cards: std::sync::Arc<[RefusedCard]>,
     /// How many `.model` cards that reading skipped.
     pub(crate) skipped_model_cards: usize,
     /// The named devices whose cards, among `models`, came from the RSpice
@@ -3172,6 +3183,7 @@ impl Netlist {
             resource_limits,
             skip_unreferenced_models: self.skips_unreferenced_models(),
             read_as_include: false,
+            read_past_refused_cards: false,
             follow_random_values: false,
         };
         let overrides = parameters
@@ -5112,6 +5124,7 @@ impl Default for Netlist {
             parameter_direction: None,
             parse_dialect: crate::config::SpiceDialect::BestAvailable,
             skip_unreferenced_models: false,
+            refused_cards: Default::default(),
             skipped_model_cards: 0,
             library_models: Vec::new(),
             replay_source: None,

@@ -55,6 +55,23 @@ impl From<ParseError> for TemperaturePassError {
 }
 
 impl TemperaturePassError {
+    /// The error, to be told with the refusals of the cards the pass read
+    /// past: not that of a pass that was aborted or reached a limit, nor of
+    /// one to be read again at the temperature it found.
+    pub(super) fn told_with_the_refused_cards(self) -> Result<ParseError, Self> {
+        match *self.error {
+            ParseWithAbortError::Parse(error)
+                if self.selected.is_none() && !matches!(error, ParseError::ResourceLimit(_)) =>
+            {
+                Ok(error)
+            }
+            error => Err(Self {
+                error: Box::new(error),
+                selected: self.selected,
+            }),
+        }
+    }
+
     pub(super) fn after_completion(
         error: ParseWithAbortError,
         used: ParserTemperatures,

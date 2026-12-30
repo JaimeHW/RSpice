@@ -69,6 +69,8 @@ pub use dialect::{RootSpiceDeclarations, mask_overridden_spice_dialect, root_spi
 mod forward_params;
 mod literal_warnings;
 mod option_names;
+mod refused_cards;
+pub use refused_cards::RefusedCard;
 mod resistor_geometry;
 mod root_redefinitions;
 mod root_scans;
@@ -467,6 +469,12 @@ pub struct NetlistParseOptions {
     /// default: a deck, and a deck's text with its includes read in, starts
     /// with its title.
     pub read_as_include: bool,
+    /// Read on past a card that does not read, for a checker that names each
+    /// of them: [`Netlist::refused_cards`] then holds their refusals, and a
+    /// netlist that cannot be finished without them is refused as
+    /// [`ParseError::RefusedCards`]. A run stops at the first. Off by
+    /// default.
+    pub read_past_refused_cards: bool,
     /// Follow every random value from the function that draws it to the
     /// elements and models it reaches. The netlist's parameter scope then
     /// holds what was found. An override marked `reach` names a parameter
@@ -491,6 +499,7 @@ impl Default for NetlistParseOptions {
             resource_limits: crate::resource::ResourceLimits::default(),
             skip_unreferenced_models: false,
             read_as_include: false,
+            read_past_refused_cards: false,
             follow_random_values: false,
         }
     }
@@ -987,6 +996,45 @@ fn parse_netlist_impl(
     overrides: &[ParameterOverride],
     abort: &dyn AbortSignal,
 ) -> Result<(Netlist, ParserTemperatures), TemperaturePassError> {
+    let mut refused = None;
+    let read = parse_noting_refused_cards(
+        input,
+        options,
+        source_schedule,
+        implicit_title,
+        replay,
+        overrides,
+        &mut refused,
+        abort,
+    );
+    let Some(refused) = refused.filter(|refused| !refused.is_empty()) else {
+        return read;
+    };
+    match read {
+        Ok((mut netlist, temperatures)) => {
+            netlist.refused_cards = refused.into_refusals(None).into();
+            Ok((netlist, temperatures))
+        }
+        Err(error) => {
+            let error = error.told_with_the_refused_cards()?;
+            Err(ParseError::RefusedCards(refused.into_refusals(Some(error))).into())
+        }
+    }
+}
+
+/// One reading of `input`. The cards it reads past, when `options` ask for
+/// that, go in `refused`.
+#[allow(clippy::too_many_arguments)]
+fn parse_noting_refused_cards(
+    input: &str,
+    options: NetlistParseOptions,
+    source_schedule: Option<SourceEventSchedule>,
+    implicit_title: Option<&str>,
+    replay: ParserReplay<'_>,
+    overrides: &[ParameterOverride],
+    refused: &mut Option<refused_cards::RefusedCards>,
+    abort: &dyn AbortSignal,
+) -> Result<(Netlist, ParserTemperatures), TemperaturePassError> {
     ensure_parse_not_aborted(abort)?;
     // An include has no title line: it is read from its first line, as a
     // Spectre root is, under an empty title.
@@ -1246,7 +1294,10 @@ fn parse_netlist_impl(
     temperatures.install(&mut state.params);
     apply_replayed_temperature(&mut state, options.default_temperature)?;
 
-    let root_eof = body::parse(
+    state.refused_cards = options
+        .read_past_refused_cards
+        .then(refused_cards::RefusedCards::default);
+    let read = body::parse(
         &lines,
         body_start,
         &scans,
@@ -1254,8 +1305,9 @@ fn parse_netlist_impl(
         source_schedule,
         &mut state,
         abort,
-    )
-    .map_err(|error| {
+    );
+    *refused = state.refused_cards.take();
+    let root_eof = read.map_err(|error| {
         let error = state.temperature_options.prefer_error(error);
         state.startup_cards.prefer_error(&state, error, abort)
     })?;
@@ -3419,15 +3471,23 @@ fn flush_pending_logical_line(
         continuation.clear();
         return Ok(());
     }
+    if state.passes_over(continuation) {
+        continuation.clear();
+        return Ok(());
+    }
     let first_new_diagnostic = state.diagnostics.len();
-    process_line_gated(
+    let open = state.subckt_stack.len() + state.conditional_stack.len();
+    if let Err(error) = process_line_gated(
         continuation,
         logical_line,
         &logical_origin,
         state,
         source_is_included,
         abort,
-    )?;
+    ) {
+        let opened = state.subckt_stack.len() + state.conditional_stack.len() > open;
+        state.read_past(continuation, &logical_origin, opened, error)?;
+    }
     source_map_diagnostics(
         &mut state.diagnostics[first_new_diagnostic..],
         &logical_origin,
