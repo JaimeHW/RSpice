@@ -1584,6 +1584,7 @@ define_messages! {
     NetlistDeckRenameNotAName => "Type a file name only, without a folder.",
     NetlistDeckRenameTaken => "A file named {name} is already in that folder.",
     NetlistDeckRenameNameTaken => "Another deck in the project is named {name}.",
+    NetlistDeckRenameFileTaken => "The deck keeps a file named {name}.",
     NetlistDeckRenameFailed => "{name} could not be renamed: {why}",
     // A deck's tab when another open deck has its name: the name, then the
     // end of its folder's path that tells the two apart.

@@ -265,7 +265,7 @@ fn stem_range(path: &str) -> (usize, usize) {
 /// Select only the stem of `value` in the field `id`, for the keyboard to
 /// land on as every file manager does: typing replaces `untitled` and keeps
 /// `.va`.
-fn select_stem(ctx: &Context, id: Id, value: &str) {
+pub(in crate::workbench) fn select_stem(ctx: &Context, id: Id, value: &str) {
     if value.is_empty() {
         return;
     }

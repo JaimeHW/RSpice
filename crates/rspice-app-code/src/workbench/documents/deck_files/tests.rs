@@ -466,3 +466,39 @@ fn run_says_which_file_it_could_not_check() {
     );
     assert_eq!(root(&harness).text, DECK);
 }
+
+/// A deck the project keeps takes no name an exported folder could not hold
+/// beside the other decks and the files the deck keeps: names that differ
+/// only in case are one file on Windows and macOS. Its own name in another
+/// case it may take.
+#[test]
+fn a_kept_deck_takes_no_name_that_differs_from_another_only_in_case() {
+    let mut harness = harness();
+    let messages = harness.wb.messages();
+    let mut bias = StoredDeck::new("bias.cir");
+    bias.files.push(crate::state::StoredDeckFile {
+        path: "models.lib".to_owned(),
+        text: "* models\n".to_owned().into(),
+        encoding: crate::state::TextEncoding::Utf8,
+    });
+    let decks = [
+        crate::state::ProjectDeck::stored(StoredDeck::new("amp.cir")),
+        crate::state::ProjectDeck::stored(bias),
+    ];
+    let id = decks[1].id;
+    harness.model.workspace.content.decks.extend(decks);
+    let netlist = &mut harness.state.netlist;
+    for (name, refusal) in [
+        ("Amp.cir", "Another deck in the project is named Amp.cir."),
+        ("MODELS.lib", "The deck keeps a file named MODELS.lib."),
+    ] {
+        assert_eq!(
+            rename_deck(&mut harness.model, netlist, id, name, messages),
+            Err(refusal.to_owned())
+        );
+    }
+    assert_eq!(
+        rename_deck(&mut harness.model, netlist, id, "Bias.cir", messages),
+        Ok(Some("Renamed bias.cir to Bias.cir.".to_owned()))
+    );
+}

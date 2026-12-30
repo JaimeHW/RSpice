@@ -3110,8 +3110,8 @@ fn relocate(model: &mut Model, id: DeckId, path: &Path) {
 /// project keeps as text takes the name. An open deck keeps its text and
 /// its edits, still unsaved, under the new name. Refused, with a sentence,
 /// for an empty name, one holding a folder, a name another file in that
-/// folder or another stored deck has, a file still being saved, or a rename
-/// the disk refused. The notice to show, or none when the name is the deck's
+/// folder has, or for a deck the project keeps as text one another deck or a
+/// file it keeps has, a file still being saved, or a rename the disk refused. The notice to show, or none when the name is the deck's
 /// own.
 pub fn rename_deck(
     model: &mut Model,
@@ -3146,12 +3146,15 @@ pub fn rename_deck(
         &[("old", &old), ("new", name)],
     );
     let Some(path) = content.decks[at].file_path(folder.as_deref()) else {
-        if content
-            .decks
-            .iter()
-            .any(|deck| deck.id != id && deck.name() == name)
-        {
+        let mut others = content.decks.iter().filter(|deck| deck.id != id);
+        if others.any(|deck| same_name(&deck.name(), name)) {
             return Err(messages.format(MessageId::NetlistDeckRenameNameTaken, &[("name", name)]));
+        }
+        if content.decks[at]
+            .stored_deck()
+            .is_some_and(|deck| deck.files.iter().any(|file| same_name(&file.path, name)))
+        {
+            return Err(messages.format(MessageId::NetlistDeckRenameFileTaken, &[("name", name)]));
         }
         if let crate::state::DeckSource::Stored(stored) = &mut content.decks[at].source {
             stored.name = name.to_owned();
@@ -3390,7 +3393,8 @@ pub fn add_stored_decks(
     let mut added = Vec::with_capacity(decks.len());
     let mut first = None;
     for mut deck in decks {
-        deck.name = unused_name(&deck.name, &names);
+        let files = deck.files.iter().map(|file| &file.path);
+        deck.name = unused_name(&deck.name, names.iter().chain(files));
         names.push(deck.name.clone());
         let entry = crate::state::ProjectDeck::stored(deck.clone());
         first.get_or_insert_with(|| OpenDeck::from_stored(entry.id, &deck));
@@ -3405,14 +3409,18 @@ pub fn add_stored_decks(
     Ok(added)
 }
 
-/// `name`, or where a deck of `taken` has it, `name` with the first number
-/// after its stem that none has: `amp.cir`, `amp_2.cir`.
-fn unused_name(name: &str, taken: &[String]) -> String {
-    let free = |candidate: &str| {
-        !taken
-            .iter()
-            .any(|other| other.eq_ignore_ascii_case(candidate))
-    };
+/// Whether two decks the project keeps, or such a deck and a file it keeps,
+/// could not be called `a` and `b` together: an exported deck goes to a
+/// folder, where names that differ only in case are one file on Windows and
+/// macOS.
+fn same_name(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
+}
+
+/// `name`, or where a deck or a file of `taken` has it, `name` with the
+/// first number after its stem that none has: `amp.cir`, `amp_2.cir`.
+fn unused_name<'a>(name: &str, taken: impl Iterator<Item = &'a String> + Clone) -> String {
+    let free = |candidate: &str| !taken.clone().any(|other| same_name(other, candidate));
     if free(name) {
         return name.to_owned();
     }

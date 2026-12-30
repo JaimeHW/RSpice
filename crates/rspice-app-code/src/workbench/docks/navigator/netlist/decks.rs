@@ -16,6 +16,7 @@ use crate::ui::icons::Icon;
 use crate::ui::panels::{WorkbenchIcon, icon_button, section_header_folding};
 use crate::ui::tokens::Tokens;
 use crate::workbench::MessageId;
+use crate::workbench::app::dialogs::source_file_form::select_stem;
 use crate::workbench::code::commands::SourceCommand;
 use crate::workbench::documents::netlist_document::NetlistTab;
 use crate::workbench::state::workbench_session::DocumentStanding;
@@ -571,18 +572,8 @@ fn rename_row(
     );
     if rename.claim {
         response.request_focus();
-        // The whole name is selected, so typing replaces it.
-        if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), field_id) {
-            let end = egui::text::CCursor::new(rename.draft.chars().count());
-            state
-                .cursor
-                .set_char_range(Some(egui::text::CCursorRange::two(
-                    egui::text::CCursor::new(0),
-                    end,
-                )));
-            state.store(ui.ctx(), field_id);
-            rename.claim = false;
-        }
+        select_stem(ui.ctx(), field_id, &rename.draft);
+        rename.claim = false;
     }
     // Escape drops text focus before the row sees the key. Keep the
     // workspace shortcut from consuming it as an ordinary blur.

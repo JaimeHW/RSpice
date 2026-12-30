@@ -385,7 +385,7 @@ fn a_deck_is_renamed_on_disk_from_its_row_and_its_edits_follow_it_unsaved() {
     folder.write("taken.cir", DECK);
 
     choose_on_row(&mut replay, "a.cir", "Rename");
-    replay.type_text("cancelled.cir");
+    replay.type_text("cancelled");
     assert!(
         folder.0.join("a.cir").exists(),
         "name changed before Escape"
@@ -394,8 +394,9 @@ fn a_deck_is_renamed_on_disk_from_its_row_and_its_edits_follow_it_unsaved() {
     replay.key(egui::Key::Escape, egui::Modifiers::NONE);
     assert!(folder.0.join("a.cir").exists());
     assert!(!folder.0.join("cancelled.cir").exists());
+    // Only the name before the dot is selected, so the deck stays a `.cir`.
     choose_on_row(&mut replay, "a.cir", "Rename");
-    replay.type_text("b.cir\n");
+    replay.type_text("b\n");
     assert!(!folder.0.join("a.cir").exists());
     assert_eq!(
         std::fs::read_to_string(folder.0.join("b.cir")).unwrap(),
