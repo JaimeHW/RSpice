@@ -1434,62 +1434,61 @@ fn a_flux_form_module_reaches_its_closed_form_by_shooting() {
 fn shooting_refuses_each_operator_with_state_by_name() {
     const STATE: &str = "whose history PSS does not carry from one period to the next. Run a \
                          transient analysis long enough to settle instead.";
-    for (operator, body) in [("absdelay", "I(out) <+ 1.0e-3 * absdelay(V(in), 1.0e-7);")] {
-        let module = "va_pss_refused";
-        let model = write_model(
-            &format!("pss_refused_{operator}"),
-            &format!(
-                "`include \"disciplines.vams\"\n\
-                 module {module}(in, out);\n\
-                 inout in, out;\n\
-                 electrical in, out;\n\
-                 analog begin\n\
-                 {body}\n\
-                 end\n\
-                 endmodule\n"
-            ),
-        );
-        let deck = format!(
-            "* shooting refuses {operator}\n\
-             V1 in 0 DC 0 SIN(0 1 1meg)\n\
-             R1 out 0 1k\n\
-             XVA in out {module}\n\
-             .va \"{model}\" {module}\n\
-             .end\n"
-        );
-        let netlist = Netlist::parse(&deck).expect("parse");
-        let error = Engine::new(SimulationConfig::default())
-            .run_pss(&netlist, PssConfig::new(F0))
-            .map(drop)
-            .expect_err("shooting must refuse the operator");
-        let _ = std::fs::remove_file(&model);
-        let SimulationError::UnsupportedCapability(refusal) = &error else {
-            panic!("{operator}: expected a capability refusal, got {error}");
-        };
-        let UnsupportedCapabilityError {
-            capability,
-            analysis_kind,
-            instance,
-            module: refused_module,
-            detail,
-            ..
-        } = refusal.as_ref();
-        assert_eq!(
-            *capability, "analysis.pss.veriloga_operator",
-            "{operator}: {error}"
-        );
-        assert_eq!(*analysis_kind, Some(AnalysisKind::Pss), "{error}");
-        assert_eq!(instance.as_deref(), Some("XVA"), "{error}");
-        assert_eq!(refused_module.as_deref(), Some(module), "{error}");
-        let file = model.rsplit('/').next().expect("file name");
-        assert!(
-            detail.starts_with("PSS cannot yet find a steady state with Verilog-A instance 'XVA'")
-                && detail.contains(&format!("`{operator}` at {file}:6"))
-                && detail.ends_with(STATE),
-            "{operator}: the refusal must name the analysis, the operator, its line and why: \
-             {detail}"
-        );
-    }
+    let (operator, body) = ("absdelay", "I(out) <+ 1.0e-3 * absdelay(V(in), 1.0e-7);");
+    let module = "va_pss_refused";
+    let model = write_model(
+        &format!("pss_refused_{operator}"),
+        &format!(
+            "`include \"disciplines.vams\"\n\
+             module {module}(in, out);\n\
+             inout in, out;\n\
+             electrical in, out;\n\
+             analog begin\n\
+             {body}\n\
+             end\n\
+             endmodule\n"
+        ),
+    );
+    let deck = format!(
+        "* shooting refuses {operator}\n\
+         V1 in 0 DC 0 SIN(0 1 1meg)\n\
+         R1 out 0 1k\n\
+         XVA in out {module}\n\
+         .va \"{model}\" {module}\n\
+         .end\n"
+    );
+    let netlist = Netlist::parse(&deck).expect("parse");
+    let error = Engine::new(SimulationConfig::default())
+        .run_pss(&netlist, PssConfig::new(F0))
+        .map(drop)
+        .expect_err("shooting must refuse the operator");
+    let _ = std::fs::remove_file(&model);
+    let SimulationError::UnsupportedCapability(refusal) = &error else {
+        panic!("{operator}: expected a capability refusal, got {error}");
+    };
+    let UnsupportedCapabilityError {
+        capability,
+        analysis_kind,
+        instance,
+        module: refused_module,
+        detail,
+        ..
+    } = refusal.as_ref();
+    assert_eq!(
+        *capability, "analysis.pss.veriloga_operator",
+        "{operator}: {error}"
+    );
+    assert_eq!(*analysis_kind, Some(AnalysisKind::Pss), "{error}");
+    assert_eq!(instance.as_deref(), Some("XVA"), "{error}");
+    assert_eq!(refused_module.as_deref(), Some(module), "{error}");
+    let file = model.rsplit('/').next().expect("file name");
+    assert!(
+        detail.starts_with("PSS cannot yet find a steady state with Verilog-A instance 'XVA'")
+            && detail.contains(&format!("`{operator}` at {file}:6"))
+            && detail.ends_with(STATE),
+        "{operator}: the refusal must name the analysis, the operator, its line and why: \
+         {detail}"
+    );
 }
 
 /// A resistor with thermal noise and, as a native model with `AF=2`, flicker

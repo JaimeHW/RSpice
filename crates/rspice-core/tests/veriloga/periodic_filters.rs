@@ -699,7 +699,7 @@ fn assert_gated_sampler(filter: &str, taken: f64, kept: f64) {
     );
     let orbit = Orbit::of("X1 a c shape", &source);
     let instants: Vec<f64> = (0..10).map(|n| 3.0e-5 + 1.0e-4 * f64::from(n)).collect();
-    let mut levels = vec![0.0; 10];
+    let mut levels = [0.0; 10];
     // The slower of the two keeps 1/1.2 of a level at each sample, and nothing
     // a double holds of the first after 300.
     let mut level = 0.0;
