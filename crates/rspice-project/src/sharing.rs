@@ -140,6 +140,9 @@ impl ProjectFile {
             .filter_map(|run| run.dataset_id)
             .collect();
         results.overlay_dataset_ids.retain(|id| held.contains(id));
+        results
+            .overlaid_signals
+            .retain(|signal| held.contains(&signal.analysis().dataset_id()));
         if results
             .active_dataset_id
             .is_none_or(|id| !held.contains(&id))

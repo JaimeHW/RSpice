@@ -309,6 +309,11 @@ pub struct SimulationViewState {
     /// the history are pruned automatically.
     pub overlay_dataset_ids: Vec<DatasetId>,
 
+    /// Signals of other runs the reader plotted one by one over the shown
+    /// run. Those of a run that leaves the history go with it, and those of
+    /// the shown run itself wait until another is shown.
+    pub overlaid_signals: rspice_results::result_presentation::OverlaidSignals,
+
     /// How many runs of the shown run's plan just before it are drawn
     /// behind it, at an overlay's weight, as ADS's History and EZwave's
     /// keep-previous setting draw them. Zero draws none. Runtime: the

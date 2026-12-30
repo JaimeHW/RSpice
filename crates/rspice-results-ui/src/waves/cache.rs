@@ -10,7 +10,6 @@ use rspice_results::{
     waveform::{Fetched, RetainedTrace, SharedWaveformValues},
 };
 use rspice_ui_kit::tokens::Tokens;
-use rspice_vocabulary::product::DatasetId;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -43,7 +42,8 @@ pub struct ModelCacheInput<'a> {
     pub view: ModelsView,
     /// The run drawn in full, over which the others are laid.
     pub shown_run: Option<rspice_vocabulary::product::RunId>,
-    pub overlay_dataset_ids: &'a [DatasetId],
+    /// What of the other runs is laid over it.
+    pub overlaid: super::Overlaid<'a>,
     pub viewer: ResultViewer,
     pub projection: ProjectionOptions<'a>,
     pub waveform_visibility: &'a crate::session::VisibilityOverrides,
@@ -97,6 +97,8 @@ struct CachedModels {
     /// The reader's ticks the models were built from, compared by revision:
     /// hashing a hundred thousand ticks every frame cost more than the frame.
     visibility: rspice_vocabulary::source_revision::SourceRevision,
+    /// The single signals of other runs the models draw.
+    picked: rspice_vocabulary::source_revision::SourceRevision,
     /// Their digest, which another view's ticks put in and taken out again
     /// leave as it was, where they leave a new revision.
     ticks: Option<u64>,
@@ -291,7 +293,7 @@ fn models_fingerprint(input: &ModelCacheInput<'_>, t: &Tokens) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     input.shown_run.hash(&mut h);
-    input.overlay_dataset_ids.hash(&mut h);
+    input.overlaid.whole.hash(&mut h);
     input.viewer.hash(&mut h);
     input.projection.phase_continuous.hash(&mut h);
     input.expressions.hash(&mut h);
@@ -384,13 +386,12 @@ impl ModelsCache {
         let fp = models_fingerprint(&input, tokens);
         let visibility = input.waveform_visibility.revision();
         let ticks = input.waveform_visibility.digest();
+        let picked = input.overlaid.signals.revision();
         let view = input.view;
         self.serving = view;
-        if let Some(mut cached) = self
-            .views
-            .remove(&view)
-            .filter(|cached| cached.fingerprint == fp && !cached.read_arrived())
-        {
+        if let Some(mut cached) = self.views.remove(&view).filter(|cached| {
+            cached.fingerprint == fp && cached.picked == picked && !cached.read_arrived()
+        }) {
             // The ticks it was built from, or ones another view put in since
             // and this view's own put back.
             if cached.visibility == visibility || (ticks.is_some() && cached.ticks == ticks) {
@@ -456,6 +457,7 @@ impl ModelsCache {
                 generation: self.counted,
                 fingerprint: fp,
                 visibility,
+                picked,
                 ticks,
                 models: Arc::clone(&models),
                 inks: Default::default(),
@@ -515,6 +517,7 @@ impl ModelsCache {
                 generation: self.counted,
                 fingerprint: cached.fingerprint,
                 visibility: ticks.revision(),
+                picked: cached.picked,
                 ticks: ticks.digest(),
                 models: Arc::clone(&models),
                 inks: Default::default(),
@@ -570,7 +573,8 @@ pub fn apply_waveform_visibility<A: AsRef<AnalysisResult<RetainedTrace>>>(
         // curve is drawn unless the reader hid its member of a family.
         let mut source_visible = Vec::with_capacity(model.traces.len());
         for trace in &mut model.traces {
-            let shown = analysis.waveforms.get(trace.waveform_index).is_some();
+            // Another run's curve is of a column of its own run.
+            let shown = trace.overlay || analysis.waveforms.get(trace.waveform_index).is_some();
             source_visible.push(shown);
             let family_shown = trace
                 .family_visibility_key
@@ -737,7 +741,9 @@ pub(crate) fn rank_lane_hues(
 /// its own takes the lowest place free, in column order. A real and an
 /// imaginary part rank apart; a family's members share their source's
 /// place; an overlay run's curve takes the place of the active run's curve
-/// it is merged with. `source_visible` is each trace's source visibility
+/// it is merged with, and a signal of another run drawn by itself the place
+/// of the active run's curve of that signal, or, without one, a place after
+/// them all. `source_visible` is each trace's source visibility
 /// with the reader's overrides applied. Returns the first place after the
 /// shown curves'.
 ///
@@ -858,7 +864,52 @@ fn rank_palette_slots(
             trace.color = color;
         }
     }
-    end
+    end + rank_picked(model, end, colors, palette)
+}
+
+/// Give each signal of another run drawn by itself its ink: the active run's
+/// curve of the signal has it, or the places from `first` on, one for each
+/// signal of each run, which are counted.
+fn rank_picked(
+    model: &mut StripModel,
+    first: usize,
+    colors: &HashMap<SourceWaveformPresentationKey, TraceColor>,
+    palette: &[egui::Color32],
+) -> usize {
+    if model.traces.iter().all(|trace| trace.picked.is_none()) {
+        return 0;
+    }
+    let (own, others): (Vec<_>, Vec<_>) = model.traces.iter_mut().partition(|t| !t.overlay);
+    let own: HashMap<_, _> = own
+        .iter()
+        .map(|trace| {
+            let signal = (trace.source_waveform_name.as_str(), trace.kind);
+            (signal, (trace.palette_slot, trace.signal_color))
+        })
+        .collect();
+    let mut alone = HashMap::new();
+    for trace in others {
+        let Some(picked) = trace.picked.clone() else {
+            continue;
+        };
+        let signal = (trace.source_waveform_name.as_str(), trace.kind);
+        let (slot, ink) = own.get(&signal).copied().unwrap_or_else(|| {
+            let place = first + alone.len();
+            let slot = *alone
+                .entry((picked.key.clone(), trace.kind))
+                .or_insert(place);
+            let hue = palette[slot % palette.len()];
+            let name = picked.key.source_name();
+            let ink = drawn_color(colors, picked.key.analysis(), name, "", hue);
+            (Some(slot), ink)
+        });
+        trace.palette_slot = slot;
+        trace.signal_color = ink;
+        trace.color = trace.family_style.map_or(ink, |style| {
+            super::projection::family_color(style, ink, palette)
+        });
+    }
+    alone.len()
 }
 
 /// A signal's curves on a strip as their palette place is decided: whether

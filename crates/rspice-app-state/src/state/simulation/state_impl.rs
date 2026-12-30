@@ -713,7 +713,21 @@ impl SimulationState {
         }
     }
 
-    /// The datasets drawn behind the active one: those overlaid one by one,
+    /// Plot a signal of another run by itself, or take it off again.
+    pub fn plot_signal_of_another_run(
+        &mut self,
+        key: &rspice_results::result_presentation::SourceWaveformPresentationKey,
+        plotted: bool,
+    ) {
+        if plotted {
+            self.view.overlaid_signals.insert(key.clone());
+        } else {
+            self.view.overlaid_signals.remove(key);
+        }
+        self.view.data_version = self.view.data_version.wrapping_add(1);
+    }
+
+    /// The datasets overlaid whole on the active one: those the reader chose,
     /// then the [`overlay_previous`](SimulationViewState::overlay_previous)
     /// runs of the active run's plan just before it in the history.
     pub fn overlaid_dataset_ids(&self) -> Vec<DatasetId> {
@@ -743,9 +757,10 @@ impl SimulationState {
         ids
     }
 
-    /// The runs to draw: the active run first (full weight), then every
-    /// overlaid run in history order (reduced weight). The active run never
-    /// repeats even when its ID is also in the overlay set.
+    /// The runs to draw: the active run first (full weight), then every run
+    /// overlaid whole or with a signal of it plotted by itself, in history
+    /// order (reduced weight). The active run never repeats even when its ID
+    /// is also in the overlay set.
     pub fn display_runs(&self) -> Vec<&SimulationRun> {
         let mut out = Vec::new();
         let active_id = self.active_run().map(|run| run.dataset_id);
@@ -754,7 +769,10 @@ impl SimulationState {
         }
         let overlaid = self.overlaid_dataset_ids();
         for run in &self.retained.runs {
-            if Some(run.dataset_id) != active_id && overlaid.contains(&run.dataset_id) {
+            if Some(run.dataset_id) != active_id
+                && (overlaid.contains(&run.dataset_id)
+                    || self.view.overlaid_signals.names_run(run.dataset_id))
+            {
                 out.push(run);
             }
         }
@@ -767,6 +785,9 @@ impl SimulationState {
         self.view
             .overlay_dataset_ids
             .retain(|id| runs.iter().any(|run| run.dataset_id == *id));
+        self.view
+            .overlaid_signals
+            .retain_runs(|id| runs.iter().any(|run| run.dataset_id == id));
     }
 
     /// Get mutable reference to the currently active run
@@ -819,6 +840,7 @@ impl SimulationState {
         let decks = self.retained.executed_decks.take_runs();
         self.retained.deleted_decks.extend(decks);
         self.view.overlay_dataset_ids.clear();
+        self.view.overlaid_signals = Default::default();
         self.replace_yield_evidence(Vec::new(), None);
         self.replace_absent_shown_run();
         // Don't reset next_run_id to preserve uniqueness
@@ -983,7 +1005,10 @@ impl SimulationState {
         active_run_id: Option<RunId>,
         active_dataset_id: Option<DatasetId>,
         active_analysis_sequence: Option<u64>,
-        overlay_dataset_ids: Vec<DatasetId>,
+        (overlay_dataset_ids, overlaid_signals): (
+            Vec<DatasetId>,
+            rspice_results::result_presentation::OverlaidSignals,
+        ),
     ) {
         self.retained.runs = runs.into();
         self.retained.left_out_runs.clear();
@@ -1041,6 +1066,8 @@ impl SimulationState {
                 self.view.overlay_dataset_ids.push(id);
             }
         }
+        self.view.overlaid_signals = overlaid_signals;
+        self.prune_overlay_dataset_ids();
 
         // Whatever this session had run is not this history. Its decks are
         // dropped here rather than left to be addressed by a run sequence the
@@ -1470,7 +1497,7 @@ mod tests {
             storage.upgrade().is_some(),
             "the holding area keeps the cleared run's deck for a restore"
         );
-        state.restore_run_history(Vec::new(), sequence, None, None, None, Vec::new());
+        state.restore_run_history(Vec::new(), sequence, None, None, None, Default::default());
         assert!(
             storage.upgrade().is_none(),
             "once the holding area empties, no orphaned deck storage remains"
@@ -1784,7 +1811,7 @@ mod tests {
         assert_eq!(state.restore_deleted_runs(), 0, "nothing is held twice");
 
         state.delete_runs(|_| false);
-        state.restore_run_history(Vec::new(), 3, None, None, None, Vec::new());
+        state.restore_run_history(Vec::new(), 3, None, None, None, Default::default());
         assert!(
             state.retained.deleted_runs.is_empty() && state.retained.deleted_decks.is_empty(),
             "another history empties the holding area"
@@ -2083,12 +2110,15 @@ mod tests {
             Some(active_run_id),
             Some(active_dataset_id),
             Some(active_analysis_sequence),
-            vec![
-                overlay_dataset_id,
-                overlay_dataset_id,
-                active_dataset_id,
-                DatasetId::new(),
-            ],
+            (
+                vec![
+                    overlay_dataset_id,
+                    overlay_dataset_id,
+                    active_dataset_id,
+                    DatasetId::new(),
+                ],
+                Default::default(),
+            ),
         );
 
         assert_eq!(

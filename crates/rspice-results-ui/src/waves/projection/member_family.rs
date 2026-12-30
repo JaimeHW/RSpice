@@ -723,6 +723,7 @@ pub(super) fn member_traces<A: AsRef<AnalysisResult<RetainedTrace>>>(
                 visible: trace.visible && !context.hidden_family_traces.contains(&visibility_key),
                 run_id: trace.run_id,
                 overlay: false,
+                picked: None,
                 presentation_key,
                 family_group_ordinal: Some(ordinal),
                 family_style: Some(member.style),

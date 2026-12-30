@@ -244,11 +244,10 @@ fn a_tick_moves_only_its_own_quantity() {
     );
 }
 
-/// A signal of another run, ticked, overlays that run on the active run's
-/// curve of the same name, as the strip draws overlays; unticked, the overlay
-/// goes and the active run's curve stays.
+/// A signal of another run, ticked, goes on the active run's plot by itself;
+/// unticked, it goes and the active run's curve of that name stays.
 #[test]
-fn a_tick_on_another_run_overlays_it_on_the_active_run() {
+fn a_tick_on_another_run_plots_that_signal_beside_the_active_run() {
     let mut app = result_navigator_app();
     let earlier = app.state.model.simulation.retained.runs[0].clone();
     let mut later = SimulationRun::new(2);
@@ -261,10 +260,11 @@ fn a_tick_on_another_run_overlays_it_on_the_active_run() {
     assert!(select_result_dataset(&mut app.state.results_parts(), 1));
     let runs = &app.state.model.simulation.retained.runs;
     let earlier_dataset = runs[0].dataset_id;
-    let other = ResultBrowserSelectionKey::Waveform(SourceWaveformPresentationKey::new(
+    let other_key = SourceWaveformPresentationKey::new(
         AnalysisPresentationKey::new(earlier_dataset, &runs[0].analyses[0]),
         "V(out)",
-    ));
+    );
+    let other = ResultBrowserSelectionKey::Waveform(other_key.clone());
     let active_key = SourceWaveformPresentationKey::new(
         AnalysisPresentationKey::new(runs[1].dataset_id, &runs[1].analyses[0]),
         "V(out)",
@@ -279,21 +279,17 @@ fn a_tick_on_another_run_overlays_it_on_the_active_run() {
     };
 
     results_actions::set_result_quantity_ticked(&mut app.state.results_parts(), &other, true);
+    let simulation = &app.state.model.simulation;
+    assert!(simulation.view.overlaid_signals.contains(&other_key));
     assert!(
-        app.state
-            .model
-            .simulation
-            .is_dataset_overlaid(earlier_dataset)
+        !simulation.is_dataset_overlaid(earlier_dataset),
+        "the other signals of its run stay off the plot"
     );
-    assert!(active_plotted(&app), "the curve it overlays is on the plot");
+    assert!(active_plotted(&app), "the active run's own curve is there");
 
     results_actions::set_result_quantity_ticked(&mut app.state.results_parts(), &other, false);
-    assert!(
-        !app.state
-            .model
-            .simulation
-            .is_dataset_overlaid(earlier_dataset)
-    );
+    let simulation = &app.state.model.simulation;
+    assert!(simulation.view.overlaid_signals.is_empty());
     assert!(active_plotted(&app), "the active run's own curve stays");
 }
 

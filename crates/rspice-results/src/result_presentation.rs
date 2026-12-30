@@ -3,12 +3,15 @@
 //! Shared by project I/O and the workbench. Rendering, session caches, and
 //! editor state remain in the workbench; none can redefine this wire contract.
 
+use std::collections::{HashMap, HashSet};
+
 use serde::{Deserialize, Serialize};
 
 use crate::analysis_type::AnalysisType;
 #[cfg(feature = "engine-evidence")]
 use crate::{analysis_result::AnalysisResult, run::SimulationRun, waveform::RetainedWaveform};
 use rspice_vocabulary::product::{AnalysisInstanceId, DatasetId};
+use rspice_vocabulary::source_revision::SourceRevision;
 
 /// Whether a result viewer renders one waveform pane stack per analysis.
 pub const fn viewer_uses_wave_stack(viewer: ResultViewer) -> bool {
@@ -509,7 +512,7 @@ pub struct WaveformPresentationKey {
 /// an immutable result. A visibility click records presentation state against
 /// the dataset, authored analysis, and source name instead of rewriting the
 /// retained run (or its legacy live projection).
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct SourceWaveformPresentationKey {
     analysis: AnalysisPresentationKey,
     /// Shared by the key's copies: the reader's ticks, the signals they
@@ -557,6 +560,104 @@ impl SourceWaveformPresentationKey {
     /// The retained waveform's name.
     pub fn source_name(&self) -> &str {
         &self.source_name
+    }
+}
+
+/// Signals of other runs drawn over the run shown one by one, beside the runs
+/// overlaid whole. A change gives them a new revision, so what is built from
+/// them asks whether they changed without reading them all.
+#[derive(Debug, Clone, Default)]
+pub struct OverlaidSignals {
+    by_run: HashMap<DatasetId, HashSet<SourceWaveformPresentationKey>>,
+    revision: SourceRevision,
+}
+
+impl OverlaidSignals {
+    #[must_use]
+    pub fn contains(&self, key: &SourceWaveformPresentationKey) -> bool {
+        self.of_run(key.analysis().dataset_id())
+            .is_some_and(|signals| signals.contains(key))
+    }
+
+    /// Whether a signal of the run that made `dataset` is among them.
+    #[must_use]
+    pub fn names_run(&self, dataset: DatasetId) -> bool {
+        self.by_run.contains_key(&dataset)
+    }
+
+    /// The ones of the run that made `dataset`.
+    #[must_use]
+    pub fn of_run(&self, dataset: DatasetId) -> Option<&HashSet<SourceWaveformPresentationKey>> {
+        self.by_run.get(&dataset)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &SourceWaveformPresentationKey> {
+        self.by_run.values().flatten()
+    }
+
+    /// Each of them, in an order that stays while they do: what a file keeps.
+    #[must_use]
+    pub fn listed(&self) -> Vec<SourceWaveformPresentationKey> {
+        let mut signals: Vec<_> = self.iter().cloned().collect();
+        signals.sort_by_cached_key(|signal| {
+            let source = match signal.analysis.source {
+                AnalysisPresentationSource::Prepared(id) => id.to_string(),
+                AnalysisPresentationSource::Legacy(id) => id.to_string(),
+            };
+            let dataset = signal.analysis.dataset_id.to_string();
+            (dataset, source, signal.source_name.clone())
+        });
+        signals
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.by_run.is_empty()
+    }
+
+    /// Equal to an earlier revision while nothing changed since it.
+    #[must_use]
+    pub fn revision(&self) -> SourceRevision {
+        self.revision.clone()
+    }
+
+    pub fn insert(&mut self, key: SourceWaveformPresentationKey) {
+        let dataset = key.analysis().dataset_id();
+        if self.by_run.entry(dataset).or_default().insert(key) {
+            self.revision.advance();
+        }
+    }
+
+    pub fn remove(&mut self, key: &SourceWaveformPresentationKey) {
+        let dataset = key.analysis().dataset_id();
+        let Some(signals) = self.by_run.get_mut(&dataset) else {
+            return;
+        };
+        if signals.remove(key) {
+            self.revision.advance();
+        }
+        if signals.is_empty() {
+            self.by_run.remove(&dataset);
+        }
+    }
+
+    /// Keep those of the runs whose dataset `keep` accepts.
+    pub fn retain_runs(&mut self, keep: impl Fn(DatasetId) -> bool) {
+        let before = self.by_run.len();
+        self.by_run.retain(|dataset, _| keep(*dataset));
+        if self.by_run.len() != before {
+            self.revision.advance();
+        }
+    }
+}
+
+impl FromIterator<SourceWaveformPresentationKey> for OverlaidSignals {
+    fn from_iter<I: IntoIterator<Item = SourceWaveformPresentationKey>>(keys: I) -> Self {
+        let mut signals = Self::default();
+        for key in keys {
+            signals.insert(key);
+        }
+        signals
     }
 }
 

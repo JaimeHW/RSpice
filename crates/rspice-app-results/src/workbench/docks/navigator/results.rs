@@ -1050,10 +1050,16 @@ pub(super) fn follow_ticks(
                     let overlay = ResultBrowserSelectionKey::Waveform(
                         SourceWaveformPresentationKey::new(*other_key, name),
                     );
-                    // Another analysis of the active run on the same overlaid
-                    // one may still plot the signal there.
+                    // It may be drawn by itself too, and another analysis of
+                    // the active run on the same overlaid one may still plot
+                    // the signal there.
+                    let alone = || {
+                        let picked = SourceWaveformPresentationKey::new(*other_key, name);
+                        simulation.view.overlaid_signals.contains(&picked)
+                    };
                     let still =
                         on || checked.contains(&overlay)
+                            || alone()
                             || analyses.iter().enumerate().any(
                                 |(other_place, (key, _, _, others))| {
                                     other_place != at

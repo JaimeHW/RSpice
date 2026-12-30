@@ -6,6 +6,7 @@ mod browser;
 mod catalogue;
 mod drag;
 mod families;
+mod other_runs;
 mod runs;
 mod sets;
 mod signal_menu;

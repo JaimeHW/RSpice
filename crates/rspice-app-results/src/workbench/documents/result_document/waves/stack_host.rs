@@ -238,7 +238,11 @@ fn show_unit_pane_header(
         }
 
         fn toggle_trace_visibility(&mut self, trace: &StripTrace) {
-            if let Some(key) = trace.family_visibility_key {
+            if let Some(picked) = &trace.picked {
+                // Members of its family are one signal: a gesture over them
+                // all takes it off once.
+                super::super::browser_plot::take_off_another_run(self.state, &picked.key);
+            } else if let Some(key) = trace.family_visibility_key {
                 self.state.results.toggle_family_trace_visibility(key);
             } else {
                 toggle_visibility(self.state, self.model.analysis_index, trace.waveform_index);

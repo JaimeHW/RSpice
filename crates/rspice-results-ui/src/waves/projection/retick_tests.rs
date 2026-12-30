@@ -9,7 +9,7 @@ use crate::waves::cache::{
     ModelCacheInput, ModelsCache, ModelsMaker, ModelsView, apply_waveform_visibility,
 };
 use crate::waves::extent::FamilyEnvelopeCache;
-use rspice_results::result_presentation::{AnalysisPresentationKey, ResultViewer};
+use rspice_results::result_presentation::{AnalysisPresentationKey, OverlaidSignals, ResultViewer};
 use rspice_results::run::ExecutionTarget;
 use rspice_results::visualization_document::TraceColor;
 use rspice_ui_kit::plot::SampleInterpolation;
@@ -58,6 +58,7 @@ struct Host<'r> {
     colors: HashMap<SourceWaveformPresentationKey, TraceColor>,
     looks: HashMap<SourceWaveformPresentationKey, WaveformLook>,
     phase_continuous: bool,
+    signals: OverlaidSignals,
     builds: usize,
     /// Whether a build lasts until the axes it handed away have arrived.
     slow: bool,
@@ -77,6 +78,7 @@ impl<'r> Host<'r> {
             colors: HashMap::new(),
             looks: HashMap::new(),
             phase_continuous: false,
+            signals: OverlaidSignals::default(),
             builds: 0,
             slow: false,
         }
@@ -95,7 +97,10 @@ impl<'r> Host<'r> {
             ModelCacheInput {
                 view: self.view,
                 shown_run: Some(run.run_id),
-                overlay_dataset_ids: &[],
+                overlaid: super::Overlaid {
+                    whole: &[],
+                    signals: &self.signals,
+                },
                 viewer: self.viewer,
                 projection: ProjectionOptions {
                     phase_continuous: self.phase_continuous,

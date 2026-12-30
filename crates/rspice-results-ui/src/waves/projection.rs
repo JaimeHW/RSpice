@@ -30,6 +30,8 @@ pub use strip_projection::{
     ComplexSource, StripProjection, drawn_projection, project_strips, set_projection,
 };
 
+mod picked;
+pub use picked::{Overlaid, Picked, strip_hosts};
 mod member_family;
 pub(crate) use member_family::member_value;
 pub use member_family::{
@@ -275,6 +277,7 @@ fn projected_trace(
             && family_visibility_key.is_none_or(|key| !context.hidden_family_traces.contains(&key)),
         run_id: context.run_id,
         overlay: false,
+        picked: None,
         presentation_key: group.map_or(0, |group| group.stable_key),
         family_group_ordinal: group.map(|group| group.ordinal),
         family_style,
@@ -480,6 +483,56 @@ fn append_column_trace(
     );
 }
 
+/// Project the complex values of column `waveform_index` of `analysis` onto
+/// `traces` as their real and their imaginary part, each in its ink of
+/// `inks` until the strip ranks them.
+fn append_complex_parts(
+    traces: &mut Vec<StripTrace>,
+    derived: &mut DerivedSeries,
+    projection: &ProjectionContext<'_>,
+    analysis: &AnalysisResult<RetainedTrace>,
+    waveform_index: usize,
+    inks: [(egui::Color32, Option<usize>); 2],
+) {
+    let waveform = &analysis.waveforms[waveform_index];
+    let Some(complex) = &waveform.complex else {
+        return;
+    };
+    let parts = [
+        (TraceKind::Real, "re", &complex.real),
+        (TraceKind::Imaginary, "im", &complex.imag),
+    ];
+    for ((kind, part, source_y), (signal_color, palette_slot)) in parts.into_iter().zip(inks) {
+        append_projected_traces(
+            traces,
+            derived,
+            projection,
+            TraceSource {
+                waveform_index,
+                source_waveform_name: &waveform.name,
+                base_name: &format!("{part}({})", complex.source_name),
+                source_unit: analysis.display_unit(waveform).as_deref(),
+                signal_color,
+                palette_slot,
+                kind,
+                source_x: &waveform.x,
+                source_y,
+                visible: true,
+            },
+        );
+    }
+}
+
+/// Whether two imported analyses, or an imported one and another, run over
+/// different quantities, so that neither can be drawn over the other.
+fn coordinates_differ(
+    own: &AnalysisResult<RetainedTrace>,
+    overlay: &AnalysisResult<RetainedTrace>,
+) -> bool {
+    (own.imported_coordinate().is_some() || overlay.imported_coordinate().is_some())
+        && own.waveform_coordinate_unit() != overlay.waveform_coordinate_unit()
+}
+
 /// How AC results are drawn: the reader's choice, applied to every pane.
 /// The default is decibels over a decade frequency axis.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -523,8 +576,30 @@ pub struct SignalLookup<'a> {
 /// This is the raw dataset projection: `visible` carries only the retained
 /// data flag, so `x_range` is left unresolved. Callers pair this with
 /// their visibility overrides and then resolve the visible X ranges.
+///
+/// Every run after the first is laid over it whole.
 pub fn build_models<A: AsRef<AnalysisResult<RetainedTrace>>, R: AsRef<SimulationRun<A>>>(
     display_runs: &[&R],
+    derived: &mut DerivedSeries,
+    tokens: &Tokens,
+    options: ProjectionOptions<'_>,
+    incomplete_reason: impl FnMut(usize) -> Option<&'static str>,
+) -> Vec<StripModel> {
+    build_models_over(
+        display_runs,
+        None,
+        derived,
+        tokens,
+        options,
+        incomplete_reason,
+    )
+}
+
+/// [`build_models`] with what of the runs after the first is drawn over it:
+/// all of them whole, or what `overlaid` names of them.
+pub fn build_models_over<A: AsRef<AnalysisResult<RetainedTrace>>, R: AsRef<SimulationRun<A>>>(
+    display_runs: &[&R],
+    overlaid: Option<Overlaid<'_>>,
     derived: &mut DerivedSeries,
     tokens: &Tokens,
     options: ProjectionOptions<'_>,
@@ -545,6 +620,12 @@ pub fn build_models<A: AsRef<AnalysisResult<RetainedTrace>>, R: AsRef<Simulation
     let run = run.as_ref();
     let mut models = Vec::new();
     let families = member_family::member_families(&run.analyses);
+    let picks = picked::Picks::of(
+        run,
+        overlay_runs,
+        overlaid.map(|overlaid| overlaid.signals),
+        signals,
+    );
 
     for (analysis_index, analysis) in run.analyses.iter().map(AsRef::as_ref).enumerate() {
         let analysis_key = AnalysisPresentationKey::new(run.dataset_id, analysis);
@@ -736,7 +817,7 @@ pub fn build_models<A: AsRef<AnalysisResult<RetainedTrace>>, R: AsRef<Simulation
             let palette_slot = Some(slot);
             let is_phase = waveform.name.starts_with("phase(");
             if displays_cartesian_complex {
-                if let Some(complex) = &waveform.complex {
+                if waveform.complex.is_some() {
                     if waveform.visible {
                         dataset_ranks.insert((waveform_index, TraceKind::Real), dataset_rank);
                         dataset_ranks
@@ -746,40 +827,15 @@ pub fn build_models<A: AsRef<AnalysisResult<RetainedTrace>>, R: AsRef<Simulation
                     if !shown {
                         continue;
                     }
-                    for (kind, name, signal_color, slot, y) in [
-                        (
-                            TraceKind::Real,
-                            format!("re({})", complex.source_name),
-                            color,
-                            palette_slot,
-                            &complex.real,
-                        ),
-                        (
-                            TraceKind::Imaginary,
-                            format!("im({})", complex.source_name),
-                            tokens.color.traces[(slot + 1) % tokens.color.traces.len()],
-                            Some(slot + 1),
-                            &complex.imag,
-                        ),
-                    ] {
-                        append_projected_traces(
-                            &mut traces,
-                            derived,
-                            &projection,
-                            TraceSource {
-                                waveform_index,
-                                source_waveform_name: &waveform.name,
-                                base_name: &name,
-                                source_unit: analysis.display_unit(waveform).as_deref(),
-                                signal_color,
-                                palette_slot: slot,
-                                kind,
-                                source_x: &waveform.x,
-                                source_y: y,
-                                visible: shown,
-                            },
-                        );
-                    }
+                    let imaginary = tokens.color.traces[(slot + 1) % tokens.color.traces.len()];
+                    append_complex_parts(
+                        &mut traces,
+                        derived,
+                        &projection,
+                        analysis,
+                        waveform_index,
+                        [(color, palette_slot), (imaginary, Some(slot + 1))],
+                    );
                     continue;
                 }
                 if is_phase
@@ -852,8 +908,11 @@ pub fn build_models<A: AsRef<AnalysisResult<RetainedTrace>>, R: AsRef<Simulation
         // run owns weight (applied at draw time).
         let mut overlaid_run_count = 0usize;
         let mut rejected_overlay_count = 0usize;
-        for overlay_run in overlay_runs {
-            let overlay_run = (*overlay_run).as_ref();
+        let whole = overlay_runs
+            .iter()
+            .map(|run| (*run).as_ref())
+            .filter(|run| overlaid.is_none_or(|laid| laid.whole.contains(&run.dataset_id)));
+        for overlay_run in whole {
             // The overlay run's counterpart of each analysis a curve reads:
             // the host's, and with a family every member's. A member the
             // overlay run did not solve draws no overlay curve.
@@ -880,11 +939,6 @@ pub fn build_models<A: AsRef<AnalysisResult<RetainedTrace>>, R: AsRef<Simulation
             }) else {
                 continue;
             };
-            let coordinates_differ =
-                |own: &AnalysisResult<RetainedTrace>, overlay: &AnalysisResult<RetainedTrace>| {
-                    (own.imported_coordinate().is_some() || overlay.imported_coordinate().is_some())
-                        && own.waveform_coordinate_unit() != overlay.waveform_coordinate_unit()
-                };
             if overlay_signals.iter().any(|signal| {
                 counterpart(signal.0).is_some_and(|overlay| {
                     run.analyses
@@ -1054,6 +1108,7 @@ pub fn build_models<A: AsRef<AnalysisResult<RetainedTrace>>, R: AsRef<Simulation
                     visible: *signal_visible,
                     run_id: overlay_run.id,
                     overlay: true,
+                    picked: None,
                     presentation_key: *presentation_key,
                     family_group_ordinal: *family_group_ordinal,
                     family_style: *family_style,
@@ -1071,6 +1126,13 @@ pub fn build_models<A: AsRef<AnalysisResult<RetainedTrace>>, R: AsRef<Simulation
                 overlaid_run_count += 1;
             }
         }
+        rejected_overlay_count += picks.draw_on(
+            (analysis_index, analysis),
+            &mut traces,
+            derived,
+            &projection,
+            (ac, displays_cartesian_complex),
+        );
 
         if let Some(lanes) = event_lanes.as_deref() {
             history_lane_traces(lanes, analysis, tokens, &mut lane_traces);

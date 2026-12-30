@@ -586,6 +586,9 @@ impl<A: AsRef<AnalysisResult<RetainedTrace>>> Readings<'_, A> {
             .overlay_runs
             .iter()
             .find(|run| run.id == curve.run_id)?;
+        if let Some(picked) = &curve.picked {
+            return overlay_run.analyses.get(picked.analysis).map(AsRef::as_ref);
+        }
         counterpart(self.run, own, overlay_run)
             .ok()
             .map(AsRef::as_ref)
@@ -705,6 +708,7 @@ impl<A: AsRef<AnalysisResult<RetainedTrace>>> Readings<'_, A> {
             visible: base.visible,
             run_id: base.run_id,
             overlay: base.overlay,
+            picked: base.picked.clone(),
             presentation_key: base.presentation_key,
             family_group_ordinal: base.family_group_ordinal,
             family_style: base.family_style,

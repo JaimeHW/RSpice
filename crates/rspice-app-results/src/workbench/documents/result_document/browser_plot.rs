@@ -55,13 +55,22 @@ pub(crate) fn plotted_signal_color(
     waveform_index: usize,
     stored: &str,
 ) -> egui::Color32 {
+    // A signal of another run drawn by itself is a curve of the shown run's
+    // strip.
+    let drawn = |trace: &&rspice_results_ui::waves::StripTrace, of: AnalysisPresentationKey| {
+        let analysis_of = match &trace.picked {
+            Some(picked) => picked.key.analysis(),
+            None if trace.overlay => return false,
+            None => of,
+        };
+        analysis_of == analysis && trace.waveform_index == waveform_index
+    };
     models
-        .and_then(|models| models.iter().find(|model| model.analysis_key == analysis))
-        .and_then(|model| {
-            model
-                .traces
-                .iter()
-                .find(|trace| !trace.overlay && trace.waveform_index == waveform_index)
+        .into_iter()
+        .flatten()
+        .find_map(|model| {
+            let mut traces = model.traces.iter();
+            traces.find(|trace| drawn(trace, model.analysis_key))
         })
         .map_or_else(
             || {
@@ -128,6 +137,18 @@ pub fn plot_alone(state: &mut ResultsParts<'_>, key: &SourceWaveformPresentation
         .unwrap_or_default();
     others.dedup();
     set_result_quantities_ticked(state, others.iter(), false);
+    let picked: Vec<SourceWaveformPresentationKey> = last_strip_models(state)
+        .and_then(|models| models.iter().find(|model| model.analysis_key == analysis))
+        .into_iter()
+        .flat_map(|model| &model.traces)
+        .filter_map(|trace| trace.picked.as_ref())
+        .filter(|picked| picked.key.source_name() != key.source_name())
+        .map(|picked| picked.key.clone())
+        .collect();
+    for other in &picked {
+        let simulation = &mut state.model.simulation;
+        simulation.plot_signal_of_another_run(other, false);
+    }
     state
         .results
         .reconcile_expression_projection(&state.model.simulation);
@@ -466,8 +487,60 @@ fn event_row_nets(
     Some(bus.members.iter().map(|net| format!("D({net})")).collect())
 }
 
-/// The active run's analysis and waveform that a signal of another run
-/// overlays: the strip draws a run over the curves of the same name.
+/// For each analysis of a run, in order, the analysis of the active run whose
+/// strip draws its signals.
+pub(super) type StripHosts = std::sync::Arc<[Option<usize>]>;
+
+/// The analysis of the active run whose strip draws a signal of the analysis
+/// at `(run, analysis)`, another run's. `None` when it has none of that kind.
+/// Worked out once for each pair of runs, as each row of the browser asks.
+fn strip_host(state: &ResultsParts<'_>, (run, analysis): (usize, usize)) -> Option<usize> {
+    let simulation = &state.model.simulation;
+    let shown = simulation.active_run()?;
+    let other = simulation.retained.runs.get(run)?;
+    let hosts = state.results.strip_hosts.get_or_insert_with(
+        simulation,
+        (shown.dataset_id, other.dataset_id),
+        || rspice_results_ui::waves::strip_hosts(shown, other).into(),
+    );
+    hosts.get(analysis).copied().flatten()
+}
+
+/// The signals of other runs drawn by themselves on the active run's strips.
+pub(crate) fn picked_signals(
+    state: &crate::state::SimulationState,
+) -> Vec<&SourceWaveformPresentationKey> {
+    let signals = &state.view.overlaid_signals;
+    let Some(shown) = state.active_run().filter(|_| !signals.is_empty()) else {
+        return Vec::new();
+    };
+    let mut picked = Vec::new();
+    for run in &state.retained.runs {
+        let Some(of_run) = signals
+            .of_run(run.dataset_id)
+            .filter(|_| run.dataset_id != shown.dataset_id)
+        else {
+            continue;
+        };
+        let hosts = rspice_results_ui::waves::strip_hosts(shown, run);
+        let drawn: Vec<_> = run
+            .analyses
+            .iter()
+            .zip(hosts)
+            .filter(|(_, host)| host.is_some())
+            .map(|(analysis, _)| AnalysisPresentationKey::new(run.dataset_id, analysis))
+            .collect();
+        picked.extend(
+            of_run
+                .iter()
+                .filter(|signal| drawn.contains(&signal.analysis())),
+        );
+    }
+    picked
+}
+
+/// The active run's analysis and waveform that a signal of another run is
+/// drawn over while its whole run is overlaid.
 fn active_counterpart(
     state: &ResultsParts<'_>,
     key: &SourceWaveformPresentationKey,
@@ -505,10 +578,11 @@ fn active_counterpart(
 }
 
 /// A signal of the active run is ticked while it is on the plot; one of
-/// another run while the strip overlays it.
+/// another run while the strip draws it, by itself or with its whole run.
 fn result_signal_ticked(state: &ResultsParts<'_>, key: &SourceWaveformPresentationKey) -> bool {
     let simulation = &state.model.simulation;
-    let Some((run_index, _, _, waveform)) = key.resolve(&simulation.retained.runs) else {
+    let Some((run_index, analysis_index, _, waveform)) = key.resolve(&simulation.retained.runs)
+    else {
         return false;
     };
     if simulation.active_run_index() == Some(run_index) {
@@ -520,33 +594,35 @@ fn result_signal_ticked(state: &ResultsParts<'_>, key: &SourceWaveformPresentati
             waveform.visible,
         );
     }
-    simulation.is_dataset_overlaid(simulation.retained.runs[run_index].dataset_id)
-        && active_counterpart(state, key).is_some_and(|(.., key, name, default)| {
-            waveform_plotted(state.model, state.results, &key, &name, default)
-        })
+    simulation.view.overlaid_signals.contains(key)
+        && strip_host(state, (run_index, analysis_index)).is_some()
+        || simulation.is_dataset_overlaid(key.analysis().dataset_id())
+            && active_counterpart(state, key).is_some_and(|(.., key, name, default)| {
+                waveform_plotted(state.model, state.results, &key, &name, default)
+            })
 }
 
-/// Why a signal of another run cannot go on the plot: the strip overlays
-/// it over the active run's curve of its name, which there is none of.
-const NO_COUNTERPART: &str = "The active result has no curve of this name to overlay.";
+/// Why a signal of another run cannot go on the plot: the run shown has no
+/// analysis of its kind, whose strip would draw it.
+const NO_STRIP: &str =
+    "The run shown has no analysis of this kind, so there is no plot to draw the signal on.";
 
-/// Why ticking `key` would plot nothing, known before it is ticked: it is
-/// a signal of another run that the active run has no curve of.
+/// Why ticking `key` would plot nothing, known before it is ticked.
 pub(crate) fn overlay_refusal(
     state: &ResultsParts<'_>,
     key: &SourceWaveformPresentationKey,
 ) -> Option<&'static str> {
     let simulation = &state.model.simulation;
-    let (run_index, ..) = key.resolve(&simulation.retained.runs)?;
+    let (run_index, analysis_index, ..) = key.resolve(&simulation.retained.runs)?;
     (simulation.active_run_index().is_some()
         && simulation.active_run_index() != Some(run_index)
-        && active_counterpart(state, key).is_none())
-    .then_some(NO_COUNTERPART)
+        && strip_host(state, (run_index, analysis_index)).is_none())
+    .then_some(NO_STRIP)
 }
 
 /// Put a signal on the plot or take it off, at once. A signal of another run
-/// goes on over the active run's curve of its name, and comes off with its
-/// run: the strip overlays whole runs.
+/// goes on by itself, over the active run's curve of its name when it has
+/// one, and comes off by itself.
 pub(crate) fn set_result_signal_plotted(
     state: &mut ResultsParts<'_>,
     key: &SourceWaveformPresentationKey,
@@ -604,26 +680,56 @@ fn set_found_signal_plotted(
         }
         return;
     }
-    let dataset = state.model.simulation.retained.runs[run_index].dataset_id;
-    let overlaid = state.model.simulation.is_dataset_overlaid(dataset);
-    if !plotted {
-        if overlaid {
-            state.model.simulation.toggle_dataset_overlay(dataset);
-        }
+    if result_signal_ticked(state, key) == plotted {
         return;
     }
-    let Some((analysis, waveform, counterpart, name, default)) = active_counterpart(state, key)
-    else {
-        state.workbench.prompt_warning(NO_COUNTERPART);
+    if !plotted {
+        take_off_another_run(state, key);
+        return;
+    }
+    let Some(host) = strip_host(state, (run_index, analysis_index)) else {
+        state.workbench.prompt_warning(NO_STRIP);
         return;
     };
-    if !overlaid {
-        state.model.simulation.toggle_dataset_overlay(dataset);
+    let simulation = &mut state.model.simulation;
+    simulation.plot_signal_of_another_run(key, true);
+    let strip = simulation.active_run().and_then(|run| {
+        Some(AnalysisPresentationKey::new(
+            run.dataset_id,
+            run.analyses.get(host)?,
+        ))
+    });
+    if let Some(strip) = strip {
+        reveal_strip(state, strip);
     }
-    if !waveform_plotted(state.model, state.results, &counterpart, &name, default) {
-        super::toggle_visibility(state, analysis, waveform);
+}
+
+/// Take `key`, a signal of another run, off the plot. A run overlaid whole
+/// leaves its other curves there, each now drawn by itself.
+pub(super) fn take_off_another_run(
+    state: &mut ResultsParts<'_>,
+    key: &SourceWaveformPresentationKey,
+) {
+    let dataset = key.analysis().dataset_id();
+    if state.model.simulation.is_dataset_overlaid(dataset) {
+        let drawn = crate::workbench::commands::result_navigation::ticked_result_quantities(
+            state.model,
+            state.results,
+        );
+        let simulation = &mut state.model.simulation;
+        for signal in drawn {
+            if let ResultBrowserSelectionKey::Waveform(signal) = signal
+                && signal.analysis().dataset_id() == dataset
+            {
+                simulation.plot_signal_of_another_run(&signal, true);
+            }
+        }
+        simulation.toggle_dataset_overlay(dataset);
     }
-    reveal_strip(state, counterpart.analysis());
+    state
+        .model
+        .simulation
+        .plot_signal_of_another_run(key, false);
 }
 
 /// A strip closed or crowded out by another's maximizing comes back for a

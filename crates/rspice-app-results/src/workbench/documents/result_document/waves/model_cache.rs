@@ -130,13 +130,17 @@ fn built_models(
         .collect();
     let session = &mut results.session;
     let strips = &session.strip_layouts;
-    let overlaid = simulation.overlaid_dataset_ids();
+    let whole = simulation.overlaid_dataset_ids();
+    let overlaid = rspice_results_ui::waves::Overlaid {
+        whole: &whole,
+        signals: &simulation.view.overlaid_signals,
+    };
     let revision = simulation.retained.runs.revision();
     results.models.get_or_build(
         ModelCacheInput {
             view: ModelsView::drawn(session),
             shown_run: simulation.view.shown.run(),
-            overlay_dataset_ids: &overlaid,
+            overlaid,
             viewer: session.viewer,
             projection: ProjectionOptions {
                 phase_continuous: session.presented_phase_continuous(),
@@ -171,8 +175,9 @@ fn built_models(
                 runs.iter().map(AsRef::as_ref).collect();
             let validity = &results.retained_evidence_validity;
             let checks = &results.evidence_checks;
-            let mut built = rspice_results_ui::waves::build_models(
+            let mut built = rspice_results_ui::waves::build_models_over(
                 &display_runs,
+                Some(overlaid),
                 derived,
                 t,
                 projection,

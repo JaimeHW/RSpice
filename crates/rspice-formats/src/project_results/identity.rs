@@ -32,6 +32,8 @@ pub struct ProjectResultsIdentity<'a> {
     active_dataset_id: Option<DatasetId>,
     active_analysis_sequence: Option<u64>,
     overlay_dataset_ids: &'a [DatasetId],
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    overlaid_signals: &'a [SourceWaveformPresentationKey],
     executed_deck_texts: Vec<ContentDigest>,
     executed_decks: &'a [ProjectExecutedDeck],
 }
@@ -92,6 +94,7 @@ impl ProjectSimulationResultsData {
             active_dataset_id: self.active_dataset_id,
             active_analysis_sequence: self.active_analysis_sequence,
             overlay_dataset_ids: &self.overlay_dataset_ids,
+            overlaid_signals: &self.overlaid_signals,
             executed_deck_texts: self
                 .executed_decks
                 .texts

@@ -15,7 +15,9 @@ reader's place.
 ## Entry points
 
 - For waveform plots, tables and readouts, [`waves::build_models`](src/waves/projection.rs)
-  produces `StripModel` values for the selected runs. Reuse
+  produces `StripModel` values for the selected runs, and
+  `waves::build_models_over` where some of them lay only chosen signals
+  over the first. Reuse
   [`ModelsCache`](src/waves/cache.rs) across frames and invalidate it
   when the source changes. See the
   [workspace integration](../rspice-app-results/src/workbench/documents/result_document/waves/model_cache.rs).

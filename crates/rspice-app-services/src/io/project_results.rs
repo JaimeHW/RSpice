@@ -50,6 +50,7 @@ fn with_runs(state: &SimulationState, runs: Vec<ProjectSimulationRun>) -> Projec
         active_dataset_id: state.reader_run().map(|run| run.dataset_id),
         active_analysis_sequence: state.reader_analysis().map(|analysis| analysis.id),
         overlay_dataset_ids: state.view.overlay_dataset_ids.clone(),
+        overlaid_signals: state.view.overlaid_signals.listed(),
         executed_decks: ProjectExecutedDecks::from_archive(
             &state.retained.executed_decks,
             state
@@ -151,7 +152,10 @@ pub fn restore_simulation_results(
         data.active_run_stable_id,
         data.active_dataset_id,
         data.active_analysis_sequence,
-        data.overlay_dataset_ids,
+        (
+            data.overlay_dataset_ids,
+            data.overlaid_signals.into_iter().collect(),
+        ),
     );
     // After the history, because restoring it drops whatever decks and
     // records this session was holding for a different project.

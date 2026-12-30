@@ -80,6 +80,20 @@ impl SourceSampleSelection {
         active_plan.project_overlay(&manifest).map(Some)
     }
 
+    /// These rows, grouped as the family policy groups those of another run's
+    /// analysis: what a signal of it is drawn with over this one. An error
+    /// where [`Self::overlay_render_plan`] gives one.
+    pub fn over(
+        &self,
+        analysis_type: AnalysisType,
+        metadata: Option<&AnalysisResultFamilyMetadata>,
+    ) -> Result<Self, String> {
+        Ok(Self {
+            family_render_plan: self.overlay_render_plan(analysis_type, metadata)?,
+            ..self.clone()
+        })
+    }
+
     pub fn fingerprint(&self) -> u64 {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         self.dataset_id.hash(&mut hasher);

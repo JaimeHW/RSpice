@@ -30,6 +30,7 @@ pub struct RestoredProjectSimulationResults<A> {
     pub active_dataset_id: Option<DatasetId>,
     pub active_analysis_sequence: Option<u64>,
     pub overlay_dataset_ids: Vec<DatasetId>,
+    pub overlaid_signals: Vec<SourceWaveformPresentationKey>,
     pub executed_decks: rspice_results::executed_deck::ExecutedDeckArchive,
     pub imported_transient_checkpoints:
         rspice_results::transient_checkpoint::TransientCheckpointLibrary,
@@ -155,6 +156,7 @@ impl ProjectSimulationResults {
             active_dataset_id: data.active_dataset_id,
             active_analysis_sequence: data.active_analysis_sequence,
             overlay_dataset_ids: data.overlay_dataset_ids,
+            overlaid_signals: data.overlaid_signals,
             executed_decks,
             imported_transient_checkpoints: data.imported_transient_checkpoints,
         })

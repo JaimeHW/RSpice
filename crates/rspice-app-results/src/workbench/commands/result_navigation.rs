@@ -20,8 +20,8 @@ use rspice_results_ui::selection::ResultBrowserSelectionKey;
 use std::collections::HashSet;
 
 /// What the browser's ticks say: every curve the strips draw, the active
-/// run's and those of the runs overlaid on them, and the quantities ticked
-/// that have no curve.
+/// run's, those of the runs overlaid on them and the single signals of other
+/// runs, and the quantities ticked that have no curve.
 pub(crate) fn ticked_result_quantities(
     model: &Model,
     results: &crate::workbench::documents::result_document::ResultsState,
@@ -31,6 +31,12 @@ pub(crate) fn ticked_result_quantities(
     let Some(active) = simulation.active_run() else {
         return ticked;
     };
+    ticked.extend(
+        crate::workbench::documents::result_document::browser_plot::picked_signals(simulation)
+            .into_iter()
+            .cloned()
+            .map(ResultBrowserSelectionKey::Waveform),
+    );
     let revision = simulation.retained.runs.revision();
     let indices = &results.session.signal_indices;
     let overlaid = simulation

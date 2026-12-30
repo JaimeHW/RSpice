@@ -39,6 +39,7 @@ impl OffscreenResults {
         results.results.evaluates_in_place = true;
         // A sheet laid over others is read alone: each run is its own.
         model.simulation.view.overlay_dataset_ids.clear();
+        model.simulation.view.overlaid_signals = Default::default();
         model.simulation.view.overlay_previous = 0;
         Self {
             model,

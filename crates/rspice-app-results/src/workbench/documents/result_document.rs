@@ -2202,6 +2202,9 @@ pub struct ResultsState {
     pub marked_failure_run: Option<u64>,
     /// Merged event order for the analysis the EVENTS sheet last drew.
     pub(super) event_order_cache: Option<EventOrderCache>,
+    /// Where the strips of a run draw the signals of another, for each pair
+    /// of runs asked about; see [`browser_plot::strip_hosts_of`].
+    strip_hosts: RetainedMemo<(DatasetId, DatasetId), browser_plot::StripHosts>,
     /// Source-aware retained-evidence verdict per analysis; see
     /// [`retained_evidence_is_valid`].
     retained_evidence_validity:

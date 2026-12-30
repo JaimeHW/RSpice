@@ -45,10 +45,10 @@ pub mod xy;
 pub use policy::{ReadoutPolicy, cursor_interpolation};
 mod units;
 pub use projection::{
-    AcDisplay, ComplexSource, FamilyMembers, FoldedAnalyses, PointFamily, ProjectionOptions,
-    Retick, SignalLookup, StripProjection, build_models, drawn_projection, families_of,
-    family_color, family_of, folded_analyses, member_name, member_title, project_strips, retick,
-    set_projection,
+    AcDisplay, ComplexSource, FamilyMembers, FoldedAnalyses, Overlaid, Picked, PointFamily,
+    ProjectionOptions, Retick, SignalLookup, StripProjection, build_models, build_models_over,
+    drawn_projection, families_of, family_color, family_of, folded_analyses, member_name,
+    member_title, project_strips, retick, set_projection, strip_hosts,
 };
 pub use rspice_ui_kit::plot::format::unit_carries_its_decade;
 use units::signal_unit;
@@ -169,6 +169,9 @@ pub struct StripTrace {
     /// Overlay traces come from a non-active run: same signal hue, reduced
     /// weight, visibility slaved to the active run's matching signal.
     pub overlay: bool,
+    /// The signal of another run the curve draws by itself, when it is one:
+    /// drawn whether or not the active run has a matching signal.
+    pub picked: Option<Arc<Picked>>,
     /// Stable family-group identity mixed into all derived/cache keys.
     pub presentation_key: u64,
     pub family_group_ordinal: Option<usize>,
@@ -204,6 +207,7 @@ impl StripTrace {
             visible: true,
             run_id,
             overlay: false,
+            picked: None,
             // Its evaluation's key, so a reading cached for one evaluation
             // is never served for the next.
             presentation_key: expression.cache_key.value(),

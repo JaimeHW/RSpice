@@ -90,7 +90,7 @@ fn every_persisted_result_input_invalidates_the_snapshot_and_matches_fresh_captu
         .retained
         .executed_decks
         .retain(deck("original deck"));
-    let edits: [fn(&mut SimulationState); 12] = [
+    let edits: [fn(&mut SimulationState); 13] = [
         |state| state.retained.next_run_id = 7,
         |state| state.retained.retained_dataset_limit = Some(3),
         |state| state.retained.disk_per_run_bytes = Some(3 << 20),
@@ -101,6 +101,17 @@ fn every_persisted_result_input_invalidates_the_snapshot_and_matches_fresh_captu
                 .view
                 .overlay_dataset_ids
                 .push(state.retained.runs[1].dataset_id)
+        },
+        |state| {
+            let run = &state.retained.runs[1];
+            let analysis = rspice_results::result_presentation::AnalysisPresentationKey::new(
+                run.dataset_id,
+                &run.analyses[0],
+            );
+            let signal = rspice_results::result_presentation::SourceWaveformPresentationKey::new(
+                analysis, "V(out)",
+            );
+            state.plot_signal_of_another_run(&signal, true);
         },
         |state| {
             state.retained.runs[0].analyses[0]

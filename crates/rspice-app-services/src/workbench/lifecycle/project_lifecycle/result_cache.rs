@@ -60,6 +60,7 @@ struct ResultKey {
     /// The run and analysis the reader shows.
     shown: (Option<rspice_vocabulary::product::RunId>, Option<usize>),
     overlay_dataset_ids: Vec<DatasetId>,
+    overlaid_signals: rspice_vocabulary::source_revision::SourceRevision,
 }
 
 impl ResultKey {
@@ -77,6 +78,7 @@ impl ResultKey {
                 .shown
                 .of_the_reader(state.view.active_analysis_idx),
             overlay_dataset_ids: state.view.overlay_dataset_ids.clone(),
+            overlaid_signals: state.view.overlaid_signals.revision(),
         }
     }
 
@@ -121,6 +123,7 @@ impl ResultKey {
                     shown,
                     active_analysis_idx,
                     overlay_dataset_ids,
+                    overlaid_signals,
                     // Runtime: the reader's overlay setting for the session.
                     overlay_previous: _,
                     waveforms: _,
@@ -172,6 +175,7 @@ impl ResultKey {
             && self.disk_per_run_bytes == *disk_per_run_bytes
             && self.shown == shown.of_the_reader(*active_analysis_idx)
             && self.overlay_dataset_ids == *overlay_dataset_ids
+            && self.overlaid_signals == overlaid_signals.revision()
     }
 }
 

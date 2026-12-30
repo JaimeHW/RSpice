@@ -24,6 +24,7 @@ use rspice_results::provenance::{
     AnalysisResultSourceDomain, AnalysisResultSweptValue, AnalysisResultTransientState,
 };
 use rspice_results::result_digest::ResultDigestEncoding;
+use rspice_results::result_presentation::SourceWaveformPresentationKey;
 use rspice_results::run::{ExecutionTarget, RunRetention, SimulationRun, SimulationRunLifecycle};
 use rspice_results::run_receipt::{
     PreparedModelSourceIdentity, PreparedRunReceipt, PreparedRunTaskReceipt,
@@ -125,6 +126,9 @@ pub struct ProjectSimulationResultsData {
     /// Stable v2 dataset overlay identities.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub overlay_dataset_ids: Vec<DatasetId>,
+    /// The single signals of other runs drawn over the active one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub overlaid_signals: Vec<SourceWaveformPresentationKey>,
     /// The exact deck each retained run's engine read, per point.
     #[serde(default, skip_serializing_if = "ProjectExecutedDecks::is_empty")]
     pub executed_decks: ProjectExecutedDecks,
@@ -143,6 +147,7 @@ impl Default for ProjectSimulationResultsData {
             active_dataset_id: None,
             active_analysis_sequence: None,
             overlay_dataset_ids: Vec::new(),
+            overlaid_signals: Vec::new(),
             executed_decks: ProjectExecutedDecks::default(),
         }
     }
@@ -189,6 +194,7 @@ impl ProjectSimulationResultsData {
             && self.active_dataset_id.is_none()
             && self.active_analysis_sequence.is_none()
             && self.overlay_dataset_ids.is_empty()
+            && self.overlaid_signals.is_empty()
             && self.executed_decks.is_empty()
             && self.retained_dataset_limit.is_none()
             && self.disk_per_run_bytes.is_none()
@@ -326,6 +332,10 @@ impl ProjectSimulationResultsData {
             Some(*dataset) != shown
                 && runs.iter().any(|run| run.dataset_id == Some(*dataset))
                 && overlaid.insert(*dataset)
+        });
+        self.overlaid_signals.retain(|signal| {
+            let dataset = Some(signal.analysis().dataset_id());
+            runs.iter().any(|run| run.dataset_id == dataset)
         });
         let sequences = self
             .runs

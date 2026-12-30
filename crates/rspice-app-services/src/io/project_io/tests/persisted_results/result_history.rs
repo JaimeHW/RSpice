@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::state::{SensitivityResultMode, SensitivityResultRow};
+use rspice_results::result_presentation::{AnalysisPresentationKey, SourceWaveformPresentationKey};
 
 fn sensitivity_history(
     normalized: rspice_core::analysis::sensitivity::SensitivityValue<f64>,
@@ -403,6 +404,35 @@ fn project_results_restore_rejects_invalid_overlay_references() {
         .expect_err("invalid overlay references fail closed");
 
     assert!(error.contains("duplicate overlay dataset id"));
+}
+
+/// A signal of another run ticked onto the plot is there again when the
+/// project is opened, and gone once its run is.
+#[test]
+fn a_signal_of_another_run_on_the_plot_is_saved() {
+    let mut runs = [SimulationRun::new(1), SimulationRun::new(2)];
+    for run in &mut runs {
+        run.add_analysis(AnalysisResult::new(1, AnalysisType::Transient, "TRAN"));
+        seal_legacy_unattributed(run);
+    }
+    let other = AnalysisPresentationKey::new(runs[1].dataset_id, &runs[1].analyses[0]);
+    let signal = SourceWaveformPresentationKey::new(other, "V(out)");
+    let mut simulation = SimulationState::default();
+    simulation.retained.runs = runs.to_vec().into();
+    simulation.retained.next_run_id = 2;
+    simulation.place_shown_run(Some(0));
+    simulation.plot_signal_of_another_run(&signal, true);
+
+    let saved = serde_json::to_string(&crate::io::capture_simulation_results(&simulation))
+        .expect("the results are written");
+    let read = serde_json::from_str(&saved).expect("the results are read");
+    let mut reopened = crate::io::simulation_state_from_results(read).expect("they are sound");
+    assert_eq!(reopened.view.overlaid_signals.listed(), [signal]);
+
+    reopened.retained.runs.remove(1);
+    let without = crate::io::capture_simulation_results(&reopened);
+    let reopened = crate::io::simulation_state_from_results(without).expect("they are sound");
+    assert!(reopened.view.overlaid_signals.is_empty());
 }
 
 #[test]
