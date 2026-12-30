@@ -682,8 +682,10 @@ pub(crate) fn stored_findings(
     }
 }
 
-/// What the generator, the field sheet, the contract and the engine's
-/// parser say about one record, in that order.
+/// What the field sheet, the contract, the generator and the engine's
+/// parser say about one record, in that order. The generator and the parser
+/// read the whole card, and are heard only when no field is at fault: what
+/// they refuse then is that field again, in other words.
 fn record_findings(
     registry: &crate::properties::PropertyEditorSchema,
     reading: RecordReading<'_>,
@@ -691,15 +693,6 @@ fn record_findings(
     let record = reading.record;
     let spec = reading.spec;
     let mut findings = Vec::new();
-    if let Err(errors) = spec {
-        for message in errors {
-            findings.push(Finding {
-                field: None,
-                severity: Severity::Error,
-                message: message.clone(),
-            });
-        }
-    }
     if let Some(sheet) = registry.get(record.component_type()) {
         for definition in settings::editable_fields(sheet, record) {
             let text = read_field_from(record, reading.params, &definition.name);
@@ -724,6 +717,15 @@ fn record_findings(
             },
             message: finding.message.clone(),
         });
+    }
+    if let Err(errors) = spec
+        && !findings.iter().any(Finding::blocking)
+    {
+        findings.extend(errors.iter().map(|message| Finding {
+            field: None,
+            severity: Severity::Error,
+            message: message.clone(),
+        }));
     }
     // The engine's own parser has the last word on a card. What it refuses
     // that nothing above already said is stated at the field its sentence

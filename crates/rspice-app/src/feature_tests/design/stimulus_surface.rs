@@ -762,6 +762,42 @@ fn a_refused_field_is_the_one_reason_the_plot_gives() {
     }
 }
 
+/// A point list from a file, with no file chosen yet, is one problem: it is
+/// said at the field and in the curve's place, and the netlister's refusal of
+/// the same line is not a second one.
+#[test]
+fn a_file_list_without_a_file_is_one_problem() {
+    use rspice_app_state::state::stimulus_library::definition::{StimulusFamily, StimulusKind};
+
+    let mut app = seeded("bridge_cal_step");
+    let name = app
+        .state
+        .model
+        .workspace
+        .content
+        .stimulus_library
+        .new_definition(StimulusFamily::PwlFile, StimulusKind::Voltage)
+        .expect("a file list is placeable")
+        .name()
+        .to_owned();
+    app.state.design.selected_stimulus_definition = Some(name);
+    let stage = resolve(&mut app.design_cx()).expect("stage");
+    assert_eq!(stage.errors(), 1, "{:?}", stage.findings);
+    for (place, painted) in [
+        ("the centre", painted(&mut app, vec2(1130.0, 900.0))),
+        ("the panel", painted_in_panel(&mut app)),
+    ] {
+        let said = |text: &str| {
+            painted
+                .iter()
+                .filter(|(line, ..)| line.contains(text))
+                .count()
+        };
+        assert_eq!(said("No data file is chosen."), 1, "{place}: {painted:?}");
+        assert_eq!(said("no data file selected"), 0, "{place}: {painted:?}");
+    }
+}
+
 /// A pulse whose only remark is its delay states it as a note, behind a mark,
 /// and nothing about it is a warning.
 #[test]

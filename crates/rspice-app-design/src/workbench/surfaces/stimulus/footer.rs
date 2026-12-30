@@ -13,10 +13,11 @@
 //! verbatim. The sources themselves, each between its own nets, are what the
 //! inspector lists under Used by.
 //!
-//! Nothing is said here about whether the definition is sound. A refusal is
-//! shown in the specification's place, because a generator that refused wrote
-//! no text to show; everything else `source_contract` says is shown at the
-//! field it is about, which is where the reader who can act on it is looking.
+//! Nothing is said here about whether the definition is sound. A refusal of
+//! the whole line is shown in the specification's place, because a generator
+//! that refused wrote no text to show; where a field is at fault the place
+//! stays empty, for the reason is shown at the field, which is where the
+//! reader who can act on it is looking.
 //! The identity band's error chip states how many findings the deck would
 //! refuse.
 //!
@@ -70,6 +71,8 @@ pub(super) fn show(
     let refusals;
     let spec = match stage.spec.as_ref() {
         Ok(text) => Ok(text.as_str()),
+        // The field at fault says why there is no line.
+        Err(_) if stage.findings.iter().all(|finding| finding.field.is_some()) => return,
         Err(errors) => {
             refusals = errors.join("; ");
             Err(refusals.as_str())

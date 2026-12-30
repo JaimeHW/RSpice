@@ -996,7 +996,7 @@ fn pwl_file_findings(fields: &SourceFields<'_>, findings: &mut Vec<SourceContrac
     if fields.text("file").is_none() {
         findings.push(SourceContractFinding::refusal(
             "file",
-            "A file-backed PWL source has no waveform until a data file is selected.",
+            "No data file is chosen.",
         ));
     }
     match fields.number("tscale") {
