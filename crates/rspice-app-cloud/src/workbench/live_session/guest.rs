@@ -269,15 +269,14 @@ impl GuestsProject {
                     // no news.
                     let news = self.run.as_ref().is_some_and(|run| !run.is_over());
                     let why = match &state {
-                        RunState::Failed { reason } => Some((
-                            "The run failed",
-                            format!("The run on {host}\u{2019}s computer failed: {reason}"),
-                        )),
+                        RunState::Failed { reason } => {
+                            Some((format!("{host}\u{2019}s run failed"), reason.clone()))
+                        }
                         RunState::NotStarted { reason } => {
                             let why = reason.clone().unwrap_or_else(|| {
                                 format!("RSpice on {host}\u{2019}s computer did not start it.")
                             });
-                            Some(("The run did not start", why))
+                            Some((format!("{host}\u{2019}s run did not start"), why))
                         }
                         _ => None,
                     };
@@ -566,7 +565,7 @@ pub(crate) fn hosts_results(state: &State) -> Vec<HostsResult> {
 
 /// Say in the Console why the host's run did not finish, and in a notice too
 /// when it is `news`. The line it is said on.
-fn say_why(model: &mut Model, title: &str, why: String, news: bool) -> u64 {
+fn say_why(model: &mut Model, title: String, why: String, news: bool) -> u64 {
     if news {
         model.report_warning(title, why);
         return model.log_buffer.revision() - 1;
