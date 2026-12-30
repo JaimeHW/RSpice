@@ -33,29 +33,33 @@ pub(super) struct RetainedFolds {
 impl RetainedFolds {
     fn of(state: &ResultsParts<'_>) -> Self {
         let runs = &state.model.simulation.retained.runs;
-        let analyses = || {
-            runs.iter()
-                .flat_map(|run| run.analyses.iter().map(move |analysis| (run, analysis)))
-        };
-        let producers: Vec<_> = analyses()
-            .map(|(run, analysis)| AnalysisPresentationKey::new(run.dataset_id, analysis))
+        let folds: Vec<_> = runs
+            .iter()
+            .map(|run| folded_analyses(&run.analyses))
             .collect();
+        let mut producers = Vec::new();
+        let mut producer_names = vec!["All analyses".to_owned()];
+        for (run, folds) in runs.iter().zip(&folds) {
+            for (index, analysis) in run.analyses.iter().enumerate() {
+                producers.push(AnalysisPresentationKey::new(run.dataset_id, analysis));
+                let member = folds
+                    .family_of(index)
+                    .and_then(|_| member_name(run, analysis));
+                let name = member.map_or_else(
+                    || analysis_names(run, analysis).1,
+                    |member| whole_name(analysis, &member),
+                );
+                producer_names.push(format!("{} \u{b7} {name}", run.name()));
+            }
+        }
         // The count rides as the first entry's detail, which gives way
         // before its words do in a narrow dock.
         let mut producer_details = vec![String::new(); producers.len() + 1];
         producer_details[0] = producers.len().to_string();
         Self {
-            runs: runs
-                .iter()
-                .map(|run| folded_analyses(&run.analyses))
-                .collect(),
-            producer_names: std::iter::once("All analyses".to_owned())
-                .chain(
-                    analyses()
-                        .map(|(run, analysis)| format!("{} \u{b7} {}", run.name(), analysis.label)),
-                )
-                .collect(),
+            runs: folds,
             producers,
+            producer_names,
             producer_details,
         }
     }
@@ -313,12 +317,7 @@ pub(super) fn names(
     let Some(member) = member else {
         return analysis_names(run, analysis);
     };
-    let spoken = analysis_label(analysis);
-    let spoken = if analysis.family_member().is_some() {
-        spoken
-    } else {
-        format!("{spoken} \u{b7} {member}")
-    };
+    let spoken = whole_name(analysis, member);
     let kind = analysis.kind_display_name();
     let own = analysis
         .family_member()
@@ -341,6 +340,16 @@ pub(super) fn names(
         (false, _) => own.to_owned(),
     };
     (label, spoken)
+}
+
+/// The whole name of `analysis`, solved at `member` of a family.
+fn whole_name(analysis: &AnalysisResult, member: &str) -> String {
+    let label = analysis_label(analysis);
+    if analysis.family_member().is_some() {
+        label
+    } else {
+        format!("{label} \u{b7} {member}")
+    }
 }
 
 fn family_id(dataset: DatasetId, family: &str) -> egui::Id {
