@@ -396,7 +396,7 @@ impl SortKey {
     }
 
     /// The order of two keys in a column running `direction`.
-    pub(super) fn order(&self, other: &Self, direction: SortDirection) -> Ordering {
+    pub fn order(&self, other: &Self, direction: SortDirection) -> Ordering {
         let missing = |key: &Self| match key {
             Self::Missing => true,
             Self::Number(value) => value.is_nan(),

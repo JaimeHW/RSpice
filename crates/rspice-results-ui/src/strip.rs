@@ -225,6 +225,8 @@ pub enum LegendGlyph {
     Ring,
     /// A filled dot, for points drawn as dots.
     Dot,
+    /// A faint block, for a stretch shaded about a curve.
+    Band,
 }
 
 /// The swatch of a curve still being evaluated, centred on `center`: the
@@ -261,6 +263,13 @@ impl LegendGlyph {
             }
             Self::Dot => {
                 painter.circle_filled(center, 3.5, color);
+            }
+            Self::Band => {
+                painter.rect_filled(
+                    Rect::from_center_size(center, vec2(14.0, 8.0)),
+                    1.0,
+                    color.gamma_multiply(0.4),
+                );
             }
         }
     }

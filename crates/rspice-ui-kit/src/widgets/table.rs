@@ -1433,6 +1433,8 @@ pub struct DataTable<'a> {
     from_the_top: bool,
     /// The revision of the rows' contents, when the page keeps one.
     revision: Option<u64>,
+    /// The page puts the rows in the order its state's sort asks for.
+    ordered: bool,
     /// What follows the table draws a rule along its bottom edge.
     ends_on_rule: bool,
     /// The table drawn above this one this frame, whose columns this one
@@ -1886,6 +1888,7 @@ impl<'a> DataTable<'a> {
             reveal: false,
             from_the_top: false,
             revision: None,
+            ordered: false,
             ends_on_rule: false,
             continues: None,
             copy: false,
@@ -2223,6 +2226,16 @@ impl<'a> DataTable<'a> {
         self
     }
 
+    /// The page puts its rows in the order the state's sort asks for: the
+    /// heads show the sort and a press on one changes it, and the rows are
+    /// drawn as they are given. For rows a sort of the whole table would
+    /// part, such as a line and the lines it unfolds to, and for a table too
+    /// long to read every row of.
+    pub fn ordered(mut self) -> Self {
+        self.ordered = true;
+        self
+    }
+
     pub fn show(
         mut self,
         ui: &mut Ui,
@@ -2434,6 +2447,9 @@ impl<'a> DataTable<'a> {
             });
         let no_folds = BTreeSet::new();
         let folded = state.as_deref().map_or(&no_folds, |state| &state.folded);
+        // What the heads show, and what the table itself orders its rows by.
+        let shown_sort = sort;
+        let sort = sort.filter(|_| !self.ordered);
         let reads_cells = filter.is_some() || sort.is_some();
         let arrangement_key = (!reads_cells || self.revision.is_some()).then(|| {
             arrangement_key(
@@ -3167,7 +3183,7 @@ impl<'a> DataTable<'a> {
                     band_height: band_h,
                     view,
                     geometry: &geometry,
-                    sort,
+                    sort: shown_sort,
                     sortable: state.is_some(),
                     editor: head_editor.as_mut(),
                 },
