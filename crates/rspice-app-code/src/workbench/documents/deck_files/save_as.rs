@@ -687,7 +687,7 @@ pub(super) fn stage_and_publish(
     cancel: &Cancel,
 ) -> Result<(), JobError> {
     stage_and_publish_with(outputs, messages, cancel, |temp, target| {
-        std::fs::rename(temp, target)
+        source_file::replace(temp, target)
     })
 }
 
@@ -701,7 +701,7 @@ fn stage_and_publish_with(
     let changed =
         |name: &str| messages.format(MessageId::NetlistSaveAsChangedOnDisk, &[("name", name)]);
     // Each staged file and backup is held open, locked, until it is renamed
-    // over its destination or removed ([`staging::create`]).
+    // over its destination or removed ([`source_file::create`]).
     let mut staged = Vec::new();
     let mut published = Vec::new();
     let result = (|| -> Result<(), JobError> {
@@ -735,9 +735,9 @@ fn stage_and_publish_with(
                     &[("path", &path_text(parent)), ("error", &error.to_string())],
                 )
             })?;
-            staging::clear_leftovers(path);
-            let (temp, mut writer) =
-                staging::create(path, staging::Purpose::Saving).map_err(|(temp, error)| {
+            source_file::clear_leftovers(path);
+            let (temp, mut writer) = source_file::create(path, source_file::Purpose::Saving)
+                .map_err(|(temp, error)| {
                     messages.format(
                         MessageId::NetlistSaveNotStaged,
                         &[
@@ -774,8 +774,9 @@ fn stage_and_publish_with(
                 )
             };
             let backup = if baseline.is_some() {
-                let (backup, mut output) = staging::create(path, staging::Purpose::BeforeSaveAs)
-                    .map_err(|(_, error)| no_backup(&error))?;
+                let (backup, mut output) =
+                    source_file::create(path, source_file::Purpose::BeforeSaveAs)
+                        .map_err(|(_, error)| no_backup(&error))?;
                 let saved = std::fs::File::open(path)
                     .and_then(|mut source| io::copy(&mut source, &mut output))
                     .and_then(|_| output.sync_all());
@@ -786,7 +787,7 @@ fn stage_and_publish_with(
                 }
                 // Read through its own handle: where locks hold, no other
                 // handle reads a locked file.
-                let copied = staging::digest(&mut output).ok();
+                let copied = source_file::digest(&mut output).ok();
                 if copied != *baseline || bytes_at(path, messages)? != *baseline {
                     drop(output);
                     let _ = std::fs::remove_file(&backup);
@@ -800,6 +801,9 @@ fn stage_and_publish_with(
                 if destination_identity(path, messages)? != *identity {
                     return Err(changed(&name).into());
                 }
+                // The staged file is let go first: open, it could not take
+                // the access list of the file it replaces.
+                drop(writer.take());
                 publish(temp, path).map_err(|error| {
                     messages
                         .format(
@@ -809,9 +813,6 @@ fn stage_and_publish_with(
                         .into()
                 })
             });
-            // Renamed over its destination or about to be removed, the
-            // staged file is let go.
-            drop(writer.take());
             if let Err(error) = replace {
                 if let Some((backup, output)) = backup {
                     drop(output);
@@ -851,14 +852,14 @@ fn stage_and_publish_with(
                 }
                 continue;
             }
-            let restore = match &backup {
-                Some((backup, _)) => std::fs::rename(backup, path),
-                None => std::fs::remove_file(path),
-            };
             let backup = backup.map(|(backup, output)| {
                 drop(output);
                 backup
             });
+            let restore = match &backup {
+                Some(backup) => source_file::replace(backup, path),
+                None => std::fs::remove_file(path),
+            };
             if let Err(error) = restore {
                 let (path, error) = (path_text(path), error.to_string());
                 let arguments = [("path", path.as_str()), ("error", error.as_str())];

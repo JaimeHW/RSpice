@@ -28,9 +28,9 @@ pub use jobs::hold_next_file_task;
 pub use writes::SaveScope;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod save_as;
-#[cfg(not(target_arch = "wasm32"))]
-mod staging;
 
+#[cfg(not(target_arch = "wasm32"))]
+use crate::io::source_file;
 use std::collections::HashSet;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -664,13 +664,13 @@ fn nothing_newer(messages: MessageCatalog, file: &OpenFile) -> String {
 }
 
 /// Read the file at `path`. What a save that is gone left beside it is
-/// cleared away from the frame ([`staging::clear_leftovers_away`]).
+/// cleared away from the frame ([`source_file::clear_leftovers_away`]).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn read_file(path: &Path, messages: MessageCatalog) -> Result<OpenFile, String> {
     if let Some(refused) = super::deck_memory::refusal_before_reading(path, messages) {
         return Err(refused);
     }
-    staging::clear_leftovers_away(path.to_owned(), reads_away());
+    source_file::clear_leftovers_away(path.to_owned(), reads_away());
     let bytes = std::fs::read(path)
         .map_err(|error| unreadable(messages, &path.display().to_string(), &error))?;
     let mut file = OpenFile::from_bytes(path.to_path_buf(), &bytes, messages)?;
@@ -915,7 +915,7 @@ pub fn check_disk(
         .all_files()
         .map(|file| file.path.as_path())
         .collect::<Vec<_>>();
-    let mut notices = staging::kept_backups(&files)
+    let mut notices = source_file::kept_backups(&files)
         .iter()
         .map(|backup| {
             messages.format(
@@ -1382,7 +1382,7 @@ fn save_file_with(
     }
 }
 
-/// Re-read `target`, where the save of `edit` writes ([`write_target`]),
+/// Re-read `target`, where the save of `edit` writes ([`source_file::write_target`]),
 /// after staging, without trusting timestamps. A new file is authorized
 /// only while its destination remains absent; a file deleted on disk since
 /// it was read is written again, as nothing there is lost.
@@ -2474,56 +2474,26 @@ fn write_edited_file(
         .encoding
         .encode(&line_ending.write(&file.text))
         .map_err(|error| not_saved(messages, &name, &error))?;
-    use std::io::Write as _;
-    // Staged beside the file the save writes, so the rename stays on one
-    // file system.
-    let target = write_target(&file.path);
-    staging::clear_leftovers(&target);
-    let (temporary, mut output) =
-        staging::create(&target, staging::Purpose::Saving).map_err(|(temporary, error)| {
-            messages.format(
-                MessageId::NetlistSaveNotStaged,
-                &[
-                    ("name", &name),
-                    ("temporary", &temporary.display().to_string()),
-                    ("error", &error.to_string()),
-                ],
-            )
-        })?;
-    let result = output
-        .write_all(&bytes)
-        .and_then(|()| output.sync_all())
-        .map_err(|error| not_saved(messages, &name, &error))
-        .and_then(|()| validate_write(file, &target, messages))
-        .map_err(jobs::JobError::from)
-        .and_then(|()| {
-            cancel.check()?;
-            std::fs::rename(&temporary, &target)
-                .map_err(|error| not_saved(messages, &name, &error).into())
-        });
-    // Its lock is held until it is renamed over the file, or removed.
-    drop(output);
-    if let Err(why) = result {
-        let _ = std::fs::remove_file(temporary);
-        return Err(why);
-    }
+    // Staged beside the file the save writes, so it takes that file's place
+    // on one file system.
+    let target = source_file::write_target(&file.path);
+    let staged = source_file::NewText::stage(&target, &bytes).map_err(|error| match error {
+        source_file::StageError::NotCreated(temporary, error) => messages.format(
+            MessageId::NetlistSaveNotStaged,
+            &[
+                ("name", &name),
+                ("temporary", &temporary.display().to_string()),
+                ("error", &error.to_string()),
+            ],
+        ),
+        source_file::StageError::NotWritten(error) => not_saved(messages, &name, &error),
+    })?;
+    validate_write(file, &target, messages)?;
+    cancel.check()?;
+    staged
+        .publish()
+        .map_err(|error| not_saved(messages, &name, &error))?;
     Ok((disk_stamp(&file.path, &file.text, &bytes), line_ending))
-}
-
-/// The file a save of `path` writes: where a symbolic link at `path` leads,
-/// so the link stays a link, as editors save through one; else `path`. A
-/// link whose file is gone leads where the file is written again.
-#[cfg(not(target_arch = "wasm32"))]
-fn write_target(path: &Path) -> PathBuf {
-    if !std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
-        return path.to_owned();
-    }
-    std::fs::canonicalize(path).unwrap_or_else(|_| match std::fs::read_link(path) {
-        Ok(target) => path
-            .parent()
-            .map_or_else(|| target.clone(), |folder| folder.join(&target)),
-        Err(_) => path.to_owned(),
-    })
 }
 
 /// Take what saving the deck's edited files came to into the open deck:

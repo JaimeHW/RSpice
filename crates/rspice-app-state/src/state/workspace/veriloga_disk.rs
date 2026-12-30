@@ -27,7 +27,7 @@ use crate::state::project_sources::{
 };
 use rspice_vocabulary::product::ContentDigest;
 
-use super::replaced_files::write_through_temporary;
+use super::replaced_files::write_file;
 
 /// How one include of a source kept in files resolved.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -557,7 +557,7 @@ pub fn write_source_files(
         return Err(refusals.join(" "));
     }
     for file in unsaved {
-        if let Err(error) = write_through_temporary(&file.path, &file.text) {
+        if let Err(error) = write_file(&file.path, &file.text) {
             refusals.push(format!(
                 "{} could not be written: {error}",
                 file.path.display()
@@ -616,7 +616,7 @@ pub fn keep_bundle_in_file(
         .next()
         .unwrap_or(root.logical_path());
     let path = free_path(folder, name);
-    write_through_temporary(&path, root.content())
+    write_file(&path, root.content())
         .map_err(|error| format!("{} could not be written: {error}", path.display()))?;
     read_bundle_from_file(bundle, &path, project_folder).inspect_err(|_| {
         let _ = std::fs::remove_file(&path);

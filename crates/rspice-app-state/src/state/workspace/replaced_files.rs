@@ -70,9 +70,9 @@ pub fn write_replaced_files(files: &[ReplacedFile], forward: bool) -> Result<(),
         ));
     }
     for (index, file) in files.iter().enumerate() {
-        if let Err(error) = write_through_temporary(&file.path, file.sides(forward).1) {
+        if let Err(error) = write_file(&file.path, file.sides(forward).1) {
             for written in &files[..index] {
-                let _ = write_through_temporary(&written.path, written.sides(forward).0);
+                let _ = write_file(&written.path, written.sides(forward).0);
             }
             return Err(format!(
                 "{} could not be written: {error}",
@@ -83,23 +83,14 @@ pub fn write_replaced_files(files: &[ReplacedFile], forward: bool) -> Result<(),
     Ok(())
 }
 
-/// Write `contents` to a file beside `path` and give it the place of `path`,
-/// so a write that stops part way leaves the file there whole.
-pub(super) fn write_through_temporary(
-    path: &Path,
-    contents: impl AsRef<[u8]>,
-) -> std::io::Result<()> {
-    if let Some(folder) = path.parent() {
-        std::fs::create_dir_all(folder)?;
-    }
-    let mut temporary = path.as_os_str().to_owned();
-    temporary.push(".rspice-saving");
-    let temporary = PathBuf::from(temporary);
-    std::fs::write(&temporary, contents)
-        .and_then(|()| std::fs::rename(&temporary, path))
-        .inspect_err(|_| {
-            let _ = std::fs::remove_file(&temporary);
-        })
+/// Write `contents` to the reader's file at `path`, which stays the file it
+/// is and is left whole by a write that stops part way.
+pub(super) fn write_file(path: &Path, contents: impl AsRef<[u8]>) -> std::io::Result<()> {
+    #[cfg(not(target_arch = "wasm32"))]
+    let write = rspice_output::source_file::write;
+    #[cfg(target_arch = "wasm32")]
+    let write = std::fs::write;
+    write(path, contents.as_ref())
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -128,13 +119,15 @@ mod tests {
             ["new amp.va", "new common.vams"],
         );
 
-        // A folder where the second file is written first keeps it from
-        // being written.
-        let blocked = at("common.vams.rspice-saving");
-        std::fs::create_dir(&blocked).unwrap();
+        // The second file is read-only, which keeps it from being written.
+        let second = at("common.vams");
+        let open = std::fs::metadata(&second).unwrap().permissions();
+        let mut closed = open.clone();
+        closed.set_readonly(true);
+        std::fs::set_permissions(&second, closed).unwrap();
         assert!(write_replaced_files(&files, true).is_err());
         assert_eq!(held(), old);
-        std::fs::remove_dir(&blocked).unwrap();
+        std::fs::set_permissions(&second, open).unwrap();
 
         write_replaced_files(&files, true).unwrap();
         assert_eq!(held(), new);

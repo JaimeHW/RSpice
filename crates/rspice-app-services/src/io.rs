@@ -14,7 +14,7 @@
 //! - `waveform_io` - Waveform export (CSV, TSV, Touchstone)
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use rspice_output::durable_file;
+pub use rspice_output::{durable_file, source_file};
 pub mod deck_bundle;
 pub mod file_exchange;
 pub mod native_window;

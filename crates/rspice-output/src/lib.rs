@@ -48,6 +48,8 @@
 // retained recovery journals beyond artifact staging. Keep that protocol opt-in.
 #[cfg(feature = "durable-file")]
 pub mod durable_file;
+#[cfg(feature = "durable-file")]
+pub mod source_file;
 
 mod early_flush;
 pub mod fault;
