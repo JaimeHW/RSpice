@@ -1642,6 +1642,18 @@ pub(super) fn run_disto(
             )?;
         }
         for product in trace.products {
+            // A quantity without an F1 response has no ratio, so what the
+            // product itself is stands beside the gap.
+            if product.has_undefined_ratio() {
+                insert_complex_waveform(
+                    &mut waveforms,
+                    format!("{} {}", trace.name, product.product.label()),
+                    &frequencies,
+                    product.responses,
+                    trace.unit,
+                    abort,
+                )?;
+            }
             insert_complex_waveform(
                 &mut waveforms,
                 format!("{} {}/F1", trace.name, product.product.label()),
@@ -1691,7 +1703,7 @@ fn insert_complex_waveform(
         || values.len() != frequencies.len()
         || values
             .iter()
-            .any(|value| !value.re.is_finite() || !value.im.is_finite())
+            .any(|value| value.re.is_infinite() || value.im.is_infinite())
     {
         return Err(SimulationError::SolverError(
             "DISTO returned an invalid complex result series".to_owned(),
@@ -1729,7 +1741,7 @@ fn insert_scalar_waveform_checked(
 ) -> Result<(), SimulationError> {
     if name.trim().is_empty()
         || values.len() != frequencies.len()
-        || values.iter().any(|value| !value.is_finite())
+        || values.iter().any(|value| value.is_infinite())
     {
         return Err(SimulationError::SolverError(
             "DISTO returned an invalid scalar result series".to_owned(),

@@ -56,8 +56,20 @@ impl DistoRunConfig {
 pub struct DistoProductTrace {
     pub product: DistortionProduct,
     /// Complex product/F1 ratio. Retaining the linear ratio keeps exact zero
-    /// representable; the results viewer owns the dBc projection.
+    /// representable; the results viewer owns the dBc projection. NaN, which
+    /// every reader draws as a gap, where the quantity has the product and no
+    /// F1 response to measure it against.
     pub ratios: Vec<Complex64>,
+    /// The product itself, in the quantity's own unit.
+    pub responses: Vec<Complex64>,
+}
+
+impl DistoProductTrace {
+    /// Whether some frequency has the product and no ratio, so that only the
+    /// product itself says how large it is there.
+    pub fn has_undefined_ratio(&self) -> bool {
+        self.ratios.iter().any(|ratio| ratio.re.is_nan())
+    }
 }
 
 /// Per-quantity DISTO output.
@@ -68,7 +80,8 @@ pub struct DistoTrace {
     pub fundamental_f1: Vec<Complex64>,
     pub fundamental_f2: Option<Vec<Complex64>>,
     pub products: Vec<DistoProductTrace>,
-    /// Present only for single-tone harmonic distortion.
+    /// Present only for single-tone harmonic distortion; NaN where a
+    /// harmonic's ratio is.
     pub thd_percent: Option<Vec<Value>>,
 }
 
@@ -413,13 +426,10 @@ fn convert_distortion_result(
                     ))
                 })?;
                 let numerator = response_value(&product.response, accumulator)?;
-                let ratio = exact_complex_ratio(
-                    numerator,
-                    fundamental,
-                    &accumulator.name,
-                    *expected_product,
-                )?;
-                accumulator.products[product_index].ratios.push(ratio);
+                let ratio = product_ratio(numerator, fundamental);
+                let trace = &mut accumulator.products[product_index];
+                trace.ratios.push(ratio);
+                trace.responses.push(numerator);
                 if *expected_product == DistortionProduct::SecondHarmonic {
                     harmonic_ratios[0] = ratio.norm();
                 } else if *expected_product == DistortionProduct::ThirdHarmonic {
@@ -428,13 +438,7 @@ fn convert_distortion_result(
             }
             if let Some(thd) = accumulator.thd_percent.as_mut() {
                 let value = harmonic_ratios[0].hypot(harmonic_ratios[1]) * 100.0;
-                if !value.is_finite() {
-                    return Err(DistoRunError::Data(format!(
-                        "DISTO THD for '{}' is non-finite",
-                        accumulator.name
-                    )));
-                }
-                thd.push(value);
+                thd.push(if value.is_finite() { value } else { f64::NAN });
             }
         }
     }
@@ -475,6 +479,7 @@ fn new_accumulator(
             .map(|product| DistoProductTrace {
                 product,
                 ratios: Vec::with_capacity(point_count),
+                responses: Vec::with_capacity(point_count),
             })
             .collect(),
         thd_percent: (!two_tone).then(|| Vec::with_capacity(point_count)),
@@ -575,33 +580,20 @@ fn response_value(
     Ok(value)
 }
 
-fn exact_complex_ratio(
-    numerator: Complex64,
-    denominator: Complex64,
-    quantity: &str,
-    product: DistortionProduct,
-) -> Result<Complex64, DistoRunError> {
-    let ratio = if denominator == Complex64::new(0.0, 0.0) {
-        if numerator == Complex64::new(0.0, 0.0) {
-            Complex64::new(0.0, 0.0)
-        } else {
-            return Err(DistoRunError::Data(format!(
-                "DISTO {} ratio for '{}' is infinite because the F1 response is zero",
-                product.label(),
-                quantity
-            )));
-        }
-    } else {
-        numerator / denominator
-    };
-    if !ratio.re.is_finite() || !ratio.im.is_finite() {
-        return Err(DistoRunError::Data(format!(
-            "DISTO {} ratio for '{}' is non-finite",
-            product.label(),
-            quantity
-        )));
+/// `product` over the F1 response of the same quantity: zero where the
+/// quantity has neither, and NaN where it has the product alone or the ratio
+/// is beyond what a number holds.
+fn product_ratio(product: Complex64, fundamental: Complex64) -> Complex64 {
+    let zero = Complex64::new(0.0, 0.0);
+    if product == zero {
+        return zero;
     }
-    Ok(ratio)
+    let ratio = product / fundamental;
+    if fundamental == zero || !ratio.re.is_finite() || !ratio.im.is_finite() {
+        Complex64::new(f64::NAN, f64::NAN)
+    } else {
+        ratio
+    }
 }
 
 #[cfg(test)]
@@ -658,6 +650,61 @@ mod tests {
             invalid.f2_over_f1 = Some(ratio);
             assert!(invalid.validate().is_err(), "ratio {ratio} must fail");
         }
+    }
+
+    /// A squarer biased at zero answers at twice the tone and not at it: its
+    /// ratio has no value, and every other signal keeps its own.
+    #[test]
+    fn a_signal_without_a_first_order_response_leaves_the_others_their_results() {
+        let config = DistoRunConfig {
+            start_freq: 1.0e3,
+            stop_freq: 2.0e3,
+            points_per_unit: 3,
+            sweep: FrequencySweep::Linear,
+            f2_over_f1: None,
+        };
+        let data = run_disto_analysis_with_context(
+            "squarer\n\
+             V1 in 0 DISTOF1 1 0\n\
+             B1 sq 0 V=V(in)*V(in)\n\
+             R1 sq 0 1k\n\
+             B2 out 0 V=V(in)+V(in)*V(in)\n\
+             R2 out 0 1k\n\
+             .end\n",
+            &config,
+            ctx(&NoAbort),
+        )
+        .expect("one undefined ratio does not end the analysis");
+        let trace = |name: &str| {
+            data.traces
+                .iter()
+                .find(|trace| trace.name.eq_ignore_ascii_case(name))
+                .unwrap_or_else(|| panic!("{name} is kept"))
+        };
+        let squarer = trace("V(sq)");
+        let second = &squarer.products[0];
+        assert_eq!(second.product, DistortionProduct::SecondHarmonic);
+        assert!(second.has_undefined_ratio());
+        assert!(second.ratios.iter().all(|ratio| ratio.re.is_nan()));
+        assert!(second.responses.iter().all(|value| value.norm() > 0.1));
+        assert!(
+            squarer
+                .thd_percent
+                .as_ref()
+                .expect("a single tone has a THD")
+                .iter()
+                .all(|value| value.is_nan())
+        );
+
+        let out = trace("V(out)");
+        assert!(!out.products[0].has_undefined_ratio());
+        assert!(
+            out.thd_percent
+                .as_ref()
+                .expect("a single tone has a THD")
+                .iter()
+                .all(|value| value.is_finite() && *value > 1.0)
+        );
     }
 
     #[test]

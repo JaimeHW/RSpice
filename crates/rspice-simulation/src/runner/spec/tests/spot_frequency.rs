@@ -125,3 +125,44 @@ fn single_frequency_noise_stb_and_disto_execute_and_publish_one_point() {
         assert_eq!(thd.y_values, vec![0.0]);
     }
 }
+
+/// A quantity that has a product and no F1 response keeps the product in its
+/// own unit beside a ratio that reads as a gap.
+#[test]
+fn disto_keeps_the_product_of_a_quantity_without_a_first_order_response() {
+    let result = run_spec_request(
+        &EngineBridge::new(),
+        AnalysisSpec::Disto {
+            start_freq: 1000.0,
+            stop_freq: 1000.0,
+            points_per_unit: 1,
+            sweep: FrequencySweep::Linear,
+            f2_over_f1: None,
+        },
+        SpecExecutionOptions::default(),
+        "squarer\nV1 in 0 DISTOF1 1 0\nB1 sq 0 V=V(in)*V(in)\nR1 sq 0 1k\n.end\n",
+        None,
+        &ResolvedExecutionDependencies::default(),
+        &rspice_core::NoAbort,
+    )
+    .expect("a gap in one quantity does not end the analysis");
+    let SimulationResult::Ac { waveforms, .. } = round_trip_response_for_test(result) else {
+        panic!("expected a frequency-domain result");
+    };
+    let wave = |name: &str| {
+        waveforms
+            .values()
+            .find(|wave| wave.name.eq_ignore_ascii_case(name))
+            .unwrap_or_else(|| panic!("no {name} in {:?}", waveforms.keys()))
+    };
+    assert!(wave("V(sq) 2f1/F1").y_values.sample(0).unwrap().is_nan());
+    assert!(wave("V(sq) THD").y_values.sample(0).unwrap().is_nan());
+    let product = wave("V(sq) 2f1");
+    assert_eq!(product.y_unit, "V");
+    assert!(product.y_values.sample(0).unwrap().is_finite());
+    assert!(
+        !waveforms
+            .keys()
+            .any(|name| name.eq_ignore_ascii_case("V(in) 2f1"))
+    );
+}
