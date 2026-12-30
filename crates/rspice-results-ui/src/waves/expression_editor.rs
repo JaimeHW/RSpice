@@ -200,6 +200,7 @@ pub fn show(
                     input_rect.size(),
                     egui::TextEdit::singleline(&mut editor.text)
                         .font(theme::field_mono())
+                        .vertical_align(egui::Align::Center)
                         .hint_text("e.g. V(out)/V(in), dB(V(out)) or deriv(V(out))")
                         .desired_width(input_rect.width()),
                 )
@@ -261,6 +262,7 @@ pub fn show(
                         unit_rect.size(),
                         egui::TextEdit::singleline(unit)
                             .font(theme::field_mono())
+                            .vertical_align(egui::Align::Center)
                             .hint_text(hint)
                             .desired_width(unit_rect.width()),
                     )
