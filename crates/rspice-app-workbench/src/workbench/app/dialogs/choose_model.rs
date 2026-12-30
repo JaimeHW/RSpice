@@ -561,9 +561,10 @@ fn empty(
 }
 
 /// A kind's name as it reads inside a sentence: a word written capitalised,
-/// such as Diode, in lower case, and an initialism, such as NMOS, as it is.
+/// such as Diode or Op-Amp, in lower case, and an initialism, such as NMOS, as
+/// it is.
 fn in_a_sentence(name: &str) -> String {
-    name.split(' ')
+    name.split_inclusive([' ', '-'])
         .map(|word| {
             let mut letters = word.chars();
             match (letters.next(), letters.next()) {
@@ -573,8 +574,7 @@ fn in_a_sentence(name: &str) -> String {
                 _ => word.to_owned(),
             }
         })
-        .collect::<Vec<_>>()
-        .join(" ")
+        .collect::<String>()
 }
 
 #[cfg(test)]
