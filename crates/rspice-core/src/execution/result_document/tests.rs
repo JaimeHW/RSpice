@@ -3363,6 +3363,32 @@ fn a_loop_gain_names_the_periodic_steady_state_it_was_measured_around() {
     );
 }
 
+/// The transfers from every source name the steady state they were read
+/// around, `.HB`'s or `.PSS`'s, and read back as they were written.
+#[test]
+fn the_transfers_from_every_source_name_either_periodic_steady_state() {
+    let publish = |parent| {
+        AnalysisResultDocument::from_hbxf(
+            instance(AnalysisKind::Hbxf),
+            instance(parent),
+            &hbxf_result(),
+            &crate::ResourceLimits::default(),
+        )
+        .and_then(|document| document.build())
+    };
+    for parent in [AnalysisKind::HarmonicBalance, AnalysisKind::Pss] {
+        let document = publish(parent).expect("a periodic steady state is their parent");
+        assert_eq!(document.parent_analysis(), Some(instance(parent)));
+        let json = document.to_json().expect("the document encodes");
+        assert_eq!(AnalysisResultDocument::from_json(&json).unwrap(), document);
+    }
+    let error = publish(AnalysisKind::Tran).expect_err("a transient has no sidebands");
+    assert!(
+        matches!(error, ResultDocumentError::WrongParentAnalysis { .. }),
+        "{error}"
+    );
+}
+
 #[test]
 fn a_pac_result_still_refuses_a_transient_parent() {
     let error = AnalysisResultDocument::from_pac(instance(AnalysisKind::Pac), &pac_result())

@@ -751,9 +751,12 @@ impl AnalysisResultDocument {
             // A `.PSTB` measures around the shooting `.PSS` before it.
             AnalysisResultKind::Pstb => Some((false, &[AnalysisKind::Pss])),
             AnalysisResultKind::Envelope => Some((false, &[AnalysisKind::HarmonicBalance])),
-            // The every-source `.PXF` reads only a harmonic-balance steady
-            // state, and its document is meaningless without it.
-            AnalysisResultKind::Hbxf => Some((true, &[AnalysisKind::HarmonicBalance])),
+            // The every-source `.PXF` reads the steady state of the `.HB` or
+            // the `.PSS` before it, and its document is meaningless without
+            // it.
+            AnalysisResultKind::Hbxf => {
+                Some((true, &[AnalysisKind::Pss, AnalysisKind::HarmonicBalance]))
+            }
             // Periodic S-parameters are read around the steady state their
             // card names: a `.PSP` around a `.PSS`, an `.HBSP` around an `.HB`.
             AnalysisResultKind::Psp => Some((true, &[AnalysisKind::Pss])),
