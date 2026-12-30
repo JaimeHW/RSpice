@@ -653,7 +653,7 @@ pub(in crate::workbench) fn results(
                 let compare = ui.add_enabled(
                     compare_selection_compatible
                         && compare_enabled(state),
-                    egui::Button::new("Compare across datasets\u{2026}"),
+                    egui::Button::new("Compare datasets\u{2026}"),
                 );
                 if !ticked.is_empty() && !compare_selection_compatible {
                     compare.clone().on_disabled_hover_text(

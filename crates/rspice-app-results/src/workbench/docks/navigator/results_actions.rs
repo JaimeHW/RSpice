@@ -340,7 +340,10 @@ pub(super) fn result_artifact_context_menu(
             open_result_artifact(state, artifact, false);
             ui.close();
         }
-        let add = ui.add_enabled(exact_available, egui::Button::new("Add to new pane..."));
+        let add = ui.add_enabled(
+            exact_available,
+            egui::Button::new("Add to new pane\u{2026}"),
+        );
         if let Some(error) = exact_error.as_deref() {
             add.clone().on_disabled_hover_text(error);
         }
@@ -371,7 +374,7 @@ pub(super) fn result_artifact_context_menu(
         let compare_enabled = exact_available && compare_enabled(state);
         let compare = ui.add_enabled(
             compare_enabled,
-            egui::Button::new("Compare selected with dataset..."),
+            egui::Button::new("Compare datasets\u{2026}"),
         );
         if !compare_enabled {
             compare
@@ -511,7 +514,7 @@ pub(super) fn result_signal_context_menu(
             set_result_signal_plotted(state, &key, !visible);
             ui.close();
         }
-        let add = ui.add_enabled(exact_available, egui::Button::new("Add to new pane..."));
+        let add = ui.add_enabled(exact_available, egui::Button::new("Add to new pane\u{2026}"));
         if let Some(error) = exact_error.as_deref() {
             add.clone().on_disabled_hover_text(error);
         }
@@ -552,7 +555,7 @@ pub(super) fn result_signal_context_menu(
         }
         let export = ui.add_enabled(
             exact_available,
-            egui::Button::new("Export source analysis (CSV)..."),
+            egui::Button::new("Export source analysis (CSV)\u{2026}"),
         );
         if let Some(error) = exact_error.as_deref() {
             export.clone().on_disabled_hover_text(error);
@@ -564,7 +567,7 @@ pub(super) fn result_signal_context_menu(
         let compare_enabled = exact_available && compare_enabled(state);
         let compare = ui.add_enabled(
             compare_enabled,
-            egui::Button::new("Compare with dataset..."),
+            egui::Button::new("Compare datasets\u{2026}"),
         );
         if !compare_enabled {
             compare.clone().on_disabled_hover_text(
