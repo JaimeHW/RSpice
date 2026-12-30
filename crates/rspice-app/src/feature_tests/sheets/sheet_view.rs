@@ -223,6 +223,7 @@ fn zoom_previous_steps_back_through_its_own_sheet() {
     let (mut app, first, second) = two_sheet_app(&[20]);
     open_sheet(&mut app, first);
     draw_canvas(&mut app.state, 0.0);
+    let opened = camera(&app.state);
     let left_at = (2.0, (-300.0, -100.0));
     let editor = &mut app.state.model.schematic.session.editor;
     (editor.zoom, editor.pan) = left_at;
@@ -237,12 +238,13 @@ fn zoom_previous_steps_back_through_its_own_sheet() {
 
     open_sheet(&mut app, first);
     draw_canvas(&mut app.state, 8.0);
+    assert_eq!(camera(&app.state), left_at, "Sheet 1 is as it was left");
     app.execute_command_key(WorkbenchCommand::ZoomPrevious.key());
     draw_canvas(&mut app.state, 10.0);
     assert_eq!(
         camera(&app.state),
-        left_at,
-        "Sheet 1 goes back to where it was left"
+        opened,
+        "and has the view it opened with"
     );
 }
 

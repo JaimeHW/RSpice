@@ -181,13 +181,19 @@ impl Model {
         Some(drawing)
     }
 
-    /// Retire everything that named the sheet just left and frame the new one.
+    /// Retire everything that named the sheet just left, and show the new one
+    /// as it was left, or framed whole where it has not been shown yet.
     pub fn enter_active_sheet(&mut self) {
+        let sheet = self.active_sheet_id();
         let editor = &mut self.schematic.session.editor;
         editor.selection.clear();
         editor.net_highlight.clear();
-        editor.needs_drawing_sheet_fit = true;
+        let left = editor.view_history.left_at(&sheet).copied();
+        editor.needs_drawing_sheet_fit = left.is_none();
         editor.needs_fit = false;
+        if let Some((zoom, pan)) = left {
+            (editor.zoom, editor.pan) = (zoom, pan);
+        }
     }
 
     /// The part of `source` on the active sheet: each object it selects that

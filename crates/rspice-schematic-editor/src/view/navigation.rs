@@ -691,6 +691,15 @@ impl<V, P> Default for ViewHistory<V, P> {
 }
 
 impl<V: Clone + PartialEq, P: PartialEq> ViewHistory<V, P> {
+    /// The view `page` was last shown with; `None` for a page not shown yet.
+    pub fn left_at(&self, page: &P) -> Option<&V> {
+        if self.page.as_ref() == Some(page) {
+            return self.shown.as_ref();
+        }
+        let mut parked = self.parked.iter();
+        parked.find(|parked| parked.page == *page)?.shown.as_ref()
+    }
+
     /// Note that a frame showing page `page` ended on `view`. A page other
     /// than the one noted last puts the views kept so far away with their
     /// page and takes up `page`'s own, as it was left.
@@ -800,6 +809,8 @@ mod tests {
         history.observe_on('b', 7, 2.0);
         assert!(!history.can_step_back());
         history.observe_on('b', 8, 3.0);
+        let left = ['a', 'b', 'c'].map(|page| history.left_at(&page).copied());
+        assert_eq!(left, [Some(2), Some(8), None], "as each page was left");
         assert_eq!(history.step_back(), Some(7));
         // Back on the first page, its framing is a change from where it
         // was left, and the views before that follow.
