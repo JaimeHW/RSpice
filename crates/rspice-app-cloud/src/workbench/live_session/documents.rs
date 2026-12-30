@@ -117,6 +117,7 @@ pub(crate) fn from_project(
     let file = &mut project.file;
     file.simulation_results = Default::default();
     file.result_signal_sets.clear();
+    file.result_expressions.clear();
     // Where a person stands in the project, and how they look at results, is
     // their own.
     let workspace = &mut file.workspace;
@@ -387,7 +388,7 @@ pub(crate) fn to_result(content: &[u8]) -> Result<ProjectSimulationRun, String> 
 #[cfg(test)]
 mod tests {
     use rspice_app_services::workbench::lifecycle::project_lifecycle::{
-        LifecycleSource, LifecycleView, SignalSetSource, snapshot,
+        KeptInResultsSource, LifecycleSource, LifecycleView, snapshot,
     };
     use rspice_design::drc::DrcWaiver;
     use rspice_design::schematic::change::DrawingView;
@@ -403,9 +404,9 @@ mod tests {
 
     struct NoPresentation;
 
-    impl SignalSetSource for NoPresentation {
-        fn saved_signal_sets(&self) -> Vec<crate::state::result_presentation::SignalSet> {
-            Vec::new()
+    impl KeptInResultsSource for NoPresentation {
+        fn kept_in_results(&self) -> crate::state::result_presentation::KeptInResults {
+            Default::default()
         }
     }
 

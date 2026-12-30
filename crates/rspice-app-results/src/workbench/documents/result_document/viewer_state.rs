@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::results::visualization_document::TraceColor;
-use rspice_results::result_presentation::SignalSet;
+use rspice_results::result_presentation::{KeptExpression, KeptInResults};
 use rspice_results_ui::derived::DerivedSeries;
 
 impl ResultsState {
@@ -491,10 +491,42 @@ impl ResultsState {
     }
 
     /// What the project keeps of Results beside its visualization
-    /// documents: the reader's signal sets. What the reader made of a run is
-    /// its view's.
-    pub(crate) fn saved_signal_sets(&self) -> Vec<SignalSet> {
-        self.signal_sets.clone()
+    /// documents: the reader's signal sets and kept expressions. What the
+    /// reader made of a run is its view's.
+    pub(crate) fn kept_in_results(&self) -> KeptInResults {
+        KeptInResults {
+            signal_sets: self.signal_sets.clone(),
+            expressions: self.kept_expressions.clone(),
+        }
+    }
+
+    /// Keep `text` under the next free name. One already kept stays under the
+    /// name it has.
+    pub(crate) fn keep_expression(&mut self, text: &str) {
+        let text = text.trim();
+        if text.is_empty() || self.keeps_expression(text) {
+            return;
+        }
+        // Past the highest name in use, so a name taken off the list by its
+        // removal is not mistaken for the one that had it before.
+        let highest = self
+            .kept_expressions
+            .iter()
+            .filter_map(|kept| {
+                let number = kept.name.strip_prefix(['E', 'e'])?;
+                number.parse::<usize>().ok()
+            })
+            .max()
+            .unwrap_or(0);
+        self.kept_expressions.push(KeptExpression {
+            name: format!("E{}", highest + 1),
+            text: text.to_owned(),
+        });
+    }
+
+    /// Whether `text` is kept.
+    pub(crate) fn keeps_expression(&self, text: &str) -> bool {
+        self.kept_expressions.iter().any(|kept| kept.text == text)
     }
 
     /// Release discarded local state and source-derived caches together.
@@ -579,12 +611,12 @@ impl ResultsState {
     }
 }
 
-/// The project lifecycle captures the signal sets it saves through this.
-impl rspice_app_services::workbench::lifecycle::project_lifecycle::SignalSetSource
+/// The project lifecycle captures what it saves of Results through this.
+impl rspice_app_services::workbench::lifecycle::project_lifecycle::KeptInResultsSource
     for ResultsState
 {
-    fn saved_signal_sets(&self) -> Vec<SignalSet> {
-        Self::saved_signal_sets(self)
+    fn kept_in_results(&self) -> KeptInResults {
+        Self::kept_in_results(self)
     }
 }
 

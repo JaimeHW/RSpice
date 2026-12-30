@@ -1661,13 +1661,14 @@ pub fn forget_replaced_project(state: &mut ResultsParts<'_>) {
     state.results.view_edits = view_edits::ViewHistories::default();
 }
 
-/// Restore the signal sets a project kept, repaired as the browser keeps
-/// them.
-pub fn restore_signal_sets(
+/// Restore what a project kept in Results, repaired as the browser keeps
+/// it.
+pub fn restore_kept_in_results(
     state: &mut ResultsParts<'_>,
-    signal_sets: Vec<rspice_results::result_presentation::SignalSet>,
+    kept: rspice_results::result_presentation::KeptInResults,
 ) {
-    state.results.signal_sets = signal_sets::sanitize_signal_sets(signal_sets);
+    state.results.signal_sets = signal_sets::sanitize_signal_sets(kept.signal_sets);
+    state.results.kept_expressions = rspice_results::calculator::kept::sanitize(kept.expressions);
 }
 
 /// Whether one analysis' retained evidence passes its own validator.
@@ -2066,6 +2067,9 @@ pub struct ResultsState {
     /// The reader's named signal sets. They belong to the project, not the
     /// session: saved with it and restored when it opens.
     pub signal_sets: Vec<rspice_results::result_presentation::SignalSet>,
+    /// The expressions the reader kept under a name, the first kept first.
+    /// They belong to the project as the signal sets do.
+    pub kept_expressions: Vec<rspice_results::result_presentation::KeptExpression>,
     /// Explicit runtime boundary reported by the operation that owns it.
     /// Source-derived states such as stale, partial, and corrupted are never
     /// stored here; the operational classifier recomputes those from exact

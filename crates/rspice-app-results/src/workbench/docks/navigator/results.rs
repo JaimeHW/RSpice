@@ -452,7 +452,9 @@ pub(in crate::workbench) fn results(
         let loaded = match tab {
             ResultsBrowserTab::Signals => model.loaded,
             ResultsBrowserTab::Datasets => state.model.simulation.retained.runs.len(),
-            ResultsBrowserTab::Expressions => expression_source.len() + state.calculator.kept.len(),
+            ResultsBrowserTab::Expressions => {
+                expression_source.len() + state.results.kept_expressions.len()
+            }
         };
         // Two numbers, no noun: the tab band above already names what is being
         // counted and the scope control below already says which working set

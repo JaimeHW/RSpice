@@ -10,14 +10,14 @@
 use rspice_design::drc::DrcResult;
 
 use super::{Model, PlatformState};
-use crate::state::result_presentation::SignalSet;
+use crate::state::result_presentation::KeptInResults;
 use rspice_app_state::workbench::workspace::Workspace;
 
-/// What a project file saves of Results' own: the reader's signal sets.
-/// What the reader made of a run is its view's, among the model's
-/// visualization documents.
-pub trait SignalSetSource {
-    fn saved_signal_sets(&self) -> Vec<SignalSet>;
+/// What a project file saves of Results' own: the reader's signal sets and
+/// kept expressions. What the reader made of a run is its view's, among the
+/// model's visualization documents.
+pub trait KeptInResultsSource {
+    fn kept_in_results(&self) -> KeptInResults;
 }
 
 /// What the lifecycle reads.
@@ -28,7 +28,7 @@ pub struct LifecycleView<'a> {
     /// The workspace in front; it names the active document.
     pub workspace: Workspace,
     /// Asked only when a snapshot is captured, after the project's inputs.
-    pub presentation: &'a dyn SignalSetSource,
+    pub presentation: &'a dyn KeptInResultsSource,
 }
 
 /// What the lifecycle writes, with the values it reads beside them.
@@ -38,7 +38,7 @@ pub struct LifecycleParts<'a> {
     /// The workspace in front; it names the active document.
     pub workspace: Workspace,
     /// Asked only when a snapshot is captured, after the project's inputs.
-    pub presentation: &'a dyn SignalSetSource,
+    pub presentation: &'a dyn KeptInResultsSource,
 }
 
 /// Where the lifecycle reads the project from.

@@ -9,6 +9,7 @@
 
 use super::*;
 use crate::state::ComplexExpressionPolicy;
+use crate::workbench::app_state::session::calculator::written_out;
 use crate::workbench::documents::result_document::{ExpressionJob, ResultsParts};
 use rspice_results::result_presentation::ResultIdentity;
 use rspice_results_ui::waves::cache::apply_waveform_visibility;
@@ -107,6 +108,9 @@ pub(super) fn expr_editor_row(
                 state.results.session.expr_editor = None;
                 return;
             }
+            let analysis = state.model.simulation.active_run();
+            let analysis = analysis.and_then(|run| run.analyses.get(analysis_index));
+            let text = written_out(&text, &state.results.kept_expressions, analysis);
             let sample_selection = state.results.session.sample_selection.clone();
             let (baseline, pin) = pinned(state.results_reads());
             let places = Places::of(state.results_reads(), (analysis_key, analysis_index), None);

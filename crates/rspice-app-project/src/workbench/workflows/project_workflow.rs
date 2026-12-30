@@ -1319,7 +1319,7 @@ pub struct LoadedProjectInstall {
 /// What a loaded project brings back once it is installed.
 pub struct LoadedProjectRestore {
     simulation_results: crate::io::ProjectSimulationResults,
-    result_signal_sets: Vec<crate::state::result_presentation::SignalSet>,
+    kept_in_results: crate::state::result_presentation::KeptInResults,
     accepted_baseline: ProjectSnapshot,
     simulation_results_warning: Option<String>,
     needs_a_look: Vec<String>,
@@ -1474,7 +1474,10 @@ pub fn prepare_loaded_project(
         },
         restore: LoadedProjectRestore {
             simulation_results: project.file.simulation_results,
-            result_signal_sets: project.file.result_signal_sets,
+            kept_in_results: crate::state::result_presentation::KeptInResults {
+                signal_sets: project.file.result_signal_sets,
+                expressions: project.file.result_expressions,
+            },
             accepted_baseline,
             simulation_results_warning: project.file.simulation_results_warning,
             needs_a_look,
@@ -1518,7 +1521,7 @@ pub fn install_loaded_project(model: &mut Model, install: LoadedProjectInstall) 
 
 /// What an installed project's restore leaves for the shell and the report.
 pub struct OpenedProject {
-    pub result_signal_sets: Vec<crate::state::result_presentation::SignalSet>,
+    pub kept_in_results: crate::state::result_presentation::KeptInResults,
     pub accepted_baseline: ProjectSnapshot,
     pub report: OpenedProjectReport,
 }
@@ -1540,7 +1543,7 @@ pub fn restore_loaded_simulation(
 ) -> OpenedProject {
     let LoadedProjectRestore {
         simulation_results,
-        result_signal_sets,
+        kept_in_results,
         accepted_baseline,
         mut simulation_results_warning,
         needs_a_look,
@@ -1556,7 +1559,7 @@ pub fn restore_loaded_simulation(
         ));
     }
     OpenedProject {
-        result_signal_sets,
+        kept_in_results,
         accepted_baseline,
         report: OpenedProjectReport {
             simulation_results_warning,

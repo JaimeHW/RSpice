@@ -96,7 +96,7 @@ impl WorkingStamp {
                 .project_lifecycle
                 .result_cache
                 .stamp(&model.simulation),
-            presentation: rspice_project::registry::digest(&state.presentation.saved_signal_sets()),
+            presentation: rspice_project::registry::digest(&state.presentation.kept_in_results()),
             in_place_layout: model.symbol_in_place_layout.clone(),
         }
     }
@@ -404,10 +404,11 @@ fn compare(
             let source = working_source(state, &stamp, presentation);
             let result_history = || {
                 let workspace = &state.model.workspace.content;
+                let kept = state.presentation.kept_in_results();
                 lifecycle.authority.result_fingerprints().digest(
                     &lifecycle.result_cache.headers(&state.model.simulation),
                     &workspace.visualization_documents,
-                    &state.presentation.saved_signal_sets(),
+                    (&kept.signal_sets, &kept.expressions),
                 )
             };
             documents

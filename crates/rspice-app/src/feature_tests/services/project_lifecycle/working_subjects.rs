@@ -210,6 +210,17 @@ fn a_change_to_what_a_run_keeps_waits_for_its_write_until_it_is_taken_back() {
         },
         |state| assert!(state.results.results.signal_sets.pop().is_some()),
     );
+    results_changed_then_undone(
+        "the kept expressions",
+        |state| {
+            let kept = rspice_results::result_presentation::KeptExpression {
+                name: "gain".into(),
+                text: "V(out)/V(in)".into(),
+            };
+            state.results.results.kept_expressions.push(kept);
+        },
+        |state| assert!(state.results.results.kept_expressions.pop().is_some()),
+    );
 }
 
 #[test]

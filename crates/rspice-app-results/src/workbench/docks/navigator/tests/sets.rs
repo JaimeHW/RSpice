@@ -5,7 +5,7 @@ use rspice_results::result_presentation::SourceWaveformPresentationKey;
 use rspice_results_ui::selection::ResultBrowserSelectionKey;
 
 use crate::workbench::documents::result_document::{
-    AnalysisPresentationKey, ResultsTestHost, restore_signal_sets,
+    AnalysisPresentationKey, ResultsTestHost, restore_kept_in_results,
 };
 
 use super::super::results_actions::set_result_quantity_ticked;
@@ -63,17 +63,17 @@ fn a_signal_set_is_saved_with_the_project_and_reopens_with_it() {
     rename_signal_set(&mut host.results_parts(), 1, "Inner node").unwrap();
 
     // The project saves the sets beside the run.
-    let saved = host.results.results.saved_signal_sets();
-    assert_eq!(saved[1].name, "Inner node");
-    assert_eq!(saved[0].members[1].name, "V(x1.a)");
+    let saved = host.results.results.kept_in_results();
+    assert_eq!(saved.signal_sets[1].name, "Inner node");
+    assert_eq!(saved.signal_sets[0].members[1].name, "V(x1.a)");
 
     // A project without sets saves none.
     let mut bare = hierarchical_run();
-    assert!(bare.results.results.saved_signal_sets().is_empty());
+    assert_eq!(bare.results.results.kept_in_results(), Default::default());
 
     // Reopened, the sets are there and apply to the run.
     bare.model.simulation = host.model.simulation.clone();
-    restore_signal_sets(&mut bare.results_parts(), saved);
+    restore_kept_in_results(&mut bare.results_parts(), saved);
     let names = bare
         .results
         .results
@@ -115,36 +115,72 @@ fn a_set_applied_to_a_run_without_some_members_names_them() {
 
 #[test]
 fn a_project_file_s_sets_are_repaired_when_it_opens() {
-    use rspice_results::result_presentation::{SignalSet, SignalSetMember};
+    use rspice_results::result_presentation::{KeptInResults, SignalSet, SignalSetMember};
     let member = |name: &str| SignalSetMember {
         analysis: crate::state::AnalysisType::Transient,
         name: name.to_owned(),
         artifact: false,
     };
     let mut host = hierarchical_run();
-    restore_signal_sets(
+    let signal_sets = vec![
+        SignalSet {
+            name: " A ".to_owned(),
+            members: vec![member("V(out)"), member("V(out)")],
+        },
+        SignalSet {
+            name: "a".to_owned(),
+            members: vec![member("V(in)")],
+        },
+        SignalSet {
+            name: "   ".to_owned(),
+            members: vec![member("V(in)")],
+        },
+        SignalSet {
+            name: "Empty".to_owned(),
+            members: Vec::new(),
+        },
+    ];
+    restore_kept_in_results(
         &mut host.results_parts(),
-        vec![
-            SignalSet {
-                name: " A ".to_owned(),
-                members: vec![member("V(out)"), member("V(out)")],
-            },
-            SignalSet {
-                name: "a".to_owned(),
-                members: vec![member("V(in)")],
-            },
-            SignalSet {
-                name: "   ".to_owned(),
-                members: vec![member("V(in)")],
-            },
-            SignalSet {
-                name: "Empty".to_owned(),
-                members: Vec::new(),
-            },
-        ],
+        KeptInResults {
+            signal_sets,
+            expressions: Vec::new(),
+        },
     );
     let sets = &host.results.results.signal_sets;
     assert_eq!(sets.len(), 1);
     assert_eq!(sets[0].name, "A");
     assert_eq!(sets[0].members, [member("V(out)")]);
+}
+
+/// An expression is kept once, under a name of its own; it goes with the
+/// project as the signal sets do.
+#[test]
+fn a_kept_expression_is_named_and_saved_with_the_project() {
+    let mut host = hierarchical_run();
+    let results = &mut host.results.results;
+    for text in ["V(in)", "V(out)", "V(out)", "  V(x1.a) "] {
+        results.keep_expression(text);
+    }
+    results.kept_expressions.remove(0);
+    results.keep_expression("V(in)");
+    let kept = |results: &crate::workbench::documents::result_document::ResultsState| {
+        let held = results.kept_in_results().expressions;
+        held.into_iter()
+            .map(|kept| (kept.name, kept.text))
+            .collect::<Vec<_>>()
+    };
+    let named =
+        |pairs: [(&str, &str); 3]| pairs.map(|(name, text)| (name.to_owned(), text.to_owned()));
+    assert_eq!(
+        kept(results),
+        named([("E2", "V(out)"), ("E3", "V(x1.a)"), ("E4", "V(in)")])
+    );
+    let saved = results.kept_in_results();
+    let mut reopened = hierarchical_run();
+    restore_kept_in_results(&mut reopened.results_parts(), saved);
+    assert_eq!(
+        kept(&reopened.results.results),
+        named([("E2", "V(out)"), ("E3", "V(x1.a)"), ("E4", "V(in)")])
+    );
 }

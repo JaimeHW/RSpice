@@ -106,6 +106,7 @@ fn document_digests_with_results_cache(
         libraries,
         simulation_results,
         result_signal_sets,
+        result_expressions,
         execution_context,
         // The format a save writes, whatever the file was read as.
         version: _,
@@ -150,12 +151,12 @@ fn document_digests_with_results_cache(
             Some(cache) => cache.digest(
                 simulation_results,
                 content.visualization_documents,
-                result_signal_sets,
+                (result_signal_sets, result_expressions),
             )?,
             None => result_fingerprint::digest(
                 simulation_results,
                 content.visualization_documents,
-                result_signal_sets,
+                (result_signal_sets, result_expressions),
             )?,
         },
     );

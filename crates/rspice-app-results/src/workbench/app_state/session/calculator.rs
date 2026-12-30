@@ -20,7 +20,9 @@ use crate::ui::plot::{CursorPair, fmt_si_significant};
 use crate::workbench::documents::result_document::waves::measurement_unit;
 use crate::workbench::results_job::{JobContext, JobOutcome, JobState, JobStop, ResultsJob};
 use rspice_results::calculator::datasets::{RunDatasets, named_runs};
+use rspice_results::calculator::kept;
 use rspice_results::family_measurements::{self, MemberSource};
+use rspice_results::result_presentation::KeptExpression;
 
 /// How many samples held in memory an evaluation reads on the frame. More,
 /// or any the results store keeps, are read by a job.
@@ -151,6 +153,8 @@ struct ReadFrom {
     shown: ShownResult,
     /// Where the cursors stood, for an expression that names one.
     cursors: Option<CursorPair>,
+    /// Whether it read a kept expression by its name.
+    through_kept: bool,
 }
 
 /// The result on the page, which the calculator reads.
@@ -390,9 +394,9 @@ pub struct CalculatorPanel {
     /// The catalogued measurement whose argument form is open, and its
     /// fields as typed.
     pub(in crate::workbench) form: Option<FunctionForm>,
-    /// Expressions kept under a name, the first kept first. The data
-    /// browser's Expressions tab lists them.
-    pub(in crate::workbench) kept: Vec<KeptExpression>,
+    /// The project's kept expressions, whose names an expression may read;
+    /// the page sets them as it draws, through [`Self::read_kept`].
+    kept: Vec<KeptExpression>,
     /// The columns of the shown analysis the signal list draws, and what they
     /// were filtered from.
     listed: Option<(ShownResult, String, Arc<[usize]>)>,
@@ -423,13 +427,6 @@ enum Read {
     Once,
     /// On every member of a family.
     EachMember,
-}
-
-/// An expression kept under a name.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::workbench) struct KeptExpression {
-    pub(in crate::workbench) name: String,
-    pub(in crate::workbench) text: String,
 }
 
 /// A catalogued measurement's argument form: one field per argument.
@@ -472,6 +469,26 @@ impl PlotInto {
             Self::NewStrip => "Into a new strip",
         }
     }
+}
+
+/// `text` with each name of `kept` it reads written out, over `analysis`,
+/// whose own signals come before a kept name. One that does not parse stays
+/// as typed.
+pub(in crate::workbench) fn written_out(
+    text: &str,
+    kept: &[KeptExpression],
+    analysis: Option<&crate::state::AnalysisResult>,
+) -> String {
+    let text = text.trim();
+    if kept.is_empty() {
+        return text.to_owned();
+    }
+    let is_signal = |name: &str| {
+        analysis.is_some_and(|analysis| {
+            rspice_results::calculator::retained::find_waveform(&analysis.waveforms, name).is_some()
+        })
+    };
+    kept::expand(text, kept, is_signal).unwrap_or_else(|_| text.to_owned())
 }
 
 /// Why the strips cannot draw `text` over the analysis shown, as far as the
@@ -546,13 +563,17 @@ impl CalculatorPanel {
                 expression: self.expression.clone(),
                 shown: ShownResult::of(simulation),
                 cursors: None,
+                through_kept: false,
             },
             outcome: Err(String::new()),
             unit: String::new(),
             error_at: None,
             members: None,
         };
-        let expr = match parser::try_parse(text) {
+        let written = self.written_out(simulation);
+        found.of.through_kept = written != text;
+        // The text as typed is read first: an error stands in it.
+        let expr = match parser::try_parse(text).and_then(|_| parser::try_parse(&written)) {
             Ok(expr) => expr,
             Err(error) => {
                 // Where the error stands, in the expression as typed.
@@ -566,7 +587,7 @@ impl CalculatorPanel {
         found.of.cursors = names_a_cursor(&expr).then_some(cursors);
         if let Some(analysis) = simulation.active_analysis() {
             let x_unit = analysis.waveform_coordinate_unit().unwrap_or("");
-            found.unit = measurement_unit(text, analysis, x_unit).unwrap_or_default();
+            found.unit = measurement_unit(&written, analysis, x_unit).unwrap_or_default();
         }
         let of = found.of.clone();
         let operands = Operands::gather(simulation, &expr);
@@ -656,30 +677,30 @@ impl CalculatorPanel {
         })
     }
 
-    /// Keep the expression in the field under the next free name. One already
-    /// kept stays under the name it has.
-    pub(in crate::workbench) fn keep(&mut self) {
-        let text = self.expression.trim();
-        if text.is_empty() || self.keeps(text) {
+    /// Read the names of `kept`, the project's kept expressions, from now on.
+    /// What was evaluated through one of them is let go when they change.
+    pub(in crate::workbench) fn read_kept(&mut self, kept: &[KeptExpression]) {
+        if self.kept == kept {
             return;
         }
-        // Past the highest name in use, so a name taken off the list by its
-        // removal is not mistaken for the one that had it before.
-        let highest = self
-            .kept
-            .iter()
-            .filter_map(|kept| kept.name.strip_prefix('E')?.parse::<usize>().ok())
-            .max()
-            .unwrap_or(0);
-        self.kept.push(KeptExpression {
-            name: format!("E{}", highest + 1),
-            text: text.to_owned(),
-        });
+        kept.clone_into(&mut self.kept);
+        if self.last.as_ref().is_some_and(|last| last.of.through_kept) {
+            self.last = None;
+        }
+        if self
+            .running
+            .as_ref()
+            .is_some_and(|under_way| under_way.of.through_kept)
+        {
+            self.stop();
+        }
     }
 
-    /// Whether `text` is kept.
-    pub(in crate::workbench) fn keeps(&self, text: &str) -> bool {
-        self.kept.iter().any(|kept| kept.text == text)
+    /// The expression in the field, each kept name it reads written out, so
+    /// that it stands by itself wherever it goes. One that does not parse
+    /// stays as typed.
+    pub(in crate::workbench) fn written_out(&self, simulation: &SimulationState) -> String {
+        written_out(&self.expression, &self.kept, simulation.active_analysis())
     }
 
     /// Where the expression reads its signals from, when that is not what
@@ -1000,26 +1021,6 @@ mod tests {
         assert!(read.readout.ends_with(" s"), "{}", read.readout);
     }
 
-    /// A name taken off the list is not given to the next expression kept,
-    /// and an expression is kept once.
-    #[test]
-    fn a_kept_expression_takes_a_name_of_its_own() {
-        let mut panel = CalculatorPanel::new();
-        for text in ["V(a)", "V(b)", "V(b)", "  V(c) "] {
-            panel.expression = text.to_owned();
-            panel.keep();
-        }
-        panel.kept.remove(0);
-        panel.expression = "V(d)".to_owned();
-        panel.keep();
-        let kept: Vec<(&str, &str)> = panel
-            .kept
-            .iter()
-            .map(|kept| (kept.name.as_str(), kept.text.as_str()))
-            .collect();
-        assert_eq!(kept, [("E2", "V(b)"), ("E3", "V(c)"), ("E4", "V(d)")]);
-    }
-
     /// A stored transient is read by a job: pressing Evaluate reads none of
     /// it, the value arrives when the job ends, and one the reader moved on
     /// from never does.
@@ -1104,6 +1105,30 @@ mod tests {
         assert!(Arc::ptr_eq(&listed, &panel.listed_columns(&simulation)));
         assert!(simulation.select_analysis(1));
         assert_eq!(panel.listed_columns(&simulation)[..], [0, 1]);
+    }
+
+    /// A kept expression is read by its name, and what was read through it is
+    /// let go when it is removed or renamed.
+    #[test]
+    fn a_kept_expression_is_read_by_its_name() {
+        let simulation = simulation_with_a_ramp();
+        let kept = [KeptExpression {
+            name: "top".to_owned(),
+            text: "max(V(out))".to_owned(),
+        }];
+        let cursors = CursorPair::default();
+        let mut panel = CalculatorPanel::new();
+        panel.expression = "max(V(out))".to_owned();
+        let top = evaluated(&mut panel, &simulation, cursors).expect("a number");
+        panel.read_kept(&kept);
+        assert!(panel.evaluation(&simulation, cursors).is_some());
+        panel.expression = "top*2".to_owned();
+        assert_eq!(panel.written_out(&simulation), "(max(V(out)))*2");
+        let twice = evaluated(&mut panel, &simulation, cursors).expect("a number");
+        assert_eq!(twice.exact, 2.0 * top.exact);
+        panel.read_kept(&[]);
+        assert!(panel.evaluation(&simulation, cursors).is_none());
+        assert!(evaluated(&mut panel, &simulation, cursors).is_err());
     }
 
     /// The line under the field speaks only when the signal list's head does

@@ -31,7 +31,7 @@ accepts up to 4 GiB minus one byte.
 | `workspace` | Open views, schematics, sheets, configurations, simulation plan data, decks, project sources and stimuli. `last_hardcopy_setups` remembers print and export settings. Up to 1,024 visualization documents store plot settings separately from run data. |
 | `libraries` | The catalog, selection and references. Referenced libraries keep their contents in their own folders. |
 | `execution_context` | Optional simulation and model inputs. When present, the schema must match `PROJECT_EXECUTION_CONTEXT_SCHEMA_VERSION` (currently 40). |
-| `simulation_results` and `result_signal_sets` | Saved runs and signal sets. Empty collections are omitted. |
+| `simulation_results`, `result_signal_sets` and `result_expressions` | Saved runs, signal sets and the calculator's kept expressions. Empty collections are omitted. |
 
 Check `load_repairs` and `simulation_results_warning` after opening. A run
 that fails validation can be excluded from the displayed history and

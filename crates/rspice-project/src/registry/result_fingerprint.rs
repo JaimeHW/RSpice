@@ -11,7 +11,7 @@ use std::cell::RefCell;
 
 use super::*;
 use crate::results::ProjectSimulationResults;
-use rspice_results::result_presentation::SignalSet;
+use rspice_results::result_presentation::{KeptExpression, SignalSet};
 use rspice_results::visualization_document::VisualizationDocument;
 
 #[cfg(any(test, feature = "document-fingerprint-observation"))]
@@ -29,18 +29,22 @@ struct CachedFingerprint {
     digest: ContentDigest,
 }
 
+/// What the reader keeps in Results beside the runs, as a project file holds
+/// it: the signal sets and the kept expressions.
+type Kept<'a> = (&'a [SignalSet], &'a [KeptExpression]);
+
 impl ResultFingerprintCache {
     pub fn digest(
         &self,
         results: &ProjectSimulationResults,
         visualizations: &[VisualizationDocument],
-        signal_sets: &[SignalSet],
+        kept: Kept<'_>,
     ) -> Result<ContentDigest, String> {
         // These owners are still mutable without revisions. Compare their
         // exact canonical encoding, including signed zero, before reusing a
         // digest that includes them. Retained samples are absent from this key.
         let views = view_digests(visualizations)?;
-        let presentation = super::digest(&(&views, signal_sets))?;
+        let presentation = super::digest(&(&views, kept))?;
         let mut cache = self.0.borrow_mut();
         if let Some(held) = cache.as_ref()
             && held.results.shares_content_with(results)
@@ -48,7 +52,7 @@ impl ResultFingerprintCache {
         {
             return Ok(held.digest);
         }
-        let digest = digest_of_views(results, &views, signal_sets)?;
+        let digest = digest_of_views(results, &views, kept)?;
         *cache = Some(CachedFingerprint {
             results: results.clone(),
             presentation,
@@ -61,23 +65,23 @@ impl ResultFingerprintCache {
 /// The result history's fingerprint: the retained runs by identity
 /// ([`crate::results::ProjectSimulationResultsData::identity`]), the views
 /// (what the reader made of the runs among them) by their content digests,
-/// and the saved signal sets.
+/// and what the reader keeps beside the runs.
 pub fn digest(
     results: &ProjectSimulationResults,
     visualizations: &[VisualizationDocument],
-    signal_sets: &[SignalSet],
+    kept: Kept<'_>,
 ) -> Result<ContentDigest, String> {
-    digest_of_views(results, &view_digests(visualizations)?, signal_sets)
+    digest_of_views(results, &view_digests(visualizations)?, kept)
 }
 
 fn digest_of_views(
     results: &ProjectSimulationResults,
     views: &[ContentDigest],
-    signal_sets: &[SignalSet],
+    kept: Kept<'_>,
 ) -> Result<ContentDigest, String> {
     #[cfg(any(test, feature = "document-fingerprint-observation"))]
     super::fingerprints::observe(&RESULT_FINGERPRINT_PASSES);
-    super::digest(&("result-history-v5", results.identity(), views, signal_sets))
+    super::digest(&("result-history-v6", results.identity(), views, kept))
 }
 
 /// Each view's content digest, in the project's order. A view keeps the
@@ -131,8 +135,22 @@ mod tests {
             })
         };
         let fingerprint = |results: &ProjectSimulationResults| {
-            digest(results, &[], &[]).expect("the history fingerprints")
+            digest(results, &[], (&[], &[])).expect("the history fingerprints")
         };
         assert_eq!(fingerprint(&history(quiet)), fingerprint(&history(logged)));
+    }
+
+    /// An expression kept, or kept under another name, is a change of the
+    /// project to save.
+    #[test]
+    fn a_kept_expression_is_part_of_the_result_history() {
+        let results = ProjectSimulationResults::default();
+        let kept = |name: &str| KeptExpression {
+            name: name.to_owned(),
+            text: "V(out)".to_owned(),
+        };
+        let digest = |held: &[KeptExpression]| digest(&results, &[], (&[], held)).unwrap();
+        assert_ne!(digest(&[]), digest(&[kept("E1")]));
+        assert_ne!(digest(&[kept("E1")]), digest(&[kept("out")]));
     }
 }

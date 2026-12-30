@@ -56,7 +56,7 @@ use crate::workbench::app_state::run_preflight::PreflightDialogState;
 use crate::workbench::framework::feature::{DesignPort, HostsResult, LivePerson};
 use crate::workbench::framework::requests::{GetHostsResult, OpenHostsProject};
 use crate::workbench::lifecycle::project_lifecycle::{
-    LifecycleSource, LifecycleView, SignalSetSource,
+    KeptInResultsSource, LifecycleSource, LifecycleView,
 };
 use crate::workbench::state::{WorkbenchSession, Workspace};
 
@@ -75,7 +75,7 @@ pub struct OpenProject<'a> {
     pub model: &'a mut Model,
     pub workbench: &'a mut WorkbenchSession,
     pub platform: &'a PlatformState,
-    pub presentation: &'a dyn SignalSetSource,
+    pub presentation: &'a dyn KeptInResultsSource,
     pub design: &'a dyn DesignPort,
     pub preflight: &'a PreflightDialogState,
     /// What the window shows, for the others to see and to follow.

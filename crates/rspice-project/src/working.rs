@@ -7,7 +7,7 @@ use rspice_design::{
     library::ViewType,
     schematic::owned::{CancelledOperation, Schematic},
 };
-use rspice_results::result_presentation::SignalSet;
+use rspice_results::result_presentation::KeptInResults;
 use rspice_vocabulary::product::ContentDigest;
 
 /// Saves capture committed edits; dirty comparison and execution provenance
@@ -50,14 +50,14 @@ impl ProjectWorkingSet<'_> {
         sessions: &mut impl SnapshotSessions,
         results: impl FnOnce() -> ProjectSimulationResults,
         execution_context: impl FnOnce() -> Result<ProjectExecutionContext, ProjectLifecycleError>,
-        signal_sets: impl FnOnce() -> Vec<SignalSet>,
+        kept: impl FnOnce() -> KeptInResults,
     ) -> Result<ProjectFile, ProjectLifecycleError> {
         self.capture_with(
             content,
             sessions,
             (results, RunRecords::Whole),
             execution_context,
-            signal_sets,
+            kept,
         )
     }
 
@@ -72,14 +72,14 @@ impl ProjectWorkingSet<'_> {
         sessions: &mut impl SnapshotSessions,
         results: impl FnOnce() -> ProjectSimulationResults,
         execution_context: impl FnOnce() -> Result<ProjectExecutionContext, ProjectLifecycleError>,
-        signal_sets: impl FnOnce() -> Vec<SignalSet>,
+        kept: impl FnOnce() -> KeptInResults,
     ) -> Result<ProjectFile, ProjectLifecycleError> {
         self.capture_with(
             content,
             sessions,
             (results, RunRecords::Headers),
             execution_context,
-            signal_sets,
+            kept,
         )
     }
 
@@ -89,7 +89,7 @@ impl ProjectWorkingSet<'_> {
         sessions: &mut impl SnapshotSessions,
         (results, records): (impl FnOnce() -> ProjectSimulationResults, RunRecords),
         execution_context: impl FnOnce() -> Result<ProjectExecutionContext, ProjectLifecycleError>,
-        signal_sets: impl FnOnce() -> Vec<SignalSet>,
+        kept: impl FnOnce() -> KeptInResults,
     ) -> Result<ProjectFile, ProjectLifecycleError> {
         #[cfg(any(test, feature = "document-fingerprint-observation"))]
         crate::registry::observe(&crate::registry::PROJECT_CAPTURES);
@@ -125,7 +125,7 @@ impl ProjectWorkingSet<'_> {
             simulation_results,
             execution_context,
         )
-        .with_result_signal_sets(signal_sets());
+        .with_kept_in_results(kept());
         project
             .validate_around_a_captured_setup()
             .map_err(|error| ProjectLifecycleError::InvalidState(error.to_string()))?;
@@ -157,6 +157,7 @@ impl ProjectFile {
     ) -> Result<ContentDigest, ProjectLifecycleError> {
         self.simulation_results = ProjectSimulationResults::default();
         self.result_signal_sets.clear();
+        self.result_expressions.clear();
         self.workspace.visualization_documents.clear();
         self.workspace.decks.clear();
         self.workspace.publication = Default::default();

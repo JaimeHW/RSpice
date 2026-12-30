@@ -5,7 +5,7 @@
 //! feature's, so the code that answers from a feature's reads, wherever it
 //! sits above the session, takes the port and not the feature.
 
-use rspice_app_services::workbench::lifecycle::project_lifecycle::SignalSetSource;
+use rspice_app_services::workbench::lifecycle::project_lifecycle::KeptInResultsSource;
 use rspice_app_services::workbench::slots::platform::PlatformState;
 use rspice_app_state::workbench::app_state::model::Model;
 use rspice_results::drawn_strip::DrawnStrip;
@@ -223,7 +223,7 @@ pub trait ResultsPort {
     /// What a project file saves of the workspace's presentation, as the
     /// project lifecycle reads it beside the model when it captures the
     /// project: whether the project holds unsaved work asks it.
-    fn saved_presentation(&self) -> &dyn SignalSetSource;
+    fn saved_presentation(&self) -> &dyn KeptInResultsSource;
 
     /// Opens the sheets of `model`'s results as this workspace shows them,
     /// for a feature that writes them out. It owns what it reads, so they can

@@ -698,12 +698,12 @@ pub(super) fn save_and_reopen(state: &RunTestHost, name: &str) -> RunTestHost {
 /// Write `state` to `path` as File > Save writes a project.
 fn save(state: &RunTestHost, path: &Path) {
     use rspice_app_services::workbench::lifecycle::project_lifecycle::{
-        LifecycleView, SignalSetSource, snapshot,
+        KeptInResultsSource, LifecycleView, snapshot,
     };
     struct NoPresentation;
-    impl SignalSetSource for NoPresentation {
-        fn saved_signal_sets(&self) -> Vec<crate::state::result_presentation::SignalSet> {
-            Vec::new()
+    impl KeptInResultsSource for NoPresentation {
+        fn kept_in_results(&self) -> crate::state::result_presentation::KeptInResults {
+            Default::default()
         }
     }
     let platform = rspice_app_services::workbench::slots::platform::PlatformState::default();

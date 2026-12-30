@@ -109,6 +109,10 @@ fn committed_and_current_captures_use_active_authority_without_consuming_live_ed
     let active = pending_schematic(100);
     let libraries = libraries(&workspace);
     let original = serde_json::to_value(&workspace).unwrap();
+    let kept = rspice_results::result_presentation::KeptExpression {
+        name: "gain".to_owned(),
+        text: "V(out)/V(in)".to_owned(),
+    };
     for mode in [SnapshotContent::Current, SnapshotContent::Committed] {
         let mut sessions = Sessions::default();
         let stage = std::cell::Cell::new(0);
@@ -130,11 +134,15 @@ fn committed_and_current_captures_use_active_authority_without_consuming_live_ed
             },
             || {
                 assert_eq!(stage.replace(3), 2);
-                Vec::new()
+                KeptInResults {
+                    signal_sets: Vec::new(),
+                    expressions: vec![kept.clone()],
+                }
             },
         )
         .unwrap();
         assert_eq!(stage.get(), 3);
+        assert_eq!(capture.result_expressions, [kept.clone()]);
         assert_eq!(sessions.active.as_deref(), Some(active_key.as_str()));
         assert_eq!(
             sessions.stripped,
@@ -247,7 +255,7 @@ fn symbol_capture_keeps_buffered_designs_and_stops_at_invalid_execution_inputs()
         &mut Sessions::default(),
         ProjectSimulationResults::default,
         execution_context,
-        Vec::new,
+        Default::default,
     )
     .unwrap();
     assert_eq!(capture.workspace.schematic_buffers.len(), 1);
@@ -278,7 +286,7 @@ fn captured(
         &mut Sessions::default(),
         ProjectSimulationResults::default,
         || Ok(context.clone()),
-        Vec::new,
+        Default::default,
     )
     .unwrap();
     crate::registry::document_digests(&file).unwrap()
@@ -317,7 +325,7 @@ fn held_document_digests_follow_each_edit_as_a_capture_would() {
     let mut context = execution_context().unwrap();
     let mut stamps = (1_u64, [1_u64; 2]);
     let mut held = WorkingDocuments::default();
-    let presentation = crate::registry::digest(&Vec::<SignalSet>::new()).unwrap();
+    let presentation = crate::registry::digest(&KeptInResults::default()).unwrap();
     let mut step = |workspace: &ProjectWorkspace,
                     active: &Schematic,
                     libraries: &ProjectLibraries,
@@ -339,7 +347,7 @@ fn held_document_digests_follow_each_edit_as_a_capture_would() {
                     crate::registry::result_fingerprint::digest(
                         &ProjectSimulationResults::default(),
                         &workspace.visualization_documents,
-                        &[],
+                        (&[], &[]),
                     )
                 },
             )

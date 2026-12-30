@@ -880,12 +880,12 @@ impl AppState {
         project_workflow::install_loaded_project(&mut self.model, install);
         self.restore_active_schematic_from_workspace();
         let OpenedProject {
-            result_signal_sets,
+            kept_in_results,
             accepted_baseline,
             mut report,
         } = project_workflow::restore_loaded_simulation(&mut self.model, restore);
         report.needs_a_look.extend(unread);
-        self.restore_result_signal_sets(result_signal_sets);
+        self.restore_kept_in_results(kept_in_results);
         rspice_app_results::workbench::documents::result_document::forget_replaced_project(
             &mut self.results_parts(),
         );

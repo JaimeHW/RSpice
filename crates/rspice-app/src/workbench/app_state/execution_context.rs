@@ -81,15 +81,15 @@ impl AppState {
         self.results.analysis.clear_specialized_viewer_data();
     }
 
-    /// Restore the signal sets a project saved, when it is opened or its
+    /// Restore what a project kept in Results, when it is opened or its
     /// result history is reverted.
-    pub(crate) fn restore_result_signal_sets(
+    pub(crate) fn restore_kept_in_results(
         &mut self,
-        signal_sets: Vec<rspice_app_state::state::result_presentation::SignalSet>,
+        kept: rspice_app_state::state::result_presentation::KeptInResults,
     ) {
-        rspice_app_results::workbench::documents::result_document::restore_signal_sets(
+        rspice_app_results::workbench::documents::result_document::restore_kept_in_results(
             &mut self.results_parts(),
-            signal_sets,
+            kept,
         );
     }
 }

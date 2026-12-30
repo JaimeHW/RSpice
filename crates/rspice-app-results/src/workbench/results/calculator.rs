@@ -56,6 +56,7 @@ pub fn dock_page(ui: &mut Ui, panel: &mut CalculatorPanel, state: &mut ResultsPa
             .displayed_significant_digits()
             .get(),
     ));
+    panel.read_kept(&state.results.kept_expressions);
     // The test an expression is added to as an output.
     let test = state
         .model
@@ -90,6 +91,9 @@ pub fn dock_page(ui: &mut Ui, panel: &mut CalculatorPanel, state: &mut ResultsPa
                 cursors,
                 test.as_deref(),
                 plot_refusal,
+                state
+                    .results
+                    .keeps_expression(&panel.written_out(simulation)),
                 |text| {
                     let models =
                         waves::cached_models(simulation, state.results, complex_display, &t);
@@ -102,7 +106,11 @@ pub fn dock_page(ui: &mut Ui, panel: &mut CalculatorPanel, state: &mut ResultsPa
         plot_expression(panel, state, into);
     }
     if asks.add_to_outputs {
-        send_to_outputs(state, &panel.expression);
+        send_to_outputs(state, &panel.written_out(&state.model.simulation));
+    }
+    if asks.keep {
+        let written = panel.written_out(&state.model.simulation);
+        state.results.keep_expression(&written);
     }
     let simulation = &state.model.simulation;
     if let Some(words) = panel.read_otherwise(simulation, cursors) {
@@ -184,7 +192,7 @@ fn active_pane_refuses(
 /// The tool stays open: plotting is a step in composing an expression, not
 /// the end of the task.
 pub fn plot_expression(panel: &mut CalculatorPanel, state: &mut ResultsParts<'_>, into: PlotInto) {
-    let expression = panel.expression.trim().to_owned();
+    let expression = panel.written_out(&state.model.simulation);
     if expression.is_empty() {
         return;
     }
@@ -236,7 +244,7 @@ pub fn plot_expression(panel: &mut CalculatorPanel, state: &mut ResultsParts<'_>
             return;
         }
     };
-    panel.recall(expression.clone());
+    panel.recall(panel.expression.trim().to_owned());
     // One plotted already is moved to where it is asked for now.
     state
         .results

@@ -9,10 +9,10 @@
 use rspice_design::drc::DrcResult;
 
 use super::{
-    LifecycleHost, LifecycleParts, LifecycleSource, LifecycleSourceMut, LifecycleView, Model,
-    PlatformState, SignalSetSource,
+    KeptInResultsSource, LifecycleHost, LifecycleParts, LifecycleSource, LifecycleSourceMut,
+    LifecycleView, Model, PlatformState,
 };
-use crate::state::result_presentation::SignalSet;
+use crate::state::result_presentation::KeptInResults;
 use rspice_app_state::workbench::workspace::Workspace;
 
 #[derive(Clone)]
@@ -72,9 +72,9 @@ impl ServicesHost {
 /// expression groups, and a marker high-water mark of zero.
 struct NoPresentation;
 
-impl SignalSetSource for NoPresentation {
-    fn saved_signal_sets(&self) -> Vec<SignalSet> {
-        Vec::new()
+impl KeptInResultsSource for NoPresentation {
+    fn kept_in_results(&self) -> KeptInResults {
+        KeptInResults::default()
     }
 }
 

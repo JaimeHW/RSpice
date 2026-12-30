@@ -870,6 +870,24 @@ pub struct SignalSet {
     pub members: Vec<SignalSetMember>,
 }
 
+/// An expression the reader keeps under a name, which another expression may
+/// read by that name. Its own text reads signals alone, never another kept
+/// name, so each stands by itself however the others are renamed or removed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeptExpression {
+    pub name: String,
+    pub text: String,
+}
+
+/// What the reader keeps in Results that is of no one run: the signal sets,
+/// in the order the browser lists them, and the calculator's kept
+/// expressions, in the order they were kept.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct KeptInResults {
+    pub signal_sets: Vec<SignalSet>,
+    pub expressions: Vec<KeptExpression>,
+}
+
 /// One signal of a [`SignalSet`]: the kind of analysis it was saved from,
 /// since `V(out)` of a transient and of an AC analysis are different signals,
 /// and the name the browser lists it under.

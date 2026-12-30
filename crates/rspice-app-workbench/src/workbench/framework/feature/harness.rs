@@ -13,11 +13,11 @@
 use std::sync::LazyLock;
 
 use rspice_app_services::workbench::lifecycle::project_lifecycle::{
-    LifecycleParts, LifecycleSource, LifecycleSourceMut, LifecycleView, SignalSetSource,
+    KeptInResultsSource, LifecycleParts, LifecycleSource, LifecycleSourceMut, LifecycleView,
     close_project_session_for_test, open_project_session_for_test,
 };
 use rspice_results::result_presentation::{
-    AnalysisPresentationKey, ResultViewer, SignalSet, SourceWaveformPresentationKey,
+    AnalysisPresentationKey, KeptInResults, ResultViewer, SourceWaveformPresentationKey,
 };
 use rspice_results::visualization_document::{PageId, PaneId};
 use rspice_results_ui::fft::FftState;
@@ -301,7 +301,7 @@ impl ResultsPort for NullPorts {
         None
     }
 
-    fn saved_presentation(&self) -> &dyn SignalSetSource {
+    fn saved_presentation(&self) -> &dyn KeptInResultsSource {
         self
     }
 
@@ -325,10 +325,10 @@ impl RunEventPort for NullPorts {
     }
 }
 
-/// What a fresh session saves of the results workspace: no signal sets.
-impl SignalSetSource for NullPorts {
-    fn saved_signal_sets(&self) -> Vec<SignalSet> {
-        Vec::new()
+/// What a fresh session saves of the results workspace: nothing kept.
+impl KeptInResultsSource for NullPorts {
+    fn kept_in_results(&self) -> KeptInResults {
+        KeptInResults::default()
     }
 }
 

@@ -53,6 +53,8 @@ pub(super) struct Asks {
     pub(super) plot: Option<PlotInto>,
     /// Add the expression to the outputs of the open test.
     pub(super) add_to_outputs: bool,
+    /// Keep the expression with the project, under a name.
+    pub(super) keep: bool,
 }
 
 /// One catalogue row: a measurement opens its form; a function goes in at
@@ -311,8 +313,9 @@ impl CalculatorPanel {
 
     /// The verbs, laid right to left from the right end of the row. `test`
     /// is the open test an expression is added to as an output, if any;
-    /// `plot_refusal` why nothing can be plotted now, if so, and
-    /// `active_pane_refusal` why the active pane cannot take the expression.
+    /// `plot_refusal` why nothing can be plotted now, if so, `kept` whether
+    /// the expression has a name already, and `active_pane_refusal` why the
+    /// active pane cannot take it.
     pub(super) fn verbs(
         &mut self,
         ui: &mut Ui,
@@ -320,6 +323,7 @@ impl CalculatorPanel {
         cursors: CursorPair,
         test: Option<&str>,
         plot_refusal: Option<String>,
+        kept: bool,
         active_pane_refusal: impl FnOnce(&str) -> Option<String>,
     ) -> Asks {
         let mut asks = Asks::default();
@@ -335,7 +339,7 @@ impl CalculatorPanel {
             crate::ui::widgets::menu_popup(&plot)
                 .align(egui::RectAlign::BOTTOM_END)
                 .show(|ui| {
-                    let refusal = active_pane_refusal(self.expression.trim());
+                    let refusal = active_pane_refusal(&self.written_out(simulation));
                     for into in PlotInto::ALL {
                         let refusal = refusal.as_deref().filter(|_| into == PlotInto::ActivePane);
                         let row =
@@ -368,7 +372,7 @@ impl CalculatorPanel {
             let refusal = match test {
                 None => Some("Add an analysis first: outputs belong to its test.".to_owned()),
                 Some(_) if empty => None,
-                Some(_) => output_check(self.expression.trim()).err(),
+                Some(_) => output_check(&self.written_out(simulation)).err(),
             };
             let add = Button::new("Add to outputs")
                 .compact()
@@ -385,7 +389,6 @@ impl CalculatorPanel {
             // status bar names the test.
             asks.add_to_outputs = add.clicked();
             // An expression is kept once, under its first name.
-            let kept = self.keeps(self.expression.trim());
             if Button::new("Keep")
                 .compact()
                 .enabled(!empty && !kept)
@@ -395,7 +398,7 @@ impl CalculatorPanel {
                 )
                 .clicked()
             {
-                self.keep();
+                asks.keep = true;
             }
             if Button::new("Clear")
                 .compact()

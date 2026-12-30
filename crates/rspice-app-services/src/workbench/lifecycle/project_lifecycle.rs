@@ -74,8 +74,8 @@ use rspice_project::lifecycle::{DirtyComparison, ProjectLifecycle};
 use rspice_project::lifecycle::{PreparedBrowserSave, StagedBrowserSave};
 pub use rspice_project::lifecycle::{ProjectLifecycleError, RevertReviewToken, SaveScope};
 pub use source::{
-    LifecycleHost, LifecycleParts, LifecycleSource, LifecycleSourceMut, LifecycleView,
-    SignalSetSource,
+    KeptInResultsSource, LifecycleHost, LifecycleParts, LifecycleSource, LifecycleSourceMut,
+    LifecycleView,
 };
 
 use crate::diagnostics::{LogSeverity, LogSource};
@@ -310,7 +310,7 @@ fn capture_snapshot_holding(
         )
         .map_err(ProjectLifecycleError::InvalidState)
     };
-    let signal_sets = || state.presentation.saved_signal_sets();
+    let kept = || state.presentation.kept_in_results();
     let results = &state.platform.project_lifecycle.result_cache;
     let file = match records {
         RunRecords::Whole => working.capture(
@@ -318,14 +318,14 @@ fn capture_snapshot_holding(
             &mut sessions,
             || results.capture(&state.model.simulation),
             execution_context,
-            signal_sets,
+            kept,
         ),
         RunRecords::Headers => working.capture_with_run_headers(
             content,
             &mut sessions,
             || results.headers(&state.model.simulation),
             execution_context,
-            signal_sets,
+            kept,
         ),
     }?;
     let mut file = file;

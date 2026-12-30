@@ -155,6 +155,7 @@ impl ProjectFile {
         (self.workspace.visualization_documents)
             .retain_mut(|view| view.keep_results(&kept, panes).unwrap_or(false));
         self.result_signal_sets.clear();
+        self.result_expressions.clear();
         Ok(())
     }
 }

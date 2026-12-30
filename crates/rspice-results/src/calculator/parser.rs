@@ -346,6 +346,15 @@ pub struct Parser<'a> {
     nesting: usize,
     initial_error: Option<ParseError>,
     probe_arguments: Vec<ProbeArgument>,
+    bare_names: Vec<BareName>,
+}
+
+/// A name that stands alone, in no probe's parentheses, and the bytes of the
+/// input that spell it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BareName {
+    pub name: String,
+    pub span: std::ops::Range<usize>,
 }
 
 impl<'a> Parser<'a> {
@@ -368,7 +377,16 @@ impl<'a> Parser<'a> {
             nesting: 0,
             initial_error,
             probe_arguments: Vec::new(),
+            bare_names: Vec::new(),
         }
+    }
+
+    /// Parse the input, and say where each name that stands alone is spelled,
+    /// in source order: `gain` in `gain*V(out)`. A constant, a function's name
+    /// and a name read from another run are none.
+    pub fn try_parse_bare_names(&mut self) -> Result<Vec<BareName>, ParseError> {
+        self.try_parse()?;
+        Ok(std::mem::take(&mut self.bare_names))
     }
 
     /// Parse the input, and say where each probe argument it names is spelled,
@@ -549,8 +567,15 @@ impl<'a> Parser<'a> {
                 Ok((CalculatorExpr::Number(val), 1))
             }
             Token::Ident(name) => {
+                let start = self.current.position;
+                let span = start..start + name.len();
                 self.advance()?;
-                self.parse_ident_or_call(&name)
+                let parsed = self.parse_ident_or_call(&name)?;
+                if matches!(&parsed.0, CalculatorExpr::WaveformRef { signal, dataset: None } if *signal == name)
+                {
+                    self.bare_names.push(BareName { name, span });
+                }
+                Ok(parsed)
             }
             Token::Keyword(word) => {
                 self.advance()?;

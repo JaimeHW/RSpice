@@ -14,6 +14,9 @@ pub mod evaluator;
 mod frequency_measures;
 pub mod functions;
 mod jitter;
+// A kept name is read by the typed reader, which comes with it.
+#[cfg(feature = "engine-evidence")]
+pub mod kept;
 mod levels;
 mod measures;
 mod network_functions;

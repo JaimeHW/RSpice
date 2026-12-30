@@ -7,9 +7,10 @@
 use egui::Ui;
 
 use super::results_tree::BrowserQuery;
-use crate::workbench::app_state::session::calculator::{CalculatorPanel, KeptExpression, PlotInto};
+use crate::workbench::app_state::session::calculator::{CalculatorPanel, PlotInto};
 use crate::workbench::documents::result_document::{ResultsParts, expression_plot_refusal};
 use crate::workbench::results::calculator::plot_expression;
+use rspice_results::result_presentation::KeptExpression;
 use rspice_ui_kit::widgets::table::{Cell, Column, DataTable, RowKey, TableState, fitted_width};
 
 /// The narrowest the expressions are drawn beside their names.
@@ -19,8 +20,8 @@ const EXPRESSION_LEAST: f32 = 120.0;
 /// order they were kept.
 pub(super) fn matching(state: &ResultsParts<'_>, query: &BrowserQuery) -> Vec<KeptExpression> {
     state
-        .calculator
-        .kept
+        .results
+        .kept_expressions
         .iter()
         .filter(|kept| query.matches_name(&kept.name) || query.matches_name(&kept.text))
         .cloned()
@@ -104,7 +105,10 @@ fn row_menu(ui: &mut Ui, state: &mut ResultsParts<'_>, kept: &KeptExpression) {
     }
     ui.separator();
     if ui.button("Remove").clicked() {
-        state.calculator.kept.retain(|held| held.name != kept.name);
+        state
+            .results
+            .kept_expressions
+            .retain(|held| held.name != kept.name);
         ui.close();
     }
 }

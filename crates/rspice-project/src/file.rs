@@ -155,6 +155,10 @@ pub struct ProjectFile {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub result_signal_sets: Vec<rspice_results::result_presentation::SignalSet>,
+    /// The calculator's expressions the reader kept under a name, in the
+    /// order they were kept.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub result_expressions: Vec<rspice_results::result_presentation::KeptExpression>,
     /// Authoritative execution inputs. Absent only in projects written before
     /// project-owned simulation plans were introduced.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -192,6 +196,7 @@ impl ProjectFile {
             libraries,
             simulation_results: ProjectSimulationResults::default(),
             result_signal_sets: Vec::new(),
+            result_expressions: Vec::new(),
             execution_context: None,
             simulation_results_warning: None,
             load_repairs: Vec::new(),
@@ -213,6 +218,7 @@ impl ProjectFile {
             libraries,
             simulation_results,
             result_signal_sets: Vec::new(),
+            result_expressions: Vec::new(),
             execution_context: None,
             simulation_results_warning: None,
             load_repairs: Vec::new(),
@@ -235,6 +241,7 @@ impl ProjectFile {
             libraries,
             simulation_results,
             result_signal_sets: Vec::new(),
+            result_expressions: Vec::new(),
             execution_context: Some(execution_context),
             simulation_results_warning: None,
             load_repairs: Vec::new(),
@@ -244,13 +251,14 @@ impl ProjectFile {
         }
     }
 
-    /// Attach the reader's saved signal sets to a snapshot.
+    /// Attach what the reader keeps in Results to a snapshot.
     #[must_use]
-    pub fn with_result_signal_sets(
+    pub fn with_kept_in_results(
         mut self,
-        signal_sets: Vec<rspice_results::result_presentation::SignalSet>,
+        kept: rspice_results::result_presentation::KeptInResults,
     ) -> Self {
-        self.result_signal_sets = signal_sets;
+        self.result_signal_sets = kept.signal_sets;
+        self.result_expressions = kept.expressions;
         self
     }
 
