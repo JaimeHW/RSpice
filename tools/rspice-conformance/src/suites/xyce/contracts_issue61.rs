@@ -73,15 +73,19 @@ impl XyceTestRunner {
                 "{ISSUE61_LABEL} produced the wrong typed failure: {error:?}"
             ));
         };
+        // The card the build names comes before Xyce's own words.
+        let said = rspice_core::device::BehavioralReferenceError {
+            card: None,
+            ..(*error).clone()
+        }
+        .to_string();
         if error.owner_name != "B2"
             || error.canonical_owner_name != "B2"
             || error.dependency_name != "B1"
             || error.canonical_dependency_name != "B1"
             || error.reason
                 != rspice_core::device::BehavioralReferenceReason::LeadCurrentNotSolutionVariable
-            || !error
-                .to_string()
-                .starts_with(XYCE_ISSUE61_UPSTREAM_DIAGNOSTIC)
+            || !said.starts_with(XYCE_ISSUE61_UPSTREAM_DIAGNOSTIC)
         {
             return Err(format!("{ISSUE61_LABEL} typed device identity changed"));
         }

@@ -255,6 +255,8 @@ pub(super) struct ParseState {
     pub(super) unread_source: Vec<UnreadSourceRegion>,
     /// Where each authored card was read; see `Netlist::element_origins`.
     pub(super) element_origins: crate::netlist::ElementOrigins,
+    /// See `Netlist::expression_origins`.
+    pub(super) expression_origins: crate::netlist::ExpressionOrigins,
     pub(super) root_reading: crate::netlist::subcircuit_body::ExpressionReading,
     pub(super) deferred_readings: crate::netlist::subcircuit_body::DeferredReadings,
     pub(super) mutual_inductor_records: Vec<MutualInductorSemanticRecord>,
@@ -336,6 +338,7 @@ impl ParseState {
             conditional_stack: Vec::new(),
             unread_source: Vec::new(),
             element_origins: crate::netlist::ElementOrigins::default(),
+            expression_origins: crate::netlist::ExpressionOrigins::default(),
             root_reading: Default::default(),
             deferred_readings: Default::default(),
             mutual_inductor_records: Vec::new(),
@@ -454,6 +457,7 @@ impl ParseState {
             control_script: None,
             unread_source: self.unread_source,
             element_origins: self.element_origins,
+            expression_origins: self.expression_origins,
             deferred_readings: self.deferred_readings,
             pspice_chebyshev_source_count: self.pspice_chebyshev_source_count,
             source_text: Some(input.to_string()),

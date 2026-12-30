@@ -452,6 +452,7 @@ fn one_of_every_variant() -> Vec<SimulationError> {
         SimulationError::ParameterDomain("capacitance must be nonnegative".to_string()),
         SimulationError::BehavioralReference(Box::new(
             rspice_core::device::BehavioralReferenceError {
+                card: None,
                 owner_name: "b2".to_string(),
                 canonical_owner_name: "B2".to_string(),
                 dependency_name: "b1".to_string(),

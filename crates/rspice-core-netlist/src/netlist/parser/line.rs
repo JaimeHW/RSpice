@@ -597,6 +597,7 @@ pub(super) fn process_line_with_abort(
             for tolerance in &mut model.tolerances {
                 tolerance.card.clone_from(&model.name);
             }
+            state.expression_origins.note_model(&model, origin);
             models.push(model);
             return Ok(());
         }
@@ -733,6 +734,18 @@ pub(super) fn process_line_with_abort(
             cards.elements.extend(subckt_elements);
             cards.initial_conditions.extend(subckt_initial_conditions);
             cards.node_sets.extend(subckt_node_sets);
+            for name in &defined {
+                if cards
+                    .expr_params
+                    .iter()
+                    .any(|(expression, _)| expression.eq_ignore_ascii_case(name))
+                {
+                    let subcircuit = &frame.qualified_name;
+                    state
+                        .expression_origins
+                        .note_parameter(subcircuit, name, origin);
+                }
+            }
             state.note_varying_parameters(&defined, abort)?;
         }
         return Ok(());
@@ -740,6 +753,7 @@ pub(super) fn process_line_with_abort(
 
     // Normal element/command parsing
     let first_new_element = state.elements.len();
+    let first_new_model = state.models.len();
     parse_line(
         line,
         line_num,
@@ -798,6 +812,9 @@ pub(super) fn process_line_with_abort(
         "TOP_LEVEL",
         line_num,
     )?;
+    for model in state.models.iter().skip(first_new_model) {
+        state.expression_origins.note_model(model, origin);
+    }
     for element in &mut state.elements[first_new_element..] {
         state
             .root_reading

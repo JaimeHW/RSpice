@@ -28,6 +28,26 @@ impl NetlistSourceLocation {
             line,
         }
     }
+
+    /// The place `text` begins with, where a message leads with one as this
+    /// type writes it (`deck.cir:5: `, `line 5: `), and the words after it. A
+    /// message shown as a sentence begins with a capital.
+    pub fn leading(text: &str) -> Option<(Self, &str)> {
+        let (place, words) = text.split_once(": ")?;
+        let (path, line) = match place.strip_prefix(['l', 'L']) {
+            Some(rest) if rest.starts_with("ine ") => (None, &rest["ine ".len()..]),
+            _ => {
+                let (path, line) = place.rsplit_once(':')?;
+                (Some(path).filter(|path| !path.is_empty()), line)
+            }
+        };
+        let line = line
+            .bytes()
+            .all(|byte| byte.is_ascii_digit())
+            .then(|| line.parse().ok())??;
+        let path = path.map(std::path::PathBuf::from);
+        Some((Self { path, line }, words))
+    }
 }
 
 impl std::fmt::Display for NetlistSourceLocation {

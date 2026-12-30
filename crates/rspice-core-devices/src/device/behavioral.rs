@@ -127,9 +127,12 @@ impl std::fmt::Display for BehavioralReferenceReason {
 /// A node or `I(device)` operand in a behavioral expression could not be bound.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[error(
-    "Device instance {canonical_owner_name}: Problem with value for {canonical_dependency_name} in {canonical_owner_name} ({reason})"
+    "{}Device instance {canonical_owner_name}: Problem with value for {canonical_dependency_name} in {canonical_owner_name} ({reason})",
+    .card.as_ref().map_or_else(String::new, |card| format!("{card}: "))
 )]
 pub struct BehavioralReferenceError {
+    /// The file and line of the source's card, where a build knows it.
+    pub card: Option<rspice_core_base::source_location::NetlistSourceLocation>,
     pub owner_name: String,
     pub canonical_owner_name: String,
     pub dependency_name: String,
@@ -202,6 +205,7 @@ fn try_stamp_behavioral_matrix_coefficient(
 impl BehavioralReferenceError {
     fn new(owner_name: &str, dependency_name: &str, reason: BehavioralReferenceReason) -> Self {
         Self {
+            card: None,
             owner_name: owner_name.to_string(),
             canonical_owner_name: owner_name.to_ascii_uppercase(),
             dependency_name: dependency_name.to_string(),

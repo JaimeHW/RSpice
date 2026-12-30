@@ -197,6 +197,55 @@ struct VerilogAModelBinding {
     model: Option<veriloga_cache::CachedVerilogAModel>,
 }
 
+/// `error` of a build of `netlist`, leading with the file and line of the card
+/// it is about. `part` is the part that was being built, or empty between
+/// parts, when the error's words name the one they are about.
+///
+/// An element of the flattened deck carries no line, so its card is looked up
+/// by its name now that there is an error to place.
+fn at_its_card(error: SimulationError, part: &str, netlist: &Netlist) -> SimulationError {
+    let placed = |text: String| {
+        if crate::netlist::NetlistSourceLocation::leading(&text).is_some() {
+            return text;
+        }
+        let quoted = || text.split('\'').skip(1).step_by(2);
+        let (part, place) = if part.is_empty() {
+            quoted().find_map(|name| Some((name, netlist.place_of_part(name)?)))
+        } else {
+            netlist.place_of_part(part).map(|place| (part, place))
+        }
+        .unzip();
+        let part = part.unwrap_or_default();
+        // An error of a model's own value is at the model's card, which the
+        // part reads.
+        let model = text
+            .strip_prefix("Model '")
+            .and_then(|_| netlist.place_of_model(quoted().next()?));
+        let place = match model {
+            Some(card) => crate::netlist::CardPlace {
+                card,
+                used_by: place.map(|place| (part.to_owned(), place.card)),
+            },
+            None => match place {
+                Some(place) => place,
+                None => return text,
+            },
+        };
+        place.message(part, &text)
+    };
+    match error {
+        SimulationError::Circuit(text) => SimulationError::Circuit(placed(text)),
+        SimulationError::Netlist(text) => SimulationError::Netlist(placed(text)),
+        SimulationError::BehavioralReference(mut error) => {
+            error.card = netlist
+                .place_of_part(&error.owner_name)
+                .map(|place| place.card);
+            SimulationError::BehavioralReference(error)
+        }
+        error => error,
+    }
+}
+
 /// Point an elaboration refusal of an instance at the card that wrote it,
 /// when the site that raised it knew no narrower place: the element the
 /// flattener hands the builder carries no line, so the flattener files the
@@ -505,7 +554,14 @@ fn with_intended_master<'n>(
         )
         .and_then(|closest| names.get(closest));
         if let (SimulationError::Netlist(message), Some(intended)) = (&refusal, intended) {
-            return SimulationError::Netlist(format!("{message} (did you mean '{intended}'?)"));
+            // Before the instance that reads the card, where the message ends
+            // with one.
+            let (said, used_by) = message
+                .find(" (used by ")
+                .map_or((message.as_str(), ""), |at| message.split_at(at));
+            return SimulationError::Netlist(format!(
+                "{said} (did you mean '{intended}'?){used_by}"
+            ));
         }
     }
     #[cfg(not(feature = "veriloga"))]
@@ -937,6 +993,11 @@ pub(super) fn map_build_parse_error(context: &str, error: ParseWithAbortError) -
                 crate::engine::UnsupportedCapabilityError::new(capability, detail).at(origin);
             refusal.instance = instance;
             refusal.into()
+        }
+        // An error at a card leads with the card and says what is wrong
+        // there; which step met it tells its reader nothing more.
+        ParseWithAbortError::Parse(error @ ParseError::AtCard(_)) => {
+            SimulationError::Netlist(error.to_string())
         }
         ParseWithAbortError::Parse(error) => {
             SimulationError::Netlist(format!("{context} error: {error}"))
@@ -7408,8 +7469,8 @@ impl Engine {
     /// take one from, and nothing in the circuit just built references node 0.
     /// It returns template cards when a template wrote some that translate.
     ///
-    /// A refusal of an instance the flattener left to the builder names the
-    /// card that wrote that instance, unless its site knew a narrower place.
+    /// A refusal names the card it is about, unless its site knew a narrower
+    /// place.
     #[allow(clippy::too_many_arguments)]
     fn elaborate_circuit(
         &self,
@@ -7427,6 +7488,7 @@ impl Engine {
         abort: &dyn AbortSignal,
     ) -> Result<Elaborated, SimulationError> {
         let mut instance_cards = HashMap::new();
+        let mut part = String::new();
         let built = self
             .elaborate_circuit_unlocated(
                 netlist,
@@ -7437,18 +7499,21 @@ impl Engine {
                 flattened,
                 request,
                 &mut instance_cards,
+                &mut part,
                 abort,
             )
-            .map_err(|error| at_instance_card(error, &instance_cards))?;
+            .map_err(|error| at_instance_card(error, &instance_cards))
+            .map_err(|error| at_its_card(error, &part, netlist))?;
         // The circuit stands: what runs from here is the analysis, whose own stages (an operating
         // point first, where it solves one) report themselves.
         abort.observe_phase(crate::abort_signal::EnginePhase::Analysis);
         Ok(built)
     }
 
-    /// [`Self::elaborate_circuit`] without locating its instance refusals.
+    /// [`Self::elaborate_circuit`] without locating its refusals.
     /// `instance_cards` receives, once the deck is flattened, where each
-    /// instance left to the builder was written.
+    /// instance left to the builder was written, and `part` holds the name of
+    /// the part being built.
     #[allow(clippy::too_many_arguments)]
     fn elaborate_circuit_unlocated(
         &self,
@@ -7460,6 +7525,7 @@ impl Engine {
         flattened: Option<FlattenedDeck<'_>>,
         request: Option<BranchRequest<'_>>,
         instance_cards: &mut HashMap<String, crate::netlist::NetlistSourceLocation>,
+        part: &mut String,
         abort: &dyn AbortSignal,
     ) -> Result<Elaborated, SimulationError> {
         let Settled {
@@ -7680,10 +7746,13 @@ impl Engine {
                 )
                 .map_err(|error| {
                     let master = match &error {
-                        ParseWithAbortError::Parse(ParseError::UndefinedSubcircuit(undefined)) => {
-                            Some(undefined.subcircuit_name.clone())
-                        }
-                        _ => None,
+                        ParseWithAbortError::Parse(error) => match error.cause() {
+                            ParseError::UndefinedSubcircuit(undefined) => {
+                                Some(undefined.subcircuit_name.clone())
+                            }
+                            _ => None,
+                        },
+                        ParseWithAbortError::Aborted => None,
                     };
                     let refusal = map_build_parse_error("subcircuit flattening", error);
                     match master {
@@ -8391,6 +8460,7 @@ impl Engine {
             if matches!(element.kind, ElementKind::Mosfet { .. }) {
                 continue;
             }
+            part.clone_from(&element.name);
             let model =
                 element_model_name(&element.kind).and_then(|model| netlist.exact_model(model));
             let noiseless = match &element.kind {
@@ -8425,6 +8495,8 @@ impl Engine {
                     .insert(element.name.to_ascii_uppercase());
             }
         }
+
+        part.clear();
 
         // Helpers may precede their owner. Inherit only after every owner
         // has resolved its model and instance settings, without drawing
@@ -8484,6 +8556,7 @@ impl Engine {
                 }
                 _ => &element.name,
             };
+            part.clone_from(binding_name);
             let _binding = crate::notice::binding(binding_name, element_model_name(&element.kind));
             // A statistical function its value draws as it is built is the
             // element's own.
@@ -11728,22 +11801,26 @@ impl Engine {
                         .module(subckt_name)
                         .into());
                     }
-                    let refusal = map_build_parse_error(
-                        "subcircuit flattening",
-                        ParseError::UndefinedSubcircuit(Box::new(
-                            crate::netlist::UndefinedSubcircuitError {
-                                subcircuit_name: subckt_name.clone(),
-                                canonical_subcircuit_name: subckt_name.to_ascii_uppercase(),
-                                instance_name: element.name.clone(),
-                                canonical_instance_name: element.name.to_ascii_uppercase(),
-                                // Hierarchy expansion already qualified this
-                                // name, so the instance and its path are the
-                                // same string here.
-                                qualified_instance_name: element.name.clone(),
-                            },
-                        ))
-                        .into(),
-                    );
+                    let mut error = ParseError::UndefinedSubcircuit(Box::new(
+                        crate::netlist::UndefinedSubcircuitError {
+                            subcircuit_name: subckt_name.clone(),
+                            canonical_subcircuit_name: subckt_name.to_ascii_uppercase(),
+                            instance_name: element.name.clone(),
+                            canonical_instance_name: element.name.to_ascii_uppercase(),
+                            // Hierarchy expansion already qualified this
+                            // name, so the instance and its path are the
+                            // same string here.
+                            qualified_instance_name: element.name.clone(),
+                        },
+                    ));
+                    if let Some(place) = netlist.place_of_part(&element.name) {
+                        error = ParseError::AtCard(Box::new(crate::netlist::CardError {
+                            place,
+                            part: element.name.clone(),
+                            error,
+                        }));
+                    }
+                    let refusal = map_build_parse_error("subcircuit flattening", error.into());
                     // The modules compiled sources declare are known here,
                     // beyond what the deck's directives name.
                     #[cfg(feature = "veriloga")]
@@ -12736,6 +12813,8 @@ impl Engine {
                 }
             }
         }
+        part.clear();
+
         // Xyce holds every winding's IC through the DC solves too, as it
         // holds every capacitor's through its branch.
         if self.config.spice_dialect == SpiceDialect::Xyce {

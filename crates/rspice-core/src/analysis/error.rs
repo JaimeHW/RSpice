@@ -1718,6 +1718,7 @@ mod tests {
 
         let behavioral = SimulationError::BehavioralReference(Box::new(
             crate::device::BehavioralReferenceError {
+                card: None,
                 owner_name: "B1".to_string(),
                 canonical_owner_name: "b1".to_string(),
                 dependency_name: "nowhere".to_string(),

@@ -22,6 +22,9 @@ pub use assertion::{
 };
 pub use bias_file::{BiasFileCards, BiasFileError, BiasFileSourceProvider, BiasLoad, BiasSave};
 mod ast;
+mod card_place;
+pub(crate) use card_place::ExpressionOrigins;
+pub use card_place::{CardError, CardPlace, ModelValueError};
 pub(crate) mod connect_rules;
 pub use connect_rules::{DeckConnectRules, DeckConnectStatement};
 pub mod control_command;
@@ -1024,6 +1027,14 @@ pub enum ParseError {
     #[error(transparent)]
     AnalysisCard(Box<AnalysisCardError>),
 
+    /// An error of the deck's expansion, at the card it is about.
+    #[error(transparent)]
+    AtCard(Box<CardError>),
+
+    /// A value of a model that cannot be worked out.
+    #[error("Invalid value: {}", .0.message)]
+    ModelValue(Box<ModelValueError>),
+
     #[error("Missing required parameter: {0}")]
     MissingParameter(String),
 
@@ -1040,13 +1051,18 @@ pub enum ParseError {
 impl ParseError {
     /// This error of an expansion with what it says of the deck's definitions
     /// passed through `say`.
-    pub(crate) fn saying(mut self, say: impl Fn(String) -> String) -> Self {
+    pub(crate) fn saying(mut self, say: &dyn Fn(String) -> String) -> Self {
         let pass = |texts: &mut [&mut String]| {
             for text in texts {
                 **text = say(std::mem::take(*text));
             }
         };
         match &mut self {
+            Self::AtCard(at) => {
+                let error = std::mem::replace(&mut at.error, Self::InvalidValue(String::new()));
+                at.error = error.saying(say);
+            }
+            Self::ModelValue(error) => pass(&mut [&mut error.message]),
             Self::Syntax { message, .. } | Self::InvalidValue(message) => pass(&mut [message]),
             Self::UnsupportedCapability { detail, .. } => pass(&mut [detail]),
             Self::DuplicateSubcircuitPortBinding(error) => pass(&mut [
@@ -1069,6 +1085,14 @@ impl ParseError {
             _ => {}
         }
         self
+    }
+
+    /// The error itself, without the card an expansion met it at.
+    pub fn cause(&self) -> &Self {
+        match self {
+            Self::AtCard(at) => at.error.cause(),
+            error => error,
+        }
     }
 
     /// Where in the source this failure was raised, when one location says it.
@@ -1098,6 +1122,7 @@ impl ParseError {
             Self::AnalysisCard(error) => Some(error.source_location()),
             Self::UndefinedMutualInductorReference(error) => Some(error.origin.clone()),
             Self::BiasFile(error) => Some(error.origin().clone()),
+            Self::AtCard(error) => Some(error.place.card.clone()),
             Self::ResourceLimit(_)
             | Self::UnknownDevice(_)
             | Self::InvalidNode(_)
@@ -1111,6 +1136,7 @@ impl ParseError {
             | Self::StartupDirectiveConflict(_)
             | Self::StartupConstraintConflict(_)
             | Self::DeviceInitialCondition(_)
+            | Self::ModelValue(_)
             | Self::MissingParameter(_)
             | Self::UndefinedParameter(_)
             | Self::InvalidValue(_)
@@ -1786,6 +1812,9 @@ pub struct Netlist {
     /// [`element_origin_key`], so an error found while expanding the
     /// hierarchy can name the card behind it. Not part of electrical identity.
     pub(crate) element_origins: ElementOrigins,
+    /// Where the cards were read whose expressions are evaluated after the
+    /// parse. Not part of electrical identity.
+    pub(crate) expression_origins: ExpressionOrigins,
     pub(crate) deferred_readings: subcircuit_body::DeferredReadings,
     /// Authored PSpice E/G CHEBYSHEV card count retained independently from
     /// the variable-size synthesized element realization.
@@ -5112,6 +5141,7 @@ impl Default for Netlist {
             control_script: None,
             unread_source: Vec::new(),
             element_origins: ElementOrigins::default(),
+            expression_origins: Default::default(),
             deferred_readings: Default::default(),
             pspice_chebyshev_source_count: 0,
             source_text: None,

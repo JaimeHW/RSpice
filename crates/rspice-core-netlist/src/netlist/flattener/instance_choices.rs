@@ -13,8 +13,9 @@ use std::sync::Arc;
 
 use super::super::subcircuit_body::{BodyBranch, SubcircuitBody, UnreadCard, around};
 use super::super::{
-    BranchLines, Element, ElementKind, InstanceBranches, InstanceReading, Netlist, ParamContext,
-    ParseError, SubcircuitDef, UnreadSourceRegion, name_without_branches,
+    BranchLines, CardPlace, Element, ElementKind, InstanceBranches, InstanceReading, Netlist,
+    NetlistSourceLocation, ParamContext, ParseError, SubcircuitDef, UnreadSourceRegion,
+    element_origin_key, name_without_branches,
 };
 use super::{Flattener, FlattenerConfig};
 use crate::abort_signal::{AbortSignal, NoAbort};
@@ -344,6 +345,84 @@ impl<'n> InstanceBodies<'n> {
         })
     }
 
+    /// The card of the part `part` of the expanded deck (`X1.X2.R1`), and for
+    /// a part in a subcircuit the instance that holds it. A part that the
+    /// expansion or the build made of a card (`X1.D1:RS`) is at that card.
+    pub(crate) fn place_of(&self, part: &str) -> Option<CardPlace> {
+        let without_copies;
+        let part = if part.contains("#M") {
+            without_copies = without_copy_numbers(part);
+            &without_copies
+        } else {
+            part
+        };
+        let origins = &self.netlist.element_origins;
+        if let Some(card) = origins.get(&element_origin_key(None, part)) {
+            return Some(CardPlace {
+                card: card.clone(),
+                used_by: None,
+            });
+        }
+        part.rmatch_indices(['.', ':']).find_map(|(end, _)| {
+            let (owner, name) = (&part[..end], &part[end + 1..]);
+            let whole = self.place_of(owner)?;
+            let card = self
+                .definition_of(owner)
+                .and_then(|definition| self.card_in(owner, definition, name));
+            Some(match card {
+                Some(card) => CardPlace {
+                    card,
+                    used_by: Some((owner.to_owned(), whole.card)),
+                },
+                None => whole,
+            })
+        })
+    }
+
+    /// The card `name` of the body the instance `path` has of `definition`.
+    fn card_in(
+        &self,
+        path: &str,
+        definition: &SubcircuitDef,
+        name: &str,
+    ) -> Option<NetlistSourceLocation> {
+        let choice = self.choice(path);
+        let has = |scope: &str| {
+            scope == definition.name
+                || choice
+                    .as_ref()
+                    .is_some_and(|choice| choice.taken.contains(scope))
+        };
+        let origins = &self.netlist.element_origins;
+        let mut scopes = definition.scoped_cards().into_iter();
+        scopes.find_map(|(scope, _)| {
+            let card = has(scope).then(|| origins.get(&element_origin_key(Some(scope), name)));
+            card.flatten().cloned()
+        })
+    }
+
+    /// The subcircuit the instance `path` is an instance of.
+    fn definition_of(&self, path: &str) -> Option<&'n SubcircuitDef> {
+        let master = |element: &Element| match &element.kind {
+            ElementKind::Subcircuit { subckt_name, .. } => Some(subckt_name.clone()),
+            _ => None,
+        };
+        let name = match self.top_level_instance(path) {
+            Some(instance) => master(instance),
+            None => path.rmatch_indices(['.', ':']).find_map(|(end, _)| {
+                let (holder, name) = (&path[..end], &path[end + 1..]);
+                self.elements(holder, self.definition_of(holder)?)
+                    .find(|element| element.name.eq_ignore_ascii_case(name))
+                    .and_then(|element| master(&element))
+            }),
+        }?;
+        // A name defined twice binds its first definition.
+        self.netlist
+            .subcircuits
+            .iter()
+            .find(|definition| definition.name.eq_ignore_ascii_case(&name))
+    }
+
     /// What the instance `path` chose, if it had a choice. Only the X line at
     /// the top level that holds it is expanded, unless values drawn at random
     /// are read there: those follow what the other cards draw.
@@ -371,6 +450,17 @@ impl<'n> InstanceBodies<'n> {
             }
         })
     }
+}
+
+/// `path` without the numbers of the extra copies an instance of several is
+/// expanded into: `X1#M2.R1` is written where `X1.R1` is.
+fn without_copy_numbers(path: &str) -> String {
+    let mut copies = path.split("#M");
+    let mut written = copies.next().unwrap_or_default().to_owned();
+    for copy in copies {
+        written.push_str(copy.trim_start_matches(|digit: char| digit.is_ascii_digit()));
+    }
+    written
 }
 
 /// The choices of a deck's instances, worked out for one X line of its top

@@ -105,7 +105,7 @@ impl XyceTestRunner {
             }
             Err(rspice_core::netlist::ParseWithAbortError::Parse(error)) => error,
         };
-        let ParseError::UnresolvedSubcircuitParameter(error) = error else {
+        let ParseError::UnresolvedSubcircuitParameter(error) = error.cause() else {
             return Err(format!(
                 "{LABEL} produced the wrong typed hierarchy failure: {error:?}"
             ));
@@ -124,7 +124,7 @@ impl XyceTestRunner {
         {
             return Err(format!("{LABEL} typed failure identity changed: {error:?}"));
         }
-        Ok(*error)
+        Ok(error.as_ref().clone())
     }
 
     pub(super) fn validate_bug864_oracle(

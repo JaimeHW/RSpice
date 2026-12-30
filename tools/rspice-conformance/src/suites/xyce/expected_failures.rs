@@ -755,12 +755,13 @@ impl XyceTestRunner {
                 ));
             }
         };
-        let ParseError::DuplicateSubcircuitPortBinding(actual_error) = error else {
+        let ParseError::DuplicateSubcircuitPortBinding(actual_error) = error.cause() else {
             return Err(format!(
                 "{label} produced the wrong typed hierarchy failure: {error:?}"
             ));
         };
-        if *actual_error != expected_error {
+        let actual_error = actual_error.as_ref().clone();
+        if actual_error != expected_error {
             return Err(format!(
                 "{label} duplicate-formal binding observation changed: expected {expected_error:?}, got {actual_error:?}"
             ));

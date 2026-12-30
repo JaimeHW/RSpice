@@ -40,14 +40,15 @@ use super::{
     StartupDirectiveKind,
 };
 use super::{
-    DeviceInitialConditionDirective, DeviceInitialConditionError, DeviceInitialConditionSource,
-    DuplicateSubcircuitPortBindingError, Element, ElementKind, GlobalSubcircuitPortBindingError,
-    InitialCondition, ModelDef, Netlist, NodeSet, ParamContext, ParametricValue, ParseError,
-    ParseWithAbortError, RandomState, SimulationOptions, SourceMultiplicity, SourceSpec,
-    StartupDirectiveDisposition, StartupDirectiveEntry, StartupDirectiveRecord,
-    StartupDirectiveScope, StateMachine, SubcircuitDef, ToleranceTrial,
-    UndefinedInstanceValueError, UndefinedSubcircuitError, ensure_parse_not_aborted,
-    finish_non_aborting_parse, poll_parse_abort, validate_mutual_inductor_references,
+    CardError, CardPlace, DeviceInitialConditionDirective, DeviceInitialConditionError,
+    DeviceInitialConditionSource, DuplicateSubcircuitPortBindingError, Element, ElementKind,
+    GlobalSubcircuitPortBindingError, InitialCondition, ModelDef, ModelValueError, Netlist,
+    NodeSet, ParamContext, ParametricValue, ParseError, ParseWithAbortError, RandomState,
+    SimulationOptions, SourceMultiplicity, SourceSpec, StartupDirectiveDisposition,
+    StartupDirectiveEntry, StartupDirectiveRecord, StartupDirectiveScope, StateMachine,
+    SubcircuitDef, ToleranceTrial, UndefinedInstanceValueError, UndefinedSubcircuitError,
+    ensure_parse_not_aborted, finish_non_aborting_parse, poll_parse_abort,
+    validate_mutual_inductor_references,
 };
 use crate::Value;
 use crate::abort_signal::{AbortSignal, NoAbort};
@@ -452,6 +453,8 @@ struct FlattenScope<'a> {
     /// The subcircuit whose body holds the card being flattened, as
     /// `origins` files it; `None` for the root deck.
     holder: Option<&'a str>,
+    /// The X line of the instance `prefix`: what holds it, and its name.
+    instance: Option<(Option<&'a str>, &'a str)>,
 }
 
 #[derive(Clone, Copy)]
@@ -744,26 +747,62 @@ impl<'a> Flattener<'a> {
         }
     }
 
-    /// Give an expansion error that names no line the line of the card it
-    /// came from: `subcircuit` holds the card, or none for the root deck.
-    /// An error already located deeper in the hierarchy keeps its card.
+    /// `error`, met as the card `name` was expanded, at that card: `holder`
+    /// is the subcircuit that holds it, or none for the root deck, and `part`
+    /// its name in the expanded deck. An error already located deeper in the
+    /// hierarchy keeps its card.
     fn locate_expansion_error(
         origins: &super::ElementOrigins,
         error: ParseWithAbortError,
-        subcircuit: Option<&str>,
+        holder: Option<&str>,
         name: &str,
+        part: String,
     ) -> ParseWithAbortError {
-        let ParseWithAbortError::Parse(ParseError::Syntax { line: 0, message }) = error else {
-            return error;
+        let error = match error {
+            ParseWithAbortError::Parse(error)
+                if matches!(error, ParseError::Syntax { line: 0, .. })
+                    || !matches!(error, ParseError::ResourceLimit(_) | ParseError::Io(_))
+                        && error.source_location().is_none() =>
+            {
+                error
+            }
+            error => return error,
         };
-        match origins.get(&super::element_origin_key(subcircuit, name)) {
-            Some(origin) => ParseError::Syntax {
+        match (origins.get(&super::element_origin_key(holder, name)), error) {
+            (Some(origin), ParseError::Syntax { message, .. }) => ParseError::Syntax {
                 line: origin.line,
                 message: format!("{origin}: {message}"),
-            }
-            .into(),
-            None => ParseError::Syntax { line: 0, message }.into(),
+            },
+            (Some(origin), error) => ParseError::AtCard(Box::new(CardError {
+                place: CardPlace {
+                    card: origin.clone(),
+                    used_by: None,
+                },
+                part,
+                error,
+            })),
+            (None, error) => error,
         }
+        .into()
+    }
+
+    /// `error` of a card in the body of the instance `instance`, which
+    /// `written` holds, saying which instance that is unless an instance
+    /// deeper in the hierarchy is named already.
+    fn name_the_instance(
+        origins: &super::ElementOrigins,
+        mut error: ParseWithAbortError,
+        instance: &str,
+        written: Option<(Option<&str>, &str)>,
+    ) -> ParseWithAbortError {
+        if let ParseWithAbortError::Parse(ParseError::AtCard(at)) = &mut error
+            && at.place.used_by.is_none()
+            && let Some((holder, name)) = written
+            && let Some(origin) = origins.get(&super::element_origin_key(holder, name))
+        {
+            at.place.used_by = Some((instance.to_owned(), origin.clone()));
+        }
+        error
     }
 
     /// Expanded instances in depth-first declaration order, when collection is
@@ -851,8 +890,9 @@ impl<'a> Flattener<'a> {
         let result = self
             .flatten_impl(netlist, abort)
             .map_err(|error| match error {
-                ParseWithAbortError::Parse(error) => error
-                    .saying(|text| netlist.text_without_branches(text))
+                ParseWithAbortError::Parse(error) => netlist
+                    .at_the_wrong_card(error)
+                    .saying(&|text| netlist.text_without_branches(text))
                     .into(),
                 ParseWithAbortError::Aborted => error,
             });
@@ -1122,6 +1162,8 @@ impl<'a> Flattener<'a> {
         let bound = match binding {
             Ok(bound) => bound,
             Err(error) => {
+                let part = element.name.clone();
+                let error = Self::locate_expansion_error(origins, error, None, &element.name, part);
                 return self
                     .handle_branch_error(error, &format!("top-level element {}", element.name));
             }
@@ -1145,13 +1187,15 @@ impl<'a> Flattener<'a> {
                 depth: 0,
                 origins,
                 holder: None,
+                instance: None,
             },
             output,
             abort,
         ) {
             self.expansion_stack.truncate(stack_len);
             self.taken_names.clear();
-            let error = Self::locate_expansion_error(origins, error, None, &element.name);
+            let part = element.name.clone();
+            let error = Self::locate_expansion_error(origins, error, None, &element.name, part);
             self.handle_branch_error(error, &format!("top-level element {}", element.name))?;
         }
         Ok(())
@@ -1205,6 +1249,7 @@ impl<'a> Flattener<'a> {
             depth,
             origins,
             holder,
+            instance: _,
         } = scope;
         ensure_parse_not_aborted(abort)?;
         ResourceLimitError::ensure(ResourceKind::HierarchyDepth, depth, self.config.max_depth)
@@ -1314,6 +1359,7 @@ impl<'a> Flattener<'a> {
                             depth,
                             origins,
                             holder,
+                            instance: None,
                         },
                         output,
                         abort,
@@ -2041,7 +2087,8 @@ impl<'a> Flattener<'a> {
             authored_prefix,
             depth,
             origins,
-            holder: _,
+            holder,
+            instance: _,
         } = scope;
         ensure_parse_not_aborted(abort)?;
 
@@ -2346,6 +2393,7 @@ impl<'a> Flattener<'a> {
             depth: depth + 1,
             origins,
             holder: None,
+            instance: Some((holder, &instance.name)),
         };
         self.expand_cards(subckt, &selected, scope, output, abort)?;
         if count > 1 && !self.choices_alone {
@@ -2512,8 +2560,10 @@ impl<'a> Flattener<'a> {
                 self.expansion_stack.truncate(stack_len);
                 self.taken_names.truncate(names_len);
                 let error = name_untaken_definition(error, subckt, new_prefix, &sub_element.name);
-                let error =
-                    Self::locate_expansion_error(origins, error, Some(holder), &sub_element.name);
+                let part = self.qualify_hierarchy_name(new_prefix, &sub_element.name);
+                let name = &sub_element.name;
+                let error = Self::locate_expansion_error(origins, error, Some(holder), name, part);
+                let error = Self::name_the_instance(origins, error, new_prefix, scope.instance);
                 self.handle_branch_error(
                     error,
                     &format!(
@@ -5898,9 +5948,12 @@ impl<'a> Flattener<'a> {
             match super::expr::eval_expression_complex_with_abort(expr, scope, abort) {
                 Ok(value) if value.re.is_finite() => {
                     let value = super::expr::require_real(value).map_err(|error| {
-                        ParseError::InvalidValue(format!(
-                            "model parameter '{name}' for scoped model '{model_name}': {error}"
-                        ))
+                        ModelValueError::of(
+                            model_def,
+                            format!(
+                                "model parameter '{name}' for scoped model '{model_name}': {error}"
+                            ),
+                        )
                     })?;
                     if let Some(drawn) = drawn {
                         drawn.commit();
@@ -5909,10 +5962,14 @@ impl<'a> Flattener<'a> {
                     scoped_model.params.push((name.clone(), value));
                 }
                 Ok(value) => {
-                    return Err(ParseError::InvalidValue(format!(
-                        "model parameter '{}' for scoped model '{}' resolved to non-finite value {}",
-                        name, model_name, value
-                    )).into());
+                    return Err(ModelValueError::of(
+                        model_def,
+                        format!(
+                            "model parameter '{name}' for scoped model '{model_name}' resolved to \
+                             non-finite value {value}"
+                        ),
+                    )
+                    .into());
                 }
                 Err(super::expr::ExpressionEvaluationError::Aborted) => {
                     return Err(ParseWithAbortError::Aborted);
@@ -5930,10 +5987,14 @@ impl<'a> Flattener<'a> {
                     );
                 }
                 Err(super::expr::ExpressionEvaluationError::Expression(err)) => {
-                    return Err(ParseError::InvalidValue(format!(
-                        "model parameter '{}' for scoped model '{}' could not be resolved against subcircuit instance '{}': {}",
-                        name, model_name, element_path, err
-                    )).into());
+                    return Err(ModelValueError::of(
+                        model_def,
+                        format!(
+                            "model parameter '{name}' for scoped model '{model_name}' could not \
+                             be resolved against subcircuit instance '{element_path}': {err}"
+                        ),
+                    )
+                    .into());
                 }
             }
         }
@@ -5975,17 +6036,25 @@ impl<'a> Flattener<'a> {
                 match super::expr::eval_expression_complex_with_abort(expr, scope, abort) {
                     Ok(value) if value.re.is_finite() => {
                         let value = super::expr::require_real(value).map_err(|error| {
-                            ParseError::InvalidValue(format!(
-                                "model vector parameter '{name}' for scoped model '{model_name}': {error}"
-                            ))
+                            ModelValueError::of(
+                                model_def,
+                                format!(
+                                    "model vector parameter '{name}' for scoped model \
+                                     '{model_name}': {error}"
+                                ),
+                            )
                         })?;
                         values.push(value);
                     }
                     Ok(value) => {
-                        return Err(ParseError::InvalidValue(format!(
-                            "model vector parameter '{}' for scoped model '{}' expression '{}' resolved to non-finite value {}",
-                            name, model_name, expr, value
-                        )).into());
+                        return Err(ModelValueError::of(
+                            model_def,
+                            format!(
+                                "model vector parameter '{name}' for scoped model '{model_name}' \
+                                 expression '{expr}' resolved to non-finite value {value}"
+                            ),
+                        )
+                        .into());
                     }
                     Err(super::expr::ExpressionEvaluationError::Aborted) => {
                         return Err(ParseWithAbortError::Aborted);
@@ -6010,10 +6079,15 @@ impl<'a> Flattener<'a> {
                         err
                     );
                 } else {
-                    return Err(ParseError::InvalidValue(format!(
-                        "model vector parameter '{}' for scoped model '{}' could not resolve expression '{}' against subcircuit instance '{}': {}",
-                        name, model_name, expr, element_path, err
-                    )).into());
+                    return Err(ModelValueError::of(
+                        model_def,
+                        format!(
+                            "model vector parameter '{name}' for scoped model '{model_name}' could \
+                             not resolve expression '{expr}' against subcircuit instance \
+                             '{element_path}': {err}"
+                        ),
+                    )
+                    .into());
                 }
             } else {
                 replace_model_param(&mut scoped_model, name);
@@ -7826,7 +7900,7 @@ E1 3 0 1 2 5
         let error = flatten_netlist(&refused).expect_err("ambiguous global port");
         let message = error.to_string().to_ascii_lowercase();
         assert!(
-            matches!(error, ParseError::GlobalSubcircuitPortBinding(_))
+            matches!(error.cause(), ParseError::GlobalSubcircuitPortBinding(_))
                 && message.contains("connects 'other' to port 1 of cell")
                 && message.contains("rename the port in .subckt cell"),
             "{message}"
@@ -8146,10 +8220,18 @@ E1 3 0 1 2 5
         }
     }
 
+    /// What an expansion refuses, without the card it met it at.
+    fn cause(error: ParseError) -> ParseError {
+        match error {
+            ParseError::AtCard(at) => at.error,
+            error => error,
+        }
+    }
+
     fn duplicate_binding_error(source: &str) -> Box<DuplicateSubcircuitPortBindingError> {
         let netlist = Netlist::parse(source).expect("duplicate-formal deck parses");
         let error = flatten_netlist(&netlist).expect_err("conflicting invocation must fail");
-        let ParseError::DuplicateSubcircuitPortBinding(error) = error else {
+        let ParseError::DuplicateSubcircuitPortBinding(error) = cause(error) else {
             panic!("expected typed duplicate subcircuit-port binding error");
         };
         error
@@ -8164,7 +8246,7 @@ E1 3 0 1 2 5
         )
         .expect("the X-line is syntactically valid");
         let error = flatten_netlist(&netlist).expect_err("MISSING is undefined");
-        let ParseError::UndefinedSubcircuit(error) = error else {
+        let ParseError::UndefinedSubcircuit(error) = cause(error) else {
             panic!("expected typed undefined-subcircuit error");
         };
         assert_eq!(error.subcircuit_name, "missing");
@@ -8191,7 +8273,10 @@ E1 3 0 1 2 5
             if deferred {
                 assert_eq!(result.unwrap().len(), 2);
             } else {
-                assert!(matches!(result, Err(ParseError::UndefinedSubcircuit(_))));
+                assert!(matches!(
+                    result.map_err(cause),
+                    Err(ParseError::UndefinedSubcircuit(_))
+                ));
             }
         }
     }
@@ -8416,7 +8501,7 @@ E1 3 0 1 2 5
         )
         .expect("explicit-global fixture parses");
         let error = flatten_netlist(&explicit).expect_err("global binding mismatch must fail");
-        let ParseError::GlobalSubcircuitPortBinding(error) = error else {
+        let ParseError::GlobalSubcircuitPortBinding(error) = cause(error) else {
             panic!("expected typed global subcircuit-port binding error");
         };
         assert_eq!(error.subcircuit_name, "cell");
@@ -8437,7 +8522,7 @@ E1 3 0 1 2 5
         )
         .expect("implicit-global fixture parses");
         assert!(matches!(
-            flatten_netlist(&implicit),
+            flatten_netlist(&implicit).map_err(cause),
             Err(ParseError::GlobalSubcircuitPortBinding(_))
         ));
 
@@ -8478,7 +8563,7 @@ E1 3 0 1 2 5
         )
         .expect("duplicate-global fixture parses");
         assert!(matches!(
-            flatten_netlist(&netlist),
+            flatten_netlist(&netlist).map_err(cause),
             Err(ParseError::DuplicateSubcircuitPortBinding(_))
         ));
     }
@@ -8522,7 +8607,7 @@ E1 3 0 1 2 5
                 Netlist::parse_file(&root.join(file_name)).expect("oracle deck must parse");
             let error =
                 flatten_netlist(&netlist).expect_err("oracle invocation conflict must fail");
-            let ParseError::DuplicateSubcircuitPortBinding(error) = error else {
+            let ParseError::DuplicateSubcircuitPortBinding(error) = cause(error) else {
                 panic!("{file_name}: expected typed duplicate binding error");
             };
             assert_eq!(error.subcircuit_name, subcircuit_name, "{file_name}");
@@ -8574,7 +8659,7 @@ E1 3 0 1 2 5
         assert_eq!(subcircuit.ports, ["B", "B"]);
 
         let error = flatten_netlist(&netlist).expect_err("BUG784 invocation must fail");
-        let ParseError::DuplicateSubcircuitPortBinding(error) = error else {
+        let ParseError::DuplicateSubcircuitPortBinding(error) = cause(error) else {
             panic!("BUG784 must expose the typed duplicate binding error");
         };
         assert_eq!(error.subcircuit_name, "suba");
@@ -8672,7 +8757,7 @@ E1 3 0 1 2 5
         .expect("deck parses before hierarchical parameter resolution");
 
         assert!(matches!(
-            flatten_netlist_with_models(&netlist),
+            flatten_netlist_with_models(&netlist).map_err(cause),
             Err(ParseError::UndefinedParameter(name))
                 if name.eq_ignore_ascii_case("missing_value")
         ));
@@ -8707,7 +8792,7 @@ E1 3 0 1 2 5
 
         let error = flatten_netlist_with_models(&netlist)
             .expect_err("every retained local parameter must resolve before expansion");
-        let ParseError::UnresolvedSubcircuitParameter(error) = error else {
+        let ParseError::UnresolvedSubcircuitParameter(error) = error.cause() else {
             panic!("expected typed unresolved subcircuit-parameter error, got {error:?}");
         };
         assert_eq!(error.subcircuit_name, "MYMOS");
@@ -8751,7 +8836,7 @@ E1 3 0 1 2 5
 
         let error = flatten_netlist_with_models(&parse("TIME + MEH"))
             .expect_err("runtime quantity must not mask an undefined parameter");
-        let ParseError::UnresolvedSubcircuitParameter(error) = error else {
+        let ParseError::UnresolvedSubcircuitParameter(error) = error.cause() else {
             panic!("expected typed unresolved subcircuit-parameter error, got {error:?}");
         };
         assert_eq!(error.canonical_parameter_name, "FOO");
@@ -8762,7 +8847,7 @@ E1 3 0 1 2 5
 
         let error = flatten_netlist_with_models(&parse("BOGUS(TIME)"))
             .expect_err("an unknown function must not be retained as a runtime expression");
-        let ParseError::UnresolvedSubcircuitParameter(error) = error else {
+        let ParseError::UnresolvedSubcircuitParameter(error) = error.cause() else {
             panic!("expected typed unresolved subcircuit-parameter error, got {error:?}");
         };
         assert_eq!(error.canonical_parameter_name, "FOO");
@@ -8793,7 +8878,9 @@ E1 3 0 1 2 5
 
         let missing = flatten_netlist_with_models(&parse("TIME + MEH"))
             .expect_err("runtime quantity must not mask an undefined instance dependency");
-        assert!(matches!(missing, ParseError::UndefinedParameter(ref name) if name == "MEH"));
+        assert!(
+            matches!(cause(missing), ParseError::UndefinedParameter(ref name) if name == "MEH")
+        );
 
         flatten_netlist_with_models(&parse("TIME + 1"))
             .expect("a fully bound runtime instance parameter remains deferred");
@@ -8801,7 +8888,7 @@ E1 3 0 1 2 5
         let unknown = flatten_netlist_with_models(&parse("BOGUS(TIME)"))
             .expect_err("an unknown instance function must not be retained at runtime");
         assert!(
-            matches!(unknown, ParseError::InvalidValue(ref reason) if reason.contains("Unknown function"))
+            matches!(cause(unknown), ParseError::InvalidValue(ref reason) if reason.contains("Unknown function"))
         );
     }
 

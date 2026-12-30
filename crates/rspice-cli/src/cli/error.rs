@@ -1212,6 +1212,7 @@ mod tests {
     fn behavioral_reference_errors_preserve_device_identity() {
         let error = CliError::from(rspice_core::SimulationError::BehavioralReference(Box::new(
             rspice_core::device::BehavioralReferenceError {
+                card: None,
                 owner_name: "b2".to_string(),
                 canonical_owner_name: "B2".to_string(),
                 dependency_name: "b1".to_string(),

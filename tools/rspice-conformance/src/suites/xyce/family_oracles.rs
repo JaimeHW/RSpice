@@ -990,8 +990,12 @@ impl XyceTestRunner {
         let flattened = rspice_core::netlist::flatten_netlist_with_models(netlist);
         if representation == XyceSubcktParameterResolutionRepresentation::UndefinedBinding {
             match flattened {
-                Err(ParseError::UndefinedParameter(name))
-                    if name.eq_ignore_ascii_case(&parameter_name) => {}
+                Err(error)
+                    if matches!(
+                        error.cause(),
+                        ParseError::UndefinedParameter(name)
+                            if name.eq_ignore_ascii_case(&parameter_name)
+                    ) => {}
                 Err(other) => {
                     return Err(format!(
                         "{LABEL} undefined binding must fail with typed undefined parameter '{parameter_name}', got {other}"

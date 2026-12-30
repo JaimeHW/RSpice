@@ -18228,9 +18228,11 @@ fn subckt_parameter_resolution_family_is_complete_typed_and_fail_closed() {
     );
     assert_eq!(parameter_name, "z");
     assert!(snapshot.is_none());
+    let error = rspice_core::netlist::flatten_netlist_with_models(&error_netlist)
+        .expect_err("a missing binding is not expanded");
     assert!(matches!(
-        rspice_core::netlist::flatten_netlist_with_models(&error_netlist),
-        Err(ParseError::UndefinedParameter(name)) if name.eq_ignore_ascii_case("z")
+        error.cause(),
+        ParseError::UndefinedParameter(name) if name.eq_ignore_ascii_case("z")
     ));
 
     let anchor_deck = XyceDeck {

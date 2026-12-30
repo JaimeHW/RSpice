@@ -125,7 +125,7 @@ impl XyceTestRunner {
             }
             Err(rspice_core::netlist::ParseWithAbortError::Parse(error)) => error,
         };
-        let ParseError::DuplicateSubcircuitPortBinding(error) = error else {
+        let ParseError::DuplicateSubcircuitPortBinding(error) = error.cause() else {
             return Err(format!(
                 "{BUG784_LABEL} produced the wrong failure: {error:?}"
             ));
@@ -161,7 +161,7 @@ impl XyceTestRunner {
                 "{BUG784_LABEL} archived wrapper diagnostic projection changed: {diagnostic_prefix:?} / {diagnostic:?}"
             ));
         }
-        Ok(*error)
+        Ok(error.as_ref().clone())
     }
 
     pub(super) fn validate_bug784_oracle(

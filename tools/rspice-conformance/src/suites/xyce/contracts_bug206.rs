@@ -120,7 +120,7 @@ impl XyceTestRunner {
             }
             Err(rspice_core::netlist::ParseWithAbortError::Parse(error)) => error,
         };
-        let ParseError::UndefinedSubcircuit(error) = error else {
+        let ParseError::UndefinedSubcircuit(error) = error.cause() else {
             return Err(format!(
                 "{BUG206_LABEL} produced the wrong typed failure: {error:?}"
             ));

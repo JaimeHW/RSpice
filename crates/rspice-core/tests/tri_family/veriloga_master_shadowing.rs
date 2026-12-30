@@ -217,10 +217,10 @@ fn a_misspelled_master_beside_a_veriloga_include_is_refused_like_a_va_free_deck(
         .to_string();
     assert_eq!(
         free,
-        "Netlist error: subcircuit flattening error: Subcircuit PROB has not been defined for \
-         instance X1 (did you mean 'probe'?)",
+        "Netlist error: line 7: Subcircuit PROB has not been defined for instance X1 (did you \
+         mean 'probe'?)",
     );
-    assert_eq!(included, free);
+    assert_eq!(included, free.replace("line 7", "line 8"));
 }
 
 /// A deck whose masters are each defined once says nothing, however many
