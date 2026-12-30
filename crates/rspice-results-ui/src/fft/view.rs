@@ -11,9 +11,10 @@ use egui::Ui;
 use super::FftState;
 use crate::presentation::{PlotView, frequency_readout, with_table_state};
 use crate::waves::ReadoutPolicy;
+use rspice_results::fft::data::RecordFit;
 use rspice_results::fft::settings::{SpectrumScale, SpectrumSettings};
 use rspice_results::fft::sheet::{NO_FREQUENCY_SPAN, noise_bandwidth};
-use rspice_ui_kit::panels::section_header;
+use rspice_ui_kit::panels::{panel_inset, section_header};
 use rspice_ui_kit::plot::fmt_column_reading;
 use rspice_ui_kit::plot::{self, Axis, PlotSpec, Trace, XScale, sample_at};
 use rspice_ui_kit::tokens::Tokens;
@@ -512,23 +513,33 @@ pub fn card_figures(
     ]
 }
 
+/// The periods of the fundamental a record holds, to two decimals: whole
+/// where it holds a whole number of them.
+fn periods_reading(periods: f64) -> String {
+    let hundredths = (periods * 100.0).round();
+    let whole = grouped_count((hundredths / 100.0).trunc() as usize);
+    match (hundredths % 100.0) as usize {
+        0 => whole,
+        part => format!("{whole}.{part:02}")
+            .trim_end_matches('0')
+            .to_owned(),
+    }
+}
+
 /// The figures, the harmonic table and the peak table, at the reader's
-/// `significant_digits`.
+/// `significant_digits`. Returns the part of the record that holds whole
+/// periods of the fundamental, once the reader asks for it.
 pub fn right_panel(
     ui: &mut Ui,
     fft: &FftState,
     series: &mut Option<FftSeries>,
     quantity_policy: &QuantityPresentationPolicy,
     significant_digits: usize,
-) {
+) -> Option<(f64, f64)> {
     // The plot well already says the FFT has not run; a section header over
     // an explanation of that is the same sentence a second time.
-    let Some(model) = build_model(fft, series) else {
-        return;
-    };
-    let Some(analysis) = fft.analysis.as_ref() else {
-        return;
-    };
+    let model = build_model(fft, series)?;
+    let analysis = fft.analysis.as_ref()?;
     section_header(ui, "Spectrum", None);
     let quantity = model.source_unit.as_str();
     let level_unit = model.normalization.level_unit(quantity);
@@ -550,15 +561,26 @@ pub fn right_panel(
         fmt_column_reading(source.dc_level, quantity, digits)
     });
     let noise_floor = match (analysis.noise_floor_db, analysis.fundamental_db) {
-        (Some(noise), Some(fundamental)) => fmt_column_reading(noise - fundamental, "dBc", digits),
+        (Some(noise), Some(fundamental)) => {
+            let reading = fmt_column_reading(noise - fundamental, "dBc", digits);
+            if analysis.record_fit.is_some_and(|fit| fit.limits_noise) {
+                format!("\u{2264} {reading}")
+            } else {
+                reading
+            }
+        }
         _ => "—".to_owned(),
     };
 
     // The legend names the source and the window and normalization are
     // selects in the sheet bar, so the panel states the record the transform
     // read and what is derived from it.
-    let rows = [
-        ("Record", record_length(model.fft_size), false),
+    let fit = analysis.record_fit;
+    let mut rows = vec![("Record", record_length(model.fft_size), false)];
+    if let Some(fit) = fit {
+        rows.push(("Periods", periods_reading(fit.total_periods()), false));
+    }
+    rows.extend([
         ("Resolution BW", f(model.resolution_bandwidth), false),
         (
             "Fundamental",
@@ -567,8 +589,36 @@ pub fn right_panel(
         ),
         ("Signal", amplitude, false),
         ("DC", dc, false),
-    ];
+    ]);
     crate::presentation::stat_table(ui, &rows);
+    let trimmed = fit
+        .zip(fft.source_cache.as_ref())
+        .and_then(|(fit, source)| fit.whole_periods(source.record.1))
+        .and_then(|(start, end, periods)| {
+            let offer = match periods as usize {
+                1 => "Use the last period".to_owned(),
+                several => format!("Use the last {} periods", grouped_count(several)),
+            };
+            ui.horizontal(|ui| {
+                ui.add_space(panel_inset(ui));
+                ui.button(offer).on_hover_text(
+                    "Transforms the end of the record, as much of it as holds a whole number of \
+                     periods of the fundamental",
+                )
+            })
+            .inner
+            .clicked()
+            .then_some((start, end))
+        });
+    // A figure that reads the fundamental's own skirt is a bound: the
+    // signal's own is higher.
+    let limited = |reading: String, limited: fn(&RecordFit) -> bool| {
+        if fit.as_ref().is_some_and(limited) {
+            format!("\u{2265} {reading}")
+        } else {
+            reading
+        }
+    };
     // A figure withheld says why in a few words, and in full on hover; THD
     // names on hover the harmonics under the floor it leaves out.
     let thd = ui
@@ -585,8 +635,16 @@ pub fn right_panel(
             crate::presentation::stat_table(
                 ui,
                 &[
-                    ("SNR", short(analysis.snr_db, "dB"), false),
-                    ("SINAD", short(analysis.sinad_db, "dB"), false),
+                    (
+                        "SNR",
+                        limited(short(analysis.snr_db, "dB"), |fit| fit.limits_noise),
+                        false,
+                    ),
+                    (
+                        "SINAD",
+                        limited(short(analysis.sinad_db, "dB"), |fit| fit.limits_sinad),
+                        false,
+                    ),
                 ],
             );
         })
@@ -613,17 +671,32 @@ pub fn right_panel(
     crate::presentation::stat_table(
         ui,
         &[
-            ("SFDR", db(analysis.sfdr_db), false),
+            (
+                "SFDR",
+                limited(db(analysis.sfdr_db), |fit| fit.limits_sfdr),
+                false,
+            ),
             (
                 "ENOB",
-                analysis.enob_bits().map_or("—".to_owned(), |bits| {
-                    fmt_column_reading(bits, "bit", digits)
-                }),
+                limited(
+                    analysis.enob_bits().map_or("—".to_owned(), |bits| {
+                        fmt_column_reading(bits, "bit", digits)
+                    }),
+                    |fit| fit.limits_sinad,
+                ),
                 false,
             ),
             ("Noise floor", noise_floor, false),
         ],
     );
+    if fit.is_some_and(|fit| fit.limits_noise || fit.limits_sinad || fit.limits_sfdr) {
+        crate::presentation::panel_note(
+            ui,
+            "The record does not hold a whole number of periods, so the window spreads the \
+             fundamental over the noise. The figures marked \u{2265} and \u{2264} are limited \
+             by that, not by the signal.",
+        );
+    }
 
     // The tables print at the transform's resolution: a frequency to the
     // decade under its bin, a level to the hundredth of a decibel.
@@ -646,6 +719,7 @@ pub fn right_panel(
             level_unit,
         );
     }
+    trimmed
 }
 
 /// A phase axis: a whole turn reads in quarter turns, as a phase is read; a

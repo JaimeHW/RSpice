@@ -207,11 +207,18 @@ pub(super) fn printed_figures(state: ResultsReads<'_>) -> rspice_results_ui::tab
 
 pub fn right_panel(ui: &mut Ui, state: &mut ResultsParts<'_>) {
     let presentation = state.results_reads().presentation_policy();
-    view::right_panel(
+    let trimmed = view::right_panel(
         ui,
         &state.analysis.fft_state,
         &mut state.results.session.fft_series,
         &state.model.preferences.quantity_presentation_policy(),
         usize::from(presentation.displayed_significant_digits().get()),
     );
+    if let Some(record) = trimmed {
+        let settings = SpectrumSettings {
+            record: Some(record),
+            ..state.analysis.fft_state.settings()
+        };
+        keep_settings(state, settings);
+    }
 }
