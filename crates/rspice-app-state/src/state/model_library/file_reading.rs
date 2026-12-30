@@ -484,7 +484,15 @@ mod tests {
             crate::time_compat::unix_epoch().as_nanos()
         ));
         std::fs::create_dir_all(folder.join("nested")).unwrap();
-        for name in ["b.lib", "a.MOD", "c.va", "notes.pdf", "nested/d.lib"] {
+        for name in [
+            "b.lib",
+            "a.MOD",
+            "c.va",
+            "standard.dio",
+            "45nm_HP.pm",
+            "notes.pdf",
+            "nested/d.lib",
+        ] {
             std::fs::write(folder.join(name), ".model d1 D\n").unwrap();
         }
         let files = model_files_in(&folder).unwrap();
@@ -494,7 +502,10 @@ mod tests {
             .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
             .collect::<Vec<_>>();
         std::fs::remove_dir_all(&folder).ok();
-        assert_eq!(names, ["a.MOD", "b.lib", "c.va"]);
+        assert_eq!(
+            names,
+            ["45nm_HP.pm", "a.MOD", "b.lib", "c.va", "standard.dio"]
+        );
         assert_eq!(missing, Err("The folder is not there.".to_owned()));
     }
 

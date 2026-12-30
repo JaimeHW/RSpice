@@ -17,6 +17,7 @@ use rspice_app_code::workbench::code::commands::{DroppedFile, SourceRequest};
 use crate::workbench::RSpiceApp;
 use crate::workbench::shell_host::project::launcher::dismiss_launcher;
 use rspice_app_models::workbench::models::ModelsFeature;
+use rspice_app_state::state::model_library::MODEL_SOURCE_EXTENSIONS;
 use rspice_app_state::state::model_library::file_reading::HandedModelFiles;
 use rspice_app_state::workbench::workspace::Workspace;
 
@@ -183,10 +184,9 @@ pub(crate) fn open_dropped_file(ctx: &Context, app: &mut RSpiceApp) {
     }
 }
 
-/// The extensions only a model file is written under: a dropped file with
-/// one of these is a model file on the Design canvas too, where a deck
-/// dropped is a deck.
-const MODEL_FILE_EXTENSIONS: [&str; 7] = ["lib", "sub", "mod", "model", "inc", "scs", "ngspice"];
+/// The extensions of a model file that a deck is written under too. On the
+/// Design canvas a file dropped with one of them is a deck.
+const DECK_EXTENSIONS: [&str; 6] = ["cir", "sp", "spi", "spice", "ckt", "txt"];
 
 /// The Models page takes every file except projects and schematics. The
 /// Design canvas takes only files with a model file's extension.
@@ -198,7 +198,9 @@ fn takes_model_files(app: &RSpiceApp, dropped: &[DroppedFile], kinds: &[Dropped]
                 .extension()
                 .and_then(|extension| extension.to_str())
                 .is_some_and(|extension| {
-                    MODEL_FILE_EXTENSIONS.contains(&extension.to_ascii_lowercase().as_str())
+                    let extension = extension.to_ascii_lowercase();
+                    MODEL_SOURCE_EXTENSIONS.contains(&extension.as_str())
+                        && !DECK_EXTENSIONS.contains(&extension.as_str())
                 })
         }),
         _ => false,

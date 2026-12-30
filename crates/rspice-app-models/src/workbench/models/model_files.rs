@@ -35,8 +35,8 @@ use crate::state::model_library::file_reading::{
     HandedModelFiles, ModelFileRead, ModelFileReading, ReadModelFile, SkippedDefinition,
 };
 use crate::state::model_library::{
-    ModelLibrary, ModelLibraryManager, ModelSourceAuthority, copy_of, model_file_name,
-    same_file_name,
+    MODEL_SOURCE_EXTENSIONS, ModelLibrary, ModelLibraryManager, ModelSourceAuthority, copy_of,
+    model_file_name, same_file_name,
 };
 use crate::state::workspace::{VerilogACopy, WhenTaken};
 use crate::ui::panels::elide_text;
@@ -104,14 +104,28 @@ const SKIP: &str = "Skip";
 /// The label of the row that ticks every file of a folder at once.
 const ALL_FILES: &str = "All files";
 
-/// The extensions a model file is written under, for the picker: SPICE and
-/// Spectre model sources, Verilog-A, and Touchstone data. The picker offers
-/// every file too.
-const MODEL_FILE_EXTENSIONS: &[&str] = &[
-    "lib", "sub", "mod", "model", "inc", "scs", "ngspice", "sp", "spi", "spice", "cir", "ckt",
-    "txt", "va", "vams", "s1p", "s2p", "s3p", "s4p", "s5p", "s6p", "s7p", "s8p", "s9p", "s10p",
-    "s11p", "s12p", "s13p", "s14p", "s15p", "s16p", "ts",
+/// The extensions the picker offers beside those of SPICE and Spectre model
+/// sources: Verilog-A, and Touchstone data.
+const OTHER_EXTENSIONS: [&str; 19] = [
+    "va", "vams", "s1p", "s2p", "s3p", "s4p", "s5p", "s6p", "s7p", "s8p", "s9p", "s10p", "s11p",
+    "s12p", "s13p", "s14p", "s15p", "s16p", "ts",
 ];
+
+/// The extensions a model file is written under, for the picker, which
+/// offers every file too.
+const MODEL_FILE_EXTENSIONS: &[&str] = &{
+    let mut all = [""; MODEL_SOURCE_EXTENSIONS.len() + OTHER_EXTENSIONS.len()];
+    let mut at = 0;
+    while at < all.len() {
+        all[at] = if at < MODEL_SOURCE_EXTENSIONS.len() {
+            MODEL_SOURCE_EXTENSIONS[at]
+        } else {
+            OTHER_EXTENSIONS[at - MODEL_SOURCE_EXTENSIONS.len()]
+        };
+        at += 1;
+    }
+    all
+};
 
 /// The files the picker offers.
 #[cfg(not(target_arch = "wasm32"))]

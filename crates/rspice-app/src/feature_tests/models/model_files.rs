@@ -242,6 +242,27 @@ fn a_file_dropped_on_the_sheet_joins_the_one_that_includes_it() {
     assert_eq!(library.source_contents.len(), 2, "both files are kept");
 }
 
+/// A file dropped on the Design canvas under a name only a model file has is
+/// read for Add model file…, whichever of those names it is. Under one a deck
+/// has too, it is not.
+#[test]
+fn a_model_file_dropped_on_the_canvas_is_known_by_its_name() {
+    for (name, read) in [
+        ("45nm_HP.pm", true),
+        ("standard.DIO", true),
+        ("notes.txt", false),
+    ] {
+        let mut replay = on_models();
+        replay.app.state.open_project_session();
+        replay.app.state.workbench.activate(Workspace::Design);
+        replay.frames(Vec::new());
+        replay.drop_bytes(name, b".model DX D(IS=1n)\n");
+        replay.frames(Vec::new());
+        let sheet = &replay.app.state.models.model_files;
+        assert_eq!(sheet.is_open(), read, "{name}");
+    }
+}
+
 /// Add these files, handed over together, through the sheet.
 fn add_together(replay: &mut Replay, files: &[(&str, &str)]) {
     list_together(replay, files);
