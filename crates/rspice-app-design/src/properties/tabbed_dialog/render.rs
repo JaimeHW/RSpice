@@ -398,7 +398,7 @@ fn attach_data_file(
     std::fs::create_dir_all(&directory)
         .map_err(|error| format!("Cannot create '{}': {error}", directory.display()))?;
 
-    let destination = data_file_destination(&directory, &source, std::path::Path::new(name))?;
+    let destination = data_file_destination(&directory, &source, std::path::Path::new(name));
     if !destination.exists() {
         std::fs::copy(&source, &destination)
             .map_err(|error| format!("Cannot copy '{}': {error}", source.display()))?;
@@ -420,28 +420,28 @@ fn data_file_destination(
     directory: &std::path::Path,
     source: &std::path::Path,
     name: &std::path::Path,
-) -> Result<std::path::PathBuf, String> {
-    let stem = name.file_stem().unwrap_or(name.as_os_str());
-    let extension = name.extension();
-    for attempt in 0..1000 {
-        let mut candidate = if attempt == 0 {
-            std::path::PathBuf::from(stem)
-        } else {
-            std::path::PathBuf::from(format!("{}-{}", stem.to_string_lossy(), attempt + 1))
-        };
-        if let Some(extension) = extension {
-            candidate.set_extension(extension);
-        }
-        let candidate = directory.join(candidate);
-        if !candidate.exists() || files_have_equal_contents(source, &candidate) {
-            return Ok(candidate);
-        }
-    }
-    Err(format!(
-        "'{}' already holds too many files named like '{}'",
-        directory.display(),
-        name.display()
-    ))
+) -> std::path::PathBuf {
+    copy_names(name)
+        .map(|file| directory.join(file))
+        .find(|place| !place.exists() || files_have_equal_contents(source, place))
+        .expect("the numbered names never run out")
+}
+
+/// The names a copy of the file `name` may take, in order: its own, then its
+/// own with a number before the extension. Only what follows the last dot is
+/// the extension, so `BFP420_2.0V_2.5mA.s2p` keeps every dot of its name.
+#[cfg(not(target_arch = "wasm32"))]
+fn copy_names(name: &std::path::Path) -> impl Iterator<Item = String> {
+    let stem = (name.file_stem().unwrap_or(name.as_os_str()))
+        .to_string_lossy()
+        .into_owned();
+    let extension = name.extension().map_or_else(String::new, |extension| {
+        format!(".{}", extension.to_string_lossy())
+    });
+    (1_u32..).map(move |copy| match copy {
+        1 => format!("{stem}{extension}"),
+        _ => format!("{stem}-{copy}{extension}"),
+    })
 }
 
 /// Whether two files hold the same bytes. An unreadable file is reported as
@@ -486,21 +486,7 @@ pub(crate) fn keep_data_file(
     let directory = root.join(PROJECT_DATA_DIR);
     std::fs::create_dir_all(&directory)
         .map_err(|error| format!("cannot create '{}': {error}", directory.display()))?;
-    let path = std::path::Path::new(name);
-    let stem = path
-        .file_stem()
-        .unwrap_or(path.as_os_str())
-        .to_string_lossy();
-    let extension = path
-        .extension()
-        .map(|extension| extension.to_string_lossy());
-    for attempt in 1.. {
-        let file = match (attempt, &extension) {
-            (1, Some(extension)) => format!("{stem}.{extension}"),
-            (1, None) => stem.to_string(),
-            (_, Some(extension)) => format!("{stem}-{attempt}.{extension}"),
-            (_, None) => format!("{stem}-{attempt}"),
-        };
+    for file in copy_names(std::path::Path::new(name)) {
         let destination = directory.join(&file);
         match std::fs::read(&destination) {
             Ok(held) if held == bytes => return Ok(format!("{PROJECT_DATA_DIR}/{file}")),
@@ -698,5 +684,31 @@ mod tests {
             samples.iter().any(|(_, value)| *value != first),
             "a drawn train is not a flat line: {samples:?}"
         );
+    }
+
+    /// A data file keeps its name with every dot in it, and another file of
+    /// the same name takes the next number; one already there is used again.
+    /// A picked file and an imported one are named alike.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn a_data_file_with_dots_in_its_name_keeps_it_whole() {
+        let folder = std::env::temp_dir().join(format!("rspice-data-names-{}", std::process::id()));
+        std::fs::create_dir_all(folder.join(PROJECT_DATA_DIR)).expect("a folder");
+        let picked = folder.join("BFP420_VCE_2.0V_IC_2.5mA.s2p");
+        std::fs::write(&picked, b"second").expect("the picked file");
+        let name = std::path::Path::new(picked.file_name().expect("a name"));
+        let kept = |bytes: &[u8]| {
+            keep_data_file(Some(&folder), &name.to_string_lossy(), bytes).expect("kept")
+        };
+        let data = folder.join(PROJECT_DATA_DIR);
+        let place = || data_file_destination(&data, &picked, name);
+
+        assert_eq!(place(), data.join(name));
+        assert_eq!(kept(b"first"), "data/BFP420_VCE_2.0V_IC_2.5mA.s2p");
+        assert_eq!(place(), data.join("BFP420_VCE_2.0V_IC_2.5mA-2.s2p"));
+        assert_eq!(kept(b"second"), "data/BFP420_VCE_2.0V_IC_2.5mA-2.s2p");
+        assert_eq!(place(), data.join("BFP420_VCE_2.0V_IC_2.5mA-2.s2p"));
+        assert_eq!(kept(b"first"), "data/BFP420_VCE_2.0V_IC_2.5mA.s2p");
+        std::fs::remove_dir_all(&folder).expect("the folder goes");
     }
 }
