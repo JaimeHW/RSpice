@@ -334,7 +334,8 @@ fn holds_models(text: &str) -> bool {
 #[cfg(not(target_arch = "wasm32"))]
 fn read_deck(model: &Model, name: &str, path: &Path) -> Result<StoredDeck, String> {
     let bytes = std::fs::read(path).map_err(|_| "The file cannot be read".to_owned())?;
-    let (text, encoding) = TextEncoding::decode(&bytes)?;
+    let (text, encoding) =
+        TextEncoding::decode(&bytes).map_err(|_| "The file cannot be read".to_owned())?;
     let mut processor = rspice_core_netlist::netlist::IncludeProcessor::new(path);
     model.include_search_chain().apply_to(&mut processor);
     let read = processor.expand_content(&text, path);
