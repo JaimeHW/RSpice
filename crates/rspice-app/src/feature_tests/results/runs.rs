@@ -471,6 +471,7 @@ fn bench() -> Bench {
     run_plan(&mut desk.app.state, [0.0, 0.1, 0.2, 0.3, 0.4]);
     desk.settle();
     let other = newest_first(&desk.app.state)[0];
+    desk.pick(newer);
     Bench {
         desk,
         first: [older, newer],
