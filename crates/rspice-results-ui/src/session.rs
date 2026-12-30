@@ -600,6 +600,8 @@ pub struct WindowResultsView {
     pub cursor_b: Option<f64>,
     pub cursor_strip: Option<usize>,
     pub horizontal_cursors: Vec<(WavePanePresentationKey, HorizontalCursors)>,
+    /// Where the window keeps each document's box of cursor values.
+    pub cursor_boxes: Vec<crate::waves::cursor_box::CursorBoxPlace>,
     /// The zoom of each plot the window zoomed.
     pub views: Vec<SavedPlotView>,
     #[serde(skip)]
@@ -681,6 +683,7 @@ impl ResultViewerState {
             cursor_b: self.cursors.b,
             cursor_strip: self.cursor_strip,
             horizontal_cursors,
+            cursor_boxes: self.cursor_box.places().to_vec(),
             views,
             strip_sources: self.strip_sources.clone(),
             cursor_a_anchor: self.cursor_a_anchor.clone(),
@@ -701,6 +704,7 @@ impl ResultViewerState {
         self.cursors.b = view.cursor_b;
         self.cursor_strip = view.cursor_strip;
         self.horizontal_cursors = view.horizontal_cursors.iter().cloned().collect();
+        self.cursor_box.set_places(view.cursor_boxes.clone());
         self.views = view
             .views
             .iter()
@@ -1198,6 +1202,10 @@ pub struct ResultViewerState {
     pub cursor_strip: Option<usize>,
     /// Exact visible trace nearest cursor A when A was placed.
     pub cursor_a_anchor: Option<WaveformPresentationKey>,
+    /// The box on the plot that reads the pair: where each document keeps
+    /// it, and what it last read. Boxed to keep the results state inside its
+    /// stack budget.
+    pub cursor_box: Box<crate::waves::cursor_box::CursorBox>,
     /// What the details panel's Cursors section last read. Transient.
     pub(crate) cursor_section: Option<Box<crate::waves::cursor_section::Kept>>,
     /// What that section's horizontal cursors last read. Transient.
@@ -1437,8 +1445,11 @@ impl ResultViewerState {
     /// being written into it under whichever ordinal a hash map happened to
     /// yield first.
     pub const RETAINED_PANE_ORDINAL: usize = 0;
-    /// Clear cursors (Esc, Clear action).
+    /// Clear cursors (Esc, Clear action). The next one placed brings back
+    /// the box that reads them, if the reader had closed it.
     pub fn clear_cursors(&mut self) {
+        let document = crate::waves::cursor_box::document_drawn(self);
+        self.cursor_box.set_open(document, true);
         self.cursors.clear();
         self.cursor_strip = None;
         self.cursor_a_anchor = None;

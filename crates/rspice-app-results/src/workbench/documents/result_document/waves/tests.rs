@@ -1568,9 +1568,10 @@ fn cursor_copy_uses_explicit_scientific_si_policy() {
     assert!(copied.contains("e0 nV/√Hz"));
 }
 
-/// The bar states the cursors beside its tools.
+/// The bar's inline readout stands in for the box on the plot: it is silent
+/// while the box, drawn, shows the same three numbers.
 #[test]
-fn the_inline_readout_states_the_cursors() {
+fn inline_readout_speaks_only_while_the_box_is_away() {
     let t = Tokens::default();
     let mut state = ResultsTestHost::default();
     let run = state.model.simulation.start_run();
@@ -1587,8 +1588,21 @@ fn the_inline_readout_states_the_cursors() {
     state.results.results.session.cursors.a = Some(0.0);
     state.results.results.session.cursors.b = Some(1.0e-3);
 
+    let ctx = lanes::theme_context();
+    state.quick_frame();
+    cursors::whole_frame(&ctx, &mut state.results_parts(), Vec::new());
+    assert_eq!(
+        inline_cursor_readout(&mut state.results_parts(), &t),
+        None,
+        "the box says it"
+    );
+
+    let session = &mut state.results.results.session;
+    let document = rspice_results_ui::waves::cursor_box::document_drawn(session);
+    session.cursor_box.set_open(document, false);
+    cursors::whole_frame(&ctx, &mut state.results_parts(), Vec::new());
     let readout = inline_cursor_readout(&mut state.results_parts(), &t)
-        .expect("the bar reads the cursors");
+        .expect("the bar reads the cursors while the box is closed");
     assert!(readout.starts_with("A "), "{readout}");
     assert!(readout.contains(" · B "), "{readout}");
     assert!(readout.contains(" \u{0394} "), "{readout}");

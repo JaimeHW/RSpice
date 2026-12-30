@@ -373,7 +373,10 @@ pub(crate) fn inline_cursor_readout(
     state: &mut ResultsParts<'_>,
     tokens: &Tokens,
 ) -> Option<String> {
-    if !state.results.session.cursor_readout_active() {
+    // The box on the plot, drawn on the last frame, says it.
+    if state.results.session.cursor_box.take_drawn()
+        || !state.results.session.cursor_readout_active()
+    {
         return None;
     }
     with_readout(state, tokens, true, dock::inline_cursor_readout)

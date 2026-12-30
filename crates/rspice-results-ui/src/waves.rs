@@ -17,6 +17,7 @@ use std::sync::Arc;
 
 mod axes;
 pub mod cache;
+pub mod cursor_box;
 pub mod cursor_section;
 pub mod cursor_table;
 pub mod cursor_values;

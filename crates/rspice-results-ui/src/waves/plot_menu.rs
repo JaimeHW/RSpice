@@ -32,6 +32,8 @@ pub(crate) enum PlotChoice {
     Cursor(CursorId),
     /// Take every cursor off the plot: A, B and the horizontal ones.
     RemoveCursors,
+    /// Show the box that reads the cursors, or put it away.
+    CursorValues(bool),
     /// Put a marker on this curve at the X clicked.
     Marker(usize),
     /// Add a note at the point clicked, or on this curve at the X clicked.
@@ -54,6 +56,9 @@ pub(crate) struct MenuOffers<'a> {
     pub notes: bool,
     /// Whether any cursor stands for "Remove cursors" to take off.
     pub cursors: bool,
+    /// Whether the box that reads A and B is shown, and whether either
+    /// stands for it to read; `None` where the plot has no such box.
+    pub cursor_values: Option<(bool, bool)>,
     /// Whether the pane's Y axis is logarithmic, and whether it could be:
     /// none of its values positive, it cannot.
     pub log_y: Option<(bool, bool)>,
@@ -81,6 +86,20 @@ pub(crate) fn show(
         .on_hover_text("Take cursors A and B and the horizontal cursors off the plot")
         .on_disabled_hover_text("No cursor is placed");
     pick(ui, &response, PlotChoice::RemoveCursors, &mut chosen);
+    if let Some((open, placed)) = offers.cursor_values {
+        let mut checked = open;
+        let response = ui
+            .add_enabled(
+                placed,
+                egui::Checkbox::new(&mut checked, CURSOR_VALUES_ITEM),
+            )
+            .on_hover_text("Show what the selected trace reads at A and B, on the plot")
+            .on_disabled_hover_text("Neither cursor A nor B is placed");
+        if response.changed() {
+            chosen = Some(PlotChoice::CursorValues(checked));
+            ui.close();
+        }
+    }
     let no_curve = "No curve is near the point clicked";
     let marker = ui
         .add_enabled(nearest.is_some(), egui::Button::new("Add marker here"))
@@ -144,6 +163,9 @@ pub(crate) fn show(
     }
     chosen
 }
+
+/// What the menu's entry showing the box that reads the cursors reads.
+pub(crate) const CURSOR_VALUES_ITEM: &str = "Show cursor values";
 
 /// What the menu's entry turning the pane's Y scale reads.
 pub(crate) const LOG_Y_ITEM: &str = "Log Y axis";

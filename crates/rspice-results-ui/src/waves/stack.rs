@@ -72,6 +72,10 @@ pub trait StackHost {
     fn edit_expression(&mut self, ui: &mut Ui, model: &StripModel);
     fn resolve_expressions(&mut self, model: &StripModel, tokens: &Tokens) -> Vec<ResolvedExpr>;
     fn forget_expression(&mut self, analysis: AnalysisPresentationKey, text: String);
+    /// A trace's name as the strip's legend shows it.
+    fn shown_name<'n>(&self, name: &'n str) -> std::borrow::Cow<'n, str> {
+        super::as_returned(name)
+    }
     /// Add an expression to the strip, as a conversion from an expression's
     /// own menu asks.
     fn add_expression(&mut self, _model: &StripModel, _text: String) {}
@@ -3004,6 +3008,24 @@ fn show_unit_pane(
             .analysis_plot_view_pane_mut(ResultViewer::Waves, model.analysis_key, slot)
             .y = range;
     }
+
+    // Drawn last, over everything of the pane, so a cursor placed this frame
+    // is read on it.
+    if options.pane_chrome {
+        super::cursor_box::show(
+            ui,
+            host,
+            &super::cursor_box::BoxFrame {
+                model,
+                pane,
+                expressions: all_exprs,
+                strips: strips.map_or(std::slice::from_ref(model), |strips| strips.as_slice()),
+                plot: &response,
+                readout: presentation,
+                quantity: quantity_policy,
+            },
+        );
+    }
 }
 
 /// Draw the plot's menu over `plot`, kept where the right click that opened
@@ -3046,6 +3068,15 @@ fn plot_menu(
     let offers = MenuOffers {
         notes: host.offers_notes(model),
         cursors: host.session().any_cursor_placed(),
+        cursor_values: chrome.then(|| {
+            let session = host.session();
+            (
+                session
+                    .cursor_box
+                    .is_open(super::cursor_box::document_drawn(session)),
+                session.cursor_readout_active(),
+            )
+        }),
         log_y: Some(log_y),
         against: against.as_ref().map(|menu| {
             (
@@ -3115,6 +3146,12 @@ fn plot_menu(
         super::plot_menu::PlotChoice::RemoveCursors => {
             host.session_mut().remove_all_cursors();
             super::plot_menu::PlotChoice::RemoveCursors
+        }
+        super::plot_menu::PlotChoice::CursorValues(open) => {
+            let session = host.session_mut();
+            let document = super::cursor_box::document_drawn(session);
+            session.cursor_box.set_open(document, open);
+            super::plot_menu::PlotChoice::CursorValues(open)
         }
         super::plot_menu::PlotChoice::Marker(index) => {
             if let Some(trace) = model.traces.get(index) {

@@ -67,6 +67,10 @@ impl StackHost for WaveStackHost<'_, '_> {
         }
         self.0.results.analysis_expr_cache.remove(&key);
     }
+    fn shown_name<'n>(&self, name: &'n str) -> std::borrow::Cow<'n, str> {
+        let notations = bus_notations(&self.0.model.workspace, &self.0.model.schematic);
+        std::borrow::Cow::Owned(notations.display(name).into_owned())
+    }
     fn add_expression(&mut self, model: &StripModel, text: String) {
         super::expressions::add_strip_expression(self.0, model.analysis_key, text);
     }
