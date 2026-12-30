@@ -490,12 +490,13 @@ fn context_is_active(context: ShortcutContext, environment: ShortcutEnvironment)
         // palette ask the same question of. Results carries the magnification
         // and copy commands; the schematic-editing family that shares this
         // context is filtered out there by `is_available`. The Stimulus
-        // Library carries Undo, Redo and Delete. Models, Simulate and Verify
-        // carry Undo and Redo for the edits available on their own pages.
+        // Library carries Undo, Redo and Delete. Project, Models, Simulate
+        // and Verify carry Undo and Redo for the edits their own pages make.
         ShortcutContext::EditContext => {
             matches!(
                 environment.workspace,
-                Workspace::Results
+                Workspace::Project
+                    | Workspace::Results
                     | Workspace::Stimulus
                     | Workspace::Models
                     | Workspace::Simulate

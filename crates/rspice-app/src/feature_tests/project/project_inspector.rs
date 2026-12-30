@@ -65,6 +65,57 @@ fn a_name_typed_in_the_inspector_renames_the_project_as_one_step_of_undo() {
     assert_eq!(only(&undone, "Name", Role::TextInput).value, before);
 }
 
+/// The keys of Undo and Redo take back and put back the last project step on
+/// each page of the workspace, as the Edit menu does, with no list or field
+/// holding the keyboard; in a field being typed in they are the field's own.
+#[test]
+fn the_undo_keys_step_the_project_on_every_page() {
+    for page in [
+        ProjectPage::Overview,
+        ProjectPage::Configuration,
+        ProjectPage::Dependencies,
+        ProjectPage::Library,
+    ] {
+        let mut replay = on_page(ProjectPage::Overview);
+        let before = project_name(&replay);
+        replay.click("Name", Role::TextInput);
+        replay.key(Key::A, PRIMARY);
+        replay.type_text("Bandgap reference");
+        replay.key(Key::Enter, Modifiers::NONE);
+        assert_eq!(project_name(&replay), "Bandgap reference");
+        replay.app.state.project.project_page = page;
+        replay.frames(Vec::new());
+        replay.key(Key::Z, PRIMARY);
+        assert_eq!(project_name(&replay), before, "{page:?}");
+        replay.key(Key::Z, PRIMARY | Modifiers::SHIFT);
+        assert_eq!(project_name(&replay), "Bandgap reference", "{page:?}");
+    }
+}
+
+/// A name still being typed when the project is saved is in the file.
+#[test]
+fn a_save_takes_the_project_name_still_being_typed() {
+    let folder = rspice_app_services::workbench::lifecycle::recovery::unique_temp_dir("typed-name");
+    let file = folder.join("bridge.rspiceproj");
+    let mut replay = on_page(ProjectPage::Overview);
+    assert!(replay.app.state.save_project_to_path(&file));
+    replay.click("Name", Role::TextInput);
+    replay.key(Key::A, PRIMARY);
+    replay.type_text("Bandgap reference");
+    replay.key(Key::S, PRIMARY);
+    replay.frames(Vec::new());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while replay.app.state.save_is_running() {
+        assert!(std::time::Instant::now() < deadline, "the save ends");
+        replay.frames(Vec::new());
+    }
+    assert_eq!(project_name(&replay), "Bandgap reference");
+    let saved = std::fs::read_to_string(&file).unwrap();
+    assert!(saved.contains("Bandgap reference"));
+    drop(replay);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
 /// A project open read-only shows its name as a fact that takes no typing,
 /// and says why on hover.
 #[test]

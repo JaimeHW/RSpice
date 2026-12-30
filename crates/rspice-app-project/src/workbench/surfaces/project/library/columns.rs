@@ -69,8 +69,6 @@ pub struct LibraryBrowserState {
     pub(super) queued: Option<LibraryIntent>,
     /// The row menu a column asked for this frame, and where.
     pub(super) asked_menu: Option<(BrowserColumn, egui::Pos2)>,
-    /// A list held the keyboard this frame.
-    pub(super) holds_keyboard: bool,
     /// The view type the find asks for: its cells hold one, and only views
     /// of it are listed.
     pub view_type: Option<ViewType>,
@@ -485,7 +483,6 @@ fn answer_moves(
 ) {
     if response.focused {
         browser.active = column;
-        browser.holds_keyboard = true;
     }
     if let Some(next) = response.across.and_then(|by| column.beside(by)) {
         browser.focus = Some(next);

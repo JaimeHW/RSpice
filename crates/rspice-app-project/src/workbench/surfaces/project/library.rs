@@ -7,8 +7,6 @@
 pub use super::*;
 use std::sync::Arc;
 
-use crate::state::command_catalog::CommandPlatform;
-use crate::state::shortcuts::ShortcutStroke;
 use crate::state::{CellViewRef, LibraryManager, ViewType};
 use crate::ui::accessibility::{counted, grouped};
 use crate::workbench::app_state::Model;
@@ -24,7 +22,6 @@ use crate::workbench::project::library_dialogs::library_files::{
 use crate::workbench::project::workspace_state::LibraryDeletionTarget;
 use crate::workbench::slots::ProjectState;
 use rspice_app_state::workbench::app_state::cell_usage::CellInstanceUse;
-use rspice_app_workbench::workbench::app_state::session::shortcuts::runtime_command_platform;
 use rspice_ui_kit::widgets::table::{CELL_PAD, Cell, Column, DataTable, TableState};
 use rspice_ui_kit::widgets::{DIALOG_BODY_INSET, PageBar, PageBarFilter, page_bar_kind};
 
@@ -296,7 +293,6 @@ fn library_browser(ui: &mut Ui, cx: &mut Cx<'_, ProjectFeature>) -> (Option<Libr
         browser.focus.get_or_insert(browser.active);
     }
     browser.focusing = browser.focus.take();
-    browser.holds_keyboard = false;
     let read = &*cx;
     let available = ui.available_size();
     let visible_width = available.x.min(visible_workspace_width(ui)).max(1.0);
@@ -347,11 +343,7 @@ fn library_browser(ui: &mut Ui, cx: &mut Cx<'_, ProjectFeature>) -> (Option<Libr
         })
         .noted(ui.ctx());
     let asked = browser.asked_menu.take();
-    let holds_keyboard = browser.holds_keyboard;
     cx.state.library_browser = browser;
-    if holds_keyboard {
-        hand_on_undo(ui.ctx(), cx);
-    }
     let menu = row_menu(ui, cx, asked);
     (intent.or(menu), (page_height - browser_height).max(0.0))
 }
@@ -408,47 +400,6 @@ fn resize_columns(
     if moved != rules {
         *split = Some([moved[0] / width, moved[1] / width]);
     }
-}
-
-/// Undo or Redo, pressed while a list holds the keyboard.
-///
-/// The shell's Edit keys act on a drawing or a result sheet, not on this
-/// page; a list edits no text, and a deletion made from the keyboard is one
-/// the reader undoes from it. Only the profile's own
-/// single-stroke bindings are taken, matched exactly, so Redo's Shift is
-/// never read as Undo.
-fn hand_on_undo(ctx: &Context, cx: &mut Cx<'_, ProjectFeature>) {
-    let platform = runtime_command_platform(ctx);
-    let shortcuts = cx.model.preferences.shortcuts();
-    let pressed = [ids::REDO, ids::UNDO].into_iter().find(|command| {
-        shortcuts
-            .effective_bindings(cx.commands, *command)
-            .iter()
-            .filter(|binding| binding.supports(platform))
-            .filter_map(|binding| match binding.sequence().strokes() {
-                [stroke] => Some(*stroke),
-                _ => None,
-            })
-            .any(|stroke| consume_stroke(ctx, stroke, platform))
-    });
-    if let Some(command) = pressed {
-        cx.execute(command);
-    }
-}
-
-/// Take a press of `stroke` from this frame's input, its modifiers exact.
-fn consume_stroke(ctx: &Context, stroke: ShortcutStroke, platform: CommandPlatform) -> bool {
-    ctx.input_mut(|input| {
-        let before = input.events.len();
-        input.events.retain(|event| {
-            !matches!(
-                event,
-                egui::Event::Key { key, pressed: true, modifiers, .. }
-                    if ShortcutStroke::of_press(*key, *modifiers, platform) == Some(stroke)
-            )
-        });
-        input.events.len() != before
-    })
 }
 
 /// The menu a row of `column` asked for at `position`, or the one already
