@@ -295,13 +295,26 @@ pub fn render_hardcopy_dialog(parts: &mut HardcopyParts<'_>, ctx: &Context) {
             #[cfg(target_os = "windows")]
             {
                 let printer_id = parts.dialog.printer_id.clone();
+                let job = parts
+                    .dialog
+                    .preview_plan
+                    .as_ref()
+                    .zip(parts.dialog.printer_capabilities.as_ref())
+                    .and_then(|(plan, printer)| {
+                        crate::workbench::hardcopy_adapters::print::resolve_native_printer_job(
+                            plan, printer,
+                        )
+                        .ok()
+                    });
                 match crate::workbench::hardcopy_adapters::print::show_native_printer_properties(
                     &printer_id,
-                    None,
+                    job.as_ref(),
+                    parts.dialog.printer_choices.driver.as_ref(),
                 ) {
                     Ok(crate::workbench::hardcopy_adapters::print::PrinterDriverPropertiesOutcome::Accepted {
                         capabilities,
                         suggestion,
+                        settings,
                     }) => {
                         apply_suggested_paper(
                             parts.dialog,
@@ -310,7 +323,7 @@ pub fn render_hardcopy_dialog(parts: &mut HardcopyParts<'_>, ctx: &Context) {
                         );
                         parts
                             .dialog
-                            .choose_printer(*capabilities, Some(suggestion));
+                            .choose_printer(*capabilities, Some((suggestion, Some(settings))));
                     }
                     Ok(crate::workbench::hardcopy_adapters::print::PrinterDriverPropertiesOutcome::Cancelled) => {}
                     Err(error) => {

@@ -169,6 +169,7 @@ pub enum NativePublicationDestination {
     Print {
         printer_id: String,
         capabilities_digest: ContentDigest,
+        settings: Option<crate::workbench::hardcopy_adapters::print::DriverSettings>,
         cancellation: HardcopyCancellationToken,
     },
     DesktopPrintHandoff,
@@ -1075,6 +1076,8 @@ fn publish_print(
             .ok_or_else(|| "The printer has not answered yet.".to_owned())?
             .resolution_dpi();
         let cancellation = parts.dialog.cancellation.clone();
+        let settings = parts.dialog.printer_choices.on(&capabilities).driver;
+        parts.dialog.last_driver_settings.clone_from(&settings);
         begin_publication_authentication(
             parts,
             PendingNativePublication {
@@ -1085,6 +1088,7 @@ fn publish_print(
                 destination: NativePublicationDestination::Print {
                     printer_id: capabilities.device_id().to_owned(),
                     capabilities_digest: capabilities.content_digest(),
+                    settings,
                     cancellation,
                 },
             },

@@ -597,6 +597,7 @@ impl ResolvedNativePrinterJob {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrinterDriverSettingsSuggestion {
     pub paper_platform_id: Option<i16>,
+    pub orientation: Option<ResolvedOrientation>,
     pub media_source: PrinterMediaSource,
     pub resolution_dpi: Option<u16>,
     pub duplex: DuplexMode,
@@ -611,12 +612,48 @@ pub enum PrinterDriverPropertiesOutcome {
         /// a `Cancelled` that carries nothing.
         capabilities: Box<PrinterCapabilitySnapshot>,
         suggestion: PrinterDriverSettingsSuggestion,
+        settings: DriverSettings,
     },
     Cancelled,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct NativeWindowHandle(pub isize);
+/// All that was set in the window of a printer's own driver, in the form the
+/// driver keeps it in: most of it, such as stapling or the kind of paper, only
+/// the driver can read. It belongs to the printer as its driver described it,
+/// and is dropped once that has changed.
+#[derive(Clone, PartialEq, Eq)]
+pub struct DriverSettings {
+    printer: ContentDigest,
+    digest: ContentDigest,
+    block: Arc<[u8]>,
+}
+
+impl DriverSettings {
+    #[cfg(any(test, target_os = "windows"))]
+    pub(crate) fn new(printer: ContentDigest, block: &[u8]) -> Self {
+        Self {
+            printer,
+            digest: ContentDigest::from_bytes(Sha256::digest(block).into()),
+            block: block.into(),
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn is_of(&self, printer: &PrinterCapabilitySnapshot) -> bool {
+        self.printer == printer.content_digest()
+    }
+
+    #[must_use]
+    pub(crate) const fn digest(&self) -> ContentDigest {
+        self.digest
+    }
+}
+
+impl std::fmt::Debug for DriverSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "DriverSettings({} bytes)", self.block.len())
+    }
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct HardcopyCancellationToken(Arc<AtomicBool>);
@@ -1031,10 +1068,11 @@ pub(crate) fn mode_is_the_drivers(printer: &PrinterCapabilitySnapshot) -> bool {
 #[cfg(target_os = "windows")]
 pub fn show_native_printer_properties(
     printer_id: &str,
-    owner: Option<NativeWindowHandle>,
+    job: Option<&ResolvedNativePrinterJob>,
+    settings: Option<&DriverSettings>,
 ) -> Result<PrinterDriverPropertiesOutcome, HardcopyPrintError> {
     crate::io::native_window::never_in_a_test("printer properties", || printer_id.to_owned());
-    windows_backend::show_native_printer_properties(printer_id, owner)
+    windows_backend::show_native_printer_properties(printer_id, job, settings)
 }
 
 /// Resolve one exact native paper/orientation/DPI mode before plan
@@ -1047,6 +1085,7 @@ pub fn resolve_native_printer_mode(
     selected_paper_id: &str,
     resolution_dpi: u16,
     orientation: ResolvedOrientation,
+    settings: Option<&DriverSettings>,
 ) -> Result<PrinterRasterGeometry, HardcopyPrintError> {
     // A printer the tests make up has no driver to ask: the margins its
     // papers state answer for it.
@@ -1064,6 +1103,7 @@ pub fn resolve_native_printer_mode(
         selected_paper_id,
         resolution_dpi,
         orientation,
+        settings,
     )
 }
 
@@ -1073,6 +1113,7 @@ pub fn resolve_native_printer_mode(
     selected_paper_id: &str,
     resolution_dpi: u16,
     orientation: ResolvedOrientation,
+    _settings: Option<&DriverSettings>,
 ) -> Result<PrinterRasterGeometry, HardcopyPrintError> {
     cups::resolve_native_printer_mode(capabilities, selected_paper_id, resolution_dpi, orientation)
 }
@@ -1083,6 +1124,7 @@ pub fn resolve_native_printer_mode(
     _selected_paper_id: &str,
     _resolution_dpi: u16,
     _orientation: ResolvedOrientation,
+    _settings: Option<&DriverSettings>,
 ) -> Result<PrinterRasterGeometry, HardcopyPrintError> {
     Err(HardcopyPrintError::PlatformUnavailable(
         HardcopyPlatformUnavailableReason::NativePrintingIsWindowsOnly,
@@ -1092,7 +1134,8 @@ pub fn resolve_native_printer_mode(
 #[cfg(not(target_os = "windows"))]
 pub fn show_native_printer_properties(
     _printer_id: &str,
-    _owner: Option<NativeWindowHandle>,
+    _job: Option<&ResolvedNativePrinterJob>,
+    _settings: Option<&DriverSettings>,
 ) -> Result<PrinterDriverPropertiesOutcome, HardcopyPrintError> {
     Err(HardcopyPrintError::PlatformUnavailable(
         HardcopyPlatformUnavailableReason::NativePrintingIsWindowsOnly,
@@ -1104,11 +1147,12 @@ pub fn spool_native_hardcopy(
     plan: &HardcopyPlan,
     pages: &PrinterPages,
     capabilities: &PrinterCapabilitySnapshot,
+    settings: Option<&DriverSettings>,
     cancellation: &HardcopyCancellationToken,
 ) -> HardcopySpoolResult {
     // A PDF or XPS printer asks where to save in a dialog of its own.
     crate::io::native_window::never_in_a_test("printer", || capabilities.display_name().to_owned());
-    windows_backend::spool_native_hardcopy(plan, pages, capabilities, cancellation)
+    windows_backend::spool_native_hardcopy(plan, pages, capabilities, settings, cancellation)
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -1116,6 +1160,7 @@ pub fn spool_native_hardcopy(
     plan: &HardcopyPlan,
     pages: &PrinterPages,
     capabilities: &PrinterCapabilitySnapshot,
+    _settings: Option<&DriverSettings>,
     cancellation: &HardcopyCancellationToken,
 ) -> HardcopySpoolResult {
     crate::io::native_window::never_in_a_test("printer", || capabilities.display_name().to_owned());
@@ -1127,6 +1172,7 @@ pub fn spool_native_hardcopy(
     _plan: &HardcopyPlan,
     _pages: &PrinterPages,
     _capabilities: &PrinterCapabilitySnapshot,
+    _settings: Option<&DriverSettings>,
     _cancellation: &HardcopyCancellationToken,
 ) -> HardcopySpoolResult {
     Err(HardcopySpoolFailure::new(

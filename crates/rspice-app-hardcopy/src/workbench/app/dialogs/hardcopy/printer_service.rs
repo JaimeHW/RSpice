@@ -11,7 +11,7 @@ use std::sync::{Arc, OnceLock};
 
 use crate::time_compat::Instant;
 use crate::workbench::hardcopy_adapters::print::{
-    HardcopyPrintError, PrinterCapabilitySnapshot, PrinterDescription, PrinterList,
+    DriverSettings, HardcopyPrintError, PrinterCapabilitySnapshot, PrinterDescription, PrinterList,
     describe_native_printer, list_native_printers, mode_is_the_drivers,
     resolve_native_printer_mode,
 };
@@ -86,6 +86,8 @@ pub(super) struct PrinterMode {
     pub(super) paper_id: i16,
     pub(super) dpi: u16,
     pub(super) orientation: ResolvedOrientation,
+    /// What was set in the driver's own window, which can move the margins.
+    pub(super) driver: Option<ContentDigest>,
 }
 
 /// What the dialog waits for.
@@ -242,6 +244,7 @@ impl Printers {
         &mut self,
         printer: &PrinterCapabilitySnapshot,
         mode: PrinterMode,
+        settings: Option<&DriverSettings>,
     ) -> Option<Result<PrinterRasterGeometry, String>> {
         if let Some((_, asked)) = self.modes.iter().find(|(known, _)| *known == mode) {
             return asked.answer().cloned();
@@ -249,7 +252,7 @@ impl Printers {
         if self.waits_for_a_mode() {
             return None;
         }
-        let printer = printer.clone();
+        let (printer, settings) = (printer.clone(), settings.cloned());
         let by_driver = mode_is_the_drivers(&printer);
         let question = move || {
             resolve_native_printer_mode(
@@ -257,6 +260,7 @@ impl Printers {
                 &mode.paper_id.to_string(),
                 mode.dpi,
                 mode.orientation,
+                settings.as_ref(),
             )
         };
         #[cfg(test)]

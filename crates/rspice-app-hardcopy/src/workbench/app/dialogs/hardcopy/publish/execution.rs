@@ -328,6 +328,7 @@ pub(in crate::workbench::app::dialogs::hardcopy) fn poll_publication(
                 NativePublicationDestination::Print {
                     printer_id,
                     capabilities_digest,
+                    settings,
                     cancellation,
                 },
                 super::super::execution::ExecutionPayload::NativePrinter(pages),
@@ -336,11 +337,13 @@ pub(in crate::workbench::app::dialogs::hardcopy) fn poll_publication(
                     pages,
                     printer_id: printer_id.clone(),
                     capabilities_digest,
+                    settings: settings.clone(),
                     cancellation: cancellation.clone(),
                 },
                 NativePublicationDestination::Print {
                     printer_id,
                     capabilities_digest,
+                    settings,
                     cancellation,
                 },
             )),

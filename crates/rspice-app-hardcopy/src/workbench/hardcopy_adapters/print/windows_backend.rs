@@ -14,7 +14,7 @@ use std::mem::size_of;
 use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::Foundation::{
-    ERROR_INSUFFICIENT_BUFFER, ERROR_SERVICE_NOT_ACTIVE, GetLastError, HWND,
+    ERROR_INSUFFICIENT_BUFFER, ERROR_SERVICE_NOT_ACTIVE, GetLastError,
 };
 use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateDCW, DEVMODEW, DIB_RGB_COLORS, DM_COLLATE,
@@ -34,6 +34,7 @@ use windows_sys::Win32::Storage::Xps::{
     DC_ENUMRESOLUTIONS, DC_PAPERNAMES, DC_PAPERS, DC_PAPERSIZE, DOCINFOW, DeviceCapabilitiesW,
     EndDoc, EndPage, StartDocW, StartPage,
 };
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
 
 const MAX_DEVMODE_BYTES: usize = 1_048_576;
 const CAPABILITY_TEXT_CAP: usize = 32_768;
@@ -76,10 +77,44 @@ impl DevModeBuffer {
         self.storage.as_mut_ptr().cast()
     }
 
+    fn bytes(&self) -> &[u8] {
+        // SAFETY: `storage` holds at least `byte_len` initialized bytes, and
+        // stays borrowed for as long as they are read.
+        unsafe { std::slice::from_raw_parts(self.storage.as_ptr().cast(), self.byte_len) }
+    }
+
+    /// Start from `block`, which the same driver left, in place of its
+    /// defaults. A block laid out in another way is another version's.
+    fn start_from(&mut self, block: &[u8]) {
+        if block.len() != self.byte_len {
+            return;
+        }
+        let layout = |mode: DEVMODEW| (mode.dmDriverVersion, mode.dmSize, mode.dmDriverExtra);
+        let defaults = std::mem::take(&mut self.storage);
+        let own = layout(Self::header_of(&defaults));
+        self.storage = vec![0; defaults.len()];
+        // SAFETY: both are `byte_len` bytes long, checked above, and do not
+        // overlap.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                block.as_ptr(),
+                self.storage.as_mut_ptr().cast::<u8>(),
+                self.byte_len,
+            );
+        }
+        if layout(self.header()) != own {
+            self.storage = defaults;
+        }
+    }
+
     fn header(&self) -> DEVMODEW {
+        Self::header_of(&self.storage)
+    }
+
+    fn header_of(storage: &[usize]) -> DEVMODEW {
         // SAFETY: storage is pointer-aligned and DocumentPropertiesW initialized
         // at least a complete DEVMODEW, checked by `new`.
-        unsafe { self.as_ptr().read() }
+        unsafe { storage.as_ptr().cast::<DEVMODEW>().read() }
     }
 }
 
@@ -89,6 +124,16 @@ struct ResolvedWindowsPrinter {
     name_wide: Vec<u16>,
     port_wide: Vec<u16>,
     devmode: DevModeBuffer,
+}
+
+impl ResolvedWindowsPrinter {
+    /// Start from what was set in the driver's own window, where that is
+    /// still this printer's.
+    fn start_from(&mut self, settings: Option<&DriverSettings>) {
+        if let Some(settings) = settings.filter(|settings| settings.is_of(&self.capabilities)) {
+            self.devmode.start_from(&settings.block);
+        }
+    }
 }
 
 pub(super) fn list_native_printers() -> Result<PrinterList, HardcopyPrintError> {
@@ -109,17 +154,28 @@ pub(super) fn describe_native_printer(
     })
 }
 
+/// Show the driver's own window over RSpice's, as `job` is to be printed and
+/// `settings` were left.
 pub(super) fn show_native_printer_properties(
     printer_id: &str,
-    owner: Option<NativeWindowHandle>,
+    job: Option<&ResolvedNativePrinterJob>,
+    settings: Option<&DriverSettings>,
 ) -> Result<PrinterDriverPropertiesOutcome, HardcopyPrintError> {
     let mut printer = resolve_printer(printer_id)?;
-    // SAFETY: the optional HWND is borrowed only for this modal call; the
+    printer.start_from(settings);
+    if let Some(job) = job {
+        apply_job_to_devmode(&mut printer.devmode, job)?;
+        validate_driver_devmode(&mut printer)?;
+    }
+    // SAFETY: GetActiveWindow reads which of this thread's windows is active,
+    // which is the one the reader pressed the button in.
+    let owner = unsafe { GetActiveWindow() };
+    // SAFETY: the owner HWND is borrowed only for this modal call; the
     // printer handle, NUL-terminated name, and aligned input/output
     // DEVMODE buffers stay live, and the documented result is validated.
     let result = unsafe {
         DocumentPropertiesW(
-            owner.map_or(null_mut(), |handle| handle.0 as HWND),
+            owner,
             printer.handle.0,
             printer.name_wide.as_ptr(),
             printer.devmode.as_mut_ptr(),
@@ -136,9 +192,14 @@ pub(super) fn show_native_printer_properties(
         });
     }
     let suggestion = suggestion_from_devmode(&printer.devmode, &printer.capabilities);
+    let settings = DriverSettings::new(
+        printer.capabilities.content_digest(),
+        printer.devmode.bytes(),
+    );
     Ok(PrinterDriverPropertiesOutcome::Accepted {
         capabilities: Box::new(printer.capabilities),
         suggestion,
+        settings,
     })
 }
 
@@ -147,6 +208,7 @@ pub(super) fn resolve_native_printer_mode(
     selected_paper_id: &str,
     resolution_dpi: u16,
     orientation: ResolvedOrientation,
+    settings: Option<&DriverSettings>,
 ) -> Result<PrinterRasterGeometry, HardcopyPrintError> {
     let paper_id = selected_paper_id
         .parse::<i16>()
@@ -169,6 +231,7 @@ pub(super) fn resolve_native_printer_mode(
     if printer.capabilities.content_digest() != capabilities.content_digest() {
         return Err(HardcopyPrintError::PrinterCapabilitiesChanged);
     }
+    printer.start_from(settings);
     apply_mode_to_devmode(&mut printer.devmode, paper_id, resolution_dpi, orientation);
     validate_driver_devmode(&mut printer)?;
     validate_devmode_mode(&printer.devmode, paper_id, resolution_dpi, orientation)?;
@@ -184,6 +247,7 @@ pub(super) fn spool_native_hardcopy(
     plan: &HardcopyPlan,
     pages: &PrinterPages,
     capabilities: &PrinterCapabilitySnapshot,
+    settings: Option<&DriverSettings>,
     cancellation: &HardcopyCancellationToken,
 ) -> HardcopySpoolResult {
     let no_progress = |error| HardcopySpoolFailure::new(error, 0);
@@ -196,6 +260,7 @@ pub(super) fn spool_native_hardcopy(
     if printer.capabilities.content_digest() != capabilities.content_digest() {
         return Err(no_progress(HardcopyPrintError::PrinterCapabilitiesChanged));
     }
+    printer.start_from(settings);
     apply_job_to_devmode(&mut printer.devmode, &job).map_err(no_progress)?;
     validate_driver_devmode(&mut printer).map_err(no_progress)?;
     validate_devmode_matches_job(&printer.devmode, &job, capabilities).map_err(no_progress)?;
@@ -911,6 +976,13 @@ fn suggestion_from_devmode(
     };
     PrinterDriverSettingsSuggestion {
         paper_platform_id: (mode.dmFields & DM_PAPERSIZE != 0).then_some(common.dmPaperSize),
+        orientation: (mode.dmFields & DM_ORIENTATION != 0).then(|| {
+            if common.dmOrientation == DMORIENT_LANDSCAPE as i16 {
+                ResolvedOrientation::Landscape
+            } else {
+                ResolvedOrientation::Portrait
+            }
+        }),
         media_source,
         resolution_dpi,
         duplex,
@@ -1270,6 +1342,37 @@ mod windows_tests {
             0
         );
         assert!(std::mem::size_of_val(buffer.storage.as_slice()) >= bytes);
+    }
+
+    /// A job starts from what was set in the driver's own window, and only
+    /// what RSpice sets itself is written over it. A block another version of
+    /// the driver left is not used.
+    #[test]
+    fn a_job_starts_from_what_the_drivers_own_window_left() {
+        const OWN: usize = 64;
+        let whole = size_of::<DEVMODEW>() + OWN;
+        let driver = |version: u16| {
+            let mut devmode = DevModeBuffer::new(whole).unwrap();
+            // SAFETY: the buffer holds one aligned DEVMODEW, borrowed here alone.
+            let mode = unsafe { &mut *devmode.as_mut_ptr() };
+            mode.dmDriverVersion = version;
+            mode.dmSize = size_of::<DEVMODEW>() as u16;
+            mode.dmDriverExtra = OWN as u16;
+            devmode
+        };
+        let mut left = driver(3).bytes().to_vec();
+        left[size_of::<DEVMODEW>()..].fill(7);
+
+        let mut devmode = driver(3);
+        devmode.start_from(&left);
+        apply_mode_to_devmode(&mut devmode, 9, 600, ResolvedOrientation::Landscape);
+        assert_eq!(devmode.bytes()[size_of::<DEVMODEW>()..], [7; OWN]);
+        assert!(validate_devmode_mode(&devmode, 9, 600, ResolvedOrientation::Landscape).is_ok());
+
+        let mut newer = driver(4);
+        newer.start_from(&left);
+        assert_eq!(newer.bytes()[size_of::<DEVMODEW>()..], [0; OWN]);
+        assert_eq!(newer.header().dmDriverVersion, 4);
     }
 
     /// A driver clears the fields of the features its printer lacks, as

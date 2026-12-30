@@ -482,6 +482,9 @@ pub struct HardcopyDialogState {
     pub(crate) printer_choices: printer_job::PrinterChoices,
     /// The system's printers, as far as they have answered.
     pub printers: printer_service::Printers,
+    /// What was set in the driver's window for the last print, for the next.
+    pub(crate) last_driver_settings:
+        Option<crate::workbench::hardcopy_adapters::print::DriverSettings>,
     /// What the chosen printer's driver says against the page, where it does.
     pub(crate) refused_page: Option<String>,
     pub(crate) printer_capabilities:
@@ -561,6 +564,7 @@ impl HardcopyDialogState {
             open: true,
             workflow,
             source_candidates,
+            last_driver_settings: self.last_driver_settings.take(),
             busy: true,
             ..Default::default()
         };
@@ -671,6 +675,7 @@ impl HardcopyDialogState {
                 .unwrap_or_default(),
             printer_job,
             printers: printer_service::Printers::default(),
+            last_driver_settings: None,
             refused_page: None,
             printer_capabilities: None,
             lacks_printer: false,
@@ -749,6 +754,7 @@ impl HardcopyDialogState {
         // A setup saved for a file asks for text a reader can select; the
         // system printer is sent the page as pixels and has none to keep.
         draft.fit_fonts_to_format();
+        draft.last_driver_settings = self.last_driver_settings.take();
         draft.refresh_preview();
         *self = draft;
     }

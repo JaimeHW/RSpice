@@ -255,6 +255,7 @@ fn narrow_margins_stay_chosen_as_the_paper_changes() {
         "1",
         300,
         rspice_hardcopy_contract::ResolvedOrientation::Landscape,
+        None,
     )
     .unwrap();
     draft.printer_job = Some(

@@ -10,7 +10,8 @@ use super::*;
 #[cfg(any(test, not(target_arch = "wasm32")))]
 use crate::workbench::hardcopy_adapters::print::PrinterDescription;
 use crate::workbench::hardcopy_adapters::print::{
-    PrinterCapabilitySnapshot, PrinterDriverSettingsSuggestion, PrinterPaperCapability,
+    DriverSettings, PrinterCapabilitySnapshot, PrinterDriverSettingsSuggestion,
+    PrinterPaperCapability,
 };
 use rspice_hardcopy_contract::{DuplexMode, PrinterMediaSource, ResolvedOrientation};
 
@@ -31,6 +32,8 @@ pub(crate) struct PrinterChoices {
     pub(crate) duplex: DuplexMode,
     pub(crate) copies: u16,
     pub(crate) collate: bool,
+    /// All else that was set in the driver's own window.
+    pub(crate) driver: Option<DriverSettings>,
 }
 
 impl Default for PrinterChoices {
@@ -42,6 +45,7 @@ impl Default for PrinterChoices {
             duplex: DuplexMode::Off,
             copies: 1,
             collate: false,
+            driver: None,
         }
     }
 }
@@ -55,13 +59,18 @@ impl From<&PrinterJobSettings> for PrinterChoices {
             duplex: job.duplex(),
             copies: job.copies(),
             collate: job.collate(),
+            driver: None,
         }
     }
 }
 
 impl PrinterChoices {
     /// Take what the reader set in the driver's own dialog.
-    fn take_driver_settings(&mut self, settings: PrinterDriverSettingsSuggestion) {
+    fn take_driver_settings(
+        &mut self,
+        settings: PrinterDriverSettingsSuggestion,
+        driver: Option<DriverSettings>,
+    ) {
         *self = Self {
             paper_id: settings.paper_platform_id,
             media_source: settings.media_source,
@@ -69,6 +78,7 @@ impl PrinterChoices {
             duplex: settings.duplex,
             copies: settings.copies,
             collate: settings.collate,
+            driver,
         };
     }
 
@@ -90,6 +100,10 @@ impl PrinterChoices {
                 .unwrap_or(DuplexMode::Off),
             copies,
             collate: self.collate && copies > 1 && printer.supports_collation(),
+            driver: self
+                .driver
+                .clone()
+                .filter(|settings| settings.is_of(printer)),
         }
     }
 }
@@ -102,11 +116,22 @@ impl HardcopyDialogState {
     pub(crate) fn choose_printer(
         &mut self,
         printer: PrinterCapabilitySnapshot,
-        settings: Option<PrinterDriverSettingsSuggestion>,
+        settings: Option<(PrinterDriverSettingsSuggestion, Option<DriverSettings>)>,
     ) {
         let fits = settings.is_none();
-        if let Some(settings) = settings {
-            self.printer_choices.take_driver_settings(settings);
+        if let Some((settings, driver)) = settings {
+            if let Some(turned) = settings
+                .orientation
+                .filter(|orientation| *orientation != self.page_orientation())
+            {
+                self.orientation = match turned {
+                    ResolvedOrientation::Portrait => Orientation::Portrait,
+                    ResolvedOrientation::Landscape => Orientation::Landscape,
+                };
+            }
+            self.printer_choices.take_driver_settings(settings, driver);
+        } else if self.printer_choices.driver.is_none() {
+            self.printer_choices.driver = self.last_driver_settings.clone();
         }
         self.printer_id = printer.device_id().to_owned();
         self.printer_capabilities = Some(printer);
@@ -240,8 +265,12 @@ impl HardcopyDialogState {
             paper_id,
             dpi: chosen.resolution_dpi.unwrap_or(USUAL_PRINTER_DPI),
             orientation: self.page_orientation(),
+            driver: chosen.driver.as_ref().map(DriverSettings::digest),
         };
-        let geometry = match self.printers.geometry(printer, mode) {
+        let geometry = match self
+            .printers
+            .geometry(printer, mode, chosen.driver.as_ref())
+        {
             Some(Err(refusal)) => {
                 self.refused_page = Some(refusal);
                 None
@@ -430,6 +459,7 @@ impl HardcopyDialogState {
         self.printer_job = last.printer_job;
         self.printer_choices = last.printer_choices;
         self.printers = last.printers;
+        self.last_driver_settings = last.last_driver_settings;
         self.printer_capabilities = last.printer_capabilities;
         self.follow_target();
         self.refresh_preview();

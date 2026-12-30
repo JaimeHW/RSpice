@@ -20,7 +20,7 @@ use sha2::{Digest as _, Sha256};
 use super::wording;
 use crate::product::ContentDigest;
 use crate::workbench::hardcopy_adapters::print::{
-    HardcopyCancellationToken, HardcopyPrintError, describe_native_printer,
+    DriverSettings, HardcopyCancellationToken, HardcopyPrintError, describe_native_printer,
     handoff_desktop_print_document, spool_native_hardcopy,
 };
 use crate::workbench::workflows::export_workflow::{
@@ -51,6 +51,7 @@ pub(crate) enum FinalizationOperation {
         pages: Box<PrinterPages>,
         printer_id: String,
         capabilities_digest: ContentDigest,
+        settings: Option<DriverSettings>,
         cancellation: HardcopyCancellationToken,
     },
     DesktopPrintHandoff {
@@ -420,6 +421,7 @@ fn execute_owned(
             pages,
             printer_id,
             capabilities_digest,
+            settings,
             cancellation,
         } => {
             // Asking the printer again is blocking but reversible, so it
@@ -460,19 +462,30 @@ fn execute_owned(
             validate_worker_ticket(
                 plan,
                 ticket,
-                operation_digest_for_print(&pages, &printer_id, capabilities_digest),
+                operation_digest_for_print(
+                    &pages,
+                    &printer_id,
+                    capabilities_digest,
+                    settings.as_ref(),
+                ),
             )?;
 
             let display_name = capabilities.display_name().to_owned();
             boundary_started.store(true, Ordering::Release);
-            let outcome = spool_native_hardcopy(plan, &pages, &capabilities, &cancellation)
-                .map_err(|failure| {
-                    let (error, pages_completed) = failure.into_parts();
-                    FinalizationFailure::Print {
-                        error,
-                        pages_completed,
-                    }
-                })?;
+            let outcome = spool_native_hardcopy(
+                plan,
+                &pages,
+                &capabilities,
+                settings.as_ref(),
+                &cancellation,
+            )
+            .map_err(|failure| {
+                let (error, pages_completed) = failure.into_parts();
+                FinalizationFailure::Print {
+                    error,
+                    pages_completed,
+                }
+            })?;
             let accepted = match &outcome {
                 HardcopyOutcome::SpoolAccepted { pages_accepted, .. } => *pages_accepted as usize,
                 HardcopyOutcome::Cancelled {
@@ -549,6 +562,7 @@ fn validate_operation(
             printer_id,
             capabilities_digest,
             cancellation,
+            ..
         } => validate_print_metadata(
             plan,
             printer_id,
@@ -819,8 +833,9 @@ fn operation_digest(operation: &FinalizationOperation) -> ContentDigest {
             pages,
             printer_id,
             capabilities_digest,
+            settings,
             ..
-        } => operation_digest_for_print(pages, printer_id, *capabilities_digest),
+        } => operation_digest_for_print(pages, printer_id, *capabilities_digest, settings.as_ref()),
         FinalizationOperation::DesktopPrintHandoff { publication } => {
             operation_digest_for_desktop_handoff(publication)
         }
@@ -846,12 +861,16 @@ fn operation_digest_for_print(
     pages: &PrinterPages,
     printer_id: &str,
     capabilities_digest: ContentDigest,
+    settings: Option<&DriverSettings>,
 ) -> ContentDigest {
     let mut digest = Sha256::new();
     digest.update(b"rspice-native-hardcopy-print-v1");
     digest.update(pages.plan().content_digest().as_bytes());
     digest.update(capabilities_digest.as_bytes());
     update_digest_field(&mut digest, printer_id.as_bytes());
+    if let Some(settings) = settings {
+        digest.update(settings.digest().as_bytes());
+    }
     ContentDigest::from_bytes(digest.finalize().into())
 }
 

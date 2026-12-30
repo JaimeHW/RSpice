@@ -219,14 +219,18 @@ fn the_drivers_own_paper_is_told_from_one_of_its_size() {
     draft.paper = PaperDraft::Standard(StandardPaper::Letter);
     draft.choose_printer(
         printer("Office", &["Upper"]),
-        Some(PrinterDriverSettingsSuggestion {
-            paper_platform_id: Some(20),
-            media_source: PrinterMediaSource::AutomaticCompatibleTray,
-            resolution_dpi: None,
-            duplex: DuplexMode::Off,
-            copies: 1,
-            collate: false,
-        }),
+        Some((
+            PrinterDriverSettingsSuggestion {
+                paper_platform_id: Some(20),
+                orientation: None,
+                media_source: PrinterMediaSource::AutomaticCompatibleTray,
+                resolution_dpi: None,
+                duplex: DuplexMode::Off,
+                copies: 1,
+                collate: false,
+            },
+            None,
+        )),
     );
     let paper = |draft: &HardcopyDialogState| {
         let job = draft.printer_job.as_ref().unwrap();
@@ -374,4 +378,41 @@ fn a_printer_that_cannot_be_used_says_why_and_leaves_the_others() {
     draft.take_printer_answers();
     assert_eq!(draft.error, None);
     assert!(draft.printer_job.is_some() && draft.preview_plan.is_some());
+}
+
+/// What was set in the driver's own window goes with every job of that
+/// printer, and with no other's; the way the paper was turned there turns the
+/// page.
+#[test]
+fn what_the_drivers_own_window_set_stays_with_its_printer() {
+    let mut draft = printing_a3();
+    let office = printer("Office", &["Upper", "Lower"]);
+    let set = DriverSettings::new(office.content_digest(), &[7; 300]);
+    assert_eq!(draft.page_orientation(), ResolvedOrientation::Landscape);
+    draft.choose_printer(
+        office.clone(),
+        Some((
+            PrinterDriverSettingsSuggestion {
+                paper_platform_id: Some(9),
+                orientation: Some(ResolvedOrientation::Portrait),
+                media_source: PrinterMediaSource::AutomaticCompatibleTray,
+                resolution_dpi: Some(300),
+                duplex: DuplexMode::Off,
+                copies: 2,
+                collate: false,
+            },
+            Some(set.clone()),
+        )),
+    );
+    assert_eq!(draft.orientation, Orientation::Portrait);
+    draft.printer_choices.copies = 3;
+    draft.refresh_preview();
+    assert_eq!(draft.printer_choices.on(&office).driver, Some(set.clone()));
+    assert_eq!(draft.printer_job.as_ref().unwrap().copies(), 3);
+
+    let lab = printer("Lab", &[]);
+    draft.choose_printer(lab.clone(), None);
+    assert_eq!(draft.printer_choices.on(&lab).driver, None);
+    draft.choose_printer(office.clone(), None);
+    assert_eq!(draft.printer_choices.on(&office).driver, Some(set));
 }
