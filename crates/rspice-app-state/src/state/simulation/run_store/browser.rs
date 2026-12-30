@@ -851,19 +851,18 @@ async fn compare_in_worker(
 }
 
 /// The store kept none of the page's segment `digest`, being full or for the reason `refused`:
-/// the page keeps its samples, and the run that reads it says they are not kept, once.
+/// the page keeps its samples, and each run that reads it says they are not kept.
 fn not_kept(digest: SegmentDigest, refused: Option<String>) {
     with(|client| {
-        if client.refused.insert(digest.0, refused.clone()).is_none() {
-            client.cuts.push(Cut {
-                from: digest,
-                to: None,
-                rows: 0,
-                bytes: 0,
-                at: None,
-                refused,
-            });
-        }
+        client.refused.insert(digest.0, refused.clone());
+        client.cuts.push(Cut {
+            from: digest,
+            to: None,
+            rows: 0,
+            bytes: 0,
+            at: None,
+            refused,
+        });
     });
     repaint();
 }
@@ -956,6 +955,12 @@ fn apply_cuts(simulation: &mut SimulationState) -> Vec<(u64, ResultsStorageStop)
     let mut stops = Vec::new();
     for cut in cuts {
         for run in &mut simulation.retained.runs {
+            // A run says it once. A save offers its segment again, and a later run of the same
+            // circuit reads the same one.
+            let said = run.results_storage_stop();
+            if cut.to.is_none() && said.is_some_and(ResultsStorageStop::kept_nothing) {
+                continue;
+            }
             let mut cut_here: Option<String> = None;
             for analysis in &mut run.data.analyses {
                 let cut_values = |values: &mut WaveformValues| match &cut.to {
