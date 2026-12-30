@@ -1120,6 +1120,138 @@ fn a_third_click_selects_the_line_with_its_break() {
     );
 }
 
+/// Press at `from` and drag to `to`; what the last frame before the release
+/// showed.
+fn drag(bench: &mut Bench, from: egui::Pos2, to: egui::Pos2) -> Shown {
+    let _ = bench.frame(pointer(from, Some(true), false));
+    let _ = bench.frame(pointer(from + (to - from) * 0.5, None, false));
+    let shown = bench.frame(pointer(to, None, false));
+    let _ = bench.frame(pointer(to, Some(false), false));
+    shown
+}
+
+/// The selections the editor holds, as character ranges.
+fn selections(bench: &Bench) -> Vec<(usize, usize)> {
+    bench
+        .session()
+        .model
+        .selections()
+        .iter()
+        .map(|selection| (selection.range().start, selection.range().end))
+        .collect()
+}
+
+/// A drag that goes on from a double click selects whole words, and one from
+/// a triple click whole lines, on either side of what was clicked.
+#[test]
+fn a_drag_from_a_double_or_a_triple_click_selects_words_or_lines() {
+    let mut bench = Bench::new("alpha beta gamma\nsecond line\nthird line\n", true);
+    let _ = bench.frame(Vec::new());
+    let on_beta = cell(&bench, 0, 7);
+    let _ = click_at(&mut bench, on_beta);
+    let on_gamma = cell(&bench, 0, 13);
+    let right = drag(&mut bench, on_beta, on_gamma);
+    assert_eq!(right.selected, Some((6, 16)), "beta and gamma");
+
+    // A pause, so the next clicks start a count of their own.
+    for _ in 0..30 {
+        let _ = bench.frame(Vec::new());
+    }
+    let _ = click_at(&mut bench, on_beta);
+    let on_alpha = cell(&bench, 0, 2);
+    let left = drag(&mut bench, on_beta, on_alpha);
+    assert_eq!(left.selected, Some((0, 10)), "alpha and beta");
+
+    for _ in 0..30 {
+        let _ = bench.frame(Vec::new());
+    }
+    let on_second = cell(&bench, 1, 3);
+    let _ = click_at(&mut bench, on_second);
+    let _ = click_at(&mut bench, on_second);
+    let on_third = cell(&bench, 2, 4);
+    let lines = drag(&mut bench, on_second, on_third);
+    assert_eq!(lines.selected, Some((17, 40)), "the second and third lines");
+}
+
+/// A click on a line number selects the line, and a drag down the numbers
+/// every line it passes, wherever the caret was before.
+#[test]
+fn the_line_numbers_select_whole_lines() {
+    let mut bench = Bench::new("one\ntwo\nthree\nfour\nfive\n", true);
+    let _ = bench.frame(Vec::new());
+    let in_text = cell(&bench, 4, 2);
+    let _ = click_at(&mut bench, in_text);
+    let number = |bench: &Bench, row| cell(bench, row, 0) - Vec2::new(30.0, 0.0);
+    let second = number(&bench, 1);
+    let clicked = click_at(&mut bench, second);
+    assert_eq!(clicked.selected, Some((4, 8)), "the second line");
+
+    let _ = click_at(&mut bench, in_text);
+    let (from, to) = (number(&bench, 1), number(&bench, 3));
+    let down = drag(&mut bench, from, to);
+    assert_eq!(
+        down.selected,
+        Some((4, 19)),
+        "the second to the fourth line"
+    );
+    let up = drag(&mut bench, to, from);
+    assert_eq!(up.selected, Some((4, 19)));
+}
+
+/// A drag with Shift held goes on from where the selection started, and one
+/// with Alt held adds a selection to those there.
+#[test]
+fn a_drag_with_shift_extends_and_one_with_alt_adds() {
+    let mut bench = Bench::new("alpha beta gamma\nsecond line\n", true);
+    let _ = bench.frame(Vec::new());
+    let start = cell(&bench, 0, 2);
+    let _ = click_at(&mut bench, start);
+    let _ = bench.frame(vec![egui::Event::ModifiersChanged(Modifiers::SHIFT)]);
+    let (from, to) = (cell(&bench, 0, 8), cell(&bench, 0, 12));
+    let extended = drag(&mut bench, from, to);
+    assert_eq!(extended.selected, Some((2, 12)));
+
+    let _ = bench.frame(vec![egui::Event::ModifiersChanged(Modifiers::ALT)]);
+    let (from, to) = (cell(&bench, 1, 0), cell(&bench, 1, 6));
+    let _ = drag(&mut bench, from, to);
+    assert_eq!(selections(&bench), [(2, 12), (17, 23)]);
+}
+
+/// A drag held past the right edge scrolls a long line under it and selects
+/// on; held over the gutter, it scrolls back.
+#[test]
+fn a_drag_held_past_the_side_of_the_view_scrolls_sideways() {
+    let mut bench = Bench::new(&"0123456789".repeat(40), true);
+    let _ = bench.frame(Vec::new());
+    let editor = bench
+        .context
+        .read_response(bench.id)
+        .expect("the editor is on screen")
+        .interact_rect;
+    let shown_cells = ((editor.right() - cell(&bench, 0, 0).x)
+        / (cell(&bench, 0, 1).x - cell(&bench, 0, 0).x)) as usize;
+    let from = cell(&bench, 0, 2);
+    let _ = bench.frame(pointer(from, Some(true), false));
+    let _ = bench.frame(pointer(from + Vec2::new(20.0, 0.0), None, false));
+    let beyond = egui::pos2(editor.right() + 30.0, from.y);
+    for _ in 0..30 {
+        let _ = bench.frame(pointer(beyond, None, false));
+    }
+    let scrolled = bench.scroll_offset().x;
+    assert!(scrolled > 0.0, "the view follows the pointer");
+    let (start, end) = selections(&bench)[0];
+    assert_eq!(start, 2, "the selection starts where the drag did");
+    assert!(
+        end > shown_cells + 10,
+        "it runs into what was out of view, to {end} past {shown_cells}"
+    );
+    let gutter = egui::pos2(editor.left() + 10.0, from.y);
+    for _ in 0..30 {
+        let _ = bench.frame(pointer(gutter, None, false));
+    }
+    assert!(bench.scroll_offset().x < scrolled, "it scrolls back");
+}
+
 /// A drag held below the view scrolls the source and carries the selection
 /// into the lines it brings into view; held above, back the other way.
 #[test]

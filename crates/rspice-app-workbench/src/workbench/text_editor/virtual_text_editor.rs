@@ -12,6 +12,7 @@ mod context_menu;
 mod find_bar;
 mod keymap;
 mod pairs;
+mod press;
 mod touch;
 mod view;
 mod wrap;
@@ -98,8 +99,8 @@ struct VirtualEditorSession {
     maximum_column_scan: Option<MaximumColumnScan>,
     /// The display cell vertical moves keep the carets in.
     preferred_column: Option<usize>,
-    drag_anchor: Option<(usize, usize)>,
-    column_drag: bool,
+    /// The mouse press that selects, while it is held and until the next.
+    press: Option<press::SelectingPress>,
     ime: Option<ImeComposition>,
     /// An undo or redo this frame asked for that the editor's own history
     /// could not answer, for the owner to step a history of its own.
@@ -213,8 +214,7 @@ impl Default for VirtualEditorSession {
             maximum_cells: 0,
             maximum_column_scan: None,
             preferred_column: None,
-            drag_anchor: None,
-            column_drag: false,
+            press: None,
             ime: None,
             unanswered_history: None,
             owner_history: false,
@@ -294,8 +294,7 @@ pub struct SourceSpan {
 const OUTDATED_MARK_OPACITY: f32 = 0.45;
 /// How far in from the view's edge a line that runs past it fades.
 const EDGE_FADE_WIDTH: f32 = 28.0;
-/// How fast a drag held past the top or the bottom of the view scrolls the
-/// source, in points a second for each point the pointer is past the edge,
+/// How fast a drag held past an edge of the view scrolls the source, in points a second for each point the pointer is past the edge,
 /// counting a line besides so it scrolls the moment it leaves.
 const DRAG_SCROLL_RATE: f32 = 8.0;
 
@@ -852,38 +851,16 @@ pub fn show_virtual_text_editor(
             };
             // A finger may be about to scroll, so only a mouse or a pen
             // places the caret as it goes down; a tap places it when it
-            // lifts. The gutter's fold marks take their own clicks, so a
-            // press there leaves the caret alone.
+            // lifts. A press in the gutter selects its line once it turns out
+            // to be a drag, or a click on nothing the gutter shows there.
             let gutter_right = origin.x + viewport.left() + style.gutter_width;
-            if pressed
-                && !session.touch.is_touch()
-                && let Some(pointer) = pointer_position
-                && pointer.x > gutter_right
-            {
-                let (line, column) = hit(&session, pointer);
-                let modifiers = ui.input(|input| input.modifiers);
-                session.drag_anchor = Some((line, column));
-                session.column_drag = modifiers.alt && modifiers.shift;
-                let index = session.model.char_at_line_column(line, column);
-                if modifiers.alt && !modifiers.shift {
-                    session.model.add_cursor(index);
-                } else if modifiers.shift {
-                    let anchor = session
-                        .model
-                        .selections()
-                        .last()
-                        .map_or(index, |selection| selection.anchor);
-                    session.model.set_selections(vec![TextSelection {
-                        anchor,
-                        cursor: index,
-                    }]);
-                } else {
-                    session
-                        .model
-                        .set_selections(vec![TextSelection::caret(index)]);
-                }
-                session.preferred_column = None;
-                session.caret_moved_at = ui.input(|input| input.time);
+            if pressed {
+                let mouse = pointer_position.filter(|_| !session.touch.is_touch());
+                session.press = mouse.map(|pointer| {
+                    let place = hit(&session, pointer);
+                    let beside = pointer.x <= gutter_right;
+                    press::begin(ui, &mut session, pointer, place, beside)
+                });
             }
             if session.touch.is_touch() {
                 // One finger dragging scrolls the source under it.
@@ -905,71 +882,77 @@ pub fn show_virtual_text_editor(
                     session.touch.show_handles(false);
                 }
             }
-            if response.double_clicked()
+            // The mouse selects a word or a line as the button goes down; a
+            // finger does once it lifts.
+            if session.touch.is_touch()
+                && response.double_clicked()
                 && let Some(pointer) = pointer_position
             {
                 let (line, column) = hit(&session, pointer);
                 let index = session.model.char_at_line_column(line, column);
                 select_word_at(&mut session.model, index);
-                session.drag_anchor = None;
                 session.preferred_column = None;
-                session.touch.show_handles(session.touch.is_touch());
+                session.touch.show_handles(true);
             }
-            // A third click selects its whole line, with the line's break.
-            if response.triple_clicked()
+            // A third tap selects its whole line, with the line's break.
+            if session.touch.is_touch()
+                && response.triple_clicked()
                 && let Some(pointer) = pointer_position
             {
                 let (line, _) = hit(&session, pointer);
-                select_line_at(&mut session.model, line);
-                session.drag_anchor = None;
+                let line = line_range(&session.model, line);
+                session.model.set_selections(vec![TextSelection {
+                    anchor: line.start,
+                    cursor: line.end,
+                }]);
                 session.preferred_column = None;
             }
             if response.dragged()
-                && !session.touch.is_touch()
                 && let Some(pointer) = pointer_position
-                && let Some((anchor_line, anchor_column)) = session.drag_anchor
+                && let Some(mut press) = session.press.take_if(|press| press.held())
             {
-                let (line, column) = hit_test(
-                    &session.model,
-                    &session.rows,
-                    pointer,
-                    origin,
-                    viewport,
-                    style,
-                    char_width,
-                );
-                if session.column_drag {
-                    let anchor_cell = session.model.cell_at(anchor_line, anchor_column) as f32;
-                    let cell = hit_cell(pointer, origin, viewport, style, char_width);
-                    session
-                        .model
-                        .set_column_selection(anchor_line, anchor_cell, line, cell);
-                } else {
-                    session.model.set_selections(vec![TextSelection {
-                        anchor: session
-                            .model
-                            .char_at_line_column(anchor_line, anchor_column),
-                        cursor: session.model.char_at_line_column(line, column),
-                    }]);
-                }
-                // Held past the top or the bottom of the view, the drag
-                // scrolls the source toward the pointer, faster the further
-                // past it is, so the selection reaches lines out of view.
+                let (line, column) = hit(&session, pointer);
+                let cell = hit_cell(pointer, origin, viewport, style, char_width);
+                press.drag_to(&mut session.model, line, column, cell);
+                // Held past an edge of the view, the drag scrolls the source
+                // toward the pointer, faster the further past it is, so the
+                // selection reaches text out of view.
                 let view = ui.clip_rect();
-                let past = (pointer.y - view.bottom()).max(0.0) - (view.top() - pointer.y).max(0.0);
-                if past != 0.0 {
-                    let speed = (past.abs() + style.line_height) * DRAG_SCROLL_RATE;
-                    let step = speed * ui.input(|input| input.stable_dt.min(0.1));
+                let mut past = Vec2::new(
+                    (pointer.x - view.right()).max(0.0) - (gutter_right - pointer.x).max(0.0),
+                    (pointer.y - view.bottom()).max(0.0) - (view.top() - pointer.y).max(0.0),
+                );
+                // The gutter lies over the text's left edge, and nothing is
+                // out of view past the end of the widest line.
+                let more = if past.x < 0.0 {
+                    viewport.left() > 0.0
+                } else {
+                    viewport.right() < content_size.x
+                };
+                if press.selects_lines() || !more {
+                    past.x = 0.0;
+                }
+                if past != Vec2::ZERO {
+                    let time = ui.input(|input| input.stable_dt.min(0.1));
+                    let step = |past: f32| {
+                        if past == 0.0 {
+                            return 0.0;
+                        }
+                        let speed = (past.abs() + style.line_height) * DRAG_SCROLL_RATE;
+                        -(speed * time).copysign(past)
+                    };
                     ui.scroll_with_delta_animation(
-                        Vec2::new(0.0, -step.copysign(past)),
+                        Vec2::new(step(past.x), step(past.y)),
                         egui::style::ScrollAnimation::none(),
                     );
                     ui.ctx().request_repaint();
                 }
+                session.press = Some(press);
             }
-            if response.drag_stopped() {
-                session.drag_anchor = None;
-                session.column_drag = false;
+            if !ui.input(|input| input.pointer.primary_down())
+                && let Some(press) = &mut session.press
+            {
+                press.release();
             }
             // A right-click (or a long press) opens the context menu on
             // what it points at: outside the selection it first moves the
@@ -1411,7 +1394,8 @@ pub fn show_virtual_text_editor(
             // A finding's mark takes the caret to the finding on a click. A
             // folded line opens on a click anywhere else in its row of the
             // gutter, a row tall and the gutter wide whatever the text size;
-            // a line that starts a region folds it on one.
+            // a line that starts a region folds it on one, and any other
+            // line is selected.
             if response.clicked_by(egui::PointerButton::Primary)
                 && let Some(pointer) = response.interact_pointer_pos()
                 && pointer.x <= sticky_separator
@@ -1429,10 +1413,12 @@ pub fn show_virtual_text_editor(
                     <= GutterLanes::lane(style) * 0.5;
                 if on_mark && line_problem(line).is_some() {
                     clicked_problem_line = Some(line);
-                } else if !session.model.unfold_at_line(line)
-                    && let Some((start, end)) = fold_region_at(&mut session, syntax, line)
-                {
-                    session.model.fold_lines(start, end);
+                } else if !session.model.unfold_at_line(line) {
+                    if let Some((start, end)) = fold_region_at(&mut session, syntax, line) {
+                        session.model.fold_lines(start, end);
+                    } else if let Some(press) = &session.press {
+                        press.select_to(&mut session.model, line, 0);
+                    }
                 }
             }
 
@@ -1676,19 +1662,16 @@ fn place_caret(session: &mut VirtualEditorSession, char_index: usize) {
         .max(session.model.maximum_selected_line_cells());
 }
 
-/// Select `line` whole, from its start to the next line's, so a cut or a
-/// copy takes the line with its break; the last line runs to the end.
-fn select_line_at(model: &mut TextDocumentModel, line: usize) {
+/// `line` whole, from its start to the next line's, so a cut or a copy takes
+/// the line with its break; the last line runs to the end.
+fn line_range(model: &TextDocumentModel, line: usize) -> Range<usize> {
     let start = model.char_at_line_column(line, 0);
     let end = if line + 1 < model.line_count() {
         model.char_at_line_column(line + 1, 0)
     } else {
         model.len_chars()
     };
-    model.set_selections(vec![TextSelection {
-        anchor: start,
-        cursor: end,
-    }]);
+    start..end
 }
 
 /// How many indent stops `unit` cells apart the leading spaces and tabs
@@ -1733,12 +1716,21 @@ fn fold_region_at(
         .copied()
 }
 
-/// Select the word at `char_index`, or the single character there when it
-/// is not part of a word. A line break is never selected.
+/// Select the word at `char_index`.
 fn select_word_at(model: &mut TextDocumentModel, char_index: usize) {
+    let word = word_range(model, char_index);
+    model.set_selections(vec![TextSelection {
+        anchor: word.start,
+        cursor: word.end,
+    }]);
+}
+
+/// The word at `char_index`, or the single character there when it is not
+/// part of a word. A line break is never in it.
+fn word_range(model: &TextDocumentModel, char_index: usize) -> Range<usize> {
     let length = model.len_chars();
     let is_word = |index: usize| model.char_at(index).is_some_and(is_word_character);
-    let range = if is_word(char_index) || (char_index > 0 && is_word(char_index - 1)) {
+    if is_word(char_index) || (char_index > 0 && is_word(char_index - 1)) {
         let mut start = char_index;
         while start > 0 && is_word(start - 1) {
             start -= 1;
@@ -1755,11 +1747,7 @@ fn select_word_at(model: &mut TextDocumentModel, char_index: usize) {
         char_index..char_index + 1
     } else {
         char_index..char_index
-    };
-    model.set_selections(vec![TextSelection {
-        anchor: range.start,
-        cursor: range.end,
-    }]);
+    }
 }
 
 /// Rows one PageUp or PageDown moves: the whole rows the viewport shows.
