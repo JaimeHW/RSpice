@@ -247,8 +247,11 @@ pub struct LivePerson {
     pub selected: Vec<u64>,
     /// The objects that only they can change at the moment.
     pub holds: Vec<u64>,
-    /// Where they point, in the drawing's coordinates.
-    pub pointer: Option<(f32, f32)>,
+    /// Where they point, in the drawing's coordinates, and how often they have
+    /// pressed.
+    pub pointer: Option<(f32, f32, u32)>,
+    /// This window follows them.
+    pub followed: bool,
 }
 
 /// What another feature may ask of the gesture under way on design's canvas:

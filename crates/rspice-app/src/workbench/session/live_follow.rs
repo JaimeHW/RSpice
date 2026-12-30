@@ -1,31 +1,40 @@
 //! What this window shows, as the others in a live session follow it, and
 //! showing here what somebody looks at who is followed.
 
-use egui::{Context, Rect};
-use rspice_app_cloud::workbench::chrome::followed::FollowedPage;
+use egui::containers::panel::PanelState;
+use egui::{Context, Ui};
 use rspice_app_cloud::workbench::cloud::CloudFeature;
-use rspice_app_cloud::workbench::live_session::{Followed, OnScreen, Stand, View};
+use rspice_app_cloud::workbench::live_session::{
+    Followed, OnScreen, Point, Stand, View, selection_of,
+};
 use rspice_app_design::schematic::view::{part_on_canvas, show_on_canvas};
-use rspice_app_design::workbench::design::surface::canvas_corner;
 use rspice_app_models::workbench::surfaces::workspace::PartOnShow;
 use rspice_app_project::workbench::project::workspace_state::ProjectPage;
 use rspice_app_state::product::AnalysisInstanceId;
 use rspice_app_state::state::stimulus_library::definition::StimulusId;
 use rspice_app_state::state::{CellViewRef, SheetId, SimulationPage, VerificationPage, ViewType};
 use rspice_app_state::workbench::workspace::Workspace;
-use rspice_app_workbench::workbench::chrome::document_bar;
+use rspice_app_workbench::workbench::chrome::{document_bar, status_bar};
+use rspice_app_workbench::workbench::docks::{self, INSPECTOR_PANEL_ID};
+use rspice_app_workbench::workbench::layout::LayoutSpec;
 use rspice_app_workbench::workbench::state::WorkspaceDocumentId;
 use rspice_app_workbench::workbench::text_editor::virtual_text_editor::{
     queue_top_line, shown_lines,
 };
+use rspice_design::schematic::selection::Selection;
 use rspice_results::result_presentation::ResultViewer;
 use rspice_results::visualization_document::PageId;
 use rspice_results_ui::presentation::PlotView;
 use rspice_results_ui::session::{PlotPresentationKey, ResultViewerState, SavedPlotView};
+use rspice_ui_kit::arranged::{Spot, spot};
 
 use crate::workbench::RSpiceApp;
 use crate::workbench::app_state::AppState;
 use crate::workbench::features;
+
+mod around;
+
+use around::Around;
 
 /// A page as it goes to the window of a follower, which has the same project.
 #[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
@@ -77,25 +86,68 @@ impl RSpiceApp {
             // The page still has to be drawn, and may arrange itself.
             ctx.request_repaint();
         }
+        if let Some((theirs, before)) = live.next_window() {
+            let point = live.their_point();
+            let spot = point.and_then(|at| serde_json::from_str::<Spot>(&at.document).ok());
+            Around::show(state, ctx, &theirs, before.as_deref(), spot.as_ref());
+        }
         if live.follows() {
             live.stands(on_screen(state, ctx).stand, how);
         }
     }
 
-    /// Draw around the page in front, which is in `area`, that this window
-    /// follows somebody.
-    pub(in crate::workbench) fn show_followed(&mut self, ctx: &Context, area: Rect) {
-        if !self.cloud.live.follows() {
-            return;
+    /// Draw over the window that it follows somebody. In a window without a
+    /// status bar, who that is stands `above` its lower edge.
+    pub(in crate::workbench) fn show_followed(&mut self, ctx: &Context, above: Option<f32>) {
+        if self.cloud.live.follows() {
+            CloudFeature::show_followed(&mut features::cx(self), ctx, above);
         }
-        let is_drawing = drawing_in_front(&self.state).is_some();
-        let page = FollowedPage {
-            area,
-            corner: (canvas_corner(ctx).filter(|_| is_drawing)).reduce(|one, other| one | other),
-            is_drawing,
-            large_target: ctx.content_rect().width() <= 820.0,
+    }
+
+    /// Draw the inspector. While this window follows somebody it is about what
+    /// they selected, and pressing in it goes on with that.
+    pub(in crate::workbench) fn show_inspector(&mut self, root: &mut Ui, layout: LayoutSpec) {
+        let own = self.take_their_selection();
+        docks::show_inspector(root, self, layout);
+        let Some(own) = own else {
+            return;
         };
-        CloudFeature::show_followed(&mut features::cx(self), ctx, &page);
+        let ctx = root.ctx();
+        let panel = PanelState::load(ctx, egui::Id::new(INSPECTOR_PANEL_ID));
+        let is_pressed = ctx.input(|input| {
+            let at = input
+                .pointer
+                .any_pressed()
+                .then(|| input.pointer.latest_pos());
+            (at.flatten())
+                .is_some_and(|at| panel.is_some_and(|panel| panel.outer_rect.contains(at)))
+        });
+        if !is_pressed {
+            self.state.model.schematic.session.editor.selection = own;
+        }
+    }
+
+    /// Draw the status bar. While this window follows somebody it is about what
+    /// they selected.
+    pub(in crate::workbench) fn show_status_bar(&mut self, root: &mut Ui, layout: LayoutSpec) {
+        let own = self.take_their_selection();
+        status_bar::show(root, self, layout);
+        if let Some(own) = own {
+            self.state.model.schematic.session.editor.selection = own;
+        }
+    }
+
+    /// Select what the person who is followed selected on the drawing in front.
+    /// This is what was selected here.
+    fn take_their_selection(&mut self) -> Option<Selection> {
+        let drawing = drawing_in_front(&self.state)?;
+        let theirs = self.cloud.live.their_selection(&drawing)?;
+        let drawing = &mut self.state.model.schematic;
+        let theirs = selection_of(drawing.document(), &theirs);
+        Some(std::mem::replace(
+            &mut drawing.session.editor.selection,
+            theirs,
+        ))
     }
 }
 
@@ -185,8 +237,27 @@ fn on_screen(state: &AppState, ctx: &Context) -> OnScreen {
         },
         says,
         run,
+        pointer: point(state, ctx),
+        presses: ctx.input(|input| input.pointer.any_pressed().into()),
+        window: Around::sent(state, ctx),
         stand,
     }
+}
+
+/// Where the pointer is, unless it is on a drawing.
+fn point(state: &AppState, ctx: &Context) -> Option<Point> {
+    if state.workbench.workspace == Workspace::Design && state.design.canvas_hover.is_some() {
+        return None;
+    }
+    let at = ctx.input(|input| input.pointer.latest_pos())?;
+    let editor = state.workbench.active_source_editor;
+    let (spot, at) = spot(ctx, at, editor.map(|editor| editor.id))?;
+    Some(Point {
+        document: serde_json::to_string(&spot).ok()?,
+        x: at.x,
+        y: at.y,
+        presses: 0,
+    })
 }
 
 /// What is open on the page in front, and what it is called.

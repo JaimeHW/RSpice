@@ -71,6 +71,9 @@ pub enum Point<W, S, L> {
     /// bar lays out right to left, before its search button; touch-sized
     /// while `large_targets`.
     Presence { large_targets: bool },
+    /// Whom the window follows in the live session, at the start of the status
+    /// bar and as high as it.
+    Followed,
 }
 
 /// Which inspector section answers.

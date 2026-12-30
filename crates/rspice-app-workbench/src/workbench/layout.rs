@@ -147,9 +147,10 @@ impl LayoutSpec {
         let short_landscape = viewport_width <= 900.0 && viewport_height <= 500.0;
         let compact_shell = width_class.uses_bottom_navigation() || short_landscape;
         let navigator_uses_drawer = project_open && docks.navigator && compact_shell;
+        let inspector_beside_page = state.inspector_beside_page && state.inspector_visible;
         let inspector_uses_drawer = project_open
             && docks.inspector
-            && (compact_shell || width_class.inspector_uses_drawer());
+            && (compact_shell || width_class.inspector_uses_drawer() && !inspector_beside_page);
         let workspaces_uses_drawer = project_open && (viewport_width <= 560.0 || short_landscape);
         let show_console_body = state.console_visible || state.console_maximized;
         // Explicit mobile/coarse-pointer landscape gives the constrained

@@ -52,12 +52,17 @@ pub struct Entry {
     pub by: Option<Seat>,
 }
 
-/// A point on a sheet.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+/// A point on a sheet, or on something else that both windows show.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
 pub struct Point {
+    /// The sheet, or the other thing in the words of the app.
     pub document: String,
     pub x: f32,
     pub y: f32,
+    /// How often they have pressed so far, wherever that was. A press that is
+    /// over before the next message still counts.
+    pub presses: u32,
 }
 
 /// The part of a document that is on somebody's screen.
@@ -85,6 +90,9 @@ pub struct Activity {
     /// The objects of a sheet that they are changing this moment. The others
     /// leave these alone.
     pub holds: Vec<u64>,
+    /// How their window is arranged around the document, in the words of the
+    /// app: for whoever follows them.
+    pub window: Option<String>,
 }
 
 /// Where somebody's pointer and screen are.

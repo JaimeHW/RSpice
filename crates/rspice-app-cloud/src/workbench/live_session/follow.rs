@@ -1,7 +1,7 @@
 //! Following somebody in the live session: this window shows what is on their
 //! screen until the person here goes on by themselves.
 
-use rspice_cloud_live::{Uuid, View};
+use rspice_cloud_live::{Point, Uuid, View};
 
 use crate::product::RunId;
 
@@ -15,6 +15,13 @@ pub struct OnScreen {
     pub says: Option<String>,
     /// The run whose result is in front.
     pub run: Option<RunId>,
+    /// Where the pointer is, unless it is on a drawing.
+    pub pointer: Option<Point>,
+    /// How often this person has pressed.
+    pub presses: u32,
+    /// How the window is arranged around the page, in the words that the
+    /// window of a follower understands.
+    pub window: Option<String>,
     pub stand: Stand,
 }
 
@@ -58,6 +65,8 @@ pub(super) struct Following {
     arranges: u8,
     /// What they look at is not here yet.
     pub waits: bool,
+    /// How their window was arranged when this one took it over last.
+    pub window: Option<String>,
 }
 
 impl Following {
@@ -68,6 +77,7 @@ impl Following {
             stood: None,
             arranges: 0,
             waits: false,
+            window: None,
         }
     }
 

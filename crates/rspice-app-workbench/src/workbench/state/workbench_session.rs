@@ -801,6 +801,9 @@ pub struct WorkbenchSession {
     /// command runs, so a command that brings the inspector forward opens
     /// the drawer only where there is one.
     pub inspector_is_drawer: bool,
+    /// A window that is too narrow for the inspector has it beside the page
+    /// all the same until it is closed, as whom the window follows has it.
+    pub inspector_beside_page: bool,
 
     /// Device-local window, document, and session presentation manager.
     pub window_session_dialog:
@@ -915,6 +918,7 @@ impl Default for WorkbenchSession {
             last_repeatable_command: None,
             drawer: None,
             inspector_is_drawer: false,
+            inspector_beside_page: false,
             window_session_dialog: Default::default(),
             command_palette: Default::default(),
             confirmation_dialog: Default::default(),
@@ -1762,6 +1766,7 @@ impl WorkbenchSession {
         workspaces_uses_drawer: bool,
     ) {
         self.inspector_is_drawer = inspector_uses_drawer;
+        self.inspector_beside_page &= self.inspector_visible;
         let supported = match self.drawer {
             Some(Drawer::Navigator) => navigator_uses_drawer,
             Some(Drawer::Inspector) => inspector_uses_drawer,

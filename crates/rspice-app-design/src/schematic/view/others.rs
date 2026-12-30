@@ -17,7 +17,7 @@ use super::{
     viewport_from_camera,
 };
 use crate::state::Point;
-use crate::ui::people::{TAG_HEIGHT, paint_tag, tag_size};
+use crate::ui::people::{Pointers, TAG_HEIGHT, paint_pointer, paint_press, paint_tag, tag_size};
 use crate::ui::tokens::Tokens;
 use crate::workbench::framework::feature::LivePerson;
 
@@ -36,37 +36,11 @@ const NAME: f32 = 180.0;
 /// A pointer this near to its person's tag needs no name of its own.
 const NEAR: f32 = 160.0;
 
-/// How long a pointer takes to where it was last seen. The next place arrives
-/// about then.
-const GLIDE: f64 = 0.08;
-/// A pointer that rests this long begins to fade.
-const RESTS: f64 = 4.0;
-const FADES: f64 = 0.4;
-
-/// Where a pointer was, and where it is going, on the drawing.
-#[derive(Clone, Copy)]
-struct Moving {
-    from: Vec2,
-    to: Vec2,
-    since: f64,
-}
-
-impl Moving {
-    fn at(&self, now: f64) -> Vec2 {
-        let part = ((now - self.since) / GLIDE).clamp(0.0, 1.0) as f32;
-        self.from + (self.to - self.from) * part
-    }
-
-    fn alpha(&self, now: f64) -> f32 {
-        1.0 - ((now - self.since - RESTS) / FADES).clamp(0.0, 1.0) as f32
-    }
-}
-
-/// The pointers on the drawing under one key, by window.
+/// The pointers on the drawing under one key.
 #[derive(Clone, Default)]
-struct Pointers {
+struct OnDrawing {
     view: String,
-    moving: HashMap<u128, Moving>,
+    pointers: Pointers,
 }
 
 /// Paint `people` over the canvas that was drawn in `area`. Their tags stay
@@ -81,7 +55,7 @@ pub(crate) fn paint_others(
 ) {
     let id = Id::new("design.live-pointers");
     if people.is_empty() {
-        ui.data_mut(|data| data.remove::<Pointers>(id));
+        ui.data_mut(|data| data.remove::<OnDrawing>(id));
         return;
     }
     let palette = Tokens::get(ui.ctx()).color;
@@ -164,47 +138,31 @@ pub(crate) fn paint_others(
     }
 
     let now = ui.input(|input| input.time);
-    let mut pointers = ui
-        .data(|data| data.get_temp::<Pointers>(id))
-        .filter(|pointers| pointers.view == view)
-        .unwrap_or_else(|| Pointers {
+    let mut there = ui
+        .data(|data| data.get_temp::<OnDrawing>(id))
+        .filter(|there| there.view == view)
+        .unwrap_or_else(|| OnDrawing {
             view: view.to_owned(),
-            ..Pointers::default()
+            ..OnDrawing::default()
         });
-    let there: HashMap<u128, Moving> = (people.iter())
-        .filter_map(|person| {
-            let to = Vec2::from(person.pointer?);
-            let moving = match pointers.moving.get(&person.window) {
-                Some(moving) if moving.to == to => *moving,
-                Some(moving) => Moving {
-                    from: moving.at(now),
-                    to,
-                    since: now,
-                },
-                None => Moving {
-                    from: to,
-                    to,
-                    since: now,
-                },
-            };
-            Some((person.window, moving))
-        })
-        .collect();
-    pointers.moving = there;
+    let points = people.iter().filter_map(|person| {
+        let (x, y, presses) = person.pointer?;
+        Some((person.window, vec2(x, y), presses))
+    });
+    there.pointers.point(points, now);
     let grid = canvas.model.schematic.document().grid_size.max(1) as f32;
+    let on_canvas = |at: Vec2| area.min + viewport.offset.to_vec2() + at * grid * viewport.zoom;
     for person in people {
-        let Some(moving) = pointers.moving.get(&person.window) else {
+        let window = (person.window, person.followed);
+        let Some(shown) = there.pointers.show(ui.ctx(), window, now) else {
             continue;
         };
-        let alpha = moving.alpha(now);
-        let rested = now - moving.since;
-        if rested < GLIDE || (RESTS..RESTS + FADES).contains(&rested) {
-            ui.ctx().request_repaint();
-        } else if rested < RESTS {
-            let rests = std::time::Duration::from_secs_f64(RESTS - rested);
-            ui.ctx().request_repaint_after(rests);
+        let tip = on_canvas(shown.at);
+        let alpha = shown.alpha;
+        if let Some((at, part)) = shown.ring {
+            let (line, _) = person.color.on_canvas(&palette);
+            paint_press(&painter, on_canvas(at), part, line);
         }
-        let tip = area.min + viewport.offset.to_vec2() + moving.at(now) * grid * viewport.zoom;
         if alpha <= 0.0 || !area.contains(tip) {
             continue;
         }
@@ -222,7 +180,7 @@ pub(crate) fn paint_others(
             paint_tag(&painter, at, &words, (faded(line), faded(ink)));
         }
     }
-    ui.data_mut(|data| data.insert_temp(id, pointers));
+    ui.data_mut(|data| data.insert_temp(id, there));
     tell(ui, area, people);
 }
 
@@ -304,19 +262,6 @@ fn room_for_tag(size: Vec2, bounds: Rect, area: Rect, tags: &[Rect]) -> Rect {
 
 fn meet(one: Rect, other: Rect) -> bool {
     one.shrink(0.25).intersects(other)
-}
-
-fn paint_pointer(painter: &Painter, tip: Pos2, fill: Color32, edge: Color32) {
-    let corner = |x, y| tip + vec2(x, y);
-    let points = [tip, corner(4.6, 14.0), corner(7.5, 8.6), corner(13.3, 6.6)];
-    // The arrow is hollow at its back: two halves that meet in the middle.
-    for half in [
-        [points[0], points[1], points[2]],
-        [points[0], points[2], points[3]],
-    ] {
-        painter.add(Shape::convex_polygon(half.to_vec(), fill, Stroke::NONE));
-    }
-    painter.add(Shape::closed_line(points.to_vec(), Stroke::new(1.0, edge)));
 }
 
 /// Say who is on the drawing to a reader who does not see it.

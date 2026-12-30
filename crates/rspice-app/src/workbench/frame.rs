@@ -168,7 +168,7 @@ pub fn show(root: &mut egui::Ui, app: &mut RSpiceApp) {
     // before the document strip and console so both rows remain confined to
     // the center stack exactly as in the mockup grid.
     if layout.show_status_bar {
-        rspice_app_workbench::workbench::chrome::status_bar::show(root, app, layout);
+        app.show_status_bar(root, layout);
     }
     if layout.show_phone_navigation {
         rspice_app_workbench::workbench::chrome::phone_navigation::show(root, app, layout);
@@ -194,7 +194,7 @@ pub fn show(root: &mut egui::Ui, app: &mut RSpiceApp) {
         docks::show_navigator(root, app, layout);
     }
     if layout.show_inspector_dock {
-        docks::show_inspector(root, app, layout);
+        app.show_inspector(root, layout);
     }
     rspice_app_workbench::workbench::chrome::document_bar::show(root, app, layout);
     docks::show_console(root, app, layout);
@@ -206,7 +206,12 @@ pub fn show(root: &mut egui::Ui, app: &mut RSpiceApp) {
             ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
             show_document(ui, app);
         });
-    app.show_followed(ctx, document.response.rect);
+    let without_status_bar = (!layout.show_status_bar).then_some(if layout.show_phone_navigation {
+        layout.phone_navigation_height
+    } else {
+        0.0
+    });
+    app.show_followed(ctx, without_status_bar);
     docks::claim_console_splitter(root, app, layout);
     app.state
         .workbench
@@ -1090,7 +1095,7 @@ fn show_full_screen_presentation(root: &mut egui::Ui, app: &mut RSpiceApp, layou
         docks::show_navigator(root, app, layout);
     }
     if layout.show_inspector_dock {
-        docks::show_inspector(root, app, layout);
+        app.show_inspector(root, layout);
     }
     docks::show_console(root, app, layout);
 
@@ -1101,7 +1106,7 @@ fn show_full_screen_presentation(root: &mut egui::Ui, app: &mut RSpiceApp, layou
             ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
             show_document(ui, app);
         });
-    app.show_followed(ctx, document.response.rect);
+    app.show_followed(ctx, Some(0.0));
     docks::claim_console_splitter(root, app, layout);
     app.state
         .workbench

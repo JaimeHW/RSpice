@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use egui::{Align, Frame, Galley, Layout, Panel, Sense, Ui, Vec2};
+use egui::{Align, Frame, Galley, Layout, Panel, Sense, Ui, UiBuilder, Vec2};
 
 use crate::simulation::status::EngineAvailability;
 use crate::ui::theme::{self, FontWeight};
@@ -10,7 +10,7 @@ use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::{Problem, paint_problem_mark};
 use crate::workbench::app_state::diagnostic_store::listing::DiagnosticCounts;
 use crate::workbench::framework::host::{
-    Host, StatusCell, StatusControl, StatusKey, StatusMark, StatusText, StatusZone,
+    Host, Point, StatusCell, StatusControl, StatusKey, StatusMark, StatusText, StatusZone,
 };
 use crate::workbench::framework::workbench_host::WorkbenchHost;
 use crate::workbench::state::{PromptPlace, StatusPrompt};
@@ -34,9 +34,12 @@ pub fn show(root: &mut Ui, app: &mut impl WorkbenchHost, layout: LayoutSpec) {
         .frame(Frame::new().fill(t.color.bg_panel))
         .show_separator_line(true)
         .show(root, |ui| {
+            let row = UiBuilder::new().layout(Layout::left_to_right(Align::Center));
+            let ui = &mut ui.new_child(row);
             ui.spacing_mut().item_spacing = Vec2::ZERO;
-            let bar_width = ui.available_width();
             let height = ui.available_height();
+            app.contribute(Point::Followed, ui);
+            let bar_width = ui.available_width();
             let frame = app.status_frame(ctx);
             let workspace = app.workbench().workspace;
             let (leading, trailing) = status_zones(ui, app, &frame, workspace, visibility);

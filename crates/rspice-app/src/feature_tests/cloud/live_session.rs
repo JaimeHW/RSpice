@@ -2,6 +2,7 @@
 //! and nothing that anyone drew is lost without a word.
 
 mod pages;
+mod window;
 
 use std::time::{Duration, Instant};
 

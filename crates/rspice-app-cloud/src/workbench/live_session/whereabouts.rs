@@ -1,8 +1,11 @@
 //! What this person is at, as the others in a live session see it, and what the
 //! others are at, in words.
 
+use std::collections::HashSet;
+
 use rspice_cloud_live::{Activity, Point, View};
 use rspice_design::schematic::document::SchematicDocument;
+use rspice_design::schematic::selection::Selection;
 
 use super::{OpenProject, documents, sheets};
 use crate::state::{CellViewRef, SheetId};
@@ -46,24 +49,51 @@ impl OpenProject<'_> {
             detail: page.and_then(|page| page.says.clone()),
             selected,
             holds: document.map_or_else(Vec::new, |_| self.holds.clone()),
+            window: (self.on_screen.as_ref()).and_then(|page| page.window.clone()),
         }
     }
 
-    /// Where the pointer is on `document`, and which part of it is on screen.
+    /// Where the pointer is, on `document` or elsewhere, and which part of the
+    /// page is on screen.
     pub(super) fn place(&self, document: Option<&str>) -> (Option<Point>, Option<View>) {
         let page = document
             .and_then(documents::sheet_of)
             .map(|view| page_name(view, self.model.active_sheet_id()));
         #[allow(clippy::cast_possible_truncation, reason = "a pixel more or less")]
-        let pointer = page
+        let on_drawing = page
             .zip(self.design.canvas_hover())
             .map(|(document, (x, y))| Point {
                 document,
                 x: x as f32,
                 y: y as f32,
+                presses: 0,
             });
-        let view = self.on_screen.as_ref().map(|page| page.view.clone());
-        (pointer, view)
+        let Some(shown) = &self.on_screen else {
+            return (on_drawing, None);
+        };
+        let pointer = (on_drawing.or_else(|| shown.pointer.clone())).map(|at| Point {
+            presses: shown.presses,
+            ..at
+        });
+        (pointer, Some(shown.view.clone()))
+    }
+}
+
+/// These objects of `drawing`, selected.
+#[must_use]
+pub fn selection_of(drawing: &SchematicDocument, objects: &[u64]) -> Selection {
+    let objects: HashSet<u64> = objects.iter().copied().collect();
+    let of = |all: &mut dyn Iterator<Item = u64>| all.filter(|id| objects.contains(id)).collect();
+    Selection {
+        components: of(&mut drawing.components.iter().map(|part| part.id)),
+        wires: of(&mut drawing.wires.iter().map(|wire| wire.id)),
+        buses: of(&mut drawing.buses.iter().map(|bus| bus.id)),
+        bus_taps: of(&mut drawing.bus_taps.iter().map(|tap| tap.id)),
+        net_labels: of(&mut drawing.net_labels.iter().map(|label| label.id)),
+        design_notes: of(&mut drawing.design_notes.iter().map(|note| note.id)),
+        documentation_shapes: of(&mut drawing.documentation_shapes.iter().map(|shape| shape.id)),
+        probes: of(&mut drawing.probes.iter().map(|probe| probe.id)),
+        ..Selection::default()
     }
 }
 

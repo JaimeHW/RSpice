@@ -295,7 +295,8 @@ mod tests {
             Some(Point {
                 document: "sheet/top".to_owned(),
                 x,
-                y: 0.0,
+                presses: 1,
+                ..Point::default()
             })
         };
         let activity = |selected: &[u64]| Activity {

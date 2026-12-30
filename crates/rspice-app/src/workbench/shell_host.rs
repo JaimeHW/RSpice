@@ -531,6 +531,12 @@ impl Host for RSpiceApp {
                 CloudFeature::show_presence(&mut features::cx(app), ui, large_targets);
                 app.after_contribution();
             }
+            // Only the main window follows somebody.
+            Point::Followed => {
+                if ui.ctx().viewport_id() == egui::ViewportId::ROOT {
+                    CloudFeature::show_whom_it_follows(&mut features::cx(app), ui);
+                }
+            }
         }
     }
 

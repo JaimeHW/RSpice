@@ -23,7 +23,7 @@ use super::{WorkbenchSession, Workspace};
 /// Masters and occurrences key two different spaces over the same design — one
 /// cell view is one master and many occurrences — so the variant is what keeps
 /// a folded master reference from colliding with a folded instance path.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub enum NavigatorTreeNode {
     /// A master group, keyed by its folded `library` or `library/cell`.
     Master(String),
@@ -89,6 +89,17 @@ pub struct NavigatorTrees {
 impl NavigatorTrees {
     pub fn for_workspace(&mut self, workspace: Workspace) -> &mut NavigatorTreeState {
         self.trees.entry(workspace).or_default()
+    }
+
+    /// The nodes that this workspace's tree has unfolded.
+    #[must_use]
+    pub fn unfolded(&self, workspace: Workspace) -> BTreeSet<NavigatorTreeNode> {
+        (self.trees.get(&workspace)).map_or_else(BTreeSet::new, |tree| tree.expanded.clone())
+    }
+
+    /// Unfold just `nodes` in this workspace's tree.
+    pub fn unfold(&mut self, workspace: Workspace, nodes: BTreeSet<NavigatorTreeNode>) {
+        self.for_workspace(workspace).expanded = nodes;
     }
 
     /// What this workspace's navigator is filtering by. A workspace nobody has

@@ -9,6 +9,10 @@ use crate::palette::Palette;
 use crate::theme::{self, FontWeight, mix};
 use crate::tokens::{self, Tokens};
 
+mod pointers;
+
+pub use pointers::{Pointers, paint_pointer, paint_press};
+
 /// The ink on a person's colour.
 const INK: Color32 = Color32::from_rgb(0x10, 0x16, 0x1a);
 

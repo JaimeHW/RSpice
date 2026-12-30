@@ -410,6 +410,7 @@ impl RSpiceApp {
     }
 
     pub(crate) fn prepare_frame(&mut self, ctx: &Context) {
+        rspice_app_cloud::workbench::cloud::CloudFeature::begin_followed(ctx, &self.cloud.live);
         self.state.drain_notices(ctx);
         // A result document changed last frame takes the time it changed,
         // which Open result document dates and orders it by. The time sits

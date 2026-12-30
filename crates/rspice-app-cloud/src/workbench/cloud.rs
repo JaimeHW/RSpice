@@ -12,14 +12,14 @@ use crate::services::cloud_account::CloudAccountAvailability;
 use crate::workbench::account_organization::{self, AccountConsoleParts};
 use crate::workbench::app::dialogs::update_check::{open_update_check, render_update_check_dialog};
 use crate::workbench::app_state::Model;
-use crate::workbench::chrome::followed::{self, FollowedPage};
+use crate::workbench::chrome::followed;
 use crate::workbench::chrome::live_panel::{self, LivePanelParts};
 use crate::workbench::framework::command_registry::{CommandAvailability, CommandSpec};
 use crate::workbench::framework::dialogs::DialogKey;
 use crate::workbench::framework::feature::{
     CommandSet, Cx, Feature, FeatureDialog, FeatureRegistry, Reads,
 };
-use crate::workbench::live_session::CloudHandles;
+use crate::workbench::live_session::{CloudHandles, Live};
 use crate::workbench::publish;
 use crate::workbench::slots::CloudState;
 use crate::workbench::state::WorkbenchSession;
@@ -57,11 +57,22 @@ impl CloudFeature {
         live_panel::show(ui, &mut parts, large_targets);
     }
 
-    /// Draw around `page` that this window follows somebody in the live
-    /// session.
-    pub fn show_followed(cx: &mut Cx<'_, CloudFeature>, ctx: &egui::Context, page: &FollowedPage) {
-        let editor = cx.wb.active_source_editor.map(|editor| editor.id);
-        followed::show(ctx, &mut cx.own.live, page, editor);
+    /// Look at what the reader types before the window takes any of it: going
+    /// on by oneself ends the following.
+    pub fn begin_followed(ctx: &egui::Context, live: &Live) {
+        followed::begin(ctx, live);
+    }
+
+    /// Draw over the window that it follows somebody in the live session. In a
+    /// window without a status bar, who that is stands `above` its lower edge.
+    pub fn show_followed(cx: &mut Cx<'_, CloudFeature>, ctx: &egui::Context, above: Option<f32>) {
+        followed::show(ctx, &mut cx.own.live, above);
+    }
+
+    /// Draw whom the window follows at the start of its status bar, `ui`.
+    pub fn show_whom_it_follows(cx: &mut Cx<'_, CloudFeature>, ui: &mut egui::Ui) {
+        let height = ui.available_height();
+        followed::show_in_bar(ui, &mut cx.own.live, height);
     }
 
     /// Close the live session's panel. The session goes on.

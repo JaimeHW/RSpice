@@ -1,6 +1,6 @@
 {
   "source_repository": "JaimeHW/RSpice-Cloud",
-  "source_sha": "a614f65a08621ab9f3d510332f9a270bd806c96d",
+  "source_sha": "39eaefc450a1e99264fdfa90cbc2d928836652b2",
   "crates": [
     "rspice-cloud-domain",
     "rspice-cloud-contract",
@@ -8,7 +8,7 @@
     "rspice-cloud-live"
   ],
   "files": {
-    "crates/rspice-cloud-client/Cargo.toml": "b1c5802be93a45ff032431884f103cd5581c6aaa35be2daa78406cea5e7e8835",
+    "crates/rspice-cloud-client/Cargo.toml": "96f8406e90bc38e641d4fa7806568def358c5a2456369393928e68aca52949c3",
     "crates/rspice-cloud-client/README.md": "0aba07c0b162866f12ab25d1ace534aff8983dd35792ef92f5a636fe5f493806",
     "crates/rspice-cloud-client/src/artifacts.rs": "e3b685544cd2abc1e655008f7fb1d1aa888ea8bb1850db11db5d41de75fbe595",
     "crates/rspice-cloud-client/src/auth.rs": "3c62b57e9ce880f879655db7d30618a3348f7b7aca0e2109e47e16e38df128ee",
@@ -29,24 +29,24 @@
     "crates/rspice-cloud-client/src/validation.rs": "5b359f22b5aae913093e5d80eb331d60106dfcb409d4f94d89320525a61659fe",
     "crates/rspice-cloud-client/src/wasm_transfer.rs": "c6774b0426af5b5c61155cafdc133f4125d4b0b8b9419091b2d147ec806c9d5d",
     "crates/rspice-cloud-client/src/wasm_transport.rs": "1ad312306f054d66433d7e16fbd34c19be8659c410e0b628744e62cc0613f549",
-    "crates/rspice-cloud-contract/Cargo.toml": "123c8fc5c37a3b4c370c9c1a6a730c2dc724b67cc3ab07bd2371e149218d69f1",
+    "crates/rspice-cloud-contract/Cargo.toml": "e951742da5662e4b0d26801f65adb926bef16e410296d57ef92fb120bdd81b4f",
     "crates/rspice-cloud-contract/README.md": "0e573b0a53061d3547e1d1f23a298ce96d0d24fa6c68917749567d151f63adf5",
     "crates/rspice-cloud-contract/src/lib.rs": "5c00bb07d5857917e4195d3a88fa1508ddcb0445e150a785fb88b5d1c79097ff",
     "crates/rspice-cloud-contract/src/live.rs": "05116df42d5bd290e044275fefabfd74dd45e1d4ca0ee65763335753b7785231",
-    "crates/rspice-cloud-domain/Cargo.toml": "40b1bc8b249b0010a8e406e19065cbd0e814c7f47b4e2c6c5165702337316a95",
+    "crates/rspice-cloud-domain/Cargo.toml": "b299b7509202a399ae7dce0ebe3dc86eafc75e165f0c09ff893f97f4405b6448",
     "crates/rspice-cloud-domain/README.md": "3e6caf20d256d43e30010bccf8cfc3274b4261817132ea73bdfce9d23dbb8207",
     "crates/rspice-cloud-domain/src/execution.rs": "4142dfb992410f41af523524610b032d635ce22078908115997f33d1b02ee579",
     "crates/rspice-cloud-domain/src/lib.rs": "953d45e90c32f7070afaa047e3e9dbde825f97c92962a5abf377df2602d3c6fe",
     "crates/rspice-cloud-domain/src/policy.rs": "c5ac38cf15c515c0d3ca1773538fb90719df3d0eb80d47bd5124473933b680fb",
     "crates/rspice-cloud-domain/src/revision.rs": "df8ac9a9b8c9080a80db44a34374adbaed6bf3d1cd34a205c70f84c88d5fede7",
     "crates/rspice-cloud-domain/src/simulation.rs": "88eac156a31b600faa69598d6c660b79966e3e02d5e1df4c083935e4c4c84971",
-    "crates/rspice-cloud-live/Cargo.toml": "5a37518525b0afac7e06652af6bc0f43f136b51e6fd659dfeaa66cc84f6cd32e",
+    "crates/rspice-cloud-live/Cargo.toml": "99473bc5072d78cc91e9d59e43fbe125c565dcbe51856c15ab26a021272f66d2",
     "crates/rspice-cloud-live/README.md": "8fb3536192c01ad6e592d03f6f15675b3504d7d67aac22587790aec8bc047fa0",
     "crates/rspice-cloud-live/src/guest.rs": "ad995e9e36c8e7d56c5a595ffcc610fb041d0dfdcb56696e8350b9af0b3301a3",
     "crates/rspice-cloud-live/src/host.rs": "4252b19debc7d05d14b91e625beb76ccf93f4629b0e0840460fdea99e467fb6d",
     "crates/rspice-cloud-live/src/lib.rs": "4342bde40b1c6d304e6718c079984d6a5de29f2c7a69c1b9bef85e53831a5aa8",
-    "crates/rspice-cloud-live/src/message.rs": "f91d53f494b9db519fa453258cc4f81c452da1e3e5bb272768de3a7c5fd1196d",
-    "crates/rspice-cloud-live/src/room.rs": "adf90735c02a628c738495d962d1aedf397c29c03517ca1b2d28873c062b07e6",
+    "crates/rspice-cloud-live/src/message.rs": "2f638de43dbffaa8713ff086055f1b3ac9eb4f92e2a1055b303db9885a847ad0",
+    "crates/rspice-cloud-live/src/room.rs": "1260aaeff9558c8300323b050837c580999bec73ea9425fc8a419df55da0e31f",
     "crates/rspice-cloud-live/src/together_tests.rs": "5bd78b573ec78578da4de64a82a9f536da2e2dbbcc52db2a0054d0a55a76efb3",
     "crates/rspice-cloud-live/src/transfer.rs": "b66e9f379abfd2cbc7af6c93188e53c2f59f91a5819fd620ecc9ac37e9e3162e"
   }

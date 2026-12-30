@@ -9,6 +9,7 @@ use egui::{Align, Color32, Id, Layout, Rect, Response, Sense, Stroke, Ui, Widget
 use egui::{pos2, vec2};
 use rspice_cloud_live::{RunState, Seat, Uuid};
 
+use super::followed::{self, Own};
 use super::presence::{session_button, spaced, standing};
 use crate::services::cloud_account::{
     CloudAccountService, CloudSessionPhase, LIVE_COLLABORATION_FEATURE,
@@ -223,6 +224,9 @@ pub(in crate::workbench) fn show(ui: &mut Ui, parts: &mut LivePanelParts<'_>, la
             parts.panel.show();
         }
     }
+    if let Some(button) = &button {
+        followed::own(ui.ctx(), Own::Session, button.rect);
+    }
     if parts.panel.open {
         panel(ui.ctx(), parts, pos2(right, top));
     }
@@ -230,15 +234,6 @@ pub(in crate::workbench) fn show(ui: &mut Ui, parts: &mut LivePanelParts<'_>, la
 
 fn panel_id() -> Id {
     Id::new("live-session.panel")
-}
-
-/// Where the panel is while it is open.
-pub(super) fn place(ctx: &egui::Context) -> Option<Rect> {
-    let layer = egui::LayerId::new(egui::Order::Middle, panel_id());
-    ctx.memory(|memory| {
-        let shown = memory.areas().is_visible(&layer);
-        memory.area_rect(panel_id()).filter(|_| shown)
-    })
 }
 
 fn panel(ctx: &egui::Context, parts: &mut LivePanelParts<'_>, corner: egui::Pos2) {

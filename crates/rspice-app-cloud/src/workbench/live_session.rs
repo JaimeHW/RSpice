@@ -23,8 +23,8 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::mpsc;
 
 use rspice_app_services::workbench::platform::spawn_or_inline;
-pub use rspice_cloud_live::View;
 use rspice_cloud_live::{Person, RunState, Seat, Uuid};
+pub use rspice_cloud_live::{Point, View};
 use rspice_design::schematic::change::Pages;
 use rspice_design::schematic::clipboard::ClipboardData;
 
@@ -37,6 +37,7 @@ use holding::{Held, Holding};
 use host::HostsProject;
 pub(crate) use people::Member;
 use people::People;
+pub use whereabouts::selection_of;
 use whereabouts::{page_name, says};
 
 use crate::io::ProjectSnapshot;
@@ -48,6 +49,7 @@ use crate::services::live_sessions::{Ask, Choices, LiveSession, Side};
 use crate::services::publishing::beside;
 use crate::state::SheetId;
 use crate::state::write_policy::{LiveEditing, OpenedReadOnly};
+use crate::ui::people::PersonColor;
 use crate::workbench::app_state::Model;
 use crate::workbench::app_state::PlatformState;
 use crate::workbench::app_state::run_preflight::PreflightDialogState;
@@ -138,6 +140,8 @@ pub struct Live {
     following: Option<Following>,
     /// What the window shows, for the next [`Self::pump`].
     pub on_screen: Option<OnScreen>,
+    /// How often the person here has pressed.
+    presses: u32,
     steps: VecDeque<Step>,
 }
 
@@ -310,9 +314,13 @@ impl Live {
         }
         // Whoever follows shows what the other one looks at, so two who follow
         // each other stay where they are.
-        let theirs = self.following.as_ref().and_then(Following::shown);
-        if let (Some(on_screen), Some(theirs)) = (&mut open.on_screen, theirs) {
-            on_screen.view = theirs.clone();
+        if let (Some(on_screen), Some(following)) = (&mut open.on_screen, &self.following) {
+            if let Some(theirs) = following.shown() {
+                on_screen.view = theirs.clone();
+            }
+            if following.window.is_some() {
+                on_screen.window.clone_from(&following.window);
+            }
         }
         // An object that was just drawn gets its page with this.
         if let Some(says) = open.model.sync_active_schematic_for_frame() {
@@ -432,31 +440,67 @@ impl Live {
 
     /// The window shows `now` at the end of a frame. The following ends when
     /// it does not stand as it was left.
-    pub fn shows(&mut self, now: OnScreen) {
+    pub fn shows(&mut self, mut now: OnScreen) {
         self.following
             .take_if(|following| following.moved(&now.stand));
+        self.presses = self.presses.wrapping_add(now.presses);
+        now.presses = self.presses;
         self.on_screen = Some(now);
     }
 
     /// What the window has to show now, because the person whom it follows
     /// looks at it. The following ends when they are gone.
     pub fn next_view(&mut self) -> Option<View> {
-        let following = self.following.as_mut()?;
-        let theirs = self.session.as_ref().and_then(|(session, project)| {
-            let member = (self.people.members.iter())
-                .find(|member| member.account == following.account && member.here)?;
-            let state = session.state();
-            let side = state.side.as_ref().filter(|_| project.is_open())?;
-            let window = people::windows(side)
-                .into_iter()
-                .find(|window| Some(window.seat) == member.seat)?;
-            Some(window.view.clone())
-        });
-        let Some(theirs) = theirs else {
+        let Some(theirs) = self.their_window(|window| window.view.clone()) else {
             self.following = None;
             return None;
         };
-        following.next(&theirs?)
+        self.following.as_mut()?.next(&theirs?)
+    }
+
+    /// Read the window of the person whom this one follows.
+    fn their_window<R>(&self, read: impl FnOnce(&Person) -> R) -> Option<R> {
+        let following = self.following.as_ref()?;
+        let (session, project) = self.session.as_ref()?;
+        let member = (self.people.members.iter())
+            .find(|member| member.account == following.account && member.here)?;
+        let state = session.state();
+        let side = state.side.as_ref().filter(|_| project.is_open())?;
+        (people::windows(side).into_iter())
+            .find(|window| Some(window.seat) == member.seat)
+            .map(read)
+    }
+
+    /// How the window of the person who is followed is arranged, and how it
+    /// was when this window took that over last.
+    pub fn next_window(&mut self) -> Option<(String, Option<String>)> {
+        let theirs = self.their_window(|window| window.activity.window.clone())??;
+        let following = self.following.as_mut()?;
+        let before = following.window.replace(theirs.clone());
+        Some((theirs, before))
+    }
+
+    /// Where the person who is followed points.
+    pub fn their_point(&self) -> Option<Point> {
+        self.their_window(|window| window.pointer.clone())?
+    }
+
+    /// The colour of the person who is followed, their window, and where they
+    /// point in it.
+    pub(crate) fn their_pointer(&self) -> Option<(PersonColor, u128, Option<Point>)> {
+        let (member, _) = self.followed()?;
+        let color = member.color;
+        self.their_window(|window| (color, window.seat.app.as_u128(), window.pointer.clone()))
+    }
+
+    /// The objects that the person who is followed selected on the drawing
+    /// under the key `view`, unless they look at something else.
+    pub fn their_selection(&self, view: &str) -> Option<Vec<u64>> {
+        let sheet = documents::sheet_name(view);
+        self.their_window(|window| {
+            let is_there = window.activity.looks_at.as_ref() == Some(&sheet);
+            is_there.then(|| window.activity.selected.clone())
+        })?
     }
 
     /// The window stands so once the changes of the others are in. `how` is
@@ -473,6 +517,8 @@ impl Live {
     /// The others who look at the drawing under the key `view`, whose page
     /// `page` is in front here.
     pub(crate) fn others_on(&self, view: &str, page: Option<SheetId>) -> Vec<LivePerson> {
+        // Before the state is held: this reads it too.
+        let followed = self.their_window(|window| window.seat);
         let Some((session, project)) = &self.session else {
             return Vec::new();
         };
@@ -497,7 +543,8 @@ impl Live {
                 holds: window.activity.holds.clone(),
                 pointer: (window.pointer.as_ref())
                     .filter(|at| at.document == page && at.x.is_finite() && at.y.is_finite())
-                    .map(|at| (at.x, at.y)),
+                    .map(|at| (at.x, at.y, at.presses)),
+                followed: followed == Some(window.seat),
             })
             .collect()
     }

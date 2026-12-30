@@ -33,6 +33,8 @@ pub(crate) const MODULE: &str = "`include \"disciplines.vams\"\n\nmodule vcvs_ga
 pub(crate) struct User {
     pub(crate) ctx: egui::Context,
     pub(crate) app: RSpiceApp,
+    /// How large the window is.
+    pub(crate) size: egui::Vec2,
     pub(crate) named: Vec<(String, egui::Rect)>,
     /// The named nodes of the last frame that are ticked or not.
     pub(crate) toggled: Vec<(String, bool)>,
@@ -69,6 +71,7 @@ impl User {
         let mut user = Self {
             ctx,
             app,
+            size: SIZE,
             named: Vec::new(),
             toggled: Vec::new(),
             described: Vec::new(),
@@ -89,12 +92,13 @@ impl User {
 
     /// One application frame, in the order `eframe::App::ui` runs one, closed
     /// at its own boundary: every step that drives the design, the compile,
-    /// the run and the selection's cross-probe. The account, live session and
-    /// autosave have no part in this flow.
+    /// the run, the selection's cross-probe and the live session. The account
+    /// and autosave have no part in this flow.
     pub(crate) fn frame(&mut self, events: Vec<egui::Event>) {
         let Self {
             ctx,
             app,
+            size,
             named,
             toggled,
             described,
@@ -107,7 +111,7 @@ impl User {
             commands,
         } = self;
         let mut raw = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SIZE)),
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, *size)),
             events,
             ..Default::default()
         };
@@ -117,6 +121,7 @@ impl User {
             let ctx = ui.ctx().clone();
             let before = FrameSimulationInput::capture(&app.state);
             app.prepare_frame(&ctx);
+            app.meet_live_session(&ctx);
             app.render_frame_chrome(ui);
             app.render_secondary_application_windows(&ctx);
             #[cfg(not(target_arch = "wasm32"))]
