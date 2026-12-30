@@ -189,7 +189,7 @@ impl CommandSet for SheetsCommand {
 
     fn availability(self, reads: &Reads<'_, SheetsFeature>) -> CommandAvailability {
         let (state, model, workbench) = (reads.state, reads.model, reads.wb);
-        let read_only = model.schematic_edit_read_only();
+        let read_only = model.drawing_in_front_read_only();
         let editor = schematic_editor_open(workbench, model);
         let editable =
             drawing_sheet_editable(workbench, model) && !model.is_netlist_first_without_schematic();

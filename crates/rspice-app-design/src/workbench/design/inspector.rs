@@ -292,7 +292,7 @@ pub fn prepare(cx: &mut Cx<'_, DesignFeature>) {
         return;
     }
     let authority = inline_edit_authority(cx.model);
-    let read_only = cx.model.schematic_edit_read_only();
+    let read_only = cx.model.drawing_in_front_read_only();
     let components = &cx.model.schematic.document().components;
     cx.wb.inline_edit.retain_refused(|refused| {
         refused.authority == authority
@@ -338,7 +338,7 @@ fn settle_left_shared_values(cx: &mut Cx<'_, DesignFeature>) {
     if cx.wb.inline_edit.shared().is_empty() {
         return;
     }
-    let read_only = cx.model.schematic_edit_read_only();
+    let read_only = cx.model.drawing_in_front_read_only();
     let components = &cx.model.schematic.document().components;
     cx.wb.inline_edit.retain_shared(|edit| {
         !read_only

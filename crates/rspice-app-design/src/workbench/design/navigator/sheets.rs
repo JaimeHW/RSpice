@@ -188,7 +188,7 @@ pub fn sheets_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) -> bool {
     }
 
     let active = cx.model.active_sheet_id();
-    let editable = !cx.model.schematic_edit_read_only();
+    let editable = !cx.model.drawing_in_front_read_only();
     // What a greyed row of a sheet's menu says on hover.
     let read_only = (!editable).then_some(READ_ONLY);
     let move_refusal = read_only.or_else(|| cx.model.sheet_move_refusal());

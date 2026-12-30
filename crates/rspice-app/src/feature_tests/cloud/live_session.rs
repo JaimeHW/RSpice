@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use rspice_app_cloud::services::live_sessions::Choices;
 use rspice_app_cloud::workbench::live_session::together::Together;
 use rspice_app_design::schematic::view::part_on_canvas;
+use rspice_app_design::workbench::design::commands::DesignCommand;
 #[cfg(not(target_arch = "wasm32"))]
 use rspice_app_hardcopy::workbench::app::dialogs::hardcopy::HardcopyWorkflow;
 #[cfg(not(target_arch = "wasm32"))]
@@ -23,6 +24,7 @@ use rspice_app_state::state::{
     SchematicState, SimulationRun, SimulationRunLifecycle, SimulationRunProvenance, View, ViewType,
 };
 use rspice_app_state::workbench::workspace::Workspace;
+use rspice_app_workbench::workbench::framework::command_registry::ids;
 use rspice_app_workbench::workbench::framework::feature::CloudSessionPort;
 #[cfg(not(target_arch = "wasm32"))]
 use rspice_app_workbench::workbench::state::workbench_session::WorkspaceDocumentId;
@@ -289,6 +291,21 @@ fn a_guest_draws_while_the_host_drags_another_part() {
     let refused = room.max.state.model.refused_for_somebody_else();
     assert_eq!(refused, Some(format!("Ada is changing {name}.")));
     assert!(room.max.state.model.schematic_edit_read_only());
+    for (key, enabled) in [
+        (ids::DELETE, false),
+        (DesignCommand::MoveSelection.key(), false),
+        (DesignCommand::PlaceWire.key(), true),
+        (DesignCommand::PlaceResistor.key(), true),
+    ] {
+        assert_eq!(room.max.command_key_enabled(key), enabled, "{key:?}");
+    }
+    room.max.execute_command_key(ids::DELETE);
+    assert_eq!(said(&room.max), format!("Ada is changing {name}."));
+    assert_eq!(parts(&room.max).len(), 3);
+    room.max.execute_command_key(ids::UNDO);
+    assert_eq!(parts(&room.max).len(), 2);
+    room.max.execute_command_key(ids::REDO);
+    assert_eq!(parts(&room.max).len(), 3);
     let editor = &mut room.max.state.model.schematic.session.editor;
     editor.selection = Default::default();
     assert!(!room.max.state.model.schematic_edit_read_only());

@@ -233,7 +233,7 @@ pub fn breadcrumb(ctx: &Context, canvas: &mut CanvasFrame<'_>, content_rect: Rec
         .model
         .active_sheet_id()
         .and_then(|id| sheets.iter().find(|row| row.id == id));
-    let editable = !canvas.model.schematic_edit_read_only();
+    let editable = !canvas.model.drawing_in_front_read_only();
     // A level of the parent is a way out of the in-place edit, which holds
     // while something is still being drawn: its crumbs say so.
     let held = leaves_in_place

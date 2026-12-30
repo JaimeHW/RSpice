@@ -115,7 +115,7 @@ impl NavigationParts<'_> {
             return;
         }
         self.wb.activate(Workspace::Design);
-        if self.model.schematic_edit_read_only() {
+        if self.model.drawing_in_front_read_only() {
             self.wb.prompt_warning(format!(
                 "{} is read-only, so nothing can be placed on it.",
                 target.display_path()

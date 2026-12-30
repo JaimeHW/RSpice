@@ -16,7 +16,7 @@ pub(crate) fn arm_documentation_shape(
     model: &mut Model,
     kind: DocumentationShapeKind,
 ) -> Result<(), &'static str> {
-    if model.schematic_edit_read_only() {
+    if model.drawing_in_front_read_only() {
         return Err("The active schematic is read-only.");
     }
     let source = schematic_editor_request_source(model);

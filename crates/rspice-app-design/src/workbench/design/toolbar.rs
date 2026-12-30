@@ -345,7 +345,7 @@ fn shape_flyout(cx: &mut Cx<'_, DesignFeature>, ui: &mut egui::Ui, layout: Layou
         .into_iter()
         .find(|(command, _)| armed.is_some() && command.documentation_shape() == armed)
         .map_or(WorkbenchIcon::Rectangle, |(_, icon)| icon);
-    let editable = !cx.model.schematic_edit_read_only();
+    let editable = !cx.model.drawing_in_front_read_only();
     let popup_id = ui.id().with("shape-flyout");
     let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
     let size = toolbar_icon_button_size(layout);

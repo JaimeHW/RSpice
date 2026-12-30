@@ -389,12 +389,30 @@ pub(crate) fn read_only_master_message(model: &Model) -> String {
 /// Refuse an edit on a read-only view, with a prompt that names the
 /// library. Returns true when the edit must be blocked.
 pub fn deny_read_only_edit(model: &Model, wb: &mut WorkbenchSession) -> bool {
-    if !model.schematic_edit_read_only() {
-        return false;
+    let refused = model.schematic_edit_read_only();
+    if refused {
+        say_why_read_only(model, wb);
     }
-    let message = if model.safe_mode.safe_mode_read_only() {
+    refused
+}
+
+/// [`deny_read_only_edit`] for something new on the drawing in front, which
+/// leaves alone what is selected.
+pub fn deny_on_read_only_drawing(model: &Model, wb: &mut WorkbenchSession) -> bool {
+    let refused = model.drawing_in_front_read_only();
+    if refused {
+        say_why_read_only(model, wb);
+    }
+    refused
+}
+
+fn say_why_read_only(model: &Model, wb: &mut WorkbenchSession) {
+    let held = model.held_by_somebody_else();
+    let message = if let Some(held) = held.filter(|_| !model.drawing_in_front_read_only()) {
+        held
+    } else if model.safe_mode.safe_mode_read_only() {
         "Safe mode is read-only; no design data was changed.".to_owned()
-    } else if let Some(refusal) = model.refused_for_somebody_else() {
+    } else if let Some(refusal) = model.live_session_refusal(&model.workspace.content.active_view) {
         refusal
     } else if let Some(opened) = &model.safe_mode.opened_read_only {
         format!("{} No design data was changed.", opened.sentence())
@@ -404,7 +422,6 @@ pub fn deny_read_only_edit(model: &Model, wb: &mut WorkbenchSession) -> bool {
         "The active schematic is read-only; no design data was changed.".to_owned()
     };
     wb.prompt_warning(message);
-    true
 }
 
 /// Sync the active schematic into the workspace through

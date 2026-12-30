@@ -462,7 +462,7 @@ fn can_paste(reads: &Reads<'_, DesignFeature>) -> bool {
     } else if symbol_editor(reads.wb.workspace, reads.model) {
         !reads.model.active_view_read_only() && !reads.state.symbol.editor.clipboard.is_empty()
     } else {
-        !reads.model.schematic_edit_read_only()
+        !reads.model.drawing_in_front_read_only()
             && !reads.state.schematic_clipboard.is_empty()
             && schematic_paste_refusal(reads.model, &reads.state.schematic_clipboard).is_none()
     }
@@ -480,7 +480,7 @@ fn paste_refusal(reads: &Reads<'_, DesignFeature>) -> Option<String> {
             .and(reads.model.stimuli_refusal())
             .map(str::to_owned)
     } else if symbol_editor(reads.wb.workspace, reads.model)
-        || reads.model.schematic_edit_read_only()
+        || reads.model.drawing_in_front_read_only()
         || reads.state.schematic_clipboard.is_empty()
     {
         None
@@ -495,7 +495,7 @@ fn can_duplicate(reads: &Reads<'_, DesignFeature>) -> bool {
     } else if symbol_editor(reads.wb.workspace, reads.model) {
         symbol_selection_editable(reads) && symbol_selection_copyable(reads)
     } else {
-        !reads.model.schematic_edit_read_only()
+        !reads.model.drawing_in_front_read_only()
             && schematic_selection_has_duplicable_object(&reads.model.schematic)
     }
 }
@@ -515,10 +515,13 @@ fn can_delete(reads: &Reads<'_, DesignFeature>) -> bool {
 }
 
 /// Why Delete refuses what is chosen: in the Stimulus Library, the delete
-/// of the chosen stimuli; in the symbol editor, the picked point's.
+/// of the chosen stimuli; in the symbol editor, the picked point's; on a
+/// schematic, somebody else is changing it.
 fn delete_refusal(reads: &Reads<'_, DesignFeature>) -> Option<String> {
     if in_stimulus_library(reads) {
         stimuli_delete_refusal(reads)
+    } else if in_schematic(reads) {
+        reads.model.held_by_somebody_else()
     } else {
         symbol_vertex_delete_refusal(reads).map(str::to_owned)
     }
@@ -815,7 +818,7 @@ fn can_undo(reads: &Reads<'_, DesignFeature>) -> bool {
             .history
             .can_undo(&model.workspace.content.active_key())
     } else {
-        in_schematic(reads) && !model.schematic_edit_read_only() && model.schematic.can_undo()
+        in_schematic(reads) && !model.drawing_in_front_read_only() && model.schematic.can_undo()
     }
 }
 
@@ -853,7 +856,7 @@ fn can_redo(reads: &Reads<'_, DesignFeature>) -> bool {
             .can_redo(&model.workspace.content.active_key())
     } else {
         in_schematic(reads)
-            && !model.schematic_edit_read_only()
+            && !model.drawing_in_front_read_only()
             && model.can_redo_active_schematic()
     }
 }

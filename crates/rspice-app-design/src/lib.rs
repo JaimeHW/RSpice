@@ -78,8 +78,9 @@ pub mod workbench {
         };
         pub(crate) use actions::stimulus_placement::arm_placement_from_definition;
         pub(crate) use actions::workspace::{
-            copy_active_schematic_selection, deny_read_only_edit, hierarchy_master_for_component,
-            selected_hierarchy_master, selected_instance_veriloga_source,
+            copy_active_schematic_selection, deny_on_read_only_drawing, deny_read_only_edit,
+            hierarchy_master_for_component, selected_hierarchy_master,
+            selected_instance_veriloga_source,
             symbol_document::{
                 active_symbol_ports, finish_symbol_parent_edit, generate_active_symbol_document,
                 load_active_symbol_editor_metadata, record_symbol_edit, store_symbol_canvas_frame,

@@ -322,7 +322,7 @@ impl CommandSet for DesignCommand {
             Self::ReplaceInstance | Self::CreateHierarchy
                 if reads.model.schematic_edit_read_only() =>
             {
-                Some("the active schematic is read-only")
+                Some(read_only_reason(reads.model))
             }
             Self::CreateHierarchy => Some(
                 "select one or more instances, with no port, probe, bus, tap or piece of a wire",
@@ -332,7 +332,7 @@ impl CommandSet for DesignCommand {
             Self::SymbolForSubcircuit if !schematic => {
                 Some("open an editable schematic or testbench")
             }
-            Self::SymbolForSubcircuit if reads.model.schematic_edit_read_only() => {
+            Self::SymbolForSubcircuit if reads.model.drawing_in_front_read_only() => {
                 Some("the active schematic is read-only")
             }
             Self::SymbolForSubcircuit
@@ -494,7 +494,7 @@ impl CommandSet for DesignCommand {
             | Self::CleanUpSchematic
                 if reads.model.schematic_edit_read_only() =>
             {
-                Some("the active schematic is read-only")
+                Some(read_only_reason(reads.model))
             }
             Self::RotateSelection
             | Self::RotateSelectionCounterClockwise
@@ -583,7 +583,7 @@ impl CommandSet for DesignCommand {
             | Self::UpdateAllInstanceInterfaces
                 if reads.model.schematic_edit_read_only() =>
             {
-                Some("the active schematic is read-only")
+                Some(read_only_reason(reads.model))
             }
             Self::MoveSelection => (!reads.model.schematic.has_live_movable_selection()
                 && hover_fallback(reads.state, reads.model).is_none())
@@ -704,7 +704,7 @@ impl CommandSet for DesignCommand {
             // a view that refuses edits.
             _ if self.places()
                 && self != Self::PlaceProbe
-                && reads.model.schematic_edit_read_only() =>
+                && reads.model.drawing_in_front_read_only() =>
             {
                 Some("the active schematic is read-only")
             }
@@ -1523,6 +1523,13 @@ fn symbol_tool(command: DesignCommand) -> SymbolTool {
         DesignCommand::SymbolTextTool => SymbolTool::Text,
         _ => SymbolTool::PlacePin,
     }
+}
+
+/// Why nothing that is selected can be edited on the drawing in front.
+fn read_only_reason(model: &crate::workbench::app_state::Model) -> &'static str {
+    (model.held_by_somebody_else()).map_or("the active schematic is read-only", |says| {
+        kept_sentence(&says)
+    })
 }
 
 /// Whether a schematic or testbench is in front in the Design workspace. A

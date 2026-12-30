@@ -208,7 +208,7 @@ pub(crate) fn bring_floating_stimuli(
         return Some(false);
     };
     if held.bringing.is_empty()
-        || model.schematic_edit_read_only()
+        || model.drawing_in_front_read_only()
         || floating_scope(model, held).is_err()
     {
         return Some(false);
@@ -416,7 +416,7 @@ fn floating_scope(model: &Model, floating: &FloatingPaste) -> Result<(), ArmChan
     if floating.sheet != active_sheet(model) {
         return Err(ArmChange::Drawing("Another sheet was opened"));
     }
-    if model.schematic_edit_read_only() {
+    if model.drawing_in_front_read_only() {
         return Err(ArmChange::ReadOnly);
     }
     Ok(())

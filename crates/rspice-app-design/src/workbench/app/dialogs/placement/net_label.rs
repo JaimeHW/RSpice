@@ -19,7 +19,7 @@ use crate::ui::widgets::{CanvasEntry, CanvasEntryChoice};
 
 use crate::schematic::view::sheet_visibility::off_active_sheet;
 use crate::workbench::app::SchematicEditAuthority;
-use crate::workbench::app::actions::workspace::{deny_read_only_edit, sync_active_schematic};
+use crate::workbench::app::actions::workspace::{deny_on_read_only_drawing, sync_active_schematic};
 use crate::workbench::app_state::Model;
 use crate::workbench::state::WorkbenchSession;
 
@@ -129,8 +129,8 @@ pub fn open_net_label_placement_in(
     if dialog_modal_open {
         return false;
     }
-    if model.schematic_edit_read_only() {
-        deny_read_only_edit(model, wb);
+    if model.drawing_in_front_read_only() {
+        deny_on_read_only_drawing(model, wb);
         return false;
     }
 
@@ -297,8 +297,8 @@ pub fn place_sequenced_net_label_in(
     if dialog_modal_open {
         return true;
     }
-    if model.schematic_edit_read_only() {
-        deny_read_only_edit(model, wb);
+    if model.drawing_in_front_read_only() {
+        deny_on_read_only_drawing(model, wb);
         return true;
     }
     let policy = model.schematic.document().document_policy.net_naming;

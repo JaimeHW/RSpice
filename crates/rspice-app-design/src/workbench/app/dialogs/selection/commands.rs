@@ -74,7 +74,7 @@ pub(in crate::workbench) fn select_schematic_objects_of_kind(
 /// the only moment the design still knows which nets they were on; what it
 /// did take away, and what still names it, is read once it has landed.
 pub fn delete_schematic_selection(model: &mut Model, wb: &mut WorkbenchSession) -> bool {
-    if refuse_read_only(model) {
+    if refuse_read_only(model, wb) {
         return false;
     }
     let mut target = model.selection_on_active_sheet(&model.schematic.session.editor.selection);
@@ -111,7 +111,7 @@ pub fn cut_schematic_selection(
     model: &mut Model,
     wb: &mut WorkbenchSession,
 ) -> bool {
-    if refuse_read_only(model) {
+    if refuse_read_only(model, wb) {
         return false;
     }
     let target = model.selection_on_active_sheet(&model.schematic.session.editor.selection);
@@ -176,7 +176,7 @@ pub fn duplicate_schematic_selection_at(
     wb: &mut WorkbenchSession,
     anchor: Point,
 ) -> bool {
-    if refuse_read_only(model) {
+    if model.drawing_in_front_read_only() {
         return false;
     }
     let target = model.selection_on_active_sheet(&model.schematic.session.editor.selection);
@@ -242,7 +242,7 @@ pub fn paste_schematic_clipboard_at(
     wb: &mut WorkbenchSession,
     anchor: Point,
 ) -> Result<bool, String> {
-    if model.schematic_edit_read_only() || !design.clipboard.has_content() {
+    if model.drawing_in_front_read_only() || !design.clipboard.has_content() {
         return Ok(false);
     }
     // A paste that would be refused is refused before the clash question
@@ -360,7 +360,7 @@ pub(super) fn paste_schematic_objects_at(
     anchor: Point,
     step: &str,
 ) -> Result<bool, String> {
-    if model.schematic_edit_read_only() {
+    if model.drawing_in_front_read_only() {
         return Ok(false);
     }
     let objects = bound_to_active_cell(model, objects)?;
@@ -402,7 +402,7 @@ pub(super) fn paste_schematic_objects_at(
 
 /// Repair crowded names on this sheet, leaving the wires and anchors alone.
 pub(crate) fn arrange_net_labels(model: &mut Model, wb: &mut WorkbenchSession) {
-    if refuse_read_only(model) {
+    if refuse_read_only(model, wb) {
         return;
     }
     let symbols = model.schematic_symbol_context();
@@ -428,7 +428,7 @@ pub(crate) fn arrange_net_labels(model: &mut Model, wb: &mut WorkbenchSession) {
 /// and the junction policy tidies what is left. Returns whether anything was
 /// joined.
 pub fn join_collinear_wires_on_active_sheet(model: &mut Model, wb: &mut WorkbenchSession) -> bool {
-    if refuse_read_only(model) {
+    if refuse_read_only(model, wb) {
         return false;
     }
     let automatic_junctions = model.schematic.session.editor.automatic_junctions;
@@ -457,10 +457,15 @@ pub fn join_collinear_wires_on_active_sheet(model: &mut Model, wb: &mut Workbenc
     joined
 }
 
-/// Whether the schematic refuses edits. Silent: every place these commands are
-/// offered, the menu, the context menu and the canvas keys, already greys them
-/// on a read-only schematic.
-fn refuse_read_only(model: &Model) -> bool {
+/// Whether the schematic refuses edits. Silent on a read-only schematic: every
+/// place these commands are offered, the menu, the context menu and the canvas
+/// keys, already greys them there. Somebody else in a live session can come to
+/// change what is selected at any moment, so that is said.
+fn refuse_read_only(model: &Model, wb: &mut WorkbenchSession) -> bool {
+    if let Some(says) = model.held_by_somebody_else() {
+        wb.prompt_warning(says);
+        return true;
+    }
     model.schematic_edit_read_only()
 }
 

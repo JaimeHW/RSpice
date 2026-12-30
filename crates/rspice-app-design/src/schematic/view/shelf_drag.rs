@@ -182,7 +182,7 @@ pub(super) fn commit_shelf_drop(
     payload: &SchematicShelfDragPayload,
     grid_pos: Point,
 ) -> ShelfDropOutcome {
-    if state.deny_read_only_edit() {
+    if state.deny_on_read_only_drawing() {
         return ShelfDropOutcome::ReadOnly;
     }
     if matches!(

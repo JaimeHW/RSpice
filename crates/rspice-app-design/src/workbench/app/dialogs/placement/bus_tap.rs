@@ -162,7 +162,7 @@ pub fn placement_source<'a>(
     dialog: &'a BusTapDialogState,
     model: &Model,
 ) -> Result<&'a EditorRequestSource, String> {
-    if model.schematic_edit_read_only() {
+    if model.drawing_in_front_read_only() {
         return Err("The active schematic is read-only.".to_owned());
     }
     let source = dialog

@@ -183,7 +183,7 @@ pub(crate) fn add_to_the_plan(
 /// kind and the text belong to no document, so the form reads the active
 /// schematic again rather than asking to be closed and reopened.
 fn recapture(dialog: &mut DesignNoteDialogState, model: &Model) {
-    if model.schematic_edit_read_only() {
+    if model.drawing_in_front_read_only() {
         return;
     }
     let current = schematic_editor_request_source(model);
@@ -222,7 +222,7 @@ fn validate_draft(
     draft: &DesignNoteDialogState,
     model: &Model,
 ) -> Result<PendingDesignNotePlacement, String> {
-    if model.schematic_edit_read_only() {
+    if model.drawing_in_front_read_only() {
         return Err("The active schematic is read-only.".to_owned());
     }
     // The form reads the open schematic again each frame, so a draft that

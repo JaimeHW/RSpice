@@ -56,7 +56,8 @@ pub fn inline_edit_authority(model: &Model) -> InlineEditAuthority {
 pub fn inline_edit_is_stale(model: &Model, session: &InlineEditSession) -> bool {
     let library = &model.workspace.content.stimulus_library;
     session.authority != inline_edit_authority(model)
-        || model.schematic_edit_read_only()
+        || model.drawing_in_front_read_only()
+        || model.is_held_by_somebody_else(session.expected.id)
         || !model.schematic.document().components.iter().any(|placed| {
             placed.id == session.expected.id && *library.driven(placed) == session.expected
         })

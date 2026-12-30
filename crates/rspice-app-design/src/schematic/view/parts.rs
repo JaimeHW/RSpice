@@ -30,10 +30,10 @@ use crate::state::{
 };
 use crate::workbench::{
     app::{
-        SymbolInPlace, SymbolInPlaceRefusal, bring_floating_stimuli, deny_read_only_edit,
-        finish_symbol_parent_edit, hierarchy_master_for_component, in_place_bounds,
-        in_place_placement, in_place_session, in_place_session_mut, land_floating_paste,
-        place_floating_paste, reconcile_conductor_route, record_symbol_edit,
+        SymbolInPlace, SymbolInPlaceRefusal, bring_floating_stimuli, deny_on_read_only_drawing,
+        deny_read_only_edit, finish_symbol_parent_edit, hierarchy_master_for_component,
+        in_place_bounds, in_place_placement, in_place_session, in_place_session_mut,
+        land_floating_paste, place_floating_paste, reconcile_conductor_route, record_symbol_edit,
         selected_hierarchy_master, selected_instance_veriloga_source,
         selected_symbol_in_place_target, start_canvas_bus, start_canvas_wire,
         store_symbol_canvas_frame, symbol_editor_request_source, sync_active_schematic,
@@ -489,6 +489,11 @@ impl CanvasParts<'_> {
     /// [`deny_read_only_edit`] over these parts.
     pub(crate) fn deny_read_only_edit(&mut self) -> bool {
         deny_read_only_edit(self.model, self.workbench)
+    }
+
+    /// [`deny_on_read_only_drawing`] over these parts.
+    pub(crate) fn deny_on_read_only_drawing(&mut self) -> bool {
+        deny_on_read_only_drawing(self.model, self.workbench)
     }
 
     /// The design the canvas shows: the model's, with the names and values

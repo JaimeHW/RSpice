@@ -358,6 +358,16 @@ impl RSpiceApp {
         features::routed_refusal(self, key)
     }
 
+    /// Whether the drawing in front takes no edit by the command under `key`.
+    /// While somebody else in a live session is changing what is selected,
+    /// the command says itself whether it is about that.
+    fn keeps_from_editing(&self, key: CommandKey) -> bool {
+        let model = &self.state.model;
+        model.drawing_in_front_read_only()
+            || (model.held_by_somebody_else().is_some()
+                && !self.command_availability(key).is_available())
+    }
+
     /// Carry out the command `spec` declares behind the prologue, in its
     /// `owner`: a routed one, in the part that takes it here; the shell's,
     /// by the shell; a feature's, then every command it raised.
@@ -378,7 +388,7 @@ impl RSpiceApp {
         if flags.contains(CommandFlags::EDITS_ACTIVE_DOCUMENT)
             && !self.state.workbench.plot_holds_keys()
             && active_schematic_editor(self)
-            && self.state.model.schematic_edit_read_only()
+            && self.keeps_from_editing(spec.key)
         {
             rspice_app_design::workbench::app::actions::workspace::deny_read_only_edit(
                 &self.state.model,

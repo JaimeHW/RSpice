@@ -132,7 +132,7 @@ impl Draft {
 }
 
 fn draft(form: &PinPortDialogState, model: &Model) -> Draft {
-    if model.schematic_edit_read_only() {
+    if model.drawing_in_front_read_only() {
         return Draft::Blocked(READ_ONLY);
     }
     let current = form

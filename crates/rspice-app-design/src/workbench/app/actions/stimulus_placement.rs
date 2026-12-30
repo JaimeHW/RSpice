@@ -28,7 +28,7 @@ pub fn placement_refusal(model: &Model) -> Option<&'static str> {
         return Some("open an editable schematic or testbench");
     }
     model
-        .schematic_edit_read_only()
+        .drawing_in_front_read_only()
         .then_some("the active schematic is read-only")
 }
 

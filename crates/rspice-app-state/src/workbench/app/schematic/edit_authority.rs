@@ -4,6 +4,8 @@
 //! phases validate this complete snapshot so a command can never commit into
 //! a different document, view, grid policy, selection, or geometry revision.
 
+use std::collections::BTreeMap;
+
 use rspice_design::schematic::owned::ByOthers;
 use rspice_schematic_editor::requests::EditorRequestSource;
 use rspice_schematic_editor::session::tool::Tool;
@@ -125,8 +127,7 @@ impl Model {
             return None;
         }
         let editor = &self.schematic.session.editor;
-        let front = self.workspace.content.active_schematic_reference().key();
-        let held = self.live.held.get(&front)?;
+        let held = self.held_in_front()?;
         if editor.tool != Tool::Select {
             return None;
         }
@@ -136,6 +137,17 @@ impl Model {
         let object = self.schematic.document().object_name(*id);
         let object = object.as_deref().unwrap_or("this");
         Some(format!("{name} is changing {object}."))
+    }
+
+    /// Whether somebody else in the live session is changing the object `id`
+    /// of the drawing in front.
+    pub fn is_held_by_somebody_else(&self, id: u64) -> bool {
+        (self.held_in_front()).is_some_and(|held| held.contains_key(&id))
+    }
+
+    fn held_in_front(&self) -> Option<&BTreeMap<u64, String>> {
+        let front = self.workspace.content.active_schematic_reference().key();
+        self.live.held.get(&front)
     }
 
     /// Why an edit of the drawing in front is refused on account of somebody
@@ -188,15 +200,21 @@ impl Model {
             self.drawing_read_only(&self.workspace.content.active_schematic_reference());
     }
 
+    /// Whether the drawing in front takes no edit at all, not even one that
+    /// leaves what is selected alone: another part, a wire, a paste or a step
+    /// of Undo. For an edit of what is selected see
+    /// [`Self::schematic_edit_read_only`].
+    pub fn drawing_in_front_read_only(&self) -> bool {
+        self.schematic.session.read_only || self.active_view_read_only()
+    }
+
     /// Single late-bound authority for every schematic mutation surface.
     ///
     /// Safe mode can be activated after a tool or dialog was armed, so callers
     /// must not rely only on the persisted schematic flag captured earlier.
     /// Somebody else in a live session may be changing what is selected, too.
     pub fn schematic_edit_read_only(&self) -> bool {
-        self.schematic.session.read_only
-            || self.active_view_read_only()
-            || self.held_by_somebody_else().is_some()
+        self.drawing_in_front_read_only() || self.held_by_somebody_else().is_some()
     }
 }
 
