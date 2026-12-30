@@ -1090,6 +1090,15 @@ impl eframe::App for RSpiceApp {
         self.state
             .preferences_file_parts()
             .persist_preferences_file(&ctx);
+        // An open editor keeps the profile its draft was begun from, and
+        // takes up what another window saved when it saves its own.
+        if !self.state.settings.shortcut_editor.open
+            && ctx.input(|input| input.events.contains(&egui::Event::WindowFocused(true)))
+        {
+            self.state
+                .shortcut_library_parts()
+                .take_up_other_windows_shortcuts();
+        }
         self.end_frame(&simulation_input_before_frame);
         self.state.workbench.open_field.end_frame(&ctx);
         // A notice a dialog reported after the toasts is raised next frame,

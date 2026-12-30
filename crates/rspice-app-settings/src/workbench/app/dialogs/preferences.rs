@@ -435,7 +435,16 @@ impl PreferencesDialogs<'_> {
                         self.prompt("Keyboard shortcuts saved.");
                     }
                     Err(error) => {
-                        let message = format!("Shortcut profile was not saved: {error}");
+                        let mut message = format!("Shortcut profile was not saved: {error}.");
+                        if self
+                            .shortcut_editor
+                            .take_up_newer(self.model.preferences.shortcuts())
+                        {
+                            message.push_str(
+                                " Those changes are now in this list beside yours. Save again \
+                                 to keep both.",
+                            );
+                        }
                         self.shortcut_editor.error_summary = Some(message.clone());
                         self.record(LogSeverity::Error, LogSource::Studio, message);
                     }

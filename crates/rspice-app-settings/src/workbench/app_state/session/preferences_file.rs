@@ -176,21 +176,6 @@ fn parse(bytes: &[u8], limit: usize) -> Result<Value, String> {
     })
 }
 
-/// `mine` with what `theirs` has of every field changed there and not here
-/// since the two held `base`. A list is one field.
-fn merged(base: Option<&Value>, mine: Option<&Value>, theirs: Option<&Value>) -> Option<Value> {
-    if let (Some(Value::Object(mine)), Some(Value::Object(theirs))) = (mine, theirs) {
-        let base = base.and_then(Value::as_object);
-        let names = mine.keys().chain(theirs.keys());
-        let fields = names.filter_map(|name| {
-            let base = base.and_then(|base| base.get(name));
-            merged(base, mine.get(name), theirs.get(name)).map(|field| (name.clone(), field))
-        });
-        return Some(Value::Object(fields.collect()));
-    }
-    if mine == base { theirs } else { mine }.cloned()
-}
-
 /// Decode a preferences object, with the names of the settings in it that
 /// could not be read.
 ///
@@ -754,7 +739,7 @@ impl PreferencesFileParts<'_> {
             let theirs = encode_bytes(&theirs.values())?;
             let read = |bytes: &[u8]| parse(bytes, MAX_FILE_BYTES);
             let agreed = self.file.agreed.as_deref().map(read).transpose()?;
-            let both = merged(
+            let both = crate::workbench::shortcuts::library_persistence::merged(
                 agreed.as_ref(),
                 Some(&read(&self.encoded()?)?),
                 Some(&read(&theirs)?),

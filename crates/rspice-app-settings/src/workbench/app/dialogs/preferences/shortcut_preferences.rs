@@ -112,6 +112,28 @@ impl ShortcutEditorState {
     pub fn close_and_discard(&mut self) {
         *self = Self::default();
     }
+
+    /// Put `newer`, the profile now in use, under what was changed in the
+    /// draft. `false` when it is the one the draft was begun from.
+    pub(super) fn take_up_newer(
+        &mut self,
+        newer: &crate::state::shortcuts::ShortcutPreferences,
+    ) -> bool {
+        let (Some(original), Some(draft)) = (&self.original, &self.draft) else {
+            return false;
+        };
+        if original == newer {
+            return false;
+        }
+        let Some(both) =
+            crate::workbench::shortcuts::library_persistence::rebased(draft, original, newer)
+        else {
+            return false;
+        };
+        self.draft = Some(both);
+        self.original = Some(newer.clone());
+        true
+    }
 }
 
 const RESPONSIVE_TABLE_BREAKPOINT: f32 = 760.0;

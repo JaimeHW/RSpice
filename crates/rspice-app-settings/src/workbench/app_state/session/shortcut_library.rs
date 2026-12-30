@@ -160,6 +160,23 @@ impl ShortcutLibraryParts<'_> {
         };
     }
 
+    /// Put the library another window has saved since in use here too.
+    pub fn take_up_other_windows_shortcuts(&mut self) {
+        let ShortcutLibraryPersistenceRuntime::Ready {
+            persisted,
+            publication_completion: None,
+            #[cfg(any(test, feature = "test-support"))]
+                volatile_test: false,
+        } = &*self.persistence
+        else {
+            return;
+        };
+        let newer = crate::workbench::shortcuts::library_persistence::newer_library(persisted);
+        if let Some(newer) = newer {
+            self.install_persisted_shortcut_library(newer, None);
+        }
+    }
+
     /// Publish one fully-validated candidate with exact CAS authority. The
     /// live profile is replaced only by the durable result returned from the
     /// persistence backend.
@@ -212,7 +229,13 @@ impl ShortcutLibraryParts<'_> {
                     &predecessor,
                     candidate,
                 )
-                .map_err(|error| error.to_string())?;
+                .map_err(|error| {
+                    if error.is_changed_elsewhere() {
+                        self.take_up_other_windows_shortcuts();
+                        return error.message().to_owned();
+                    }
+                    error.to_string()
+                })?;
             self.install_persisted_shortcut_library(persisted, None);
             Ok(ShortcutLibraryPublication::Published)
         }
@@ -329,10 +352,22 @@ impl ShortcutLibraryParts<'_> {
                     } else {
                         *self.persistence = ShortcutLibraryPersistenceRuntime::Ready {
                             persisted: predecessor,
-                            publication_completion: Some(Err(error.to_string())),
+                            publication_completion: None,
                             #[cfg(any(test, feature = "test-support"))]
                             volatile_test: false,
                         };
+                        let mut reason = error.to_string();
+                        if error.is_changed_elsewhere() {
+                            self.take_up_other_windows_shortcuts();
+                            reason = error.message().to_owned();
+                        }
+                        if let ShortcutLibraryPersistenceRuntime::Ready {
+                            publication_completion,
+                            ..
+                        } = &mut *self.persistence
+                        {
+                            *publication_completion = Some(Err(reason));
+                        }
                     }
                 } else {
                     self.record_shortcut_library_unavailable(&error);

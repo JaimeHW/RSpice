@@ -207,3 +207,78 @@ fn a_library_put_in_use_resets_the_resolver_before_the_next_shortcut() {
         complete_the_chord(&mut restored);
     }
 }
+
+/// Two windows on one store: the second to save is told that the first did,
+/// keeps its draft with the first one's changes in it, and can save again;
+/// the first then takes up the second one's.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_shortcut_saved_in_another_window_is_kept_when_this_one_saves() {
+    use crate::feature_tests::settings::preferences_dialogs;
+    use rspice_app_settings::workbench::app::dialogs::preferences::shortcut_preferences::commit_editor;
+    use rspice_app_settings::workbench::shortcuts::library_persistence::{
+        NATIVE_FILENAME, keep_shortcuts_in,
+    };
+
+    let folder = std::env::temp_dir().join(format!("rspice-shortcuts-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&folder).unwrap();
+    keep_shortcuts_in(folder.join(NATIVE_FILENAME));
+    let ctx = egui::Context::default();
+    let window = || {
+        let mut state = AppState::default();
+        state
+            .shortcut_library_parts()
+            .initialize_shortcut_library_persistence(&ctx);
+        let live = state.model.preferences.shortcuts().clone();
+        state.settings.shortcut_editor.open(&live);
+        state
+    };
+    let bind = |state: &mut AppState, command, key| {
+        let draft = state.settings.shortcut_editor.draft.as_mut().unwrap();
+        draft
+            .set_binding(
+                &CommandRegistry,
+                command,
+                ShortcutBindingSlot::Primary,
+                vec![CommandPlatform::Desktop],
+                Some(ShortcutSequence::single(ShortcutStroke::new(
+                    key, false, false, false,
+                ))),
+            )
+            .unwrap();
+    };
+    let keys = |state: &AppState| {
+        let profile = state.model.preferences.shortcuts();
+        [ids::SAVE, ids::COMMAND_PALETTE].map(|command| {
+            profile.resolved_label(
+                &CommandRegistry,
+                command,
+                CommandPlatform::Desktop,
+                egui::os::OperatingSystem::Windows,
+            )
+        })
+    };
+    let (mut one, mut other) = (window(), window());
+
+    bind(&mut one, ids::SAVE, egui::Key::F13);
+    commit_editor(&ctx, &mut preferences_dialogs(&mut one));
+    assert!(!one.settings.shortcut_editor.open, "saved");
+
+    bind(&mut other, ids::COMMAND_PALETTE, egui::Key::F14);
+    commit_editor(&ctx, &mut preferences_dialogs(&mut other));
+    assert!(other.settings.shortcut_editor.open, "the draft stays");
+    let refusal = other.settings.shortcut_editor.error_summary.clone();
+    assert!(
+        refusal.is_some_and(|text| text.contains("another RSpice window")),
+        "the reader is told"
+    );
+    assert_eq!(keys(&other)[0], "F13", "what was saved is in use here");
+    commit_editor(&ctx, &mut preferences_dialogs(&mut other));
+    assert!(!other.settings.shortcut_editor.open);
+    assert_eq!(keys(&other), ["F13", "F14"]);
+
+    one.shortcut_library_parts()
+        .take_up_other_windows_shortcuts();
+    assert_eq!(keys(&one), ["F13", "F14"]);
+    let _ = std::fs::remove_dir_all(folder);
+}

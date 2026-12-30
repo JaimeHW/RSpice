@@ -12,7 +12,7 @@ use std::fmt;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::state::shortcuts::ShortcutProfileLibrary;
+use crate::state::shortcuts::{ShortcutPreferences, ShortcutProfileLibrary};
 
 pub const SHORTCUT_LIBRARY_STORE_FORMAT: &str = "rspice.shortcut-profile-library";
 pub const SHORTCUT_LIBRARY_STORE_SCHEMA_VERSION: u16 = 1;
@@ -50,6 +50,33 @@ pub fn canonical_json_bytes(value: Value) -> Result<Vec<u8>, serde_json::Error> 
     Ok(bytes)
 }
 
+/// `mine` with what `theirs` has of every field changed there and not here
+/// since the two held `base`. A list is one field.
+pub fn merged(base: Option<&Value>, mine: Option<&Value>, theirs: Option<&Value>) -> Option<Value> {
+    if let (Some(Value::Object(mine)), Some(Value::Object(theirs))) = (mine, theirs) {
+        let base = base.and_then(Value::as_object);
+        let names = mine.keys().chain(theirs.keys());
+        let fields = names.filter_map(|name| {
+            let base = base.and_then(|base| base.get(name));
+            merged(base, mine.get(name), theirs.get(name)).map(|field| (name.clone(), field))
+        });
+        return Some(Value::Object(fields.collect()));
+    }
+    if mine == base { theirs } else { mine }.cloned()
+}
+
+/// `edited`, which was `original` when the reader began, over `newer`, what
+/// another window has saved since.
+pub(crate) fn rebased(
+    edited: &ShortcutPreferences,
+    original: &ShortcutPreferences,
+    newer: &ShortcutPreferences,
+) -> Option<ShortcutPreferences> {
+    let value = |profile| serde_json::to_value(profile).ok();
+    let (edited, original, newer) = (value(edited)?, value(original)?, value(newer)?);
+    serde_json::from_value(merged(Some(&original), Some(&edited), Some(&newer))?).ok()
+}
+
 pub fn sha256(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
 }
@@ -72,17 +99,26 @@ impl ShortcutLibraryPersistenceError {
         }
     }
 
+    /// Another window saved a library since this one read it.
+    pub(crate) fn changed_elsewhere() -> Self {
+        Self::new(
+            "shortcut-library.compare-exchange",
+            "another RSpice window has changed the keyboard shortcuts in the meantime",
+        )
+    }
+
+    pub(crate) fn is_changed_elsewhere(&self) -> bool {
+        self.code == "shortcut-library.compare-exchange"
+    }
+
     #[must_use]
     #[cfg(any(test, feature = "test-support"))]
     pub const fn code(&self) -> &'static str {
         self.code
     }
 
-    /// The failure text. Read by the browser persistence path, which surfaces
-    /// it verbatim; the native path matches on the variant instead, so this
-    /// looks unused on a native-only build.
+    /// The failure text.
     #[must_use]
-    #[cfg(target_arch = "wasm32")]
     pub fn message(&self) -> &str {
         &self.message
     }
@@ -478,6 +514,36 @@ fn compatible_after_publication(
     }
 }
 
+#[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-support")))]
+thread_local! {
+    static TEST_FILE: std::cell::RefCell<Option<std::path::PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Keep the shortcuts of every application this thread starts in `path`, not
+/// in the settings folder.
+#[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-support")))]
+pub fn keep_shortcuts_in(path: std::path::PathBuf) {
+    TEST_FILE.set(Some(path));
+}
+
+/// The library the store holds now, when another window has saved one since
+/// `known` was read.
+pub(crate) fn newer_library(
+    known: &PersistedShortcutProfileLibrary,
+) -> Option<PersistedShortcutProfileLibrary> {
+    #[cfg(not(target_arch = "wasm32"))]
+    let restored = restore_from_store(&NativeShortcutLibraryStore::production().ok()?).ok()?;
+    #[cfg(target_arch = "wasm32")]
+    let restored = restore_shortcut_profile_library_browser().ok()?;
+    match restored {
+        ShortcutProfileLibraryRestore::Compatible(newer) if newer.token != known.token => {
+            Some(*newer)
+        }
+        _ => None,
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Clone)]
 pub struct NativeShortcutLibraryStore {
@@ -487,6 +553,10 @@ pub struct NativeShortcutLibraryStore {
 #[cfg(not(target_arch = "wasm32"))]
 impl NativeShortcutLibraryStore {
     fn production() -> Result<Self, ShortcutLibraryPersistenceError> {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(path) = TEST_FILE.with_borrow(Clone::clone) {
+            return Ok(Self { path });
+        }
         let root = dirs::config_dir()
             .or_else(dirs::data_local_dir)
             .ok_or_else(|| {
@@ -567,11 +637,14 @@ impl ShortcutLibraryStore for NativeShortcutLibraryStore {
             }
         };
         crate::io::durable_file::compare_exchange_bytes(&self.path, expected, bytes).map_err(
-            |error| {
-                ShortcutLibraryPersistenceError::new(
-                    "shortcut-library.compare-exchange",
+            |error| match error {
+                crate::io::durable_file::CompareExchangeError::Conflict { .. } => {
+                    ShortcutLibraryPersistenceError::changed_elsewhere()
+                }
+                error => ShortcutLibraryPersistenceError::new(
+                    "shortcut-library.publish",
                     format!("could not publish '{}': {error}", self.path.display()),
-                )
+                ),
             },
         )
     }
@@ -1022,10 +1095,7 @@ async fn browser_compare_exchange(
             StoreExpectation::Digest(digest) => current_digest == Some(digest),
         };
         if !matches {
-            return Err(ShortcutLibraryPersistenceError::new(
-                "shortcut-library.compare-exchange",
-                "the saved shortcut library changed before this save could finish",
-            ));
+            return Err(ShortcutLibraryPersistenceError::changed_elsewhere());
         }
         // No await is permitted from this generation check through setItem:
         // cancellation and another task cannot interleave at the commit point.
