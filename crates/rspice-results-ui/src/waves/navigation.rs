@@ -7,7 +7,7 @@ use rspice_results::waveform::Fetched;
 use rspice_ui_kit::plot::{self, Axis, CursorPair, XScale, floored_span};
 use rspice_ui_kit::theme::{self, FontWeight};
 use rspice_ui_kit::tokens::{self, Tokens};
-use rspice_vocabulary::quantity::QuantityPresentationPolicy;
+use rspice_vocabulary::quantity::{QuantityPresentationPolicy, axis_caption_read_in};
 
 mod jump;
 pub use jump::{
@@ -247,14 +247,15 @@ pub fn show_shared_x_axis(
 ) -> SharedXAxisResponse {
     let (significant_digits, quantity_policy) = (input.significant_digits, input.quantity_policy);
     let cursor_text = |value: f64| model.format_x(value, significant_digits, quantity_policy);
+    let axis = model_x_axis(model, input.current.0, input.current.1, quantity_policy);
     show_ruler(
         ui,
         Ruler {
             id: egui::Id::new(("rspice.results.shared-x", model.analysis_key)),
-            axis: model_x_axis(model, input.current.0, input.current.1, quantity_policy),
+            caption: axis_caption_read_in(model.x_label(), &model.x_unit, &axis.unit),
+            axis,
             scale: model.x_scale,
             name: model.x_label(),
-            caption: plot::x_axis_caption(model.x_label(), &model.x_unit),
             cursor_text: &cursor_text,
             overview: Some(Overview { derived, model }),
             hover: None,

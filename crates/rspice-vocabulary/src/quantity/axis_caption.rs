@@ -17,6 +17,14 @@
 /// and the same plot printed say it alike.
 #[must_use]
 pub fn axis_caption(quantity: &str, unit: &str) -> String {
+    axis_caption_read_in(quantity, unit, unit)
+}
+
+/// [`axis_caption`] of an abscissa stored in `unit` whose values are written
+/// in `shown`. The stored unit says what they measure: "f" in hertz is a
+/// frequency when it is read in rad/s too.
+#[must_use]
+pub fn axis_caption_read_in(quantity: &str, unit: &str, shown: &str) -> String {
     let quantity = without_stated_unit(quantity.trim(), unit);
     let named = quantity.chars().count() > 1 && !names_a_generic_quantity(quantity);
     let name = match unit {
@@ -30,10 +38,10 @@ pub fn axis_caption(quantity: &str, unit: &str) -> String {
         _ if names_a_generic_quantity(quantity) => quantity.to_ascii_uppercase(),
         _ => quantity.to_owned(),
     };
-    match (name.is_empty(), unit.is_empty()) {
-        (true, _) => unit.to_owned(),
+    match (name.is_empty(), shown.is_empty()) {
+        (true, _) => shown.to_owned(),
         (false, true) => name,
-        (false, false) => format!("{name} \u{b7} {unit}"),
+        (false, false) => format!("{name} \u{b7} {shown}"),
     }
 }
 
@@ -109,7 +117,15 @@ fn names_an_offset(quantity: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::axis_caption;
+    use super::{axis_caption, axis_caption_read_in};
+
+    #[test]
+    fn a_frequency_read_in_radians_per_second_is_still_named_as_one() {
+        let caption = |quantity| axis_caption_read_in(quantity, "Hz", "rad/s");
+        assert_eq!(caption("f"), "FREQ \u{b7} rad/s");
+        assert_eq!(caption("Offset frequency"), "OFFSET \u{b7} rad/s");
+        assert_eq!(caption("bandwidth [Hz]"), "bandwidth \u{b7} rad/s");
+    }
 
     #[test]
     fn the_gutter_names_the_quantity_with_its_unit() {

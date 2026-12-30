@@ -12,7 +12,7 @@ mod preferences;
 mod standard_series;
 mod stated_unit;
 
-pub use axis_caption::axis_caption;
+pub use axis_caption::{axis_caption, axis_caption_read_in};
 pub use elapsed::format_elapsed;
 pub use engineering::{
     EngineeringPrecision, exact_engineering_value, format_engineering_display,
