@@ -27,7 +27,7 @@ pub mod execution;
 #[cfg(not(target_arch = "wasm32"))]
 mod finalize;
 mod printer_job;
-pub mod printer_service;
+mod printer_service;
 pub mod publish;
 pub mod render;
 #[cfg(test)]
