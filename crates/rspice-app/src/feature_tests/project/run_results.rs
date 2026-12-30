@@ -276,7 +276,7 @@ fn a_drawing_of_two_sheets_edited_and_run_is_saved_with_its_run() {
 /// new project. A copy whose file is not written leaves no results behind.
 #[test]
 fn a_project_with_a_run_is_copied_and_restored_with_the_run() {
-    use rspice_app_services::io::result_segments::{file_segments, keep_segments_and_write};
+    use rspice_app_services::io::result_segments::keep_segments_and_write;
     use rspice_app_services::workbench::lifecycle::project_checkpoint::{
         ProjectCheckpointReason, create, publish_recovery_copy,
     };
@@ -336,10 +336,7 @@ fn a_project_with_a_run_is_copied_and_restored_with_the_run() {
     let transaction = lifecycle.begin_save().expect("a save begins");
     let context =
         lifecycle.browser_operation_context(&file.workspace.project.id().to_string(), None);
-    let segments = file_segments(
-        &file.simulation_results,
-        &file.workspace.visualization_documents,
-    );
+    let segments = file.simulation_results.stored_segments();
     assert!(!segments.is_empty(), "the run keeps its results in files");
     StagedBrowserSave::new(transaction, context, file, true, "copy.rspiceproj")
         .expect("the browser's copy is made");

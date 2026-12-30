@@ -23,8 +23,6 @@ pub struct DocumentBarActions {
     pub open_properties: bool,
     /// The index of the page the reader picked.
     pub page: Option<usize>,
-    /// The reader asked for the document to be archived.
-    pub archive: bool,
 }
 
 /// What the bar is in front of: a dataset's quick view, or a project result
@@ -36,30 +34,18 @@ pub enum DocumentBarSource<'a> {
         /// Page titles in document order, and the page being shown.
         pages: &'a [String],
         page: usize,
-        /// Which results it reads and whether it holds them itself.
+        /// How the results it reads stand to the design.
         standing: DocumentStanding<'a>,
     },
 }
 
-/// How the results a saved document reads stand to the design, and whether
-/// it holds them itself: what its bar says of it beside its own commands.
+/// How the results a saved document reads stand to the design: what its bar
+/// says of it beside its own commands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DocumentStanding<'a> {
     /// What has changed since the run it shows was solved, in a sentence;
     /// `None` when nothing has.
     pub changed: Option<&'a str>,
-    pub archive: DocumentArchive<'a>,
-}
-
-/// Whether a saved document holds the samples of the runs it reads.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DocumentArchive<'a> {
-    /// It can take them in.
-    Available,
-    /// It holds them, and reads without the run history.
-    Archived,
-    /// It cannot, for the reason given.
-    Unavailable(&'a str),
 }
 
 /// A document bar whose strip would hold one view's tab, folded into the
@@ -114,11 +100,10 @@ fn document_actions(
             .accessible_label("Add a pane to this result document")
             .show(ui)
             .clicked();
-        ui.add_space(DOCUMENT_ACTION_GAP);
-        separator(ui);
-        ui.add_space(DOCUMENT_ACTION_GAP);
-        actions.archive = archive_control(ui, standing.archive);
         if let Some(changed) = standing.changed {
+            ui.add_space(DOCUMENT_ACTION_GAP);
+            separator(ui);
+            ui.add_space(DOCUMENT_ACTION_GAP);
             state_badge(
                 ui,
                 WorkbenchIcon::History,
@@ -256,33 +241,6 @@ pub fn document_bar(
     actions
 }
 
-/// Archive: embed the samples of the runs the document reads, so it reads
-/// without the run history; an archived document says so instead. True when
-/// the reader asked for it.
-fn archive_control(ui: &mut Ui, archive: DocumentArchive<'_>) -> bool {
-    match archive {
-        DocumentArchive::Available => bar_command(
-            ui,
-            "Archive",
-            Ok(
-                "Archive into document: embed the samples of the runs this document reads, \
-                so it reads without the run history.",
-            ),
-        ),
-        DocumentArchive::Archived => {
-            state_badge(
-                ui,
-                WorkbenchIcon::Save,
-                "Archived",
-                "This document holds its runs' samples and reads without the run history.",
-                Tokens::get(ui.ctx()).color.text_dim,
-            );
-            false
-        }
-        DocumentArchive::Unavailable(reason) => bar_command(ui, "Archive", Err(reason)),
-    }
-}
-
 /// A state of the document the bar names, not a command: its icon and
 /// words in `ink`, the state's own, on the bar's ground with no hover fill
 /// and nothing to press, and `meaning` as its tooltip.
@@ -317,20 +275,6 @@ fn state_badge(ui: &mut Ui, icon: WorkbenchIcon, label: &str, meaning: &str, ink
         );
     }
     response.on_hover_text(meaning);
-}
-
-/// A command of the document's bar: the kit's bordered button every text
-/// control on the Results bars is, pressed when `explained` is `Ok` with
-/// what it does, and greyed out, saying why on hover, when it is `Err`.
-/// True when pressed.
-fn bar_command(ui: &mut Ui, label: &str, explained: Result<&str, &str>) -> bool {
-    let (Ok(words) | Err(words)) = explained;
-    Button::new(label)
-        .enabled(explained.is_ok())
-        .show(ui)
-        .on_hover_text(words)
-        .on_disabled_hover_text(words)
-        .clicked()
 }
 
 pub fn viewer_tabs(

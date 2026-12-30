@@ -568,14 +568,12 @@ impl AppState {
         // them, and this process's store is gone by the next launch. Without them the session
         // is kept without its runs.
         #[cfg(not(target_arch = "wasm32"))]
-        let segments = rspice_app_services::io::result_segments::file_segments(
-            &self
-                .platform
-                .project_lifecycle
-                .result_cache
-                .capture(&self.model.simulation),
-            &self.model.workspace.content.visualization_documents,
-        );
+        let segments = self
+            .platform
+            .project_lifecycle
+            .result_cache
+            .capture(&self.model.simulation)
+            .stored_segments();
         #[cfg(not(target_arch = "wasm32"))]
         let results_kept = with_runs
             && rspice_app_services::io::result_segments::keep_session_segments(segments.clone())
@@ -605,15 +603,8 @@ impl AppState {
         // Safe mode stores the session it replaced, whose runs are not these.
         #[cfg(not(target_arch = "wasm32"))]
         if self.state_safe_mode_session_snapshot().is_none() {
-            let read = if results_kept {
-                segments
-            } else {
-                // A session kept without its runs reads only what its documents archived.
-                rspice_app_services::io::result_segments::file_segments(
-                    &Default::default(),
-                    &self.model.workspace.content.visualization_documents,
-                )
-            };
+            // A session kept without its runs reads none.
+            let read = if results_kept { segments } else { Vec::new() };
             rspice_app_services::io::result_segments::release_unread_session_segments(&read);
         }
     }

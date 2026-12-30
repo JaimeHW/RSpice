@@ -55,8 +55,8 @@ use rspice_vocabulary::product::{
 // compared) has none: checking a document costs in proportion to what it
 // holds.
 
-/// The typed cells of one embedded table. An embedded table (an archived or
-/// imported one) is held whole in memory, each cell many times its size in
+/// The typed cells of one embedded table. An embedded table (an imported
+/// one) is held whole in memory, each cell many times its size in
 /// the file (a two-byte number is a typed value of tens of bytes), so its
 /// cells are counted as the file is read.
 pub const MAX_SOURCE_CELLS_PER_DATASET: usize = 8_000_000;

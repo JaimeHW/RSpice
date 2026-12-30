@@ -108,10 +108,7 @@ fn the_clear_mark_empties_the_filter_and_leaves_the_reader_in_it() {
 #[test]
 fn only_a_strip_of_the_one_view_shown_folds_into_the_sheet_bar() {
     let pz = ResultViewer::PoleZero;
-    let standing = DocumentStanding {
-        changed: None,
-        archive: DocumentArchive::Available,
-    };
+    let standing = DocumentStanding { changed: None };
     assert_eq!(
         folded_document_bar(pz, &[pz], DocumentBarSource::QuickView),
         Some(FoldedDocumentBar { document: None })

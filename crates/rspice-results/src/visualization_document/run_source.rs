@@ -8,10 +8,6 @@
 //! ten-signal one, and following another run of the same plan moves each
 //! trace onto the signal of the same name there without reading either run's
 //! list of signals. A trace whose run has no signal by its name draws nothing.
-//!
-//! An archive is the run's own record in the host's encoding, embedded so a
-//! shared document stands alone and the host can restore the exact run,
-//! digest and all.
 
 use std::sync::OnceLock;
 
@@ -136,91 +132,6 @@ impl RunSourceAnalysis {
     #[must_use]
     pub const fn analysis_type(&self) -> AnalysisType {
         self.analysis_type
-    }
-}
-
-/// A referenced run's own record, embedded so the document stands alone.
-///
-/// The record is in the encoding the host names; the document carries it
-/// without reading it. The host restores the run from it only when the
-/// restored run's content digest is the one the document is bound to.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RunArchive {
-    #[serde(deserialize_with = "deserialize_key_string")]
-    encoding: String,
-    record: String,
-    /// The results stores the record reads its samples from, by digest: a stored run's record
-    /// holds no samples, and the document keeps these with it.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    segments: Vec<String>,
-}
-
-impl RunArchive {
-    /// The record of a run, in `encoding`, that reads its samples from the results stores
-    /// `segments` names by digest.
-    pub fn new(
-        encoding: impl Into<String>,
-        record: impl Into<String>,
-        segments: Vec<String>,
-    ) -> Result<Self, VisualizationError> {
-        let archive = Self {
-            encoding: encoding.into(),
-            record: record.into(),
-            segments,
-        };
-        archive.validate()?;
-        Ok(archive)
-    }
-
-    /// The digests of the results stores the record reads.
-    #[must_use]
-    pub fn segments(&self) -> &[String] {
-        &self.segments
-    }
-
-    #[must_use]
-    pub fn encoding(&self) -> &str {
-        &self.encoding
-    }
-
-    #[must_use]
-    pub fn record(&self) -> &str {
-        &self.record
-    }
-
-    fn validate(&self) -> Result<(), VisualizationError> {
-        validate_key("run-archive.encoding", &self.encoding)?;
-        if self.record.is_empty() {
-            return Err(VisualizationError::InvalidValue {
-                field: "run-archive.record",
-                message: "an archived run holds its record".to_owned(),
-            });
-        }
-        let digest = |hex: &String| {
-            hex.len() == 64
-                && hex
-                    .bytes()
-                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-        };
-        if !self.segments.iter().all(digest) {
-            return Err(VisualizationError::InvalidValue {
-                field: "run-archive.segments",
-                message: "an archived run names each results store by its 64-digit digest"
-                    .to_owned(),
-            });
-        }
-        Ok(())
-    }
-}
-
-impl fmt::Debug for RunArchive {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("RunArchive")
-            .field("encoding", &self.encoding)
-            .field("record_bytes", &self.record.len())
-            .field("segments", &self.segments)
-            .finish()
     }
 }
 
@@ -388,8 +299,6 @@ pub struct RunSource {
     #[serde(deserialize_with = "deserialize_label_string")]
     run_label: String,
     analyses: SourceAnalyses,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    archive: Option<RunArchive>,
 }
 
 /// The analyses a document reads of a run, in the run's order, each found by
@@ -446,21 +355,14 @@ impl RunSource {
         &self.run_label
     }
 
-    /// Leaves the other analyses out, and the samples kept from the run.
+    /// Leaves the other analyses out.
     pub(super) fn keep_analyses(&mut self, kept: &HashSet<AnalysisInstanceId>) {
         self.analyses.retain(|analysis| kept.contains(&analysis.id));
-        self.archive = None;
     }
 
     #[must_use]
     pub fn analyses(&self) -> &[RunSourceAnalysis] {
         &self.analyses.list
-    }
-
-    /// The run's own record, when the document embeds it.
-    #[must_use]
-    pub const fn archive(&self) -> Option<&RunArchive> {
-        self.archive.as_ref()
     }
 
     #[must_use]
@@ -486,21 +388,12 @@ impl RunSource {
                 });
             }
         }
-        if let Some(archive) = &self.archive {
-            archive.validate()?;
-        }
         Ok(())
     }
 
     /// Add one analysis this run source does not read yet; reading it again
     /// is accepted only when it lists the same signals.
     pub(super) fn merge(&mut self, projection: Self) -> Result<(), VisualizationError> {
-        if projection.archive.is_some() {
-            return Err(VisualizationError::InvalidValue {
-                field: "visualization-document.datasets",
-                message: "an analysis projection carries no embedded samples".to_owned(),
-            });
-        }
         for analysis in projection.analyses.list {
             match self.analysis(analysis.id) {
                 Some(existing) if *existing == analysis => {}
@@ -515,18 +408,6 @@ impl RunSource {
             }
         }
         self.validate()
-    }
-
-    pub(super) fn set_archive(&mut self, archive: RunArchive) -> Result<(), VisualizationError> {
-        archive.validate()?;
-        if self.archive.is_some() {
-            return Err(VisualizationError::InvalidValue {
-                field: "run-source.archive",
-                message: "the document already holds this run's samples".to_owned(),
-            });
-        }
-        self.archive = Some(archive);
-        Ok(())
     }
 
     /// Whether a trace's exact predicates name one series: an analysis this
@@ -600,7 +481,6 @@ impl SourceDataset {
             run: Some(RunSource {
                 run_label: run_label.into(),
                 analyses: SourceAnalyses::new(analyses),
-                archive: None,
             }),
         };
         dataset.validate()?;
@@ -611,16 +491,6 @@ impl SourceDataset {
     #[must_use]
     pub const fn run_source(&self) -> Option<&RunSource> {
         self.run.as_ref()
-    }
-
-    /// Whether the document holds every sample of this dataset: an embedded
-    /// table, or a run reference with its run archived.
-    #[must_use]
-    pub const fn is_self_contained(&self) -> bool {
-        match &self.run {
-            Some(run) => run.archive.is_some(),
-            None => true,
-        }
     }
 }
 
@@ -689,21 +559,4 @@ pub(super) fn run_signal_predicates_of(
             value: TypedValue::Text(analysis.to_owned()),
         },
     ]
-}
-
-impl VisualizationDocument {
-    /// The digests of the results stores its archived runs read.
-    pub fn archived_segments(&self) -> impl Iterator<Item = &str> {
-        self.datasets
-            .iter()
-            .filter_map(|dataset| dataset.run.as_ref()?.archive.as_ref())
-            .flat_map(|archive| archive.segments.iter().map(String::as_str))
-    }
-
-    /// Whether the document holds every sample it shows, so it reads with no
-    /// run store.
-    #[must_use]
-    pub fn is_archived(&self) -> bool {
-        self.datasets.iter().all(SourceDataset::is_self_contained)
-    }
 }

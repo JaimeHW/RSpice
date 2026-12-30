@@ -27,7 +27,7 @@ mod checks;
 #[cfg(any(unix, windows))]
 pub use checks::check;
 pub use checks::{
-    UncheckedSegment, awaiting_check, check_progress, checking, defer_check, file_being_checked,
+    UncheckedSegment, awaiting_check, check_progress, checking, defer_check,
     never_wait_for_checks_here, opening_unchecked, set_check_waker, take_unchecked_segments,
 };
 mod pending_sources;
@@ -38,8 +38,6 @@ pub use references::{ColumnReference, EventsReference, LeadReference, writing_re
 mod segments;
 #[cfg(not(any(unix, windows)))]
 pub use segments::open_segments;
-#[cfg(any(unix, windows))]
-pub use segments::pin_segment;
 pub use segments::{
     MissingSegment, Segment, SegmentColumn, SegmentEvents, keep_segments_in, kept_segment,
     reading_scope, reading_segments_from,

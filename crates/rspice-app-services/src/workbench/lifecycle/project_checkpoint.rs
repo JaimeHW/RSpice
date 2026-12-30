@@ -754,10 +754,7 @@ fn write_checkpoint(
     serialized: &str,
     project: &ProjectSnapshot,
 ) -> Result<ProjectCheckpointSummary, String> {
-    let segments = crate::io::result_segments::file_segments(
-        &project.file.simulation_results,
-        &project.file.workspace.visualization_documents,
-    );
+    let segments = project.file.simulation_results.stored_segments();
     let (kept, held) = results::keep(directory, segments)?;
     manifest.results = kept;
     let written = publish_native(directory, &manifest, serialized.as_bytes());
@@ -935,10 +932,7 @@ pub fn publish_recovery_copy(
     }
     // The copy reads its results from beside it, as a saved project does.
     crate::io::result_segments::keep_segments_and_write(
-        crate::io::result_segments::file_segments(
-            &project.file.simulation_results,
-            &project.file.workspace.visualization_documents,
-        ),
+        project.file.simulation_results.stored_segments(),
         destination,
         |error| error,
         || {

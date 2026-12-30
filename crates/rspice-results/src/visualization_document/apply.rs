@@ -659,19 +659,6 @@ impl VisualizationDocument {
             }
             DocumentEdit::AttachDataset(dataset) => self.attach_dataset(dataset),
             DocumentEdit::MergeDatasetProjection(dataset) => self.merge_dataset_projection(dataset),
-            DocumentEdit::ArchiveDataset { binding, archive } => {
-                self.dataset_for_binding(binding)?;
-                self.datasets
-                    .edit()
-                    .iter_mut()
-                    .find(|dataset| dataset.binding == binding)
-                    .and_then(|dataset| dataset.run.as_mut())
-                    .ok_or_else(|| VisualizationError::InvalidValue {
-                        field: "run-source.archive",
-                        message: "only a dataset that references its run is archived".to_owned(),
-                    })?
-                    .set_archive(archive)
-            }
             DocumentEdit::RepointDataset {
                 previous,
                 next,

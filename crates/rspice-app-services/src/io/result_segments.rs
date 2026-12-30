@@ -10,13 +10,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use rspice_formats::project_results::{ProjectSimulationResults, StoredSegment, segment_folder};
+use rspice_formats::project_results::{StoredSegment, segment_folder};
 use rspice_results::store_reader::{
     PlaceError, PlaceWays, SegmentDigest, StoreReader, UncheckedSegment, awaiting_check,
-    defer_check, kept_segment, kept_segment_name, parse_digest, place_segment,
-    remove_unkept_segments, segment_verified,
+    defer_check, kept_segment_name, place_segment, remove_unkept_segments, segment_verified,
 };
-use rspice_results::visualization_document::VisualizationDocument;
 
 /// The segments a save must still put in its folder before it writes its file.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -32,31 +30,6 @@ impl SegmentsToKeep {
     pub fn is_empty(&self) -> bool {
         self.segments.is_empty()
     }
-}
-
-/// Each segment a file holding `results` and `documents` reads, once: its runs', and those of
-/// the runs its documents archived, which outlive the runs' leaving the history.
-pub fn file_segments(
-    results: &ProjectSimulationResults,
-    documents: &[VisualizationDocument],
-) -> Vec<StoredSegment> {
-    let mut segments = results.stored_segments();
-    for hex in documents
-        .iter()
-        .flat_map(VisualizationDocument::archived_segments)
-    {
-        let Ok(digest) = parse_digest(hex) else {
-            continue;
-        };
-        if segments.iter().all(|segment| segment.digest != digest) {
-            // A file still being checked is copied as it is: the save never waits for its check.
-            let source = kept_segment(digest)
-                .map(|segment| segment.path().to_path_buf())
-                .or_else(|| rspice_results::store_reader::file_being_checked(digest.0));
-            segments.push(StoredSegment { digest, source });
-        }
-    }
-    segments
 }
 
 /// What saving a file that reads `segments` to `file` has to keep that its folder does not

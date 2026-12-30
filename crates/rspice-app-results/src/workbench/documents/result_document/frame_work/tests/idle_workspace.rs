@@ -6,7 +6,7 @@ use rspice_results::waveform::column_work::ColumnWork;
 use rspice_ui_kit::raster::HeadlessContext as _;
 
 use super::super::super::{
-    ResultsTestHost, create_document, document_standing_facts, persistent_document,
+    ResultsTestHost, create_document, document_changed, persistent_document,
 };
 use super::super::{DatasetWalk, WorkCounts};
 use crate::product::{AnalysisInstanceId, ObjectRevision, ResultDocumentId, SimulationPlanId};
@@ -81,7 +81,7 @@ fn ask(state: &mut ResultsTestHost, document_id: ResultDocumentId) {
         !matches!(binding, persistent_document::LatestBinding::Missing(_)),
         "the document is kept"
     );
-    let _ = document_standing_facts(state.results_reads());
+    let _ = document_changed(state.results_reads());
 }
 
 #[test]
@@ -251,7 +251,7 @@ fn workspace_frame(
                     &mut run_details,
                 );
                 let _ = compare_availability(state.results_reads());
-                let _ = document_standing_facts(state.results_reads());
+                let _ = document_changed(state.results_reads());
                 persistent_document::show(
                     &mut child(ui, sheet),
                     &mut state.results_parts(),

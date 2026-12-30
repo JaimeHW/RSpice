@@ -59,14 +59,12 @@ impl AppState {
     #[cfg(not(target_arch = "wasm32"))]
     fn keep_restored_results(&self) {
         rspice_app_services::io::result_segments::stored_session_reads(
-            &rspice_app_services::io::result_segments::file_segments(
-                &self
-                    .platform
-                    .project_lifecycle
-                    .result_cache
-                    .capture(&self.model.simulation),
-                &self.model.workspace.content.visualization_documents,
-            ),
+            &self
+                .platform
+                .project_lifecycle
+                .result_cache
+                .capture(&self.model.simulation)
+                .stored_segments(),
         );
     }
 

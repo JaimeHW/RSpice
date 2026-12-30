@@ -194,15 +194,6 @@ pub(super) fn check_progress_in(scope: Option<&[PathBuf]>, digest: Digest) -> Op
         .map(Awaiting::progress)
 }
 
-/// The file of digest `digest` waiting for or under its check, if one is: where a save copies
-/// the segment from while the check runs, without reading it first.
-pub fn file_being_checked(digest: [u8; 32]) -> Option<PathBuf> {
-    awaiting()
-        .values()
-        .find(|held| held.segment.digest.0 == digest)
-        .map(|held| held.segment.path.clone())
-}
-
 /// How far the check of a file of digest `digest` got, as work done of work known; `None` when
 /// no file of it is waiting for one.
 pub fn check_progress(digest: [u8; 32]) -> Option<(u64, u64)> {

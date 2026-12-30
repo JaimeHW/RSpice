@@ -22,14 +22,8 @@ use rspice_app_workbench::workbench::app::dialogs::confirmation_state::{
 impl AppState {
     /// Closing was asked for: whether it waits while the session's results go into its folder.
     pub(crate) fn hold_close_for_session_results(&mut self) -> bool {
-        let segments = result_segments::file_segments(
-            &self
-                .platform
-                .project_lifecycle
-                .result_cache
-                .capture(&self.model.simulation),
-            &self.model.workspace.content.visualization_documents,
-        );
+        let results = &self.platform.project_lifecycle.result_cache;
+        let segments = results.capture(&self.model.simulation).stored_segments();
         let held = result_segments::place_session_segments_for_close(segments)
             != SessionResultsAtClose::Kept;
         self.shell.closing_for_session_results |= held;

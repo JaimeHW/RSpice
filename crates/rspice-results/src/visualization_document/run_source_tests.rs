@@ -1,7 +1,6 @@
 //! A document that references its runs: it names each run and the signals
 //! its traces draw, and holds neither the run's samples nor its list of
-//! signals; it re-points at another run by signal name, and embeds a run only
-//! when archived.
+//! signals; it re-points at another run by signal name.
 
 use super::*;
 use crate::analysis_type::AnalysisType;
@@ -60,7 +59,6 @@ fn a_run_reference_plots_the_signals_it_is_given_and_saves_without_its_run() {
     assert_eq!(first.binding, source);
     assert_eq!(first.source_signal(), Some("V(n0)"));
     assert_eq!(first.source_analysis(), Some(analysis));
-    assert!(!document.is_archived());
 
     let json = serde_json::to_string(&document).unwrap();
     assert!(
@@ -204,46 +202,6 @@ fn repointing_moves_every_pane_and_trace_onto_the_same_signals_of_another_run() 
             .iter()
             .all(|predicate| predicate.column != "trace-index"),
         "a trace names its signal, not the place one run lists it at"
-    );
-}
-
-#[test]
-fn an_archive_embeds_the_run_once_names_its_stores_and_reads_back() {
-    let (mut document, source, _) = referencing_document();
-    let store = "0123456789abcdef".repeat(4);
-    let archive = || DocumentEdit::ArchiveDataset {
-        binding: source,
-        archive: RunArchive::new("test-run", "{\"run\":1}", vec![store.clone()]).unwrap(),
-    };
-    assert!(
-        RunArchive::new("test-run", "{}", vec!["0123".to_owned()])
-            .unwrap_err()
-            .to_string()
-            .contains("64-digit digest")
-    );
-    document
-        .transact(document.revision(), vec![archive()])
-        .unwrap();
-    assert!(document.is_archived());
-    assert!(
-        document
-            .transact(document.revision(), vec![archive()])
-            .unwrap_err()
-            .to_string()
-            .contains("already holds")
-    );
-    let reopened: VisualizationDocument =
-        serde_json::from_str(&serde_json::to_string(&document).unwrap()).unwrap();
-    let archived = reopened.datasets()[0]
-        .run_source()
-        .unwrap()
-        .archive()
-        .unwrap();
-    assert_eq!(archived.record(), "{\"run\":1}");
-    assert_eq!(archived.segments(), std::slice::from_ref(&store));
-    assert_eq!(
-        reopened.archived_segments().collect::<Vec<_>>(),
-        [store.as_str()]
     );
 }
 

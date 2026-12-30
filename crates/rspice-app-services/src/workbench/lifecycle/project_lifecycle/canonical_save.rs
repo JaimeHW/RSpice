@@ -127,7 +127,12 @@ impl CanonicalSave {
             binding: published.binding,
             comparison: published.registry,
             checkpoint_error,
-            had_segments: !file_segments(&self.previous.file).is_empty(),
+            had_segments: !self
+                .previous
+                .file
+                .simulation_results
+                .stored_segments()
+                .is_empty(),
             refused_runs: published.refused_runs,
         }))
     }
@@ -162,7 +167,7 @@ impl PublishedSave {
         // Never collect a segment from underneath a newer edit or before
         // its old checkpoint has been made durable.
         if !newer && self.had_segments && self.checkpoint_error.is_none() {
-            let mut read = file_segments(&self.saved.file);
+            let mut read = self.saved.file.simulation_results.stored_segments();
             read.extend(kept_runs::deleted_segments(state.lifecycle_view().model));
             crate::io::result_segments::release_unread_segments(
                 &read,

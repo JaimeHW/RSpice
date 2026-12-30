@@ -170,8 +170,10 @@ pub fn show(
         .iter()
         .position(|candidate| candidate.page.id == selected_page_id)
         .unwrap_or_default();
-    let facts = super::document_standing_facts(state.results_reads());
-    let standing = super::document_standing(&facts);
+    let changed = super::document_changed(state.results_reads());
+    let standing = super::chrome::bars::DocumentStanding {
+        changed: changed.as_deref(),
+    };
     // The docbar folds into the sheet bar only over a sheet that draws one.
     let (picked, folded) = super::show_persistent_docbar(
         ui,
@@ -379,12 +381,10 @@ fn compatible_active_viewer(state: ResultsReads<'_>, pane: &Pane) -> Option<Resu
         .filter(|viewer| super::viewer_is_available(state, *viewer))
 }
 
-/// Open `document_id` onto its selected page and pane. An archived run the
-/// history no longer holds is restored first. A pane whose run is gone or
-/// changed still opens: the document then names the problem and offers a
-/// re-point, and the pane draws no run in its place.
+/// Open `document_id` onto its selected page and pane. A pane whose run is
+/// gone or changed still opens: the document then names the problem and
+/// offers a re-point, and the pane draws no run in its place.
 pub(super) fn activate(state: &mut ResultsParts<'_>, document_id: ResultDocumentId) -> bool {
-    sources::restore_archived_runs(state, document_id);
     let Some(document) = state
         .model
         .workspace

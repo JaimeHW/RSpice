@@ -5,8 +5,8 @@
 use std::collections::HashSet;
 
 /// The project a file names (its id) and every segment it reads: the `segment` a stored window or
-/// event history names, and the `segments` an archived run lists. Other digests a file spells,
-/// a snapshot's or a revision's, name no segment. `None` for bytes that are not a project file.
+/// event history names. Other digests a file spells, a snapshot's or a revision's, name no
+/// segment. `None` for bytes that are not a project file.
 pub fn segments_named_in(bytes: &[u8]) -> Option<(String, HashSet<[u8; 32]>)> {
     use serde_json::Value;
 
@@ -27,18 +27,10 @@ pub fn segments_named_in(bytes: &[u8]) -> Option<(String, HashSet<[u8; 32]>)> {
             Value::Array(values) => pending.extend(values),
             Value::Object(fields) => {
                 for (key, field) in fields {
-                    match (key.as_str(), field) {
-                        ("segment", _) => add(field),
-                        ("segments", Value::Array(listed)) => {
-                            for item in listed {
-                                if item.is_string() {
-                                    add(item);
-                                } else {
-                                    pending.push(item);
-                                }
-                            }
-                        }
-                        _ => pending.push(field),
+                    if key == "segment" {
+                        add(field);
+                    } else {
+                        pending.push(field);
                     }
                 }
             }
@@ -67,7 +59,7 @@ mod tests {
     use super::*;
 
     const RUN: &str = "11111111111111111111111111111111111111111111111111111111111111aa";
-    const ARCHIVED: &str = "22222222222222222222222222222222222222222222222222222222222222bb";
+    const EVENTS: &str = "22222222222222222222222222222222222222222222222222222222222222bb";
     const SNAPSHOT: &str = "33333333333333333333333333333333333333333333333333333333333333cc";
 
     fn file(project: &str) -> Vec<u8> {
@@ -76,8 +68,7 @@ mod tests {
             "snapshot_digest": SNAPSHOT,
             "simulation_results": {"runs": [{"analyses": [{"waveforms": [
                 {"x": {"segment": RUN, "column": 0}, "y": {"segment": RUN, "column": 1}}
-            ]}]}]},
-            "documents": [{"archived": {"segments": [ARCHIVED]}}],
+            ], "events": {"segment": EVENTS}}]}]},
         })
         .to_string()
         .into_bytes()
@@ -88,10 +79,10 @@ mod tests {
     }
 
     #[test]
-    fn a_file_names_the_segments_its_runs_and_archives_read_and_no_other_digest() {
+    fn a_file_names_the_segments_its_runs_read_and_no_other_digest() {
         let (project, named) = segments_named_in(&file("p-1")).unwrap();
         assert_eq!(project, "p-1");
-        assert_eq!(named, HashSet::from([digest(RUN), digest(ARCHIVED)]));
+        assert_eq!(named, HashSet::from([digest(RUN), digest(EVENTS)]));
     }
 
     #[test]
@@ -102,7 +93,7 @@ mod tests {
         let files = [mine.as_slice(), theirs.as_slice(), unreadable.as_slice()];
         assert_eq!(
             segments_of_project("p-1", files),
-            HashSet::from([digest(RUN), digest(ARCHIVED)])
+            HashSet::from([digest(RUN), digest(EVENTS)])
         );
         assert!(segments_of_project("p-3", files).is_empty());
     }

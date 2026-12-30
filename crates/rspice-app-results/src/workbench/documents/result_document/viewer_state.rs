@@ -558,25 +558,6 @@ impl ResultsState {
         self.retained_history_revision = Some(revision);
     }
 
-    /// Why the archived run behind `binding` could not be restored, if it
-    /// already could not.
-    pub(crate) fn archive_restore_failure(
-        &self,
-        binding: crate::product::DatasetBinding,
-    ) -> Option<&str> {
-        self.archive_restore_failures
-            .get(&binding)
-            .map(String::as_str)
-    }
-
-    pub(crate) fn record_archive_restore_failure(
-        &mut self,
-        binding: crate::product::DatasetBinding,
-        reason: String,
-    ) {
-        self.archive_restore_failures.insert(binding, reason);
-    }
-
     /// Restore a strip addressed by the current run's transient ordinal.
     /// Command/search integrations may still produce an ordinal, but the
     /// retained presentation state is removed by its stable identity.

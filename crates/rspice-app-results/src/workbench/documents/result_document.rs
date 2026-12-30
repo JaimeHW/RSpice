@@ -2006,10 +2006,6 @@ pub struct ResultsState {
     retained_history_revision: Option<crate::state::RunHistoryRevision>,
     /// What each document on Latest was last followed from. Transient.
     latest_followed: persistent_document::latest::LatestFollowed,
-    /// Why an archived run could not be brought back from the document that
-    /// holds it, keyed by the exact binding. Decoding an archive reads the
-    /// whole run, so a refusal is not re-attempted every frame. Transient.
-    archive_restore_failures: std::collections::HashMap<crate::product::DatasetBinding, String>,
     network_matrix: network_matrix::NetworkMatrixState,
     /// Exact retained history and display version behind waveform caches.
     wave_cache_source: Option<(crate::state::RunHistoryRevision, u64)>,
@@ -3077,58 +3073,15 @@ pub(super) fn apply_document_actions(
     } else if actions.open_properties {
         document_edit::open_properties(state);
     }
-    if actions.archive
-        && let Some(document) = shown_saved_document(state.results_reads())
-        && let Err(error) = persistent_document::sources::archive_document(state, document)
-    {
-        state.workbench.prompt_warning(error);
-    }
 }
 
-/// What the bar of the saved document in front says of it, for
-/// [`document_standing`] to name.
-pub(super) struct DocumentStandingFacts {
-    /// What has changed since the run it reads was solved.
-    changed: Option<String>,
-    /// Whether it can hold its runs' samples; `None` with no document shown.
-    archive: Option<persistent_document::sources::ArchiveAvailability>,
-}
-
-pub(super) fn document_standing_facts(state: ResultsReads<'_>) -> DocumentStandingFacts {
-    let shown = shown_saved_document(state);
-    let document = shown.and_then(|document| {
-        state
-            .model
-            .workspace
-            .content
-            .visualization_document(document)
-    });
-    DocumentStandingFacts {
-        changed: document
-            .and_then(|document| persistent_document::latest::changed_since_read(state, document)),
-        archive: shown
-            .map(|document| persistent_document::sources::archive_availability(state, document)),
-    }
-}
-
-/// The standing [`document_standing_facts`] read, as the document's bar
-/// takes it.
-pub(super) fn document_standing(
-    facts: &DocumentStandingFacts,
-) -> chrome::bars::DocumentStanding<'_> {
-    use chrome::bars::DocumentArchive;
-    use persistent_document::sources::ArchiveAvailability;
-    chrome::bars::DocumentStanding {
-        changed: facts.changed.as_deref(),
-        archive: match &facts.archive {
-            Some(ArchiveAvailability::Available) => DocumentArchive::Available,
-            Some(ArchiveAvailability::Archived) => DocumentArchive::Archived,
-            Some(ArchiveAvailability::Unavailable(reason)) => {
-                DocumentArchive::Unavailable(reason.as_str())
-            }
-            None => DocumentArchive::Unavailable("Show a saved result document."),
-        },
-    }
+/// What has changed since the run the saved document in front reads was
+/// solved, for the document's bar to say; `None` when nothing has, and with
+/// no saved document in front.
+pub(super) fn document_changed(state: ResultsReads<'_>) -> Option<String> {
+    let content = &state.model.workspace.content;
+    let document = content.visualization_document(shown_saved_document(state)?)?;
+    persistent_document::latest::changed_since_read(state, document)
 }
 
 /// The saved result document Results shows, if its tab is in front.

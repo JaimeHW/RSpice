@@ -105,11 +105,6 @@ pub enum DocumentEdit {
     /// run. Projections may share a run-level [`DatasetBinding`], but their
     /// rows remain disjoint through the stable `analysis-id` coordinate.
     MergeDatasetProjection(SourceDataset),
-    /// Embed the referenced run's own record so the document stands alone.
-    ArchiveDataset {
-        binding: DatasetBinding,
-        archive: RunArchive,
-    },
     /// Read another retained run with the same signals in place of one the
     /// document references, mapping each analysis the document reads onto
     /// one of the new run's.

@@ -405,11 +405,7 @@ fn results_beside_file(view: &LifecycleView<'_>) -> bool {
         .project_lifecycle
         .result_cache
         .capture(&view.model.simulation);
-    let segments = crate::io::result_segments::file_segments(
-        &results,
-        &view.model.workspace.content.visualization_documents,
-    );
-    crate::io::result_segments::segments_to_keep(segments, &path).is_empty()
+    crate::io::result_segments::segments_to_keep(results.stored_segments(), &path).is_empty()
 }
 
 /// Whether the document in front holds anything a save would keep, as held
@@ -1198,7 +1194,7 @@ pub fn save_native(
                 folders,
             );
         }
-        let mut read = file_segments(&published.candidate);
+        let mut read = published.candidate.simulation_results.stored_segments();
         read.extend(kept_runs::deleted_segments(state.lifecycle_parts().model));
         let candidate = ProjectSnapshot {
             file: published.candidate,
@@ -1347,17 +1343,6 @@ fn rebase_copied_library_references(
     }
 }
 
-/// Each segment `file` reads: its runs', and those its result documents archived.
-#[cfg(not(target_arch = "wasm32"))]
-fn file_segments(
-    file: &rspice_project::ProjectFile,
-) -> Vec<rspice_formats::project_results::StoredSegment> {
-    crate::io::result_segments::file_segments(
-        &file.simulation_results,
-        &file.workspace.visualization_documents,
-    )
-}
-
 /// Keep every segment `file` reads beside the project file at `path`, on this thread. A save
 /// started from the application has already placed them off the interface's thread, and this
 /// finds them there.
@@ -1366,7 +1351,7 @@ fn keep_result_segments(
     file: &rspice_project::ProjectFile,
     path: &Path,
 ) -> Result<(), ProjectLifecycleError> {
-    crate::io::result_segments::keep_segments_now(file_segments(file), path)
+    crate::io::result_segments::keep_segments_now(file.simulation_results.stored_segments(), path)
         .map_err(results_not_kept)
 }
 
@@ -1439,11 +1424,7 @@ pub fn begin_results_save(
         .project_lifecycle
         .result_cache
         .capture(&state.model.simulation);
-    let segments = crate::io::result_segments::file_segments(
-        &results,
-        &state.model.workspace.content.visualization_documents,
-    );
-    let plan = crate::io::result_segments::segments_to_keep(segments, path);
+    let plan = crate::io::result_segments::segments_to_keep(results.stored_segments(), path);
     if plan.is_empty() {
         return Ok(None);
     }
@@ -1583,7 +1564,7 @@ pub fn save_project_copy_native(
             .project_sources
             .rebase_files(folders.0.as_deref(), folders.1.as_deref());
         crate::io::result_segments::keep_segments_and_write(
-            file_segments(&copy.file),
+            copy.file.simulation_results.stored_segments(),
             path,
             results_not_kept,
             || destination.publish(&persistence::NativeStorage, copy.file),
@@ -1921,23 +1902,13 @@ pub fn complete_browser_save(
             handle_id,
             binding: completion.binding,
         };
-        // The segments the file reads: its runs', and those its result documents archived.
-        let archived = candidate
-            .file
-            .workspace
-            .visualization_documents
-            .iter()
-            .flat_map(
-                rspice_results::visualization_document::VisualizationDocument::archived_segments,
-            )
-            .filter_map(|hex| rspice_results::store_reader::parse_digest(hex).ok());
+        // The segments the file's runs read.
         let read: Vec<_> = candidate
             .file
             .simulation_results
             .stored_segments()
             .into_iter()
             .map(|segment| segment.digest)
-            .chain(archived)
             .collect();
         let project_id = candidate.file.workspace.project.id().to_string();
         finish_successful_save(state, candidate, binding);
