@@ -762,6 +762,60 @@ fn undo_names_the_symbol_step_over_an_older_project_step() {
     );
 }
 
+/// Undo on the sheet takes a pin's move and the wires that went with it
+/// together or not at all: with a shape drawn on the symbol since, it says
+/// which edit is undone first and leaves the wires on their pin. Once that
+/// one is undone, it takes both back.
+#[test]
+fn undo_on_the_sheet_never_takes_the_wires_without_their_pin() {
+    use rspice_app_workbench::workbench::framework::command_registry::CommandAvailability;
+
+    let mut fixture = InPlace::new();
+    fixture.wire_pin_a();
+    let entered = fixture.enter();
+    fixture.drag(Point::new(60, 70), Point::new(60, 100));
+    click_at(&mut fixture.replay, canvas_centre(&entered));
+    fixture.replay.key(egui::Key::R, egui::Modifiers::NONE);
+    fixture.drag(Point::new(160, 120), Point::new(200, 140));
+    fixture
+        .replay
+        .app
+        .state
+        .open_workspace_view(fixture.parent.clone());
+    fixture.replay.frames(vec![]);
+
+    let CommandAvailability::Disabled(why) = fixture.replay.app.command_availability(ids::UNDO)
+    else {
+        panic!("Undo is greyed");
+    };
+    assert!(
+        why.contains("the symbol of amp, which was edited since"),
+        "{why}"
+    );
+    fixture.replay.app.execute_command_key(ids::UNDO);
+    fixture.replay.frames(vec![]);
+    assert_eq!(fixture.pin_a(), Some(Point::new(-40, 20)));
+    assert_eq!(fixture.wire_end(), Point::new(60, 100));
+
+    fixture
+        .replay
+        .app
+        .state
+        .open_workspace_view(fixture.symbol.clone());
+    fixture.replay.frames(vec![]);
+    fixture.replay.app.execute_command_key(ids::UNDO);
+    fixture
+        .replay
+        .app
+        .state
+        .open_workspace_view(fixture.parent.clone());
+    fixture.replay.frames(vec![]);
+    fixture.replay.app.execute_command_key(ids::UNDO);
+    fixture.replay.frames(vec![]);
+    assert_eq!(fixture.pin_a(), Some(Point::new(-40, -10)));
+    assert_eq!(fixture.wire_end(), Point::new(60, 70));
+}
+
 /// An instance whose cell has a symbol and no schematic master opens Descend
 /// with options too, its symbol in place the one way in, stated rather than
 /// offered as a choice of one; the form commits to the in-place edit.

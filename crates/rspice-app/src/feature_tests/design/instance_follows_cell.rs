@@ -14,7 +14,7 @@ use rspice_app_state::state::{
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_design_model::symbol_pin::SymbolPinSide;
 
-const STEP: &str = "update instances to the cell's pins";
+const STEP: &str = rspice_design::schematic::history::INSTANCES_UPDATED;
 
 /// Declare `ports` on the schematic in front, as Place pins does.
 fn declare(user: &mut User, ports: &[(&str, PortDirection)]) {
@@ -514,6 +514,101 @@ fn deleting_a_drawn_symbol_carries_the_wires_and_undoes_as_one_step() {
         .expect("the deletion is the next step");
     user.settle();
     assert_eq!(drawn_pins(&user, x1), generated);
+}
+
+/// The wires of the drawing at `key` as the project holds it.
+fn wires_of(user: &User, key: &str) -> Vec<Vec<Point>> {
+    user.app.state.model.workspace.content.schematic_buffers[key]
+        .document()
+        .wires
+        .iter()
+        .map(|wire| wire.points.clone())
+        .collect()
+}
+
+/// A new symbol for a cell two drawings place, neither of them in front, is
+/// one step: one Undo puts the symbol and the wires of both drawings back,
+/// and one Redo brings all of it again. With one of the drawings edited
+/// since, Undo names it and that edit, and takes nothing.
+#[test]
+fn a_symbol_change_undoes_on_every_drawing_it_reached() {
+    use rspice_app_workbench::workbench::framework::command_registry::{CommandAvailability, ids};
+
+    let (mut user, top, amp, _) = placed_amp();
+    let mut cell = Cell::new("bench");
+    cell.add_view(View::new("schematic", ViewType::Schematic));
+    user.app
+        .state
+        .model
+        .library_manager
+        .get_library_mut(&top.library)
+        .expect("the project library")
+        .add_cell(cell);
+    let bench = CellViewRef::new(&top.library, "bench", "schematic");
+    user.app
+        .state
+        .model
+        .workspace
+        .insert_schematic_editor(bench.key(), SchematicState::default());
+    user.app.state.open_workspace_view(bench.clone());
+    user.settle();
+    place_wired_amp(&mut user, Point::new(200, 100));
+    user.settle();
+    user.app.state.open_workspace_view(amp.clone());
+    user.settle();
+    let drawn = |user: &User| {
+        let symbol = CellViewRef::new(&amp.library, &amp.cell, "symbol");
+        (
+            user.app
+                .state
+                .model
+                .load_symbol_document(&symbol)
+                .expect("the symbol"),
+            wires_of(user, &top.key()),
+            wires_of(user, &bench.key()),
+        )
+    };
+    let before = drawn(&user);
+
+    draw_by_hand(
+        &mut user,
+        &CellViewRef::new(&amp.library, &amp.cell, "symbol"),
+    );
+    user.settle();
+    let after = drawn(&user);
+    assert_ne!(after.0, before.0);
+    assert_ne!(after.1, before.1, "the top's wires follow the pins");
+    assert_ne!(after.2, before.2, "the bench's wires follow the pins");
+
+    user.app.execute_command_key(ids::UNDO);
+    user.settle();
+    assert_eq!(drawn(&user), before);
+    user.app.execute_command_key(ids::REDO);
+    user.settle();
+    assert_eq!(drawn(&user), after);
+
+    user.app.state.open_workspace_view(bench.clone());
+    user.settle();
+    let schematic = &mut user.app.state.model.schematic;
+    schematic.begin_operation("draw wire");
+    schematic
+        .add_wire(vec![Point::new(400, 400), Point::new(440, 400)])
+        .expect("the wire is drawn");
+    assert!(schematic.end_operation());
+    user.app.state.sync_active_schematic_to_workspace();
+    user.app.state.open_workspace_view(amp.clone());
+    user.settle();
+    let edited = drawn(&user);
+    let CommandAvailability::Disabled(why) = user.app.command_availability(ids::UNDO) else {
+        panic!("Undo is greyed");
+    };
+    assert!(
+        why.contains("the drawing of bench, which was edited since"),
+        "{why}"
+    );
+    user.app.execute_command_key(ids::UNDO);
+    user.settle();
+    assert_eq!(drawn(&user), edited, "nothing is taken back");
 }
 
 /// Draw `symbol` by hand: the generated one with `a` standing further out

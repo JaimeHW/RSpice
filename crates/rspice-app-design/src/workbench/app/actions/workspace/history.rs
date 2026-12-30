@@ -771,10 +771,11 @@ fn document_changed_sentence(direction: HistoryDirection) -> String {
 /// Why Undo or Redo `direction` in `workspace` would refuse: the step it
 /// would take is the project history's, and that step's document or
 /// references changed since it was recorded, so it stays and the command
-/// cannot reach past it. `None` wherever the command takes a step or has
-/// none to take, and where one gesture's steps are taken together. Nothing
-/// changes here: the Edit menu, the toolbar and the palette grey the
-/// command with it.
+/// cannot reach past it; or a symbol or a drawing the step also changed was
+/// edited since. `None` wherever the command takes a step or has none to
+/// take, and where one gesture's steps are taken together. Nothing changes
+/// here: the Edit menu, the toolbar and the palette grey the command with
+/// it.
 pub fn history_step_refusal(
     model: &Model,
     symbol: &SymbolUiState,
@@ -785,16 +786,25 @@ pub fn history_step_refusal(
         workspace,
         Workspace::Simulate | Workspace::Verify | Workspace::Stimulus | Workspace::Results
     );
-    if !steps_the_design
-        || !model.project_step_document_changed(direction == HistoryDirection::Undo)
-        || setup_step_comes_first(model, symbol, workspace, direction)
-    {
+    if !steps_the_design || setup_step_comes_first(model, symbol, workspace, direction) {
         return None;
     }
     let project = project_sequence(model, direction);
-    let joined = project.is_some() && document_sequence(model, symbol, direction) == project;
-    (!joined && project_step_comes_first(model, symbol, direction))
-        .then(|| document_changed_sentence(direction))
+    let document = document_sequence(model, symbol, direction);
+    let joined = project.is_some() && document == project;
+    let project_first = project_step_comes_first(model, symbol, direction);
+    if !joined
+        && project_first
+        && model.project_step_document_changed(direction == HistoryDirection::Undo)
+    {
+        return Some(document_changed_sentence(direction));
+    }
+    // An edit of the symbol in front carries the sheets with it as it goes.
+    if !project_first && model.workspace.content.active_view_type() == Some(ViewType::Symbol) {
+        return None;
+    }
+    let sequence = if project_first { project } else { document }?;
+    half_a_step(model, symbol, sequence, direction, joined || project_first)
 }
 
 /// Take the active document's step `direction`, the symbol editor's own or
