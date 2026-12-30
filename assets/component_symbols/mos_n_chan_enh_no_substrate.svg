@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- N-channel enhancement MOSFET (four-terminal).
      Box 40x80, pins D(40,0), G(0,40), S(40,80), B(40,40).
-     Broken channel (enhancement); body arrow points into the channel. -->
+     Broken channel (enhancement); the arrow marks the source and points
+     away from the channel. The body lead is plain. -->
 <svg viewBox="0 0 40 80" xmlns="http://www.w3.org/2000/svg">
   <path d="M 0,40 H 13" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
   <path d="M 13,12 V 68" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
@@ -11,5 +12,5 @@
   <path d="M 40,0 V 12 H 17" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
   <path d="M 40,80 V 68 H 17" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
   <path d="M 40,40 H 17" fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round"/>
-  <path d="M 17.6,40 L 25.4,37.4 L 25.4,42.6 Z" fill="#000000" stroke="none"/>
+  <path d="M 33.4,68 L 25.6,65.4 L 25.6,70.6 Z" fill="#000000" stroke="none"/>
 </svg>

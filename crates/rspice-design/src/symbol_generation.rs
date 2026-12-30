@@ -231,8 +231,8 @@ pub enum GeneratedBody {
     /// supply or ground below.
     Amplifier,
     /// The four-terminal MOSFET: gate on the left, drain on top, source
-    /// below and bulk on the right, the bulk arrow pointing in for an N
-    /// channel and out for a P channel.
+    /// below and bulk on the right, the arrow on the source pointing away
+    /// from an N channel and to a P channel.
     Mosfet(Channel),
 }
 
@@ -733,11 +733,11 @@ fn mosfet_strokes(terminals: usize) -> Vec<Vec<Point>> {
     ]
 }
 
-/// The bulk arrow: pointing into the channel for N, out of it for P.
+/// The arrow that marks the source: away from the channel for N, to it for P.
 fn mosfet_arrow(channel: Channel) -> [Point; 3] {
     match channel {
-        Channel::N => [Point::new(-2, 0), Point::new(5, -3), Point::new(5, 3)],
-        Channel::P => [Point::new(8, 0), Point::new(1, -3), Point::new(1, 3)],
+        Channel::N => [Point::new(13, 28), Point::new(6, 25), Point::new(6, 31)],
+        Channel::P => [Point::new(0, 28), Point::new(7, 25), Point::new(7, 31)],
     }
 }
 

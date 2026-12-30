@@ -617,7 +617,7 @@ fn a_transistors_pins_draw_the_mosfet_where_the_built_in_transistors_put_them() 
 }
 
 #[test]
-fn the_bulk_arrow_points_in_for_n_and_out_for_p() {
+fn the_arrow_is_on_the_source_and_points_out_for_n_and_in_for_p() {
     let (ports, roles) = transistor(["d", "g", "s", "b"]);
     let arrow = |cell: &str| {
         generate_cell_symbol(&ports, &roles, cell)
@@ -629,10 +629,12 @@ fn the_bulk_arrow_points_in_for_n_and_out_for_p() {
     };
     let n = arrow("sky130_fd_pr__nfet_01v8");
     let p = arrow("sky130_fd_pr__pfet_01v8");
-    // The tip is the point nearest the channel for N and farthest for P.
-    let tip = |points: &[Point]| points.iter().map(|point| point.x).min();
-    assert_eq!(tip(&n), Some(-2));
-    assert_eq!(tip(&p), Some(1));
+    // The tip comes first. It is farther from the channel than the rest of
+    // the arrow for N and nearer to it for P, on the lead of the source.
+    for (arrow, points_out) in [(&n, true), (&p, false)] {
+        assert_eq!(arrow[0].y, 28, "on the source's lead: {arrow:?}");
+        assert_eq!(arrow[0].x > arrow[1].x, points_out, "{arrow:?}");
+    }
     let document = crate::symbol::SymbolDocument::from_generated(generate_cell_symbol(
         &ports,
         &roles,
