@@ -18,14 +18,9 @@ use rspice_results::visualization_document::AxisScale;
 use rspice_vocabulary::quantity::{AngleDisplay, FrequencyDisplay, QuantityPresentationPolicy};
 use serde::{Deserialize, Serialize};
 
-/// The widest span, in decades, over which a printed axis rules its mantissas.
-///
-/// Beyond this the minor lines stop being a grid and become a wash, so only
-/// the decade lines themselves are ruled. It is the span the axis covers, not
-/// a count of whole decades that happen to fall inside it — the screen rules
-/// by span (`ui::plot::scale::minor_grid_values`) and the page has to agree,
-/// or the same sweep is a grid on one and a wash on the other.
-const MINOR_DECADE_LIMIT: f64 = 6.0;
+/// How many micrometres one typographic point is: the unit the room between
+/// two rules is judged in, as the screen judges its own.
+const POINT_UM: f64 = 25_400.0 / 72.0;
 
 /// The unit an axis is read in: its name, and how many of it one stored unit
 /// is.
@@ -154,7 +149,11 @@ pub(super) fn ruled_axis(
     }
     let mut anchor = None;
     let rules = if scale == AxisScale::Logarithmic {
-        logarithmic_rules(min, max, unit.per_stored)
+        let length = match kind {
+            SemanticAxisKind::Horizontal => frame.plot_width,
+            SemanticAxisKind::Vertical | SemanticAxisKind::Secondary => frame.plot_height,
+        };
+        logarithmic_rules(min, max, unit.per_stored, length as f64 / POINT_UM)
     } else {
         let mut axis = rspice_results::plot_axis::linear_ticks(min, max, 6);
         rspice_results::plot_axis::name_ticks_in_unit(
@@ -238,7 +237,11 @@ fn mapped_rules(
     Ok(ticks)
 }
 
-fn logarithmic_rules(min: f64, max: f64, per_stored: f64) -> Vec<(f64, String, bool)> {
+/// The rules of a logarithmic axis `length` points long from `min` to `max`,
+/// both in decades: each decade, and between them the mantissas a decade has
+/// room for, as the screen rules it. An axis that holds no decade is
+/// captioned at its mantissas instead.
+fn logarithmic_rules(min: f64, max: f64, per_stored: f64, length: f64) -> Vec<(f64, String, bool)> {
     let first = min.ceil() as i32;
     let last = max.floor() as i32;
     let mut rules = Vec::new();
@@ -249,13 +252,11 @@ fn logarithmic_rules(min: f64, max: f64, per_stored: f64) -> Vec<(f64, String, b
             rules.push((f64::from(decade), label, true));
         }
     }
-    if max - min > MINOR_DECADE_LIMIT {
-        return rules;
-    }
     let promote = rules.is_empty();
+    let mantissas = rspice_results::plot_axis::minor_mantissas(length / (max - min));
     for decade in min.floor() as i32..=max.floor() as i32 {
-        for mantissa in 2..10 {
-            let position = f64::from(decade) + f64::from(mantissa).log10();
+        for mantissa in mantissas {
+            let position = f64::from(decade) + f64::from(*mantissa).log10();
             if position <= min || position >= max {
                 continue;
             }
@@ -330,25 +331,18 @@ mod tests {
         .collect()
     }
 
-    /// The screen rules its minor lines by the span the axis covers; the page
-    /// counted whole decades that happened to fall inside it. A sweep from
-    /// 3.16 Hz to 7.9 MHz spans 6.4 decades and contains 6 whole ones, so the
-    /// page washed it in minor lines the sheet had already stood down. A
-    /// sweep from 1 Hz to 1 MHz spans exactly 6 and contains 7, so the page
-    /// dropped minor lines the sheet was drawing.
+    /// The page rules as many mantissas as a decade has room for on it, as the
+    /// screen does: all eight over nine decades, 2 and 5 over fourteen, and
+    /// none over forty.
     #[test]
-    fn minor_lines_stand_down_by_the_span_the_screen_measures() {
-        let wash = ticks(0.5, 6.9);
-        assert!(
-            wash.iter().all(|tick| tick.major),
-            "6.4 decades is past the point where minor lines read as a grid"
-        );
-
-        let ruled = ticks(0.0, 6.0);
-        assert!(
-            ruled.iter().any(|tick| !tick.major),
-            "a sweep of exactly six decades rules its minor lines on the sheet"
-        );
+    fn minor_lines_follow_the_room_a_decade_has_on_the_page() {
+        let minor = |decades: f64| {
+            ticks(0.0, decades)
+                .iter()
+                .filter(|tick| !tick.major)
+                .count()
+        };
+        assert_eq!([9.0, 14.0, 40.0].map(minor), [72, 28, 0]);
     }
 
     /// A sub-decade sweep is ruled *and captioned* at its mantissas.

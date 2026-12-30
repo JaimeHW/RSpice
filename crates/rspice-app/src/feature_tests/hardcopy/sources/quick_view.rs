@@ -709,11 +709,9 @@ fn a_frequency_sweep_is_printed_in_decades_and_ruled_at_them() {
             .collect::<Vec<_>>(),
         ["1", "10", "100", "1k", "10k", "100k", "1M"]
     );
-    // A span of exactly six decades still rules its mantissas, because that
-    // is what the sheet rules: `ui::plot::scale::minor_grid_values` stands
-    // them down past six decades of *span*, and the page follows the sheet.
-    // Eight above each of the first six decades; the seventh is the window's
-    // own right edge and has nothing above it.
+    // Each decade has room on the page for all its mantissas: eight above
+    // each of the first six; the seventh is the window's own right edge and
+    // has nothing above it.
     assert_eq!(
         plot.axis_ticks.iter().filter(|tick| !tick.major).count(),
         48,

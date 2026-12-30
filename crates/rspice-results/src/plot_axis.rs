@@ -471,29 +471,53 @@ pub fn decade_ticks(min: f64, max: f64) -> TickSeries {
     }
 }
 
-/// Unlabeled subdivisions drawn between an axis' major ticks.
+/// The mantissas a logarithmic axis rules between its decades, one decade
+/// being `decade` points long: all of them where the closest two, 9 and 10,
+/// stand clear of each other, 2 and 5 where only those do, and none where
+/// even they would run together into a wash. The room is what says it, not
+/// how many decades the axis spans: a tall plot of eight reads as well as a
+/// short one of three.
+#[must_use]
+pub fn minor_mantissas(decade: f64) -> &'static [u8] {
+    /// A decade this long stands 9 and 10 two and a half points apart.
+    const EVERY: f64 = 55.0;
+    /// One this long stands 1, 2, 5 and 10 at least six points apart.
+    const TWO_AND_FIVE: f64 = 20.0;
+    if decade >= EVERY {
+        &[2, 3, 4, 5, 6, 7, 8, 9]
+    } else if decade >= TWO_AND_FIVE {
+        &[2, 5]
+    } else {
+        &[]
+    }
+}
+
+/// Unlabeled subdivisions drawn between the major ticks of an axis `length`
+/// points long.
 ///
 /// On a log axis these are the mantissa positions a reader interpolates
-/// against — 2, 3, … 9 within each decade. Subdividing the screen distance
-/// between decades instead put lines at 1.8, 3.2 and 5.6, which is a grid
-/// that reads as a scale and is not one.
-pub fn minor_grid_values(scale: XScale, ticks: &[(f64, String)], min: f64, max: f64) -> Vec<f64> {
+/// against — 2, 3, … 9 within each decade, or those of them the decade has
+/// room for. Subdividing the screen distance between decades instead put
+/// lines at 1.8, 3.2 and 5.6, which is a grid that reads as a scale and is
+/// not one.
+pub fn minor_grid_values(
+    scale: XScale,
+    ticks: &[(f64, String)],
+    (min, max): (f64, f64),
+    length: f32,
+) -> Vec<f64> {
     match scale {
         XScale::Log10 => {
             if !(min > 0.0 && max > min && max.is_finite()) {
                 return Vec::new();
             }
             let (low, high) = (min.log10(), max.log10());
-            // Every decade would draw eight lines; past a handful of decades
-            // that is a wash rather than a grid.
-            if high - low > 6.0 {
-                return Vec::new();
-            }
+            let mantissas = minor_mantissas(f64::from(length) / (high - low));
             let mut values = Vec::new();
             for decade in (low.floor() as i32)..=(high.floor() as i32) {
                 let base = 10f64.powi(decade);
-                for mantissa in 2..=9 {
-                    let value = f64::from(mantissa) * base;
+                for mantissa in mantissas {
+                    let value = f64::from(*mantissa) * base;
                     if value > min && value < max && !ticks.iter().any(|(tick, _)| *tick == value) {
                         values.push(value);
                     }
@@ -927,15 +951,20 @@ mod tests {
     #[test]
     fn log_minor_grid_sits_on_mantissa_positions() {
         let ticks = decade_ticks(1.0, 100.0).ticks;
-        let minors = minor_grid_values(XScale::Log10, &ticks, 1.0, 100.0);
+        let minors = minor_grid_values(XScale::Log10, &ticks, (1.0, 100.0), 400.0);
         assert!(minors.contains(&2.0));
         assert!(minors.contains(&5.0));
         assert!(minors.contains(&50.0));
         assert!(!minors.contains(&10.0));
         assert_eq!(minors.len(), 16);
+        // A tall plot of many decades rules every mantissa, one with less
+        // room for a decade 2 and 5 alone, and one with next to none nothing.
+        let ticks = decade_ticks(1e-6, 1.5).ticks;
+        let across = |length| minor_grid_values(XScale::Log10, &ticks, (1e-6, 1.5), length).len();
+        assert_eq!([400.0, 200.0, 100.0].map(across), [48, 12, 0]);
         // A linear axis keeps its even subdivisions.
         let linear = linear_ticks(0.0, 1.0, 4).ticks;
-        let minors = minor_grid_values(XScale::Linear, &linear, 0.0, 1.0);
+        let minors = minor_grid_values(XScale::Linear, &linear, (0.0, 1.0), 400.0);
         assert_eq!(minors.len(), (linear.len() - 1) * 3);
     }
 

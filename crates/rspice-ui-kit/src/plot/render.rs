@@ -1433,17 +1433,17 @@ pub fn show(
     // lighter than the decades, as ViVA and ADS rule one; a linear axis
     // subdivides only when the reader asks for a minor grid.
     let minor = Stroke::new(hair, c.canvas_grid.gamma_multiply(0.45));
-    let minors = |scale: XScale, axis: &Axis| {
+    let minors = |scale: XScale, axis: &Axis, length: f32| {
         if spec.minor_grid || scale == XScale::Log10 {
-            super::scale::minor_grid_values(scale, &axis.ticks, axis.min, axis.max)
+            super::scale::minor_grid_values(scale, &axis.ticks, (axis.min, axis.max), length)
         } else {
             Vec::new()
         }
     };
-    for value in minors(spec.x_scale, &spec.x) {
+    for value in minors(spec.x_scale, &spec.x, plot_rect.width()) {
         painter.vline(mx(value), plot_rect.y_range(), minor);
     }
-    for value in minors(spec.y_scale, y_axis) {
+    for value in minors(spec.y_scale, y_axis, plot_rect.height()) {
         painter.hline(plot_rect.x_range(), my(value), minor);
     }
     // The Y column's chrome is either its unit or, when the window is too
