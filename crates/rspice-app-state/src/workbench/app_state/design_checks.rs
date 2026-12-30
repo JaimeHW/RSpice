@@ -19,6 +19,7 @@ use rspice_design::drc::{CheckReach, DrcConfig, DrcLocation, DrcResult, DrcViola
 use rspice_design::projection::DesignProjection;
 use rspice_design::schematic::design_note::DesignNoteKind;
 use rspice_design::schematic::spice_directive::global_card_names;
+use rspice_schematic_editor::view::violations::DrawnObjects;
 
 use super::diagnostic_store::DigestStamp;
 pub use super::diagnostic_store::{
@@ -237,12 +238,15 @@ pub struct DesignCheckRuntime {
     /// `topology_version` when the last check ran — the ERC pill reads
     /// "stale" once the design changes underneath them.
     pub drc_checked_version: u64,
+    /// A stamp no other `drc_results` has had, given whenever they are
+    /// written: what the canvas holds of them goes by it.
+    pub drc_stamp: u64,
     /// Where each of `drc_results`' findings sat while they were current, in
     /// their order ([`site_fingerprint`]): once the drawing changes, the
     /// canvas keeps the markers of the findings whose sites the edit left
     /// alone.
     ///
-    /// [`site_fingerprint`]: rspice_schematic_editor::view::violations::site_fingerprint
+    /// [`site_fingerprint`]: rspice_schematic_editor::view::violations::DrawnObjects::site_fingerprint
     pub drc_sites: Vec<u64>,
     /// The same for the active drawing's cellview check, taken while it was
     /// current, under the receipt's sequence: what keeps its untouched
@@ -872,6 +876,7 @@ impl Model {
     /// schematic. Remaining canvas/status consumers can therefore never show
     /// a different cell/view's findings while they are migrated to receipts.
     pub fn refresh_active_design_check_projection(&mut self, facts: SlotFacts) {
+        self.design_checks.drc_stamp = rspice_vocabulary::stamped::issue();
         if !matches!(
             self.workspace.content.active_view_type(),
             Some(ViewType::Schematic | ViewType::Testbench)
@@ -885,16 +890,14 @@ impl Model {
         let document = self.schematic.document();
         let sheets = self.active_sheet_catalog();
         let sites = |result: &DrcResult| -> Vec<u64> {
-            result
-                .violations()
+            let violations = result.violations();
+            if violations.is_empty() {
+                return Vec::new();
+            }
+            let drawn = DrawnObjects::new(document, sheets);
+            violations
                 .iter()
-                .map(|violation| {
-                    rspice_schematic_editor::view::violations::site_fingerprint(
-                        document,
-                        sheets,
-                        &violation.location,
-                    )
-                })
+                .map(|violation| drawn.site_fingerprint(&violation.location))
                 .collect()
         };
         let check_sites = match self.design_check_status(&subject, facts) {
@@ -910,15 +913,18 @@ impl Model {
             }
             _ => None,
         };
-        if let Some(check_sites) = check_sites {
-            self.design_checks.check_sites = Some(check_sites);
-        }
+        // A check whose sites are taken here is current, and one that is not
+        // current is judged by the sites it already has.
         let current = self.current_drawing_findings(&subject, facts);
-        self.design_checks.drc_checked_version = current
-            .as_ref()
-            .map_or(0, |_| self.schematic.topology_version());
-        self.design_checks.drc_sites = current.as_ref().map_or_else(Vec::new, sites);
-        self.design_checks.drc_results = current;
+        let current_sites = current.as_ref().map_or_else(Vec::new, sites);
+        let topology = self.schematic.topology_version();
+        let checks = &mut self.design_checks;
+        if check_sites.is_some() {
+            checks.check_sites = check_sites;
+        }
+        checks.drc_checked_version = current.as_ref().map_or(0, |_| topology);
+        checks.drc_sites = current_sites;
+        checks.drc_results = current;
     }
 
     /// The findings that stand in `subject`'s drawing: those of every pass of
@@ -988,16 +994,10 @@ impl Model {
         if *sequence != receipt.sequence {
             return None;
         }
-        let document = self.schematic.document();
-        let sheets = self.active_sheet_catalog();
+        let drawn = DrawnObjects::new(self.schematic.document(), self.active_sheet_catalog());
         let mut kept = DrcResult::new();
         for (violation, site) in receipt.result.violations().iter().zip(sites) {
-            if rspice_schematic_editor::view::violations::site_fingerprint(
-                document,
-                sheets,
-                &violation.location,
-            ) == *site
-            {
+            if drawn.site_fingerprint(&violation.location) == *site {
                 kept.add_violation(violation.clone());
             }
         }

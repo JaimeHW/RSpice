@@ -1,24 +1,28 @@
 //! Read-only check markers, and where a finding's objects are drawn, on
 //! whichever sheet.
 
+mod drawn_objects;
+pub use drawn_objects::DrawnObjects;
+
+use self::drawn_objects::Objects;
 use super::{design_view::DesignView, viewport::Viewport};
 use egui::{Painter, Pos2, Shape, Stroke, pos2, vec2};
 use rspice_design::drc::{DrcLocation, DrcSeverity, DrcViolation};
-use rspice_design::schematic::document::SchematicDocument;
 use rspice_design_model::Point;
 use rspice_design_model::design_management::{SheetCatalog, SheetId};
 use rspice_ui_kit::palette::Palette;
 use rspice_ui_kit::panels::elide_chars;
 use rspice_ui_kit::theme::{self, FontWeight};
 use rspice_ui_kit::tokens::Tokens;
-use std::hash::{Hash, Hasher};
+use std::collections::HashMap;
 
 /// Marker half-extent in screen px (badges do not scale with zoom — they
 /// are annotations, not geometry).
 const HALF: f32 = 7.0;
 
-/// Draw violation badges and the hover card for the closest hovered one.
-/// The app supplies only check results current for this design view.
+/// Draw `badges`, those of `violations`, and the hover card for the closest
+/// hovered one. The app supplies only check results current for this design
+/// view, and holds the badges while the results and the drawing stand.
 ///
 /// Every finding at one place shares one badge, in the colour of the worst
 /// of them, and its hover card lists them all, worst first, as Altium lists
@@ -30,20 +34,20 @@ pub fn draw_violation_markers(
     viewport: &Viewport,
     view: &DesignView<'_>,
     violations: &[DrcViolation],
+    badges: &[BadgeGroup],
     canvas_hover: Option<(f64, f64)>,
 ) {
     let palette = Tokens::get(painter.ctx()).color;
     let cursor = cursor_screen_pos(view, viewport, canvas_hover);
-    let mut hovered: Option<(f32, Pos2, &BadgeGroup<'_>)> = None;
+    let mut hovered: Option<(f32, Pos2, &BadgeGroup)> = None;
 
-    let groups = badge_groups(view, violations);
-    for group in &groups {
+    for group in badges {
         let pos = viewport.schematic_to_screen(group.at);
         if !viewport.bounds.expand(HALF * 2.0).contains(pos) {
             continue;
         }
 
-        let color = severity_color(group.worst(), &palette);
+        let color = severity_color(group.worst, &palette);
         draw_badge(painter, pos, color, palette.canvas_bg);
 
         if let Some(cursor) = cursor {
@@ -55,53 +59,60 @@ pub fn draw_violation_markers(
     }
 
     if let Some((_, pos, group)) = hovered {
-        draw_hover_card(painter, viewport, pos, &group.findings, &palette);
+        let findings = group
+            .findings
+            .iter()
+            .filter_map(|place| violations.get(*place))
+            .collect::<Vec<_>>();
+        draw_hover_card(painter, viewport, pos, &findings, &palette);
     }
 }
 
-/// The findings one badge stands for: every finding anchored at `at`, worst
-/// first, and in the order the check reported them within a severity.
-#[derive(Debug)]
-pub struct BadgeGroup<'a> {
+/// One badge and the findings it stands for: every finding anchored at `at`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BadgeGroup {
     pub at: Point,
-    pub findings: Vec<&'a DrcViolation>,
-}
-
-impl BadgeGroup<'_> {
     /// The severity the badge is coloured by.
-    #[must_use]
-    pub fn worst(&self) -> DrcSeverity {
-        self.findings
-            .first()
-            .map_or(DrcSeverity::Info, |finding| finding.severity)
-    }
+    pub worst: DrcSeverity,
+    /// The places of its findings in the list it was made from: worst first,
+    /// and in the order the check reported them within a severity.
+    pub findings: Vec<usize>,
 }
 
 /// The badges `violations` draw in `view`: one per place a finding is
-/// anchored, in the order the check first reported a finding there.
+/// anchored, in the order the check first reported a finding there. The
+/// drawing is walked once, whatever the number of findings.
 #[must_use]
-pub fn badge_groups<'a>(
-    view: &DesignView<'_>,
-    violations: &'a [DrcViolation],
-) -> Vec<BadgeGroup<'a>> {
-    let mut groups: Vec<BadgeGroup<'a>> = Vec::new();
-    for violation in violations {
-        let Some(at) = anchor(view, &violation.location) else {
+pub fn badge_groups(view: &DesignView<'_>, violations: &[DrcViolation]) -> Vec<BadgeGroup> {
+    if violations.is_empty() {
+        return Vec::new();
+    }
+    let drawn = DrawnObjects::new(view.document, view.sheet_catalog);
+    let mut groups: Vec<BadgeGroup> = Vec::new();
+    let mut at_point = HashMap::<Point, usize>::new();
+    for (place, violation) in violations.iter().enumerate() {
+        let placed = place_among(view, &drawn, &violation.location);
+        let Some(placed) = placed.filter(|placed| placed.is_in_view(view)) else {
             continue;
         };
-        match groups.iter_mut().find(|group| group.at == at) {
-            Some(group) => group.findings.push(violation),
-            None => groups.push(BadgeGroup {
-                at,
-                findings: vec![violation],
-            }),
-        }
+        let group = *at_point.entry(placed.point).or_insert_with(|| {
+            groups.push(BadgeGroup {
+                at: placed.point,
+                worst: DrcSeverity::Info,
+                findings: Vec::new(),
+            });
+            groups.len() - 1
+        });
+        groups[group].findings.push(place);
     }
     for group in &mut groups {
         // Stable, so findings of one severity keep the check's order.
         group
             .findings
-            .sort_by_key(|finding| std::cmp::Reverse(finding.severity));
+            .sort_by_key(|place| std::cmp::Reverse(violations[*place].severity));
+        if let Some(worst) = group.findings.first() {
+            group.worst = violations[*worst].severity;
+        }
     }
     groups
 }
@@ -181,6 +192,15 @@ pub fn anchor(view: &DesignView<'_>, location: &DrcLocation) -> Option<Point> {
 /// spot in this drawing — they live in the console summary and the ERC pill
 /// only.
 pub fn placement(view: &DesignView<'_>, location: &DrcLocation) -> Option<Placement> {
+    place_among(view, &view.document, location)
+}
+
+/// [`placement`] of an object found among `objects`.
+fn place_among<'a>(
+    view: &DesignView<'a>,
+    objects: &impl Objects<'a>,
+    location: &DrcLocation,
+) -> Option<Placement> {
     let on_sheet_of = |id: u64, point: Point| Placement {
         point,
         sheet: view
@@ -191,49 +211,31 @@ pub fn placement(view: &DesignView<'_>, location: &DrcLocation) -> Option<Placem
         DrcLocation::Point { x, y } => {
             projected_point(view.sheet_catalog, Point::new(*x as i32, *y as i32))
         }
-        DrcLocation::Component { id, .. } => view
-            .document
-            .components
-            .iter()
-            .find(|component| component.id == *id)
+        DrcLocation::Component { id, .. } => objects
+            .part(*id)
             .map(|component| on_sheet_of(component.id, component.pos)),
-        DrcLocation::Wire { id } => view
-            .document
-            .wires
-            .iter()
-            .find(|wire| wire.id == *id)
-            .and_then(|wire| {
-                let first = wire.points.first()?;
-                let second = wire.points.get(1).unwrap_or(first);
-                let middle = Point::new(
-                    ((i64::from(first.x) + i64::from(second.x)) / 2) as i32,
-                    ((i64::from(first.y) + i64::from(second.y)) / 2) as i32,
-                );
-                Some(on_sheet_of(wire.id, middle))
-            }),
-        DrcLocation::Bus { id } => view
-            .document
-            .buses
-            .iter()
-            .find(|bus| bus.id == *id)
+        DrcLocation::Wire { id } => objects.wire(*id).and_then(|wire| {
+            let first = wire.points.first()?;
+            let second = wire.points.get(1).unwrap_or(first);
+            let middle = Point::new(
+                ((i64::from(first.x) + i64::from(second.x)) / 2) as i32,
+                ((i64::from(first.y) + i64::from(second.y)) / 2) as i32,
+            );
+            Some(on_sheet_of(wire.id, middle))
+        }),
+        DrcLocation::Bus { id } => objects
+            .bus(*id)
             .and_then(|bus| Some(on_sheet_of(bus.id, *bus.points.first()?))),
-        DrcLocation::BusTap { id } => view
-            .document
-            .bus_taps
-            .iter()
-            .find(|tap| tap.id == *id)
+        DrcLocation::BusTap { id } => objects
+            .tap(*id)
             .map(|tap| on_sheet_of(tap.id, tap.connection_point)),
         // A label is named, not numbered, and a name may be drawn on several
         // sheets: the one on the sheet in view is the one meant there. A
         // supply symbol of the name is a net of its own, so it comes last.
         DrcLocation::NetLabel { name } => {
-            let named = || {
-                view.document
-                    .net_labels
-                    .iter()
-                    .filter(|label| label.name == *name)
-            };
-            let label = named().min_by_key(|label| {
+            let named = objects.labels(name).into_iter();
+            let named = named.filter(|label| label.name == *name);
+            let label = named.min_by_key(|label| {
                 let is_supply = label.kind.supply_glyph().is_some();
                 (is_supply, !view.object_is_visible(label.id))
             })?;
@@ -246,17 +248,12 @@ pub fn placement(view: &DesignView<'_>, location: &DrcLocation) -> Option<Placem
             component_id,
             point,
             ..
-        } => view
-            .document
-            .components
-            .iter()
-            .any(|component| component.id == *component_id)
-            .then(|| {
-                on_sheet_of(
-                    *component_id,
-                    live_terminal_point(view.sheet_catalog, *component_id, *point),
-                )
-            }),
+        } => objects.part(*component_id).map(|_| {
+            on_sheet_of(
+                *component_id,
+                live_terminal_point(view.sheet_catalog, *component_id, *point),
+            )
+        }),
         // A finding inside an instantiated cellview has no coordinate in this
         // one. Placing it on the instance symbol would point the author at a
         // drawing that does not contain the defect.
@@ -414,183 +411,6 @@ fn draw_hover_card(
         let galley_height = galley.size().y;
         painter.galley(pos2(origin.x + pad_x, y), galley, palette.text);
         y += galley_height + gap;
-    }
-}
-
-/// A digest of the drawing where a finding sits: the parts, wires, labels,
-/// buses and pins its location names and whatever is joined to them there.
-/// `sheets` tells the sheets of the drawing apart, since a check lays them
-/// out side by side and the drawing draws each at its own place.
-///
-/// Taken while a check is current and taken again after an edit, it tells a
-/// finding the edit did not touch, which keeps its marker as KiCad and
-/// Virtuoso keep markers until the next check, from one whose objects the
-/// edit moved, rewired, set, renamed or removed, which the edit may have
-/// fixed.
-pub fn site_fingerprint(
-    document: &SchematicDocument,
-    sheets: Option<&SheetCatalog>,
-    location: &DrcLocation,
-) -> u64 {
-    let mut site = Site {
-        document,
-        sheets,
-        digest: Default::default(),
-    };
-    match location {
-        DrcLocation::Component { id, .. } => site.part(*id),
-        DrcLocation::Terminal {
-            component_id,
-            point,
-            ..
-        } => {
-            site.part(*component_id);
-            let point = live_terminal_point(sheets, *component_id, *point);
-            site.joined_at(point, site.sheet_of(*component_id));
-        }
-        DrcLocation::Wire { id } => {
-            let wire = document.wires.iter().find(|wire| wire.id == *id);
-            wire.map(|wire| &wire.points).hash(&mut site.digest);
-            for point in wire
-                .iter()
-                .flat_map(|wire| [wire.points.first(), wire.points.last()])
-                .flatten()
-            {
-                site.joined_at(*point, site.sheet_of(*id));
-            }
-        }
-        DrcLocation::Bus { id } => site.bus(*id),
-        DrcLocation::BusTap { id } => site.tap(*id),
-        // Every label of the name: a partner on another sheet, or a second
-        // supply of the name, answers a finding on this one.
-        DrcLocation::NetLabel { name } => {
-            for label in document
-                .net_labels
-                .iter()
-                .filter(|label| label.name.eq_ignore_ascii_case(name))
-            {
-                (label.id, &label.name, label.pos).hash(&mut site.digest);
-                site.words(format_args!("{:?}", label.kind));
-                site.joined_at(label.pos, site.sheet_of(label.id));
-            }
-        }
-        DrcLocation::Point { x, y } => {
-            if let Some(placed) = projected_point(sheets, Point::new(*x as i32, *y as i32)) {
-                site.joined_at(placed.point, placed.sheet);
-            }
-        }
-        // Nothing of this drawing marks the rest on the canvas.
-        DrcLocation::InsideInstance { .. }
-        | DrcLocation::Node { .. }
-        | DrcLocation::Global
-        | DrcLocation::CellView { .. }
-        | DrcLocation::SymbolPin { .. } => {}
-    }
-    site.digest.finish()
-}
-
-/// What [`site_fingerprint`] reads of a drawing, as it reads it.
-struct Site<'a> {
-    document: &'a SchematicDocument,
-    sheets: Option<&'a SheetCatalog>,
-    digest: std::collections::hash_map::DefaultHasher,
-}
-
-impl Site<'_> {
-    /// The sheet the object is on; one no sheet claims is on the active
-    /// one, as it is when a check lays the sheets out.
-    fn sheet_of(&self, id: u64) -> Option<SheetId> {
-        let sheets = self.sheets?;
-        sheets
-            .sheet_for_object(id)
-            .or(sheets.active_sheet_id())
-            .or_else(|| sheets.sheets().first().map(|sheet| sheet.id()))
-    }
-
-    /// Digest what a value reads as, for one that has no digest of its own.
-    fn words(&mut self, words: std::fmt::Arguments<'_>) {
-        words.to_string().hash(&mut self.digest);
-    }
-
-    /// Everything a part is set to and where its pins stand; not where its
-    /// name and value are lettered, which settles no finding.
-    fn part(&mut self, id: u64) {
-        let part = self.document.components.iter().find(|part| part.id == id);
-        let Some(part) = part else {
-            return;
-        };
-        (&part.name, &part.value, &part.params).hash(&mut self.digest);
-        (&part.symbol_variant, part.terminal_positions()).hash(&mut self.digest);
-        part.is_excluded_from_simulation().hash(&mut self.digest);
-        self.words(format_args!(
-            "{:?} {:?} {:?} {:?}",
-            part.kind, part.multiplicity, part.follows, part.library_cell
-        ));
-        for (pin, _) in part.terminal_positions() {
-            (part.is_no_connect(&pin), part.pin_net(&pin)).hash(&mut self.digest);
-        }
-    }
-
-    /// A bus: its run, the signals it declares, and its taps.
-    fn bus(&mut self, id: u64) {
-        let bus = self.document.buses.iter().find(|bus| bus.id == id);
-        bus.map(|bus| (&bus.points, &bus.declaration))
-            .hash(&mut self.digest);
-        for tap in self.document.bus_taps.iter().filter(|tap| tap.bus_id == id) {
-            (tap.id, &tap.slice, tap.bus_point).hash(&mut self.digest);
-        }
-    }
-
-    /// A bus tap: what it takes off which bus, and what its end meets.
-    fn tap(&mut self, id: u64) {
-        let Some(tap) = self.document.bus_taps.iter().find(|tap| tap.id == id) else {
-            return;
-        };
-        (tap.id, &tap.slice, tap.bus_point).hash(&mut self.digest);
-        let bus = self.document.buses.iter().find(|bus| bus.id == tap.bus_id);
-        bus.map(|bus| (bus.id, &bus.points, &bus.declaration))
-            .hash(&mut self.digest);
-        self.joined_at(tap.connection_point, self.sheet_of(id));
-    }
-
-    /// What meets at `point` of `sheet`: the wires through it, the pins on
-    /// it, its junctions, labels and bus taps.
-    fn joined_at(&mut self, point: Point, sheet: Option<SheetId>) {
-        point.hash(&mut self.digest);
-        let document = self.document;
-        let wires = document
-            .wires
-            .iter()
-            .filter(|wire| wire.contains_point(point))
-            .map(|wire| wire.id);
-        let parts = document
-            .components
-            .iter()
-            .filter(|part| {
-                let pins = part.terminal_positions();
-                pins.iter().any(|(_, pin)| *pin == point)
-            })
-            .map(|part| part.id);
-        let junctions = document
-            .junctions
-            .iter()
-            .filter(|junction| junction.pos == point)
-            .map(|junction| junction.id);
-        let taps = document
-            .bus_taps
-            .iter()
-            .filter(|tap| tap.connection_point == point)
-            .map(|tap| tap.id);
-        for id in wires.chain(parts).chain(junctions).chain(taps) {
-            if self.sheet_of(id) == sheet {
-                id.hash(&mut self.digest);
-            }
-        }
-        for label in &document.net_labels {
-            if label.pos == point && self.sheet_of(label.id) == sheet {
-                (label.id, &label.name).hash(&mut self.digest);
-            }
-        }
     }
 }
 

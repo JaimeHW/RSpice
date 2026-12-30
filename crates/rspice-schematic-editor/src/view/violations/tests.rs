@@ -310,17 +310,58 @@ fn findings_at_one_place_share_a_badge_coloured_by_the_worst() {
 
     assert_eq!(groups.len(), 2, "one badge per place");
     assert_eq!(groups[0].at, Point::new(40, 20));
-    assert_eq!(groups[0].worst(), DrcSeverity::Error);
+    assert_eq!(groups[0].worst, DrcSeverity::Error);
     assert_eq!(
         groups[0]
             .findings
             .iter()
-            .map(|finding| finding.message.as_str())
+            .map(|place| violations[*place].message.as_str())
             .collect::<Vec<_>>(),
         ["finding 2", "finding 1", "finding 3"],
         "every finding there, worst first"
     );
-    assert_eq!(groups[1].worst(), DrcSeverity::Info);
+    assert_eq!(groups[1].worst, DrcSeverity::Info);
+}
+
+/// The digest of one finding's site in `document`.
+fn site_fingerprint(
+    document: &SchematicDocument,
+    sheets: Option<&SheetCatalog>,
+    location: &DrcLocation,
+) -> u64 {
+    DrawnObjects::new(document, sheets).site_fingerprint(location)
+}
+
+/// A wire is found through every point it runs through, whichever way it
+/// runs and however often it turns, once and in the drawing's order.
+#[test]
+fn what_meets_at_a_point_is_found_as_a_walk_of_the_drawing_finds_it() {
+    let mut document = SchematicDocument::default();
+    let runs: [&[(i32, i32)]; 5] = [
+        &[(0, 0), (100, 0), (100, 100)],
+        &[(100, -50), (100, 200)],
+        &[(0, 0), (200, 200)],
+        &[(40, 0), (140, 0), (140, 60), (40, 60), (40, 0)],
+        &[(100, 0)],
+    ];
+    for (id, run) in (1..).zip(runs) {
+        let run = run.iter().map(|(x, y)| Point::new(*x, *y)).collect();
+        document.wires.push(Wire::new(id, run));
+    }
+    let drawn = DrawnObjects::new(&document, None);
+    for x in -10..=21 {
+        for y in -10..=21 {
+            let point = Point::new(x * 10, y * 10);
+            let through = drawn.wires_through(point);
+            let through = through.iter().map(|wire| wire.id).collect::<Vec<_>>();
+            let walk = document
+                .wires
+                .iter()
+                .filter(|wire| wire.contains_point(point));
+            let walk = walk.map(|wire| wire.id).collect::<Vec<_>>();
+            assert_eq!(through, walk, "at {point:?}");
+        }
+    }
 }
 
 /// A finding's site digest moves when its part is edited or a wire meets
