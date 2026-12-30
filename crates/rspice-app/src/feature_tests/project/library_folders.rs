@@ -1349,6 +1349,33 @@ fn a_design_placing_a_cell_of_a_missing_library_names_the_library() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// A save that is refused, because the project file holds another version
+/// than this window opened, writes no file of a library either: the project
+/// as saved elsewhere then opens with the library its author saved.
+#[test]
+fn a_save_refused_for_the_project_file_writes_no_library_file() {
+    let (mut app, folders) = kept_in_a_folder("library-refused-save");
+    let before = uploaded(&folders.folder);
+    let mut other = RSpiceApp::test_instance();
+    assert!(other.state.load_project_from_path(&folders.project));
+    assert!(crate::workbench::app_state::services_access::open_anyway(
+        &mut other.state
+    ));
+    other.state.workbench.activate(Workspace::Design);
+    assert!(draw(&mut other), "an edit of the other window's own");
+    other.execute_command_key(ProjectCommand::Save.key());
+    drop(other);
+
+    annotate(&mut app, "amp", "mine");
+    app.execute_command_key(ProjectCommand::Save.key());
+    assert!(
+        app.state.platform.project_lifecycle.save_conflict.is_some(),
+        "the save asks which version to keep"
+    );
+    assert_eq!(uploaded(&folders.folder), before);
+    let _ = std::fs::remove_dir_all(&folders.root);
+}
+
 /// File > Save after each step that reads a library's folder again, or
 /// changes how the project reaches it, with an edit of the project's own to
 /// save. The save goes ahead, leaves every file of the library as it is in

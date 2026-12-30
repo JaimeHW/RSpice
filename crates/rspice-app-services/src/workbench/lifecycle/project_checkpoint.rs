@@ -48,6 +48,10 @@ pub enum ProjectCheckpointReason {
     Save,
     #[serde(rename = "before-library-deletion")]
     LibraryDeletion,
+    /// The work a window held when its reader opened the version another
+    /// writer had saved in its place.
+    #[serde(rename = "before-opening-saved")]
+    OpeningSaved,
     #[serde(rename = "autosave")]
     Autosave,
 }
@@ -57,6 +61,7 @@ impl ProjectCheckpointReason {
         match self {
             Self::Save => "Before save",
             Self::LibraryDeletion => "Before library deletion",
+            Self::OpeningSaved => "Before opening the saved project",
             Self::Autosave => "Autosave",
         }
     }
@@ -1114,40 +1119,10 @@ fn remove_listed(checkpoint: &ProjectCheckpointSummary, failures: &mut Vec<Strin
     }
 }
 
-/// Bring the project's checkpoints up to a save that has been written.
-///
-/// `model` is the project as saved, `previous_path` where it was saved before
-/// (none for a first save) and `replaced` the saved version this save wrote
-/// over, when the save changed it. The checkpoints kept for the old place
-/// follow the project: moved out of the application's data folder, copied
-/// from beside the old file. The replaced version is kept as a "Before save"
-/// checkpoint. A save leaves no unsaved work, so the autosaves that held it
-/// go: this window's, which writes as `window`, and what crashed ones left,
-/// but none of a window still running. Returns what could not be done; the
-/// save stands either way.
-#[cfg(not(target_arch = "wasm32"))]
-pub fn after_save(
-    model: &Model,
-    previous_path: Option<&Path>,
-    replaced: Option<&ProjectSnapshot>,
-    window: Option<Uuid>,
-) -> Result<(), String> {
-    let project = &model.workspace.content.project;
-    after_save_at(
-        &project.id().to_string(),
-        project.path.as_deref(),
-        previous_path,
-        replaced,
-        Some(SavedAutosaves {
-            before: u64::MAX,
-            window,
-        }),
-        budget_bytes(model),
-    )
-}
-
 /// The autosaves a save leaves nothing in: those written `before` it, but for
-/// the ones of another window than `window` that still runs.
+/// the ones of another window than `window` that still runs. A save written
+/// while the reader goes on working retires only those older than what it
+/// wrote: a newer draft can be kept while the file is being written.
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Clone, Copy)]
 pub(super) struct SavedAutosaves {
@@ -1155,10 +1130,18 @@ pub(super) struct SavedAutosaves {
     pub window: Option<Uuid>,
 }
 
-/// A desktop worker only retires autosaves older than its snapshot.
-/// A newer draft can be checkpointed while publication is in progress.
+/// Bring the project's checkpoints up to a save that has been written.
+///
+/// `project_path` is where the project is saved now, `previous_path` where it
+/// was saved before (none for a first save) and `replaced` the saved version
+/// this save wrote over, when the save changed it. The checkpoints kept for
+/// the old place follow the project: moved out of the application's data
+/// folder, copied from beside the old file. The replaced version is kept as a
+/// "Before save" checkpoint. A save leaves no unsaved work, so the autosaves
+/// that held it go, as `saved` names them. Returns what could not be done;
+/// the save stands either way.
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn after_save_at(
+pub(super) fn after_save(
     project_id: &str,
     project_path: Option<&Path>,
     previous_path: Option<&Path>,

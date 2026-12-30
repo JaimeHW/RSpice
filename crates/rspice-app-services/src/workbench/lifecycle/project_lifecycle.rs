@@ -41,8 +41,10 @@ pub use rspice_project::persistence::native::DestinationAuthority;
 #[cfg(not(target_arch = "wasm32"))]
 use rspice_project::persistence::native::{NativeCopyDestination, NativeSaveDestination};
 #[cfg(not(target_arch = "wasm32"))]
+use save_conflict::version_to_replace;
+#[cfg(not(target_arch = "wasm32"))]
 pub use save_conflict::{
-    ConflictDifference, ConflictSide, SaveConflict, accept_saved_file_for_overwrite, conflict_for,
+    ConflictDifference, ConflictSide, SaveConflict, SavedVersion, conflict_for,
 };
 use std::rc::Rc;
 mod registry;
@@ -80,6 +82,7 @@ use crate::io::ProjectSnapshot;
 use crate::product::ContentDigest;
 use crate::state::project_snapshot::SnapshotSessionCapture;
 use crate::state::{CellViewRef, ProjectOpenFact};
+use crate::workbench::lifecycle::project_checkpoint;
 // The lower-tier state the lifecycle and its sibling services work on.
 pub use crate::workbench::slots::platform::PlatformState;
 pub(in crate::workbench) use rspice_app_state::workbench::app_state::{
@@ -1086,8 +1089,22 @@ pub fn save_native(
     path: &Path,
     authority: DestinationAuthority,
 ) -> Result<Vec<String>, ProjectLifecycleError> {
+    save_native_over(state, scope, path, authority, None)
+}
+
+/// [`save_native`] once the reader chose to replace `over`, the version of
+/// the project's own file another writer saved. A save that finds any other
+/// version there than this window holds is refused.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn save_native_over(
+    state: &mut dyn LifecycleHost,
+    scope: SaveScope,
+    path: &Path,
+    authority: DestinationAuthority,
+    over: Option<&SavedVersion>,
+) -> Result<Vec<String>, ProjectLifecycleError> {
     let _save = crate::io::durable_file::OneSave::begin();
-    let destination = {
+    let mut destination = {
         let state = &mut state.lifecycle_parts();
         require_open_project(state.platform)?;
         require_destination_writable(state.model, state.platform, path, authority)?;
@@ -1119,10 +1136,7 @@ pub fn save_native(
         }
         kept_runs::keep_runs_of_file(&mut state.lifecycle_parts());
         let working = snapshot(state)?;
-        let ProjectSnapshot {
-            mut file,
-            workspace_session,
-        } = match scope {
+        let candidate = match scope {
             SaveScope::AllDocuments => working,
             SaveScope::Results => state
                 .lifecycle_view()
@@ -1130,11 +1144,36 @@ pub fn save_native(
                 .project_lifecycle
                 .accepted_results_candidate(&working)?,
         };
+        // Whatever refuses the save refuses it here, before a library's folder, a source
+        // file or the results folder has been written to.
+        let mut replacing = None;
+        if authority == DestinationAuthority::Canonical {
+            let lifecycle = &state.lifecycle_view().platform.project_lifecycle;
+            if let Some(binding) = lifecycle.binding() {
+                let opened = lifecycle.accepted_snapshot()?;
+                replacing = version_to_replace(binding, over.cloned(), &candidate, &opened)?;
+                if let Some(saved) = &replacing {
+                    destination = NativeSaveDestination::new(
+                        &persistence::NativeStorage,
+                        path,
+                        authority,
+                        Some(&saved.bound(binding)),
+                        None,
+                    )?;
+                }
+            }
+        }
+        let ProjectSnapshot {
+            mut file,
+            workspace_session,
+        } = candidate;
+        // The segments the file names are in its folder before the file is written, so a
+        // project on disk never names results it cannot read.
+        keep_result_segments(&file, path)?;
+        if design && writes_files_of_its_own(state.lifecycle_parts().model, &file) {
+            require_room_for(&file, path)?;
+        }
         let (folders, written, held) = if design {
-            // A library kept in a folder of its own is written there first, so the project
-            // file never names a revision its folder does not hold; the edits to a file that
-            // cannot be written are held in the project file.
-            let held = write_library_files(state, &mut file, path)?;
             // A deck kept by its path from the project's folder is kept by its
             // path from the folder the project is saved to, and so is a
             // Verilog-A source kept in files.
@@ -1150,13 +1189,14 @@ pub fn save_native(
                 &mut file.workspace.project_sources,
             )
             .map_err(ProjectLifecycleError::SourceFiles)?;
+            // A library kept in a folder of its own is written there before the project
+            // file, which so never names a revision its folder does not hold; the edits to
+            // a file that cannot be written are held in the project file.
+            let held = write_library_files(state, &mut file, path)?;
             (Some(folders), written, held)
         } else {
             (None, Vec::new(), Vec::new())
         };
-        // The segments the file names are in its folder before the file is written, so a
-        // project on disk never names results it cannot read.
-        keep_result_segments(&file, path)?;
         // The project's Verilog-A sources stand as the saved ones do before
         // the two are compared: kept by their path from the folder saved to,
         // each file written known to hold what it was saved with. A file
@@ -1194,24 +1234,52 @@ pub fn save_native(
                 folders,
             );
         }
-        let mut read = published.candidate.simulation_results.stored_segments();
-        read.extend(kept_runs::deleted_segments(state.lifecycle_parts().model));
-        let candidate = ProjectSnapshot {
-            file: published.candidate,
-            workspace_session,
-        };
-        adopt_successful_save(
-            state,
-            candidate,
-            published.binding,
+        // The project's checkpoints follow it from where it was saved before, and the saved
+        // version this save replaces, when it changes it, is kept. The results' own write
+        // replaces results only, and keeps none.
+        let checkpoint_error = design
+            .then(|| {
+                let view = state.lifecycle_view();
+                let lifecycle = &view.platform.project_lifecycle;
+                let replaced = match replacing {
+                    Some(saved) => Some(*saved.project),
+                    None => lifecycle
+                        .binding()
+                        .filter(|previous| {
+                            previous.accepted_digest != published.binding.accepted_digest
+                        })
+                        .and_then(|_| lifecycle.accepted_snapshot().ok()),
+                };
+                let project = &published.candidate.workspace.project;
+                project_checkpoint::after_save(
+                    &project.id().to_string(),
+                    project.path.as_deref(),
+                    view.model.workspace.content.project.path.as_deref(),
+                    replaced.as_ref(),
+                    Some(project_checkpoint::SavedAutosaves {
+                        before: u64::MAX,
+                        window: view.platform.project_autosave.window(),
+                    }),
+                    project_checkpoint::budget_bytes(view.model),
+                )
+                .err()
+            })
+            .flatten();
+        let published = PublishedSave {
+            saved: ProjectSnapshot {
+                file: published.candidate,
+                workspace_session,
+            },
+            binding: published.binding,
+            comparison: published.registry,
             scope,
-            published.registry,
-            false,
-        );
-        results_writes::report_refused_runs(&mut state.lifecycle_parts(), published.refused_runs);
-        // Only once the version this save replaced is kept as a checkpoint, with its results,
-        // does the folder let go of what the saved file no longer reads.
-        crate::io::result_segments::release_unread_segments(&read, path);
+            checkpoint_error,
+            may_hold_unread: true,
+            refused_runs: published.refused_runs,
+            off_frame: false,
+        };
+        let stamp = working_stamp(state);
+        published.adopt(state, &stamp);
         Ok(held)
     })();
     if result.is_err()
@@ -1244,6 +1312,46 @@ fn leave_page(
     let page = publication.clone();
     publication.forget_page();
     Some(page)
+}
+
+/// Whether a save of `file` writes files before the project file: those of a
+/// library kept in a folder of its own, or a Verilog-A source kept in files.
+#[cfg(not(target_arch = "wasm32"))]
+fn writes_files_of_its_own(model: &Model, file: &rspice_project::ProjectFile) -> bool {
+    file.libraries.references().next().is_some()
+        || !model.library_files.pending().is_empty()
+        || file
+            .workspace
+            .project_sources
+            .iter_bundles()
+            .any(|bundle| !bundle.unsaved_disk_files().is_empty())
+}
+
+/// Refuse a save of `file` to `path` whose disk has no room for it.
+#[cfg(not(target_arch = "wasm32"))]
+fn require_room_for(
+    file: &rspice_project::ProjectFile,
+    path: &Path,
+) -> Result<(), ProjectLifecycleError> {
+    let folder = saved_folder(path).unwrap_or_else(|| PathBuf::from("."));
+    let Some(free) = rspice_results::store_reader::volume_free_space(&folder)() else {
+        return Ok(());
+    };
+    let needed = file
+        .savable()
+        .and_then(|savable| savable.written_len())
+        .map_err(rspice_project::persistence::PersistenceError::from)?;
+    if free >= needed {
+        return Ok(());
+    }
+    Err(
+        rspice_project::persistence::PersistenceError::Platform(format!(
+            "the disk with {} has no room for the project, which needs {} MB. Nothing was written",
+            folder.display(),
+            needed.div_ceil(1_000_000),
+        ))
+        .into(),
+    )
 }
 
 /// Write the changed files of each library `file` keeps in a folder of its own, its relative
@@ -1371,6 +1479,8 @@ pub enum AfterResultsKept {
         scope: SaveScope,
         path: PathBuf,
         authority: DestinationAuthority,
+        /// The version another writer saved that the reader chose to replace.
+        over: Option<SavedVersion>,
     },
     /// Write an independent copy of the project at `path`, a new project
     /// with a history of its own, and carry on in this one.
@@ -2075,21 +2185,19 @@ fn adopt_successful_save(
         adopt_results_save(state, candidate, binding, post_save_registry);
         return;
     }
-    // The project's checkpoints follow it from where it was saved before,
-    // and the saved version this save replaces, when it changes it, is kept.
-    // Both are read before the save becomes the accepted one.
-    #[cfg(not(target_arch = "wasm32"))]
-    let previous_path = state.model.workspace.content.project.path.clone();
-    #[cfg(not(target_arch = "wasm32"))]
-    let saved_digest = |binding: &PersistenceBinding| binding.accepted_digest;
+    // The saved version this save replaces, when it changes it, is kept as a
+    // checkpoint. It is read before the save becomes the accepted one; on the
+    // desktop whoever published the file has kept it already.
     #[cfg(target_arch = "wasm32")]
-    let saved_digest = |binding: &PersistenceBinding| binding.browser_receipt().accepted_digest;
-    let replaced = state
-        .platform
-        .project_lifecycle
-        .binding()
-        .filter(|previous| !from_worker && saved_digest(previous) != saved_digest(&binding))
-        .and_then(|_| state.platform.project_lifecycle.accepted_snapshot().ok());
+    let replaced = {
+        let saved_digest = |binding: &PersistenceBinding| binding.browser_receipt().accepted_digest;
+        state
+            .platform
+            .project_lifecycle
+            .binding()
+            .filter(|previous| saved_digest(previous) != saved_digest(&binding))
+            .and_then(|_| state.platform.project_lifecycle.accepted_snapshot().ok())
+    };
     rebase_pending_operation_dirty_state(state, &candidate);
     // The save wrote each symbol with its pins named as they are now, so
     // those names are the ones Revert to saved returns to.
@@ -2158,25 +2266,8 @@ fn adopt_successful_save(
         .authority
         .adopt_registry(post_save_registry);
     apply_registry_dirty_flags(state);
-    #[cfg(not(target_arch = "wasm32"))]
-    if !from_worker
-        && let Err(error) = crate::workbench::lifecycle::project_checkpoint::after_save(
-            state.model,
-            previous_path.as_deref(),
-            replaced.as_ref(),
-            state.platform.project_autosave.window(),
-        )
-    {
-        state.model.report_warning(
-            "Checkpoints not updated",
-            format!("The project was saved, but {error}."),
-        );
-    }
     #[cfg(target_arch = "wasm32")]
-    crate::workbench::lifecycle::project_checkpoint::start_after_save(
-        state.model,
-        replaced.as_ref(),
-    );
+    project_checkpoint::start_after_save(state.model, replaced.as_ref());
     report_design_checks_after_save(host);
 }
 

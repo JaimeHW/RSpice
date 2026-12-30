@@ -25,11 +25,13 @@ use rspice_app_project::workbench::workflows::project_workflow::{
 #[cfg(not(target_arch = "wasm32"))]
 use rspice_app_services::io::SchematicIoError;
 use rspice_app_services::io::{FileWorkflowIo, ProjectSnapshot};
-#[cfg(not(target_arch = "wasm32"))]
-use rspice_app_services::workbench::lifecycle::project_lifecycle::DestinationAuthority;
 use rspice_app_services::workbench::lifecycle::project_lifecycle::SaveScope;
 #[cfg(not(target_arch = "wasm32"))]
 use rspice_app_services::workbench::lifecycle::project_lifecycle::{self, AfterResultsKept};
+#[cfg(not(target_arch = "wasm32"))]
+use rspice_app_services::workbench::lifecycle::project_lifecycle::{
+    DestinationAuthority, SavedVersion,
+};
 use rspice_app_services::workbench::lifecycle::project_lifecycle::{
     LifecycleParts, PersistenceBinding, ProjectCloseDestination, ProjectLifecycleError,
     RevertReviewToken, has_unsaved_changes_fresh,
@@ -1453,7 +1455,7 @@ impl AppState {
         path: &std::path::Path,
         authority: DestinationAuthority,
     ) -> Result<(), String> {
-        save_native_scope(self, scope, path, authority)
+        save_native_scope(self, scope, path, authority, None)
     }
 
     /// Save a copy of the open project through the browser. Returns whether
@@ -1514,6 +1516,7 @@ impl AppState {
             scope: SaveScope::Results,
             path,
             authority,
+            ..
         } = &save.then
         {
             return Some(match outcome {
@@ -1556,7 +1559,8 @@ impl AppState {
                     scope,
                     path,
                     authority,
-                } => match save_native_scope(self, scope, &path, authority) {
+                    over,
+                } => match save_native_scope(self, scope, &path, authority, over.as_ref()) {
                     Ok(()) => SaveContinuationEvent::Saved(transaction),
                     Err(error) => SaveContinuationEvent::Failed(transaction, error),
                 },
@@ -1590,6 +1594,20 @@ impl AppState {
 /// pending edit committed, a guest in a live session refused what they may
 /// not save, then the file the reader picks written.
 impl AppState {
+    /// Replace `over`, the version of the open project's file another writer
+    /// saved, with this window's project, as the reader chose. The decks'
+    /// files were written before that version was met.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn save_project_over(&mut self, path: &std::path::Path, over: SavedVersion) {
+        let _ = save_scope_at(
+            self,
+            SaveScope::AllDocuments,
+            path.to_path_buf(),
+            DestinationAuthority::Canonical,
+            Some(over),
+        );
+    }
+
     /// Save the open project at another file and carry on working in it: the
     /// same project, with its checkpoints and Undo. A browser without the file
     /// picker downloads it instead. Returns whether it saved, or, in the
@@ -1633,6 +1651,7 @@ impl AppState {
             scope: SaveScope::AllDocuments,
             path: path.to_path_buf(),
             authority: DestinationAuthority::UserSelected,
+            over: None,
         };
         match project_lifecycle::begin_results_save(self, path, then) {
             // It is written once the results it names are kept beside it.
@@ -1648,6 +1667,7 @@ impl AppState {
             SaveScope::AllDocuments,
             path,
             DestinationAuthority::UserSelected,
+            None,
         )
         .is_ok()
     }
@@ -1743,14 +1763,27 @@ pub(super) fn lifecycle_error(state: &mut AppState, error: ProjectLifecycleError
 
 #[cfg(not(target_arch = "wasm32"))]
 fn save_scope_for_platform(state: &mut AppState, scope: SaveScope) -> SaveRequestOutcome {
-    let (path, authority) = match project_workflow::native_save_destination(
+    match project_workflow::native_save_destination(
         &mut state.model,
         &mut state.workbench,
         &state.platform,
     ) {
-        Ok(destination) => destination,
-        Err(outcome) => return outcome,
-    };
+        Ok((path, authority)) => save_scope_at(state, scope, path, authority, None),
+        Err(outcome) => outcome,
+    }
+}
+
+/// Save `scope` to the settled file, off the frame where that can be:
+/// `over` is the version another writer saved that the reader chose to
+/// replace.
+#[cfg(not(target_arch = "wasm32"))]
+fn save_scope_at(
+    state: &mut AppState,
+    scope: SaveScope,
+    path: std::path::PathBuf,
+    authority: DestinationAuthority,
+    over: Option<SavedVersion>,
+) -> SaveRequestOutcome {
     let canonical_worker = scope == SaveScope::AllDocuments
         && authority == DestinationAuthority::Canonical
         && rspice_app_code::workbench::documents::deck_files::reads_decks_away();
@@ -1771,6 +1804,7 @@ fn save_scope_for_platform(state: &mut AppState, scope: SaveScope) -> SaveReques
             scope,
             path: path.clone(),
             authority,
+            over: over.clone(),
         };
         match project_lifecycle::begin_results_save(state, &path, then) {
             Ok(Some(transaction)) => return SaveRequestOutcome::CanonicalPending(transaction),
@@ -1782,10 +1816,10 @@ fn save_scope_for_platform(state: &mut AppState, scope: SaveScope) -> SaveReques
             }
         }
     }
-    if canonical_worker && let Some(outcome) = state.start_project_save(&path) {
+    if canonical_worker && let Some(outcome) = state.start_project_save(&path, over.as_ref()) {
         return outcome;
     }
-    save_native_scope(state, scope, &path, authority)
+    save_native_scope(state, scope, &path, authority, over.as_ref())
         .map_or_else(SaveRequestOutcome::Failed, |()| {
             SaveRequestOutcome::CanonicalComplete
         })
@@ -1806,9 +1840,11 @@ fn save_native_scope(
     scope: SaveScope,
     path: &std::path::Path,
     authority: DestinationAuthority,
+    over: Option<&SavedVersion>,
 ) -> Result<(), String> {
     let _ = state.commit_inline_component_edit();
-    let saved = project_workflow::save_native_scope(save_parts(state), scope, path, authority);
+    let saved =
+        project_workflow::save_native_scope(save_parts(state), scope, path, authority, over);
     // A save that left out a library file that changed on disk since its
     // edits began asks, for each such file, which version to keep.
     if saved.is_err() {
@@ -2238,15 +2274,21 @@ mod tests {
             "save_scope_for_platform",
             &[
                 "project_workflow::native_save_destination(",
-                "state.start_project_save(&path)",
-                "save_native_scope(state, scope, &path, authority)",
+                "save_scope_at(state, scope, path, authority, None)",
+            ],
+        );
+        assert_runs_in_order(
+            "save_scope_at",
+            &[
+                "state.start_project_save(&path, over.as_ref())",
+                "save_native_scope(state, scope, &path, authority, over.as_ref())",
             ],
         );
         assert_runs_in_order(
             "save_native_scope",
             &[
                 "state.commit_inline_component_edit()",
-                "project_workflow::save_native_scope(save_parts(state), scope, path, authority)",
+                "project_workflow::save_native_scope(save_parts(state), scope, path, authority, over)",
             ],
         );
     }

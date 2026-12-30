@@ -2,7 +2,6 @@
 //! a sidecar source or a library transaction still uses save_native.
 
 use super::*;
-use crate::workbench::lifecycle::project_checkpoint;
 use rspice_project::registry::{DocumentRegistry, document_fingerprints};
 
 /// A worker owns only the exact inputs of one request. No live editor
@@ -12,18 +11,26 @@ pub struct CanonicalSave {
     current: rspice_project::ProjectFile,
     previous: ProjectSnapshot,
     binding: PersistenceBinding,
+    over: Option<SavedVersion>,
     autosaves: Option<project_checkpoint::SavedAutosaves>,
     budget: u64,
 }
 
+/// A save whose project file is in place, for the session to take up.
 #[derive(Debug)]
 pub struct PublishedSave {
-    saved: ProjectSnapshot,
-    binding: PersistenceBinding,
-    comparison: DocumentRegistry,
-    checkpoint_error: Option<String>,
-    had_segments: bool,
-    refused_runs: Vec<rspice_formats::project_results::RefusedRun>,
+    pub(super) saved: ProjectSnapshot,
+    pub(super) binding: PersistenceBinding,
+    pub(super) comparison: DocumentRegistry,
+    pub(super) scope: SaveScope,
+    /// Why the version this save replaced is not kept as a checkpoint.
+    pub(super) checkpoint_error: Option<String>,
+    /// Whether the results folder can hold results nothing reads any more.
+    pub(super) may_hold_unread: bool,
+    pub(super) refused_runs: Vec<rspice_formats::project_results::RefusedRun>,
+    /// Written while the reader went on working, so the session may hold
+    /// newer edits.
+    pub(super) off_frame: bool,
 }
 
 impl CanonicalSave {
@@ -32,6 +39,7 @@ impl CanonicalSave {
     pub fn capture(
         state: &mut dyn LifecycleHost,
         path: &Path,
+        over: Option<&SavedVersion>,
     ) -> Result<Option<Self>, ProjectLifecycleError> {
         let view = state.lifecycle_view();
         let lifecycle = &view.platform.project_lifecycle;
@@ -76,6 +84,7 @@ impl CanonicalSave {
             current: capture_snapshot(state, SnapshotContent::Current)?.file,
             previous,
             binding,
+            over: over.cloned(),
             autosaves,
             budget,
         }))
@@ -92,8 +101,13 @@ impl CanonicalSave {
         require_file_in_place(path, authority)?;
         require_file_not_marked_read_only(path)?;
         let storage = persistence::NativeStorage;
+        let replacing =
+            version_to_replace(&self.binding, self.over, &self.candidate, &self.previous)?;
+        let expected = replacing
+            .as_ref()
+            .map_or_else(|| self.binding.clone(), |saved| saved.bound(&self.binding));
         let destination =
-            NativeSaveDestination::new(&storage, path, authority, Some(&self.binding), None)?;
+            NativeSaveDestination::new(&storage, path, authority, Some(&expected), None)?;
         let ProjectSnapshot {
             file,
             workspace_session,
@@ -108,9 +122,12 @@ impl CanonicalSave {
             return Ok(None);
         }
         let published = destination.publish(&storage, file, |_| Ok(comparison))?;
-        let replaced = (self.binding.accepted_digest != published.binding.accepted_digest)
-            .then_some(&self.previous);
-        let checkpoint_error = project_checkpoint::after_save_at(
+        let replaced = match &replacing {
+            Some(saved) => Some(&*saved.project),
+            None => (self.binding.accepted_digest != published.binding.accepted_digest)
+                .then_some(&self.previous),
+        };
+        let checkpoint_error = project_checkpoint::after_save(
             &published.candidate.workspace.project.id().to_string(),
             Some(path),
             Some(path),
@@ -126,14 +143,11 @@ impl CanonicalSave {
             },
             binding: published.binding,
             comparison: published.registry,
+            scope: SaveScope::AllDocuments,
             checkpoint_error,
-            had_segments: !self
-                .previous
-                .file
-                .simulation_results
-                .stored_segments()
-                .is_empty(),
+            may_hold_unread: !self.previous.file.simulation_results.stored_segments().is_empty(),
             refused_runs: published.refused_runs,
+            off_frame: true,
         }))
     }
 }
@@ -163,10 +177,11 @@ impl PublishedSave {
                 );
             }
         }
-        let newer = self.comparison.any_dirty() || self.comparison.comparison_failed();
+        let newer =
+            self.off_frame && (self.comparison.any_dirty() || self.comparison.comparison_failed());
         // Never collect a segment from underneath a newer edit or before
         // its old checkpoint has been made durable.
-        if !newer && self.had_segments && self.checkpoint_error.is_none() {
+        if !newer && self.may_hold_unread && self.checkpoint_error.is_none() {
             let mut read = self.saved.file.simulation_results.stored_segments();
             read.extend(kept_runs::deleted_segments(state.lifecycle_view().model));
             crate::io::result_segments::release_unread_segments(
@@ -178,9 +193,9 @@ impl PublishedSave {
             state,
             self.saved,
             self.binding,
-            SaveScope::AllDocuments,
+            self.scope,
             self.comparison,
-            true,
+            self.off_frame,
         );
         results_writes::report_refused_runs(&mut state.lifecycle_parts(), self.refused_runs);
         if let Some(error) = self.checkpoint_error {

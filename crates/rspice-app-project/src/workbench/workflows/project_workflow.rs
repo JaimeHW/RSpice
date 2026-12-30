@@ -18,7 +18,9 @@ use crate::workbench::app_state::{Model, PlatformState};
 #[cfg(target_arch = "wasm32")]
 use crate::workbench::lifecycle::project_lifecycle::PersistenceBinding;
 #[cfg(not(target_arch = "wasm32"))]
-use crate::workbench::lifecycle::project_lifecycle::{DestinationAuthority, SaveScope};
+use crate::workbench::lifecycle::project_lifecycle::{
+    DestinationAuthority, SaveScope, SavedVersion,
+};
 use crate::workbench::lifecycle::project_lifecycle::{
     LifecycleHost, LifecycleParts, LifecycleSource, LifecycleSourceMut, LifecycleView,
     ProjectLifecycleError,
@@ -568,13 +570,15 @@ pub fn native_save_destination(
 }
 
 /// Save `scope` to `path` under `authority`, then remember the file and
-/// record the save, or answer why it failed.
+/// record the save, or answer why it failed. `over` is the version another
+/// writer saved that the reader chose to replace.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn save_native_scope(
     mut parts: SaveParts<'_>,
     scope: SaveScope,
     path: &Path,
     authority: DestinationAuthority,
+    over: Option<&SavedVersion>,
 ) -> Result<(), String> {
     // Read before the save: a first save of a default-named project names it.
     let name_before = parts
@@ -585,8 +589,8 @@ pub fn save_native_scope(
         .project
         .name()
         .to_owned();
-    let result = crate::workbench::lifecycle::project_lifecycle::save_native(
-        &mut parts, scope, path, authority,
+    let result = crate::workbench::lifecycle::project_lifecycle::save_native_over(
+        &mut parts, scope, path, authority, over,
     );
     let label = saved_prompt(
         &name_before,

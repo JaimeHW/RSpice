@@ -1511,6 +1511,25 @@ impl SavableProject<'_> {
         })?;
         writer.write_all(b"\n")
     }
+
+    /// The length of the file [`Self::write_to`] makes, in bytes.
+    pub fn written_len(&self) -> Result<u64, ProjectIoError> {
+        struct Counted(u64);
+        impl std::io::Write for Counted {
+            fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+                self.0 += buffer.len() as u64;
+                Ok(buffer.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut counted = Counted(0);
+        self.write_to(&mut counted)
+            .map_err(|error| ProjectIoError::SerializeError(error.to_string()))?;
+        Ok(counted.0)
+    }
 }
 
 pub fn serialize_project_file(project: &ProjectFile) -> Result<String, ProjectIoError> {

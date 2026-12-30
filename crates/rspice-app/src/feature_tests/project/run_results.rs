@@ -740,15 +740,22 @@ fn closing_the_project_at_once_after_a_run_keeps_every_run() {
     }
 }
 
-/// The project file changed on disk by another program, then a run: its
+/// The project file changed on disk by another window, then a run: its
 /// results cannot be written, so they are unsaved work. Save asks which
 /// version to keep, and closing asks as well.
 #[test]
 fn results_a_changed_file_keeps_out_are_unsaved_work() {
     let (mut user, path) = saved_example("run-results-changed-outside");
-    let mut text = std::fs::read_to_string(&path).expect("the project file");
-    text.push('\n');
-    std::fs::write(&path, text).expect("another program writes the file");
+    let mut other = reopened(&path);
+    assert!(crate::workbench::app_state::services_access::open_anyway(
+        &mut other.state
+    ));
+    other.state.model.schematic.with_undo("Place", |schematic| {
+        schematic.add_component(ComponentType::Capacitor, Point::new(400, 0));
+    });
+    other.state.sync_active_schematic_to_workspace();
+    assert!(other.state.save_project_to_path(&path));
+    drop(other);
     run(&mut user);
     user.wait_for("the refusal", refused);
     user.settle();
@@ -865,6 +872,54 @@ fn run_and_delete_it(user: &mut User) {
         .deleted_runs
         .clear();
     written(user);
+}
+
+/// A save whose recovery folder cannot be written keeps no checkpoint of the
+/// version it replaces, so the results only that version reads stay beside
+/// the project, and the reader is told.
+#[test]
+fn results_stay_beside_the_project_until_a_checkpoint_keeps_them() {
+    let (mut user, path) = saved_example("run-results-no-checkpoint");
+    run_at(&mut user, "2k");
+    written(&mut user);
+    assert!(user.app.state.save_project_to_path(&path));
+    let files = results_files(&path);
+    assert_eq!(files.len(), 1);
+    let recovery = path.with_file_name("RC Lowpass Filter.rspice-recovery");
+    let _ = std::fs::remove_dir_all(&recovery);
+    std::fs::write(&recovery, b"no folder").expect("the recovery folder's name is taken");
+
+    let retained = |user: &mut User| {
+        let simulation = &mut user.app.state.model.simulation;
+        simulation.delete_runs(|_| false);
+        simulation.retained.deleted_runs.clear();
+    };
+    retained(&mut user);
+    assert!(user.app.state.save_project_to_path(&path));
+    assert!(
+        run_ids(&reopened(&path)).is_empty(),
+        "the file holds no run"
+    );
+    assert_eq!(results_files(&path), files);
+    assert!(
+        user.app
+            .state
+            .model
+            .log_buffer
+            .entries()
+            .any(|entry| entry.message.starts_with("Checkpoints not updated")),
+        "the reader is told"
+    );
+
+    std::fs::remove_file(&recovery).expect("the recovery folder can be made again");
+    run_at(&mut user, "3k");
+    assert!(user.app.state.save_project_to_path(&path));
+    assert_eq!(
+        results_files(&path).len(),
+        1,
+        "a save that keeps its checkpoint lets go of what nothing reads"
+    );
+    remove(&path);
 }
 
 #[derive(Default)]

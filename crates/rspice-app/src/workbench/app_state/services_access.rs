@@ -892,11 +892,27 @@ pub(crate) fn process_save_conflict_dialog(state: &mut AppState, ctx: &egui::Con
             state.save_project_copy();
         }
         SaveConflictAnswer::SaveOver => {
-            project_lifecycle::accept_saved_file_for_overwrite(state, &conflict);
-            let _ = state.save_project_scope(project_lifecycle::SaveScope::AllDocuments);
+            state.save_project_over(&conflict.path, conflict.saved);
         }
         SaveConflictAnswer::OpenSaved => {
-            state.load_project_from_path(&conflict.path);
+            use rspice_app_services::workbench::lifecycle::project_checkpoint;
+            // The work here is kept before it goes; without that it stays
+            // open, and so does the question.
+            match project_checkpoint::create(
+                state,
+                project_checkpoint::ProjectCheckpointReason::OpeningSaved,
+            ) {
+                Ok(_) => {
+                    state.load_project_from_path(&conflict.path);
+                }
+                Err(error) => {
+                    state.report_failure(
+                        "The saved project was not opened",
+                        format!("The changes here could not be kept as a checkpoint: {error}."),
+                    );
+                    state.platform.project_lifecycle.save_conflict = Some(conflict);
+                }
+            }
         }
         SaveConflictAnswer::Keep => {
             state.prompt("Nothing was saved; the changes here are still unsaved.");

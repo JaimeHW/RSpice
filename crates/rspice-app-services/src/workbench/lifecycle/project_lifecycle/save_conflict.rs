@@ -5,12 +5,13 @@
 use std::path::{Path, PathBuf};
 
 use rspice_project::persistence::PersistenceError;
-use rspice_project::persistence::native::DestinationAuthority;
+use rspice_project::persistence::native::{DestinationAuthority, NativeProjectStorage as _};
 
 use super::{
-    LifecycleParts, LifecycleSourceMut, ProjectDocumentId, ProjectLifecycleError, open_access,
-    snapshot,
+    LifecycleParts, PersistenceBinding, ProjectDocumentId, ProjectLifecycleError, open_access,
+    persistence::NativeStorage, snapshot,
 };
+use crate::io::ProjectSnapshot;
 use crate::product::ContentDigest;
 use crate::state::write_policy::ProjectHolder;
 use crate::workbench::lifecycle::project_checkpoint::differences_between;
@@ -43,17 +44,75 @@ pub struct ConflictDifference {
     pub side: ConflictSide,
 }
 
+/// A version of the project file another writer made, as it was read: what a
+/// save that replaces it expects to find, and what it keeps of it.
+#[derive(Debug, Clone)]
+pub struct SavedVersion {
+    digest: ContentDigest,
+    pub(super) project: Box<ProjectSnapshot>,
+}
+
+impl SavedVersion {
+    fn read(path: &Path) -> Result<Self, PersistenceError> {
+        let read = crate::io::project_io::read_project_file(path)?;
+        Ok(Self {
+            digest: read.digest(),
+            project: Box::new(ProjectSnapshot::from_decoded(read.decode()?)),
+        })
+    }
+
+    /// `binding` as it stands with this version in the file.
+    pub(super) fn bound(&self, binding: &PersistenceBinding) -> PersistenceBinding {
+        PersistenceBinding {
+            canonical_path: binding.canonical_path.clone(),
+            accepted_digest: self.digest,
+        }
+    }
+}
+
+/// The version of the project file a save of `here` is about to replace,
+/// when it is not the one `binding` holds; asked before the save writes
+/// anything. `over` is a version the reader chose to replace.
+///
+/// A file written elsewhere since, in which every document is as this window
+/// `opened` it or as it is `here`, holds nobody's work but this window's, and
+/// is replaced unasked. Any other stops the save.
+pub(super) fn version_to_replace(
+    binding: &PersistenceBinding,
+    over: Option<SavedVersion>,
+    here: &ProjectSnapshot,
+    opened: &ProjectSnapshot,
+) -> Result<Option<SavedVersion>, ProjectLifecycleError> {
+    let path = &binding.canonical_path;
+    let expected = over
+        .as_ref()
+        .map_or(binding.accepted_digest, |over| over.digest);
+    if NativeStorage.observe_destination(path)? == NativeStorage.accepted_content(expected) {
+        return Ok(over);
+    }
+    let saved = SavedVersion::read(path)?;
+    let same_as = |other: &ProjectSnapshot| {
+        differences_between(&saved.project, other)
+            .map(|differences| differences.is_empty())
+            .map_err(ProjectLifecycleError::InvalidState)
+    };
+    if same_as(opened)? || same_as(here)? {
+        return Ok(Some(saved));
+    }
+    Err(PersistenceError::ExternalChange.into())
+}
+
 /// The saved file a save met, and how it differs from this window's work.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct SaveConflict {
     pub path: PathBuf,
     pub project_name: String,
     /// Who has the project open now, when another window holds it.
     pub holder: Option<ProjectHolder>,
     pub differences: Vec<ConflictDifference>,
-    /// The saved file's exact content as it was compared: "Save over it"
-    /// replaces this and nothing newer.
-    observed: ContentDigest,
+    /// The saved file as it was compared: "Save over it" replaces this and
+    /// nothing newer.
+    pub saved: SavedVersion,
 }
 
 impl SaveConflict {
@@ -94,46 +153,40 @@ pub fn conflict_for(
     prepare(state, path).ok()
 }
 
-/// Read the saved file a save to `path` met and compare it, document by
-/// document, with what this window opened and with what it holds now.
+/// Read the saved file a save to `path` met and name each document in which
+/// it differs from this window's work, with the side that changed it since
+/// this window opened it. A document changed alike on both sides is no
+/// difference.
 fn prepare(state: &LifecycleParts<'_>, path: &Path) -> Result<SaveConflict, ProjectLifecycleError> {
     let opened = state.platform.project_lifecycle.accepted_snapshot()?;
     let here = snapshot(state)?;
-    let read = crate::io::project_io::read_project_file(path).map_err(PersistenceError::Project)?;
-    let observed = read.digest();
-    let saved =
-        crate::io::ProjectSnapshot::from_decoded(read.decode().map_err(PersistenceError::Project)?);
-    let changed_here =
-        differences_between(&here, &opened).map_err(ProjectLifecycleError::InvalidState)?;
-    let changed_there =
-        differences_between(&saved, &opened).map_err(ProjectLifecycleError::InvalidState)?;
-    let mut differences: Vec<ConflictDifference> = changed_here
-        .iter()
-        .map(|difference| ConflictDifference {
-            document: difference.document.clone(),
-            side: if changed_there
-                .iter()
-                .any(|there| there.document == difference.document)
-            {
-                ConflictSide::Both
-            } else {
-                ConflictSide::Here
+    let saved = SavedVersion::read(path)?;
+    let documents = |one: &ProjectSnapshot, other: &ProjectSnapshot| {
+        differences_between(one, other)
+            .map(|differences| {
+                differences
+                    .into_iter()
+                    .map(|difference| difference.document)
+                    .collect::<Vec<_>>()
+            })
+            .map_err(ProjectLifecycleError::InvalidState)
+    };
+    let changed_here = documents(&here, &opened)?;
+    let changed_there = documents(&saved.project, &opened)?;
+    let differences = documents(&here, &saved.project)?
+        .into_iter()
+        .map(|document| ConflictDifference {
+            side: match (
+                changed_here.contains(&document),
+                changed_there.contains(&document),
+            ) {
+                (true, true) => ConflictSide::Both,
+                (true, false) => ConflictSide::Here,
+                (false, _) => ConflictSide::Saved,
             },
+            document,
         })
         .collect();
-    differences.extend(
-        changed_there
-            .iter()
-            .filter(|there| {
-                !changed_here
-                    .iter()
-                    .any(|here| here.document == there.document)
-            })
-            .map(|there| ConflictDifference {
-                document: there.document.clone(),
-                side: ConflictSide::Saved,
-            }),
-    );
     // A window holding the lease itself was let in with "Open anyway": the
     // other window's name is not on record then.
     let holder = state
@@ -148,21 +201,6 @@ fn prepare(state: &LifecycleParts<'_>, path: &Path) -> Result<SaveConflict, Proj
         project_name: here.file.workspace.project.name().to_owned(),
         holder,
         differences,
-        observed,
+        saved,
     })
-}
-
-/// Make the next save of this window's project replace the saved file the
-/// conflict compared, and nothing newer: its content is what the save
-/// expects to find.
-pub fn accept_saved_file_for_overwrite(
-    state: &mut dyn LifecycleSourceMut,
-    conflict: &SaveConflict,
-) {
-    let state = &mut state.lifecycle_parts();
-    if let Some(binding) = state.platform.project_lifecycle.accepted_binding.as_mut()
-        && binding.canonical_path == conflict.path
-    {
-        binding.accepted_digest = conflict.observed;
-    }
 }

@@ -331,6 +331,7 @@ pub fn write_results_when_settled(
         scope: SaveScope::Results,
         path: path.clone(),
         authority: DestinationAuthority::Canonical,
+        over: None,
     };
     match begin_results_save(state, &path, then) {
         Ok(Some(_)) => ctx.request_repaint_after(Duration::from_millis(100)),

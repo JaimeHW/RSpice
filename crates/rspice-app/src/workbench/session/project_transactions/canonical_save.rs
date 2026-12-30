@@ -34,8 +34,12 @@ impl Drop for PendingProjectSave {
 }
 
 impl AppState {
-    pub(super) fn start_project_save(&mut self, path: &Path) -> Option<SaveRequestOutcome> {
-        let task = match CanonicalSave::capture(self, path) {
+    pub(super) fn start_project_save(
+        &mut self,
+        path: &Path,
+        over: Option<&SavedVersion>,
+    ) -> Option<SaveRequestOutcome> {
+        let task = match CanonicalSave::capture(self, path, over) {
             Ok(task) => task?,
             Err(error) => {
                 let message = error.to_string();
