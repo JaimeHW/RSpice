@@ -237,14 +237,9 @@ impl SheetGestures {
             return (self.rename(ui, cx, line, sheet), None);
         }
         let announced = sheet.announced();
-        let draggable = line.in_front && self.editable;
         let row = Row {
             spoken: &announced,
-            sense: if draggable {
-                Sense::click_and_drag()
-            } else {
-                Sense::click()
-            },
+            draggable: line.in_front && self.editable,
             ..line.row(Lead::Page(sheet.page), &sheet.name)
         };
         let drawn = rows::draw(ui, row);

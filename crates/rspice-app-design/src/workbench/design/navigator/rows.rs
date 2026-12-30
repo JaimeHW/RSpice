@@ -84,7 +84,8 @@ pub(super) struct Row<'a> {
     /// The row is one of the design's structure: its name is bright, and a
     /// line under each row that holds it comes down past it.
     pub structure: bool,
-    pub sense: Sense,
+    /// The row can be dragged to another place.
+    pub draggable: bool,
 }
 
 impl<'a> Row<'a> {
@@ -104,7 +105,7 @@ impl<'a> Row<'a> {
             selected: false,
             place: false,
             structure: false,
-            sense: Sense::click(),
+            draggable: false,
         }
     }
 }
@@ -123,7 +124,11 @@ pub(super) struct RowResponse {
 pub(super) fn draw(ui: &mut Ui, row: Row<'_>) -> RowResponse {
     let t = Tokens::get(ui.ctx());
     let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width(), SCHEMATIC_NAV_ROW_HEIGHT));
-    let response = ui.interact(rect, row.id, row.sense);
+    let mut sense = Sense::click();
+    if row.draggable {
+        sense |= Sense::DRAG;
+    }
+    let response = ui.interact(rect, row.id, sense);
     let spoken = if row.spoken.is_empty() {
         row.name
     } else {
