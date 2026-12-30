@@ -8,7 +8,7 @@
 pub mod recent_rows;
 mod recovery;
 
-use recent_rows::{RecentPick, RecentProject, RecentRowAction};
+use recent_rows::{NothingListed, RecentPick, RecentProject, RecentRowAction};
 use recovery::*;
 
 use std::path::PathBuf;
@@ -727,6 +727,7 @@ fn launcher_body(
         }),
     );
 
+    let keys = recent_rows::SearchKeys::take(ui, project_search_id());
     launcher_toolbar(ui, cx, layout);
 
     // The project list owns the rest of the page down to the surface edge.
@@ -739,18 +740,19 @@ fn launcher_body(
     );
     let entries = project_entries(ui.ctx(), cx);
     if entries.is_empty() {
-        empty_project_list(
-            &mut list_ui,
-            cx.state.project_launcher_query.is_empty()
-                && cx.state.project_launcher_filter == ProjectLauncherFilter::All,
-            action,
+        let nothing = NothingListed::because_of(
+            &cx.platform.recent_files,
+            &cx.state.project_launcher_query,
+            cx.state.project_launcher_filter,
         );
+        empty_project_list(&mut list_ui, nothing, action);
         return;
     }
     match recent_rows::recent_projects_list(
         &mut list_ui,
         "workbench.project_launcher.projects",
         &entries,
+        (&cx.state.project_launcher_query, keys),
         |_| {},
     ) {
         Some(RecentPick::Open(recent)) => *action = Some(LauncherAction::Open(recent)),
@@ -1151,19 +1153,10 @@ fn build_project_entries(cx: &Cx<'_, ProjectFeature>) -> Vec<RecentProject> {
 /// surface whether or not it lists anything. Its message and, with nothing
 /// recent at all, the two ways to a project stand in the middle of the area;
 /// at its top they left a 650 pt shell empty under two lines.
-fn empty_project_list(ui: &mut Ui, query_empty: bool, action: &mut Option<LauncherAction>) {
+fn empty_project_list(ui: &mut Ui, nothing: NothingListed, action: &mut Option<LauncherAction>) {
     let t = Tokens::get(ui.ctx());
-    let (title, body) = if query_empty {
-        (
-            "No recent projects",
-            "Browse to an existing project or create a new one.",
-        )
-    } else {
-        (
-            "No projects match this view",
-            "Change the search term. Project data has not been modified.",
-        )
-    };
+    let (title, body) = (nothing.title(), nothing.body());
+    let no_recents = nothing == NothingListed::NoRecents;
     let title_font = theme::sans(tokens::FS_2, FontWeight::SemiBold);
     let body_font = theme::sans(tokens::FS_2, FontWeight::Regular);
     let line = |text: &str, font: &egui::FontId| {
@@ -1174,7 +1167,7 @@ fn empty_project_list(ui: &mut Ui, query_empty: bool, action: &mut Option<Launch
     };
     let browse = Button::new("Browse\u{2026}").icon(Icon::Folder);
     let create = Button::new("New project…").icon(Icon::Add).accent();
-    let actions_h = if query_empty {
+    let actions_h = if no_recents {
         EMPTY_ACTIONS_GAP + t.metrics.ctl_h
     } else {
         0.0
@@ -1194,7 +1187,7 @@ fn empty_project_list(ui: &mut Ui, query_empty: bool, action: &mut Option<Launch
                 .font(body_font.clone())
                 .color(t.color.text_dim),
         );
-        if !query_empty {
+        if !no_recents {
             return;
         }
         ui.add_space(EMPTY_ACTIONS_GAP);

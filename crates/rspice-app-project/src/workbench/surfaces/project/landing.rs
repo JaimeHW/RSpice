@@ -10,7 +10,7 @@ use egui::{
 };
 use rspice_ui_kit::arranged::Noted as _;
 
-use crate::services::recent_files::{RecentFile, RecentKind};
+use crate::services::recent_files::RecentFile;
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::{Button, Problem, paint_problem_mark};
@@ -22,7 +22,7 @@ use crate::workbench::project::ProjectFeature;
 use crate::workbench::project::workspace_state::ProjectLauncherFilter;
 use crate::workbench::slots::ProjectState;
 use crate::workbench::tools::project_launcher::recent_rows::{
-    self, COMPACT_WIDTH, RecentPick, RecentProject, RecentRowAction,
+    self, COMPACT_WIDTH, NothingListed, RecentPick, RecentProject, RecentRowAction,
 };
 
 const CONTENT_MAX_WIDTH: f32 = 1240.0;
@@ -295,7 +295,10 @@ fn recent_projects(
             .max_rect(rect.shrink(1.0))
             .layout(Layout::top_down(Align::Min)),
     );
+    let keys = recent_rows::SearchKeys::take(&panel, recent_search_id());
     recent_toolbar(&mut panel, cx, rows.len());
+    // As the search stands now that its field took this frame's typing.
+    let rows = recent_project_rows(cx.state, cx.platform);
     let rows_rect = panel.available_rect_before_wrap();
     panel.allocate_rect(rows_rect, Sense::hover());
     let mut rows_ui = panel.new_child(
@@ -304,16 +307,17 @@ fn recent_projects(
             .layout(Layout::top_down(Align::Min)),
     );
     rows_ui.set_clip_rect(rows_rect);
-    let no_recents = cx
-        .platform
-        .recent_files
-        .iter()
-        .all(|recent| recent.kind != RecentKind::Project);
+    let nothing = NothingListed::because_of(
+        &cx.platform.recent_files,
+        &cx.state.project_launcher_query,
+        cx.state.project_launcher_filter,
+    );
     match recent_rows::recent_projects_list(
         &mut rows_ui,
         "workbench.project.landing.recents",
         &rows,
-        |ui| recent_empty_state(ui, no_recents),
+        (&cx.state.project_launcher_query, keys),
+        |ui| recent_empty_state(ui, nothing),
     ) {
         Some(RecentPick::Open(recent)) => *action = Some(LandingAction::OpenRecent(recent)),
         Some(RecentPick::Row(row_action)) => *action = Some(LandingAction::Recent(row_action)),
@@ -371,10 +375,15 @@ fn recent_toolbar_title(ui: &mut Ui, shown: usize) {
     );
 }
 
+fn recent_search_id() -> egui::Id {
+    egui::Id::new("workbench.project.landing.search")
+}
+
 fn recent_toolbar_search(ui: &mut Ui, cx: &mut Cx<'_, ProjectFeature>, width: f32) {
     let search = ui.add_sized(
         [width.max(1.0), 24.0],
         egui::TextEdit::singleline(&mut cx.state.project_launcher_query)
+            .id(recent_search_id())
             .hint_text("Project or path…"),
     );
     ui.ctx().accesskit_node_builder(search.id, |node| {
@@ -454,7 +463,7 @@ fn segment_button(ui: &mut Ui, label: &str, selected: bool) -> Response {
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-fn recent_empty_state(ui: &mut Ui, no_recents: bool) {
+fn recent_empty_state(ui: &mut Ui, nothing: NothingListed) {
     let t = Tokens::get(ui.ctx());
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 82.0), Sense::hover());
     let mut empty = ui.new_child(
@@ -464,34 +473,17 @@ fn recent_empty_state(ui: &mut Ui, no_recents: bool) {
     );
     empty.add_space(21.0);
     empty.label(
-        egui::RichText::new(if no_recents {
-            "No projects yet"
-        } else {
-            "No projects match this view"
-        })
-        .font(theme::sans(tokens::FS_1, FontWeight::SemiBold))
-        .color(t.color.text),
+        egui::RichText::new(nothing.title())
+            .font(theme::sans(tokens::FS_1, FontWeight::SemiBold))
+            .color(t.color.text),
     );
     empty.label(
-        egui::RichText::new(if no_recents {
-            "Projects you create or open are listed here, most recent first."
-        } else {
-            "Clear the search or filter to see every recent project."
-        })
-        .font(theme::sans(tokens::FS_0, FontWeight::Regular))
-        .color(t.color.text_dim),
+        egui::RichText::new(nothing.body())
+            .font(theme::sans(tokens::FS_0, FontWeight::Regular))
+            .color(t.color.text_dim),
     );
-    response.widget_info(|| {
-        WidgetInfo::labeled(
-            WidgetType::Label,
-            ui.is_enabled(),
-            if no_recents {
-                "No recent projects"
-            } else {
-                "No projects match this view"
-            },
-        )
-    });
+    response
+        .widget_info(|| WidgetInfo::labeled(WidgetType::Label, ui.is_enabled(), nothing.title()));
 }
 
 /// The recent projects the landing lists: the device's recents, narrowed and
@@ -533,7 +525,7 @@ fn start_rail(ui: &mut Ui, action: &mut Option<LandingAction>) {
         ),
         (
             "Open SPICE deck…",
-            "Spectre · HSPICE · ngspice · Xyce · CDL",
+            "LTspice · QSPICE · ngspice · HSPICE · Xyce · Spectre · CDL",
             WorkbenchIcon::Code,
             false,
             LandingAction::OpenNetlist,
@@ -607,10 +599,12 @@ fn compact_section_header(ui: &mut Ui, title: &str, meta: &str, problem: Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::services::recent_files::RecentKind;
     use rspice_app_services::workbench::slots::platform::remember_recent_file;
 
     use crate::workbench::framework::feature::harness::FeatureHarness;
     use crate::workbench::project::tests::harness;
+    use crate::workbench::project::workspace_state::ProjectLauncherSort;
 
     /// The rows the landing lists for `harness`, read from the parts its page
     /// draws from.
@@ -646,6 +640,33 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].name, "afe");
         assert!(rows[0].recent.pinned);
+    }
+
+    /// Pinned projects are listed before the others, by either order.
+    #[test]
+    fn pinned_projects_are_listed_first_in_both_orders() {
+        let mut harness = harness();
+        harness.platform.recent_files = vec![
+            project_recent("C:/Work/delta.rspiceproj", false),
+            project_recent("C:/Work/charlie.rspiceproj", true),
+            project_recent("C:/Work/bravo.rspiceproj", false),
+            project_recent("C:/Work/alpha.rspiceproj", true),
+        ];
+        for (sort, listed) in [
+            (
+                ProjectLauncherSort::LastOpened,
+                ["charlie", "alpha", "delta", "bravo"],
+            ),
+            (
+                ProjectLauncherSort::Name,
+                ["alpha", "charlie", "bravo", "delta"],
+            ),
+        ] {
+            harness.state.project_launcher_sort = sort;
+            let rows = recent_project_rows(&harness);
+            let names = rows.iter().map(|row| row.name.as_str()).collect::<Vec<_>>();
+            assert_eq!(names, listed);
+        }
     }
 
     /// Recent projects listed counts what the start page shows. It used to

@@ -114,13 +114,16 @@ pub(crate) fn pin_side(ui: &Ui) -> f32 {
     }
 }
 
-/// A row's pin, centred in `rect`: lit when the row is pinned. Returns
-/// whether it was pressed.
-pub(crate) fn pin_toggle(ui: &mut Ui, rect: Rect, pinned: bool, name: &str) -> bool {
+/// The pin of `project`'s row, centred in `rect`: lit when the row is
+/// pinned. Returns whether it was pressed.
+fn pin_toggle(ui: &mut Ui, rect: Rect, project: &RecentProject) -> bool {
     let t = Tokens::get(ui.ctx());
+    let (name, pinned) = (&project.name, project.recent.pinned);
     let side = pin_side(ui).min(rect.height()).min(rect.width());
     let rect = Rect::from_center_size(rect.center(), Vec2::splat(side));
-    let response = ui.interact(rect, ui.id().with(("recent-pin", name)), Sense::click());
+    // Two rows may share a name, never a path.
+    let id = ui.id().with(("recent-pin", &project.recent.path));
+    let response = ui.interact(rect, id, Sense::click());
     if response.hovered() {
         ui.painter().rect_filled(rect, t.radius, t.color.bg_hover);
     }
@@ -208,8 +211,9 @@ pub(crate) const fn matches_filter(filter: ProjectLauncherFilter, pinned: bool) 
     }
 }
 
-/// The recent projects `query` and `filter` leave, in `sort`'s order. The
-/// project open now, at `current`'s path, goes by its own name.
+/// The recent projects `query` and `filter` leave, the pinned ones first,
+/// each group in `sort`'s order. The project open now, at `current`'s path,
+/// goes by its own name.
 pub(crate) fn recent_projects(
     recent_files: &[RecentFile],
     query: &str,
@@ -250,7 +254,122 @@ pub(crate) fn recent_projects(
                 .then_with(|| left.location.cmp(&right.location))
         }),
     }
+    projects.sort_by_key(|project| !project.recent.pinned);
     projects
+}
+
+/// Why the list has nothing in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NothingListed {
+    /// No project was opened yet.
+    NoRecents,
+    /// Pinned projects alone are shown, and none is pinned.
+    NoPinned,
+    /// Nothing the filter leaves matches the search.
+    NoMatch,
+}
+
+impl NothingListed {
+    /// Why, where `query` and `filter` left none of `recent_files`.
+    pub(crate) fn because_of(
+        recent_files: &[RecentFile],
+        query: &str,
+        filter: ProjectLauncherFilter,
+    ) -> Self {
+        if recent_files
+            .iter()
+            .all(|recent| recent.kind != RecentKind::Project)
+        {
+            Self::NoRecents
+        } else if query.trim().is_empty() && filter == ProjectLauncherFilter::Pinned {
+            Self::NoPinned
+        } else {
+            Self::NoMatch
+        }
+    }
+
+    pub(crate) const fn title(self) -> &'static str {
+        match self {
+            Self::NoRecents => "No recent projects",
+            Self::NoPinned => "No pinned projects",
+            Self::NoMatch => "No projects match the search",
+        }
+    }
+
+    pub(crate) const fn body(self) -> &'static str {
+        match self {
+            Self::NoRecents => "Projects you create or open are listed here, most recent first.",
+            Self::NoPinned => {
+                "The pin at the end of a project's row keeps it at the top of the list."
+            }
+            Self::NoMatch => "Search for another part of the project's name or path.",
+        }
+    }
+}
+
+/// What the keyboard asks of the list from its search field.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct SearchKeys {
+    /// Enter: open the first project the search leaves.
+    open_first: bool,
+    /// Down: move into the list.
+    enter_list: bool,
+}
+
+impl SearchKeys {
+    /// The keys pressed in the search field `id` this frame, taken before
+    /// the field is drawn, which would keep them.
+    pub(crate) fn take(ui: &Ui, id: Id) -> Self {
+        if !ui.memory(|memory| memory.has_focus(id)) {
+            return Self::default();
+        }
+        ui.input_mut(|input| Self {
+            open_first: input.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
+            enter_list: input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+        })
+    }
+
+    /// The project Enter opens: the first of `projects` that opens from
+    /// here, once something is searched for.
+    fn opens(self, projects: &[RecentProject], query: &str) -> Option<RecentPick> {
+        if !self.open_first || query.trim().is_empty() {
+            return None;
+        }
+        projects
+            .iter()
+            .find(|project| project.available)
+            .map(|project| RecentPick::Open(project.recent.clone()))
+    }
+}
+
+/// Move the keyboard between `rows`, the ones it can stop at, with Up and
+/// Down, and onto the first where the search field was left with Down.
+fn walk_rows(ui: &Ui, rows: &[Response], keys: SearchKeys) {
+    let next = if keys.enter_list {
+        Some(0)
+    } else {
+        let Some(at) = rows.iter().position(Response::has_focus) else {
+            return;
+        };
+        let arrows = egui::EventFilter {
+            vertical_arrows: true,
+            ..egui::EventFilter::default()
+        };
+        ui.memory_mut(|memory| memory.set_focus_lock_filter(rows[at].id, arrows));
+        ui.input_mut(|input| {
+            if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown) {
+                Some(at + 1)
+            } else if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) {
+                at.checked_sub(1)
+            } else {
+                None
+            }
+        })
+    };
+    if let Some(row) = next.and_then(|next| rows.get(next)) {
+        row.request_focus();
+        row.scroll_to_me(None);
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -308,15 +427,18 @@ pub(crate) const COMPACT_WIDTH: f32 = 620.0;
 const TABLE_MIN_WIDTH: f32 = 720.0;
 
 /// The list in the rest of `ui`: the column names and a row per project,
-/// scrolling under the names. `empty` draws what stands under the names
-/// when no project is listed.
+/// scrolling under the names. `searched` is the search that left them and
+/// what the keyboard asked from its field; `empty` draws what stands under
+/// the names when no project is listed.
 pub(crate) fn recent_projects_list(
     ui: &mut Ui,
     id_salt: &str,
     projects: &[RecentProject],
+    (query, keys): (&str, SearchKeys),
     empty: impl FnOnce(&mut Ui),
 ) -> Option<RecentPick> {
-    let mut pick = None;
+    let mut pick = keys.opens(projects, query);
+    let mut rows = Vec::new();
     let compact = ui.available_width() < COMPACT_WIDTH;
     let scroll = if compact {
         ScrollArea::vertical()
@@ -350,7 +472,11 @@ pub(crate) fn recent_projects_list(
                 } else if project.available && response_activated(ui, &response) {
                     pick = Some(RecentPick::Open(project.recent.clone()));
                 }
+                if project.available {
+                    rows.push(response);
+                }
             }
+            walk_rows(ui, &rows, keys);
         });
     pick
 }
@@ -529,7 +655,7 @@ fn table_row(ui: &mut Ui, project: &RecentProject) -> (Response, Option<RecentRo
             problem,
         );
     }
-    let mut action = pin_toggle(ui, pin_cell, project.recent.pinned, &project.name)
+    let mut action = pin_toggle(ui, pin_cell, project)
         .then(|| RecentRowAction::TogglePin(project.recent.path.clone()));
     if project.recent.missing {
         let strip = Rect::from_min_max(
@@ -688,7 +814,7 @@ fn compact_row(ui: &mut Ui, project: &RecentProject) -> (Response, Option<Recent
         pos2(main.right() - 9.0 - pin_side, main.top()),
         pos2(main.right() - 9.0, main.bottom()),
     );
-    let mut action = pin_toggle(ui, pin_cell, project.recent.pinned, &project.name)
+    let mut action = pin_toggle(ui, pin_cell, project)
         .then(|| RecentRowAction::TogglePin(project.recent.path.clone()));
     if project.recent.missing {
         let strip = Rect::from_min_max(

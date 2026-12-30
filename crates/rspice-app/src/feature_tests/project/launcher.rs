@@ -347,6 +347,109 @@ fn press(rect: Rect) -> Vec<egui::Event> {
     ]
 }
 
+/// Two projects of one file name have a pin each. From the search field Down
+/// moves into the list, where Down and Up walk the rows, and Enter opens the
+/// first project the search leaves.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn the_launchers_list_is_worked_from_its_search_field_and_each_row_has_its_pin() {
+    use egui::Key;
+    use rspice_app_services::services::recent_files::{RecentFile, RecentKind};
+
+    let folder =
+        rspice_app_services::workbench::lifecycle::recovery::unique_temp_dir("same-name-projects");
+    let paths = ["upper", "lower"].map(|place| folder.join(place).join("amp.rspiceproj"));
+    let ctx = Context::default();
+    rspice_app_workbench::ui::Theme::default().apply(&ctx);
+    ctx.enable_accesskit();
+    let mut app = RSpiceApp::test_instance();
+    for path in &paths {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        assert!(app.state.save_project_to_path(path));
+    }
+    app.state.platform.recent_files = paths
+        .iter()
+        .map(|path| RecentFile {
+            kind: RecentKind::Project,
+            path: path.clone(),
+            opened_at_unix_ms: 1_760_000_000_000,
+            pinned: false,
+            missing: false,
+        })
+        .collect();
+    rspice_app_project::workbench::project::open_project_launcher(
+        &mut app.state.project,
+        &mut app.state.workbench,
+        &mut app.state.platform,
+    );
+    let key = |key| {
+        [true, false].map(|pressed| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        })
+    };
+    let settle = |app: &mut RSpiceApp, events: Vec<egui::Event>| {
+        launcher_frame(&ctx, app, events);
+        launcher_frame(&ctx, app, Vec::new());
+        launcher_frame(&ctx, app, Vec::new()).1
+    };
+    let controls = settle(&mut app, Vec::new());
+    let named = |controls: &Placed, wanted: &str| {
+        controls
+            .iter()
+            .filter(|(name, _)| name == wanted)
+            .map(|(_, rect)| *rect)
+            .collect::<Vec<_>>()
+    };
+    let pins = named(&controls, "Pin amp");
+    assert_eq!(pins.len(), 2, "a pin for each row: {controls:?}");
+    let upper = pins
+        .iter()
+        .min_by(|left, right| left.top().total_cmp(&right.top()))
+        .unwrap();
+    settle(&mut app, press(*upper));
+    let pinned = |app: &RSpiceApp| {
+        let recent = &app.state.platform.recent_files;
+        [&paths[0], &paths[1]].map(|path| {
+            recent
+                .iter()
+                .any(|entry| entry.path == **path && entry.pinned)
+        })
+    };
+    assert_eq!(
+        pinned(&app),
+        [true, false],
+        "the upper row's pin is its own"
+    );
+
+    // Down twice from the search field stands on the lower row, which Enter
+    // opens.
+    let field = named(&settle(&mut app, Vec::new()), "Project or path")[0];
+    settle(&mut app, press(field));
+    settle(&mut app, key(Key::ArrowDown).to_vec());
+    settle(&mut app, key(Key::ArrowDown).to_vec());
+    settle(&mut app, key(Key::Enter).to_vec());
+    let opened = |app: &RSpiceApp| app.state.model.workspace.content.project.path.clone();
+    assert_eq!(opened(&app).as_deref(), Some(paths[1].as_path()));
+
+    // Enter in the field opens the first project it leaves.
+    rspice_app_project::workbench::project::open_project_launcher(
+        &mut app.state.project,
+        &mut app.state.workbench,
+        &mut app.state.platform,
+    );
+    let field = named(&settle(&mut app, Vec::new()), "Project or path")[0];
+    settle(&mut app, press(field));
+    settle(&mut app, vec![egui::Event::Text("upper".to_owned())]);
+    settle(&mut app, key(Key::Enter).to_vec());
+    assert_eq!(opened(&app).as_deref(), Some(paths[0].as_path()));
+    drop(app);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
 /// Opening a recent project whose file is gone keeps the launcher open on
 /// its row, marked missing, with Locate... and Remove under it; Remove takes
 /// it off the list. Every row's date stands in one column, however short
