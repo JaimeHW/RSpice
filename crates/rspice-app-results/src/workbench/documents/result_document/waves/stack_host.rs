@@ -249,6 +249,40 @@ fn show_unit_pane_header(
             }
         }
 
+        fn set_aside(&mut self, traces: &[&StripTrace]) {
+            let mut keys = Vec::with_capacity(traces.len());
+            for trace in traces {
+                if let Some(picked) = &trace.picked {
+                    keys.push(picked.key.clone());
+                } else if trace.family_visibility_key.is_some() {
+                    // A member of a family is hidden where it is listed.
+                    self.toggle_trace_visibility(trace);
+                } else if let Some(column) = self
+                    .state
+                    .model
+                    .simulation
+                    .active_run()
+                    .and_then(|run| run.analyses.get(self.model.analysis_index))
+                    .and_then(|analysis| analysis.waveforms.get(trace.waveform_index))
+                {
+                    let name = column.name.clone();
+                    keys.push(SourceWaveformPresentationKey::new(
+                        self.model.analysis_key,
+                        name,
+                    ));
+                }
+            }
+            super::super::browser_plot::set_aside(self.state, &self.pane_key, keys);
+        }
+
+        fn count_set_aside(&self) -> usize {
+            super::super::browser_plot::signals_set_aside(self.state, &self.pane_key).count()
+        }
+
+        fn put_back(&mut self) {
+            super::super::browser_plot::put_back(self.state, &self.pane_key);
+        }
+
         fn select_trace(&mut self, trace: &StripTrace) {
             // A form waiting for a trace takes a legend entry as it takes a
             // curve clicked in the plot.

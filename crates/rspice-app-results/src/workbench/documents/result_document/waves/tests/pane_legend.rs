@@ -203,6 +203,90 @@ fn an_expression_hides_and_shows_from_its_pane_legend() {
     assert_eq!(expressions(&state, key), [DOUBLE], "nothing else changed");
 }
 
+/// Show all of a pane's trace list plots what Show only this took off again:
+/// the signals of the run shown, and those of another run unless the reader
+/// chose others of them in between.
+#[test]
+fn show_all_brings_back_what_show_only_this_took_off() {
+    use crate::state::{AnalysisResult, AnalysisType, RetainedTrace};
+    const DOUBLE: &str = "V(a)*2";
+    let mut state = ResultsTestHost::default();
+    let signals: [&[&str]; 2] = [&["V(b)", "V(c)"], &["V(a)"]];
+    for names in signals {
+        let traces = names
+            .iter()
+            .map(|name| RetainedTrace::new(*name, vec![0.0, 1.0], vec![0.0, 1.0], "#fff"))
+            .collect();
+        let run = state.model.simulation.start_run();
+        run.add_analysis(
+            AnalysisResult::new(1, AnalysisType::Transient, "TRAN").with_waveforms(traces),
+        );
+    }
+    let analysis = |back: usize| {
+        let run = &state.model.simulation.retained.runs[back];
+        AnalysisPresentationKey::new(run.dataset_id, &run.analyses[0])
+    };
+    let (shown, older) = (analysis(0), analysis(1));
+    let a = SourceWaveformPresentationKey::new(shown, "V(a)");
+    let [b, c] = ["V(b)", "V(c)"].map(|name| SourceWaveformPresentationKey::new(older, name));
+    for key in [&b, &c] {
+        state.model.simulation.plot_signal_of_another_run(key, true);
+    }
+    add_expression(&mut state, shown, DOUBLE);
+    let plotted = |state: &ResultsTestHost| {
+        let others = &state.model.simulation.view.overlaid_signals;
+        let own = state.results.results.session.waveform_visibility(&a, true);
+        [own, others.contains(&b), others.contains(&c)]
+    };
+    let ctx = theme_context();
+    let primary = egui::PointerButton::Primary;
+    let named = |output: &FullOutput| -> Vec<String> {
+        let painted = texts(&output.shapes).into_iter();
+        painted.map(|(text, _)| text).collect()
+    };
+    // The row ends in the list's control while a curve is not named on it:
+    // the expression, hidden from its swatch.
+    let solo = |state: &mut ResultsTestHost| {
+        let output = settled(&ctx, state);
+        let swatch = control(&output, &format!("Toggle {DOUBLE} visibility"));
+        click(&ctx, state, swatch.center(), primary);
+        let output = settled(&ctx, state);
+        let list = text(&output, "+1").unwrap_or_else(|| panic!("{:?}", named(&output)));
+        click(&ctx, state, list.center(), primary);
+        let list = run(&ctx, state, Vec::new());
+        let row = text(&list, "V(b)").unwrap_or_else(|| panic!("{:?}", named(&list)));
+        click(&ctx, state, row.center(), egui::PointerButton::Secondary);
+        let menu = run(&ctx, state, Vec::new());
+        let only = exact(&menu, "Show only this").unwrap_or_else(|| panic!("{:?}", named(&menu)));
+        click(&ctx, state, only.center(), primary);
+        assert_eq!(plotted(state), [false, true, false]);
+    };
+    // Show all in the list, opened again when the menu's click closed it.
+    let show_all = |state: &mut ResultsTestHost, counted: &str| {
+        let mut output = settled(&ctx, state);
+        let list = text(&output, counted).unwrap_or_else(|| panic!("{:?}", named(&output)));
+        if exact(&output, "Show all").is_none() {
+            click(&ctx, state, list.center(), primary);
+            output = run(&ctx, state, Vec::new());
+        }
+        let all = exact(&output, "Show all").unwrap_or_else(|| panic!("{:?}", named(&output)));
+        click(&ctx, state, all.center(), primary);
+    };
+    solo(&mut state);
+    show_all(&mut state, "+3");
+    assert_eq!(plotted(&state), [true, true, true]);
+
+    solo(&mut state);
+    state.model.simulation.plot_signal_of_another_run(&b, false);
+    state.model.simulation.plot_signal_of_another_run(&b, true);
+    show_all(&mut state, "+2");
+    assert_eq!(
+        plotted(&state),
+        [true, true, false],
+        "the reader chose the other run's since"
+    );
+}
+
 /// An expression's entry offers what a signal's does: Digital, which reads
 /// the expression as typed, and Remove, which takes it off the strip.
 #[test]

@@ -7,8 +7,9 @@ use rspice_results::result_presentation::{
     ResultArtifactPresentationKey, SourceWaveformPresentationKey,
 };
 use rspice_results_ui::selection::ResultBrowserSelectionKey;
+use rspice_vocabulary::source_revision::SourceRevision;
 
-use super::{AnalysisPresentationKey, ResultsParts, waveform_plotted};
+use super::{AnalysisPresentationKey, ResultsParts, WavePanePresentationKey, waveform_plotted};
 
 /// Rows dragged out of the data browser: the quantities a drop on the plot
 /// puts there, in the order the browser lists them.
@@ -274,6 +275,17 @@ pub fn set_result_quantities_ticked<'k>(
     ticked: bool,
 ) {
     let keys = keys.into_iter().collect::<Vec<_>>();
+    if ticked && !state.results.set_aside.signals.is_empty() {
+        let plotted: std::collections::HashSet<_> = keys
+            .iter()
+            .filter_map(|key| match key {
+                ResultBrowserSelectionKey::Waveform(signal) => Some(signal),
+                ResultBrowserSelectionKey::Artifact(_) => None,
+            })
+            .collect();
+        let kept = &mut state.results.set_aside.signals;
+        kept.retain(|(_, held)| !plotted.contains(held));
+    }
     let found = find_signals(
         &state.model.simulation.retained.runs,
         (
@@ -631,6 +643,10 @@ pub(crate) fn set_result_signal_plotted(
     else {
         return;
     };
+    if plotted {
+        let kept = &mut state.results.set_aside.signals;
+        kept.retain(|(_, held)| held != key);
+    }
     set_found_signal_plotted(
         state,
         key,
@@ -728,6 +744,95 @@ pub(super) fn take_off_another_run(
         .model
         .simulation
         .plot_signal_of_another_run(key, false);
+}
+
+/// The signals that Show only this or Hide all of a pane's trace list took
+/// off the plot, each with that pane, whose Show all puts them back. A signal
+/// is on the plot or it is not, and one that is not has no row in the list to
+/// show it from again. One the reader plots meanwhile is no longer kept, and
+/// any other change of the signals of other runs is the reader's own choice
+/// of them, which forgets those kept.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SetAside {
+    signals: Vec<(WavePanePresentationKey, SourceWaveformPresentationKey)>,
+    /// The signals of other runs plotted by themselves, as they were left.
+    left: SourceRevision,
+}
+
+impl SetAside {
+    /// Whether the signal `held` for the pane `on` still waits for its Show
+    /// all while the signals of other runs plotted by themselves are at `now`.
+    fn waits(
+        &self,
+        (on, held): &(WavePanePresentationKey, SourceWaveformPresentationKey),
+        now: &SourceRevision,
+    ) -> bool {
+        self.left == *now || on.analysis.dataset_id() == held.analysis().dataset_id()
+    }
+
+    /// Keep only those that still wait, `now` being where they are left.
+    fn leave_at(&mut self, now: SourceRevision) {
+        let mut signals = std::mem::take(&mut self.signals);
+        signals.retain(|kept| self.waits(kept, &now));
+        self.signals = signals;
+        self.left = now;
+    }
+}
+
+/// Take the signals `keys` off the plot until [`put_back`] on `pane`.
+pub(super) fn set_aside(
+    state: &mut ResultsParts<'_>,
+    pane: &WavePanePresentationKey,
+    mut keys: Vec<SourceWaveformPresentationKey>,
+) {
+    // The parts of a complex signal and the members of a family are curves
+    // of one signal.
+    let mut seen = std::collections::HashSet::new();
+    keys.retain(|key| seen.insert(key.clone()));
+    let revision = state.model.simulation.view.overlaid_signals.revision();
+    state.results.set_aside.leave_at(revision);
+    let rows: Vec<_> = keys
+        .iter()
+        .cloned()
+        .map(ResultBrowserSelectionKey::Waveform)
+        .collect();
+    set_result_quantities_ticked(state, &rows, false);
+    let kept = &mut state.results.set_aside;
+    kept.signals
+        .extend(keys.into_iter().map(|key| (pane.clone(), key)));
+    kept.left = state.model.simulation.view.overlaid_signals.revision();
+}
+
+/// The signals [`put_back`] plots again for `pane`.
+pub(super) fn signals_set_aside<'a>(
+    state: &'a ResultsParts<'_>,
+    pane: &'a WavePanePresentationKey,
+) -> impl Iterator<Item = &'a SourceWaveformPresentationKey> {
+    let kept = &state.results.set_aside;
+    let simulation = &state.model.simulation;
+    let now = simulation.view.overlaid_signals.revision();
+    kept.signals
+        .iter()
+        .filter(move |held| held.0 == *pane && kept.waits(held, &now))
+        .map(|(_, key)| key)
+        .filter(|key| {
+            let dataset = key.analysis().dataset_id();
+            simulation.retained.run_by_dataset_id(dataset).is_some()
+        })
+}
+
+/// Plot the signals [`set_aside`] took off for `pane` again.
+pub(super) fn put_back(state: &mut ResultsParts<'_>, pane: &WavePanePresentationKey) {
+    let rows: Vec<_> = signals_set_aside(state, pane)
+        .cloned()
+        .map(ResultBrowserSelectionKey::Waveform)
+        .collect();
+    let revision = state.model.simulation.view.overlaid_signals.revision();
+    state.results.set_aside.leave_at(revision);
+    set_result_quantities_ticked(state, &rows, true);
+    let kept = &mut state.results.set_aside;
+    kept.signals.retain(|(on, _)| on != pane);
+    kept.left = state.model.simulation.view.overlaid_signals.revision();
 }
 
 /// A strip closed or crowded out by another's maximizing comes back for a

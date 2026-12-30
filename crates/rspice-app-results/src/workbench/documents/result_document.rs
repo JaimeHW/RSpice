@@ -2232,6 +2232,9 @@ pub struct ResultsState {
     /// Where the strips of a run draw the signals of another, for each pair
     /// of runs asked about; see [`browser_plot::strip_hosts_of`].
     strip_hosts: RetainedMemo<(DatasetId, DatasetId), browser_plot::StripHosts>,
+    /// The signals a pane's trace list took off the plot until its Show all.
+    /// Transient.
+    set_aside: browser_plot::SetAside,
     /// Source-aware retained-evidence verdict per analysis; see
     /// [`retained_evidence_is_valid`].
     retained_evidence_validity:

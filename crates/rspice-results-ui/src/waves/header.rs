@@ -154,6 +154,19 @@ fn close_item(ui: &mut Ui, against: bool) -> bool {
 pub trait PaneHeaderHost {
     fn trace_selected(&self, trace: &StripTrace) -> bool;
     fn toggle_trace_visibility(&mut self, trace: &StripTrace);
+    /// Take `traces` off the plot until [`Self::put_back`]. A signal that is
+    /// off the plot has no row in the list to show it from again.
+    fn set_aside(&mut self, traces: &[&StripTrace]) {
+        for trace in traces {
+            self.toggle_trace_visibility(trace);
+        }
+    }
+    /// How many signals [`Self::put_back`] draws again.
+    fn count_set_aside(&self) -> usize {
+        0
+    }
+    /// Draw the signals set aside on this pane again.
+    fn put_back(&mut self) {}
     fn select_trace(&mut self, trace: &StripTrace);
     /// Add `trace` to the traces selected, or take it out, as a Ctrl-click
     /// on its legend entry asks: the selected traces are styled together.
@@ -516,7 +529,7 @@ pub fn show_header(
     // A pane whose row cannot show every curve it has ends the row with its
     // trace list's control, in one place, so the row's entries run up to it
     // and stop there.
-    let hidden_count = order.hidden.len() + hidden_expressions.len();
+    let hidden_count = order.hidden.len() + hidden_expressions.len() + host.count_set_aside();
     let mut counts = trace_list::Counts {
         total: plotted.len() + drawn_expressions.len() + hidden_count,
         hidden: hidden_count,

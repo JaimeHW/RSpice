@@ -245,6 +245,7 @@ pub(super) fn show_list(
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let hidden = rows.iter().filter(|row| !row.visible).count();
+            let any_hidden = hidden > 0 || host.count_set_aside() > 0;
             if Button::new("Hide all")
                 .compact()
                 .enabled(hidden < rows.len())
@@ -255,7 +256,7 @@ pub(super) fn show_list(
             }
             if Button::new("Show all")
                 .compact()
-                .enabled(hidden > 0)
+                .enabled(any_hidden)
                 .show(ui)
                 .clicked()
             {
@@ -409,6 +410,12 @@ pub(super) fn show_list(
         return;
     };
     let count = rows.len();
+    // A signal these take off the plot has no row left to show it from: Show
+    // all puts it back.
+    let sets_aside = matches!(ask, Ask::Solo(_) | Ask::All(false));
+    if matches!(ask, Ask::All(true)) {
+        host.put_back();
+    }
     // What each row is to be; `None` leaves it as it is.
     let wanted: Vec<Option<bool>> = match ask {
         Ask::Toggle(row) => (0..count)
@@ -435,9 +442,14 @@ pub(super) fn show_list(
             return;
         }
     };
+    let mut aside: Vec<&StripTrace> = Vec::new();
     for (row, wanted) in rows.iter().zip(wanted) {
         if wanted.is_some_and(|wanted| wanted != row.visible) {
             match row.entry {
+                Entry::Signal(trace) if sets_aside && row.visible => {
+                    aside.push(trace);
+                    aside.extend(row.also);
+                }
                 Entry::Signal(trace) => {
                     host.toggle_trace_visibility(trace);
                     for member in row.also {
@@ -447,6 +459,9 @@ pub(super) fn show_list(
                 Entry::Expression(expression) => output.toggle_expression.push(expression.slot),
             }
         }
+    }
+    if !aside.is_empty() {
+        host.set_aside(&aside);
     }
 }
 
