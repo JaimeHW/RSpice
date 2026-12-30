@@ -4,8 +4,11 @@
 //! it is compared with. The other run's signal is read onto the evaluated
 //! result's own X axis by the comparison's monotone interpolation, straight in
 //! X or, on a sweep spaced by a constant ratio, straight in log X, and nothing
-//! is extrapolated. It is refused where the difference would mean nothing:
-//! another X quantity, another unit, or no X the two runs share.
+//! is extrapolated. `@baseline` moves the pinned run along X as the comparison
+//! that pinned it did, so the difference drawn is the one it judged. Angles
+//! are read the short way round. A signal is refused where the difference
+//! would mean nothing: another X quantity, another unit, or no X the two runs
+//! share.
 
 use super::ast::CalculatorExpr;
 use super::evaluator::EvaluationError;
@@ -19,6 +22,14 @@ use crate::{analysis_result::AnalysisResult, counterpart::counterpart, run::Simu
 /// The name `@` reads the pinned baseline by.
 pub const BASELINE: &str = "baseline";
 
+/// The run a comparison pinned as the baseline, and how far that comparison
+/// moved it along X.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PinnedBaseline {
+    pub dataset: rspice_vocabulary::product::DatasetId,
+    pub shift: f64,
+}
+
 /// A retained run an expression can read a signal of: its analysis that
 /// matches the one evaluated.
 pub struct NamedRun<'a, W> {
@@ -27,6 +38,19 @@ pub struct NamedRun<'a, W> {
     pub names: Vec<String>,
     pub waveforms: &'a [W],
     pub coordinate_unit: Option<&'a str>,
+    /// How far the run is moved along X when it is read as [`BASELINE`].
+    pub baseline_shift: f64,
+}
+
+impl<W> NamedRun<'_, W> {
+    /// How far the run is moved along X when it is read as `dataset`.
+    fn shift(&self, dataset: &str) -> f64 {
+        if dataset.eq_ignore_ascii_case(BASELINE) {
+            self.baseline_shift
+        } else {
+            0.0
+        }
+    }
 }
 
 /// A retained run an expression can name but read nothing of, by the names
@@ -61,7 +85,7 @@ impl<'a, W> RunDatasets<'a, W> {
         run: &SimulationRun<A>,
         analysis: &'a AnalysisResult<W>,
         retained: impl IntoIterator<Item = &'a R>,
-        baseline: Option<rspice_vocabulary::product::DatasetId>,
+        baseline: Option<PinnedBaseline>,
     ) -> Self
     where
         A: AsRef<AnalysisResult<W>> + 'a,
@@ -81,7 +105,8 @@ impl<'a, W> RunDatasets<'a, W> {
             let found = counterpart(run, analysis, other)
                 .map_err(|absent| absent.sentence(analysis, &name));
             let mut names = vec![name];
-            if baseline == Some(other.dataset_id) {
+            let pinned = baseline.filter(|baseline| baseline.dataset == other.dataset_id);
+            if pinned.is_some() {
                 names.push(BASELINE.to_owned());
             }
             match found.map(AsRef::as_ref) {
@@ -89,6 +114,7 @@ impl<'a, W> RunDatasets<'a, W> {
                     names,
                     waveforms: &found.waveforms,
                     coordinate_unit: found.waveform_coordinate_unit(),
+                    baseline_shift: pinned.map_or(0.0, |baseline| baseline.shift),
                 }),
                 Err(why) => datasets.absent.push(AbsentRun { names, why }),
             }
@@ -148,15 +174,23 @@ impl<W: AsRef<RetainedWaveform>> RunDatasets<'_, W> {
     }
 
     /// How `signal@dataset` is read onto this result's axis, as a trace
-    /// states it: the run by its first name, and whether it is interpolated
-    /// straight in X or in log X. `None` when it cannot be read.
+    /// states it: the run by its first name, how far it is moved along X, and
+    /// whether it is interpolated straight in X or in log X. `None` when it
+    /// cannot be read.
     #[must_use]
     pub fn reading(&self, signal: &str, dataset: &str) -> Option<String> {
         let run = self.run(dataset)?;
         let source = find_waveform(run.waveforms, signal)?;
         let x = read(&source.x, signal).ok()?;
+        let shift = run.shift(dataset);
+        let moved = if shift == 0.0 {
+            String::new()
+        } else {
+            let unit = run.coordinate_unit.unwrap_or("");
+            format!(" moved by {}", fmt_si_significant(shift, unit, 4))
+        };
         Some(format!(
-            "{}, {}",
+            "{}{moved}, {}",
             run.names.first()?,
             AxisWarp::of(&x).words()
         ))
@@ -209,7 +243,8 @@ impl<W: AsRef<RetainedWaveform>> DatasetSource for RunDatasets<'_, W> {
         }
         let x = read(&source.x, &named)?;
         check_resampling_axis(&named, &x).map_err(EvaluationError::WaveformMismatch)?;
-        let (first, last) = (x[0], x[x.len() - 1]);
+        let shift = run.shift(dataset);
+        let (first, last) = (x[0] + shift, x[x.len() - 1] + shift);
         if !axis.iter().any(|value| (first..=last).contains(value)) {
             let here = axis.iter().copied().filter(|value| value.is_finite()).fold(
                 None,
@@ -234,8 +269,21 @@ impl<W: AsRef<RetainedWaveform>> DatasetSource for RunDatasets<'_, W> {
             )));
         }
         let warp = AxisWarp::of(&x);
+        // Each X where the run itself stands. One inside its stretch stays
+        // inside: a moved X can round past the end it lies on.
+        let (start, end) = (x[0], x[x.len() - 1]);
+        let places: Vec<f64> = axis
+            .iter()
+            .map(|&value| {
+                if (first..=last).contains(&value) {
+                    (value - shift).clamp(start, end)
+                } else {
+                    f64::NAN
+                }
+            })
+            .collect();
         let resample = |values: &crate::waveform::WaveformValues| {
-            read(values, &named).map(|values| resample_onto(&x, &values, axis, warp))
+            read(values, &named).map(|values| resample_onto(&x, &values, &places, warp))
         };
         let mut waveform =
             RetainedWaveform::new(named.as_str(), axis.to_vec(), resample(&source.y)?);

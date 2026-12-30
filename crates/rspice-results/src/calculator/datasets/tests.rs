@@ -30,6 +30,7 @@ fn evaluate_over(
             names: vec![BASELINE.to_owned(), "Run 2".to_owned()],
             waveforms: baseline,
             coordinate_unit: baseline_unit,
+            baseline_shift: 0.0,
         }],
         absent: Vec::new(),
     };
@@ -142,6 +143,47 @@ fn the_difference_from_a_shifted_run_is_its_offset() {
     assert!(close(&axis, &x));
     assert!(close(&difference[..4], &[0.25; 4]), "{difference:?}");
     assert!(difference[4].is_nan(), "{difference:?}");
+}
+
+/// A comparison that moved the baseline by 2 ns pins it moved: `@baseline`
+/// reads it there and says so, and the run by its own name stays where it is.
+#[test]
+fn a_baseline_is_read_where_its_comparison_moved_it() {
+    let ns = |places: [f64; 5]| places.map(|place| place * 1.0e-9);
+    let own_x = ns([2.0, 3.0, 4.0, 5.0, 6.0]);
+    let own = [wave("V(out)", &own_x, &[0.0, 0.0, 1.0, 1.0, 1.0])];
+    let baseline = [wave(
+        "V(out)",
+        &ns([0.0, 1.0, 2.0, 3.0, 4.0]),
+        &[0.0, 0.0, 1.0, 1.0, 1.0],
+    )];
+    let datasets = RunDatasets {
+        own: &own[..],
+        coordinate_unit: Some("s"),
+        runs: vec![NamedRun {
+            names: vec!["Run 2".to_owned(), BASELINE.to_owned()],
+            waveforms: &baseline[..],
+            coordinate_unit: Some("s"),
+            baseline_shift: 2.0e-9,
+        }],
+        absent: Vec::new(),
+    };
+    let difference = |text: &str| {
+        let context = WaveformsContext::new(&own).with_datasets(&datasets);
+        real_samples(evaluate(&parse(text), &context).expect("the runs overlap")).1
+    };
+    let moved = difference("V(out) - V(out)@baseline");
+    assert!(close(&moved, &[0.0; 5]), "{moved:?}");
+    let in_place = difference("V(out) - V(out)@\"Run 2\"");
+    assert_eq!(in_place[0], -1.0);
+    assert_eq!(
+        datasets.reading("V(out)", "baseline").as_deref(),
+        Some("Run 2 moved by 2 ns, linear X")
+    );
+    assert_eq!(
+        datasets.reading("V(out)", "Run 2").as_deref(),
+        Some("Run 2, linear X")
+    );
 }
 
 #[test]

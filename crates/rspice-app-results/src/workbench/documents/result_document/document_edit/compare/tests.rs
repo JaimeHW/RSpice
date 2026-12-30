@@ -1,13 +1,14 @@
 //! Whether Compare datasets is offered, as the toolbar asks it on every frame.
 
 use rspice_results::waveform::column_work::ColumnWork;
+use rspice_ui_kit::raster::HeadlessContext as _;
 
 use super::*;
 use crate::state::SimulationRun;
-use crate::workbench::documents::result_document::ResultsTestHost;
 use crate::workbench::documents::result_document::test_fixtures::{
     CountedColumn, stored_transient,
 };
+use crate::workbench::documents::result_document::{ResultsTestHost, waves};
 
 /// Two retained runs of one transient, each kept in a results store, the
 /// first shown in Results.
@@ -244,6 +245,16 @@ fn parted_comparison() -> ResultsTestHost {
 
 /// Run 1 compared with Run 2, whose V(out) differ, each at its own times.
 fn compared_runs(outputs: [(Vec<f64>, Vec<f64>); 2]) -> ResultsTestHost {
+    let mut host = shown_runs(outputs);
+    let mut draft = open_draft(&mut host);
+    draft.absolute_tolerance = "100m".to_owned();
+    let outcome = compare_draft(&mut host, draft);
+    assert_eq!(outcome.signals[0].verdict, Verdict::Fail);
+    host
+}
+
+/// Run 1, shown in Results, and Run 2, each V(out) at its own times.
+fn shown_runs(outputs: [(Vec<f64>, Vec<f64>); 2]) -> ResultsTestHost {
     let mut host = ResultsTestHost::default();
     let mut runs = Vec::new();
     for (id, (time, out)) in (1..).zip(outputs) {
@@ -260,10 +271,6 @@ fn compared_runs(outputs: [(Vec<f64>, Vec<f64>); 2]) -> ResultsTestHost {
     assert!(host.model.simulation.select_run(0));
     assert!(host.model.simulation.select_analysis(0));
     host.workbench.workspace = Workspace::Results;
-    let mut draft = open_draft(&mut host);
-    draft.absolute_tolerance = "100m".to_owned();
-    let outcome = compare_draft(&mut host, draft);
-    assert_eq!(outcome.signals[0].verdict, Verdict::Fail);
     host
 }
 
@@ -519,10 +526,49 @@ fn plot_difference_draws_each_parted_signal_less_its_baseline() {
     assert_eq!(drawn, ["V(out) - V(out)@baseline"]);
     let baseline = simulation.retained.runs[1].dataset_id;
     assert_eq!(
-        pinned_baseline(host.results_reads(), run.dataset_id),
+        pinned_baseline(host.results_reads(), run.dataset_id).map(|pinned| pinned.dataset),
         Some(baseline)
     );
     assert!(compared(host.results_reads()));
+}
+
+/// A comparison that moved the baseline to line the runs up pins it moved, so
+/// Plot difference draws the difference that was judged and not a spike at
+/// each edge.
+#[test]
+fn a_difference_is_drawn_from_the_baseline_as_the_comparison_moved_it() {
+    let edge = |at: f64| {
+        let time = vec![0.0, at, at + 1.0e-3, 9.0e-3];
+        (time, vec![0.0, 0.0, 1.0, 1.0])
+    };
+    let mut host = shown_runs([edge(4.0e-3), edge(2.0e-3)]);
+    let mut draft = open_draft(&mut host);
+    draft.alignment = ComparisonAlignmentDraft::FirstThresholdCrossing;
+    draft.signal = "V(out)".to_owned();
+    draft.threshold = "500m".to_owned();
+    draft.absolute_tolerance = "1m".to_owned();
+    let outcome = compare_draft(&mut host, draft);
+    assert_eq!(outcome.signals[0].verdict, Verdict::Pass);
+
+    let shown = host.model.simulation.active_run().expect("a run is shown");
+    let pinned = pinned_baseline(host.results_reads(), shown.dataset_id).expect("Run 2 is pinned");
+    assert!((pinned.shift - 2.0e-3).abs() < 1.0e-12, "{}", pinned.shift);
+    plot_difference(&mut host.results_parts()).expect("V(out) can be named");
+    let ctx = egui::Context::default();
+    crate::ui::Theme::default().apply(&ctx);
+    let _ = ctx.run_headless(egui::RawInput::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            waves::show(ui, &mut host.results_parts());
+        });
+    });
+    let curves = &host.results.results.analysis_expr_cache;
+    let drawn = curves.values().next().expect("the difference is drawn");
+    let drawn = &drawn.series.as_ref().expect("the runs overlap")[0];
+    let difference = drawn.waveform.y.read_whole().expect("it is held");
+    assert!(
+        difference.iter().all(|y| y.is_nan() || y.abs() < 1.0e-9),
+        "{difference:?}"
+    );
 }
 
 /// A comparison runs as a Results job: while it waits to start, the form's

@@ -1525,7 +1525,7 @@ fn named_datasets(
         .filter_map(|(_, named)| {
             let dataset_id =
                 if named.eq_ignore_ascii_case(rspice_results::calculator::datasets::BASELINE) {
-                    super::document_edit::compare::pinned_baseline(state, run.dataset_id)?
+                    super::document_edit::compare::pinned_baseline(state, run.dataset_id)?.dataset
                 } else {
                     state
                         .model

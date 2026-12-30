@@ -11,6 +11,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
+use rspice_results::calculator::datasets::PinnedBaseline;
 use rspice_results::counterpart::counterpart;
 use rspice_results::number_format::fmt_si_significant;
 use rspice_results::waveform_comparison::{
@@ -378,7 +379,6 @@ pub(crate) struct Finished {
     /// The compared runs, and the candidate's analysis, whose strip draws
     /// the differences and is stepped through them.
     candidate_id: DatasetId,
-    baseline_id: DatasetId,
     analysis: AnalysisPresentationKey,
     absolute_tolerance: f64,
     relative_tolerance: f64,
@@ -514,21 +514,28 @@ pub(super) fn running(state: ResultsReads<'_>) -> bool {
 /// The run `@baseline` reads over `candidate`: the baseline of the last
 /// comparison recorded with the open result document, or, over a quick
 /// view, of the comparison that last answered, while it is retained and is
-/// not the candidate itself.
-pub(crate) fn pinned_baseline(state: ResultsReads<'_>, candidate: DatasetId) -> Option<DatasetId> {
-    let pinned = match active_document_id(state) {
+/// not the candidate itself. It is read moved along X as that comparison
+/// moved it.
+pub(crate) fn pinned_baseline(
+    state: ResultsReads<'_>,
+    candidate: DatasetId,
+) -> Option<PinnedBaseline> {
+    let receipt = match active_document_id(state) {
         Some(document_id) => project_document(state, document_id)
             .ok()?
             .comparisons()
-            .last()
-            .map(|receipt| receipt.baseline.dataset_id),
+            .last(),
         None => state
             .results
             .last_comparison
             .as_ref()
-            .map(|finished| finished.baseline_id),
+            .map(|finished| &finished.outcome.receipt),
     }?;
-    (pinned != candidate && retained_run(state, pinned).is_some()).then_some(pinned)
+    let pinned = PinnedBaseline {
+        dataset: receipt.baseline.dataset_id,
+        shift: receipt.policy.execution.alignment.baseline_shift(),
+    };
+    (pinned.dataset != candidate && retained_run(state, pinned.dataset).is_some()).then_some(pinned)
 }
 
 /// Wait for a running comparison and collect its answer into the open form.
@@ -730,7 +737,6 @@ fn finished(
     };
     Finished {
         candidate_id: run.dataset_id,
-        baseline_id: baseline.dataset_id,
         analysis: AnalysisPresentationKey::new(run.dataset_id, analysis),
         absolute_tolerance: request.absolute_tolerance,
         relative_tolerance: request.relative_tolerance,

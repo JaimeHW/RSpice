@@ -1,9 +1,8 @@
 //! Resolve the input family before evaluating and retain each output's axis.
 
 use super::*;
-use crate::product::DatasetId;
 use crate::state::{ComplexExpressionPolicy, SimulationRun};
-use rspice_results::calculator::datasets::{RunDatasets, named_runs};
+use rspice_results::calculator::datasets::{PinnedBaseline, RunDatasets, named_runs};
 use rspice_results_ui::waves::lanes::EventLaneLayout;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -141,7 +140,7 @@ impl Places {
 /// naming the pinned one.
 pub(super) fn evaluate_expression_reading(
     simulation: &SimulationState,
-    (analysis_index, baseline): (usize, Option<DatasetId>),
+    (analysis_index, baseline): (usize, Option<PinnedBaseline>),
     text: &str,
     selection: Option<&SourceSampleSelection>,
     complex_policy: ComplexExpressionPolicy,
@@ -260,7 +259,7 @@ impl ExpressionWork {
     /// series is a window of its store, so holding it reads nothing.
     pub(super) fn gather(
         simulation: &SimulationState,
-        (analysis_index, baseline): (usize, Option<DatasetId>),
+        (analysis_index, baseline): (usize, Option<PinnedBaseline>),
         text: &str,
         (selection, complex_policy): (Option<&SourceSampleSelection>, ComplexExpressionPolicy),
         lanes: Option<&EventLaneLayout>,

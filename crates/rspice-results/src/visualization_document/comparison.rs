@@ -230,6 +230,22 @@ pub enum ComparisonAlignmentMethod {
     },
 }
 
+impl ComparisonAlignmentMethod {
+    /// How far the baseline was moved along X before it was read.
+    #[must_use]
+    pub const fn baseline_shift(&self) -> f64 {
+        match self {
+            Self::AbsoluteXAxis => 0.0,
+            Self::FirstThresholdCrossing {
+                baseline_crossing,
+                candidate_crossing,
+                ..
+            } => *candidate_crossing - *baseline_crossing,
+            Self::CrossCorrelation { baseline_shift, .. } => *baseline_shift,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ComparisonInterpolationPolicy {

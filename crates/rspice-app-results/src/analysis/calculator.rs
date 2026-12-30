@@ -71,6 +71,7 @@ struct HeldRun {
     names: Vec<String>,
     waveforms: Vec<RetainedTrace>,
     coordinate_unit: Option<String>,
+    baseline_shift: f64,
 }
 
 impl HeldRuns {
@@ -84,6 +85,7 @@ impl HeldRuns {
                     names: named.names,
                     waveforms: named.waveforms.to_vec(),
                     coordinate_unit: named.coordinate_unit.map(str::to_owned),
+                    baseline_shift: named.baseline_shift,
                 })
                 .collect(),
             absent: datasets.absent,
@@ -102,6 +104,7 @@ impl HeldRuns {
                     names: run.names.clone(),
                     waveforms: run.waveforms.as_slice(),
                     coordinate_unit: run.coordinate_unit.as_deref(),
+                    baseline_shift: run.baseline_shift,
                 })
                 .collect(),
             absent: self.absent.clone(),

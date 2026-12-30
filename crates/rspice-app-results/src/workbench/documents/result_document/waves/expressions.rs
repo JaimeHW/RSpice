@@ -13,6 +13,7 @@ use super::*;
 use crate::state::ComplexExpressionPolicy;
 use crate::workbench::app_state::session::calculator::written_out;
 use crate::workbench::documents::result_document::{ExpressionJob, ResultsParts};
+use rspice_results::calculator::datasets::PinnedBaseline;
 use rspice_results::result_presentation::ResultIdentity;
 use rspice_results_ui::waves::cache::apply_waveform_visibility;
 use rspice_results_ui::waves::expression_editor::Action;
@@ -20,7 +21,7 @@ use rspice_results_ui::waves::lanes::EventLaneLayout;
 pub(super) use rspice_results_ui::waves::stack::{expr_color, expr_palette_slot, expression_label};
 
 /// The baseline `@baseline` reads over the active run.
-pub(super) fn pinned(state: ResultsReads<'_>) -> Option<crate::product::DatasetId> {
+pub(super) fn pinned(state: ResultsReads<'_>) -> Option<PinnedBaseline> {
     let run = state.model.simulation.active_run()?;
     super::super::document_edit::compare::pinned_baseline(state, run.dataset_id)
 }
@@ -182,7 +183,7 @@ pub(super) struct StripReading {
     /// `analog()` reads a bus in its radix's signedness and may name the
     /// reader's own buses, so a change to either evaluates again.
     bus_reading: u64,
-    baseline: Option<crate::product::DatasetId>,
+    baseline: Option<PinnedBaseline>,
     places: Places,
 }
 
@@ -234,12 +235,13 @@ impl StripReading {
     }
 
     /// The numbers of the samples `text` reads: its own analysis's, and those
-    /// of each other run it names with `@`.
+    /// of each other run it names with `@`, with how far along X the one read
+    /// as the baseline is moved.
     fn samples(
         &self,
         state: &mut ResultsParts<'_>,
         text: &str,
-    ) -> (Option<u64>, Vec<(String, Option<Vec<u64>>)>) {
+    ) -> (Option<u64>, Vec<(String, Option<Vec<u64>>, Option<u64>)>) {
         use rspice_results::calculator::datasets::{BASELINE, named_runs};
         let simulation = &state.model.simulation;
         let Some(run) = simulation.active_run() else {
@@ -258,11 +260,11 @@ impl StripReading {
                 .baseline
                 .filter(|_| name.eq_ignore_ascii_case(BASELINE));
             let read = simulation.retained.runs.iter().find(|run| {
-                pinned == Some(run.dataset_id)
+                pinned.is_some_and(|pinned| pinned.dataset == run.dataset_id)
                     || name.eq_ignore_ascii_case(&format!("Run {}", run.id))
             });
             let held = read.map(|run| contents.run(run));
-            (name, held)
+            (name, held, pinned.map(|pinned| pinned.shift.to_bits()))
         });
         (own, named.collect())
     }
