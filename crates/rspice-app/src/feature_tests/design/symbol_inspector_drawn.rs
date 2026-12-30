@@ -371,6 +371,58 @@ fn each_pin_row_changes_only_its_own_field() {
     assert_eq!(pin(&editor), expected);
 }
 
+/// A pin's name is taken when its field is left, as one undo step, so no
+/// placed copy ever holds a half-typed name; Escape gives the text up, and a
+/// name no pin can have is given up with the field.
+#[test]
+fn a_typed_pin_name_is_taken_once_the_field_is_left() {
+    use rspice_app_state::state::{PortDirection, SymbolPin, SymbolPinSide};
+    let mut editor = Editor::new();
+    let load = |editor: &Editor| {
+        let model = &editor.app.state.model;
+        model.load_active_symbol_document().unwrap()
+    };
+    let mut document = load(&editor);
+    document.pins.push(
+        SymbolPin::new("OUT", PortDirection::Out, Some(Point::new(40, 0)))
+            .with_side(SymbolPinSide::Right),
+    );
+    let metadata = SymbolEditorMetadata::for_document(&document);
+    let state = &mut editor.app.state;
+    state
+        .store_active_symbol_editor_bundle(&document, &metadata)
+        .unwrap();
+    state.design.symbol.editor.select_pin("OUT");
+    editor.pass(Vec::new());
+    let name = |editor: &Editor| load(editor).pins[0].name.clone();
+    let key = editor.app.state.model.workspace.content.active_key();
+    let steps = |editor: &Editor| editor.app.state.design.symbol.history.undo_depth(&key);
+
+    editor.click("Name");
+    editor.replace("V");
+    for letter in ["O", "U", "T"] {
+        editor.pass(vec![egui::Event::Text(letter.to_owned())]);
+    }
+    assert_eq!((name(&editor), steps(&editor)), ("OUT".to_owned(), 0));
+    editor.click("Name shown");
+    assert_eq!(name(&editor), "VOUT");
+    assert_eq!(steps(&editor), 2, "the name, and the switch that took it");
+
+    for (typed, key) in [("AUX", egui::Key::Escape), ("V OUT", egui::Key::Enter)] {
+        editor.click("Name");
+        editor.replace(typed);
+        editor.pass(vec![egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        editor.pass(Vec::new());
+        assert_eq!((name(&editor), steps(&editor)), ("VOUT".to_owned(), 2));
+    }
+}
+
 /// Two pins selected: a row they share shows its value, one they differ on
 /// is left empty, and an edit sets both pins as one undo step named for
 /// them. A move that would stand one terminal on the other is refused.

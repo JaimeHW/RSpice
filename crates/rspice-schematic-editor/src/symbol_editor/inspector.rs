@@ -392,6 +392,39 @@ fn text_row(
     accepted
 }
 
+/// A name row: what is typed is held until the field is left, and taken then
+/// if `is_valid` accepts it. Every placed copy of the symbol follows a pin's
+/// name, so a half-typed one is nobody's. Escape gives the text up.
+fn name_row(
+    ui: &mut Ui,
+    edit: &mut InspectorEdit,
+    before: &SymbolDocument,
+    id: egui::Id,
+    value: &str,
+    is_valid: impl Fn(&str) -> bool,
+) -> Option<String> {
+    let mut buffer = ui
+        .data(|data| data.get_temp::<String>(id))
+        .unwrap_or_else(|| value.to_owned());
+    let refused = !is_valid(buffer.trim());
+    let response = property_row_input(ui, "Name", &mut buffer, refused);
+    if response.changed() {
+        ui.data_mut(|data| data.insert_temp(id, buffer.clone()));
+    }
+    if !response.lost_focus() {
+        return None;
+    }
+    ui.data_mut(|data| data.remove_temp::<String>(id));
+    let escaped = ui.input(|input| input.key_pressed(egui::Key::Escape));
+    let typed = buffer.trim();
+    if escaped || typed == value || !is_valid(typed) {
+        return None;
+    }
+    edit.record_undo(before);
+    edit.end_undo_group();
+    Some(typed.to_owned())
+}
+
 /// A pin's name IS its width, so the row that states the width points at the
 /// field that changes it instead of offering a second one that could disagree.
 const PIN_WIDTH_HINT: &str =
@@ -658,15 +691,9 @@ fn pin_identity_rows(
     }
 
     let id = ui.id().with(("symbol-text", ("pin-name", order)));
-    if let Some(new_name) = text_row(
-        ui,
-        edit,
-        &before,
-        ("pin-name", order),
-        "Name",
-        &current_name,
-        |candidate| pin_name_refusal(&before, &current_name, candidate).is_none(),
-    ) {
+    if let Some(new_name) = name_row(ui, edit, &before, id, &current_name, |candidate| {
+        pin_name_refusal(&before, &current_name, candidate).is_none()
+    }) {
         // Declared, not inferred: the commit carries the old name so every
         // placed instance's terminal follows the pin instead of detaching
         // from a name that no longer exists.

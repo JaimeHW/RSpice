@@ -257,16 +257,26 @@ impl SymbolHistory {
         }
     }
 
+    /// Note that the last step of `key` gave its pins `renames` (old name to
+    /// new name), so undoing it puts back the names from before the step:
+    /// a pin the step has renamed already keeps the name it had then.
     pub fn record_inverse_renames(&mut self, key: &str, renames: &BTreeMap<String, String>) {
         if let Some(entry) = self
             .undo_stacks
             .get_mut(key)
             .and_then(|stack| stack.last_mut())
         {
-            entry.snapshot.renames = renames
+            let held = &mut entry.snapshot.renames;
+            // Every old name is looked up before any new one is written, so
+            // two pins that swap names each keep the name they had.
+            let carried: Vec<(String, String)> = renames
                 .iter()
-                .map(|(from, to)| (to.clone(), from.clone()))
+                .map(|(from, to)| {
+                    let first = held.remove(from).unwrap_or_else(|| from.clone());
+                    (to.clone(), first)
+                })
                 .collect();
+            held.extend(carried.into_iter().filter(|(now, first)| now != first));
         }
     }
 
@@ -877,6 +887,27 @@ mod tests {
             .iter()
             .map(|(from, to)| ((*from).to_owned(), (*to).to_owned()))
             .collect()
+    }
+
+    /// Renames that arrive one after another within one step lead back to the
+    /// names before the step, and the next step starts its own account.
+    #[test]
+    fn the_renames_of_one_step_lead_back_to_the_names_before_it() {
+        let key = "work/amp/symbol";
+        let mut history = SymbolHistory::default();
+        let snapshot = || SymbolDocumentSnapshot::from_document(&SymbolDocument::default());
+        history.record_edit(key.to_owned(), snapshot());
+        for (from, to) in [("OUT", "V"), ("V", "VO"), ("VO", "VOUT"), ("IN", "INP")] {
+            history.record_inverse_renames(key, &renames(&[(from, to)]));
+        }
+        history.record_inverse_renames(key, &renames(&[("INP", "IN")]));
+        history.record_edit(key.to_owned(), snapshot());
+        history.record_inverse_renames(key, &renames(&[("VOUT", "Y")]));
+
+        let last = history.pop_undo(key).expect("the second step");
+        assert_eq!(last.renames, renames(&[("Y", "VOUT")]));
+        let first = history.pop_undo(key).expect("the first step");
+        assert_eq!(first.renames, renames(&[("VOUT", "OUT")]));
     }
 
     /// A chain of renames since the save reads as one, back to the saved
