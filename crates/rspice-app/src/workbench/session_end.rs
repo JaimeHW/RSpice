@@ -21,6 +21,7 @@ struct Hosted(Rc<RefCell<RSpiceApp>>);
 /// `link` is the page RSpice was started with. Other starts hand theirs to
 /// this window while it runs.
 pub fn hosted(cc: &eframe::CreationContext<'_>, link: Option<String>) -> Box<dyn eframe::App> {
+    crate::workbench::dialog_owner::own_dialogs(cc);
     let app = RSpiceApp::new(cc);
     let links = app.cloud.publishing.web.links().clone();
     if let Some(link) = link {

@@ -43,6 +43,39 @@ pub fn never_in_a_test(kind: &str, shown: impl FnOnce() -> String) {
 #[inline]
 pub fn never_in_a_test(_kind: &str, _shown: impl FnOnce() -> String) {}
 
+/// The dialogs as the desktop shows them, for a [`DialogOwner`] to name
+/// their window.
+#[cfg(not(target_arch = "wasm32"))]
+pub use rfd::{FileDialog as SystemFileDialog, MessageDialog as SystemMessageDialog};
+
+/// Names the window in front as the one a dialog belongs to. The desktop
+/// then keeps the dialog before that window, which waits for its answer and
+/// would otherwise cover it and look hung.
+#[cfg(not(target_arch = "wasm32"))]
+pub trait DialogOwner {
+    fn own_file_dialog(&self, dialog: SystemFileDialog) -> SystemFileDialog;
+    fn own_message_dialog(&self, dialog: SystemMessageDialog) -> SystemMessageDialog;
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+thread_local! {
+    /// The owner of the dialogs this thread opens, which is the thread the
+    /// windows are on.
+    static OWNER: std::cell::RefCell<Option<std::rc::Rc<dyn DialogOwner>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Let `owner` name the window of every dialog this thread opens from now on.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn set_dialog_owner(owner: std::rc::Rc<dyn DialogOwner>) {
+    OWNER.set(Some(owner));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn dialog_owner() -> Option<std::rc::Rc<dyn DialogOwner>> {
+    OWNER.with_borrow(Clone::clone)
+}
+
 /// A desktop file dialog.
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Default)]
@@ -91,22 +124,19 @@ impl FileDialog {
     /// The file the reader picks; `None` when they close the dialog.
     #[track_caller]
     pub fn pick_file(self) -> Option<PathBuf> {
-        self.never_in_a_test();
-        self.dialog.pick_file()
+        self.owned().pick_file()
     }
 
     /// The files the reader picks; `None` when they close the dialog.
     #[track_caller]
     pub fn pick_files(self) -> Option<Vec<PathBuf>> {
-        self.never_in_a_test();
-        self.dialog.pick_files()
+        self.owned().pick_files()
     }
 
     /// The folder the reader picks; `None` when they close the dialog.
     #[track_caller]
     pub fn pick_folder(self) -> Option<PathBuf> {
-        self.never_in_a_test();
-        self.dialog.pick_folder()
+        self.owned().pick_folder()
     }
 
     /// Where the reader chooses to save a file whose name ends in one of
@@ -114,21 +144,25 @@ impl FileDialog {
     /// is already under the name once the first of them was added to it.
     #[track_caller]
     pub fn save_file(self, extensions: &[&str]) -> Option<PathBuf> {
-        self.never_in_a_test();
-        let chosen = self.dialog.save_file()?;
+        let chosen = self.owned().save_file()?;
         super::file_exchange::agreed_destination(chosen, extensions, replaces)
     }
 
-    /// The dialog is named by its title, else by the first kind of file it
+    /// The dialog, belonging to the window in front. A test never shows it;
+    /// it is named there by its title, else by the first kind of file it
     /// offers.
     #[track_caller]
-    fn never_in_a_test(&self) {
+    fn owned(self) -> SystemFileDialog {
         never_in_a_test("file dialog", || {
             self.title
                 .clone()
                 .or_else(|| self.first_filter.clone())
                 .unwrap_or_else(|| "untitled".to_owned())
         });
+        match dialog_owner() {
+            Some(owner) => owner.own_file_dialog(self.dialog),
+            None => self.dialog,
+        }
     }
 }
 
@@ -201,7 +235,11 @@ impl MessageDialog {
     #[track_caller]
     pub fn show(self) -> MessageDialogResult {
         never_in_a_test("message dialog", || self.title.clone());
-        self.dialog.show()
+        match dialog_owner() {
+            Some(owner) => owner.own_message_dialog(self.dialog),
+            None => self.dialog,
+        }
+        .show()
     }
 }
 

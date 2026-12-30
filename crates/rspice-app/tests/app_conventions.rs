@@ -557,6 +557,8 @@ const WORKBENCH_LAYERS: &[&str] = &[
     // The link the system starts RSpice with, which is handed to the window
     // that runs. It names nothing of the shell.
     "start_link",
+    // The window a desktop dialog belongs to. It names nothing of the shell.
+    "dialog_owner",
     // The command vocabulary: what commands exist, their portable identity,
     // and the label a menu shows. Shortcut profiles, preferences, and the
     // artifact writers name a command without reaching the dispatcher that
