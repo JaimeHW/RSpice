@@ -6,7 +6,7 @@ import { focus, lights, watch } from './focus.js';
 import { minus, significant, withUnit } from './format.js';
 import { paintGrid } from './grids.js';
 import { wheelZoom, zoomKeys } from './hands.js';
-import { SMALL, css, halo, ink, shade } from './ink.js';
+import { SMALL, css, fonts, halo, ink, shade } from './ink.js';
 import { rootSign } from './roots.js';
 import { BLOCK, Series } from './series.js';
 import { paintShapes } from './shapes.js';
@@ -106,7 +106,7 @@ export class Plane {
     }
     await Promise.all([
       ...[...columns].map(([series, used]) => series.openAll(used)),
-      document.fonts.ready,
+      fonts(),
     ]);
     if (this.ended) return;
     for (const curve of this.curves) {

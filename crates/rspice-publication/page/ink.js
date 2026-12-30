@@ -73,6 +73,11 @@ export const css = (colour, alpha = 1) =>
 export const SMALL = '400 11.5px Mono, Plex, Signs';
 export const LABEL = '500 12.5px Plex, Signs';
 
+let asked;
+/** Loads the fonts of a graph. A canvas does not wait for them, and keeps what it drew without them. */
+export const fonts = () =>
+  (asked ??= Promise.allSettled([SMALL, LABEL, '500 12px Mono', '400 12px Plex', '600 13px Plex'].map((font) => document.fonts.load(font))));
+
 /** A text with a dark edge, so a line under it does not cut it. */
 export function halo(g, text, x, y, colour, align = 'left') {
   g.font = LABEL;

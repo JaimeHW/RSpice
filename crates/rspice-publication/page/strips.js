@@ -8,7 +8,7 @@ import { clear, frames, h } from './dom.js';
 import { focus, light, lights, watch } from './focus.js';
 import { clamp, middle, round, tickLabels, ticks, withUnit } from './format.js';
 import { hands, tags } from './hands.js';
-import { css, ink, shade } from './ink.js';
+import { css, fonts, ink, shade } from './ink.js';
 import { cursorTable, paintAxis, rowReading, showReadings, written } from './readings.js';
 import { paintRow } from './strip.js';
 import { Series } from './series.js';
@@ -108,7 +108,7 @@ export class Strips {
     await Promise.all([
       ...[...columns].map(([series, used]) => (series.free ? series.openAll(used) : series.open(used))),
       ...lanes.map(async (lane) => (lane.events = await this.hooks.store.json(lane.file))),
-      document.fonts.ready,
+      fonts(),
     ]);
     if (this.ended) return;
     this.#limits([...columns.keys()], lanes);
