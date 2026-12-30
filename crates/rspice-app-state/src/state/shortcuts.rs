@@ -13,8 +13,9 @@ mod types;
 pub use library::{ShortcutProfileLibrary, ShortcutProfileLibraryError};
 pub use profile::shortcut_contexts_overlap;
 pub use profile::{
-    ShortcutCollision, ShortcutPreferences, ShortcutProfileAudit, ShortcutProfileIssue,
-    ShortcutProfileIssueCode, ShortcutProfileIssueSeverity, shortcut_context_precedence_rank,
+    CollidingKey, ShortcutCollision, ShortcutPreferences, ShortcutProfileAudit,
+    ShortcutProfileIssue, ShortcutProfileIssueCode, ShortcutProfileIssueSeverity,
+    shortcut_context_precedence_rank,
 };
 pub use types::{
     ChordTimeoutPolicy, CommandShortcutOverride, ContextPrecedencePolicy,

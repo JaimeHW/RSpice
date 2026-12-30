@@ -207,6 +207,9 @@ const REFUSED_FIELD_MIN: f32 = 56.0;
 const UNSAVED_RADIUS: f32 = 3.0;
 const UNSAVED_GAP: f32 = 5.0;
 const UNSAVED_ROOM: f32 = UNSAVED_GAP + 2.0 * UNSAVED_RADIUS;
+/// A cell's own small button, and the room it takes with the gap before it.
+const ACTION_SIZE: egui::Vec2 = vec2(18.0, 22.0);
+const ACTION_ROOM: f32 = ACTION_SIZE.x + 4.0;
 /// The least gap between a cell's words and the state at its right end.
 const STATE_GAP: f32 = 12.0;
 /// The air a hung row's line keeps from the leads it joins.
@@ -316,6 +319,9 @@ pub(super) fn whole_width(ui: &Ui, cell: &Cell, size: f32) -> f32 {
     }
     if cell.trailing.is_some() {
         words += LEAD_ICON_SIDE + LEAD_ICON_GAP;
+    }
+    if cell.action.is_some() {
+        words += ACTION_ROOM;
     }
     words.ceil() + 2.0 * CELL_PAD
 }
@@ -758,6 +764,14 @@ impl DataTable<'_> {
                 }
             }
             let words_start = span.min;
+            let action_room = cell.action.as_ref().map(|_| {
+                let right = span.max;
+                span.max = (right - ACTION_ROOM).max(span.min);
+                Rect::from_center_size(
+                    pos2(right - ACTION_SIZE.x * 0.5, cell_rect.center().y),
+                    ACTION_SIZE,
+                )
+            });
             if cell.unsaved {
                 span.max = (span.max - UNSAVED_ROOM).max(span.min);
             }
@@ -826,7 +840,10 @@ impl DataTable<'_> {
             // A button cell holds a kit button on its column's edge, in place
             // of its words; the button names itself.
             if cell.button {
-                let button = crate::widgets::Button::new(&cell.text).compact();
+                let mut button = crate::widgets::Button::new(&cell.text).compact();
+                if let Some(name) = &cell.name {
+                    button = button.accessible_label(name);
+                }
                 let width = button.measured_width(ui).min(span.span());
                 let left = match column.align {
                     Align::Right => span.max - width,
@@ -853,7 +870,10 @@ impl DataTable<'_> {
             }
             // The cell after what stands before its words: where a click
             // opens it, and where its field goes.
-            let after_lead = cell_rect.with_min_x(cell_rect.min.x + span.min - words_start);
+            let mut after_lead = cell_rect.with_min_x(cell_rect.min.x + span.min - words_start);
+            if let Some(action) = action_room {
+                after_lead.max.x = action.left();
+            }
             if let Some(open) = editor
                 .as_deref_mut()
                 .filter(|editor| editor.column == column_index)
@@ -924,10 +944,10 @@ impl DataTable<'_> {
                         egui::WidgetInfo::labeled(
                             egui::WidgetType::Button,
                             ui.is_enabled(),
-                            if column.head.is_empty() {
-                                cell.text.clone()
-                            } else {
-                                format!("Edit {}: {}", column.head, cell.text)
+                            match &cell.name {
+                                Some(name) => name.clone(),
+                                None if column.head.is_empty() => cell.text.clone(),
+                                None => format!("Edit {}: {}", column.head, cell.text),
                             },
                         )
                     });
@@ -1147,6 +1167,23 @@ impl DataTable<'_> {
                 #[cfg(any(test, feature = "test-support"))]
                 crate::probe::probe(ui, "table.cell_box", cell_rect);
                 theme::paint_focus_frame(ui, &ui.painter().with_clip_rect(clip), cell_rect);
+            }
+            if let (Some((icon, name)), Some(room)) = (&cell.action, action_room)
+                && (selected || ui.rect_contains_pointer(rect))
+            {
+                let mut holder = ui.new_child(
+                    egui::UiBuilder::new()
+                        .id_salt((self.id, "action", index, column_index))
+                        .max_rect(room)
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                );
+                holder.set_clip_rect(clip);
+                let button = crate::widgets::IconButton::new(*icon)
+                    .size(ACTION_SIZE.x, ACTION_SIZE.y)
+                    .tooltip(name);
+                if button.show(&mut holder).clicked() {
+                    answered.pressed = Some(column_index);
+                }
             }
         }
         if self.lead_gutter > 0.0 {

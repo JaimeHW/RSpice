@@ -834,6 +834,7 @@ pub struct Dialog<'a> {
     leading: Vec<(String, bool, &'a mut bool)>,
     hint: Option<String>,
     hint_tone: DialogHintTone,
+    hint_followed: Option<&'a mut bool>,
     modified: bool,
     footer_problem: Option<String>,
     transaction_state: Option<DialogTransactionState>,
@@ -874,6 +875,7 @@ impl<'a> Dialog<'a> {
             leading: Vec::new(),
             hint: None,
             hint_tone: DialogHintTone::Neutral,
+            hint_followed: None,
             modified: false,
             footer_problem: None,
             transaction_state: None,
@@ -1069,6 +1071,14 @@ impl<'a> Dialog<'a> {
     /// coloured.
     pub fn hint_tone(mut self, tone: DialogHintTone) -> Self {
         self.hint_tone = tone;
+        self
+    }
+
+    /// The hint is a link: it leads to what it speaks of, and `followed` is
+    /// set when the reader follows it. It is underlined under the pointer and
+    /// with the keyboard's focus.
+    pub fn hint_link(mut self, followed: &'a mut bool) -> Self {
+        self.hint_followed = Some(followed);
         self
     }
 
@@ -1941,7 +1951,14 @@ impl<'a> Dialog<'a> {
 
     /// The hint, on the surface the body is on, so it reads as the end of
     /// what the dialog says.
-    fn hint_strip(&self, ui: &mut Ui, t: &Tokens, surface_width: f32, height: f32, ruled: bool) {
+    fn hint_strip(
+        &mut self,
+        ui: &mut Ui,
+        t: &Tokens,
+        surface_width: f32,
+        height: f32,
+        ruled: bool,
+    ) {
         if height <= 0.0 {
             return;
         }
@@ -1980,6 +1997,22 @@ impl<'a> Dialog<'a> {
         }
         ui.painter().galley(words.min, galley, t.color.text);
         let hint = self.hint.as_deref().unwrap_or_default();
+        if let Some(followed) = self.hint_followed.as_deref_mut() {
+            let link = ui
+                .interact(words, response.id.with("link"), Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            link.widget_info(|| WidgetInfo::labeled(WidgetType::Link, ui.is_enabled(), hint));
+            if link.hovered() || link.has_focus() {
+                ui.painter().hline(
+                    words.x_range(),
+                    words.bottom() - 0.5,
+                    Stroke::new(1.0, t.color.text),
+                );
+            }
+            theme::paint_focus_ring(ui, &link, words);
+            *followed |= link.clicked();
+            return;
+        }
         response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, hint));
         if self.hint_tone.problem().is_some() {
             ui.ctx().accesskit_node_builder(response.id, |node| {

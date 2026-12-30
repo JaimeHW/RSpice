@@ -36,8 +36,6 @@ pub mod workbench {
 
     pub mod app {
         pub mod dialogs {
-            pub(crate) use rspice_app_workbench::workbench::app::dialogs::review_primitives;
-
             pub mod preferences;
         }
     }

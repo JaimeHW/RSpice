@@ -695,6 +695,11 @@ pub struct Cell {
     painting: Option<CellPainting>,
     /// The words are a button's: an action on what the row names.
     button: bool,
+    /// A small button at the cell's right end, with its name: an action on
+    /// what the cell holds.
+    action: Option<(Icon, String)>,
+    /// What the cell's control is called, when not by its words.
+    name: Option<String>,
     /// Which part of the text stays visible when the column is narrow.
     elision: Elision,
     /// How many columns after its own the words run on over, left-set.
@@ -791,6 +796,8 @@ impl Cell {
             progress: None,
             painting: None,
             button: false,
+            action: None,
+            name: None,
             elision: Elision::Words,
             over: 0,
         }
@@ -926,6 +933,23 @@ impl Cell {
         let mut cell = Self::with(text, false, Ink::Plain);
         cell.button = true;
         cell
+    }
+
+    /// The same words with a small `icon` button called `name` at the cell's
+    /// right end: an action on what the cell holds, such as clearing it. It
+    /// shows on the row under the pointer and on the selected row, and its
+    /// room is kept on every row. A press is reported in
+    /// [`TableResponse::pressed`].
+    pub fn action(mut self, icon: Icon, name: impl Into<String>) -> Self {
+        self.action = Some((icon, name.into()));
+        self
+    }
+
+    /// The same cell, its control called `name` where its words alone do not
+    /// say what it does or to what: an editable cell's, or a button's.
+    pub fn named(mut self, name: impl Into<String>) -> Self {
+        self.name = Some(name.into());
+        self
     }
 
     /// Neutral words behind a problem's mark.

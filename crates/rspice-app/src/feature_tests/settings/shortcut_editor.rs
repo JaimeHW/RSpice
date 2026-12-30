@@ -500,6 +500,10 @@ fn pending_editor_is_immutable_and_exposes_a_disabled_progress_state() {
     state.settings.shortcut_editor.dirty = true;
     state.settings.shortcut_editor.persistence_pending = true;
     let before = state.settings.shortcut_editor.clone();
+    // The window's first frame only measures it.
+    let _ = ctx.run_headless(input(1_100.0, 900.0), |ctx| {
+        render_editor(ctx, &mut preferences_dialogs(&mut state));
+    });
     let output = ctx.run_headless(
         egui::RawInput {
             screen_rect: input(1_100.0, 900.0).screen_rect,
@@ -538,7 +542,7 @@ fn pending_editor_is_immutable_and_exposes_a_disabled_progress_state() {
         node.role() == egui::accesskit::Role::Button
             && node
                 .label()
-                .is_some_and(|label| label.starts_with("Record Primary binding for"))
+                .is_some_and(|label| label.starts_with("Record the primary key of"))
             && node.is_disabled()
     }));
 }
@@ -595,7 +599,10 @@ impl DrawnEditor {
 
     fn center(&self, label: &str) -> Option<egui::Pos2> {
         let found = |node: &egui::accesskit::Node| {
-            node.role() == egui::accesskit::Role::Button && node.label() == Some(label)
+            matches!(
+                node.role(),
+                egui::accesskit::Role::Button | egui::accesskit::Role::Link
+            ) && node.label() == Some(label)
         };
         let (_, node) = self.nodes.iter().find(|(_, node)| found(node))?;
         let bounds = node.bounds()?;
@@ -669,8 +676,8 @@ fn a_key_of_another_command_is_named_on_the_row_and_can_be_taken() {
     let mut drawn = DrawnEditor::open(&ShortcutPreferences::default(), Windows);
     drawn.state.settings.shortcut_editor.query = "draw wire".to_owned();
     drawn.frames(2);
-    drawn.click("Record Primary binding for Draw wire");
-    assert!(drawn.says("Backspace clears the key"));
+    drawn.click("Record the primary key of Draw wire");
+    assert!(drawn.says("Backspace to clear"));
     drawn.press(Key::R, Modifiers::NONE);
     drawn.press(Key::Enter, Modifiers::NONE);
 
@@ -691,6 +698,7 @@ fn a_key_of_another_command_is_named_on_the_row_and_can_be_taken() {
 }
 
 /// Opened over two commands on one key, the editor shows the first of them.
+/// A filter that hides both says so, and that line lists them.
 #[test]
 fn the_editor_opens_on_the_first_key_two_commands_share() {
     use rspice_app_design::workbench::design::commands::DesignCommand;
@@ -710,13 +718,30 @@ fn the_editor_opens_on_the_first_key_two_commands_share() {
             ))),
         )
         .unwrap();
-    let drawn = DrawnEditor::open(&profile, egui::os::OperatingSystem::Windows);
+    let mut drawn = DrawnEditor::open(&profile, egui::os::OperatingSystem::Windows);
     let shown = drawn.editor().selected_command.expect("a row is chosen");
     let label = command_registry().label(shown);
     let row = drawn
-        .center(&format!("Record Primary binding for {label}"))
+        .center(&format!("Record the primary key of {label}"))
         .expect("the row is drawn");
-    assert!((150.0..750.0).contains(&row.y), "{label} at {row:?}");
+    let (_, table) = drawn
+        .nodes
+        .iter()
+        .find(|(_, node)| node.role() == egui::accesskit::Role::Grid)
+        .expect("the table is drawn");
+    let table = table.bounds().expect("the table's place");
+    let shown = table.y0 as f32..table.y1 as f32;
+    assert!(shown.contains(&row.y), "{label} at {row:?} of {shown:?}");
+
+    drawn.state.settings.shortcut_editor.query = "about".to_owned();
+    drawn.frames(2);
+    drawn.click("This filter hides 2 commands with a problem. Show them.");
+    assert_eq!(drawn.editor().query, "");
+    for command in ["Draw wire", "Place resistor"] {
+        let record = format!("Record the primary key of {command}");
+        assert!(drawn.center(&record).is_some(), "{command} is listed");
+    }
+    assert!(!drawn.says("This filter hides"));
 }
 
 /// Why a key was not taken stays until the next edit.
@@ -729,7 +754,7 @@ fn a_key_the_system_keeps_says_so_until_the_next_edit() {
     );
     drawn.state.settings.shortcut_editor.query = "draw wire".to_owned();
     drawn.frames(2);
-    drawn.click("Record Primary binding for Draw wire");
+    drawn.click("Record the primary key of Draw wire");
     let command = Modifiers {
         mac_cmd: true,
         ..Modifiers::COMMAND
