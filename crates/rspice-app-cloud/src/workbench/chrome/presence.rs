@@ -56,7 +56,7 @@ impl Link {
 /// How somebody's initials stand while the session is `live` or not.
 pub(super) fn standing(member: &Member, live: bool) -> Standing {
     match (member.host, live) {
-        (true, true) => Standing::Host(member.color),
+        (true, true) => Standing::Host,
         (true, false) => Standing::HostAway,
         (false, true) => Standing::Guest(member.color),
         (false, false) => Standing::Away,

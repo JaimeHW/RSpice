@@ -280,13 +280,13 @@ impl Live {
             self.end(open, &why);
             return;
         }
-        let shared = match project {
+        let is_open = match project {
             Project::Hosts(_) => true,
             Project::Guests(project) => project.is_open(),
         };
-        let mine = open.sheet_on_screen().filter(|_| shared);
-        let mine = mine.and_then(|sheet| says(&open.activity(Some(&sheet)), open.model));
-        self.people.follow(&session.state(), open.model, mine);
+        let mine = open.sheet_on_screen().filter(|_| is_open);
+        let mine = mine.and_then(|sheet| says(&open.activity(Some(&sheet)), open.model, is_open));
+        (self.people).follow(&session.state(), open.model, is_open, mine);
         if session.state().side.is_none() {
             return;
         }

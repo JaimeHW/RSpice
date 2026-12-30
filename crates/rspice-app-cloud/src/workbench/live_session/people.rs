@@ -44,8 +44,9 @@ pub(super) fn windows(side: &Side) -> Vec<&rspice_cloud_live::Person> {
 }
 
 impl People {
-    /// Take over who is in the session. `mine` is what this person is at.
-    pub fn follow(&mut self, state: &State, model: &Model, mine: Option<String>) {
+    /// Take over who is in the session. `mine` is what this person is at, and
+    /// `model` has the project of the session while that `is_open`.
+    pub fn follow(&mut self, state: &State, model: &Model, is_open: bool, mine: Option<String>) {
         let Some(Facts { people, .. }) = &state.facts else {
             self.members.clear();
             return;
@@ -62,7 +63,7 @@ impl People {
                 let at = if person.me {
                     mine.clone()
                 } else if connected {
-                    theirs.and_then(|window| says(&window.activity, model))
+                    theirs.and_then(|window| says(&window.activity, model, is_open))
                 } else {
                     (before.iter())
                         .find(|member| member.account == person.account)

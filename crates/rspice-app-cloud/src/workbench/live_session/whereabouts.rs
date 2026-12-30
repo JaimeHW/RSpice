@@ -57,13 +57,16 @@ impl OpenProject<'_> {
     }
 }
 
-/// What somebody is at: "top \u{b7} at XAFE".
-pub(super) fn says(activity: &Activity, model: &Model) -> Option<String> {
+/// What somebody is at: "top \u{b7} at XAFE". The objects have a name while the
+/// project of the session `is_open` here.
+pub(super) fn says(activity: &Activity, model: &Model, is_open: bool) -> Option<String> {
     let Some(view) = activity.looks_at.as_deref().and_then(documents::sheet_of) else {
         return activity.detail.clone();
     };
     let content = &model.workspace.content;
-    let drawing = if sheets::in_front(model).as_deref() == Some(view) {
+    let drawing = if !is_open {
+        None
+    } else if sheets::in_front(model).as_deref() == Some(view) {
         Some(model.schematic.document())
     } else {
         content
@@ -95,16 +98,9 @@ fn names(drawing: &SchematicDocument, objects: &[u64]) -> Option<String> {
         (_, 0) => None,
         (Some(name), 1) => Some(name.to_owned()),
         (Some(name), all) => Some(format!("{name} and {} more", all - 1)),
-        (None, 1) => Some(
-            if drawing.wires.iter().any(|wire| is(&wire.id)) {
-                "a wire"
-            } else if drawing.buses.iter().any(|bus| is(&bus.id)) {
-                "a bus"
-            } else {
-                "a drawing object"
-            }
-            .to_owned(),
-        ),
+        (None, 1) if drawing.wires.iter().any(|wire| is(&wire.id)) => Some("a wire".to_owned()),
+        (None, 1) if drawing.buses.iter().any(|bus| is(&bus.id)) => Some("a bus".to_owned()),
+        (None, 1) => Some("an object".to_owned()),
         (None, all) => Some(format!("{all} objects")),
     }
 }

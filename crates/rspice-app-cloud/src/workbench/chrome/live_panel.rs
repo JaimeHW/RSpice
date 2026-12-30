@@ -45,6 +45,8 @@ const HEAD: f32 = 40.0;
 const ROW: f32 = 42.0;
 const AVATAR: f32 = 24.0;
 const RUN_ROW: f32 = 32.0;
+/// A longer reason why a run failed is in the hint of its first rows.
+const REASON_ROWS: usize = 4;
 const CONTROL: f32 = 26.0;
 const TOUCH_CONTROL: f32 = 40.0;
 const MENU_ROW: f32 = 27.0;
@@ -230,7 +232,10 @@ fn panel(ctx: &egui::Context, parts: &mut LivePanelParts<'_>, corner: egui::Pos2
         .sense(Sense::click())
         .fixed_pos(pos2(left, corner.y));
     ctx.move_to_top(area.layer());
+    let room = window.bottom() - MARGIN - corner.y;
     let drawn = area.show(ctx, |ui| {
+        // The panel grows with what it holds, not with what it held.
+        ui.set_max_height(room);
         egui::Frame::NONE
             .fill(t.color.bg_panel)
             .stroke(Stroke::new(1.0, t.color.border_strong))
@@ -240,7 +245,6 @@ fn panel(ctx: &egui::Context, parts: &mut LivePanelParts<'_>, corner: egui::Pos2
                 ui.set_width(width - 2.0);
                 ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                 ui.spacing_mut().interact_size.y = if narrow { TOUCH_CONTROL } else { CONTROL };
-                let room = window.bottom() - MARGIN - corner.y;
                 contents(ui, parts, room)
             })
             .inner
@@ -337,9 +341,16 @@ fn contents(ui: &mut Ui, parts: &mut LivePanelParts<'_>, room: f32) -> Option<Pr
             head(ui, &mut press, |ui, press| {
                 session_facts(ui, facts, people, press)
             });
-            body(ui, foot_height, &mut |ui| {
-                session(ui, parts.live, parts.model, shown, facts, &mut press);
+            // The run stays in sight however many people there are.
+            let id = ui.id().with("run-height");
+            let run = ui.data(|data| data.get_temp(id)).unwrap_or(RUN_ROW);
+            body(ui, run + foot_height, &mut |ui| {
+                session(ui, parts.live, shown, facts, &mut press);
             });
+            let top = ui.cursor().top();
+            run_line(ui, parts.model, shown, facts, &mut press);
+            let run = ui.cursor().top() - top;
+            ui.data_mut(|data| data.insert_temp(id, run));
             session_foot(ui, shown, &mut press);
         }
         Some(shown) => {
@@ -427,6 +438,8 @@ fn head(ui: &mut Ui, press: &mut Option<Press>, right: impl FnOnce(&mut Ui, &mut
 
 fn close_button(ui: &mut Ui, press: &mut Option<Press>) {
     let close = IconButton::new(Icon::Close).side(24.0).tooltip("Close");
+    // The cross itself ends where the rows under it end.
+    ui.add_space(-7.0);
     if close.show(ui).clicked() {
         *press = Some(Press::Close);
     }
@@ -860,14 +873,7 @@ fn busy(ui: &mut Ui, says: &str) {
 }
 
 /// What is wrong now, who waits for an answer, who is there, and the run.
-fn session(
-    ui: &mut Ui,
-    live: &Live,
-    model: &Model,
-    shown: &Shown,
-    facts: &Facts,
-    press: &mut Option<Press>,
-) {
+fn session(ui: &mut Ui, live: &Live, shown: &Shown, facts: &Facts, press: &mut Option<Press>) {
     let people = live.people();
     let hosting = shown.guest.is_none();
     if !shown.connected {
@@ -929,7 +935,6 @@ fn session(
             member(ui, who, shown.connected, hosting && !who.host, press);
         });
     }
-    run_line(ui, model, shown, facts, press);
 }
 
 fn answers(ui: &mut Ui, yes: &str, no: &str) -> Option<bool> {
@@ -944,7 +949,7 @@ fn member(ui: &mut Ui, who: &Member, connected: bool, manage: bool, press: &mut 
     let under = match &who.at {
         _ if connected && !who.here => "not connected",
         Some(at) => at.as_str(),
-        None => "",
+        None => "has not opened the project",
     };
     person(ui, (&who.initials, look), &who.name, under, |ui| {
         let may = match (who.host, who.may_edit, who.me) {
@@ -975,10 +980,10 @@ fn member(ui: &mut Ui, who: &Member, connected: bool, manage: bool, press: &mut 
 }
 
 /// How the run stands, in a few words, and how far it is.
-fn run_words(model: &Model, shown: &Shown, host: &str) -> (String, Option<f32>) {
+fn run_words(model: &Model, shown: &Shown) -> (String, Option<f32>) {
     let guest = shown.guest.as_ref();
     if guest.is_some_and(|guest| guest.asked_to_run) {
-        return (format!("You asked {host} for a run"), None);
+        return ("You asked for a run".to_owned(), None);
     }
     let newest = model.simulation.retained.runs.first();
     let name = match guest {
@@ -992,7 +997,7 @@ fn run_words(model: &Model, shown: &Shown, host: &str) -> (String, Option<f32>) 
     let says = match &shown.run {
         Some(RunState::Checking) => "Checking before the run".to_owned(),
         Some(RunState::Held) if guest.is_none() => "The run waits for your answer".to_owned(),
-        Some(RunState::Held) => format!("The run waits for {host}"),
+        Some(RunState::Held) => "The run waits for the host".to_owned(),
         Some(RunState::NotStarted { .. }) => "The run did not start".to_owned(),
         Some(RunState::Running { fraction, doing }) => {
             // "Run 42 · Transient t = 5.2 ns of 10 ns · 52%" is too long here.
@@ -1033,8 +1038,7 @@ fn run_words(model: &Model, shown: &Shown, host: &str) -> (String, Option<f32>) 
 /// Beside it, since when the session lasts.
 fn run_line(ui: &mut Ui, model: &Model, shown: &Shown, facts: &Facts, press: &mut Option<Press>) {
     let c = Tokens::get(ui.ctx()).color;
-    let host = facts.host();
-    let (mut says, mut done) = run_words(model, shown, host);
+    let (mut says, mut done) = run_words(model, shown);
     let result = shown.guest.as_ref().and_then(|guest| guest.result.as_ref());
     if let Some(HostsResult {
         title,
@@ -1118,7 +1122,11 @@ fn run_line(ui: &mut Ui, model: &Model, shown: &Shown, facts: &Facts, press: &mu
             })
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                words(ui, why, c.text);
+                let font = theme::sans(tokens::FS_2, FontWeight::Regular);
+                let mut says =
+                    egui::text::LayoutJob::simple(why.clone(), font, c.text, ui.available_width());
+                says.wrap.max_rows = REASON_ROWS;
+                ui.add(egui::Label::new(says));
             });
         ui.painter().hline(
             ui.max_rect().x_range(),

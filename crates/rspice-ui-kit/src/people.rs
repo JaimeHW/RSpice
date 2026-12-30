@@ -87,7 +87,7 @@ pub fn initials(name: &str) -> String {
 pub enum Standing {
     Guest(PersonColor),
     /// The host has the amber ring.
-    Host(PersonColor),
+    Host,
     /// Somebody who waits for an answer.
     Waits,
     /// A guest who is not connected.
@@ -104,11 +104,7 @@ pub fn paint_initials(ui: &Ui, center: Pos2, side: f32, initials: &str, standing
     let ring = |color| Stroke::new(1.5, mix(color, Color32::BLACK, 0.24));
     let (fill, edge, ink) = match standing {
         Standing::Guest(color) => (color.fill(), Stroke::NONE, color.ink()),
-        Standing::Host(color) => (
-            mix(c.bg_inset, c.accent, 0.14),
-            ring(c.accent),
-            color.fill(),
-        ),
+        Standing::Host => (mix(c.bg_inset, c.accent, 0.14), ring(c.accent), c.accent),
         Standing::Waits => (Color32::TRANSPARENT, Stroke::NONE, c.accent),
         Standing::Away => (away, Stroke::NONE, c.text_dim),
         Standing::HostAway => (away, ring(c.accent), c.text_dim),

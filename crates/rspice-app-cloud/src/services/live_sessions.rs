@@ -34,11 +34,11 @@ pub struct Choices {
 }
 
 impl Default for Choices {
-    /// The host lets people in, they only look, and nothing stays with them.
+    /// The host lets people in, they work along, and nothing stays with them.
     fn default() -> Self {
         Self {
             host_lets_in: true,
-            guests_edit: false,
+            guests_edit: true,
             guests_keep_copy: false,
         }
     }
