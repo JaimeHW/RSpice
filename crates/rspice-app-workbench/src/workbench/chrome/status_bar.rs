@@ -59,7 +59,8 @@ pub fn show(root: &mut Ui, app: &mut impl WorkbenchHost, layout: LayoutSpec) {
                 trailing_widths.iter().sum(),
                 bar_width,
             );
-            ui.horizontal(|ui| {
+            // The row is as high as the bar, so its cells stand in the middle.
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 ui.allocate_ui_with_layout(
                     Vec2::new(groups.left, height),
                     Layout::left_to_right(Align::Center),
