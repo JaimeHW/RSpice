@@ -1,5 +1,7 @@
 //! A page goes in and comes out unchanged, and a broken one is refused.
 
+use std::collections::HashSet;
+
 use rspice_publication::{
     Packed, Packer, PageError,
     format::*,
@@ -256,6 +258,22 @@ fn a_curve_that_turns_back_has_no_coarser_copies() {
     assert_eq!(data.order, Order::Free);
     assert!(data.levels.is_empty());
     assert_eq!(data.x.len(), 2);
+}
+
+/// A page asks for two hundred runs at once, and each run is still its own.
+#[test]
+fn short_curves_share_a_file() {
+    let mut packer = Packer::new();
+    let runs: Vec<Vec<f64>> = (0..200).map(|run| vec![f64::from(run); 3]).collect();
+    let mut curves = numbers::Curves::new(&mut packer);
+    let data: Vec<_> = (runs.iter())
+        .map(|run| curves.add(3, 1, |_, range| Ok(run[range].into())).unwrap())
+        .collect();
+    curves.finish().unwrap();
+    let files: HashSet<_> = data.iter().map(|data| data.columns[0][0].file).collect();
+    assert_eq!(files.len(), 1);
+    let places: HashSet<_> = data.iter().map(|data| data.columns[0][0].at).collect();
+    assert_eq!(places.len(), 200);
 }
 
 #[test]

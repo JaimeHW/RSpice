@@ -29,93 +29,149 @@ pub fn write(packer: &mut Packer, x: &[f64], columns: &[&[f64]]) -> Result<Data,
     if columns.iter().any(|column| column.len() != x.len()) {
         return Err(wrong("its columns differ in length"));
     }
-    write_from(packer, x.len(), columns.len(), |column, range| {
+    let mut curves = Curves::new(packer);
+    let data = curves.add(x.len(), columns.len(), |column, range| {
         let values = match column {
             None => x,
             Some(column) => columns[column],
         };
         Ok(Cow::Borrowed(&values[range]))
-    })
+    })?;
+    curves.finish()?;
+    Ok(data)
 }
 
-/// Adds `columns` columns of `length` samples that share an x, for samples
-/// that are too many to hold at once.
+/// Writes the curves of one figure into files of a few megabytes.
 ///
-/// `read` gives a range of one column, or of x for `None`. It is asked for
-/// each range in turn, more than once for a long curve.
-pub fn write_from<'a>(
-    packer: &mut Packer,
-    length: usize,
-    columns: usize,
-    mut read: impl FnMut(Option<usize>, Range<usize>) -> Result<Cow<'a, [f64]>, PageError>,
-) -> Result<Data, PageError> {
-    let samples = u32::try_from(length).map_err(|_| wrong("it has too many samples"))?;
-    let mut data = Data {
-        length: samples,
-        order: Order::Free,
-        x: Vec::new(),
-        columns: vec![Vec::new(); columns],
-        levels: Vec::new(),
-    };
-    let mut direction = Direction::default();
-    for start in (0..length).step_by(BLOCK as usize) {
-        let range = start..length.min(start + BLOCK as usize);
-        let mut file = Writer::new(packer);
-        let x = read(None, range.clone())?;
-        direction.follow(&x);
-        data.x
-            .push(file.block(x.iter().flat_map(|v| v.to_le_bytes()))?);
-        for (column, blocks) in data.columns.iter_mut().enumerate() {
-            let values = read(Some(column), range.clone())?;
-            blocks.push(file.block(values.iter().flat_map(|v| v.to_le_bytes()))?);
+/// Short curves share files, so a page does not ask for each run of a stepped
+/// result by itself. Each block of a long one has files of its own.
+pub struct Curves<'a> {
+    packer: &'a mut Packer,
+    bytes: Vec<u8>,
+}
+
+impl<'a> Curves<'a> {
+    pub fn new(packer: &'a mut Packer) -> Self {
+        Self {
+            packer,
+            bytes: Vec::new(),
         }
-        file.close()?;
     }
-    data.order = direction.order();
-    if data.order == Order::Free || samples <= BLOCK {
-        return Ok(data);
+
+    /// Bytes on the page so far, with those of these curves.
+    pub fn size(&self) -> u64 {
+        self.packer.size() + self.bytes.len() as u64
     }
-    let mut every = 1;
-    while samples.div_ceil(every) > COARSEST {
-        every *= STEP;
-        let mut level = Coarse {
-            every,
+
+    /// Adds `columns` columns of `length` samples that share an x.
+    ///
+    /// `read` gives a range of one column, or of x for `None`. It is asked for
+    /// each range in turn, more than once for a long curve, so the samples
+    /// need not all be in memory.
+    pub fn add<'v>(
+        &mut self,
+        length: usize,
+        columns: usize,
+        mut read: impl FnMut(Option<usize>, Range<usize>) -> Result<Cow<'v, [f64]>, PageError>,
+    ) -> Result<Data, PageError> {
+        let samples = u32::try_from(length).map_err(|_| wrong("it has too many samples"))?;
+        let is_short = samples <= BLOCK;
+        if !is_short {
+            self.close()?;
+        }
+        let mut data = Data {
+            length: samples,
+            order: Order::Free,
             x: Vec::new(),
             columns: vec![Vec::new(); columns],
+            levels: Vec::new(),
         };
-        let group = every as usize;
-        for start in (0..length).step_by(BLOCK as usize * group) {
-            let end = length.min(start + BLOCK as usize * group);
-            // A block of samples is a whole number of groups, so no group
-            // is cut by reading one block at a time.
-            let blocks = || {
-                (start..end)
-                    .step_by(BLOCK as usize)
-                    .map(move |from| from..end.min(from + BLOCK as usize))
-            };
-            let mut file = Writer::new(packer);
-            let mut bytes = Vec::new();
-            for range in blocks() {
-                let x = read(None, range)?;
-                bytes.extend(x.iter().step_by(group).flat_map(|v| v.to_le_bytes()));
+        let mut direction = Direction::default();
+        for start in (0..length).step_by(BLOCK as usize) {
+            let range = start..length.min(start + BLOCK as usize);
+            let x = read(None, range.clone())?;
+            direction.follow(&x);
+            data.x
+                .push(self.block(x.iter().flat_map(|v| v.to_le_bytes()))?);
+            for (column, blocks) in data.columns.iter_mut().enumerate() {
+                let values = read(Some(column), range.clone())?;
+                blocks.push(self.block(values.iter().flat_map(|v| v.to_le_bytes()))?);
             }
-            level.x.push(file.block(bytes)?);
-            for (column, coarse) in level.columns.iter_mut().enumerate() {
+            if !is_short {
+                self.close()?;
+            }
+        }
+        data.order = direction.order();
+        if data.order == Order::Free || is_short {
+            return Ok(data);
+        }
+        let mut every = 1;
+        while samples.div_ceil(every) > COARSEST {
+            every *= STEP;
+            let mut level = Coarse {
+                every,
+                x: Vec::new(),
+                columns: vec![Vec::new(); columns],
+            };
+            let group = every as usize;
+            for start in (0..length).step_by(BLOCK as usize * group) {
+                let end = length.min(start + BLOCK as usize * group);
+                // A block of samples is a whole number of groups, so no group
+                // is cut by reading one block at a time.
+                let blocks = || {
+                    (start..end)
+                        .step_by(BLOCK as usize)
+                        .map(move |from| from..end.min(from + BLOCK as usize))
+                };
                 let mut bytes = Vec::new();
                 for range in blocks() {
-                    for chunk in read(Some(column), range)?.chunks(group) {
-                        let [low, high] = extent(chunk);
-                        bytes.extend(low.to_le_bytes());
-                        bytes.extend(high.to_le_bytes());
-                    }
+                    let x = read(None, range)?;
+                    bytes.extend(x.iter().step_by(group).flat_map(|v| v.to_le_bytes()));
                 }
-                coarse.push(file.block(bytes)?);
+                level.x.push(self.block(bytes)?);
+                for (column, coarse) in level.columns.iter_mut().enumerate() {
+                    let mut bytes = Vec::new();
+                    for range in blocks() {
+                        for chunk in read(Some(column), range)?.chunks(group) {
+                            let [low, high] = extent(chunk);
+                            bytes.extend(low.to_le_bytes());
+                            bytes.extend(high.to_le_bytes());
+                        }
+                    }
+                    coarse.push(self.block(bytes)?);
+                }
+                self.close()?;
             }
-            file.close()?;
+            data.levels.push(level);
         }
-        data.levels.push(level);
+        Ok(data)
     }
-    Ok(data)
+
+    /// Completes the last file. The curves can be read from then on.
+    pub fn finish(mut self) -> Result<(), PageError> {
+        self.close()
+    }
+
+    fn block(&mut self, bytes: impl IntoIterator<Item = u8>) -> Result<Block, PageError> {
+        if self.bytes.len() >= FILE_BYTES {
+            self.close()?;
+        }
+        let at = self.bytes.len() as u32;
+        self.bytes.extend(bytes);
+        Ok(Block {
+            // The file gets the next free index when it is closed.
+            file: self.packer.next(),
+            at,
+        })
+    }
+
+    fn close(&mut self) -> Result<(), PageError> {
+        if !self.bytes.is_empty() {
+            self.packer
+                .add_new(FileKind::Numbers, &std::mem::take(&mut self.bytes))?;
+        }
+        Ok(())
+    }
 }
 
 fn wrong(why: &'static str) -> PageError {
@@ -189,40 +245,4 @@ fn extent(values: &[f64]) -> [f32; 2] {
         below.clamp(f32::MIN, f32::MAX),
         above.clamp(f32::MIN, f32::MAX),
     ]
-}
-
-/// Collects blocks into files of a few megabytes.
-struct Writer<'a> {
-    packer: &'a mut Packer,
-    bytes: Vec<u8>,
-}
-
-impl<'a> Writer<'a> {
-    fn new(packer: &'a mut Packer) -> Self {
-        Self {
-            packer,
-            bytes: Vec::new(),
-        }
-    }
-
-    fn block(&mut self, bytes: impl IntoIterator<Item = u8>) -> Result<Block, PageError> {
-        if self.bytes.len() >= FILE_BYTES {
-            self.close()?;
-        }
-        let at = self.bytes.len() as u32;
-        self.bytes.extend(bytes);
-        Ok(Block {
-            // The file gets the next free index when it is closed.
-            file: self.packer.next(),
-            at,
-        })
-    }
-
-    fn close(&mut self) -> Result<(), PageError> {
-        if !self.bytes.is_empty() {
-            self.packer
-                .add_new(FileKind::Numbers, &std::mem::take(&mut self.bytes))?;
-        }
-        Ok(())
-    }
 }
