@@ -194,6 +194,66 @@ fn a_stepped_dc_sweep_draws_its_points_as_one_family_on_one_strip() {
     }
 }
 
+/// Three steps of three voltages are nine colours, each signal's its own and
+/// each step a shade of it; with one signal on the strip each step has a hue
+/// of the theme, whatever parts of the signal are drawn.
+#[test]
+fn several_signals_of_a_sweep_keep_their_own_colours() {
+    let stepped = |signals: &[&str]| {
+        let mut run = SimulationRun::new(1, 0.0, ExecutionTarget::LocalDesktop);
+        for index in 0..3 {
+            let step = (index + 1) as f64;
+            let wave = |name: &&str| {
+                RetainedTrace::new(*name, vec![0.0, 1.0], vec![0.0, step], "").with_unit("V")
+            };
+            run.analyses.push(point(
+                index as u64 + 1,
+                AnalysisType::DcSweep,
+                index,
+                step,
+                signals.iter().map(wave).collect(),
+            ));
+        }
+        run
+    };
+    let drawn = |signals: &[&str], tokens: &Tokens| {
+        let run = stepped(signals);
+        let hidden = HashSet::new();
+        let mut built = models_in(&run, &hidden, tokens);
+        crate::waves::cache::apply_waveform_visibility(
+            &mut built,
+            Some(&run),
+            &Default::default(),
+            &Default::default(),
+            &hidden,
+            &tokens.color.traces,
+        );
+        crate::waves::family_ink::ink_families(&mut built, tokens.color.canvas_bg);
+        built.remove(0)
+    };
+    for color in [
+        rspice_ui_kit::palette::INSTRUMENT_DARK,
+        rspice_ui_kit::palette::INSTRUMENT_LIGHT,
+    ] {
+        let tokens = Tokens {
+            color,
+            ..Tokens::default()
+        };
+        let hues = &tokens.color.traces;
+        let strip = drawn(&["V(in)", "V(out)", "V(sq)"], &tokens);
+        let inks: HashSet<_> = strip.traces.iter().map(|trace| trace.color).collect();
+        assert_eq!((strip.traces.len(), inks.len()), (9, 9));
+        let signals: HashSet<_> = strip.traces.iter().map(|t| t.signal_color).collect();
+        assert_eq!(signals, HashSet::from([hues[0], hues[1], hues[2]]));
+
+        let strip = drawn(&["|V(out)|", "phase(V(out))"], &tokens);
+        for trace in &strip.traces {
+            let step = trace.family_group_ordinal.expect("a step");
+            assert_eq!(trace.color, hues[step], "{}", trace.name);
+        }
+    }
+}
+
 #[test]
 fn a_stepped_ac_sweep_draws_each_points_decibels_and_phase() {
     let mut run = SimulationRun::new(1, 0.0, ExecutionTarget::LocalDesktop);

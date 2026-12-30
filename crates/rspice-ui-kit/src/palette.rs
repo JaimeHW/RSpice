@@ -545,6 +545,37 @@ pub fn contrast_ratio(ink: Color32, ground: Color32) -> f64 {
     (brighter + 0.05) / (darker + 0.05)
 }
 
+/// How far, in percent, the first shade of an ink goes toward its ground and
+/// the last away from it.
+const SHADES: (u32, u32) = (30, 45);
+/// The contrast against the ground every shade keeps, as a curve needs.
+const SHADE_CONTRAST: f64 = 3.0;
+
+/// The `place`th of `places` shades of `ink` over `ground`: from the one
+/// nearest the ground, which still stands off it, to the one furthest from
+/// it, in even steps, so the order of the places is the order of the shades.
+pub fn shade(ink: Color32, place: usize, places: usize, ground: Color32) -> Color32 {
+    let last = places.saturating_sub(1);
+    if last == 0 {
+        return ink;
+    }
+    let away = if relative_luminance(ground) < relative_luminance(ink) {
+        Color32::WHITE
+    } else {
+        Color32::BLACK
+    };
+    let (mut near, far) = SHADES;
+    while near > 0 && contrast_ratio(blend(ink, ground, near), ground) < SHADE_CONTRAST {
+        near -= 1;
+    }
+    let step = place.min(last) as u32 * (near + far) / last as u32;
+    if step < near {
+        blend(ink, ground, near - step)
+    } else {
+        blend(ink, away, step - near)
+    }
+}
+
 /// How different two colours look: their distance in OKLab, where 0.02 is
 /// about the smallest step an eye sees and two hues a reader names apart
 /// stand 0.09 or more apart.

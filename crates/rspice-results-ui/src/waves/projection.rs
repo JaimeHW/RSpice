@@ -1212,6 +1212,7 @@ pub fn build_models_over<A: AsRef<AnalysisResult<RetainedTrace>>, R: AsRef<Simul
             family: named_family,
             dataset_ranks,
             dataset_plotted: dataset_rank,
+            families_by_signal: false,
             signal_columns: analysis.waveforms.len(),
             own_axes: match sample_selection.and_then(SourceSampleSelection::family_render_plan) {
                 Some(plan) => {

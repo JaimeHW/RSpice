@@ -17,6 +17,7 @@ use rspice_results::calculator::datasets::PinnedBaseline;
 use rspice_results::result_presentation::ResultIdentity;
 use rspice_results_ui::waves::cache::apply_waveform_visibility;
 use rspice_results_ui::waves::expression_editor::Action;
+use rspice_results_ui::waves::family_ink::{places, signal_shade};
 use rspice_results_ui::waves::lanes::EventLaneLayout;
 pub(super) use rspice_results_ui::waves::stack::{expr_color, expr_palette_slot, expression_label};
 
@@ -325,6 +326,12 @@ fn landed_strip_exprs(
     tokens: &Tokens,
 ) -> Vec<ResolvedExpr> {
     let sample_selection = results.session.sample_selection.clone();
+    let places = sample_selection
+        .as_ref()
+        .and_then(SourceSampleSelection::family_render_plan)
+        .map_or(0, |plan| {
+            places(plan.groups().iter().map(|group| group.style))
+        });
     let mut resolved = Vec::new();
     for (slot, expr) in exprs {
         let key = (model.analysis_key, expr.text.clone());
@@ -394,7 +401,11 @@ fn landed_strip_exprs(
                 y_extremes,
                 y,
                 color: family_style.map_or(base_color, |style| {
-                    family_color(style, base_color, &tokens.color.traces)
+                    if model.families_by_signal {
+                        signal_shade(style, places, base_color, tokens.color.canvas_bg)
+                    } else {
+                        family_color(style, base_color, &tokens.color.traces)
+                    }
                 }),
                 cache_key,
                 label: group.map_or_else(

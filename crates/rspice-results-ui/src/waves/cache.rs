@@ -760,7 +760,14 @@ fn rank_palette_slots(
     if palette.is_empty() {
         return 0;
     }
-    let ranked = |trace: &super::StripTrace| trace.palette_slot.is_some() && !trace.overlay;
+    // A family's curve coloured by its step has a place too, for the colour
+    // its signal takes once the strip draws several.
+    let ranked = |trace: &super::StripTrace| {
+        let by_step = trace
+            .family_style
+            .is_some_and(|style| style.color.is_some());
+        (trace.palette_slot.is_some() || by_step) && !trace.overlay
+    };
     // Each source once, in the order its first curve comes, found by its key:
     // a strip can draw a million curves, so none is found by searching the
     // others.

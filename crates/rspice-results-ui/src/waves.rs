@@ -25,6 +25,7 @@ pub mod dock;
 pub mod drawn;
 pub mod expression_editor;
 pub mod extent;
+pub mod family_ink;
 pub mod header;
 pub mod lanes;
 pub mod logic;
@@ -459,6 +460,10 @@ pub struct StripModel {
     /// How many curves the dataset plots: the first place a curve the reader
     /// adds can take.
     pub dataset_plotted: usize,
+    /// The strip draws families of several signals, so a colour is a
+    /// signal's and a member of its family is a shade of it (see
+    /// [`family_ink`]).
+    pub families_by_signal: bool,
     /// How many signals the analysis holds, on the plot or not: a strip with
     /// some and none plotted waits for the Data browser, while one with none
     /// has nothing to plot.

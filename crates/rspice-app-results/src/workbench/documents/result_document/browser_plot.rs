@@ -70,17 +70,15 @@ pub(crate) fn plotted_signal_color(
         .flatten()
         .find_map(|model| {
             let mut traces = model.traces.iter();
-            traces.find(|trace| drawn(trace, model.analysis_key))
+            let trace = traces.find(|trace| drawn(trace, model.analysis_key))?;
+            Some(rspice_results_ui::waves::family_ink::row_ink(model, trace))
         })
-        .map_or_else(
-            || {
-                rspice_results_ui::presentation::trace_color(
-                    stored,
-                    palette[waveform_index % palette.len()],
-                )
-            },
-            |trace| trace.color,
-        )
+        .unwrap_or_else(|| {
+            rspice_results_ui::presentation::trace_color(
+                stored,
+                palette[waveform_index % palette.len()],
+            )
+        })
 }
 
 /// Whether a row's tick is on. A waveform's tick is whether it is on the plot:

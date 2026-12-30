@@ -238,6 +238,7 @@ fn built_models(
                 &session.expression_units,
                 |analysis, text| failed_texts.contains(&(analysis, text.to_owned())),
             );
+            rspice_results_ui::waves::family_ink::ink_families(&mut built, t.color.canvas_bg);
             built
         },
             retick: |derived: &mut DerivedSeries,
