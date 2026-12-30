@@ -275,7 +275,7 @@ fn active_model_section_provenance_round_trips_and_is_read_again_from_the_bytes(
         "the section comes from the kept bytes"
     );
 
-    let mut tampered_section = value.clone();
+    let mut tampered_section = value;
     tampered_section["model_libraries"][0]["section_models"]["FF"]["nch"]["parameters"]["kp"] =
         serde_json::json!(9.0e-3);
     let tampered_section: ProjectExecutionContext = serde_json::from_value(tampered_section)
@@ -292,23 +292,39 @@ fn active_model_section_provenance_round_trips_and_is_read_again_from_the_bytes(
         Some(&9.0e-3),
         "the section's cards come from the kept bytes"
     );
+}
 
-    let mut duplicate = value;
-    let mut alias = duplicate["model_libraries"][0]["models"]["nch"].clone();
-    alias["name"] = serde_json::json!("NCH");
-    duplicate["model_libraries"][0]["models"]
-        .as_object_mut()
-        .expect("models is an object")
-        .insert("NCH".to_owned(), alias);
-    let duplicate: ProjectExecutionContext =
-        serde_json::from_value(duplicate).expect("duplicate model shape deserializes");
-    let error = duplicate
-        .validate()
-        .expect_err("SPICE model identifiers are case-insensitive");
-    assert!(
-        error.contains("case-insensitive duplicate names"),
-        "{error}"
-    );
+/// A vendor's file is taken as it is: whatever its cards say, a project that
+/// added it is saved, and opens with the same models.
+#[test]
+fn a_file_with_odd_cards_is_saved_and_opened_as_it_was_added() {
+    let mut manager = ModelLibraryManager::new();
+    manager
+        .load_library_bytes(
+            "odd.lib",
+            b".model D1X D(IS=1n MFG=\"\" NOTE=\"a\tb\")\n\
+              .model d1x D(IS=2n)\n\
+              .model NB NMOS(LEVEL=1 LMIN=2u LMAX=1u WMIN=9u WMAX=3u)\n\
+              .model HUGE D(IS=1e-14 BV=1e999)\n\
+              .subckt TWICE A A\nR1 A 0 1k\n.ends TWICE\n\
+              .subckt BARE A B PARAMS: R=\nR1 A B 1k\n.ends BARE\n\
+              .lib 'slow hot'\n.model nch NMOS(LEVEL=1)\n.endl\n"
+                .to_vec(),
+            None,
+        )
+        .expect("the file is added");
+    let added = manager.get_library("odd").expect("the file");
+    let context = context_from_state(&SimSetupState::new(), &manager).expect("it is saved");
+    let written = serde_json::to_string(&context).expect("the context is written");
+    let read: ProjectExecutionContext =
+        serde_json::from_str(&written).expect("the context is read");
+    let (_, opened, warnings) =
+        crate::io::restore_execution_context(read).expect("the project opens");
+    assert_eq!(warnings, Vec::<String>::new());
+    let opened_file = opened.get_library("odd").expect("the file");
+    assert_eq!(opened_file.models, added.models);
+    assert_eq!(opened_file.subcircuits, added.subcircuits);
+    context_from_state(&SimSetupState::new(), &opened).expect("it is saved again");
 }
 
 #[cfg(not(target_arch = "wasm32"))]

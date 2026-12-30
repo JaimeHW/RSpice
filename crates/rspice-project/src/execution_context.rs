@@ -504,16 +504,6 @@ fn validate_model_libraries(libraries: &[ProjectModelLibrary]) -> Result<(), Str
                 library.name
             ));
         }
-        let mut case_folded_models = HashMap::<String, &str>::new();
-        for model_key in library.models.keys() {
-            if let Some(first) =
-                case_folded_models.insert(model_key.to_ascii_lowercase(), model_key)
-            {
-                return Err(format!(
-                    "{context}.models contains case-insensitive duplicate names '{first}' and '{model_key}'"
-                ));
-            }
-        }
         if let Some(path) = &library.root_path
             && path.as_os_str().is_empty()
         {
@@ -713,18 +703,10 @@ fn validate_model_libraries(libraries: &[ProjectModelLibrary]) -> Result<(), Str
                 validate_authenticated_source_projection(&context, library, &source_paths)?;
             }
         }
-        let mut case_folded_corners = HashMap::<String, &str>::new();
+        // What the vendor's file holds is not checked: whatever cards it was
+        // added with, it is saved with. These say only that the project's own
+        // lists of them are the ones its files gave.
         for (corner_key, corner) in &library.corners {
-            if corner_key.trim().is_empty() {
-                return Err(format!("{context}.corners contains an empty section name"));
-            }
-            if let Some(first) =
-                case_folded_corners.insert(corner_key.to_ascii_lowercase(), corner_key)
-            {
-                return Err(format!(
-                    "{context}.corners contains case-insensitive duplicate names '{first}' and '{corner_key}'"
-                ));
-            }
             if corner.name != *corner_key {
                 return Err(format!(
                     "{context}.corners key '{corner_key}' does not match embedded corner name '{}'",
@@ -736,17 +718,8 @@ fn validate_model_libraries(libraries: &[ProjectModelLibrary]) -> Result<(), Str
                     "{context}.corners['{corner_key}'] source path is not a member of the authenticated library closure"
                 ));
             }
-            if let Err(errors) = corner.validate_draft_contract() {
-                return Err(format!(
-                    "{context}.corners['{corner_key}'] has an invalid authoring draft: {}",
-                    errors.join("; ")
-                ));
-            }
         }
         for (model_key, model) in &library.models {
-            if model_key.trim().is_empty() {
-                return Err(format!("{context}.models contains an empty model name"));
-            }
             if model.name != *model_key {
                 return Err(format!(
                     "{context}.models key '{model_key}' does not match embedded model name '{}'",
@@ -758,41 +731,15 @@ fn validate_model_libraries(libraries: &[ProjectModelLibrary]) -> Result<(), Str
                     "{context}.models['{model_key}'] source path is not a member of the authenticated library closure"
                 ));
             }
-            if let Some(section) = model.section.as_deref() {
-                if section.trim().is_empty()
-                    || section.chars().any(|character| {
-                        character.is_whitespace()
-                            || character == '"'
-                            || character == '\''
-                            || character.is_control()
-                    })
-                {
-                    return Err(format!(
-                        "{context}.models['{model_key}'].section contains an unsupported section identity"
-                    ));
-                }
-                if !library.corners.contains_key(section) {
-                    return Err(format!(
-                        "{context}.models['{model_key}'].section references unknown section '{section}'"
-                    ));
-                }
-            }
-            validate_model_numbers(&context, model_key, model)?;
-        }
-        let mut case_folded_subcircuits = HashMap::<String, &str>::new();
-        for (subcircuit_key, subcircuit) in &library.subcircuits {
-            if subcircuit_key.trim().is_empty() {
-                return Err(format!(
-                    "{context}.subcircuits contains an empty subcircuit name"
-                ));
-            }
-            if let Some(first) =
-                case_folded_subcircuits.insert(subcircuit_key.to_ascii_lowercase(), subcircuit_key)
+            if let Some(section) = model.section.as_deref()
+                && !library.corners.contains_key(section)
             {
                 return Err(format!(
-                    "{context}.subcircuits contains case-insensitive duplicate names '{first}' and '{subcircuit_key}'"
+                    "{context}.models['{model_key}'].section references unknown section '{section}'"
                 ));
             }
+        }
+        for (subcircuit_key, subcircuit) in &library.subcircuits {
             let expected_key =
                 subcircuit_interface_key(subcircuit.section.as_deref(), &subcircuit.name);
             if expected_key != *subcircuit_key {
@@ -800,40 +747,9 @@ fn validate_model_libraries(libraries: &[ProjectModelLibrary]) -> Result<(), Str
                     "{context}.subcircuits key '{subcircuit_key}' does not match embedded subcircuit identity '{expected_key}'"
                 ));
             }
-            let mut ports = HashSet::with_capacity(subcircuit.ports.len());
-            for (port_index, port) in subcircuit.ports.iter().enumerate() {
-                if port.trim().is_empty() {
-                    return Err(format!(
-                        "{context}.subcircuits['{subcircuit_key}'].ports[{port_index}] must not be empty"
-                    ));
-                }
-                if !ports.insert(port.to_ascii_lowercase()) {
-                    return Err(format!(
-                        "{context}.subcircuits['{subcircuit_key}'].ports contains duplicate terminal '{port}'"
-                    ));
-                }
-            }
-            let mut parameters = HashSet::with_capacity(subcircuit.parameter_defaults.len());
-            for (parameter, value) in &subcircuit.parameter_defaults {
-                if parameter.trim().is_empty() || value.trim().is_empty() {
-                    return Err(format!(
-                        "{context}.subcircuits['{subcircuit_key}'].parameter_defaults contains an empty name or value"
-                    ));
-                }
-                if !parameters.insert(parameter.to_ascii_lowercase()) {
-                    return Err(format!(
-                        "{context}.subcircuits['{subcircuit_key}'].parameter_defaults contains case-insensitive duplicate parameter '{parameter}'"
-                    ));
-                }
-            }
             if !source_path_is_authorized(library, subcircuit.file_path.as_ref()) {
                 return Err(format!(
                     "{context}.subcircuits['{subcircuit_key}'] source path is not a member of the authenticated library closure"
-                ));
-            }
-            if subcircuit.source_line.is_some_and(|line| line == 0) {
-                return Err(format!(
-                    "{context}.subcircuits['{subcircuit_key}'].source_line must be one-based"
                 ));
             }
             if let Some(section) = subcircuit.section.as_deref()
@@ -1128,90 +1044,6 @@ fn validate_model_authoring_records(
             return Err(format!(
                 "{context}.models['{model_name}'] canonical definition must occur exactly once in authenticated source '{}' (found {occurrences})",
                 model_path.display()
-            ));
-        }
-    }
-    Ok(())
-}
-
-fn validate_model_numbers(
-    context: &str,
-    model_key: &str,
-    model: &DeviceModel,
-) -> Result<(), String> {
-    if let Some(spice_type) = &model.spice_type
-        && (spice_type.trim().is_empty() || spice_type.chars().any(char::is_control))
-    {
-        return Err(format!(
-            "{context}.models['{model_key}'].spice_type must be a non-empty source token"
-        ));
-    }
-    if model.model_version.is_some_and(|value| !value.is_finite()) {
-        return Err(format!(
-            "{context}.models['{model_key}'].model_version must be finite"
-        ));
-    }
-    if model.source_line == Some(0) {
-        return Err(format!(
-            "{context}.models['{model_key}'].source_line must be one-based"
-        ));
-    }
-    let optional_values = [
-        ("l_min", model.l_min),
-        ("l_max", model.l_max),
-        ("w_min", model.w_min),
-        ("w_max", model.w_max),
-        ("vdd", model.vdd),
-        ("vth0", model.vth0),
-    ];
-    if let Some((field, value)) = optional_values.into_iter().find_map(|(field, value)| {
-        value
-            .filter(|value| !value.is_finite())
-            .map(|value| (field, value))
-    }) {
-        return Err(format!(
-            "{context}.models['{model_key}'].{field} must be finite, got {value}"
-        ));
-    }
-    if let (Some(min), Some(max)) = (model.l_min, model.l_max)
-        && min > max
-    {
-        return Err(format!(
-            "{context}.models['{model_key}'] has l_min greater than l_max"
-        ));
-    }
-    if let (Some(min), Some(max)) = (model.w_min, model.w_max)
-        && min > max
-    {
-        return Err(format!(
-            "{context}.models['{model_key}'] has w_min greater than w_max"
-        ));
-    }
-    if let Some((parameter, value)) = model
-        .parameters
-        .iter()
-        .find(|(_, value)| !value.is_finite())
-    {
-        return Err(format!(
-            "{context}.models['{model_key}'].parameters['{parameter}'] must be finite, got {value}"
-        ));
-    }
-    let mut parameter_names = HashSet::new();
-    for parameter in model.parameters.keys() {
-        if parameter.trim().is_empty() || !parameter_names.insert(parameter.to_ascii_lowercase()) {
-            return Err(format!(
-                "{context}.models['{model_key}'] contains an empty or case-duplicate parameter name '{parameter}'"
-            ));
-        }
-    }
-    for (parameter, value) in &model.string_parameters {
-        if parameter.trim().is_empty()
-            || !parameter_names.insert(parameter.to_ascii_lowercase())
-            || value.is_empty()
-            || value.chars().any(char::is_control)
-        {
-            return Err(format!(
-                "{context}.models['{model_key}'].string_parameters['{parameter}'] is empty, duplicates another parameter, or contains control characters"
             ));
         }
     }

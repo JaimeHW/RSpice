@@ -203,26 +203,12 @@ impl ProcessCorner {
         }
     }
 
-    /// Validate a persistable authoring draft independently of source parsing.
-    ///
-    /// Drafts may intentionally leave a required domain unbound. That state is
-    /// retained so a multi-step editor can save, reload, undo, and recover its
-    /// work; [`Self::validate_contract`] still rejects the draft at every
-    /// execution boundary until all required domains are bound.
-    pub fn validate_draft_contract(&self) -> Result<(), Vec<String>> {
-        self.validate_contract_completeness(false)
-    }
-
     /// Validate an executable corner contract independently of source parsing.
     ///
     /// Source existence, content digests, and section presence are checked by
     /// the sealed model-execution plan. This method additionally requires each
     /// declared domain to have at least one explicit binding.
     pub fn validate_contract(&self) -> Result<(), Vec<String>> {
-        self.validate_contract_completeness(true)
-    }
-
-    fn validate_contract_completeness(&self, require_complete: bool) -> Result<(), Vec<String>> {
         let mut errors = Vec::new();
         let name = self.name.trim();
         if name.is_empty() {
@@ -268,7 +254,7 @@ impl ProcessCorner {
                     required.label()
                 ));
             }
-            if require_complete && !bindings.iter().any(|binding| binding.domain == required) {
+            if !bindings.iter().any(|binding| binding.domain == required) {
                 errors.push(format!(
                     "{} section is required but not bound",
                     required.label()
@@ -325,27 +311,6 @@ mod tests {
             errors
                 .iter()
                 .any(|error| error.contains("Aging section is required"))
-        );
-    }
-
-    #[test]
-    fn incomplete_required_domain_is_a_persistable_but_non_executable_draft() {
-        let mut corner =
-            ProcessCorner::from_composite_section("HOT", "/pdk/corners.lib".into(), false);
-        corner.section_bindings.clear();
-        corner.required_domains = vec![CornerSectionDomain::Mos];
-
-        assert!(corner.effective_section_bindings().is_empty());
-        corner
-            .validate_draft_contract()
-            .expect("an incomplete binding is a recoverable authoring draft");
-        let errors = corner
-            .validate_contract()
-            .expect_err("the same draft cannot become executable");
-        assert!(
-            errors
-                .iter()
-                .any(|error| error.contains("MOS section is required but not bound"))
         );
     }
 }
