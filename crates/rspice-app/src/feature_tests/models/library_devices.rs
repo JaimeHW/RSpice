@@ -6,8 +6,12 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::workbench::RSpiceApp;
+use rspice_app_services::workbench::lifecycle::project_lifecycle::{
+    DestinationAuthority, SaveScope,
+};
 use rspice_app_state::state::{ComponentType, Point};
 
 /// A folder of its own under the temporary folder, gone when dropped.
@@ -15,10 +19,13 @@ struct Folder(PathBuf);
 
 impl Folder {
     fn new() -> Self {
+        // The clock alone gives two tests that start together one folder.
+        static MADE: AtomicUsize = AtomicUsize::new(0);
         let folder = std::env::temp_dir().join(format!(
-            "rspice-library-devices-{}-{}",
+            "rspice-library-devices-{}-{}-{}",
             std::process::id(),
-            rspice_app_state::time_compat::unix_epoch().as_nanos()
+            rspice_app_state::time_compat::unix_epoch().as_nanos(),
+            MADE.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::create_dir_all(&folder).expect("the folder is made");
         Self(folder)
@@ -211,10 +218,13 @@ fn a_project_keeps_the_text_of_the_devices_its_drawings_name() {
     );
     assert_eq!(said(&app), [line]);
     assert!(deck(&app).contains(older), "it runs the text it keeps");
-    assert!(
-        app.state.save_project_to_path(&path),
-        "the older project saves"
-    );
+    (app.state)
+        .save_project_scope_to(
+            SaveScope::AllDocuments,
+            &path,
+            DestinationAuthority::UserSelected,
+        )
+        .expect("the older project saves");
     let kept = std::fs::read_to_string(&path).expect("the project's file reads");
     assert!(kept.contains(older), "a save keeps the older text");
 
