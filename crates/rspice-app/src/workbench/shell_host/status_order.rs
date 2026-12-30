@@ -616,8 +616,12 @@ fn engine_cell<'a>(app: &RSpiceApp, readings: &'a StatusReadings) -> Option<Stat
     Some(StatusText {
         text: Cow::Owned(text),
         mark,
-        control: StatusControl::Guarded {
-            enabled: can_open || can_retry || outcome.is_some(),
+        // What it says stands in the bar's own colour whether or not there is
+        // anything to press it for.
+        control: if can_open || can_retry || outcome.is_some() {
+            StatusControl::Button
+        } else {
+            StatusControl::Label
         },
         hover: Some(hover),
         short: None,

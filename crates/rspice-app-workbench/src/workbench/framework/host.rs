@@ -223,8 +223,6 @@ pub enum StatusControl {
     Label,
     /// It is a button.
     Button,
-    /// It stays a button while it cannot act, drawn disabled.
-    Guarded { enabled: bool },
     /// It opens the menu its cell lists, below a chevron.
     Menu,
 }

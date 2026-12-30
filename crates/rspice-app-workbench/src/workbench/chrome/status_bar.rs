@@ -328,15 +328,6 @@ fn paint_status_cell<H: Host>(
         StatusControl::Button | StatusControl::Menu => {
             status_item_sized(ui, &item, true, rule_after, width)
         }
-        StatusControl::Guarded { enabled } => {
-            ui.scope(|ui| {
-                if !enabled {
-                    ui.disable();
-                }
-                status_item_sized(ui, &item, true, rule_after, width)
-            })
-            .inner
-        }
     };
     if cell.key == StatusKey::Prompt {
         // A refusal or a failure is heard as one, the way its mark reads.
@@ -353,9 +344,6 @@ fn paint_status_cell<H: Host>(
     // Words cut short are named whole under the pointer.
     let hover = hover.or_else(|| (!whole).then(|| text.clone()));
     let response = match hover {
-        Some(hover) if control == (StatusControl::Guarded { enabled: false }) => {
-            response.on_disabled_hover_text(hover)
-        }
         Some(hover) => response.on_hover_text(hover),
         None => response,
     };
