@@ -18,7 +18,7 @@ use rspice_cloud_client::{BearerToken, ClientConfig, CloudClient};
 
 use super::config::CloudAccountConfig;
 use super::contract_mapping::{
-    LIVE_SESSION_UNREACHABLE, LiveSessionReadFailure, SESSION_EXPIRED, SessionFailure,
+    Account, LIVE_SESSION_UNREACHABLE, LiveSessionReadFailure, SESSION_EXPIRED, SessionFailure,
     contract_policy, create_live_session, issue_live_session_ticket, join_live_session,
     live_session_error_message, live_session_summary, read_account, read_live_session,
 };
@@ -339,6 +339,7 @@ impl Executor {
             CloudAccountCommand::CancelSignIn => self.cancel_sign_in(),
             CloudAccountCommand::SignOut => self.sign_out(),
             CloudAccountCommand::Refresh => self.establish_online(),
+            CloudAccountCommand::ReadAccount => self.read_account_again(),
             CloudAccountCommand::StartLiveSession { policy, circuit_id } => {
                 self.start_live_session(policy, circuit_id.as_deref());
             }
@@ -570,17 +571,31 @@ impl Executor {
             return;
         };
         match self.runtime.block_on(read_account(&self.cloud, &access)) {
-            Ok(account) => {
-                if let Some(record) = self.record.as_mut() {
-                    record.principal = account.principal.clone();
-                    record.features = account.features.clone();
-                    self.save_record();
-                }
-                self.principal_id = Some(account.principal_id);
-                self.snapshot.show_account(account);
-                self.publish();
-            }
+            Ok(account) => self.adopt_account(account),
             Err(failure) => self.session_not_confirmed(failure),
+        }
+    }
+
+    fn adopt_account(&mut self, account: Account) {
+        if let Some(record) = self.record.as_mut() {
+            record.principal = account.principal.clone();
+            record.features = account.features.clone();
+            self.save_record();
+        }
+        self.principal_id = Some(account.principal_id);
+        self.snapshot.show_account(account);
+        self.publish();
+    }
+
+    /// Read the account with the token at hand. When the server refuses the
+    /// token, it may only have run out, so a new one is asked for.
+    fn read_account_again(&mut self) {
+        let read = (self.access.as_deref())
+            .map(|access| self.runtime.block_on(read_account(&self.cloud, access)));
+        match read {
+            Some(Ok(account)) => self.adopt_account(account),
+            Some(Err(SessionFailure::Ended(_))) | None => self.establish_online(),
+            Some(Err(failure)) => self.session_not_confirmed(failure),
         }
     }
 

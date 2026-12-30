@@ -19,7 +19,7 @@ use rspice_cloud_client::{BearerToken, ClientConfig, CloudClient};
 
 use super::config::CloudAccountConfig;
 use super::contract_mapping::{
-    LiveSessionReadFailure, SESSION_EXPIRED, SessionFailure, contract_policy, create_live_session,
+    Account, LiveSessionReadFailure, SESSION_EXPIRED, SessionFailure, contract_policy, create_live_session,
     issue_live_session_ticket, join_live_session, live_session_error_message, live_session_summary,
     read_account, read_live_session,
 };
@@ -233,6 +233,7 @@ impl BrowserExecutor {
             }
             CloudAccountCommand::SignOut => self.sign_out().await,
             CloudAccountCommand::Refresh => self.refresh_online().await,
+            CloudAccountCommand::ReadAccount => self.read_account_again().await,
             CloudAccountCommand::StartLiveSession { policy, circuit_id } => {
                 self.start_live_session(policy, circuit_id.as_deref()).await;
             }
@@ -448,12 +449,27 @@ impl BrowserExecutor {
             return;
         };
         match read_account(&self.cloud, &access).await {
-            Ok(account) => {
-                self.auth_retry_attempt = 0;
-                self.principal_id = Some(account.principal_id);
-                self.snapshot.show_account(account);
-                self.publish();
-            }
+            Ok(account) => self.adopt_account(account),
+            Err(failure) => self.session_not_confirmed(failure),
+        }
+    }
+
+    fn adopt_account(&mut self, account: Account) {
+        self.auth_retry_attempt = 0;
+        self.principal_id = Some(account.principal_id);
+        self.snapshot.show_account(account);
+        self.publish();
+    }
+
+    /// Read the account with the token at hand. When the server refuses the
+    /// token, it may only have run out, so a new one is asked for.
+    async fn read_account_again(&mut self) {
+        let Some(access) = self.access.clone() else {
+            return self.refresh_online().await;
+        };
+        match read_account(&self.cloud, &access).await {
+            Ok(account) => self.adopt_account(account),
+            Err(SessionFailure::Ended(_)) => self.refresh_online().await,
             Err(failure) => self.session_not_confirmed(failure),
         }
     }

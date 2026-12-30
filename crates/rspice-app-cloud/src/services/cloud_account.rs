@@ -281,6 +281,8 @@ pub(crate) enum CloudAccountCommand {
     SignOut,
     /// Refresh the tokens and read the account again.
     Refresh,
+    /// Read the account again: its plan may have changed.
+    ReadAccount,
     /// Go live: create a session under the dialog-confirmed policy.
     StartLiveSession {
         policy: LiveSessionPolicySummary,
@@ -655,6 +657,10 @@ impl CloudAccountService {
 
     pub(crate) fn refresh(&mut self) {
         self.send(CloudAccountCommand::Refresh);
+    }
+
+    pub(crate) fn read_account(&mut self) {
+        self.send(CloudAccountCommand::ReadAccount);
     }
 
     /// Go live: create a hosted session under the dialog-confirmed policy.

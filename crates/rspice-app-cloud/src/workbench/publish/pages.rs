@@ -108,6 +108,7 @@ struct Row {
 /// Open the window, and ask for the pages again.
 pub(crate) fn open(cx: &mut Cx<'_, CloudFeature>) {
     cx.state.windows.pages = true;
+    cx.own.account.read_account();
     cx.own.publishing.pages = Pages::default();
 }
 
@@ -280,7 +281,10 @@ fn show_list(ctx: &Context, pages: &mut Pages, account: &mut CloudAccountService
     });
     let is_open = selected.as_ref().is_some_and(|(_, page)| page.is_open());
     let can_remove = version.is_some() && is_open;
-    let (mut removes, mut unpublishes) = (false, false);
+    let is_removed = selected
+        .as_ref()
+        .is_some_and(|(_, page)| page.removal.is_some());
+    let (mut removes, mut unpublishes, mut explains) = (false, false, false);
     let remove = match version {
         Some(number) => format!("Remove version {number}…"),
         None => "Remove version…".to_owned(),
@@ -291,12 +295,16 @@ fn show_list(ctx: &Context, pages: &mut Pages, account: &mut CloudAccountService
         .flush_body()
         .overlay_scrollbar()
         .interaction_enabled(pages.question.is_none())
-        .leading_enabled(remove, can_remove, &mut removes)
-        .leading_enabled("Unpublish…", is_open, &mut unpublishes)
         .ghost("Open page")
         .ghost_enabled(is_open)
         .secondary("Copy link")
         .secondary_enabled(is_open);
+    dialog = match is_removed {
+        true => dialog.leading_enabled("Why it was removed…", true, &mut explains),
+        false => dialog
+            .leading_enabled(remove, can_remove, &mut removes)
+            .leading_enabled("Unpublish…", is_open, &mut unpublishes),
+    };
     if let Some(failed) = &pages.failed {
         dialog = dialog.hint(failed.clone()).hint_tone(DialogHintTone::Error);
     } else if !can_publish(snapshot) {
@@ -338,6 +346,7 @@ fn show_list(ctx: &Context, pages: &mut Pages, account: &mut CloudAccountService
                 slug: page.slug,
                 number,
             }),
+            _ if explains => Some(About::Removed { slug: page.slug }),
             _ => unpublishes.then_some(About::Unpublish { slug: page.slug }),
         };
         if let Some(about) = about {
