@@ -322,10 +322,15 @@ fn hold_menu_open(ctx: &Context, menu: Id) {
 /// [`MENU_SEPARATOR_HEIGHT`].
 pub fn menu_separator(ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
-    let (rect, response) = ui.allocate_exact_size(
-        vec2(ui.available_width(), MENU_SEPARATOR_HEIGHT),
-        Sense::hover(),
-    );
+    // A menu is as wide as its rows need, which its first pass measures: a
+    // line that asked for all the room there would widen every menu to it.
+    let width = if ui.is_sizing_pass() {
+        0.0
+    } else {
+        ui.available_width()
+    };
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(width, MENU_SEPARATOR_HEIGHT), Sense::hover());
     response.widget_info(|| WidgetInfo::new(WidgetType::Other));
     ui.painter().hline(
         (rect.left() + SEPARATOR_INSET)..=(rect.right() - SEPARATOR_INSET),
