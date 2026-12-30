@@ -10,12 +10,14 @@ use std::path::{Path, PathBuf};
 
 use crate::workbench::RSpiceApp;
 use crate::workbench::app_state::AppState;
+use rspice_app_code::workbench::code::commands::SourceCommand;
 use rspice_app_code::workbench::documents::deck_files::LineEnding;
 use rspice_app_code::workbench::documents::netlist_document::edit_deck_file;
 use rspice_app_project::workbench::project::commands::ProjectCommand;
 use rspice_app_runs::simulation::controller::SimulationController;
 use rspice_app_state::state::TextEncoding;
 use rspice_app_state::workbench::workspace::Workspace;
+use rspice_app_workbench::workbench::framework::command_registry::ids;
 
 /// A folder of one test's files, removed with it.
 pub(super) struct Folder(pub(super) PathBuf);
@@ -78,10 +80,11 @@ pub(super) fn dispatched(state: &mut AppState) -> Result<String, String> {
     Ok(dispatch.executable_netlist().to_owned())
 }
 
-/// Save writes a Latin-1 deck with CRLF line endings back as Latin-1 with
-/// CRLF, the edit in it, at once: no dialog asks anything first.
+/// Save writes a Windows-1252 deck with CRLF line endings back as
+/// Windows-1252 with CRLF, the edit in it, at once: no dialog asks anything
+/// first.
 #[test]
-fn a_latin1_crlf_deck_saves_as_latin1_crlf_with_the_edit_and_no_dialog() {
+fn a_windows_1252_crlf_deck_saves_as_it_was_with_the_edit_and_no_dialog() {
     let folder = Folder::new();
     let path = folder.write(
         "legacy.cir",
@@ -89,7 +92,7 @@ fn a_latin1_crlf_deck_saves_as_latin1_crlf_with_the_edit_and_no_dialog() {
     );
     let mut app = app_with_deck(&path);
     let deck = app.state.code.netlist.decks.first().expect("open");
-    assert_eq!(deck.root.encoding, TextEncoding::Latin1);
+    assert_eq!(deck.root.encoding, TextEncoding::Windows1252);
     assert_eq!(deck.root.line_ending, LineEnding::CrLf);
     assert_eq!(
         app.state.model.simulation.source.netlist_content,
@@ -111,6 +114,56 @@ fn a_latin1_crlf_deck_saves_as_latin1_crlf_with_the_edit_and_no_dialog() {
     assert!(!app.state.application_modal_open(), "Save opened a dialog");
     assert!(!app.state.workbench.confirmation_dialog.visible);
     assert!(!app.state.code.netlist.decks.first().unwrap().root.dirty);
+}
+
+/// A character the deck's encoding has no bytes for is asked about before the
+/// deck is saved or run. Until the reader agrees nothing is written; as UTF-8
+/// the save goes on with it.
+#[test]
+fn a_character_the_decks_encoding_cannot_hold_asks_to_save_it_as_utf8() {
+    let folder = Folder::new();
+    let legacy = b"* r\xe9sistance\r\nV1 out 0 1\r\nR1 out 0 1k\r\n.op\r\n.end\r\n";
+    let path = folder.write("legacy.cir", legacy);
+    let mut app = app_with_deck(&path);
+    let edit = "* r\u{e9}sistance\nV1 out 0 1\nR1 out 0 1k ; 1 k\u{3a9}\n.op\n.end\n";
+    assert!(edit_deck_file(
+        &mut app.state.model,
+        &mut app.state.code.netlist,
+        edit.to_owned()
+    ));
+    let messages = app.state.workbench.messages();
+    for press in [
+        ProjectCommand::Save.key(),
+        SourceCommand::SaveDeckAs.key(),
+        ids::RUN_SIMULATION,
+    ] {
+        app.execute_command_key(press);
+        let question = app.state.code.utf8_question.as_deref();
+        let (sentence, _) = question.expect("the question").words(messages);
+        assert!(
+            sentence.starts_with(
+                "Line 3 of legacy.cir has the character \u{201c}\u{3a9}\u{201d}, which the \
+                 file's encoding, Windows-1252, cannot hold."
+            ),
+            "{sentence}"
+        );
+        app.answer_utf8(false);
+        while app.state.poll_external_save().is_some() {}
+        assert!(app.state.code.utf8_question.is_none());
+        assert_eq!(std::fs::read(&path).expect("the deck"), legacy);
+    }
+
+    app.execute_command_key(ProjectCommand::Save.key());
+    app.answer_utf8(true);
+    while app.state.poll_external_save().is_some() {}
+
+    assert_eq!(
+        std::fs::read_to_string(&path).expect("the deck is UTF-8"),
+        edit.replace('\n', "\r\n")
+    );
+    let root = &app.state.code.netlist.decks.first().expect("open").root;
+    assert_eq!(root.encoding, TextEncoding::Utf8);
+    assert!(!root.dirty);
 }
 
 /// A deck something else changed since it was opened is not overwritten:

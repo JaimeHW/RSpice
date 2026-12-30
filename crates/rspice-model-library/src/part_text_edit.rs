@@ -15,6 +15,7 @@ use std::path::Path;
 
 use rspice_core_base::source_location::display_source_path;
 use rspice_core_netlist::library::{LibParser, ResolvedLibDependency};
+use rspice_core_netlist::netlist::{windows_1252_byte, windows_1252_character};
 use rspice_vocabulary::product::{ContentDigest, ModelSourceId, ObjectRevision};
 use sha2::{Digest as _, Sha256};
 
@@ -106,7 +107,7 @@ pub fn splice_part_text_at(
     }
 }
 
-/// [`splice_part_text_at`] in a file of UTF-8 or Latin-1 text, whose part
+/// [`splice_part_text_at`] in a file of UTF-8 or Windows-1252 text, whose part
 /// starts at `first_line` where the parser said so.
 fn splice(
     bytes: &[u8],
@@ -122,12 +123,12 @@ fn splice(
         0
     };
     let lines = lines_of(bytes, bom);
-    // A file that is not UTF-8 is Latin-1, a byte for each character.
-    let latin = std::str::from_utf8(&bytes[bom..]).is_err();
+    // A file that is not UTF-8 is Windows-1252, a byte for each character.
+    let single_byte = std::str::from_utf8(&bytes[bom..]).is_err();
     let text_of = |line: &Line| {
         let bytes = &bytes[line.start..line.end];
-        if latin {
-            Cow::Owned(bytes.iter().copied().map(char::from).collect())
+        if single_byte {
+            Cow::Owned(bytes.iter().copied().map(windows_1252_character).collect())
         } else {
             String::from_utf8_lossy(bytes)
         }
@@ -186,14 +187,14 @@ fn splice(
         return Err(format!("{file} already holds a {kind} named {name}."));
     }
     let encoded = |line: &str| {
-        if !latin {
+        if !single_byte {
             return Ok(line.as_bytes().to_vec());
         }
         line.chars()
             .map(|character| {
-                u8::try_from(character).map_err(|_| {
+                windows_1252_byte(character).ok_or_else(|| {
                     format!(
-                        "{file} is written as Latin-1 text, which has no \u{201c}{character}\u{201d}."
+                        "{file} is written as Windows-1252 text, which has no \u{201c}{character}\u{201d}."
                     )
                 })
             })
@@ -536,7 +537,7 @@ mod tests {
     #[test]
     fn the_rest_of_the_file_stays_as_it_was_byte_for_byte() {
         let file = b"\xEF\xBB\xBF* vendor\r\n.model a D(IS=1f)\r\n.model b D(IS=2f\r\n+ N=1.1)\n\
-                     * \xB5 is a micro sign in Latin-1, not UTF-8\r\n.model c D(IS=3f)";
+                     * \xB5 is a micro sign in Windows-1252, not UTF-8\r\n.model c D(IS=3f)";
         let written = splice_part_text(
             file,
             "vendor.lib",
@@ -550,7 +551,7 @@ mod tests {
         assert_eq!(
             written,
             b"\xEF\xBB\xBF* vendor\r\n.model a D(IS=1f)\r\n.model b D(IS=5f\r\n+ N=1.2\r\n+ RS=1)\n\
-              * \xB5 is a micro sign in Latin-1, not UTF-8\r\n.model c D(IS=3f)"
+              * \xB5 is a micro sign in Windows-1252, not UTF-8\r\n.model c D(IS=3f)"
                 .to_vec()
         );
     }
@@ -607,7 +608,7 @@ mod tests {
                 "l.lib",
                 edit("a", was, ".model a D(IS=2\u{b5}) ; 25\u{b0}C"),
             )
-            .expect("Latin-1 has both characters"),
+            .expect("Windows-1252 has both characters"),
             b"* \xB5 25\xB0C\r\n.model a D(IS=2\xB5) ; 25\xB0C\r\n.model b D(IS=1\xB5)\r\n"
         );
         assert_eq!(
@@ -616,8 +617,8 @@ mod tests {
                 "l.lib",
                 edit("a", was, ".model a D(IS=1f) ; \u{3a9}")
             )
-            .expect_err("Latin-1 has no ohm sign"),
-            "l.lib is written as Latin-1 text, which has no \u{201c}\u{3a9}\u{201d}."
+            .expect_err("Windows-1252 has no ohm sign"),
+            "l.lib is written as Windows-1252 text, which has no \u{201c}\u{3a9}\u{201d}."
         );
         type EncodeUnit = fn(u16) -> [u8; 2];
         let wide = |text: &str, mark: &[u8], unit: EncodeUnit| {

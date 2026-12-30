@@ -31,6 +31,10 @@ pub struct SourceState {
     /// follows the answer is done.
     #[cfg(not(target_arch = "wasm32"))]
     pub deck_choice: Option<Box<crate::workbench::documents::deck_files::discard::DeckChoice>>,
+    /// Whether to keep files as UTF-8 that hold a character their encoding
+    /// cannot, asked before they are saved, exported or run.
+    pub utf8_question:
+        Option<Box<crate::workbench::documents::deck_files::utf8_question::Utf8Question>>,
     /// The save that waits for the reader to choose which text to keep of a
     /// source file changed on disk, until it goes on or is stopped.
     #[cfg(not(target_arch = "wasm32"))]
@@ -131,6 +135,7 @@ impl SourceState {
                 reread.cancel();
             }
         }
+        self.utf8_question = None;
         self.netlist = Default::default();
         self.deck_rename = None;
         self.netlist_open_documents.clear();

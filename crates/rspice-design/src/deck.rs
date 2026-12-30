@@ -541,96 +541,7 @@ pub fn plain_path(path: &Path) -> PathBuf {
     }
 }
 
-/// How a text file's characters are stored as bytes. Read from the file's
-/// bytes when it is opened and applied again when it is saved, so a file is
-/// never converted behind its author's back.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "kebab-case")]
-pub enum TextEncoding {
-    #[default]
-    Utf8,
-    Utf8Bom,
-    Utf16LeBom,
-    Utf16BeBom,
-    Latin1,
-}
-
-impl TextEncoding {
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Utf8 => "UTF-8",
-            Self::Utf8Bom => "UTF-8 with BOM",
-            Self::Utf16LeBom => "UTF-16 LE with BOM",
-            Self::Utf16BeBom => "UTF-16 BE with BOM",
-            Self::Latin1 => "ISO-8859-1",
-        }
-    }
-
-    /// The text of `bytes` and the encoding it was stored in: a byte order
-    /// mark names it, valid UTF-8 is UTF-8, and anything else is ISO-8859-1.
-    pub fn decode(bytes: &[u8]) -> Result<(String, Self), String> {
-        let encoding = if bytes.starts_with(&[0xef, 0xbb, 0xbf]) {
-            Self::Utf8Bom
-        } else if bytes.starts_with(&[0xff, 0xfe]) {
-            Self::Utf16LeBom
-        } else if bytes.starts_with(&[0xfe, 0xff]) {
-            Self::Utf16BeBom
-        } else if std::str::from_utf8(bytes).is_ok() {
-            Self::Utf8
-        } else {
-            Self::Latin1
-        };
-        let text = rspice_core_netlist::netlist::decode_source_bytes(bytes)
-            .map_err(|error| format!("the file could not be read as text: {error}"))?;
-        Ok((text, encoding))
-    }
-
-    /// `source` as bytes in this encoding. A character ISO-8859-1 cannot
-    /// hold is refused, naming its position, rather than replaced.
-    pub fn encode(self, source: &str) -> Result<Vec<u8>, String> {
-        match self {
-            Self::Utf8 => Ok(source.as_bytes().to_vec()),
-            Self::Utf8Bom => {
-                let mut bytes = Vec::with_capacity(source.len().saturating_add(3));
-                bytes.extend_from_slice(&[0xef, 0xbb, 0xbf]);
-                bytes.extend_from_slice(source.as_bytes());
-                Ok(bytes)
-            }
-            Self::Utf16LeBom | Self::Utf16BeBom => {
-                let mut bytes =
-                    Vec::with_capacity(source.len().saturating_mul(2).saturating_add(2));
-                bytes.extend_from_slice(if self == Self::Utf16LeBom {
-                    &[0xff, 0xfe]
-                } else {
-                    &[0xfe, 0xff]
-                });
-                for unit in source.encode_utf16() {
-                    let encoded = if self == Self::Utf16LeBom {
-                        unit.to_le_bytes()
-                    } else {
-                        unit.to_be_bytes()
-                    };
-                    bytes.extend_from_slice(&encoded);
-                }
-                Ok(bytes)
-            }
-            Self::Latin1 => {
-                let mut bytes = Vec::with_capacity(source.chars().count());
-                for (character_index, character) in source.chars().enumerate() {
-                    let value = u32::from(character);
-                    if value > u32::from(u8::MAX) {
-                        return Err(format!(
-                            "character {} (U+{value:04X}) cannot be represented in ISO-8859-1; use Save As with UTF-8 or remove the character",
-                            character_index + 1
-                        ));
-                    }
-                    bytes.push(value as u8);
-                }
-                Ok(bytes)
-            }
-        }
-    }
-}
+pub use rspice_core_netlist::netlist::{TextEncoding, UnencodableCharacter};
 
 #[cfg(test)]
 mod tests {
@@ -718,7 +629,7 @@ mod tests {
         stored.files.push(StoredDeckFile {
             path: "models/amp.lib".to_owned(),
             text: ".model qn npn\r\n".into(),
-            encoding: TextEncoding::Latin1,
+            encoding: TextEncoding::Windows1252,
         });
         let deck = ProjectDeck::stored(stored);
         let json = serde_json::to_value(&deck.source).expect("deck source serializes");
@@ -732,7 +643,7 @@ mod tests {
                 "files": [{
                     "path": "models/amp.lib",
                     "text": ".model qn npn\r\n",
-                    "encoding": "latin1",
+                    "encoding": "windows1252",
                 }],
             })
         );
@@ -750,15 +661,5 @@ mod tests {
             new_stored_deck_name(["DECK1.cir", "deck2.cir"]),
             "deck3.cir"
         );
-    }
-
-    #[test]
-    fn latin1_text_round_trips_and_an_unrepresentable_character_is_refused() {
-        let bytes = b"* r\xe9sistance\r\n.end\r\n";
-        let (text, encoding) = TextEncoding::decode(bytes).expect("decodes");
-        assert_eq!(encoding, TextEncoding::Latin1);
-        assert_eq!(text, "* r\u{e9}sistance\r\n.end\r\n");
-        assert_eq!(encoding.encode(&text).expect("encodes"), bytes);
-        assert!(encoding.encode("\u{3a9}").is_err());
     }
 }

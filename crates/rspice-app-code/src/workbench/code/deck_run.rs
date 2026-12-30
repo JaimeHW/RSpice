@@ -57,8 +57,10 @@ use crate::simulation::controller::{BeforePreparing, DeckAction, DeckRunVerdict}
 use crate::workbench::MessageId;
 use crate::workbench::code::SourceFeature;
 use crate::workbench::documents::deck_files;
+use crate::workbench::documents::deck_files::utf8_question::AfterUtf8;
 use crate::workbench::documents::netlist_document::MemoryRefusal;
 use crate::workbench::documents::netlist_document::diagnostics::finding_in_words;
+use crate::workbench::framework::command_registry::ids;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::framework::run_view::{RunCodeFacts, RunView};
 use crate::workbench::slots::{manual_deck_in, veriloga_compilation_in};
@@ -133,9 +135,16 @@ fn take_deck(
             notices,
             edited,
             waits,
+            unfit,
         }) => {
             for notice in notices {
                 cx.wb.prompt(notice);
+            }
+            if cx
+                .state
+                .ask_for_utf8(unfit, AfterUtf8::Command(ids::RUN_SIMULATION))
+            {
+                return None;
             }
             if let Some(waits) = waits {
                 wait_on_disk(cx, action, waits);

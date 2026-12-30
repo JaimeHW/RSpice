@@ -116,7 +116,7 @@ pub fn action_export_deck_with_io(
     let bytes = match file.encoding.encode(&file.line_ending.write(&file.text)) {
         Ok(bytes) => bytes,
         Err(error) => {
-            model.report_failure(failed, error);
+            model.report_failure(failed, error.to_string());
             return;
         }
     };

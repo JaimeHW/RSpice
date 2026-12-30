@@ -762,6 +762,7 @@ define_messages! {
     NetlistPreviousBuildGone => "That build of the generated netlist is no longer kept.",
     NetlistDeckKeptInProject => "{name} is kept in the project, with no file to compare.",
     NetlistFileUnreadable => "{name} cannot be read: {error}",
+    NetlistFileNotReadAsText => "the file could not be read as text: {error}",
     NetlistRunInputGone => "The input of Run {run} is no longer kept.",
     NetlistRunInputPoints => "Run {run} read {count} points: open one point's input to compare it.",
     NetlistPointInputNotCompared => "A point's input has no working text to compare against. Open the deck this session last ran to compare that.",
@@ -879,6 +880,13 @@ define_messages! {
     NetlistDiffInRSpice => "{name} in RSpice",
     NetlistFileNotSaved => "{name} was not saved. {error}",
     NetlistSaveReadOnlyDestination => "The destination is read-only.",
+    // A character typed in a file whose encoding has no bytes for it, asked
+    // about before the file is saved, exported or run.
+    NetlistUtf8Title => "Save as UTF-8?",
+    NetlistUtf8Save => "Save as UTF-8",
+    NetlistUtf8Question => "Line {line} of {name} has the character \u{201c}{character}\u{201d}, which the file's encoding, {encoding}, cannot hold. As UTF-8 the file keeps every character, and it stays UTF-8 from then on.",
+    NetlistUtf8QuestionFiles => "These files have characters that their encoding cannot hold. As UTF-8 they keep every character, and they stay UTF-8 from then on.",
+    NetlistUtf8QuestionFile => "{name}, line {line}: \u{201c}{character}\u{201d} is not in {encoding}",
     NetlistSaveChangedOnDisk => "{name} changed on disk since you opened it, so it was not saved: reload it, keep yours or compare the two.",
     // A deck file deleted on disk while it is open: its tab, the notice and
     // the band over it. A file that cannot be read back before a save, a

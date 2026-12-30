@@ -582,7 +582,10 @@ impl Review {
             };
             self.rewrite(dest, &mut file, &by_owner[index], messages)?;
             file.path.clone_from(&dest.target);
-            let data = file.encoding.encode(&file.line_ending.write(&file.text))?;
+            let data = file
+                .encoding
+                .encode(&file.line_ending.write(&file.text))
+                .map_err(|error| not_saved(messages, &file.name(), &error))?;
             outputs.push(Output {
                 path: dest.target.clone(),
                 bytes: data,

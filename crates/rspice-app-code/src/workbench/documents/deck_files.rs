@@ -28,6 +28,7 @@ pub use jobs::hold_next_file_task;
 pub use writes::SaveScope;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod save_as;
+pub mod utf8_question;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::io::source_file;
@@ -205,8 +206,8 @@ impl OpenFile {
         bytes: &[u8],
         messages: MessageCatalog,
     ) -> Result<Self, String> {
-        let (text, encoding, line_ending) =
-            decoded(bytes).map_err(|error| unreadable(messages, &file_name(&path), &error))?;
+        let (text, encoding, line_ending) = decoded(bytes, messages)
+            .map_err(|error| unreadable(messages, &file_name(&path), &error))?;
         Ok(Self {
             line_ending,
             path,
@@ -611,11 +612,28 @@ impl DeckFiles {
     }
 }
 
+/// The text of a file's `bytes` and the encoding it is in, or why they are
+/// not text.
+pub(crate) fn decode_text(
+    bytes: &[u8],
+    messages: MessageCatalog,
+) -> Result<(String, TextEncoding), String> {
+    TextEncoding::decode(bytes).map_err(|error| {
+        messages.format(
+            MessageId::NetlistFileNotReadAsText,
+            &[("error", &error.to_string())],
+        )
+    })
+}
+
 /// A file's `bytes` as the editor holds them: its text, every line ending in
 /// `\n`, the encoding it is in and the separators it was written with. Why
 /// they are not text, when they are not.
-fn decoded(bytes: &[u8]) -> Result<(RevisedText, TextEncoding, LineEnding), String> {
-    let (text, encoding) = TextEncoding::decode(bytes)?;
+fn decoded(
+    bytes: &[u8],
+    messages: MessageCatalog,
+) -> Result<(RevisedText, TextEncoding, LineEnding), String> {
+    let (text, encoding) = decode_text(bytes, messages)?;
     let (text, line_ending) = LineEnding::read(text);
     Ok((RevisedText::new(text), encoding, line_ending))
 }
@@ -839,7 +857,7 @@ fn read_against(path: &Path, since: &DiskStamp, messages: MessageCatalog) -> OnD
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return OnDisk::Missing,
         Err(error) => return OnDisk::Unreadable(error.to_string()),
     };
-    let (text, encoding, line_ending) = match decoded(&bytes) {
+    let (text, encoding, line_ending) = match decoded(&bytes, messages) {
         Ok(decoded) => decoded,
         Err(why) => return OnDisk::Unreadable(why),
     };
@@ -1438,7 +1456,8 @@ fn save_stored_deck_as_files(
         path.to_path_buf(),
         deck.root
             .encoding
-            .encode(&deck.root.line_ending.write(&deck.root.text))?,
+            .encode(&deck.root.line_ending.write(&deck.root.text))
+            .map_err(|error| not_saved(messages, &deck.root.name(), &error))?,
     )];
     for (at, key) in stored_file_places(manager, deck, path, messages)? {
         let Some(file) = deck
@@ -1449,7 +1468,10 @@ fn save_stored_deck_as_files(
         else {
             continue;
         };
-        let bytes = file.encoding.encode(&file.text)?;
+        let bytes = file
+            .encoding
+            .encode(&file.text)
+            .map_err(|error| not_saved(messages, &key, &error))?;
         if let Some((_, other)) = writes.iter().find(|(there, _)| *there == at) {
             if *other == bytes {
                 continue;
@@ -1878,7 +1900,8 @@ pub fn export_stored_deck(
         .and_then(crate::state::ProjectDeck::stored_deck)
         .ok_or_else(|| messages.text(MessageId::NetlistDeckNotInProject))?;
     if !with_files {
-        return Ok((deck.name.clone(), deck.encoding.encode(&deck.text)?));
+        let text = deck.encoding.encode(&deck.text);
+        return Ok((deck.name.clone(), text.map_err(|error| error.to_string())?));
     }
     let stem = deck
         .name
@@ -2238,10 +2261,23 @@ pub fn sync_before_run(
         else {
             return Ok(BeforeRun {
                 notices,
-                edited: Vec::new(),
                 waits,
+                ..BeforeRun::default()
             });
         };
+        let unfit = netlist
+            .decks
+            .run_files_mut(deck)
+            .filter(|(_, file)| file.dirty && paths.contains(&file.path))
+            .filter_map(|(include, file)| utf8_question::unfit(deck, include, file))
+            .collect::<Vec<_>>();
+        if !unfit.is_empty() {
+            return Ok(BeforeRun {
+                notices,
+                unfit,
+                ..BeforeRun::default()
+            });
+        }
         let mut edited = Vec::new();
         for (include, file) in netlist.decks.run_files_mut(deck) {
             if !file.dirty || !paths.contains(&file.path) {
@@ -2254,7 +2290,7 @@ pub fn sync_before_run(
         Ok(BeforeRun {
             notices,
             edited,
-            waits: None,
+            ..BeforeRun::default()
         })
     }
 }
@@ -2270,6 +2306,9 @@ pub struct BeforeRun {
     /// What the run waits for on the deck's files on disk before the deck
     /// is prepared, when it waits; no file is taken then.
     pub waits: Option<WaitsOnDisk>,
+    /// The files to save whose encoding cannot hold what was typed in them,
+    /// which the reader is asked about first; no file is taken then.
+    pub unfit: Vec<utf8_question::UnfitFile>,
 }
 
 /// What a run waits for on the deck's files on disk before the deck is

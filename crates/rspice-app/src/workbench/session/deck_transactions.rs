@@ -12,6 +12,9 @@
 
 use crate::workbench::app_state::AppState;
 #[cfg(not(target_arch = "wasm32"))]
+use rspice_app_code::workbench::code::commands::SourceCommand;
+#[cfg(not(target_arch = "wasm32"))]
+use rspice_app_code::workbench::documents::deck_files::utf8_question::AfterUtf8;
 #[cfg(not(target_arch = "wasm32"))]
 use rspice_app_state::diagnostics::{LogSeverity, LogSource};
 #[cfg(not(target_arch = "wasm32"))]
@@ -353,7 +356,13 @@ impl AppState {
                 self.prompt_warning(messages.text(MessageId::NetlistNoDeckOpen));
                 return false;
             };
-            if !deck.is_stored() {
+            let kept = deck.is_stored();
+            let unfit = self.code.unfit_in_front(kept);
+            let again = AfterUtf8::Command(SourceCommand::SaveDeckAs.key());
+            if self.code.ask_for_utf8(unfit, again) {
+                return false;
+            }
+            if !kept {
                 return self.begin_save_as(
                     rspice_app_code::workbench::documents::deck_files::save_as::Request::Inspect,
                 );

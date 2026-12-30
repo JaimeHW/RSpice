@@ -50,7 +50,7 @@ pub use hierarchy::*;
 pub(crate) use reference_preparation::SchematicReferenceTransaction;
 pub use rspice_design::deck::{
     DeckId, DeckSource, DeckText, DeckTextBody, ProjectDeck, StoredDeck, StoredDeckFile,
-    TextEncoding, new_stored_deck_name,
+    TextEncoding, UnencodableCharacter, new_stored_deck_name,
 };
 pub use rspice_design::library::ProjectLibraryMutation;
 pub use rspice_design::occurrence::DocumentOccurrence;

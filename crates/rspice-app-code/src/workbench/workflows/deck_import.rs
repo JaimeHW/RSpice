@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use crate::state::{StoredDeck, StoredDeckFile, TextEncoding};
+use crate::workbench::documents::deck_files::decode_text;
 use crate::workbench::{MessageCatalog, MessageId};
 
 /// The extensions of a file that can be a deck: a library or an include is
@@ -47,7 +48,7 @@ pub fn import_files(
         if !paths.insert(path.clone()) {
             return Err(messages.format(MessageId::NetlistImportPickedTwice, &[("file", &path)]));
         }
-        let (text, encoding) = TextEncoding::decode(&bytes)?;
+        let (text, encoding) = decode_text(&bytes, messages)?;
         picked.push(Picked {
             path,
             text,
@@ -92,15 +93,21 @@ pub fn picked_text(
     if bytes.starts_with(b"PK\x03\x04") || is_binary(bytes) {
         return Err(messages.format(MessageId::NetlistImportNotText, &[("name", name)]));
     }
-    TextEncoding::decode(bytes)
+    decode_text(bytes, messages)
 }
 
 /// The deck and the files kept with it as one ZIP: the deck by its name,
 /// each file by its path from the deck, each in its own encoding.
 pub fn export_zip(deck: &StoredDeck) -> Result<Vec<u8>, String> {
-    let mut entries = vec![(deck.name.clone(), deck.encoding.encode(&deck.text)?)];
+    let encode = |encoding: TextEncoding, name: &str, text: &str| {
+        encoding
+            .encode(text)
+            .map(|bytes| (name.to_owned(), bytes))
+            .map_err(|error| format!("{name}: {error}"))
+    };
+    let mut entries = vec![encode(deck.encoding, &deck.name, &deck.text)?];
     for file in &deck.files {
-        entries.push((file.path.clone(), file.encoding.encode(&file.text)?));
+        entries.push(encode(file.encoding, &file.path, &file.text)?);
     }
     let entries = entries
         .iter()

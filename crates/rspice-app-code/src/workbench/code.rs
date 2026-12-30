@@ -34,6 +34,7 @@ use crate::workbench::chrome::title_bar::menu_entries::{MenuContext, MenuEntry};
 use crate::workbench::commands::code_context::{
     resolve_veriloga_compile, veriloga_compile_refusal,
 };
+use crate::workbench::documents::deck_files::utf8_question::AfterUtf8;
 use crate::workbench::documents::netlist_document::cross_probe;
 use crate::workbench::documents::source_editing::{
     ProblemStep, SourceEditingParts, cancel_veriloga_compile, consume_veriloga_compile_request,
@@ -934,10 +935,15 @@ fn plot_from_source(cx: &mut Cx<'_, SourceFeature>, quantity: cross_probe::PlotQ
 /// dialog opens over the page, and anywhere else the design's netlist is
 /// exported straight away.
 fn open_export_dialog(cx: &mut Cx<'_, SourceFeature>) {
-    if cx.wb.workspace == Workspace::Netlist
-        && cx.state.netlist.front.shows_deck()
-        && let Some(deck) = cx.state.netlist.front_deck()
-    {
+    let shows_deck = cx.wb.workspace == Workspace::Netlist && cx.state.netlist.front.shows_deck();
+    if shows_deck {
+        let unfit = cx.state.unfit_in_front(false);
+        let again = AfterUtf8::Command(SourceCommand::ExportNetlist.key());
+        if cx.state.ask_for_utf8(unfit, again) {
+            return;
+        }
+    }
+    if shows_deck && let Some(deck) = cx.state.netlist.front_deck() {
         crate::workbench::menu_bar::netlist_actions::action_export_deck_with_io(
             cx.model,
             deck,
@@ -961,6 +967,23 @@ fn export_deck(cx: &mut Cx<'_, SourceFeature>, with_files: bool) {
     use crate::workbench::menu_bar::netlist_actions::{
         action_export_deck_files_with_io, action_export_deck_with_io,
     };
+    let kept = cx
+        .state
+        .netlist
+        .front_deck()
+        .is_some_and(|deck| deck.is_stored());
+    // The files of a deck on disk go into the .zip as UTF-8 as they are.
+    if kept || !with_files {
+        let unfit = cx.state.unfit_in_front(with_files);
+        let again = AfterUtf8::Command(if with_files {
+            SourceCommand::ExportDeckFiles.key()
+        } else {
+            SourceCommand::ExportDeck.key()
+        });
+        if cx.state.ask_for_utf8(unfit, again) {
+            return;
+        }
+    }
     match cx.state.netlist.front_deck() {
         Some(deck) if !deck.is_stored() => {
             let messages = cx.wb.messages();

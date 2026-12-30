@@ -75,6 +75,7 @@ mod file_review;
 pub(crate) use canonical_save::PendingProjectSave;
 #[cfg(not(target_arch = "wasm32"))]
 mod project_pack;
+mod utf8;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) use project_pack::pack_into_for_tests;
 
@@ -1402,6 +1403,7 @@ impl AppState {
             || self.code.file_save.is_some()
             || self.code.save_as_task.is_some()
             || self.code.held_source_save.is_some()
+            || self.code.utf8_question.is_some()
         {
             let message = ProjectLifecycleError::TransactionInProgress.to_string();
             self.prompt_warning(message.clone());
@@ -1411,7 +1413,10 @@ impl AppState {
         // is saved. The command that saves names the field.
         let _ = self.commit_inline_component_edit();
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(asked) = self.hold_save_for_changed_sources() {
+        if let Some(asked) = self
+            .hold_save_for_changed_sources()
+            .or_else(|| self.hold_save_for_utf8())
+        {
             return asked;
         }
         #[cfg(not(target_arch = "wasm32"))]

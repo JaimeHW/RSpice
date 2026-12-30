@@ -615,7 +615,7 @@ impl fmt::Display for ForeignParseError {
 impl std::error::Error for ForeignParseError {}
 
 /// Text from the bytes LTspice and QSPICE write: UTF-16 (little or big
-/// endian, with or without a byte-order mark), UTF-8, or Windows Latin-1.
+/// endian, with or without a byte-order mark), UTF-8, or Windows-1252.
 pub fn decode_foreign_text(bytes: &[u8]) -> String {
     if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
         return decode_utf16(rest, u16::from_le_bytes);
@@ -639,7 +639,11 @@ pub fn decode_foreign_text(bytes: &[u8]) -> String {
     let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
     match std::str::from_utf8(bytes) {
         Ok(text) => text.to_owned(),
-        Err(_) => bytes.iter().map(|byte| windows_1252(*byte)).collect(),
+        Err(_) => bytes
+            .iter()
+            .copied()
+            .map(rspice_core_netlist::netlist::windows_1252_character)
+            .collect(),
     }
 }
 
@@ -649,20 +653,4 @@ fn decode_utf16(bytes: &[u8], word: fn([u8; 2]) -> u16) -> String {
         .map(|pair| word([pair[0], pair[1]]))
         .collect::<Vec<_>>();
     String::from_utf16_lossy(&words)
-}
-
-/// The Windows code page both programs fall back to, where 0x80–0x9F hold
-/// punctuation rather than Latin-1's control characters.
-fn windows_1252(byte: u8) -> char {
-    const HIGH: [char; 32] = [
-        '\u{20AC}', '\u{81}', '\u{201A}', '\u{192}', '\u{201E}', '\u{2026}', '\u{2020}',
-        '\u{2021}', '\u{2C6}', '\u{2030}', '\u{160}', '\u{2039}', '\u{152}', '\u{8D}', '\u{17D}',
-        '\u{8F}', '\u{90}', '\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}', '\u{2022}', '\u{2013}',
-        '\u{2014}', '\u{2DC}', '\u{2122}', '\u{161}', '\u{203A}', '\u{153}', '\u{9D}', '\u{17E}',
-        '\u{178}',
-    ];
-    match byte {
-        0x80..=0x9F => HIGH[usize::from(byte - 0x80)],
-        _ => char::from(byte),
-    }
 }

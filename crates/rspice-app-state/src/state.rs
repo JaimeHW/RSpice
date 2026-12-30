@@ -238,7 +238,7 @@ pub use workspace::{
     SavedOutputCompatibility, SavedOutputKind, SavedOutputOrigin, SimulationPlanPayload,
     SimulationPlanPayloadRecord, SpecEntry, SpecPointScope, SpecificationDefinition,
     SpecificationPolicy, SpecificationRole, StoredDeck, StoredDeckFile, TextEncoding,
-    default_view_search_order, new_stored_deck_name,
+    UnencodableCharacter, default_view_search_order, new_stored_deck_name,
 };
 
 #[cfg(any(test, feature = "test-support"))]

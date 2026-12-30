@@ -21,7 +21,7 @@ const LEGACY_EDITED: &[u8] = b"* r\xe9sistance\r\nV1 out 0 1\r\nR1 out 0 2k\r\n.
 /// 2026-11-18 12:00 UTC.
 const NOON: std::time::Duration = std::time::Duration::from_secs(1_795_003_200);
 
-/// Save deck as… writes the deck with its edit to the new file, Latin-1
+/// Save deck as… writes the deck with its edit to the new file, Windows-1252
 /// with CRLF as it was read, and the project reads it from there; the old
 /// file keeps what it held.
 #[test]
@@ -49,7 +49,7 @@ fn save_deck_as_writes_the_deck_where_asked_and_the_project_reads_it_from_there(
     let deck = app.state.code.netlist.decks.first().expect("open");
     assert_eq!(deck.root.path, new);
     assert!(!deck.root.dirty);
-    assert_eq!(deck.root.encoding, TextEncoding::Latin1);
+    assert_eq!(deck.root.encoding, TextEncoding::Windows1252);
     assert_eq!(deck.root.line_ending, LineEnding::CrLf);
     let content = &app.state.model.workspace.content;
     assert_eq!(content.decks.len(), 1, "the deck moved, it was not copied");

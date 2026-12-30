@@ -7,6 +7,8 @@ use rspice_app_code::workbench::documents::deck_files;
 #[cfg(not(target_arch = "wasm32"))]
 use rspice_app_code::workbench::documents::deck_files::discard::DeckAnswer;
 #[cfg(not(target_arch = "wasm32"))]
+use rspice_app_code::workbench::documents::deck_files::utf8_question::AfterUtf8;
+#[cfg(not(target_arch = "wasm32"))]
 use rspice_app_models::workbench::surfaces::workspace::follow_edit_save;
 #[cfg(not(target_arch = "wasm32"))]
 use rspice_app_services::io::native_window::{
@@ -21,6 +23,9 @@ use std::path::Path;
 
 impl AppState {
     pub(crate) fn deck_review_open(&self) -> bool {
+        if self.code.utf8_question.is_some() {
+            return true;
+        }
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.code.save_as_form.is_some()
@@ -44,6 +49,10 @@ impl AppState {
         let Some(form) = self.code.save_as_form.as_deref().cloned() else {
             return false;
         };
+        let unfit = self.code.unfit_in_front(form.copy);
+        if self.code.ask_for_utf8(unfit, AfterUtf8::SaveAsForm) {
+            return false;
+        }
         self.begin_save_as(deck_files::save_as::Request::Form(form))
     }
 
@@ -195,6 +204,7 @@ impl AppState {
         if self.code.file_save.is_some()
             || self.code.save_as_task.is_some()
             || self.code.held_source_save.is_some()
+            || self.code.utf8_question.is_some()
             || self.shell.project_save.is_some()
         {
             self.prompt_warning(
@@ -230,6 +240,9 @@ impl AppState {
     pub(crate) fn poll_external_save(&mut self) -> Option<SaveContinuationEvent> {
         if self.shell.project_save.is_some() {
             return self.poll_project_save();
+        }
+        if let Some(event) = self.poll_utf8_save() {
+            return Some(event);
         }
         if self.code.held_source_save.is_some() {
             return self.poll_held_source_save();
@@ -367,12 +380,19 @@ impl AppState {
     /// follows waits for them. Don't save lets the files' edits go once
     /// what follows is done.
     #[cfg(not(target_arch = "wasm32"))]
-    fn answer_deck_choice(&mut self, answer: DeckAnswer) {
+    pub(super) fn answer_deck_choice(&mut self, answer: DeckAnswer) {
         let Some(mut choice) = self.code.deck_choice.take() else {
             return;
         };
         match answer {
             DeckAnswer::Save => {
+                let unfit = self
+                    .code
+                    .unfit_unsaved(Some((choice.deck, &choice.files[..])));
+                if self.code.ask_for_utf8(unfit, AfterUtf8::DeckChoice) {
+                    self.code.deck_choice = Some(choice);
+                    return;
+                }
                 let messages = self.workbench.messages();
                 let scope = deck_files::SaveScope::Files(choice.deck, choice.files.clone());
                 match self.code.start_file_save(scope, None, messages) {
@@ -551,7 +571,10 @@ impl AppState {
 
 impl RSpiceApp {
     /// Leave ordinary save and close questions to the workbench.
-    pub(crate) fn render_external_review(&mut self, _ctx: &egui::Context) -> bool {
+    pub(crate) fn render_external_review(&mut self, ctx: &egui::Context) -> bool {
+        if self.ask_to_keep_as_utf8(ctx) {
+            return true;
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(plan) = &mut self.state.code.save_as_review {
             let messages = self.state.workbench.messages();
@@ -578,12 +601,12 @@ impl RSpiceApp {
             return true;
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if self.state.ask_about_changed_source(_ctx) {
+        if self.state.ask_about_changed_source(ctx) {
             return true;
         }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(form) = &mut self.state.code.save_as_form {
-            match show_save_as(_ctx, form, self.state.workbench.messages()) {
+            match show_save_as(ctx, form, self.state.workbench.messages()) {
                 DialogChoice::Primary => {
                     self.state.submit_deck_form();
                 }
@@ -657,7 +680,7 @@ impl RSpiceApp {
                     .description(sentence.clone())
                     .size(DialogSize::Confirmation)
                     .ghost(messages.text(MessageId::CommonCancel))
-                    .show(_ctx, |ui| deck_question(ui, &sentence, &names));
+                    .show(ctx, |ui| deck_question(ui, &sentence, &names));
                 match answer {
                     DialogChoice::Primary => {
                         if let Some(choice) = self.state.code.deck_choice.take() {
@@ -679,7 +702,7 @@ impl RSpiceApp {
                 .secondary(messages.text(MessageId::CommonDontSave))
                 .secondary_leading()
                 .ghost(messages.text(MessageId::CommonCancel))
-                .show(_ctx, |ui| deck_question(ui, &sentence, &names));
+                .show(ctx, |ui| deck_question(ui, &sentence, &names));
             match answer {
                 DialogChoice::Primary => self.state.answer_deck_choice(DeckAnswer::Save),
                 DialogChoice::Secondary => self.state.answer_deck_choice(DeckAnswer::DontSave),
@@ -694,7 +717,6 @@ impl RSpiceApp {
 
 /// The question's sentence, and the files it names, one per line, when it
 /// names more than one.
-#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn deck_question(ui: &mut egui::Ui, sentence: &str, names: &[String]) {
     use rspice_app_workbench::ui::theme::{self, FontWeight};
     use rspice_app_workbench::ui::tokens::{self, Tokens};

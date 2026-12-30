@@ -1216,6 +1216,7 @@ const PUBLIC_MODULES: &[(&str, &[(&str, &str)])] = &[
             ("workbench/code.rs", "toolbar"),
             ("workbench/documents/deck_files.rs", "discard"),
             ("workbench/documents/deck_files.rs", "save_as"),
+            ("workbench/documents/deck_files.rs", "utf8_question"),
             ("workbench/documents/netlist_document.rs", "cross_probe"),
             ("workbench/documents/netlist_document.rs", "fixtures"),
             ("workbench/documents/netlist_document.rs", "language"),
