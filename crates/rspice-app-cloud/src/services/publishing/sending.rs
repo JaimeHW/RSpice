@@ -23,7 +23,7 @@ use sha2::{Digest as _, Sha256};
 use tokio::sync::Notify;
 use uuid::Uuid;
 
-use super::{Failure, Patience, Server, beside};
+use super::{Failure, ON_ITS_WAY, Patience, Server, beside};
 
 /// How many files are on their way at once.
 const AT_ONCE: usize = 4;
@@ -207,14 +207,6 @@ impl Sending {
             stage => stage,
         }
     }
-
-    /// Whether the server could still get something.
-    pub fn is_under_way(&self) -> bool {
-        matches!(
-            *locked(&self.0.stage),
-            Stage::Uploading { .. } | Stage::Keep(_) | Stage::LastStep
-        )
-    }
 }
 
 impl Shared {
@@ -311,7 +303,7 @@ impl Shared {
     /// Bring one file up, and go on after a lost connection.
     async fn upload_file(&self, index: usize, file: &File) -> Result<Uuid, Failure> {
         let mut key = file.key.clone();
-        let mut patience = Patience::default();
+        let mut patience = Patience::of(ON_ITS_WAY);
         loop {
             let counted = Arc::new(Counted::default());
             let failure = match self.try_file(&key, file, &counted).await {
@@ -329,7 +321,7 @@ impl Shared {
                     self.waiting.store(true, Ordering::Relaxed);
                     self.draw();
                     if counted.moved() {
-                        patience = Patience::default();
+                        patience = Patience::of(ON_ITS_WAY);
                     }
                 }
                 Failure::FilesGone => {
@@ -483,7 +475,7 @@ pub(super) async fn ask_for(
     };
     let key = IdempotencyKey::new(&pending.key).map_err(|_| Failure::Server)?;
     let published = server
-        .ask_patiently(async |cloud, token| cloud.publish(token, &key, &request).await)
+        .ask_patiently(ON_ITS_WAY, async |cloud, token| cloud.publish(token, &key, &request).await)
         .await?;
     Ok(Sent {
         version: published.version,

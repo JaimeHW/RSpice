@@ -95,13 +95,18 @@ pub(crate) fn when(stamp: &str) -> String {
     }
 }
 
-/// "0.8 MB", as the server counts.
-pub(crate) fn size(bytes: u64) -> String {
-    let megabytes = bytes as f64 / 1e6;
-    if megabytes < 10.0 {
-        format!("{megabytes:.1} MB")
-    } else {
-        format!("{megabytes:.0} MB")
+/// "12 KB of 96 KB" or "0.8 MB of 4.2 MB", as the server counts.
+pub(crate) fn part_of(part: u64, whole: u64) -> String {
+    format!("{} of {}", in_unit(part, whole), in_unit(whole, whole))
+}
+
+/// `bytes` in the unit that `whole` is said in.
+fn in_unit(bytes: u64, whole: u64) -> String {
+    let (kilobytes, megabytes) = (bytes as f64 / 1e3, bytes as f64 / 1e6);
+    match whole {
+        ..950_000 => format!("{:.0} KB", kilobytes.ceil()),
+        ..10_000_000 => format!("{megabytes:.1} MB"),
+        _ => format!("{megabytes:.0} MB"),
     }
 }
 

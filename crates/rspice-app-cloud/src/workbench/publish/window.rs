@@ -25,8 +25,9 @@ pub(super) const WIDE: f32 = 640.0;
 pub(super) const SMALL: f32 = 460.0;
 /// How long a project is read before the window says so.
 const QUIET: std::time::Duration = std::time::Duration::from_millis(300);
-/// How many lines of the note show at once.
+/// How many lines of the note show at once, and how tall one is.
 const NOTE_LINES: usize = 3;
+const NOTE_LINE: f32 = 17.0;
 /// The most views that the page can open with and that need no search.
 const FEW_VIEWS: usize = 12;
 
@@ -58,6 +59,9 @@ struct Foot {
 
 /// Draw the window for the open project.
 pub(crate) fn show(cx: &mut Cx<'_, CloudFeature>, ctx: &Context) {
+    if !cx.state.windows.publish {
+        return;
+    }
     let id = open_project(cx);
     let own = &mut *cx.own;
     let Some(work) = own.publishing.works.get_mut(&id) else {
@@ -282,11 +286,7 @@ fn show_sending(ctx: &Context, sending: Option<&Sending>) -> bool {
         } => (
             match waiting {
                 true => "The connection is lost. RSpice is trying again".to_owned(),
-                false => format!(
-                    "Uploading, {} of {}",
-                    words::size(*sent),
-                    words::size(*total)
-                ),
+                false => format!("Uploading, {}", words::part_of(*sent, *total)),
             },
             super::share(*sent, *total),
         ),
@@ -325,7 +325,9 @@ fn show_published(ctx: &Context, sent: &Sent) -> bool {
                 ui,
                 egui::TextEdit::singleline(&mut link)
                     .id(Id::new("rspice.publish.link"))
-                    .font(theme::field_mono()),
+                    .font(theme::field_mono())
+                    .text_color(Tokens::get(ui.ctx()).color.text)
+                    .margin(egui::Margin::symmetric(8, 4)),
                 width,
             );
             crate::ui::widgets::name_control(ui, &field, "Link");
@@ -525,6 +527,7 @@ fn foot(work: &Work, form: &Form, account: &CloudAccountService) -> Foot {
         };
     }
     if let Known::Open(page) = &work.page
+        && !form.is_new_page
         && let Some(version) = page.newest().filter(|version| version.number > form.seen)
     {
         return warn(
@@ -573,6 +576,7 @@ fn show_form(ctx: &Context, work: &mut Work, account: &CloudAccountService) -> (
     let Some(mut form) = work.form.take() else {
         return (None, true);
     };
+    form.name_author(account.snapshot());
     let foot = foot(work, &form, account);
     let missing = form.missing();
     let mut previews = false;
@@ -641,7 +645,7 @@ fn draw(
     let id = |field: &str| Id::new("rspice.publish").with(field);
     let mut list_end = 0.0;
     let mut rows = FormRows::in_ui(ui);
-    let is_new_version = page_rows(&mut rows, work, form, account);
+    let is_new_version = page_rows(&mut rows, work, form, account, change);
     if is_new_version {
         let field = rows.text_sans("What changed", id("changed"), &mut form.what_changed, "");
         change.any |= field.changed();
@@ -731,12 +735,13 @@ fn draw(
 fn page_rows(
     rows: &mut FormRows<'_>,
     work: &Work,
-    form: &Form,
+    form: &mut Form,
     account: &CloudAccountService,
+    change: &mut Change,
 ) -> bool {
     let address = work.kept.slug.as_ref().zip(account.pages());
     let link = address.map(|(slug, server)| server.page_url(slug));
-    let from = form.outline.based_on.as_ref();
+    let from = &form.outline.based_on;
     match (&work.page, link) {
         (Known::Unpublished, _) => {
             rows.value("Page", "A new page");
@@ -752,11 +757,11 @@ fn page_rows(
                 rows.derived(&removal_words("the earlier page", removal));
             }
         }
-        (Known::Open(_), Some(link)) => return this_page(rows, &link),
+        (Known::Open(_), Some(link)) => return this_page(rows, &link, form, change),
         (
             Known::Asking(_) | Known::AskingOutcome(_) | Known::NotAsked | Known::Unreachable(_),
             Some(link),
-        ) if work.kept.version.is_some() => return this_page(rows, &link),
+        ) if work.kept.version.is_some() => return this_page(rows, &link, form, change),
         _ if from.is_some() => {
             rows.value("Page", "A new page");
             if let Some(from) = from {
@@ -772,10 +777,19 @@ fn page_rows(
     false
 }
 
-fn this_page(rows: &mut FormRows<'_>, link: &str) -> bool {
-    rows.value("Page", &format!("This page, {link}"));
-    rows.derived("Earlier versions stay open. You can remove one in Published pages.");
-    true
+/// Ask whether this is the next version of the project's page.
+fn this_page(rows: &mut FormRows<'_>, link: &str, form: &mut Form, change: &mut Change) -> bool {
+    let pages = [format!("This page, {link}"), "A new page".to_owned()];
+    let shown = &pages[usize::from(form.is_new_page)];
+    if let Some(picked) = rows.select("Page", "rspice.publish.page", shown, &pages) {
+        form.is_new_page = picked == 1;
+        change.outline = true;
+    }
+    rows.derived(match form.is_new_page {
+        true => "The project's earlier page stays as it is. You find it in Published pages.",
+        false => "Earlier versions stay open. You can remove one in Published pages.",
+    });
+    !form.is_new_page
 }
 
 /// "RSpice removed this page on 20 November 2026: it included …"
@@ -796,17 +810,12 @@ fn author(rows: &mut FormRows<'_>, id: Id, author: &mut String) -> bool {
                 egui::TextEdit::singleline(author)
                     .id(id)
                     .font(theme::field_sans())
+                    .text_color(Tokens::get(ui.ctx()).color.text)
                     .margin(egui::Margin::symmetric(8, 4)),
                 (width * 0.58).round(),
             );
             crate::ui::widgets::name_control(ui, &field, "Author");
-            let faint = Tokens::get(ui.ctx()).color.text_faint;
-            let font = theme::sans(tokens::FS_0, FontWeight::Regular);
-            ui.label(
-                egui::RichText::new("Shown on the page")
-                    .font(font)
-                    .color(faint),
-            );
+            ui.add(faint(ui, "Shown on the page"));
             field.changed()
         })
         .inner
@@ -819,11 +828,32 @@ fn note_field(rows: &mut FormRows<'_>, id: Id, on: &NoteOn, note: &mut String) -
         NoteOn::Page => (id, "Shown under Notes".to_owned()),
         NoteOn::Result { result, name, .. } => (id.with(result), format!("Shown beside {name}")),
     };
-    let changed = rows
-        .text_multiline("Note", id, note, "", NOTE_LINES)
-        .changed();
-    rows.derived(&place);
-    changed
+    // The place stands above the field: it is another one for each row of the
+    // list, and the field under it holds that row's note.
+    rows.content("Note", |ui, width| {
+        let t = Tokens::get(ui.ctx());
+        let height = t.metrics.ctl_h + NOTE_LINE * (NOTE_LINES - 1) as f32;
+        let line = egui::vec2(width, t.metrics.ctl_h);
+        let middle = egui::Layout::left_to_right(egui::Align::Center);
+        ui.allocate_ui_with_layout(line, middle, |ui| ui.add(faint(ui, &place).truncate()));
+        let field = ui.add_sized(
+            egui::vec2(width, height),
+            egui::TextEdit::multiline(note)
+                .id(id)
+                .font(theme::field_sans())
+                .text_color(t.color.text)
+                .margin(egui::Margin::symmetric(8, 4)),
+        );
+        crate::ui::widgets::name_control(ui, &field, "Note");
+        field.changed()
+    })
+}
+
+/// Words beside or above a field that say what it is for.
+fn faint(ui: &Ui, words: &str) -> egui::Label {
+    let color = Tokens::get(ui.ctx()).color.text_faint;
+    let font = theme::sans(tokens::FS_0, FontWeight::Regular);
+    egui::Label::new(egui::RichText::new(words).font(font).color(color))
 }
 
 /// The view that the page shows first.

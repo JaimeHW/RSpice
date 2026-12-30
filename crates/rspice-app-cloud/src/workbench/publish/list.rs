@@ -6,10 +6,12 @@ use std::collections::BTreeSet;
 use egui::Ui;
 use rspice_app_publish::{Choices, Entry, EntryKind, EntryState, Outline, part_id};
 
+use crate::ui::panels::property_row_height;
 use crate::ui::tokens::Tokens;
 use crate::ui::widgets::search_field;
 use crate::ui::widgets::table::{
-    Align, Cell, Column, DataTable, LineHeights, RowKey, TableState, Tone, fitted_plain_width,
+    Align, CELL_PAD, Cell, Column, DataTable, RowKey, TABLE_EDGE_INSET, TableState, Tone,
+    fitted_plain_width,
 };
 
 /// A list with more rows than this has a search field.
@@ -34,8 +36,11 @@ pub(super) struct List {
     search: String,
     rows: Vec<Row>,
     keys: Vec<RowKey>,
-    /// The longest words at the right.
-    longest: String,
+    /// How many rows there are without a search. The list keeps its height
+    /// while the reader types.
+    whole: usize,
+    /// How wide the words at the right are, once they are measured.
+    at_right: Option<f32>,
     /// What `rows` was made for.
     made_for: Option<(String, usize)>,
 }
@@ -88,10 +93,10 @@ impl List {
             self.push_gone(outline, &is_found);
         }
         self.keys = self.rows.iter().map(|row| key(outline, *row)).collect();
-        self.longest = (self.rows.iter())
-            .map(|row| words(outline, *row).0)
-            .max_by_key(|words| words.chars().count())
-            .unwrap_or_default();
+        if query.is_empty() {
+            self.whole = self.rows.len();
+        }
+        self.at_right = None;
         self.made_for = Some(wanted);
     }
 
@@ -165,8 +170,19 @@ impl List {
             ui.add_space(5.0);
             self.make_rows(outline);
         }
-        let row_height = LineHeights::list(&t).row;
-        let at_right = fitted_plain_width(ui, [&Cell::text(self.longest.as_str())]);
+        let row_height = property_row_height(ui);
+        let at_right = *self.at_right.get_or_insert_with(|| {
+            let texts: BTreeSet<String> = (self.rows.iter())
+                .map(|row| words(outline, *row).0)
+                .collect();
+            let cells: Vec<Cell> = texts.into_iter().map(Cell::text).collect();
+            fitted_plain_width(ui, &cells) + TABLE_EDGE_INSET - CELL_PAD
+        });
+        // All rows, or as many whole ones as there is room for. The height is
+        // set here: a scroll area would take the height the window has now,
+        // and the window takes its height from the list.
+        let fits = (room / row_height).floor().max(LEAST_ROWS);
+        let track = (self.whole as f32).min(fits) * row_height;
         let columns = [
             Column::reading("", 120.0).unsortable(),
             Column::words("", at_right.min(width * 0.6))
@@ -182,16 +198,20 @@ impl List {
             .corner_radius(t.radius);
         let response = frame
             .show(ui, |ui| {
-                ui.set_width(width - 2.0);
-                DataTable::new("rspice.publish.list", &columns, rows.len())
-                    .tree()
-                    .plain_rows()
-                    .keys(&self.keys)
-                    .state(&mut self.table)
-                    .max_height(room.max(row_height * LEAST_ROWS))
-                    .show(ui, |row| {
-                        cells(outline, choices, rows[row], open, searching)
-                    })
+                let size = egui::vec2(width - 2.0, track);
+                ui.allocate_ui_with_layout(size, egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.set_min_size(size);
+                    DataTable::new("rspice.publish.list", &columns, rows.len())
+                        .tree()
+                        .plain_rows()
+                        .keys(&self.keys)
+                        .state(&mut self.table)
+                        .max_height(track)
+                        .show(ui, |row| {
+                            cells(outline, choices, rows[row], open, searching)
+                        })
+                })
+                .inner
             })
             .inner;
         if let Some((row, show)) = response.expand
@@ -279,7 +299,7 @@ fn cells(
     let (text, say) = words(outline, row);
     let about = match say {
         Say::Fact => Cell::text(text).secondary(),
-        Say::New => Cell::text(text).strong(),
+        Say::New => Cell::text(text).accented(),
         Say::Caution => Cell::text(text).toned(Tone::Caution),
     };
     let name = match row {

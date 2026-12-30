@@ -7,7 +7,7 @@ use rspice_cloud_client::{PageRequest, PublicationSlug};
 use rspice_project::publication::PendingVersion;
 
 use super::sending::{ask_for, visibility};
-use super::{Failure, Sent, Server};
+use super::{AT_A_WINDOW, Failure, Sent, Server};
 
 /// The largest list the server gives at once.
 const AT_ONCE: usize = 100;
@@ -118,7 +118,7 @@ impl Server {
             let request =
                 PageRequest::new(AT_ONCE, cursor.as_deref()).map_err(|_| Failure::Server)?;
             let part = self
-                .ask_patiently(async |cloud, token| cloud.list_publications(token, request).await)
+                .ask_patiently(AT_A_WINDOW, async |cloud, token| cloud.list_publications(token, request).await)
                 .await?;
             pages.extend(
                 (part.items.into_iter())
@@ -135,7 +135,7 @@ impl Server {
     pub(crate) async fn find(&self, address: &str) -> Result<Found, Failure> {
         let slug = slug(address)?;
         let answer = self
-            .ask_patiently(async |cloud, token| cloud.get_publication(token, slug).await)
+            .ask_patiently(AT_A_WINDOW, async |cloud, token| cloud.get_publication(token, slug).await)
             .await;
         match answer.map(Page::from) {
             Ok(page) if page.unpublished => Ok(Found::Unpublished),
@@ -177,7 +177,7 @@ impl Server {
         let request = UpdatePublicationRequest {
             visibility: visibility(listed),
         };
-        self.ask_patiently(async |cloud, token| {
+        self.ask_patiently(AT_A_WINDOW, async |cloud, token| {
             cloud.update_publication(token, slug, &request).await
         })
         .await
@@ -186,13 +186,13 @@ impl Server {
 
     pub(crate) async fn unpublish(&self, address: &str) -> Result<(), Failure> {
         let slug = slug(address)?;
-        self.ask_patiently(async |cloud, token| cloud.unpublish(token, slug).await)
+        self.ask_patiently(AT_A_WINDOW, async |cloud, token| cloud.unpublish(token, slug).await)
             .await
     }
 
     pub(crate) async fn remove_version(&self, address: &str, version: u32) -> Result<(), Failure> {
         let slug = slug(address)?;
-        self.ask_patiently(async |cloud, token| {
+        self.ask_patiently(AT_A_WINDOW, async |cloud, token| {
             cloud.remove_publication_version(token, slug, version).await
         })
         .await
@@ -204,7 +204,7 @@ impl Server {
         let request = AnswerPublicationRemovalRequest {
             text: text.to_owned(),
         };
-        self.ask_patiently(async |cloud, token| {
+        self.ask_patiently(AT_A_WINDOW, async |cloud, token| {
             cloud
                 .answer_publication_removal(token, slug, &request)
                 .await

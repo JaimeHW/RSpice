@@ -23,9 +23,10 @@ pub(crate) use access::Access;
 pub use pages::{Found, Page, Removal};
 pub use sending::{Order, Sending, Sent, Stage};
 
-/// How long a request without an answer is repeated before RSpice says that
-/// the connection is lost.
-const PATIENCE: Duration = Duration::from_secs(45);
+/// How long a page on its way waits for a lost connection to come back.
+const ON_ITS_WAY: Duration = Duration::from_secs(45);
+/// The same for a request whose answer somebody waits for at a window.
+const AT_A_WINDOW: Duration = Duration::from_secs(8);
 /// The longest pause between two attempts.
 const LONGEST_PAUSE: Duration = Duration::from_secs(8);
 
@@ -175,13 +176,13 @@ impl Server {
         }
     }
 
-    /// [`Self::ask`], repeated while there is no answer, for as long as the
-    /// person waits for one.
+    /// [`Self::ask`], repeated for `most` while there is no answer.
     async fn ask_patiently<T>(
         &self,
+        most: Duration,
         call: impl AsyncFn(&CloudClient, &BearerToken<'_>) -> Result<CloudResponse<T>, CloudError>,
     ) -> Result<T, Failure> {
-        let mut patience = Patience::default();
+        let mut patience = Patience::of(most);
         loop {
             match self.ask(&call).await {
                 Err(Failure::NoConnection) if patience.goes_on().await => {}
@@ -194,22 +195,22 @@ impl Server {
 /// The pauses between attempts, and when to give up.
 struct Patience {
     since: crate::time_compat::Instant,
+    most: Duration,
     pause: Duration,
 }
 
-impl Default for Patience {
-    fn default() -> Self {
+impl Patience {
+    fn of(most: Duration) -> Self {
         Self {
             since: crate::time_compat::Instant::now(),
+            most,
             pause: Duration::from_millis(500),
         }
     }
-}
 
-impl Patience {
     /// Wait before the next attempt. False when it is time to give up.
     async fn goes_on(&mut self) -> bool {
-        if self.since.elapsed() >= PATIENCE {
+        if self.since.elapsed() >= self.most {
             return false;
         }
         pause(self.pause).await;

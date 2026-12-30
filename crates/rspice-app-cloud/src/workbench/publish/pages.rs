@@ -10,16 +10,21 @@ use super::{can_publish, is_signed_in, words};
 use crate::services::cloud_account::{CloudAccountService, CloudSessionPhase};
 use crate::services::publishing::{Answer, Failure, Page, Server};
 use crate::ui::icons::Icon;
+use crate::ui::tokens::Tokens;
 use crate::ui::widgets::table::{
-    Cell, Column, DataTable, RowKey, TableState, Tone, fitted_standard_width,
+    CELL_PAD, Cell, Column, DataTable, LineHeights, RowKey, TableState, Tone,
+    fitted_standard_width,
 };
 use crate::ui::widgets::{
-    Dialog, DialogChoice, DialogHintTone, DialogSize, FormRows, menu_popup_at, menu_radio_rows,
+    DIALOG_BODY_INSET, Dialog, DialogChoice, DialogHintTone, DialogSize, FormRows, menu_popup_at, menu_radio_rows,
 };
 use crate::workbench::cloud::CloudFeature;
 use crate::workbench::framework::feature::Cx;
 
 const WIDE: f32 = 760.0;
+/// The most rows that show at once where nothing says how tall the window may
+/// be.
+const MOST_ROWS: f32 = 16.0;
 const WHO: usize = 1;
 const WHO_CAN_FIND: [&str; 2] = ["Anyone with the link", "Search engines too"];
 
@@ -31,7 +36,7 @@ pub struct Pages {
     /// The pages whose versions show.
     unfolded: BTreeSet<String>,
     /// The page whose readers are being chosen, and where.
-    choosing: Option<(String, egui::Pos2)>,
+    choosing: Option<(String, egui::Rect)>,
     question: Option<Question>,
     asked: Option<Asked>,
     /// Why the last change failed that no window asked about.
@@ -169,11 +174,20 @@ impl Pages {
                     *page = changed;
                 }
             }
-            Change::Unpublished(slug) => pages.retain(|page| page.slug != slug),
+            Change::Unpublished(slug) => {
+                pages.retain(|page| page.slug != slug);
+                self.table.select(0, None);
+            }
             Change::VersionRemoved(slug, number) => {
                 if let Some(page) = pages.iter_mut().find(|page| page.slug == slug) {
                     page.versions.retain(|version| version.number != number);
                 }
+                // What was selected is gone. The page it was of takes its place.
+                let mut rows = self.rows().into_iter();
+                let page = rows.position(|row| {
+                    row.version.is_none() && self.pages()[row.page].slug == slug
+                });
+                self.table.select(page.unwrap_or(0), None);
             }
         }
     }
@@ -211,6 +225,9 @@ impl Pages {
 
 /// Draw the window, and the question in front of it.
 pub(crate) fn show(cx: &mut Cx<'_, CloudFeature>, ctx: &Context) {
+    if !cx.state.windows.pages {
+        return;
+    }
     let own = &mut *cx.own;
     let (pages, account) = (&mut own.publishing.pages, &mut own.account);
     pages.poll(account);
@@ -263,7 +280,7 @@ fn show_list(ctx: &Context, pages: &mut Pages, account: &mut CloudAccountService
     });
     let is_open = selected.as_ref().is_some_and(|(_, page)| page.is_open());
     let can_remove = version.is_some() && is_open;
-    let (mut opens, mut copies, mut removes, mut unpublishes) = (false, false, false, false);
+    let (mut removes, mut unpublishes) = (false, false);
     let remove = match version {
         Some(number) => format!("Remove version {number}…"),
         None => "Remove version…".to_owned(),
@@ -274,10 +291,12 @@ fn show_list(ctx: &Context, pages: &mut Pages, account: &mut CloudAccountService
         .flush_body()
         .overlay_scrollbar()
         .interaction_enabled(pages.question.is_none())
-        .leading_enabled("Open page", is_open, &mut opens)
-        .leading_enabled("Copy link", is_open, &mut copies)
         .leading_enabled(remove, can_remove, &mut removes)
-        .leading_enabled("Unpublish…", is_open, &mut unpublishes);
+        .leading_enabled("Unpublish…", is_open, &mut unpublishes)
+        .ghost("Open page")
+        .ghost_enabled(is_open)
+        .secondary("Copy link")
+        .secondary_enabled(is_open);
     if let Some(failed) = &pages.failed {
         dialog = dialog.hint(failed.clone()).hint_tone(DialogHintTone::Error);
     } else if !can_publish(snapshot) {
@@ -309,11 +328,10 @@ fn show_list(ctx: &Context, pages: &mut Pages, account: &mut CloudAccountService
             Some(number) => page.version_url(number),
             None => page.url.clone(),
         };
-        if opens {
-            ctx.open_url(egui::OpenUrl::new_tab(&link));
-        }
-        if copies {
-            ctx.copy_text(link);
+        match choice {
+            DialogChoice::Ghost => ctx.open_url(egui::OpenUrl::new_tab(&link)),
+            DialogChoice::Secondary => ctx.copy_text(link),
+            _ => {}
         }
         let about = match version {
             Some(number) if removes => Some(About::RemoveVersion {
@@ -329,7 +347,7 @@ fn show_list(ctx: &Context, pages: &mut Pages, account: &mut CloudAccountService
             });
         }
     }
-    choice == DialogChoice::None
+    !matches!(choice, DialogChoice::Primary | DialogChoice::Cancelled)
 }
 
 fn small(title: &str, primary: &str) -> Dialog<'static> {
@@ -374,10 +392,17 @@ fn draw_rows(
         Column::words("Version", fitted_standard_width(ui, "Version", column(2))).unsortable(),
         Column::words(
             "Published",
-            fitted_standard_width(ui, "Published", column(3)),
+            fitted_standard_width(ui, "Published", column(3)) + DIALOG_BODY_INSET - CELL_PAD,
         )
         .unsortable(),
     ];
+    // Whole rows, so no strip of one is left over the buttons.
+    let lines = LineHeights::standard(&Tokens::get(ui.ctx()));
+    let fit = Dialog::body_ceiling(ui).map_or(MOST_ROWS, |end| {
+        ((end - ui.cursor().top() - lines.head) / lines.row).floor()
+    });
+    let shown = (rows.len() as f32).min(fit.max(1.0));
+    let size = egui::vec2(ui.available_width(), lines.head + shown * lines.row);
     let keys: Vec<RowKey> = rows
         .iter()
         .map(|row| {
@@ -388,12 +413,20 @@ fn draw_rows(
             }
         })
         .collect();
-    let response = DataTable::new("rspice.published-pages", &columns, rows.len())
-        .state(&mut pages.table)
-        .keys(&keys)
-        .standard_rows()
-        .max_height(ui.available_height())
-        .show(ui, |row| cells[row].clone());
+    let table = &mut pages.table;
+    let top_down = egui::Layout::top_down(egui::Align::Min);
+    let response = (ui.allocate_ui_with_layout(size, top_down, |ui| {
+        ui.set_min_size(size);
+        DataTable::new("rspice.published-pages", &columns, rows.len())
+            .state(table)
+            .keys(&keys)
+            .standard_rows()
+            .edge_inset(DIALOG_BODY_INSET)
+            .ends_on_rule()
+            .max_height(size.y)
+            .show(ui, |row| cells[row].clone())
+    }))
+    .inner;
     let page_of = |pages: &Pages, row: usize| pages.pages()[rows[row].page].slug.clone();
     if let Some((row, unfold)) = response.expand {
         let slug = page_of(pages, row);
@@ -405,10 +438,8 @@ fn draw_rows(
     }
     let list = Id::new("rspice.published-pages.who");
     if let Some((row, WHO)) = response.edit {
-        let under = response
-            .edit_rect
-            .map_or_else(|| ui.min_rect().left_top(), |cell| cell.left_bottom());
-        pages.choosing = Some((page_of(pages, row), under));
+        let cell = response.edit_rect.unwrap_or_else(|| ui.min_rect());
+        pages.choosing = Some((page_of(pages, row), cell));
         egui::Popup::open_id(ui.ctx(), list);
     }
     let asks_why = (response.activate)
@@ -419,17 +450,21 @@ fn draw_rows(
 
 /// Draw the choice of who can find a page, under its cell.
 fn choose_readers(ui: &Ui, pages: &mut Pages, list: Id) -> Option<(String, bool)> {
-    let (slug, under) = pages.choosing.clone()?;
+    let (slug, cell) = pages.choosing.clone()?;
     if !egui::Popup::is_id_open(ui.ctx(), list) {
         pages.choosing = None;
         return None;
     }
     let listed = pages.page(&slug)?.listed;
-    let anchor = egui::PopupAnchor::Position(under);
+    let anchor = egui::PopupAnchor::Position(cell.left_bottom());
     let picked = menu_popup_at(list, ui.ctx().clone(), anchor, ui.layer_id())
         .open_memory(None)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
-        .show(|ui| menu_radio_rows(ui, &WHO_CAN_FIND, usize::from(listed), false))
+        .show(|ui| {
+            let sides = egui::Frame::popup(ui.style()).total_margin().sum().x;
+            ui.set_width(cell.width() - sides);
+            menu_radio_rows(ui, &WHO_CAN_FIND, usize::from(listed), false)
+        })
         .and_then(|shown| shown.inner)?;
     pages.choosing = None;
     let picked = picked == 1;
@@ -449,7 +484,7 @@ fn cells(pages: &Pages, row: Row) -> Vec<Cell> {
             None => format!("Version {}", version.number),
         };
         return vec![
-            Cell::text(name).indent(1).leaf(),
+            Cell::text(name).secondary().indent(1).leaf(),
             Cell::empty(),
             Cell::empty(),
             Cell::text(words::short_date(&version.published_at)).secondary(),
@@ -546,7 +581,10 @@ fn ask_removal(
     let stay = match others.as_slice() {
         [] => String::new(),
         [only] => format!(" Version {only} stays as it is."),
-        _ => format!(" Versions {} stay as they are.", words::joined(&others)),
+        [_, _] | [_, _, _] => {
+            format!(" Versions {} stay as they are.", words::joined(&others))
+        }
+        _ => format!(" The other {} versions stay as they are.", others.len()),
     };
     let title = format!("Remove version {number}?");
     let button = format!("Remove version {number}");
@@ -598,7 +636,7 @@ fn question_window(
     dialog.show(ctx, |ui| {
         sentence(ui, words);
         ui.add_space(8.0);
-        let dim = crate::ui::tokens::Tokens::get(ui.ctx()).color.text_dim;
+        let dim = Tokens::get(ui.ctx()).color.text_dim;
         ui.add(egui::Label::new(super::window::plain(COPIES_STAY).color(dim)).wrap());
     })
 }

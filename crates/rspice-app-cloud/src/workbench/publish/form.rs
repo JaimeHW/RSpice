@@ -19,6 +19,11 @@ pub(super) struct Form {
     pub listed: usize,
     /// Whether the author chose that, rather than the page being so.
     chose_listed: bool,
+    /// Whether the author wants a page of its own for this, although the
+    /// project has one.
+    pub is_new_page: bool,
+    /// Whether the author's name still comes from the account.
+    names_author: bool,
     /// The author says that the ticked models of others may be published.
     pub confirmed: bool,
     /// The newest version that the author knows of.
@@ -53,22 +58,16 @@ impl Form {
         before: Option<Self>,
         account: &CloudSessionSnapshot,
     ) -> Option<Self> {
-        let (choices, what_changed, listed, chose_listed) = match before {
+        let (choices, what_changed, listed, chose_listed, is_new_page) = match before {
             Some(before) => (
                 before.choices,
                 before.what_changed,
                 before.listed,
                 before.chose_listed,
+                before.is_new_page,
             ),
             None => {
-                let mut choices = contents.choices();
-                if choices.author.is_empty() {
-                    let principal = account.principal.as_ref();
-                    choices.author = principal
-                        .and_then(|principal| principal.display_name.clone())
-                        .unwrap_or_default();
-                }
-                (choices, String::new(), 0, false)
+                (contents.choices(), String::new(), 0, false, false)
             }
         };
         let outline = contents.outline(&choices);
@@ -78,6 +77,7 @@ impl Form {
             return None;
         }
         let mut form = Self {
+            names_author: choices.author.is_empty(),
             seen: outline.version.unwrap_or(0),
             choices,
             outline,
@@ -85,12 +85,15 @@ impl Form {
             what_changed,
             listed,
             chose_listed,
+            is_new_page,
             confirmed: false,
             new_slug: rspice_cloud_client::contract::new_publication_slug(Uuid::new_v4()),
             opens_search: String::new(),
             below_list: 0.0,
         };
+        form.compare();
         form.select_first();
+        form.name_author(account);
         Some(form)
     }
 
@@ -113,6 +116,18 @@ impl Form {
         self.list.select(&self.outline, &result, part);
     }
 
+    /// Name the author as the account does, until somebody writes a name.
+    pub(super) fn name_author(&mut self, account: &CloudSessionSnapshot) {
+        let principal = account.principal.as_ref();
+        if self.names_author
+            && self.choices.author.is_empty()
+            && let Some(name) = principal.and_then(|principal| principal.display_name.clone())
+        {
+            self.choices.author = name;
+            self.names_author = false;
+        }
+    }
+
     /// The page as the server has it is `listed`.
     pub(super) fn server_says(&mut self, listed: bool) {
         if !self.chose_listed {
@@ -127,7 +142,20 @@ impl Form {
     /// The choices changed: say what the list says of them now.
     pub(super) fn refresh(&mut self, contents: &Contents) {
         self.outline = contents.outline(&self.choices);
+        self.compare();
         self.list.outline_changed();
+    }
+
+    /// Leave out how the list differs from the last version when the page is
+    /// not a version of that one.
+    fn compare(&mut self) {
+        if self.is_new_page {
+            self.outline.version = None;
+            self.outline.gone.clear();
+            for entry in &mut self.outline.entries {
+                entry.is_new = false;
+            }
+        }
     }
 
     /// The choices without what the page cannot show any more.

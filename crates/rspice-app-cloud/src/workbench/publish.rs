@@ -228,8 +228,8 @@ impl Work {
     fn is_under_way(&self) -> bool {
         match self.step {
             Step::Making { then, .. } => then == Then::Send,
-            Step::Made => true,
-            Step::Sending => self.sending.as_ref().is_some_and(Sending::is_under_way),
+            // How it ended is not taken yet, and somebody has to be told.
+            Step::Made | Step::Sending => true,
             _ => false,
         }
     }
@@ -607,10 +607,16 @@ impl Work {
     fn address(&self) -> String {
         let fresh = || (self.form.as_ref()).map_or_else(String::new, |form| form.new_slug.clone());
         match &self.page {
+            Known::Open(_) if self.wants_new_page() => fresh(),
             Known::Open(page) => page.slug.clone(),
             Known::Unpublished | Known::Unknown | Known::Removed(_) => fresh(),
             _ => self.kept.slug.clone().unwrap_or_else(fresh),
         }
+    }
+
+    /// Whether the author wants a page of its own for a project that has one.
+    fn wants_new_page(&self) -> bool {
+        self.form.as_ref().is_some_and(|form| form.is_new_page)
     }
 
     /// The page is made.
@@ -714,6 +720,7 @@ impl Work {
     /// known, or 0 for a new page.
     fn published_after(&self) -> u32 {
         match &self.page {
+            Known::Open(_) if self.wants_new_page() => 0,
             Known::Open(page) => page.newest_number().max(self.known_version()),
             Known::Unpublished | Known::Unknown | Known::Removed(_) | Known::New => 0,
             _ => self.known_version(),
@@ -742,6 +749,7 @@ impl Work {
                 self.step = Step::Form;
                 return;
             }
+            Known::Open(_) if form.is_new_page => None,
             Known::Open(page) => {
                 let newest = page.newest_number();
                 // A version that the author has not seen is shown first.
@@ -802,6 +810,7 @@ impl Work {
                 }));
                 if let Some(form) = &mut self.form {
                     form.what_changed.clear();
+                    form.is_new_page = false;
                 }
                 self.sending = None;
                 self.built = None;

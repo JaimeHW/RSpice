@@ -170,6 +170,9 @@ fn words_of(refused: &Refused) -> String {
 
 /// Draw the window.
 pub(crate) fn show(cx: &mut Cx<'_, CloudFeature>, ctx: &Context) {
+    if !cx.state.windows.open_from_web {
+        return;
+    }
     let web = &mut cx.own.publishing.web;
     if let Some(loading) = &web.loading {
         match loading.answer.take() {
@@ -235,11 +238,10 @@ fn show_loading(ctx: &Context, load: &Load) -> bool {
     let (read, of) = load.progress();
     let words = match load.title() {
         None => "Looking for the page".to_owned(),
-        Some(title) => format!(
-            "Loading \u{201c}{title}\u{201d}, {} of {}",
-            words::size(read),
-            words::size(of)
-        ),
+        Some(title) => {
+            let done = words::part_of(read, of);
+            format!("Loading \u{201c}{title}\u{201d}, {done}")
+        }
     };
     let bar = Bar {
         title: "Open from Web",

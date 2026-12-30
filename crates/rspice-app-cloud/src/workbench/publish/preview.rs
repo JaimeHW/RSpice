@@ -80,8 +80,12 @@ pub(super) fn show(
         .fixed_pos(screen.min)
         .show(ctx, |ui| {
             let t = Tokens::get(ui.ctx());
-            // Nothing behind the page can be reached.
-            ui.allocate_rect(screen, egui::Sense::click_and_drag());
+            // accessibility-pointer-shim: this keeps the pointer from what is
+            // behind the page, and is no control.
+            ui.allocate_rect(
+                screen,
+                egui::Sense::click_and_drag().difference(egui::Sense::focusable_noninteractive()),
+            );
             ui.painter().rect_filled(screen, 0.0, t.color.bg_app);
             let bar = egui::Rect::from_min_size(screen.min, egui::vec2(screen.width(), BAR));
             let inside = bar.shrink2(egui::vec2(14.0, 0.0));

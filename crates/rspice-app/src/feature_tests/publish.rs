@@ -895,10 +895,17 @@ fn the_project_on_the_page_holds_only_what_is_ticked() {
 #[test]
 fn the_project_of_a_page_opens_as_a_new_one_and_names_no_file() {
     use rspice_app_cloud::services::shared_page::{SharedProject, open};
-    use rspice_app_services::io::project_io::{load_project_text, serialize_project_file};
+    use rspice_app_services::io::{ProjectSnapshot, project_io::load_project_text};
     use rspice_app_state::workbench::app_state::model::LibraryReference;
     use rspice_design::library::folder::LibraryPath;
+    use rspice_formats::project_results::writing_samples;
 
+    let written = |project: &ProjectSnapshot| {
+        let savable = project.file.savable().expect("the project can be saved");
+        let mut bytes = Vec::new();
+        writing_samples(|| savable.write_to(&mut bytes)).expect("the project is written");
+        String::from_utf8(bytes).expect("a project is text")
+    };
     let user = solved(EXAMPLES[1]);
     let built = publish(contents(&user.app.state), |_| {});
     let index = built.packed.page.project.expect("the page has a project");
@@ -913,7 +920,7 @@ fn the_project_of_a_page_opens_as_a_new_one_and_names_no_file() {
         LibraryPath::new("//elsewhere.test/share").expect("a path"),
         uuid::Uuid::new_v4(),
     ));
-    let text = serialize_project_file(&project).expect("the project is written");
+    let text = written(&project);
     assert!(text.contains("elsewhere.test"));
 
     let from = built.packed.page.clone();
@@ -945,8 +952,7 @@ fn the_project_of_a_page_opens_as_a_new_one_and_names_no_file() {
     assert!(app.state.closing_loses_nothing(), "its page still has it");
     let held = rspice_app_services::workbench::lifecycle::project_lifecycle::snapshot(&app.state)
         .expect("the project is read");
-    let held = serialize_project_file(&held).expect("the project is written");
-    assert!(!held.contains("elsewhere.test"));
+    assert!(!written(&held).contains("elsewhere.test"));
 }
 
 /// Choices saved in the project start the next version, which can tell a new
