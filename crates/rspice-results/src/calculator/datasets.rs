@@ -16,6 +16,7 @@ use super::retained::{DatasetSource, find_waveform};
 use crate::number_format::fmt_si_significant;
 use crate::waveform::RetainedWaveform;
 use crate::waveform_comparison::{AxisWarp, check_resampling_axis, resample_onto};
+use crate::waveform_walk::{is_degrees, nearest_turn, unwrapped};
 #[cfg(feature = "engine-evidence")]
 use crate::{analysis_result::AnalysisResult, counterpart::counterpart, run::SimulationRun};
 
@@ -197,6 +198,33 @@ impl<W: AsRef<RetainedWaveform>> RunDatasets<'_, W> {
     }
 }
 
+impl<W: AsRef<RetainedWaveform>> RunDatasets<'_, W> {
+    /// Bring each of `angles`, another run's `signal` in degrees at each X of
+    /// `axis`, to the turn nearest what this result reads there, so that the
+    /// difference of the two is the short way round. Where this result holds
+    /// no such signal they stand between -180 and 180 degrees.
+    fn turn_beside_own(
+        &self,
+        signal: &str,
+        axis: &[f64],
+        angles: &mut [f64],
+    ) -> Result<(), EvaluationError> {
+        let own = match find_waveform(self.own, signal) {
+            Some(own) => {
+                let (x, y) = (read(&own.x, signal)?, read(&own.y, signal)?);
+                resample_onto(&x, &y, axis, AxisWarp::of(&x))
+            }
+            None => vec![0.0; angles.len()],
+        };
+        for (angle, own) in angles.iter_mut().zip(own) {
+            if own.is_finite() {
+                *angle = nearest_turn(*angle, own);
+            }
+        }
+        Ok(())
+    }
+}
+
 impl<W: AsRef<RetainedWaveform>> DatasetSource for RunDatasets<'_, W> {
     fn waveform_on(
         &self,
@@ -285,8 +313,15 @@ impl<W: AsRef<RetainedWaveform>> DatasetSource for RunDatasets<'_, W> {
         let resample = |values: &crate::waveform::WaveformValues| {
             read(values, &named).map(|values| resample_onto(&x, &values, &places, warp))
         };
-        let mut waveform =
-            RetainedWaveform::new(named.as_str(), axis.to_vec(), resample(&source.y)?);
+        let y = if is_degrees(source.unit.as_deref()) {
+            let turned = unwrapped(&read(&source.y, &named)?);
+            let mut angles = resample_onto(&x, &turned, &places, warp);
+            self.turn_beside_own(signal, axis, &mut angles)?;
+            angles
+        } else {
+            resample(&source.y)?
+        };
+        let mut waveform = RetainedWaveform::new(named.as_str(), axis.to_vec(), y);
         waveform.unit.clone_from(&source.unit);
         if let Some(complex) = &source.complex {
             waveform = waveform.with_complex_components(

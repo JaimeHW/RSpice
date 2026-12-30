@@ -186,6 +186,28 @@ fn a_baseline_is_read_where_its_comparison_moved_it() {
     );
 }
 
+/// Two phases either side of 180 degrees differ by the short way round, and
+/// one is read between its samples across that turn, not through zero.
+#[test]
+fn a_phase_of_another_run_is_read_the_short_way_round() {
+    let phase = |x: &[f64], y: &[f64]| {
+        RetainedWaveform::new("V(ph)", x.to_vec(), y.to_vec()).with_unit("deg")
+    };
+    let own = [phase(&[1.0, 2.0, 3.0], &[170.0, -179.9, -170.0])];
+    let baseline = [phase(
+        &[1.0, 1.9, 2.1, 3.0],
+        &[170.0, 179.9, -179.9, -170.0],
+    )];
+    let read = |text: &str| {
+        let value = evaluate_over(text, &own, Some("s"), &baseline, Some("s"));
+        real_samples(value.expect("the runs overlap")).1
+    };
+    let difference = read("V(ph) - V(ph)@baseline");
+    assert!(close(&difference, &[0.0, 0.1, 0.0]), "{difference:?}");
+    let alone = read("V(ph)@baseline");
+    assert!(close(&alone, &[170.0, -180.0, -170.0]), "{alone:?}");
+}
+
 #[test]
 fn a_run_that_sweeps_another_quantity_is_refused_with_its_reason() {
     let own = [wave("V(out)", &[0.0, 1.0, 2.0], &[0.0, 1.0, 2.0])];

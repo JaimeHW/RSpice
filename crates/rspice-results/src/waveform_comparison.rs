@@ -22,7 +22,7 @@ use crate::visualization_document::{
     NumericTolerance,
 };
 use crate::waveform::{RetainedWaveform, WaveformValues};
-use crate::waveform_walk::{Curve, WalkRule, is_degrees, walk};
+use crate::waveform_walk::{Curve, WalkRule, is_degrees, nearest_turn, short_way, unwrapped, walk};
 use rspice_vocabulary::product::DatasetBinding;
 
 /// How the baseline and candidate series are brought onto one X axis before
@@ -391,15 +391,34 @@ fn interpolate_monotone(axis: &[f64], values: &[f64], target: f64) -> Result<f64
     bracket(axis, target)?.value(axis, values)
 }
 
-fn first_threshold_crossing(axis: &[f64], values: &[f64], threshold: f64) -> Result<f64, String> {
+/// Where `values` first reads `threshold`. Of angles in `degrees`, two samples
+/// are joined the short way round, and the threshold is met on any turn.
+fn first_threshold_crossing(
+    axis: &[f64],
+    values: &[f64],
+    threshold: f64,
+    degrees: bool,
+) -> Result<f64, String> {
     if axis.len() != values.len() || axis.len() < 2 || !threshold.is_finite() {
         return Err(
             "Threshold alignment requires at least two finite coordinate/value samples.".to_owned(),
         );
     }
+    let near = |value: f64| {
+        if degrees {
+            nearest_turn(threshold, value)
+        } else {
+            threshold
+        }
+    };
     for index in 0..axis.len() - 1 {
         let left = values[index];
-        let right = values[index + 1];
+        let right = if degrees {
+            left + short_way(values[index + 1] - left)
+        } else {
+            values[index + 1]
+        };
+        let threshold = near(left);
         if left.to_bits() == threshold.to_bits() {
             return Ok(axis[index]);
         }
@@ -414,7 +433,8 @@ fn first_threshold_crossing(axis: &[f64], values: &[f64], threshold: f64) -> Res
             }
         }
     }
-    if values[values.len() - 1].to_bits() == threshold.to_bits() {
+    let last = values[values.len() - 1];
+    if last.to_bits() == near(last).to_bits() {
         return Ok(axis[axis.len() - 1]);
     }
     Err("The alignment signal never crosses the threshold.".to_owned())
@@ -639,10 +659,18 @@ fn signal_samples<'a>(waveform: &'a RetainedWaveform, run: &str) -> Result<Cow<'
     Ok(samples)
 }
 
+/// The samples the runs are lined up by.
+struct AlignmentSamples<'a> {
+    candidate: &'a [f64],
+    baseline: &'a [f64],
+    /// Whether they are angles in degrees.
+    degrees: bool,
+}
+
 fn align(
     candidate_axis: &[f64],
     baseline_axis: &[f64],
-    alignment_signal: Option<(&[f64], &[f64])>,
+    alignment_signal: Option<AlignmentSamples<'_>>,
     options: &ComparisonOptions<'_>,
     alignment_key: String,
 ) -> Result<Alignment, String> {
@@ -666,14 +694,15 @@ fn align(
             Ok(alignment)
         }
         ComparisonAlignmentDraft::FirstThresholdCrossing => {
-            let (candidate_values, baseline_values) = alignment_signal.ok_or_else(|| {
+            let samples = alignment_signal.ok_or_else(|| {
                 "Choose the signal whose threshold crossing aligns the runs.".to_owned()
             })?;
             let threshold = options.threshold;
-            let baseline_crossing =
-                first_threshold_crossing(baseline_axis, baseline_values, threshold)?;
-            let candidate_crossing =
-                first_threshold_crossing(candidate_axis, candidate_values, threshold)?;
+            let crossing = |axis: &[f64], values: &[f64]| {
+                first_threshold_crossing(axis, values, threshold, samples.degrees)
+            };
+            let baseline_crossing = crossing(baseline_axis, samples.baseline)?;
+            let candidate_crossing = crossing(candidate_axis, samples.candidate)?;
             Ok(moved(
                 ComparisonAlignmentMethod::FirstThresholdCrossing {
                     signal_key: alignment_key,
@@ -685,7 +714,7 @@ fn align(
             ))
         }
         ComparisonAlignmentDraft::CrossCorrelation => {
-            let (candidate_values, baseline_values) = alignment_signal
+            let samples = alignment_signal
                 .ok_or_else(|| "Choose the signal whose correlation aligns the runs.".to_owned())?;
             let maximum_lag_samples = options.maximum_lag_samples;
             let overlap_start = baseline_axis[0].max(candidate_axis[0]);
@@ -695,13 +724,15 @@ fn align(
             let (correlation_grid, sample_interval) =
                 uniform_grid(overlap_start, overlap_end, sample_count)?;
             let on_grid = |axis: &[f64], values: &[f64]| {
+                let turned = samples.degrees.then(|| unwrapped(values));
+                let values = turned.as_deref().unwrap_or(values);
                 correlation_grid
                     .iter()
                     .map(|target| bracket(axis, *target)?.value(axis, values))
                     .collect::<Result<Vec<_>, _>>()
             };
-            let baseline_alignment = on_grid(baseline_axis, baseline_values)?;
-            let candidate_alignment = on_grid(candidate_axis, candidate_values)?;
+            let baseline_alignment = on_grid(baseline_axis, samples.baseline)?;
+            let candidate_alignment = on_grid(candidate_axis, samples.candidate)?;
             let (selected_lag_samples, coefficient) = cross_correlation_lag(
                 &baseline_alignment,
                 &candidate_alignment,
@@ -793,6 +824,7 @@ pub fn compare_runs<W: AsRef<RetainedWaveform>>(
                 Ok::<_, String>((
                     signal_samples(signal.candidate, "result")?,
                     signal_samples(signal.baseline, "baseline")?,
+                    is_degrees(signal.candidate.unit.as_deref()),
                 ))
             })
             .transpose()?;
@@ -801,7 +833,11 @@ pub fn compare_runs<W: AsRef<RetainedWaveform>>(
             &baseline_axis,
             samples
                 .as_ref()
-                .map(|(candidate, baseline)| (&candidate[..], &baseline[..])),
+                .map(|(candidate, baseline, degrees)| AlignmentSamples {
+                    candidate,
+                    baseline,
+                    degrees: *degrees,
+                }),
             &options,
             alignment_key,
         )?

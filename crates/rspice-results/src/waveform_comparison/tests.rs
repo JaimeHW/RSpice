@@ -148,13 +148,49 @@ fn interpolation_and_threshold_crossings_stay_finite_across_the_binary64_range()
         Ok(0.0)
     );
     assert_eq!(
-        first_threshold_crossing(&[0.0, 1.0], &[-1e308, 1e308], 0.0),
+        first_threshold_crossing(&[0.0, 1.0], &[-1e308, 1e308], 0.0, false),
         Ok(0.5)
     );
     assert_eq!(
-        first_threshold_crossing(&[-1e308, 1e308], &[-1.0, 1.0], 0.0),
+        first_threshold_crossing(&[-1e308, 1e308], &[-1.0, 1.0], 0.0, false),
         Ok(0.0)
     );
+}
+
+/// A phase falls through 180 degrees to 0 without ever reading 0 where it
+/// turns over, so the runs are lined up at the 0 it reaches.
+#[test]
+fn a_phase_is_lined_up_where_it_reads_the_threshold_and_not_where_it_turns_over() {
+    let phase = [-170.0, 170.0, 90.0, -90.0];
+    let crossing = |threshold, degrees| {
+        first_threshold_crossing(&[0.0, 1.0, 2.0, 3.0], &phase, threshold, degrees)
+    };
+    assert_eq!(crossing(0.0, false), Ok(0.5));
+    assert_eq!(crossing(0.0, true), Ok(2.5));
+    assert_eq!(crossing(180.0, true), Ok(0.5));
+}
+
+/// The search for the lag has no size it refuses, says how far it is, and
+/// stops when it is told to.
+#[test]
+fn a_long_correlation_runs_says_how_far_it_is_and_stops() {
+    const ROWS: usize = 150_000;
+    let wave = |delay: usize| -> Vec<f64> {
+        (0..ROWS)
+            .map(|row| f64::from(u8::from(row >= 1_000 + delay)))
+            .collect()
+    };
+    let (baseline, candidate) = (wave(0), wave(3));
+    let mut heard = Vec::new();
+    let (lag, _) = cross_correlation_lag(&baseline, &candidate, 128, &mut |tried, lags| {
+        heard.push((tried, lags));
+        true
+    })
+    .expect("38 million sample pairs are searched");
+    assert_eq!(lag, 3);
+    assert_eq!((heard.first(), heard.len()), (Some(&(0, 257)), 257));
+    let stopped = cross_correlation_lag(&baseline, &candidate, 128, &mut |tried, _| tried < 2);
+    assert_eq!(stopped, Err("The comparison was stopped.".to_owned()));
 }
 
 #[test]
@@ -207,7 +243,7 @@ fn ordinary_interpolation_and_crossings_keep_their_previous_bits() {
             previous([y0, y1], [x0, x1], threshold)
         };
         assert_eq!(
-            first_threshold_crossing(&[x0, x1], &[y0, y1], threshold)
+            first_threshold_crossing(&[x0, x1], &[y0, y1], threshold, false)
                 .unwrap()
                 .to_bits(),
             expected.to_bits(),

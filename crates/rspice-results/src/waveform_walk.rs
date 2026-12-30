@@ -83,6 +83,24 @@ pub(crate) fn short_way(angle: f64) -> f64 {
     }
 }
 
+/// `angles`, in degrees, each on the turn nearest the one before it, so that
+/// a line between two of them never runs the long way round. A missing sample
+/// stays missing.
+pub(crate) fn unwrapped(angles: &[f64]) -> Vec<f64> {
+    let mut before = None;
+    angles
+        .iter()
+        .map(|&angle| {
+            if !angle.is_finite() {
+                return angle;
+            }
+            let turned = before.map_or(angle, |before| nearest_turn(angle, before));
+            before = Some(turned);
+            turned
+        })
+        .collect()
+}
+
 /// `curve` at `x` on its own axis, where `next` is its first sample at or
 /// after `x`.
 pub(crate) fn between(curve: Curve<'_>, next: usize, x: f64, degrees: bool) -> f64 {
@@ -200,7 +218,7 @@ pub fn row_at(
 }
 
 /// The turn of `angle` nearest `reference`, in degrees.
-fn nearest_turn(angle: f64, reference: f64) -> f64 {
+pub(crate) fn nearest_turn(angle: f64, reference: f64) -> f64 {
     let difference = angle - reference;
     if difference.abs() <= 180.0 {
         angle
