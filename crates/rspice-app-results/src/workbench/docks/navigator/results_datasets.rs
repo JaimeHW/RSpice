@@ -9,8 +9,10 @@ use super::super::super::commands::result_navigation::open_run_log;
 use super::super::super::design_system::WorkbenchIcon;
 use super::results::{ResultRun, locate_results, result_dataset_row, run_mark, run_row_id};
 use super::results_actions::select_result_analysis_by_key;
+use super::results_families::{ResultMember, member_expanded};
 use super::results_rows::{
-    RESULT_BROWSER_RENDER_WINDOW_ROWS, result_browser_manifest_row, result_browser_row_height,
+    RESULT_BROWSER_RENDER_WINDOW_ROWS, family_row, member_row, result_browser_manifest_row,
+    result_browser_row_height,
 };
 use crate::product::ResultDocumentId;
 use crate::ui::tokens::Tokens;
@@ -27,19 +29,55 @@ const OVERSCAN_ROWS: usize = 2;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DatasetRow {
     Run(usize),
-    Analysis { run: usize, analysis: usize },
+    Analysis {
+        run: usize,
+        analysis: usize,
+    },
+    Family {
+        run: usize,
+        family: usize,
+    },
+    Member {
+        run: usize,
+        family: usize,
+        member: usize,
+        expanded: bool,
+    },
 }
 
-/// The tab's rows: each run, with its analyses under it while it is the run
-/// shown, or under every run while a query filters them.
-fn dataset_rows(runs: &[ResultRun], shown_run: Option<usize>, filtering: bool) -> Vec<DatasetRow> {
+/// The tab's rows: each run, with its analyses and its families under it
+/// while it is the run shown, or under every run while a query filters them.
+/// `open` says whether a member that several analyses were solved at is.
+fn dataset_rows(
+    runs: &[ResultRun],
+    shown_run: Option<usize>,
+    filtering: bool,
+    open: impl Fn(&ResultRun, &ResultMember) -> bool,
+) -> Vec<DatasetRow> {
     let mut rows = Vec::with_capacity(runs.len());
     for (at, run) in runs.iter().enumerate() {
         rows.push(DatasetRow::Run(at));
         if filtering || shown_run == Some(run.run_index) {
-            rows.extend(
-                (0..run.analyses.len()).map(|analysis| DatasetRow::Analysis { run: at, analysis }),
-            );
+            let analyses = |analysis| DatasetRow::Analysis { run: at, analysis };
+            rows.extend(run.outside().map(analyses));
+            for (family, listed) in run.families.iter().enumerate() {
+                rows.push(DatasetRow::Family { run: at, family });
+                for (member, listed) in listed.members.iter().enumerate() {
+                    if listed.name.is_some() {
+                        let expanded = open(run, listed);
+                        rows.push(DatasetRow::Member {
+                            run: at,
+                            family,
+                            member,
+                            expanded,
+                        });
+                        if !expanded {
+                            continue;
+                        }
+                    }
+                    rows.extend(listed.analyses.clone().map(analyses));
+                }
+            }
         }
     }
     rows
@@ -86,7 +124,14 @@ pub(super) fn show_datasets(
     // document's tab is in front, though its pane reads a run, until a row
     // picks the run and brings its tab forward.
     let shown_run = active_run.filter(|_| shown_document.is_none());
-    let rows = dataset_rows(runs, shown_run, filtering);
+    let active_of = |run: &ResultRun| active_analysis.filter(|_| shown_run == Some(run.run_index));
+    let rows = dataset_rows(runs, shown_run, filtering, |run, member| {
+        let analyses = &run.analyses[member.analyses.clone()];
+        let holds_active = analyses
+            .iter()
+            .any(|analysis| active_of(run) == Some(analysis.analysis_index));
+        filtering || member_expanded(ui.ctx(), analyses[0].presentation_key, holds_active)
+    });
     let t = Tokens::get(ui.ctx());
     let (row_height, run_height) = (result_browser_row_height(&t), t.metrics.row_h);
     let height = |row: &DatasetRow| match row {
@@ -126,6 +171,25 @@ pub(super) fn show_datasets(
                         DatasetRow::Run(at) => {
                             run_row(ui, state, run_details, runs, at, shown_run);
                         }
+                        DatasetRow::Family { run, family } => {
+                            family_row(ui, &runs[run], &runs[run].families[family], filtering);
+                        }
+                        DatasetRow::Member {
+                            run,
+                            family,
+                            member,
+                            expanded,
+                        } => {
+                            let run = &runs[run];
+                            member_row(
+                                ui,
+                                &run.families[family].members[member],
+                                &run.analyses,
+                                active_of(run),
+                                expanded,
+                                filtering,
+                            );
+                        }
                         DatasetRow::Analysis { run, analysis } => {
                             let run = &runs[run];
                             let analysis = &run.analyses[analysis];
@@ -137,6 +201,7 @@ pub(super) fn show_datasets(
                                 &analysis.label,
                                 &analysis.spoken,
                                 &analysis.domain,
+                                analysis.level,
                                 active,
                                 analysis.success,
                             )

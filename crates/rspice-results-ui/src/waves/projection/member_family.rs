@@ -38,6 +38,9 @@ use super::{FamilyTraceStyle, FamilyTraceVisibilityKey, ProjectionContext, Strip
 use super::{curve_shape, displayed_phase_series, shape_key, stable_hash};
 use crate::derived::DerivedSeries;
 
+mod folds;
+pub use folds::{FoldedAnalyses, PointFamily, folded_analyses, member_name};
+
 /// One member of a family, as its host's strip draws it.
 #[derive(Debug, Clone)]
 pub(super) struct MemberSlot {
@@ -247,7 +250,12 @@ pub(super) fn member_families<A: AsRef<AnalysisResult<RetainedTrace>>>(
             .iter()
             .map(|&analysis| analyses[analysis].as_ref())
             .collect();
-        let kind = pvt_kind(&points);
+        let kind = pvt_kind(
+            &points
+                .iter()
+                .filter_map(|point| pvt_point(point))
+                .collect::<Vec<_>>(),
+        );
         let trial = |row: usize| pvt_point(points[row]).and_then(AnalysisResultPvtPoint::trial);
         // The run set names each trial's point as a corner of its own, so
         // the trials are left out of what tells the swept points apart.
@@ -313,9 +321,7 @@ fn pvt_point(analysis: &AnalysisResult<RetainedTrace>) -> Option<&AnalysisResult
 /// supply or a design value is not corners, and "points" names a mix of
 /// corners and sweep points alike. The nominal is whatever its siblings are,
 /// except among trials, which it is not one of.
-fn pvt_kind(points: &[&AnalysisResult<RetainedTrace>]) -> MemberKind {
-    let points: Vec<&AnalysisResultPvtPoint> =
-        points.iter().filter_map(|point| pvt_point(point)).collect();
+fn pvt_kind(points: &[&AnalysisResultPvtPoint]) -> MemberKind {
     // The run set names a trial's point as its corner, "Trial 3"; the
     // trial it drew is what makes it a trial, not a corner.
     if points.iter().any(|point| point.trial().is_some())

@@ -32,7 +32,10 @@ pub use strip_projection::{
 
 mod member_family;
 pub(crate) use member_family::member_value;
-pub use member_family::{FamilyMembers, families_of, family_of, member_title};
+pub use member_family::{
+    FamilyMembers, FoldedAnalyses, PointFamily, families_of, family_of, folded_analyses,
+    member_name, member_title,
+};
 mod retick;
 pub use retick::{Retick, retick};
 #[cfg(test)]

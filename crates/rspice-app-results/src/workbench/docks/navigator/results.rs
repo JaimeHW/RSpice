@@ -32,6 +32,10 @@ use super::results_actions::{
     set_result_quantities_ticked,
 };
 use super::results_catalogue::{ListedArtifact, ListedSignals, ListingAsk, Quantity};
+use super::results_families::{
+    ReadAnalysis, ReadRun, ResultFamily, RetainedFolds, families_sound, level_of, listed_families,
+    member_name, names, read_runs, retained_folds,
+};
 use super::results_rows::{
     ResultCompletenessClass, artifact_hierarchical_name, artifact_signal_kind, expression_header,
     result_analysis_browser_status, result_analysis_completeness, result_analysis_domain,
@@ -169,21 +173,14 @@ pub(in crate::workbench) fn results(
         })
         .collect::<Vec<_>>();
     let expression_query_match = !query.is_empty() && !expressions.is_empty();
-    let analysis_keys = state
-        .model
-        .simulation
-        .retained
-        .runs
-        .iter()
-        .flat_map(|run| {
-            run.analyses
-                .iter()
-                .map(|analysis| AnalysisPresentationKey::new(run.dataset_id, analysis))
-        })
-        .collect::<Vec<_>>();
-    let analysis_integrity = analysis_keys
-        .into_iter()
-        .map(|key| {
+    // The members of a family that is folded are not read: the frame costs
+    // what it lists, not what the runs hold.
+    let folds = retained_folds(ui.ctx(), state);
+    let families_sound = families_sound(ui.ctx(), state, &folds);
+    let read = read_runs(ui.ctx(), state, &folds, !query.is_empty(), producer_facet);
+    let analysis_integrity = read_analyses(state, &read)
+        .map(|(run, analysis, _)| {
+            let key = AnalysisPresentationKey::new(run.dataset_id, analysis);
             let valid = retained_evidence_is_valid(state.results_reads(), key);
             (key, valid)
         })
@@ -193,13 +190,11 @@ pub(in crate::workbench) fn results(
     // analysis is large; the generation moves as either arrives.
     let catalogued = super::results_catalogue::advance(
         ui.ctx(),
-        state.model.simulation.retained.runs.iter().flat_map(|run| {
-            run.analyses.iter().map(move |analysis| {
-                (
-                    AnalysisPresentationKey::new(run.dataset_id, analysis),
-                    analysis,
-                )
-            })
+        read_analyses(state, &read).map(|(run, analysis, _)| {
+            (
+                AnalysisPresentationKey::new(run.dataset_id, analysis),
+                analysis,
+            )
         }),
     );
     // The row model is kept until something it is built from changes: the
@@ -209,33 +204,40 @@ pub(in crate::workbench) fn results(
     // its signal from the listing, and its tick, as it is drawn.
     let fingerprint = browser_rows_fingerprint(
         &*state,
-        &analysis_integrity,
+        (&read, &analysis_integrity, families_sound),
         (kind, layout, order, scope, producer_facet, show_internal),
         (active_run, expression_query_match, catalogued),
     );
     let ctx = ui.ctx().clone();
     let model = browser_rows(ui.ctx(), &*state, fingerprint, || {
         BrowserModel {
-        loaded: loaded_signals(&ctx, &*state, show_internal),
+        loaded: loaded_signals(&ctx, &*state, &read, show_internal),
         runs: state.model.simulation
         .retained.runs
         .iter()
+        .zip(folds.runs.iter().zip(&read))
         .enumerate()
-        .filter_map(|(run_index, run)| {
-            let analyses = run
+        .filter_map(|(run_index, (run, (folds, read)))| {
+            let valid = |analysis: &crate::state::AnalysisResult| {
+                let key = AnalysisPresentationKey::new(run.dataset_id, analysis);
+                analysis_integrity
+                    .get(&key)
+                    .copied()
+                    .unwrap_or_else(|| retained_evidence_is_valid(state.results_reads(), key))
+            };
+            let analyses = read
                 .analyses
                 .iter()
-                .enumerate()
-                .filter_map(|(analysis_index, analysis)| {
+                .filter_map(|&read| {
+                    let analysis_index = read.index;
+                    let analysis = &run.analyses[analysis_index];
                     if states_one_temperature(analysis) {
                         return None;
                     }
                     let presentation_key =
                         AnalysisPresentationKey::new(run.dataset_id, analysis);
-                    let evidence_valid = analysis_integrity
-                        .get(&presentation_key)
-                        .copied()
-                        .unwrap_or(false);
+                    let evidence_valid = valid(analysis);
+                    let member = read.member.and_then(|_| member_name(run, analysis));
                     let source_currentness = crate::workbench::documents::result_document::operational_state::analysis_currentness(
                         state.results_reads(),
                         run,
@@ -255,6 +257,7 @@ pub(in crate::workbench) fn results(
                     let analysis_query_matches = query.is_empty()
                         || query.matches_word(&run.label)
                         || query.matches_word(&analysis.label)
+                        || member.as_deref().is_some_and(|name| query.matches_word(name))
                         || query.matches_word(analysis.analysis_type.display_name())
                         || query.matches_word(analysis.analysis_type.short_label())
                         || query.matches_word(&analysis.id.to_string())
@@ -345,8 +348,11 @@ pub(in crate::workbench) fn results(
                         || signals.pending()
                         || !signals.is_empty()
                         || !artifacts.is_empty();
-                    let (label, spoken) = analysis_names(run, analysis);
+                    let (label, spoken) = names(run, analysis, read, member.as_deref());
                     matches_analysis.then(|| ResultAnalysis {
+                        member: read.member,
+                        level: level_of(read),
+                        counted: read.counted,
                         domain: result_analysis_domain(analysis),
                         // Hidden internal nodes are not part of what the
                         // browser lists, so the head does not count them as
@@ -377,24 +383,14 @@ pub(in crate::workbench) fn results(
             let run_currentness = crate::workbench::documents::result_document::operational_state::run_currentness(
                 state.results_reads(),
                 run,
-                |analysis| {
-                    analysis_integrity
-                        .get(&AnalysisPresentationKey::new(run.dataset_id, analysis))
-                        .copied()
-                        .unwrap_or(false)
-                },
+                valid,
             );
             let run_currentness_label = run_currentness.id();
             let matches_run = query.is_empty()
                 || query.matches_word(&run.label)
                 || !analyses.is_empty()
                 || (active_run == Some(run_index) && expression_query_match);
-            let run_integrity = if run.analyses.iter().all(|analysis| {
-                analysis_integrity
-                    .get(&AnalysisPresentationKey::new(run.dataset_id, analysis))
-                    .copied()
-                    .unwrap_or(false)
-            }) {
+            let run_integrity = if run.analyses.iter().all(valid) {
                 "integrity verified"
             } else {
                 "corrupted"
@@ -418,6 +414,13 @@ pub(in crate::workbench) fn results(
                     run_currentness,
                     result_run_completeness(run),
                 ),
+                families: listed_families(
+                    run,
+                    (folds, &read.open),
+                    &analyses,
+                    active_analysis.filter(|_| active_run == Some(run_index)),
+                    !query.is_empty() || producer_facet.is_some(),
+                ),
                 analyses,
             })
         })
@@ -426,11 +429,7 @@ pub(in crate::workbench) fn results(
     });
     let runs = &model.runs;
 
-    let signal_count = runs
-        .iter()
-        .flat_map(|run| run.analyses.iter())
-        .map(|analysis| analysis.signals.len() + analysis.artifacts.len())
-        .sum::<usize>();
+    let signal_count = runs.iter().map(ResultRun::counted_signals).sum::<usize>();
     let signal_list = signal_rows(
         ui.ctx(),
         runs,
@@ -476,7 +475,7 @@ pub(in crate::workbench) fn results(
             order,
             scope,
         },
-        (tab == ResultsBrowserTab::Signals).then_some(&ticked),
+        (tab == ResultsBrowserTab::Signals).then_some((&ticked, &*folds)),
         count_copy.as_deref(),
     );
     // What a batch action acts on: the ticked quantities, which for a
@@ -1212,24 +1211,45 @@ struct BrowserModel {
     loaded: usize,
 }
 
-/// The quantities the browser lists before its filters, across every
-/// retained analysis.
-fn loaded_signals(ctx: &egui::Context, state: &ResultsParts<'_>, show_internal: bool) -> usize {
+/// Every analysis the browser reads this frame, with its run.
+fn read_analyses<'a>(
+    state: &'a ResultsParts<'_>,
+    read: &'a [ReadRun],
+) -> impl Iterator<
+    Item = (
+        &'a crate::state::SimulationRun,
+        &'a crate::state::AnalysisResult,
+        ReadAnalysis,
+    ),
+> {
     state
         .model
         .simulation
         .retained
         .runs
         .iter()
-        .flat_map(|run| {
-            run.analyses
+        .zip(read)
+        .flat_map(|(run, read)| {
+            read.analyses
                 .iter()
-                .filter(|analysis| !states_one_temperature(analysis))
-                .map(move |analysis| {
-                    let key = AnalysisPresentationKey::new(run.dataset_id, analysis);
-                    super::results_catalogue::loaded(ctx, key, analysis, show_internal)
-                        + retained_result_artifacts(analysis, key).len()
-                })
+                .map(move |&read| (run, &run.analyses[read.index], read))
+        })
+}
+
+/// The quantities the browser lists before its filters, across every
+/// retained analysis its counts take in.
+fn loaded_signals(
+    ctx: &egui::Context,
+    state: &ResultsParts<'_>,
+    read: &[ReadRun],
+    show_internal: bool,
+) -> usize {
+    read_analyses(state, read)
+        .filter(|(_, analysis, read)| read.counted && !states_one_temperature(analysis))
+        .map(|(run, analysis, _)| {
+            let key = AnalysisPresentationKey::new(run.dataset_id, analysis);
+            super::results_catalogue::loaded(ctx, key, analysis, show_internal)
+                + retained_result_artifacts(analysis, key).len()
         })
         .sum()
 }
@@ -1269,12 +1289,18 @@ fn browser_rows(
 
 /// Everything besides the retained runs themselves that the row model reads,
 /// as one number: the data version, the query, the facets, the reader's
-/// recent signals where the Recent scope lists them, the active run, each
-/// analysis's integrity and currentness, and the generation of the
-/// catalogues and listings.
+/// recent signals where the Recent scope lists them, the active run, which
+/// families are open, the integrity and currentness of each analysis read and
+/// whether every family is sound, and the generation of the catalogues and
+/// listings. The analyses a folded family holds are of the plan the others
+/// are, so what becomes of it shows in those.
 fn browser_rows_fingerprint(
     state: &ResultsParts<'_>,
-    integrity: &std::collections::HashMap<AnalysisPresentationKey, bool>,
+    (read, integrity, families_sound): (
+        &[ReadRun],
+        &std::collections::HashMap<AnalysisPresentationKey, bool>,
+        bool,
+    ),
     (kind, layout, order, scope, producer, show_internal): (
         ResultsBrowserKind,
         ResultsBrowserLayout,
@@ -1302,30 +1328,24 @@ fn browser_rows_fingerprint(
             .recent_result_artifacts
             .hash(&mut hasher);
     }
+    families_sound.hash(&mut hasher);
+    for read in read {
+        read.open.hash(&mut hasher);
+    }
     let reads = state.results_reads();
-    for run in state.model.simulation.retained.runs.iter() {
-        let valid = |analysis: &crate::state::AnalysisResult| {
-            integrity
-                .get(&AnalysisPresentationKey::new(run.dataset_id, analysis))
-                .copied()
-                .unwrap_or(false)
-        };
-        crate::workbench::documents::result_document::operational_state::run_currentness(
-            reads, run, valid,
-        )
-        .id()
-        .hash(&mut hasher);
-        for analysis in &run.analyses {
-            let valid = valid(analysis);
-            (
-                valid,
-                crate::workbench::documents::result_document::operational_state::analysis_currentness(
-                    reads, run, analysis, valid,
-                )
-                .id(),
+    for (run, analysis, _) in read_analyses(state, read) {
+        let valid = integrity
+            .get(&AnalysisPresentationKey::new(run.dataset_id, analysis))
+            .copied()
+            .unwrap_or(false);
+        (
+            valid,
+            crate::workbench::documents::result_document::operational_state::analysis_currentness(
+                reads, run, analysis, valid,
             )
-                .hash(&mut hasher);
-        }
+            .id(),
+        )
+            .hash(&mut hasher);
     }
     hasher.finish()
 }
@@ -1671,7 +1691,7 @@ fn results_browser_toolbar(
     ui: &mut Ui,
     state: &mut ResultsParts<'_>,
     facets: BrowserFacets,
-    signals: Option<&TickedQuantities>,
+    signals: Option<(&TickedQuantities, &RetainedFolds)>,
     count: Option<&str>,
 ) {
     let t = Tokens::get(ui.ctx());
@@ -1755,37 +1775,20 @@ fn results_browser_toolbar(
             results_browser_view_menu(ui, facets);
         }
     });
-    if let Some(ticked) = signals {
+    if let Some((ticked, folds)) = signals {
         // Every analysis the session retained, under one leading "all"
         // entry that carries the count, so a reader can see how many
         // producers the tree spans without opening the list.
-        let producers = state
-            .model
-            .simulation
-            .retained
-            .runs
-            .iter()
-            .flat_map(|run| {
-                run.analyses.iter().map(move |analysis| {
-                    (
-                        AnalysisPresentationKey::new(run.dataset_id, analysis),
-                        format!("{} · {}", run.name(), analysis.label),
-                    )
-                })
-            })
-            .collect::<Vec<_>>();
-        let selected_producer = facets.producer.and_then(|selected| {
-            producers
-                .iter()
-                .find(|(key, _)| *key == selected)
-                .map(|(_, label)| label.clone())
-        });
-        // The count rides as the first entry's detail, which gives way
-        // before its words do in a narrow dock.
-        let mut producer_options = vec!["All analyses".to_owned()];
-        producer_options.extend(producers.iter().map(|(_, label)| label.clone()));
-        let mut producer_details = vec![producers.len().to_string()];
-        producer_details.resize(producer_options.len(), String::new());
+        let RetainedFolds {
+            producers,
+            producer_names,
+            producer_details,
+            ..
+        } = folds;
+        let selected_producer = facets
+            .producer
+            .and_then(|selected| producers.iter().position(|key| *key == selected))
+            .map_or(0, |at| at + 1);
         let kind_options = ResultsBrowserKind::ALL
             .map(|value| value.label().to_owned())
             .to_vec();
@@ -1803,16 +1806,16 @@ fn results_browser_toolbar(
                 ui,
                 "workbench.results.browser-producer",
                 "Producing analysis",
-                selected_producer.as_deref().unwrap_or(&producer_options[0]),
-                &producer_options,
-                &producer_details,
+                &producer_names[selected_producer],
+                producer_names,
+                producer_details,
                 column,
             )
             .picked
             {
                 let key = picked
                     .checked_sub(1)
-                    .and_then(|index| producers.get(index).map(|(key, _)| *key));
+                    .and_then(|index| producers.get(index).copied());
                 ui.ctx()
                     .data_mut(|data| data.insert_temp(results_browser_producer_id(), key));
             }
@@ -2347,7 +2350,26 @@ pub(super) struct ResultRun {
     /// The binding's own merged reading. A dataset row is where a condition
     /// that holds for every analysis under it is stated, once.
     pub(super) data_state: ResultAnalysisDataState,
+    /// Its analyses of no family, then those of each open family's members.
     pub(super) analyses: Vec<ResultAnalysis>,
+    /// Its families, each a row after the analyses of none.
+    pub(super) families: Vec<ResultFamily>,
+}
+
+impl ResultRun {
+    /// The analyses of no family, by their places in [`Self::analyses`].
+    pub(super) fn outside(&self) -> impl Iterator<Item = usize> {
+        (0..self.analyses.len()).filter(|&at| self.analyses[at].member.is_none())
+    }
+
+    /// The signals and other results the counts take in.
+    pub(super) fn counted_signals(&self) -> usize {
+        self.analyses
+            .iter()
+            .filter(|analysis| analysis.counted)
+            .map(|analysis| analysis.signals.len() + analysis.artifacts.len())
+            .sum()
+    }
 }
 
 pub(super) struct ResultDatasetRowResponses {
@@ -2667,6 +2689,12 @@ pub(super) fn run_mark_slot(row: egui::Rect, left: f32, width: f32) -> egui::Rec
 
 pub(super) struct ResultAnalysis {
     pub(super) analysis_index: usize,
+    /// The family and the member of it that it is of, by their places.
+    pub(super) member: Option<(usize, usize)>,
+    /// How far in its row stands.
+    pub(super) level: usize,
+    /// Whether the counts of signals take it in.
+    pub(super) counted: bool,
     pub(super) presentation_key:
         crate::workbench::documents::result_document::AnalysisPresentationKey,
     /// The words the row paints: where the run solved several points, the
@@ -2758,6 +2786,18 @@ pub(super) enum ResultSignalVirtualRow {
     },
     DatasetOmission {
         run: usize,
+    },
+    /// The trials, corners or sweep points of a run, by the family's place.
+    Family {
+        run: usize,
+        family: usize,
+    },
+    /// One of them that several analyses were solved at.
+    Member {
+        run: usize,
+        family: usize,
+        member: usize,
+        expanded: bool,
     },
     Analysis {
         run: usize,
@@ -2954,7 +2994,7 @@ fn states_one_temperature(analysis: &crate::state::AnalysisResult) -> bool {
 /// own does not say, an FFT's or one the analysis was given, follows the
 /// point. The whole name, `DC Operating Point · 1.62 V, 125 °C`, is what
 /// Run details calls the row. A family's member is named by its own label.
-fn analysis_names(
+pub(super) fn analysis_names(
     run: &crate::state::SimulationRun,
     analysis: &crate::state::AnalysisResult,
 ) -> (String, String) {

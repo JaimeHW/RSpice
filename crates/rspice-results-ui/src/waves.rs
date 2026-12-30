@@ -43,9 +43,10 @@ pub mod xy;
 pub use policy::{ReadoutPolicy, cursor_interpolation};
 mod units;
 pub use projection::{
-    AcDisplay, ComplexSource, FamilyMembers, ProjectionOptions, Retick, SignalLookup,
-    StripProjection, build_models, drawn_projection, families_of, family_color, family_of,
-    member_title, project_strips, retick, set_projection,
+    AcDisplay, ComplexSource, FamilyMembers, FoldedAnalyses, PointFamily, ProjectionOptions,
+    Retick, SignalLookup, StripProjection, build_models, drawn_projection, families_of,
+    family_color, family_of, folded_analyses, member_name, member_title, project_strips, retick,
+    set_projection,
 };
 pub use rspice_ui_kit::plot::format::unit_carries_its_decade;
 use units::signal_unit;

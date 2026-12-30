@@ -29,6 +29,10 @@ use super::results_actions::{
     select_result_signal_by_key, set_result_quantities_ticked,
     update_result_browser_multi_selection,
 };
+use super::results_families::{
+    ANALYSIS_LEVEL, MEMBER_LEVEL, ResultFamily, ResultMember, member_expanded, set_family_expanded,
+    set_member_expanded,
+};
 use super::results_tree::{InstanceNode, SignalKind, TreeItem, split_hierarchy};
 use crate::product::ResultDocumentId;
 use rspice_app_workbench::workbench::docks::navigator::grouped_count;
@@ -876,52 +880,111 @@ pub(super) fn signal_rows<'a>(
         if !run_expanded {
             continue;
         }
-        if run.analyses.is_empty() {
+        if run.analyses.is_empty() && run.families.is_empty() {
             list.push_row(ResultSignalVirtualRow::DatasetOmission { run: run_position });
             continue;
         }
-        for (analysis_position, analysis) in run.analyses.iter().enumerate() {
-            let analysis_active = active_run == Some(run.run_index)
-                && active_analysis == Some(analysis.analysis_index);
-            let expanded = filtering
-                || result_browser_group_expanded(ctx, analysis.presentation_key, analysis_active);
-            list.push_row(ResultSignalVirtualRow::Analysis {
+        let active = active_analysis.filter(|_| active_run == Some(run.run_index));
+        for analysis in run.outside() {
+            push_analysis_rows(
+                ctx,
+                &mut list,
+                (run_position, run),
+                analysis,
+                active,
+                filtering,
+            );
+        }
+        for (family_position, family) in run.families.iter().enumerate() {
+            list.push_row(ResultSignalVirtualRow::Family {
                 run: run_position,
-                analysis: analysis_position,
-                expanded,
+                family: family_position,
             });
-            if !expanded {
-                continue;
-            }
-            list.pending |= analysis.signals.pending();
-            if analysis.signals.is_empty() && analysis.artifacts.is_empty() {
-                list.push_row(ResultSignalVirtualRow::Omission {
-                    run: run_position,
-                    analysis: analysis_position,
-                });
-                continue;
-            }
-            list.quantity_rows += analysis.signals.len() + analysis.artifacts.len();
-            match analysis.signals.tree() {
-                Some(tree) => push_instance_rows(
-                    ctx,
-                    &mut list,
-                    (run_position, analysis_position),
-                    (analysis.presentation_key, &analysis.artifacts),
-                    tree,
-                    0,
-                    filtering,
-                ),
-                None => list.push(RowSpan::Flat {
-                    run: run_position,
-                    analysis: analysis_position,
-                    signals: analysis.signals.len(),
-                    artifacts: analysis.artifacts.len(),
-                }),
+            for (member_position, member) in family.members.iter().enumerate() {
+                if member.name.is_some() {
+                    let analyses = &run.analyses[member.analyses.clone()];
+                    let holds_active = analyses
+                        .iter()
+                        .any(|analysis| active == Some(analysis.analysis_index));
+                    let expanded = filtering
+                        || member_expanded(ctx, analyses[0].presentation_key, holds_active);
+                    list.push_row(ResultSignalVirtualRow::Member {
+                        run: run_position,
+                        family: family_position,
+                        member: member_position,
+                        expanded,
+                    });
+                    if !expanded {
+                        continue;
+                    }
+                }
+                for analysis in member.analyses.clone() {
+                    push_analysis_rows(
+                        ctx,
+                        &mut list,
+                        (run_position, run),
+                        analysis,
+                        active,
+                        filtering,
+                    );
+                }
             }
         }
     }
     list
+}
+
+/// The head of the analysis at `analysis_position` of `run`, and while it is
+/// open the quantities it holds.
+fn push_analysis_rows<'a>(
+    ctx: &egui::Context,
+    list: &mut SignalRows<'a>,
+    (run_position, run): (usize, &'a ResultRun),
+    analysis_position: usize,
+    active: Option<usize>,
+    filtering: bool,
+) {
+    let analysis = &run.analyses[analysis_position];
+    let expanded = filtering
+        || result_browser_group_expanded(
+            ctx,
+            analysis.presentation_key,
+            active == Some(analysis.analysis_index),
+        );
+    list.push_row(ResultSignalVirtualRow::Analysis {
+        run: run_position,
+        analysis: analysis_position,
+        expanded,
+    });
+    if !expanded {
+        return;
+    }
+    list.pending |= analysis.signals.pending();
+    if analysis.signals.is_empty() && analysis.artifacts.is_empty() {
+        list.push_row(ResultSignalVirtualRow::Omission {
+            run: run_position,
+            analysis: analysis_position,
+        });
+        return;
+    }
+    list.quantity_rows += analysis.signals.len() + analysis.artifacts.len();
+    match analysis.signals.tree() {
+        Some(tree) => push_instance_rows(
+            ctx,
+            list,
+            (run_position, analysis_position),
+            (analysis.presentation_key, &analysis.artifacts),
+            tree,
+            0,
+            filtering,
+        ),
+        None => list.push(RowSpan::Flat {
+            run: run_position,
+            analysis: analysis_position,
+            signals: analysis.signals.len(),
+            artifacts: analysis.artifacts.len(),
+        }),
+    }
 }
 
 /// One level of an analysis's tree: its instances, each followed by what it
@@ -1095,13 +1158,7 @@ pub(super) fn show_virtualized_result_signals(
                             ResultSignalVirtualRow::Dataset { run, expanded } => {
                                 let mark = marks[run].as_ref();
                                 let run = &runs[run];
-                                let count = run
-                                    .analyses
-                                    .iter()
-                                    .map(|analysis| {
-                                        analysis.signals.len() + analysis.artifacts.len()
-                                    })
-                                    .sum::<usize>();
+                                let count = run.counted_signals();
                                 let (head, slot) = result_browser_analysis_head(
                                     ui,
                                     None,
@@ -1111,8 +1168,7 @@ pub(super) fn show_virtualized_result_signals(
                                         mark: mark.map(|mark| mark.width(ui)),
                                     },
                                     "",
-                                    count,
-                                    count,
+                                    Some((count, count)),
                                     active_run == Some(run.run_index),
                                     run.success,
                                     expanded,
@@ -1128,26 +1184,12 @@ pub(super) fn show_virtualized_result_signals(
                                         !expanded,
                                     );
                                 }
-                                if head.has_focus() {
-                                    let collapse = head.ctx.input_mut(|input| {
-                                        input.consume_key(
-                                            egui::Modifiers::NONE,
-                                            egui::Key::ArrowLeft,
-                                        )
-                                    });
-                                    let expand = head.ctx.input_mut(|input| {
-                                        input.consume_key(
-                                            egui::Modifiers::NONE,
-                                            egui::Key::ArrowRight,
-                                        )
-                                    });
-                                    if (collapse && expanded) || (expand && !expanded) {
-                                        set_result_browser_dataset_expanded(
-                                            ui.ctx(),
-                                            run.dataset_id,
-                                            expand,
-                                        );
-                                    }
+                                if let Some(expand) = fold_key(&head, expanded) {
+                                    set_result_browser_dataset_expanded(
+                                        ui.ctx(),
+                                        run.dataset_id,
+                                        expand,
+                                    );
                                 }
                             }
                             ResultSignalVirtualRow::DatasetOmission { run } => {
@@ -1157,6 +1199,27 @@ pub(super) fn show_virtualized_result_signals(
                                     &format!("No matches in {}", run.label),
                                     None,
                                     row_height,
+                                );
+                            }
+                            ResultSignalVirtualRow::Family { run, family } => {
+                                family_row(ui, &runs[run], &runs[run].families[family], filtering);
+                            }
+                            ResultSignalVirtualRow::Member {
+                                run,
+                                family,
+                                member,
+                                expanded,
+                            } => {
+                                let run = &runs[run];
+                                let active =
+                                    active_analysis.filter(|_| active_run == Some(run.run_index));
+                                member_row(
+                                    ui,
+                                    &run.families[family].members[member],
+                                    &run.analyses,
+                                    active,
+                                    expanded,
+                                    filtering,
                                 );
                             }
                             ResultSignalVirtualRow::Analysis {
@@ -1175,10 +1238,10 @@ pub(super) fn show_virtualized_result_signals(
                                     HeadLabel::Analysis {
                                         label: &analysis.label,
                                         spoken: &analysis.spoken,
+                                        level: analysis.level,
                                     },
                                     &analysis.domain,
-                                    shown,
-                                    analysis.total_signals,
+                                    Some((shown, analysis.total_signals)),
                                     analysis_active,
                                     analysis.success,
                                     expanded,
@@ -1204,26 +1267,12 @@ pub(super) fn show_virtualized_result_signals(
                                     }
                                     select_result_analysis_by_key(state, analysis.presentation_key);
                                 }
-                                if head.has_focus() {
-                                    let collapse = head.ctx.input_mut(|input| {
-                                        input.consume_key(
-                                            egui::Modifiers::NONE,
-                                            egui::Key::ArrowLeft,
-                                        )
-                                    });
-                                    let expand = head.ctx.input_mut(|input| {
-                                        input.consume_key(
-                                            egui::Modifiers::NONE,
-                                            egui::Key::ArrowRight,
-                                        )
-                                    });
-                                    if (collapse && expanded) || (expand && !expanded) {
-                                        set_result_browser_group_expanded(
-                                            ui.ctx(),
-                                            analysis.presentation_key,
-                                            expand,
-                                        );
-                                    }
+                                if let Some(expand) = fold_key(&head, expanded) {
+                                    set_result_browser_group_expanded(
+                                        ui.ctx(),
+                                        analysis.presentation_key,
+                                        expand,
+                                    );
                                 }
                             }
                             ResultSignalVirtualRow::Omission { run, analysis } => {
@@ -1257,6 +1306,8 @@ pub(super) fn show_virtualized_result_signals(
                                 expanded,
                             } => {
                                 let row = &list.instances[instance];
+                                let within = runs[row.run].analyses[row.analysis].level;
+                                let depth = depth + within - ANALYSIS_LEVEL;
                                 instance_row(ui, state, runs, row, depth, expanded, &notations);
                             }
                             ResultSignalVirtualRow::Signal {
@@ -1362,7 +1413,7 @@ pub(super) fn show_virtualized_result_signals(
                                             }
                                             _ => signal.kind,
                                         },
-                                        indent: depth,
+                                        indent: depth + analysis.level - ANALYSIS_LEVEL,
                                         identifier: true,
                                         // A port's current says the name a
                                         // deck reads it by.
@@ -1482,7 +1533,7 @@ pub(super) fn show_virtualized_result_signals(
                                         full_name: &full_name,
                                         kind: artifact_signal_kind(artifact)
                                             .unwrap_or(SignalKind::Other(artifact.kind.glyph())),
-                                        indent: depth,
+                                        indent: depth + analysis.level - ANALYSIS_LEVEL,
                                         // A net, a bus and a measure are named
                                         // as the design names them; a table or
                                         // a record in words.
@@ -2170,12 +2221,14 @@ pub(super) fn result_browser_manifest_row(
     code: &str,
     spoken: &str,
     domain: &str,
+    level: usize,
     selected: bool,
     ok: bool,
 ) -> Response {
     let t = Tokens::get(ui.ctx());
     let c = t.color;
     let height = result_browser_row_height(&t);
+    let inset = 28.0 + (level - ANALYSIS_LEVEL) as f32 * LEVEL_STEP;
     let (rect, response) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), height),
         egui::Sense::click(),
@@ -2197,7 +2250,7 @@ pub(super) fn result_browser_manifest_row(
         ui.painter().rect_filled(rect, 0.0, c.bg_hover);
     }
     let glyph_rect = egui::Rect::from_center_size(
-        egui::pos2(rect.left() + 28.0 + 8.0, rect.center().y),
+        egui::pos2(rect.left() + inset + 8.0, rect.center().y),
         egui::vec2(16.0, 16.0),
     );
     let glyph_color = if ok { c.accent } else { c.warn };
@@ -2260,9 +2313,96 @@ enum HeadLabel<'a> {
         label: &'a str,
         mark: Option<f32>,
     },
-    /// An analysis's painted words, and its whole name where those leave
-    /// its kind to the chip.
-    Analysis { label: &'a str, spoken: &'a str },
+    /// An analysis's painted words, its whole name where those leave its
+    /// kind to the chip, and how far in it stands.
+    Analysis {
+        label: &'a str,
+        spoken: &'a str,
+        level: usize,
+    },
+    /// A run's trials, corners or sweep points, or one of them, and how far
+    /// in it stands.
+    Points { label: &'a str, level: usize },
+}
+
+/// Whether Left or Right, pressed on the row that has the focus, folds or
+/// opens what `head` heads.
+fn fold_key(head: &Response, expanded: bool) -> Option<bool> {
+    if !head.has_focus() {
+        return None;
+    }
+    let (collapse, expand) = head.ctx.input_mut(|input| {
+        (
+            input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft),
+            input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight),
+        )
+    });
+    ((collapse && expanded) || (expand && !expanded)).then_some(expand)
+}
+
+/// The row of a family of `run`: `Monte Carlo · 25 trials`, which opens to
+/// its members, and wears the mark of a failure while one of them failed. A
+/// query that found something in it holds it open.
+pub(super) fn family_row(ui: &mut Ui, run: &ResultRun, family: &ResultFamily, filtering: bool) {
+    let (head, _) = result_browser_analysis_head(
+        ui,
+        None,
+        HeadLabel::Points {
+            label: &family.title,
+            level: ANALYSIS_LEVEL,
+        },
+        "",
+        None,
+        family.shown,
+        family.success,
+        family.open,
+    );
+    let toggled = head
+        .clicked()
+        .then_some(!family.open)
+        .or_else(|| fold_key(&head, family.open));
+    if let Some(expanded) = toggled.filter(|_| !filtering) {
+        set_family_expanded(ui.ctx(), run.dataset_id, family.key, expanded);
+    }
+}
+
+/// The row of a member that several of the run's `analyses` were solved at,
+/// which opens to them.
+pub(super) fn member_row(
+    ui: &mut Ui,
+    member: &ResultMember,
+    analyses: &[ResultAnalysis],
+    active: Option<usize>,
+    expanded: bool,
+    filtering: bool,
+) {
+    let analyses = &analyses[member.analyses.clone()];
+    let count = analyses
+        .iter()
+        .map(|analysis| analysis.signals.len() + analysis.artifacts.len())
+        .sum();
+    let (head, _) = result_browser_analysis_head(
+        ui,
+        None,
+        HeadLabel::Points {
+            label: member.name.as_deref().unwrap_or_default(),
+            level: MEMBER_LEVEL,
+        },
+        "",
+        Some((count, count)),
+        analyses
+            .iter()
+            .any(|analysis| active == Some(analysis.analysis_index)),
+        analyses.iter().all(|analysis| analysis.success),
+        expanded,
+    );
+    let toggled = head
+        .clicked()
+        .then_some(!expanded)
+        .or_else(|| fold_key(&head, expanded));
+    if let Some(expanded) = toggled.filter(|_| !filtering) {
+        set_member_expanded(ui.ctx(), analyses[0].presentation_key, expanded);
+    }
 }
 
 /// A group head's response, and where a run's mark stands after its name.
@@ -2273,8 +2413,7 @@ fn result_browser_analysis_head(
     glyph: Option<&str>,
     head: HeadLabel<'_>,
     domain: &str,
-    count: usize,
-    retained: usize,
+    counts: Option<(usize, usize)>,
     selected: bool,
     ok: bool,
     expanded: bool,
@@ -2283,10 +2422,9 @@ fn result_browser_analysis_head(
     let c = t.color;
     let height = result_browser_row_height(&t);
     // A run heads the tree; its analyses sit one level in.
-    let level: usize = if matches!(head, HeadLabel::Run { .. }) {
-        0
-    } else {
-        1
+    let level = match head {
+        HeadLabel::Run { .. } => 0,
+        HeadLabel::Analysis { level, .. } | HeadLabel::Points { level, .. } => level,
     };
     let (label, spoken, label_font, mark) = match head {
         HeadLabel::Run { name, label, mark } => (
@@ -2295,9 +2433,15 @@ fn result_browser_analysis_head(
             theme::sans(tokens::FS_0, FontWeight::Medium),
             mark,
         ),
-        HeadLabel::Analysis { label, spoken } => (
+        HeadLabel::Analysis { label, spoken, .. } => (
             label,
             spoken,
+            theme::sans(tokens::FS_0, FontWeight::SemiBold),
+            None,
+        ),
+        HeadLabel::Points { label, .. } => (
+            label,
+            label,
             theme::sans(tokens::FS_0, FontWeight::SemiBold),
             None,
         ),
@@ -2318,12 +2462,14 @@ fn result_browser_analysis_head(
         } else {
             format!("{domain}, ")
         };
+        let quantities =
+            counts.map_or_else(String::new, |(count, _)| format!("{count} quantities, "));
         egui::WidgetInfo::selected(
             egui::WidgetType::SelectableLabel,
             ui.is_enabled(),
             selected,
             format!(
-                "{spoken}, {domain}{count} quantities, {}",
+                "{spoken}, {domain}{quantities}{}",
                 if expanded { "expanded" } else { "collapsed" }
             ),
         )
@@ -2405,10 +2551,10 @@ fn result_browser_analysis_head(
 
     // `shown / retained` while a filter hides part of the group, so the head
     // never implies the analysis solved fewer quantities than it did.
-    let count_text = if count == retained {
-        count.to_string()
-    } else {
-        format!("{count} / {retained}")
+    let count_text = match counts {
+        None => String::new(),
+        Some((count, retained)) if count == retained => count.to_string(),
+        Some((count, retained)) => format!("{count} / {retained}"),
     };
     let count_width = ui.fonts_mut(|fonts| {
         fonts
@@ -2755,8 +2901,9 @@ const LEAF_INSET: f32 = 2.0 * LEVEL_STEP;
 /// The kind column: wide enough for a two-character mark such as `dB`.
 const KIND_GLYPH_WIDTH: f32 = 18.0;
 
-/// The tick column of a quantity `depth` instances down: two levels in under
-/// its run and analysis, one more for each instance.
+/// The tick column of a quantity `depth` levels further in than its run and
+/// analysis put it: one for each instance it is under, and for the family
+/// and the member its analysis is of.
 fn tick_column(rect: egui::Rect, depth: usize) -> egui::Rect {
     let left = rect.left() + LEAF_INSET + depth as f32 * LEVEL_STEP;
     egui::Rect::from_min_max(

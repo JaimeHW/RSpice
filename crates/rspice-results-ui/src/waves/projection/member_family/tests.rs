@@ -978,3 +978,110 @@ fn a_monte_carlo_runs_family_is_counted_in_trials_beside_its_nominal() {
             .all(|trace| trace.color == trace.signal_color)
     );
 }
+
+/// A list of a run's analyses keeps the nominal point's on their own and
+/// folds the others by what their points are, each member once with every
+/// analysis solved at it. A run solved at one point folds nothing.
+#[test]
+fn a_run_folds_into_its_nominal_analyses_and_its_families() {
+    use rspice_results::provenance::{AnalysisResultPvtPoint, AnalysisResultTrial};
+    let at = |celsius: f64, corner: Option<&str>, trial: Option<u64>| {
+        let nominal = celsius == 27.0 && corner.is_none() && trial.is_none();
+        AnalysisResultPvtPoint::new("tt", None, celsius, None, nominal)
+            .unwrap()
+            .with_corner(corner.map(str::to_owned))
+            .unwrap()
+            .with_trial(trial.map(|number| AnalysisResultTrial { number, seed: 7 }))
+    };
+    let told = |analyses: &[AnalysisResult<RetainedTrace>]| {
+        let folds = folded_analyses(analyses);
+        for (at, family) in folds.families.iter().enumerate() {
+            for &analysis in family.members.iter().flatten() {
+                assert_eq!(folds.family_of(analysis), Some(at));
+            }
+        }
+        let families: Vec<_> = folds
+            .families
+            .iter()
+            .map(|family| (family.title(), family.members.clone()))
+            .collect();
+        (folds.outside, families)
+    };
+    let solved = |points: &[AnalysisResultPvtPoint], analyses: usize| {
+        let authored: Vec<_> = (0..analyses).map(|_| AnalysisInstanceId::new()).collect();
+        let run: Vec<_> = points
+            .iter()
+            .flat_map(|point| authored.iter().map(move |&authored| (point, authored)))
+            .enumerate()
+            .map(|(id, (point, authored))| run_set_point(id as u64 + 1, authored, point.clone()))
+            .collect();
+        told(&run)
+    };
+    let nominal = at(27.0, None, None);
+    assert_eq!(
+        solved(
+            &[
+                nominal.clone(),
+                at(27.0, None, Some(1)),
+                at(27.0, None, Some(2))
+            ],
+            2
+        ),
+        (
+            vec![0, 1],
+            vec![(
+                "Monte Carlo \u{b7} 2 trials".to_owned(),
+                vec![vec![2, 3], vec![4, 5]]
+            )]
+        )
+    );
+    assert_eq!(
+        solved(
+            &[
+                nominal.clone(),
+                at(125.0, Some("hot"), None),
+                at(-40.0, Some("cold"), None),
+                at(27.0, None, Some(1)),
+            ],
+            1
+        ),
+        (
+            vec![0],
+            vec![
+                ("Monte Carlo \u{b7} 1 trial".to_owned(), vec![vec![3]]),
+                ("Corners \u{b7} 2".to_owned(), vec![vec![1], vec![2]]),
+            ]
+        )
+    );
+    assert_eq!(
+        solved(&[at(-40.0, None, None), nominal, at(125.0, None, None)], 1),
+        (
+            vec![1],
+            vec![("Sweep \u{b7} 2 points".to_owned(), vec![vec![0], vec![2]])]
+        )
+    );
+    assert_eq!(
+        solved(&[at(125.0, None, None)], 2),
+        (vec![0, 1], Vec::new())
+    );
+
+    // A deck's own sweep has no nominal point, and lists in sweep order.
+    let stepped = |index: usize, id| {
+        point(
+            id,
+            AnalysisType::Ac,
+            index,
+            (index + 1) as f64 * 1e-9,
+            Vec::new(),
+        )
+    };
+    let run = [stepped(1, 1), stepped(0, 2)];
+    assert_eq!(
+        told(&run),
+        (
+            Vec::new(),
+            vec![("Sweep \u{b7} 2 points".to_owned(), vec![vec![1], vec![0]])]
+        )
+    );
+    assert_eq!(member_name(&run[0], |_| None).as_deref(), Some("c = 2n"));
+}
