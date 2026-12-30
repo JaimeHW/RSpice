@@ -7,16 +7,21 @@
 //! offers the retained runs with the same signals to read instead. It never
 //! draws another run's data as the original's.
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use egui::{Sense, Ui, pos2, vec2};
 use rspice_ui_kit::theme::{self, FontWeight};
 use rspice_ui_kit::tokens::{self, Tokens};
 use rspice_ui_kit::widgets;
 
-use crate::product::{AnalysisInstanceId, DatasetBinding, DatasetId, ResultDocumentId};
+use crate::product::{
+    AnalysisInstanceId, DatasetBinding, DatasetId, ObjectRevision, ResultDocumentId,
+};
 use crate::results::visualization_document::{
     AnalysisRepoint, DocumentEdit, SourceDataset, VisualizationDocument,
 };
-use crate::state::SimulationRun;
+use crate::state::{RunHistoryRevision, SimulationRun};
 
 use super::super::create_document::{
     reference_run_label, run_source_analysis, source_analysis_identity,
@@ -126,20 +131,58 @@ fn run_label(document: &VisualizationDocument, binding: DatasetBinding) -> Strin
         .map_or_else(|| "The run".to_owned(), |run| run.run_label().to_owned())
 }
 
+/// What [`unavailable_sources`] found for one document, and what it read:
+/// the document's revision, the run history's, the data's version and how
+/// many deleted runs can be restored.
+#[derive(Debug, Clone)]
+pub(in super::super) struct FoundSources {
+    document: ResultDocumentId,
+    read: (ObjectRevision, RunHistoryRevision, u64, usize),
+    sources: Arc<[UnavailableSource]>,
+}
+
 /// The runs `document_id` reads that the run history cannot give it, each
-/// with the retained runs that could stand in for it.
+/// with the retained runs that could stand in for it. Searched again only
+/// when the document or a run changed.
 pub fn unavailable_sources(
     state: ResultsReads<'_>,
     document_id: ResultDocumentId,
-) -> Vec<UnavailableSource> {
+) -> Arc<[UnavailableSource]> {
     let Some(document) = state
         .model
         .workspace
         .content
         .visualization_document(document_id)
     else {
-        return Vec::new();
+        return Arc::default();
     };
+    let simulation = &state.model.simulation;
+    let read = (
+        document.revision(),
+        simulation.retained.runs.revision(),
+        simulation.view.data_version,
+        simulation.retained.deleted_runs.len(),
+    );
+    let held = &state.results.found_sources;
+    if let Some(found) = &*held.borrow()
+        && found.document == document_id
+        && found.read == read
+    {
+        return Arc::clone(&found.sources);
+    }
+    let sources: Arc<[UnavailableSource]> = search_sources(state, document).into();
+    *held.borrow_mut() = Some(FoundSources {
+        document: document_id,
+        read,
+        sources: Arc::clone(&sources),
+    });
+    sources
+}
+
+fn search_sources(
+    state: ResultsReads<'_>,
+    document: &VisualizationDocument,
+) -> Vec<UnavailableSource> {
     consumed_bindings(document)
         .into_iter()
         .filter_map(|binding| {
@@ -218,7 +261,12 @@ fn repoint_analyses(
                 })
             })
             .all(|pane| renderer_supports_analysis(&pane.viewer_id, candidate));
-        let signals_found = document
+        if !panes_show_it {
+            return None;
+        }
+        // How often the analysis holds each signal the traces read, counted
+        // in one walk of its signals.
+        let mut found: HashMap<&str, usize> = document
             .traces()
             .iter()
             .filter(|trace| {
@@ -227,16 +275,14 @@ fn repoint_analyses(
                         .source_analysis()
                         .is_none_or(|analysis| analysis == previous_analysis)
             })
-            .all(|trace| {
-                let signal = trace.signal();
-                candidate
-                    .waveforms
-                    .iter()
-                    .filter(|waveform| waveform.name == signal)
-                    .count()
-                    == 1
-            });
-        if !panes_show_it || !signals_found {
+            .map(|trace| (trace.signal(), 0))
+            .collect();
+        for waveform in &candidate.waveforms {
+            if let Some(count) = found.get_mut(waveform.name.as_str()) {
+                *count += 1;
+            }
+        }
+        if found.values().any(|count| *count != 1) {
             return None;
         }
         mappings.push(AnalysisRepoint {
@@ -320,7 +366,7 @@ pub(super) fn show_banner(
             .map(rspice_app_workbench::workbench::chrome::title_bar::menu_entries::reason_sentence);
     let mut chosen = None;
     let mut restore = false;
-    for source in &sources {
+    for source in sources.iter() {
         let restorable = source.problem == SourceProblem::Deleted;
         let restorable = restorable.then_some(restore_refusal.as_deref());
         match banner_row(ui, &source.reason(), restorable, &source.candidates) {

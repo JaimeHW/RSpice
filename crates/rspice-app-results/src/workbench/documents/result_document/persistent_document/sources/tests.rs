@@ -350,6 +350,14 @@ fn a_deleted_run_is_named_and_the_view_repoints_to_a_run_with_its_signals() {
         vec![other.dataset_id],
         "only a run with the same signals is offered"
     );
+    // Drawn again, the banner reads the same answer; a run that arrives is
+    // searched for.
+    let again = unavailable_sources(state.results_reads(), document_id);
+    assert!(std::sync::Arc::ptr_eq(&missing, &again), "searched once");
+    let later = run(4, 4, 32, 2.0);
+    state.model.simulation.retained.runs.insert(0, later);
+    let offered = unavailable_sources(state.results_reads(), document_id);
+    assert_eq!(offered[0].candidates.len(), 2);
     assert!(
         super::super::resolve_binding(state.results_reads(), pane_binding(&saved)).is_err(),
         "nothing else is drawn in the missing run's place"

@@ -2150,6 +2150,9 @@ pub struct ResultsState {
     /// The analyses of the shown run the Plot page can offer, kept until
     /// what they were read from changes. Transient.
     pub(crate) plot_page_offer: Option<Box<plot_page::PlotPageOffer>>,
+    /// The runs the open document cannot read, as they were found last.
+    /// Transient.
+    found_sources: std::cell::RefCell<Option<persistent_document::sources::FoundSources>>,
     /// How many rows the Measurements page lists, under the revision they
     /// were counted at. Transient.
     pub(crate) measurement_count: std::cell::Cell<Option<(u64, usize)>>,
