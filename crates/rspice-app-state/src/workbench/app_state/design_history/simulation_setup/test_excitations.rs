@@ -87,6 +87,7 @@ impl Model {
                 .enabled
                 .then(|| setup.noise.parsed_seed().ok().flatten())
                 .flatten(),
+            data_files: self.table_files.changes(),
         }
     }
 }

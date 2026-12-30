@@ -192,17 +192,21 @@ impl NetlistSourceHost for StatedFiles {
 
 /// The data file a file-backed source's card names, as stored.
 pub fn data_file_reference(component: &Component) -> Option<String> {
-    if !component.kind.is_pwl_file_source() {
+    named_data_file(component.kind, &component.value, &component.params)
+}
+
+/// The data file a card of `kind` names in `value` or `params`, as stored.
+pub(crate) fn named_data_file(
+    kind: crate::state::ComponentType,
+    value: &str,
+    params: &str,
+) -> Option<String> {
+    if !kind.is_pwl_file_source() {
         return None;
     }
-    let params = crate::state::parse_params_string(&component.params);
-    Some(
-        params
-            .get("file")
-            .map_or(component.value.as_str(), String::as_str)
-            .trim()
-            .to_owned(),
-    )
+    let params = crate::state::parse_params_string(params);
+    let named = params.get("file").map_or(value, String::as_str);
+    Some(named.trim().to_owned())
 }
 
 /// The engine's own reading of this source's card.
@@ -382,6 +386,9 @@ pub struct PreviewTiming {
     /// engine's own default seed: what a noise or random source's one drawn
     /// realisation is drawn with.
     pub noise_seed: Option<u64>,
+    /// Moves when a data file a source or a stimulus names was found changed
+    /// on disk, so that what was drawn from the old one is drawn again.
+    pub data_files: u64,
 }
 
 impl Default for PreviewTiming {
@@ -401,6 +408,7 @@ impl Default for PreviewTiming {
             unread_step: false,
             rules: SourceRules::default(),
             noise_seed: None,
+            data_files: 0,
         }
     }
 }

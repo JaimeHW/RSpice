@@ -194,3 +194,38 @@ fn rewriting_a_table_a_source_reads_changes_the_design_a_run_keeps() {
     let _ = std::fs::remove_file(&file);
     assert_eq!(model.test_design_digest(), now);
 }
+
+/// A file only a stimulus names is looked at too. Once it is rewritten, every
+/// picture drawn from it is drawn again; while it stands, none is.
+#[test]
+fn a_rewritten_data_file_of_a_stimulus_is_drawn_again() {
+    let (mut model, _, _, _) = bench();
+    let file = std::env::temp_dir().join(format!(
+        "rspice-stimulus-table-{}-{}.csv",
+        std::process::id(),
+        line!()
+    ));
+    std::fs::write(&file, "0 0\n1m 1\n").expect("the table is written");
+    let mut measured = StimulusDefinition::new("measured", ComponentType::VoltageSourcePwlFile)
+        .expect("a stimulus");
+    measured.value = file.to_string_lossy().into_owned();
+    model
+        .workspace
+        .content
+        .stimulus_library
+        .insert(measured)
+        .expect("a fresh name");
+    let look = |model: &mut Model| {
+        model.start_looking_at_table_files();
+        while model.follow_table_files_look() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        model.stimulus_preview_timing().data_files
+    };
+    let drawn = look(&mut model);
+    assert_eq!(look(&mut model), drawn);
+    std::fs::write(&file, "0 0\n1m 2.5\n").expect("the table is rewritten");
+    let changed = look(&mut model);
+    let _ = std::fs::remove_file(&file);
+    assert_ne!(changed, drawn);
+}

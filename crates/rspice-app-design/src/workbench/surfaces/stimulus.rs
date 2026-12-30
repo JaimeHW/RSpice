@@ -440,6 +440,9 @@ pub fn resolve(cx: &mut Cx<'_, DesignFeature>) -> Option<Stage> {
             })
     };
     let editor = &mut cx.state.stimulus_editor;
+    if editor.opens(reading.held.id()) {
+        cx.model.start_looking_at_table_files();
+    }
     let span = editor.span_for(reading.held.id());
     let cursors = editor.cursors;
     let selected_point = editor.selected_point(reading.held.id());

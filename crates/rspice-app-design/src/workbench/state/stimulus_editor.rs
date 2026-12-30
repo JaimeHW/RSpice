@@ -215,6 +215,12 @@ impl StimulusEditorState {
         self.selected_points.get(&stimulus).copied()
     }
 
+    /// Whether `stimulus` is another than the one drawn on the last frame.
+    #[must_use]
+    pub fn opens(&self, stimulus: StimulusId) -> bool {
+        self.span_of != Some(stimulus)
+    }
+
     /// The span the proof surface draws `stimulus` through. A span chosen
     /// on another stimulus goes back to Fit: a window zoomed onto one
     /// waveform would draw the next at a scale nobody chose for it, a sine
