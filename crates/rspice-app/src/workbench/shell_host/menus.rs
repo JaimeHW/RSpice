@@ -127,10 +127,10 @@ pub(in crate::workbench) const fn application_menu_entries(
 /// File makes, opens, closes, keeps, brings in and sends out: the project,
 /// its cells and the documents open on them.
 ///
-/// Its 30 rows have 23 letters among their labels to give as access keys:
-/// New deck, Save a copy, Pack with results, Save deck as, Project properties
-/// and Add model folder (whose every letter an earlier row holds) and Live
-/// session (shown only to a signed-in account) go without. Manage source
+/// Its 32 rows have 23 letters among their labels to give as access keys:
+/// New deck, Open from Web, Save a copy, Pack with results, Save deck as,
+/// Project properties, Add model folder, Published pages and Live session
+/// (whose every letter another row holds) go without. Manage source
 /// document is there only while a source editor is in front, and Add model
 /// folder only in a browser.
 const FILE_MENU: &[MenuEntry] = &[
