@@ -93,6 +93,7 @@ impl SchematicState {
             return Ok(false);
         }
         let selection = self.session.editor.selection.clone();
+        let dots = self.selected_junction_ids();
         let before = self.before_move(&mut terminal_points_for);
         let Some(moved) =
             self.design
@@ -101,6 +102,7 @@ impl SchematicState {
             return Ok(false);
         };
         self.session.is_dirty = true;
+        self.follow_moved_junctions(&dots);
         self.settle_moved_parts(&before, &moved, terminal_points_for, scope)?;
         Ok(true)
     }

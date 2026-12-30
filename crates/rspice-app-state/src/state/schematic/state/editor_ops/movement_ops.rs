@@ -10,9 +10,40 @@ use rspice_design::schematic::component_edit::legacy_terminal_points;
 use rspice_design::schematic::movement::{self, MovementImpact, MovementSelection};
 
 impl SchematicState {
-    fn apply_movement_impact(&mut self, impact: MovementImpact) {
+    /// Take over what a move did, `dots` being the junctions selected before
+    /// it.
+    fn apply_movement_impact(&mut self, impact: MovementImpact, dots: &[u64]) {
         if impact.changed {
             self.session.is_dirty = true;
+            self.follow_moved_junctions(dots);
+        }
+    }
+
+    /// The numbers of the junctions selected.
+    pub(in crate::state::schematic::state) fn selected_junction_ids(&self) -> Vec<u64> {
+        let selection = &self.session.editor.selection;
+        if selection.junctions.is_empty() {
+            return Vec::new();
+        }
+        let junctions = self.design.document().junctions.iter();
+        junctions
+            .filter(|junction| selection.has_junction(junction.pos))
+            .map(|junction| junction.id)
+            .collect()
+    }
+
+    /// Select the junctions `dots`, those selected before an edit moved them,
+    /// where they stand now: a junction is selected by its place.
+    pub(in crate::state::schematic::state) fn follow_moved_junctions(&mut self, dots: &[u64]) {
+        if dots.is_empty() {
+            return;
+        }
+        let selection = &mut self.session.editor.selection;
+        selection.junctions.clear();
+        for junction in &self.design.document().junctions {
+            if dots.contains(&junction.id) {
+                selection.select_junction(junction.pos);
+            }
         }
     }
 
@@ -46,12 +77,13 @@ impl SchematicState {
         if self.session.read_only {
             return;
         }
+        let dots = self.selected_junction_ids();
         let impact = self.design.move_components_with_wires_resolved(
             movement_selection(&self.session.editor.selection),
             moves,
             terminal_points_for,
         );
-        self.apply_movement_impact(impact);
+        self.apply_movement_impact(impact, &dots);
     }
 
     /// Move selected components, labels, buses, taps, and wires while
@@ -72,13 +104,14 @@ impl SchematicState {
         if self.session.read_only {
             return;
         }
+        let dots = self.selected_junction_ids();
         let impact = self.design.drag_selection_with_rubber_band_resolved(
             movement_selection(&self.session.editor.selection),
             delta,
             rubber_band,
             terminal_points_for,
         );
-        self.apply_movement_impact(impact);
+        self.apply_movement_impact(impact, &dots);
     }
 
     /// Move the current selection under an explicit connectivity policy,
@@ -98,13 +131,14 @@ impl SchematicState {
         if self.session.read_only {
             return Ok(false);
         }
+        let dots = self.selected_junction_ids();
         let impact = self.design.move_selection_with_mode_resolved(
             movement_selection(&self.session.editor.selection),
             delta,
             mode,
             terminal_points_for,
         )?;
-        self.apply_movement_impact(impact);
+        self.apply_movement_impact(impact, &dots);
         Ok(impact.changed)
     }
 
@@ -123,12 +157,13 @@ impl SchematicState {
         if self.session.read_only {
             return;
         }
+        let dots = self.selected_junction_ids();
         let impact = self.design.move_selection_resolved(
             movement_selection(&self.session.editor.selection),
             delta,
             terminal_points_for,
         );
-        self.apply_movement_impact(impact);
+        self.apply_movement_impact(impact, &dots);
     }
 }
 

@@ -1280,6 +1280,55 @@ fn tidy_after_move(schematic: &mut SchematicState) {
     });
 }
 
+/// All of a circuit with a dot in it is selected, dragged twice and turned:
+/// the dot stays selected with the rest, so the count of what is selected
+/// stays too.
+#[test]
+fn a_moved_and_turned_junction_stays_selected() {
+    let mut schematic = SchematicState::default();
+    let document = schematic.design.document_mut_for_test();
+    for (id, from, to) in [
+        (50, (0, 0), (40, 0)),
+        (51, (40, 0), (80, 0)),
+        (52, (40, 0), (40, 60)),
+    ] {
+        let ends = [from, to].map(|(x, y)| Point::new(x, y));
+        document.wires.push(Wire::segment(id, ends[0], ends[1]));
+    }
+    schematic.add_junction(Point::new(40, 0));
+    let selection = &mut schematic.session.editor.selection;
+    selection.wires.extend([50, 51, 52]);
+    selection.select_junction(Point::new(40, 0));
+
+    let dot = |schematic: &SchematicState| {
+        let drawn = &schematic.design.document().junctions;
+        assert_eq!(drawn.len(), 1);
+        let selection = &schematic.session.editor.selection;
+        assert_eq!(selection.count(), 4);
+        assert!(selection.has_junction(drawn[0].pos));
+        drawn[0].pos
+    };
+    schematic.begin_operation("drag");
+    schematic.rubber_band_on_one_sheet(Point::new(20, 20));
+    schematic.rubber_band_on_one_sheet(Point::new(40, 0));
+    tidy_after_move(&mut schematic);
+    assert!(schematic.end_operation());
+    let moved = dot(&schematic);
+    assert_ne!(moved, Point::new(40, 0));
+
+    use rspice_design::schematic::component_edit::{SelectionTransform, SelectionTurn};
+    let turn = SelectionTurn {
+        turns: &[SelectionTransform::RotateClockwise],
+        pivot: Point::origin(),
+        travel: Point::origin(),
+    };
+    let turned = schematic.with_single_sheet_topology(|schematic, scope| {
+        schematic.transform_selection(turn, legacy_terminal_points, scope)
+    });
+    assert_eq!(turned, Ok(true));
+    assert_ne!(dot(&schematic), moved);
+}
+
 /// Three upright resistors with one wire across their top pins, all of it
 /// selected. The move gives the middle pin a corner on the wire, which parts
 /// it in two; both halves stay selected, so a copy, a second move and Delete
