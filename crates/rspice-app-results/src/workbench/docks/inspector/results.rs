@@ -14,7 +14,7 @@ use crate::workbench::docks::RunDetailsDialogState;
 use crate::workbench::documents::result_document::analysis_evidence_failure;
 use crate::workbench::documents::result_document::manifest::active_manifest;
 use crate::workbench::documents::result_document::operational_state::RunMark;
-use crate::workbench::documents::result_document::{ResultsParts, ResultsReads};
+use crate::workbench::documents::result_document::{ResultsParts, ResultsReads, output_job};
 use rspice_results_ui::session::{AxisRangeDraft, PaneAxis};
 
 use super::super::super::design_system::{
@@ -140,8 +140,7 @@ fn solved_point(
 
 /// The active analysis's saved outputs, under the run that holds them, and the
 /// materialization the reader asked for from them. A deferred output's
-/// samples are evaluated from the run's retained data on request; the log
-/// says what came of it.
+/// samples are evaluated from the run's retained data on request, by a job.
 fn saved_outputs(ui: &mut Ui, state: &mut ResultsParts<'_>) {
     let Some(run) = state.model.simulation.active_run() else {
         return;
@@ -151,36 +150,23 @@ fn saved_outputs(ui: &mut Ui, state: &mut ResultsParts<'_>) {
     };
     let (run_id, analysis_id) = (run.run_id, analysis.id);
     let point = solved_point(run, analysis);
-    let Some(receipt_index) = result_authority::saved_outputs(
+    let under_way = state.results.output_job.as_ref();
+    let computing = result_authority::Computing {
+        busy: under_way.is_some(),
+        here: under_way.and_then(|job| job.computing(run_id, analysis_id)),
+    };
+    match result_authority::saved_outputs(
         ui,
         &analysis.saved_output_receipts,
         analysis.checks.cut_short.as_ref(),
         point.as_deref(),
-    ) else {
-        return;
-    };
-    match state.model.simulation.materialize_deferred_saved_output(
-        run_id,
-        analysis_id,
-        receipt_index,
+        computing,
     ) {
-        Ok(()) => {
-            state
-                .analysis
-                .synchronize_specialized_viewer_cache_authority(state.model);
-            state.record(
-                crate::diagnostics::LogSeverity::Info,
-                crate::diagnostics::LogSource::Studio,
-                "Materialized the deferred saved output from the retained run data.",
-            );
+        Some(result_authority::OutputAsk::Compute(receipt)) => {
+            output_job::compute(state, run_id, analysis_id, receipt);
         }
-        Err(error) => {
-            state.record(
-                crate::diagnostics::LogSeverity::Error,
-                crate::diagnostics::LogSource::Studio,
-                format!("Saved output could not be materialized: {error}"),
-            );
-        }
+        Some(result_authority::OutputAsk::Cancel) => output_job::cancel(state),
+        None => {}
     }
 }
 

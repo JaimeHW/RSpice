@@ -57,30 +57,62 @@ impl SimulationState {
             )
     }
 
+    /// Where the run holds analysis `analysis_id` of `run_id`. Stable
+    /// identities are used so a UI action cannot target a different row after
+    /// history reorder or pruning.
+    fn retained_analysis_at(
+        &self,
+        run_id: RunId,
+        analysis_id: u64,
+    ) -> Result<(usize, usize), String> {
+        let run_index = self
+            .retained
+            .runs
+            .iter()
+            .position(|run| run.run_id == run_id)
+            .ok_or_else(|| "The run that holds the output is no longer kept.".to_owned())?;
+        let analysis_index = self.retained.runs[run_index]
+            .analyses
+            .iter()
+            .position(|analysis| analysis.id == analysis_id)
+            .ok_or_else(|| "The analysis that holds the output is no longer kept.".to_owned())?;
+        Ok((run_index, analysis_index))
+    }
+
     /// Materialize one authenticated deferred output from the immutable
-    /// retained source analysis. Stable identities are used so a UI action
-    /// cannot target a different row after history reorder or pruning.
+    /// retained source analysis.
     pub fn materialize_deferred_saved_output(
         &mut self,
         run_id: RunId,
         analysis_id: u64,
         receipt_index: usize,
     ) -> Result<(), String> {
-        let run_index = self
-            .retained
-            .runs
-            .iter()
-            .position(|run| run.run_id == run_id)
-            .ok_or_else(|| "saved-output dataset is no longer retained".to_owned())?;
-        let analysis_index = self.retained.runs[run_index]
-            .analyses
-            .iter()
-            .position(|analysis| analysis.id == analysis_id)
-            .ok_or_else(|| "saved-output analysis is no longer retained".to_owned())?;
-        rspice_simulation::output_contract::materialization::materialize_deferred_saved_output(
-            &mut self.retained.runs[run_index].analyses[analysis_index].data,
-            receipt_index,
-        )?;
+        let (run_index, analysis_index) = self.retained_analysis_at(run_id, analysis_id)?;
+        let source = &self.retained.runs[run_index].analyses[analysis_index];
+        let receipts = source.saved_output_receipts.clone();
+        let computed = source.with_materialized_output(receipt_index)?;
+        self.adopt_materialized_output(run_id, analysis_id, &receipts, computed)
+    }
+
+    /// Hold `computed`, the analysis with one of its deferred outputs
+    /// materialized away from here, in place of the analysis it was computed
+    /// from, whose outputs then stood as `receipts`. Refused once they stand
+    /// otherwise, so nothing computed meanwhile is written over.
+    pub fn adopt_materialized_output(
+        &mut self,
+        run_id: RunId,
+        analysis_id: u64,
+        receipts: &[SavedOutputReceipt],
+        computed: AnalysisResult,
+    ) -> Result<(), String> {
+        let (run_index, analysis_index) = self.retained_analysis_at(run_id, analysis_id)?;
+        if self.retained.runs[run_index].analyses[analysis_index].saved_output_receipts != receipts
+        {
+            return Err(
+                "The outputs of the analysis changed while this one was computed.".to_owned(),
+            );
+        }
+        self.retained.runs[run_index].analyses[analysis_index] = computed;
         self.retained.runs[run_index].validate_provenance()?;
 
         if self.active_run_index() == Some(run_index)

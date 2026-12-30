@@ -1,0 +1,110 @@
+//! An output its run kept as an expression only, computed on request.
+//!
+//! The samples are evaluated from the run's data by a job, since a stored run
+//! is read from disk for them; the run takes the output in when the job ends.
+
+use std::sync::Arc;
+
+use super::ResultsParts;
+use crate::product::RunId;
+use crate::state::AnalysisResult;
+use crate::workbench::results_job::{JobOutcome, JobStop, ResultsJob};
+use rspice_results::saved_output::SavedOutputReceipt;
+
+/// The output being computed: which one, of which analysis, and the outputs
+/// of that analysis as they stood when it was asked for.
+#[derive(Debug, Clone)]
+pub(crate) struct OutputJob {
+    run: RunId,
+    analysis: u64,
+    receipt: usize,
+    receipts: Arc<Vec<SavedOutputReceipt>>,
+    job: ResultsJob<AnalysisResult>,
+}
+
+impl OutputJob {
+    /// Which output of analysis `analysis` of `run` is being computed.
+    pub(crate) fn computing(&self, run: RunId, analysis: u64) -> Option<usize> {
+        (self.run == run && self.analysis == analysis).then_some(self.receipt)
+    }
+}
+
+/// Compute output `receipt` of `analysis`, one of `run`'s. One at a time: an
+/// output computes against the analysis the one before it wrote.
+pub(crate) fn compute(state: &mut ResultsParts<'_>, run: RunId, analysis: u64, receipt: usize) {
+    if state.results.output_job.is_some() {
+        return;
+    }
+    let source = state
+        .model
+        .simulation
+        .retained
+        .runs
+        .iter()
+        .find(|held| held.run_id == run)
+        .and_then(|held| held.analyses.iter().find(|held| held.id == analysis));
+    let Some(source) = source else {
+        return;
+    };
+    let receipts = Arc::new(source.saved_output_receipts.clone());
+    let source = source.clone();
+    let job = ResultsJob::start("saved-output", move |job| {
+        job.check()?;
+        source
+            .with_materialized_output(receipt)
+            .map_err(JobStop::Failed)
+    });
+    state.results.output_job = Some(OutputJob {
+        run,
+        analysis,
+        receipt,
+        receipts,
+        job,
+    });
+    settle(state);
+}
+
+/// Let the output being computed go. The run keeps it as an expression.
+pub(crate) fn cancel(state: &mut ResultsParts<'_>) {
+    if let Some(under_way) = state.results.output_job.take() {
+        under_way.job.cancel();
+    }
+}
+
+/// Take in an output whose job ended, or say why it was not computed.
+pub(crate) fn settle(state: &mut ResultsParts<'_>) {
+    let Some(under_way) = state
+        .results
+        .output_job
+        .take_if(|under_way| under_way.job.is_finished())
+    else {
+        return;
+    };
+    let name = under_way
+        .receipts
+        .get(under_way.receipt)
+        .map_or("the output", |receipt| receipt.name.as_str());
+    let adopted = match under_way.job.take_outcome() {
+        Some(JobOutcome::Done(computed)) => state.model.simulation.adopt_materialized_output(
+            under_way.run,
+            under_way.analysis,
+            &under_way.receipts,
+            computed,
+        ),
+        Some(JobOutcome::Failed(reason)) => Err(reason),
+        Some(JobOutcome::Cancelled) | None => return,
+    };
+    match adopted {
+        Ok(()) => {
+            state
+                .analysis
+                .synchronize_specialized_viewer_cache_authority(state.model);
+            state.record(
+                crate::diagnostics::LogSeverity::Info,
+                crate::diagnostics::LogSource::Studio,
+                format!("Computed {name} from the run's data."),
+            );
+        }
+        Err(error) => state.report_failure(format!("Could not compute {name}"), error),
+    }
+}

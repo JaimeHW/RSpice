@@ -163,13 +163,17 @@ pub(super) fn result_run(
 /// rather than its samples, and its row carries the action that evaluates it.
 /// `cut_short` says where the run ended before the analysis did, which leaves
 /// a number that reads on past there undecided.
-/// Returns the receipt the reader asked to materialize.
+/// Returns what the reader asked for.
+///
+/// The output being computed says so and offers to stop; the others wait
+/// for it.
 pub(super) fn saved_outputs(
     ui: &mut Ui,
     receipts: &[SavedOutputReceipt],
     cut_short: Option<&CutShort>,
     point: Option<&str>,
-) -> Option<usize> {
+    computing: Computing,
+) -> Option<OutputAsk> {
     if receipts.is_empty() {
         return None;
     }
@@ -177,6 +181,15 @@ pub(super) fn saved_outputs(
     let mut requested = None;
     for (index, receipt) in receipts.iter().enumerate() {
         let (status, detail) = saved_output_status(&receipt.status, receipt.scalar_display_unit());
+        let here = computing.here == Some(index);
+        let status = if here {
+            // The job ends between frames; look for it again shortly.
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(100));
+            "Computing\u{2026}".to_owned()
+        } else {
+            status
+        };
         let open = cut_short.filter(|cut| {
             receipt.value().is_some() && cut.leaves_output_open(&receipt.source_expression, true)
         });
@@ -196,13 +209,45 @@ pub(super) fn saved_outputs(
             Some(detail) => row.on_hover_text(detail),
             None => row,
         };
-        if receipt.status == SavedOutputMaterializationStatus::Deferred
-            && materialize_action(ui, row.rect, &receipt.name)
-        {
-            requested = Some(index);
+        if receipt.status != SavedOutputMaterializationStatus::Deferred {
+            continue;
+        }
+        let (label, hover) = if here {
+            ("Cancel", "Stop computing this output.")
+        } else {
+            ("Compute", "Evaluate this output from the run's data.")
+        };
+        if output_action(
+            ui,
+            row.rect,
+            &receipt.name,
+            label,
+            hover,
+            here || !computing.busy,
+        ) {
+            requested = Some(if here {
+                OutputAsk::Cancel
+            } else {
+                OutputAsk::Compute(index)
+            });
         }
     }
     requested
+}
+
+/// Which outputs are being computed: whether any is, and which row of the
+/// analysis shown.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Computing {
+    pub(super) busy: bool,
+    pub(super) here: Option<usize>,
+}
+
+/// What a press on an output's row asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum OutputAsk {
+    Compute(usize),
+    Cancel,
 }
 
 /// What a saved output holds, and the reason behind a status that holds no
@@ -255,13 +300,21 @@ fn saved_output_status(
     }
 }
 
-/// A deferred output's Materialize, right-aligned in the value column of the
-/// row it acts on. Returns whether it was pressed.
-fn materialize_action(ui: &mut Ui, row: Rect, name: &str) -> bool {
-    let accessible = format!("Compute {name}");
-    let button = Button::new("Compute")
+/// A deferred output's button, right-aligned in the value column of the row
+/// it acts on. Returns whether it was pressed.
+fn output_action(
+    ui: &mut Ui,
+    row: Rect,
+    name: &str,
+    label: &str,
+    hover: &str,
+    enabled: bool,
+) -> bool {
+    let accessible = format!("{label} {name}");
+    let button = Button::new(label)
         .compact()
         .ghost()
+        .enabled(enabled)
         .accessible_label(&accessible);
     let width = button.measured_width(ui);
     let right = row.right() - panel_inset(ui);
@@ -277,7 +330,8 @@ fn materialize_action(ui: &mut Ui, row: Rect, name: &str) -> bool {
             |ui| {
                 button
                     .show(ui)
-                    .on_hover_text("Evaluate this output from the run's data.")
+                    .on_hover_text(hover)
+                    .on_disabled_hover_text("Another output is being computed.")
                     .clicked()
             },
         )

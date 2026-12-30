@@ -33,6 +33,7 @@ pub(crate) use nyquist::loop_gain_source;
 pub mod op_inspector;
 pub mod operational_state;
 mod optimization;
+pub(crate) mod output_job;
 pub mod persistent_document;
 mod phase_noise;
 mod plot_page;
@@ -2105,6 +2106,8 @@ pub struct ResultsState {
     /// The signal a Command-click with the Probe tool plotted, until the plot
     /// draws it and its curve is given a strip of its own. Transient.
     pub(crate) own_strip_pending: Option<SourceWaveformPresentationKey>,
+    /// The output being computed on the reader's request. Transient.
+    pub(crate) output_job: Option<output_job::OutputJob>,
     /// Evaluated expression series, keyed by (stable analysis, expression);
     /// refreshed when the simulation data version advances.
     pub analysis_expr_cache:
@@ -2791,6 +2794,7 @@ pub fn prepare_viewer_state(state: &mut ResultsParts<'_>) {
         .derived
         .ensure_version(results.samples_generation);
 
+    output_job::settle(state);
     smith::synchronize_active_analysis(state);
     reconcile_active_viewer(state);
 }

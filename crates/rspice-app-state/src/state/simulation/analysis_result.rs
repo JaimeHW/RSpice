@@ -65,6 +65,17 @@ impl AnalysisResult {
         Self::failed(id, analysis_type, label, LIVE_TRANSIENT_PARTIAL_MESSAGE)
     }
 
+    /// This analysis with the deferred output at `receipt_index` computed
+    /// from its own data. Reads every sample the output's expression names.
+    pub fn with_materialized_output(&self, receipt_index: usize) -> Result<Self, String> {
+        let mut computed = self.clone();
+        rspice_simulation::output_contract::materialization::materialize_deferred_saved_output(
+            &mut computed.data,
+            receipt_index,
+        )?;
+        Ok(computed)
+    }
+
     /// Get current timestamp as Unix epoch seconds
     fn current_timestamp() -> f64 {
         crate::time_compat::unix_epoch().as_secs_f64()
