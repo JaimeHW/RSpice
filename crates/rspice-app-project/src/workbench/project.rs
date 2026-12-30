@@ -34,7 +34,7 @@ use crate::workbench::framework::command_registry::{CommandAvailability, Command
 use crate::workbench::framework::dialogs::DialogKey;
 use crate::workbench::framework::feature::{
     CommandSet, Cx, Feature, FeatureDialog, FeatureInspector, FeatureRegistry, NoHandles, Peers,
-    Reads,
+    Reads, RoutedCommand,
 };
 use crate::workbench::framework::requests::{FocusProjectLauncherSearch, ProjectFileAction};
 use crate::workbench::lifecycle::project_lifecycle::{LifecycleParts, LifecycleView};
@@ -67,6 +67,7 @@ impl Feature for ProjectFeature {
 
     fn register(registry: &mut FeatureRegistry<Self>) {
         registry.commands::<ProjectCommand>();
+        registry.routed(ROUTED);
         registry.inspector(FeatureInspector {
             show: show_inspector,
             // What the section holds typed is committed by its own fields as
@@ -76,6 +77,45 @@ impl Feature for ProjectFeature {
         });
         registry.dialogs(DIALOGS);
     }
+}
+
+/// Undo and Redo on the Configuration page while it has edits not applied:
+/// they step those edits one at a time, and never the project past them.
+const ROUTED: &[RoutedCommand<ProjectFeature>] = &[
+    RoutedCommand {
+        key: ids::UNDO,
+        takes: |reads| steps_configuration_edits(reads, true),
+        enabled: |reads| can_step_configuration_edits(reads, true),
+        execute: |cx| step_configuration_edits(cx, true),
+    },
+    RoutedCommand {
+        key: ids::REDO,
+        takes: |reads| steps_configuration_edits(reads, false),
+        enabled: |reads| can_step_configuration_edits(reads, false),
+        execute: |cx| step_configuration_edits(cx, false),
+    },
+];
+
+fn steps_configuration_edits(reads: &Reads<'_, ProjectFeature>, undo: bool) -> bool {
+    reads.wb.workspace == Workspace::Project
+        && reads.state.project_page == ProjectPage::Configuration
+        && reads
+            .state
+            .configuration
+            .takes_step(&reads.model.workspace.content.configuration_sets, undo)
+}
+
+fn can_step_configuration_edits(reads: &Reads<'_, ProjectFeature>, undo: bool) -> bool {
+    !reads.model.safe_mode.project_read_only()
+        && reads
+            .state
+            .configuration
+            .can_step(&reads.model.workspace.content.configuration_sets, undo)
+}
+
+fn step_configuration_edits(cx: &mut Cx<'_, ProjectFeature>, undo: bool) {
+    let catalog = &cx.model.workspace.content.configuration_sets;
+    cx.state.configuration.step(catalog, undo);
 }
 
 /// The dialog steps the feature draws, under the keys the shell's dialog

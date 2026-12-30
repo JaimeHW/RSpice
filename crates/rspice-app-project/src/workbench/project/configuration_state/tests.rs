@@ -106,6 +106,55 @@ fn an_edit_makes_the_page_dirty_and_putting_it_back_makes_it_clean() {
     );
 }
 
+/// Each edit not applied is one step of Undo, and Redo puts it back; a new
+/// edit, an apply and a revert end the steps they make stale.
+#[test]
+fn each_edit_not_applied_is_undone_and_redone_on_its_own() {
+    let (catalog, active) = catalog_with_active();
+    let committed = catalog.find(active).unwrap().definition().clone();
+    let mut page = ConfigurationPageState::default();
+    assert!(
+        !page.takes_step(&catalog, true),
+        "the project's step is next"
+    );
+    page.edit(&catalog, active, |definition| definition.stop_views.clear());
+    let first = page.definition(&catalog, active).unwrap().clone();
+    page.edit(&catalog, active, |definition| {
+        definition.executable_view_policy.reverse();
+        definition
+            .executable_view_policy
+            .push("extracted".to_owned());
+    });
+    let second = page.definition(&catalog, active).unwrap().clone();
+    page.edit(&catalog, active, |_| {});
+
+    page.step(&catalog, true);
+    assert_eq!(page.definition(&catalog, active), Some(&first));
+    page.step(&catalog, true);
+    assert_eq!(page.definition(&catalog, active), Some(&committed));
+    assert!(!page.is_dirty(&catalog));
+    assert!(
+        !page.takes_step(&catalog, true),
+        "the project's step is next"
+    );
+    assert!(page.takes_step(&catalog, false));
+    page.step(&catalog, false);
+    page.step(&catalog, false);
+    assert_eq!(page.definition(&catalog, active), Some(&second));
+    assert!(
+        page.takes_step(&catalog, false) && !page.can_step(&catalog, false),
+        "a Redo with nothing left does not step the project past the edits"
+    );
+
+    page.step(&catalog, true);
+    page.edit(&catalog, active, |definition| {
+        definition.executable_view_policy.push("layout".to_owned());
+    });
+    assert!(!page.can_step(&catalog, false), "a new edit ends Redo");
+    page.revert();
+    assert!(!page.can_step(&catalog, true) && !page.can_step(&catalog, false));
+}
+
 #[test]
 fn another_selection_waits_while_edits_are_not_applied() {
     let (catalog, active) = catalog_with_active();

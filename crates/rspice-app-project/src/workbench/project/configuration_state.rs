@@ -62,6 +62,17 @@ pub struct ConfigurationDraft {
     pub(crate) definition: ConfigurationSetDefinition,
 }
 
+/// The steps of Undo and Redo among the edits not applied: the whole
+/// definition before each edit, newest last. They are of one configuration at
+/// one revision, and mean nothing to another.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DraftSteps {
+    id: ConfigurationSetId,
+    base_revision: u64,
+    undo: Vec<ConfigurationSetDefinition>,
+    redo: Vec<ConfigurationSetDefinition>,
+}
+
 /// Text typed into one of the page's fields and not committed yet. A field
 /// commits on Enter or when it loses focus, so typing never re-resolves the
 /// design.
@@ -126,6 +137,8 @@ pub struct ConfigurationPageState {
     /// a project opens on the configuration it netlists with.
     selection: Option<ConfigurationSelection>,
     draft: Option<ConfigurationDraft>,
+    /// The steps that made the draft, and those Undo took back.
+    steps: Option<DraftSteps>,
     /// Why the last apply, activation or deletion was refused. It stays on
     /// the page until the next transaction or a new selection.
     pub refusal: Option<String>,
@@ -191,6 +204,13 @@ impl ConfigurationPageState {
             .is_some_and(|draft| selection != ConfigurationSelection::Configuration(draft.id))
         {
             self.set_draft(None);
+        }
+        if self
+            .steps
+            .as_ref()
+            .is_some_and(|steps| selection != ConfigurationSelection::Configuration(steps.id))
+        {
+            self.steps = None;
         }
         self.selection = Some(selection);
         self.pending_selection = None;
@@ -262,15 +282,49 @@ impl ConfigurationPageState {
         let Some(committed) = catalog.find(id) else {
             return false;
         };
-        let mut definition = match &self.draft {
-            Some(draft) if draft.id == id => draft.definition.clone(),
-            _ => committed.definition().clone(),
-        };
+        let before = match &self.draft {
+            Some(draft) if draft.id == id => &draft.definition,
+            _ => committed.definition(),
+        }
+        .clone();
+        let mut definition = before.clone();
         edit(&mut definition);
         if let Err(error) = check_definition(&definition) {
             self.refusal = Some(plain_refusal(&error));
             return false;
         }
+        self.refusal = None;
+        if definition == before {
+            return true;
+        }
+        self.hold(committed, definition);
+        let base_revision = self
+            .draft
+            .as_ref()
+            .map_or(committed.revision(), |draft| draft.base_revision);
+        let steps = self
+            .steps
+            .take()
+            .filter(|steps| steps.id == id && steps.base_revision == base_revision);
+        let mut undo = steps.map(|steps| steps.undo).unwrap_or_default();
+        undo.push(before);
+        self.steps = Some(DraftSteps {
+            id,
+            base_revision,
+            undo,
+            redo: Vec::new(),
+        });
+        true
+    }
+
+    /// Hold `definition` as the edits to `committed`, or none where it is
+    /// what the project holds.
+    fn hold(
+        &mut self,
+        committed: &rspice_design::configuration_set::ConfigurationSet,
+        definition: ConfigurationSetDefinition,
+    ) {
+        let id = committed.id();
         let (base_revision, base) = match &self.draft {
             Some(draft) if draft.id == id => (draft.base_revision, draft.base.clone()),
             _ => (committed.revision(), committed.definition().clone()),
@@ -283,8 +337,61 @@ impl ConfigurationPageState {
                 definition,
             }),
         );
-        self.refusal = None;
-        true
+    }
+
+    /// The steps among the edits to the configuration in front, where they
+    /// are of what the project holds of it now.
+    fn steps(&self, catalog: &ConfigurationSetCatalog) -> Option<&DraftSteps> {
+        self.steps.as_ref().filter(|steps| {
+            self.selection(catalog) == ConfigurationSelection::Configuration(steps.id)
+                && catalog.find(steps.id).is_some_and(|committed| {
+                    let from = self
+                        .draft
+                        .as_ref()
+                        .map_or(committed.revision(), |draft| draft.base_revision);
+                    from == steps.base_revision
+                })
+        })
+    }
+
+    /// Whether Undo (`undo`) or Redo is this page's to answer: it has such a
+    /// step among its edits, or edits not applied, which no step of the
+    /// project may be taken past.
+    pub(crate) fn takes_step(&self, catalog: &ConfigurationSetCatalog, undo: bool) -> bool {
+        self.is_dirty(catalog) || self.can_step(catalog, undo)
+    }
+
+    /// Whether there is an edit for Undo (`undo`) or Redo to step.
+    pub(crate) fn can_step(&self, catalog: &ConfigurationSetCatalog, undo: bool) -> bool {
+        self.steps(catalog).is_some_and(|steps| {
+            let taken = if undo { &steps.undo } else { &steps.redo };
+            !taken.is_empty()
+        })
+    }
+
+    /// Take back the last edit not applied (`undo`), or put back the last one
+    /// taken back.
+    pub(crate) fn step(&mut self, catalog: &ConfigurationSetCatalog, undo: bool) {
+        if !self.can_step(catalog, undo) {
+            return;
+        }
+        let Some(mut steps) = self.steps.take() else {
+            return;
+        };
+        let (from, to) = if undo {
+            (&mut steps.undo, &mut steps.redo)
+        } else {
+            (&mut steps.redo, &mut steps.undo)
+        };
+        if let Some(committed) = catalog.find(steps.id)
+            && let Some(definition) = from.pop()
+            && let Some(current) = self.definition(catalog, steps.id)
+        {
+            to.push(current.clone());
+            self.hold(committed, definition);
+            self.refusal = None;
+        }
+        self.steps = Some(steps);
     }
 
     /// The configuration `id` was renamed to `name` at `revision` by a
@@ -296,6 +403,12 @@ impl ConfigurationPageState {
             draft.base.name = name.to_owned();
             draft.base_revision = revision;
             self.draft_revision += 1;
+        }
+        if let Some(steps) = self.steps.as_mut().filter(|steps| steps.id == id) {
+            steps.base_revision = revision;
+            for definition in steps.undo.iter_mut().chain(&mut steps.redo) {
+                definition.name = name.to_owned();
+            }
         }
     }
 
@@ -325,6 +438,28 @@ impl ConfigurationPageState {
         };
         let id = draft.id;
         let base = current.clone();
+        // The steps follow as the edits do; where one cannot, none is kept.
+        let carried = |definitions: &[ConfigurationSetDefinition]| {
+            definitions
+                .iter()
+                .map(|definition| {
+                    carried_over(&draft.base, definition, current)
+                        .filter(|definition| check_definition(definition).is_ok())
+                })
+                .collect::<Option<Vec<_>>>()
+        };
+        self.steps = self
+            .steps
+            .as_ref()
+            .filter(|steps| steps.id == id && steps.base_revision == draft.base_revision)
+            .and_then(|steps| {
+                Some(DraftSteps {
+                    id,
+                    base_revision: revision,
+                    undo: carried(&steps.undo)?,
+                    redo: carried(&steps.redo)?,
+                })
+            });
         self.set_draft((definition != base).then_some(ConfigurationDraft {
             id,
             base_revision: revision,
@@ -359,6 +494,7 @@ impl ConfigurationPageState {
 
     /// Drop the edits; the page shows what the project holds again.
     pub(crate) fn revert(&mut self) {
+        self.steps = None;
         self.set_draft(None);
         self.refusal = None;
     }

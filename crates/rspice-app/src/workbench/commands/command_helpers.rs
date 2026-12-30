@@ -13,6 +13,7 @@ use rspice_app_design::workbench::design::commands::DesignCommand;
 use rspice_app_models::workbench::models::ModelsFeature;
 use rspice_app_project::workbench::app::dialogs::project::configuration_dialogs::Leaving;
 use rspice_app_project::workbench::app::dialogs::project::new_project::NewProjectDialogState;
+use rspice_app_project::workbench::project::ProjectFeature;
 use rspice_app_project::workbench::project::commands::{ProjectRequest, ReservedLibraryRevision};
 use rspice_app_project::workbench::project::workspace_state::ProjectPage;
 use rspice_app_state::diagnostics::{LogSeverity, LogSource};
@@ -90,7 +91,7 @@ pub(crate) fn workbench_menu_label(
 /// setup step taken first is [`setup_step_name`]'s to name.
 fn drawing_step_name(app: &RSpiceApp, undo: bool) -> Option<&str> {
     let state = &app.state;
-    if text_step_comes_first(app, undo)
+    if page_step_comes_first(app, undo)
         || project_step_comes_first(&state.model, &state.design.symbol, direction(undo))
         || setup_step_comes_first(
             &state.model,
@@ -129,7 +130,7 @@ fn drawing_step_name(app: &RSpiceApp, undo: bool) -> Option<&str> {
 fn setup_step_name(app: &RSpiceApp, undo: bool) -> Option<&str> {
     let state = &app.state;
     let model = &state.model;
-    if text_step_comes_first(app, undo)
+    if page_step_comes_first(app, undo)
         || !setup_step_comes_first(
             model,
             &state.design.symbol,
@@ -147,12 +148,16 @@ fn setup_step_name(app: &RSpiceApp, undo: bool) -> Option<&str> {
     page.map(str::trim).filter(|page| !page.is_empty())
 }
 
-/// Whether Undo (`undo`) or Redo takes a step of text ahead of the design's
-/// histories: the netlist page's, in front with one to take, the source
-/// editor's, or the model's being edited.
-fn text_step_comes_first(app: &RSpiceApp, undo: bool) -> bool {
+/// Whether Undo (`undo`) or Redo takes a step of the page in front ahead of
+/// the design's histories: the netlist page's text, in front with one to
+/// take, the source editor's, the model's being edited, or an edit to a
+/// configuration not applied yet.
+fn page_step_comes_first(app: &RSpiceApp, undo: bool) -> bool {
     let state = &app.state;
-    if app.command_key_taken_by::<ModelsFeature>(ids::UNDO) {
+    let key = if undo { ids::UNDO } else { ids::REDO };
+    if app.command_key_taken_by::<ModelsFeature>(key)
+        || app.command_key_taken_by::<ProjectFeature>(key)
+    {
         return true;
     }
     let netlist = netlist_page_is_visible(state)

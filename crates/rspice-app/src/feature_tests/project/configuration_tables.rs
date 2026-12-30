@@ -344,7 +344,24 @@ fn copy_paste_and_remove_act_on_the_selected_rows() {
 
     let output = settle(&ctx, &mut app, Vec::new());
     select(&ctx, &mut app, row_at(&output, "Instance: X2,"));
+    let kept = shown(&app);
     settle(&ctx, &mut app, vec![key(Key::Delete, Modifiers::NONE)]);
+    assert!(instance_binding(&shown(&app), "/X2").is_none());
+
+    // The deletion alone comes back, from the keyboard: the paste made
+    // before it, not applied either, stays taken away.
+    let released = Event::Key {
+        key: Key::Z,
+        physical_key: None,
+        pressed: false,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    };
+    let undo = key(Key::Z, Modifiers::COMMAND);
+    settle(&ctx, &mut app, vec![undo, released.clone()]);
+    assert_eq!(shown(&app), kept);
+    let redo = key(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT);
+    settle(&ctx, &mut app, vec![redo, released]);
     assert!(instance_binding(&shown(&app), "/X2").is_none());
 }
 
