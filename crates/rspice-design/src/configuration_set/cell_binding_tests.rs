@@ -339,11 +339,30 @@ fn library_and_cell_renames_carry_the_cell_bindings() {
     );
     assert_eq!(configuration.cell_bindings()[0].library, "analog");
 
-    // A view rename leaves the views a binding lists as authored.
+    // A view rename goes to the bindings that search that cell's views, and
+    // to an instance binding of it only where the design says it is one.
+    let views = |catalog: &ConfigurationSetCatalog| {
+        let definition = catalog.find(id).unwrap().definition().clone();
+        let bindings = definition.cell_bindings.into_iter();
+        bindings
+            .map(|binding| (binding.cell, binding.executable_views))
+            .collect::<Vec<_>>()
+    };
+    let before = views(&catalog);
     assert_eq!(
-        catalog.rename_view_roots("mixed", "sar_adc", "spice", "spice_tt"),
-        Ok(0)
+        catalog.rename_view_roots("mixed", "sar_adc", "spice", "spice_tt", |_, _| false),
+        Ok(1)
     );
+    for ((cell, was), (_, is)) in before.into_iter().zip(views(&catalog)) {
+        let renamed = was
+            .iter()
+            .map(|view| match (cell.as_str(), view.as_str()) {
+                ("sar_adc", "spice") => "spice_tt".to_owned(),
+                _ => view.clone(),
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(is, renamed, "{cell}");
+    }
     catalog.validate().expect("renamed catalog validates");
 }
 

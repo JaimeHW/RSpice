@@ -437,9 +437,80 @@ impl Model {
         ))
     }
 
-    /// Rename one view of one cell and remap the buffer, open references, and
-    /// every instance binding that selected exactly that view. Returns the
-    /// number of instance bindings remapped.
+    /// The names of the configurations with a binding that names `library`,
+    /// its `cell`, or that cell's `view`, in the order the project lists
+    /// them: what a deletion leaves naming something that is gone. It may
+    /// resolve the design, so it is asked once, as a review opens.
+    pub fn configurations_binding(
+        &self,
+        library: &str,
+        cell: Option<&str>,
+        view: Option<&str>,
+    ) -> Vec<String> {
+        let catalog = &self.workspace.content.configuration_sets;
+        let mut bound = catalog
+            .bindings_in_scope(library, cell, view)
+            .map(rspice_design::configuration_set::ConfigurationSet::id)
+            .collect::<std::collections::HashSet<_>>();
+        if let (Some(cell), Some(view)) = (cell, view) {
+            let of = CellViewRef::new(library, cell, view);
+            match self.workspace.instance_bindings_of_view(
+                &self.library_manager,
+                &self.schematic,
+                &of,
+            ) {
+                Ok(found) => bound.extend(found.into_iter().map(|(id, ..)| id)),
+                Err(error) => log::warn!("the bindings of {of:?} were not read: {error}"),
+            }
+        }
+        catalog
+            .configurations()
+            .iter()
+            .filter(|configuration| bound.contains(&configuration.id()))
+            .map(|configuration| configuration.name().to_owned())
+            .collect()
+    }
+
+    /// The names of the configurations that still name `view` once it is
+    /// renamed in `library`/`cell`: in the view list they search for every
+    /// cell, or in a pattern that binds instances of other cells too.
+    pub fn configurations_keeping_view_name(
+        &self,
+        library: &str,
+        cell: &str,
+        view: &str,
+    ) -> Vec<String> {
+        let catalog = &self.workspace.content.configuration_sets;
+        let shared = self
+            .workspace
+            .instance_bindings_of_view(
+                &self.library_manager,
+                &self.schematic,
+                &CellViewRef::new(library, cell, view),
+            )
+            .unwrap_or_default();
+        let listed = catalog
+            .view_lists_naming(view)
+            .map(rspice_design::configuration_set::ConfigurationSet::id)
+            .chain(
+                shared
+                    .iter()
+                    .filter(|(.., alone)| !alone)
+                    .map(|(id, ..)| *id),
+            )
+            .collect::<std::collections::HashSet<_>>();
+        catalog
+            .configurations()
+            .iter()
+            .filter(|configuration| listed.contains(&configuration.id()))
+            .map(|configuration| configuration.name().to_owned())
+            .collect()
+    }
+
+    /// Rename one view of one cell and remap the buffer, open references, the
+    /// configuration bindings that search that cell for it, and every
+    /// instance binding that selected exactly that view. Returns the number
+    /// of instance bindings remapped.
     pub fn rename_view(
         &mut self,
         library: &str,
@@ -477,9 +548,18 @@ impl Model {
                 "View '{new_name}' conflicts with an existing view in cell '{library}/{cell}' whose name differs only in case or normalization"
             ));
         }
+        let instance_bindings = self.workspace.instance_bindings_of_view(
+            &self.library_manager,
+            &self.schematic,
+            &CellViewRef::new(library, cell, view),
+        )?;
         let mut candidate_configurations = self.workspace.content.configuration_sets.clone();
         let renamed_configuration_roots = candidate_configurations
-            .rename_view_roots(library, cell, view, new_name)
+            .rename_view_roots(library, cell, view, new_name, |configuration, path| {
+                instance_bindings
+                    .iter()
+                    .any(|(id, bound, alone)| *id == configuration && bound == path && *alone)
+            })
             .map_err(|error| {
                 format!("Could not move the view's configuration-set roots: {error}")
             })?;

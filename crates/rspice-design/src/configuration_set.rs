@@ -68,6 +68,48 @@ pub struct ConfigurationCellBinding {
     pub target: Option<BindingTarget>,
 }
 
+impl ConfigurationCellBinding {
+    /// Whether the cell this binding runs, whose views it searches, is
+    /// `library`/`cell`.
+    pub fn runs(&self, library: &str, cell: &str) -> bool {
+        match &self.target {
+            Some(target) => target.names(library, cell),
+            None => {
+                self.library.eq_ignore_ascii_case(library) && self.cell.eq_ignore_ascii_case(cell)
+            }
+        }
+    }
+}
+
+/// Whether a binding's view list or its stop names `view`.
+pub fn names_view(views: &[String], stop: &Option<String>, view: &str) -> bool {
+    views
+        .iter()
+        .chain(stop)
+        .any(|named| named.eq_ignore_ascii_case(view))
+}
+
+/// Have a binding's view list and its stop name `to` where they named `from`,
+/// once each. Returns whether either did.
+fn rename_view_in(
+    views: &mut Vec<String>,
+    stop: &mut Option<String>,
+    from: &str,
+    to: &str,
+) -> bool {
+    if !names_view(views, stop, from) {
+        return false;
+    }
+    for named in views.iter_mut().chain(stop.as_mut()) {
+        if named.eq_ignore_ascii_case(from) {
+            to.clone_into(named);
+        }
+    }
+    let mut seen = HashSet::new();
+    views.retain(|named| seen.insert(named.to_ascii_lowercase()));
+    true
+}
+
 /// Another cell a binding puts in the place of the one the design places,
 /// from any library the project reaches: a behavioural model for a
 /// transistor-level block, or the same cell from another library.
@@ -466,7 +508,7 @@ impl ConfigurationSetCatalog {
         old_cell: &str,
         new_cell: &str,
     ) -> Result<usize, ConfigurationSetError> {
-        self.remap_definitions(|definition| {
+        self.remap_definitions(|_, definition| {
             let root = &mut definition.root;
             let mut changed = false;
             if root.library.eq_ignore_ascii_case(library)
@@ -499,7 +541,7 @@ impl ConfigurationSetCatalog {
         (from_library, from_cell): (&str, &str),
         (to_library, to_cell): (&str, &str),
     ) -> Result<usize, ConfigurationSetError> {
-        self.remap_definitions(|definition| {
+        self.remap_definitions(|_, definition| {
             let names_cell = |library: &str, cell: &str| {
                 library.eq_ignore_ascii_case(from_library) && cell.eq_ignore_ascii_case(from_cell)
             };
@@ -537,7 +579,7 @@ impl ConfigurationSetCatalog {
         from_library: &str,
         to_library: &str,
     ) -> Result<usize, ConfigurationSetError> {
-        self.remap_definitions(|definition| {
+        self.remap_definitions(|_, definition| {
             let root = &mut definition.root;
             let mut changed = false;
             if root.library.eq_ignore_ascii_case(from_library) {
@@ -558,25 +600,101 @@ impl ConfigurationSetCatalog {
         })
     }
 
-    /// Remap configuration roots as part of a view rename inside one cell.
-    /// A cell binding names views the way the global view list does, so a
-    /// view rename leaves it as authored.
+    /// Remap configuration roots, and the bindings that search the views of
+    /// the cell, as part of a view rename inside that cell.
+    ///
+    /// A binding that names no cell to run searches the views of the cell its
+    /// instances place, which the design says and a configuration does not:
+    /// `runs_cell` answers for the instance binding written as the path it is
+    /// given. The global view list is searched for every cell, so it is left
+    /// as authored; [`Self::view_lists_naming`] lists who still names a view.
     pub fn rename_view_roots(
         &mut self,
         library: &str,
         cell: &str,
         from_view: &str,
         to_view: &str,
+        runs_cell: impl Fn(ConfigurationSetId, &str) -> bool,
     ) -> Result<usize, ConfigurationSetError> {
-        self.remap_definitions(|definition| {
+        self.remap_definitions(|id, definition| {
             let root = &mut definition.root;
-            let selected = root.library.eq_ignore_ascii_case(library)
+            let mut changed = root.library.eq_ignore_ascii_case(library)
                 && root.cell.eq_ignore_ascii_case(cell)
                 && root.view.eq_ignore_ascii_case(from_view);
-            if selected {
+            if changed {
                 root.view = to_view.to_owned();
             }
-            selected
+            for binding in &mut definition.overrides {
+                let runs = match &binding.target {
+                    Some(target) => target.names(library, cell),
+                    None => runs_cell(id, &binding.instance_path),
+                };
+                if runs {
+                    changed |= rename_view_in(
+                        &mut binding.executable_views,
+                        &mut binding.stop_view,
+                        from_view,
+                        to_view,
+                    );
+                }
+            }
+            for binding in &mut definition.cell_bindings {
+                if binding.runs(library, cell) {
+                    changed |= rename_view_in(
+                        &mut binding.executable_views,
+                        &mut binding.stop_view,
+                        from_view,
+                        to_view,
+                    );
+                }
+            }
+            changed
+        })
+    }
+
+    /// The configurations whose global view list or stop list names `view`.
+    pub fn view_lists_naming(&self, view: &str) -> impl Iterator<Item = &ConfigurationSet> {
+        self.configurations.iter().filter(move |configuration| {
+            let definition = configuration.definition();
+            definition
+                .executable_view_policy
+                .iter()
+                .chain(&definition.stop_views)
+                .any(|named| named.eq_ignore_ascii_case(view))
+        })
+    }
+
+    /// The configurations with a binding that names `library`, or its `cell`,
+    /// or that cell's `view`: as the cell whose instances it binds or as the
+    /// cell it runs in their place. A binding that names no cell of its own
+    /// is the design's to tell (see [`Self::rename_view_roots`]).
+    pub fn bindings_in_scope(
+        &self,
+        library: &str,
+        cell: Option<&str>,
+        view: Option<&str>,
+    ) -> impl Iterator<Item = &ConfigurationSet> {
+        let names = move |named_library: &str, named_cell: &str| {
+            named_library.eq_ignore_ascii_case(library)
+                && cell.is_none_or(|cell| named_cell.eq_ignore_ascii_case(cell))
+        };
+        let names_view = move |views: &[String], stop: &Option<String>| {
+            view.is_none_or(|view| names_view(views, stop, view))
+        };
+        self.configurations.iter().filter(move |configuration| {
+            let definition = configuration.definition();
+            let runs = |target: &Option<BindingTarget>| {
+                target
+                    .as_ref()
+                    .is_some_and(|target| names(&target.library, &target.cell))
+            };
+            definition.overrides.iter().any(|binding| {
+                runs(&binding.target) && names_view(&binding.executable_views, &binding.stop_view)
+            }) || definition.cell_bindings.iter().any(|binding| {
+                let placed = names(&binding.library, &binding.cell);
+                (runs(&binding.target) || placed && (view.is_none() || binding.target.is_none()))
+                    && names_view(&binding.executable_views, &binding.stop_view)
+            })
         })
     }
 
@@ -642,13 +760,13 @@ impl ConfigurationSetCatalog {
     /// only once the complete candidate validates.
     fn remap_definitions(
         &mut self,
-        rewrite: impl Fn(&mut ConfigurationSetDefinition) -> bool,
+        rewrite: impl Fn(ConfigurationSetId, &mut ConfigurationSetDefinition) -> bool,
     ) -> Result<usize, ConfigurationSetError> {
         self.validate()?;
         let mut candidate = self.clone();
         let mut changed = 0usize;
         for configuration in &mut candidate.configurations {
-            if !rewrite(&mut configuration.definition) {
+            if !rewrite(configuration.id, &mut configuration.definition) {
                 continue;
             }
             configuration.revision = configuration
@@ -2065,12 +2183,12 @@ mod tests {
         assert_eq!(catalog.find(id).expect("renamed").revision(), 2);
 
         assert_eq!(
-            catalog.rename_view_roots("shared", "top_tb", "schematic", "reviewed"),
+            catalog.rename_view_roots("shared", "top_tb", "schematic", "reviewed", |_, _| false),
             Ok(0),
             "a view rename in another view leaves the root alone"
         );
         assert_eq!(
-            catalog.rename_view_roots("SHARED", "TOP_TB", "TESTBENCH", "reviewed"),
+            catalog.rename_view_roots("SHARED", "TOP_TB", "TESTBENCH", "reviewed", |_, _| false),
             Ok(1)
         );
         let renamed = catalog.find(id).expect("renamed");

@@ -2,7 +2,7 @@
 
 use super::ProjectWorkspace;
 use crate::ProjectLibraries;
-use rspice_design::configuration_set::{ConfigurationSet, ConfigurationSetId};
+use rspice_design::configuration_set::{ConfigurationSet, ConfigurationSetId, names_view};
 use rspice_design::hierarchy::{
     self, HierarchyContext, HierarchyDocuments, HierarchyResolution, HierarchySchematic,
     HierarchySourceFiles,
@@ -10,6 +10,7 @@ use rspice_design::hierarchy::{
 use rspice_design::projection::{ProjectionSources, SchematicSource};
 use rspice_design::schematic::owned::Schematic;
 use rspice_design_model::cell_view::CellViewRef;
+use rspice_vocabulary::hierarchy_path::InstancePathPattern;
 use std::collections::BTreeMap;
 
 /// Borrowed project authority plus host metadata for one hierarchy operation.
@@ -51,6 +52,49 @@ impl<S: ProjectionSources, F: HierarchySourceFiles> ProjectHierarchy<'_, S, F> {
             return Err("The hierarchy configuration belongs to a different root.".to_owned());
         }
         Ok(self.with_authority(root.clone(), configuration))
+    }
+
+    /// The instance and pattern bindings of `configuration` that name the
+    /// view `view` and no cell to run, where an instance they bind places
+    /// `library`/`cell`: each path as it is written, and whether every
+    /// instance it binds places that cell. The hierarchy is resolved only
+    /// where such a binding names the view.
+    pub fn instance_bindings_of_view(
+        &self,
+        configuration: &ConfigurationSet,
+        (library, cell, view): (&str, &str, &str),
+    ) -> Result<Vec<(String, bool)>, String> {
+        let bindings = configuration
+            .definition()
+            .overrides
+            .iter()
+            .filter(|binding| {
+                binding.target.is_none()
+                    && names_view(&binding.executable_views, &binding.stop_view, view)
+            })
+            .collect::<Vec<_>>();
+        if bindings.is_empty() {
+            return Ok(Vec::new());
+        }
+        let resolution =
+            self.resolve_for_reference(configuration.root(), Some(configuration.id()))?;
+        let mut found = Vec::new();
+        for binding in bindings {
+            let pattern = InstancePathPattern::parse(&binding.instance_path)
+                .map_err(|error| error.to_string())?;
+            let (mut this, mut other) = (false, false);
+            for row in &resolution.bindings {
+                let placed = row.placed.as_ref().unwrap_or(&row.reference);
+                let same = placed.library.eq_ignore_ascii_case(library)
+                    && placed.cell.eq_ignore_ascii_case(cell);
+                let known = if same { &mut this } else { &mut other };
+                *known = *known || row.occurrences.iter().any(|path| pattern.matches(&path));
+            }
+            if this {
+                found.push((binding.instance_path.clone(), !other));
+            }
+        }
+        Ok(found)
     }
 
     fn with_authority(

@@ -122,6 +122,32 @@ impl ProjectWorkspace {
             .resolve_for_reference(root, None)
     }
 
+    /// The instance and pattern bindings of each configuration that search
+    /// the views of the cell `of` for the one it names, with whether each
+    /// searches that cell alone. The live editor buffer is projected over its
+    /// persisted copy.
+    pub fn instance_bindings_of_view<'a>(
+        &'a self,
+        libraries: &'a LibraryManager,
+        active_schematic: &'a SchematicState,
+        of: &CellViewRef,
+    ) -> Result<Vec<(crate::state::ConfigurationSetId, String, bool)>, String> {
+        let hierarchy = self.project_hierarchy(
+            libraries,
+            Some((&self.content.active_view, active_schematic.editor_ref())),
+        );
+        let mut found = Vec::new();
+        for configuration in self.content.configuration_sets.configurations() {
+            found.extend(
+                hierarchy
+                    .instance_bindings_of_view(configuration, (&of.library, &of.cell, &of.view))?
+                    .into_iter()
+                    .map(|(path, alone)| (configuration.id(), path, alone)),
+            );
+        }
+        Ok(found)
+    }
+
     /// Materialize the exact multi-sheet, active-variant, and annotation
     /// projection consumed by DRC and netlisting. Authored canvas coordinates
     /// stay local to each sheet; the execution clone namespaces them by sheet

@@ -751,3 +751,56 @@ fn rename_view_moves_the_buffer_source_and_view_exact_bindings() {
         .expect_err("a case-folded duplicate is the same view identity");
     assert!(error.contains("conflicts with an existing view"), "{error}");
 }
+
+/// A configuration that runs a view of the renamed cell for one instance runs
+/// it under its new name; the view list every cell is searched by keeps the
+/// name, and says which configuration it is in.
+#[test]
+fn renaming_a_view_is_followed_by_the_configurations_that_run_it() {
+    let mut state = state_with_populated_user_library();
+    let instance = state.model.schematic.document().components[0].name.clone();
+    let mut catalog = (*state.model.workspace.content.configuration_sets).clone();
+    let configuration = &catalog.configurations()[0];
+    let (id, revision) = (configuration.id(), configuration.revision());
+    let mut definition = configuration.definition().clone();
+    let name = definition.name.clone();
+    definition
+        .overrides
+        .push(rspice_app_state::state::ConfigurationSetOverride {
+            instance_path: format!("/{instance}"),
+            executable_views: vec!["behavior".to_owned()],
+            stop_view: None,
+            eligible_platforms: vec![rspice_app_state::state::ConfigurationPlatform::Desktop],
+            target: None,
+        });
+    catalog.update(id, revision, definition).unwrap();
+    let content = &mut state.model.workspace.content;
+    content.replace_configuration_sets(catalog).unwrap();
+
+    let model = &state.model;
+    assert_eq!(
+        model.configurations_binding("user", Some("amp"), Some("behavior")),
+        [name.clone()]
+    );
+    assert!(
+        model
+            .configurations_binding("user", Some("top"), None)
+            .is_empty()
+    );
+    assert!(
+        model
+            .configurations_keeping_view_name("user", "amp", "behavior")
+            .is_empty()
+    );
+    assert_eq!(
+        model.configurations_keeping_view_name("user", "amp", "schematic"),
+        [name]
+    );
+
+    state
+        .rename_view("user", "amp", "behavior", "model")
+        .expect("a writable view renames");
+    let sets = &state.model.workspace.content.configuration_sets;
+    let bound = &sets.find(id).unwrap().definition().overrides[0];
+    assert_eq!(bound.executable_views, ["model"]);
+}
