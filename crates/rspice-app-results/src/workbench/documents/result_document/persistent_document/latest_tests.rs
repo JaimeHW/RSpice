@@ -121,7 +121,7 @@ fn save(
     let tracking =
         ResultDocumentTracking::for_plan(ResultDocumentTrackingMode::Latest, test.plan_id);
     let saved = VisualizationDocument::new_working_view(source, reference, tracking, panes)
-        .and_then(|view| view.saved_copy(&titles.join(" and ")))
+        .and_then(|view| view.saved_copy(titles.join(" and ")))
         .expect("the document is made");
     state
         .model

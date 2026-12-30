@@ -80,7 +80,9 @@ impl ErrorTally {
         }
         self.maximum_relative_error = self.maximum_relative_error.max(relative_error);
         self.largest_magnitude = self.largest_magnitude.max(scale);
-        let failed = !(absolute_error <= tolerance.allowed(baseline));
+        // An error that is not a number is within no tolerance.
+        let within = absolute_error <= tolerance.allowed(baseline);
+        let failed = !within;
         self.rows += 1;
         self.failed_rows += usize::from(failed);
         failed

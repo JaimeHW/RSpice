@@ -660,6 +660,6 @@ pub(super) fn missing_kinds(rows: &[ReferenceRow], signal: &Signal) -> Vec<(Stri
             None => kinds.push((why.clone(), 1)),
         }
     }
-    kinds.sort_by(|left, right| right.1.cmp(&left.1));
+    kinds.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
     kinds
 }

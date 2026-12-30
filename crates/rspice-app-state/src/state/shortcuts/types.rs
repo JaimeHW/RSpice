@@ -147,7 +147,7 @@ impl ShortcutStroke {
     #[must_use]
     pub fn reaches(self, platform: CommandPlatform) -> bool {
         if !platform.is_mac() {
-            return !self.control && !(platform.is_browser() && self.is_kept_by_browsers());
+            return !(self.control || platform.is_browser() && self.is_kept_by_browsers());
         }
         !(self.is_kept_by_macos() || platform.is_browser() && self.is_kept_by_mac_browsers())
     }

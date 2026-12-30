@@ -70,7 +70,8 @@ fn every_page_says_that_its_run_is_out_of_date() {
         }
     }
 
-    let pages: [(VerificationPage, fn(&mut Model)); 5] = [
+    type Seed = fn(&mut Model);
+    let pages: [(VerificationPage, Seed); 5] = [
         (VerificationPage::Specifications, seed_corner),
         (VerificationPage::Corners, seed_corner),
         (VerificationPage::MonteCarlo, seed_monte_carlo),

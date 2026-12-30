@@ -1470,7 +1470,7 @@ fn on_a_mac_backspace_deletes_and_first_takes_back_a_point_of_the_wire() {
             .session
             .editor
             .wire_drawing;
-        drawing.active.then(|| drawing.points.len())
+        drawing.active.then_some(drawing.points.len())
     };
     click(&mut fixture, 300.0);
     click(&mut fixture, 400.0);

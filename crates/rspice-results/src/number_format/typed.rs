@@ -407,8 +407,10 @@ mod tests {
 
     #[test]
     fn a_frequency_is_read_in_the_unit_it_is_shown_in() {
-        let mut policy = QuantityPresentationPolicy::default();
-        policy.frequency_display = FrequencyDisplay::RadiansPerSecond;
+        let policy = QuantityPresentationPolicy {
+            frequency_display: FrequencyDisplay::RadiansPerSecond,
+            ..Default::default()
+        };
         let field = FieldUnit::shown("Hz", policy);
         let hertz = 7.0e3 / std::f64::consts::TAU;
         assert_eq!(field.print(hertz), "7 krad/s");

@@ -255,7 +255,7 @@ fn a_noise_over_the_temperature_follows_the_thermal_noise_of_its_divider() {
         .find(|analysis| analysis.analysis_type == AnalysisType::Noise)
         .unwrap_or_else(|| panic!("a noise result in {:?}", run.analyses));
     assert_eq!(
-        swept_over(&noise),
+        swept_over(noise),
         ("Temperature".to_owned(), "°C".to_owned())
     );
     assert!(noise.noise_summary.is_none(), "one frequency has no band");

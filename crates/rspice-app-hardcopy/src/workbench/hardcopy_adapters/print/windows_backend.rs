@@ -976,13 +976,13 @@ fn suggestion_from_devmode(
     };
     PrinterDriverSettingsSuggestion {
         paper_platform_id: (mode.dmFields & DM_PAPERSIZE != 0).then_some(common.dmPaperSize),
-        orientation: (mode.dmFields & DM_ORIENTATION != 0).then(|| {
+        orientation: (mode.dmFields & DM_ORIENTATION != 0).then_some(
             if common.dmOrientation == DMORIENT_LANDSCAPE as i16 {
                 ResolvedOrientation::Landscape
             } else {
                 ResolvedOrientation::Portrait
-            }
-        }),
+            },
+        ),
         media_source,
         resolution_dpi,
         duplex,

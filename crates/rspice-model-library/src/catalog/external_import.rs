@@ -121,7 +121,7 @@ impl ModelCatalog {
             .libraries()
             .find(|library| library.root_path.as_deref() == Some(path))
             .cloned()
-            .unwrap_or_else(|| ModelLibrary::new(&self.free_name(path)));
+            .unwrap_or_else(|| ModelLibrary::new(self.free_name(path)));
         let lib_name = library.name.clone();
         library.root_path = Some(path.to_path_buf());
         library.source_authority = ModelSourceAuthority::External;

@@ -303,6 +303,7 @@ impl EngineBridge {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn run_ac_data_with_source_path(
         &self,
         netlist_str: &str,

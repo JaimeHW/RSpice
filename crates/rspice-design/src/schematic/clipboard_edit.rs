@@ -612,13 +612,15 @@ mod tests {
             .with_library_cell(binding)
             .with_name_value(name, "amp")
         };
-        let mut document = SchematicDocument::default();
-        document.components = vec![
-            cell(1, Some("U"), "U1"),
-            cell(2, Some("U"), "U4"),
-            cell(3, None, "IC3"),
-            cell(4, None, "X2"),
-        ];
+        let mut document = SchematicDocument {
+            components: vec![
+                cell(1, Some("U"), "U1"),
+                cell(2, Some("U"), "U4"),
+                cell(3, None, "IC3"),
+                cell(4, None, "X2"),
+            ],
+            ..Default::default()
+        };
         let copied = document.components.clone();
         let clipboard = ClipboardData::from_selection(copied, Vec::new(), Vec::new());
         let mut identity = SchematicIdentity::with_cursor(9);

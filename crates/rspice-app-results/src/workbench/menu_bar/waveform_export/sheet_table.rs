@@ -86,10 +86,8 @@ pub(super) fn shown_table(
                 return Ok(Some(SheetTable::Noise));
             }
         }
-        ResultViewer::Op => {
-            if operating_point(state, displayed)? {
-                return Ok(Some(SheetTable::OperatingPoint));
-            }
+        ResultViewer::Op if operating_point(state, displayed)? => {
+            return Ok(Some(SheetTable::OperatingPoint));
         }
         ResultViewer::Optimization | ResultViewer::Table
             if displayed
@@ -185,7 +183,9 @@ impl SheetTable {
     }
 }
 
-/// What a table is made of, taken on the frame that exports or copies it.
+/// What a table is made of, taken on the frame that exports or copies it, one
+/// at a time.
+#[allow(clippy::large_enum_variant)]
 pub(super) enum CapturedTable {
     Spectrum {
         source: String,

@@ -438,7 +438,7 @@ fn open_cell_instance(
             .any(|component| component.id == usage.component_id);
         if placed {
             rspice_app_workbench::workbench::app::reveal::placed_instance_in(
-                &mut app.state.model,
+                &app.state.model,
                 &mut app.state.workbench,
                 None,
                 usage.component_id,

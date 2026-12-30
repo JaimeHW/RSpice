@@ -63,12 +63,15 @@ pub struct FindState {
     /// The rows the Navigator shows, with what they were read from.
     shown: Option<(ObjectsRead, Arc<FoundObjects>)>,
     /// What the parts' forms call the fields of the rows drawn so far.
-    fields: Option<(Arc<FoundObjects>, HashMap<usize, Option<String>>)>,
+    fields: Option<(Arc<FoundObjects>, FieldNames)>,
     /// Whether the sheet in view draws a hit of the rows beside it.
     on_sheet: Option<(Arc<FoundObjects>, Option<SheetId>, bool)>,
     /// What stands against replacing them, with what it was read from.
     refused: Option<(RefusalRead, Option<String>)>,
 }
+
+/// What a part's form calls the field of a row, by the row.
+type FieldNames = HashMap<usize, Option<String>>;
 
 /// Every hit of a search, or why the text cannot be searched for, shared by
 /// the frames that show it.
@@ -263,7 +266,7 @@ impl FindState {
     /// The current row, the first time it is asked for since it became
     /// current: the list scrolls to it once, and the reader scrolls freely
     /// from there.
-    pub(crate) fn to_bring_into_view(&mut self, position: Option<usize>) -> Option<usize> {
+    pub(crate) fn take_into_view(&mut self, position: Option<usize>) -> Option<usize> {
         if self.in_view == self.current {
             return None;
         }

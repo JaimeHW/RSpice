@@ -372,10 +372,10 @@ pub fn show_manual_run_input_in(
     runs: &RunsState,
     run: u64,
 ) -> bool {
-    if !netlist
+    if netlist
         .manual_run_input
         .as_ref()
-        .is_some_and(|(held, _)| *held == run)
+        .is_none_or(|(held, _)| *held != run)
     {
         let Some(last) = runs.manual_run.of_run(run) else {
             return false;

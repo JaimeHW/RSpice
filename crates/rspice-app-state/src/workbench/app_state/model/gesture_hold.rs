@@ -24,13 +24,16 @@ use rspice_simulation_contract::design_configuration::{DesignConfiguration, Plan
 /// reads its own.
 #[derive(Debug, Default)]
 pub struct HeldProjection {
-    read: RefCell<Option<(HoldKey, Vec<(HeldDesign, Projected)>)>>,
+    read: RefCell<Option<(HoldKey, HeldDesigns)>>,
     asked: Option<Asked>,
 }
 
 /// Which design was read: the project's own, or the cell and configuration
 /// a test names.
 type HeldDesign = Option<(Option<CellViewRef>, DesignConfiguration)>;
+
+/// Each design read, with what it projects to.
+type HeldDesigns = Vec<(HeldDesign, Projected)>;
 
 /// Whether `held` is the design `asked` names.
 fn holds(held: &HeldDesign, asked: Option<PlanDesign<'_>>) -> bool {

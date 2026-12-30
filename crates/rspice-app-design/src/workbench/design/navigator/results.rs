@@ -102,7 +102,7 @@ pub(super) fn list(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
         scroll_to: cx
             .state
             .find_replace
-            .to_bring_into_view(current)
+            .take_into_view(current)
             .map(|row| lines.of_row(row)),
         ..VirtualRows::flat("workbench.design.navigator.results", lines.count)
     }

@@ -16,6 +16,7 @@ pub mod rename;
 
 /// The one result-document form open at a time.
 #[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::large_enum_variant)]
 pub enum ResultDocumentDialog {
     AddPane(add_pane::AddPaneDraft),
     /// Compare datasets also opens over a quick view, where its outcome is

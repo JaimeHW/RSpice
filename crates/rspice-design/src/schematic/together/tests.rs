@@ -239,6 +239,7 @@ enum ToGuest {
     },
 }
 
+#[allow(clippy::large_enum_variant)]
 enum Side {
     Host(HostedDrawing),
     Guest(GuestDrawing),

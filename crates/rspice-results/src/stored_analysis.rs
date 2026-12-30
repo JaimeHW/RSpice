@@ -156,6 +156,9 @@ impl SegmentGroup {
     }
 }
 
+/// An x axis, the waveforms that share it, and the parts of theirs that are still to be stored.
+type SharedAxis = (WaveformValues, Vec<usize>, Vec<(usize, Part)>);
+
 /// The segments that keep the series an analysis holds in memory, one per distinct x axis.
 #[derive(Debug, Default)]
 pub struct StoredAnalysis {
@@ -167,7 +170,7 @@ impl StoredAnalysis {
     /// that states its digest. An analysis that does not validate is refused, since validation
     /// never reads a stored series again.
     pub fn plan<W: AsRef<RetainedWaveform>>(analysis: &AnalysisResult<W>) -> Result<Self, String> {
-        let mut groups: Vec<(WaveformValues, Vec<usize>, Vec<(usize, Part)>)> = Vec::new();
+        let mut groups: Vec<SharedAxis> = Vec::new();
         for (index, waveform) in analysis.waveforms.iter().enumerate() {
             let waveform = waveform.as_ref();
             if !holds_memory(waveform) {

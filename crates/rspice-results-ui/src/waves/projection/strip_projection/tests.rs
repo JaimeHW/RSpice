@@ -436,9 +436,7 @@ fn a_projection_is_made_once_the_samples_it_is_made_of_are_read() {
             rows: samples.len() as u64,
             lead: WindowLead::None,
         };
-        *part = WaveformValues::stored(Arc::new(Column(samples)), window)
-            .expect("the window fits")
-            .into();
+        *part = WaveformValues::stored(Arc::new(Column(samples)), window).expect("the window fits");
     }
     let strips =
         set_projection(&model_of(&run), 0, StripProjection::GroupDelay).expect("a delay strip");

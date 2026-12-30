@@ -222,14 +222,17 @@ mod tests {
         }
     }
 
+    /// A place on the sheet, `(x, y)`.
+    type At = (i32, i32);
+
     /// Where each of `labels` letters `p2 B4` with `wires` drawn as well, less
     /// the objects from 100 on, which stand on another sheet.
     fn places(
         labels: &[NetLabel],
-        wires: &[((i32, i32), (i32, i32))],
+        wires: &[(At, At)],
         first_wire: u64,
     ) -> Vec<Option<PartnerReferencePlace>> {
-        let point = |(x, y): (i32, i32)| Point::new(x, y);
+        let point = |(x, y): At| Point::new(x, y);
         let document = SchematicDocument {
             net_labels: labels.to_vec(),
             wires: (first_wire..)

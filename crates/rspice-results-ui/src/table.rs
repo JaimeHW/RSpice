@@ -118,7 +118,7 @@ impl<'a> PointSamples<'a> {
         self.model
             .visible_signal_indices()
             .any(|index| by_x[index] != by_x[lead])
-            .then(|| match self.model.x_unit.as_str() {
+            .then_some(match self.model.x_unit.as_str() {
                 "s" => "points at other times left out",
                 "Hz" => "points at other frequencies left out",
                 _ => "points at other values left out",

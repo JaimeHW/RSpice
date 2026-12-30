@@ -572,6 +572,5 @@ fn a_comparison_runs_as_a_job_and_its_frames_read_no_sample() {
         }
         _ => panic!("the form stays open on its outcome"),
     }
-    drop(parts);
     assert_eq!(rows_compared(&host), 20_000);
 }

@@ -752,10 +752,9 @@ impl<A> SimulationRun<A> {
         if !terminal.is_terminal() {
             return Err(format!("{terminal:?} is not a terminal run lifecycle"));
         }
-        let verdicts = match self.prepared_receipt() {
-            Some(receipt) => Some(self.judge_specifications(receipt)),
-            None => None,
-        };
+        let verdicts = self
+            .prepared_receipt()
+            .map(|receipt| self.judge_specifications(receipt));
         if let Some(existing) = &self.specification_verdicts
             && Some(existing) != verdicts.as_ref()
         {

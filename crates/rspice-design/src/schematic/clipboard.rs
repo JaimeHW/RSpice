@@ -453,8 +453,10 @@ mod tests {
     #[test]
     fn a_damaged_or_newer_copy_says_why_it_cannot_be_pasted() {
         let text = |copy: &ClipboardData| copy.to_text().unwrap();
-        let mut one_point = ClipboardData::default();
-        one_point.wires = vec![Wire::segment(4, Point::new(0, 0), Point::new(20, 0))];
+        let mut one_point = ClipboardData {
+            wires: vec![Wire::segment(4, Point::new(0, 0), Point::new(20, 0))],
+            ..Default::default()
+        };
         one_point.wires[0].points.truncate(1);
         let newer = text(&ClipboardData::default()).replace("\"version\":1", "\"version\":2");
         let cut_short =

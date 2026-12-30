@@ -72,12 +72,15 @@ struct MadeResult {
     made: Result<(Content, Digest), String>,
 }
 
+/// The project as it goes out, or why it cannot.
+type MadeProject = Result<(Digest, Vec<Document>), String>;
+
 pub(super) struct HostsProject {
     id: ProjectId,
     stamp: Option<(WorkingStamp, Judged)>,
     /// When the project changed first since it was taken, and when last.
     moved: Option<(Duration, Duration)>,
-    making: Option<Work<Result<(Digest, Vec<Document>), String>>>,
+    making: Option<Work<MadeProject>>,
     /// What the project was, when it was shared last, without what goes with
     /// its sheets.
     shared: Option<Digest>,
@@ -319,7 +322,8 @@ impl HostsProject {
                 Some(Ok((digest, documents))) => {
                     // Everybody would read the project again for it, so it
                     // goes out only when it says something new.
-                    if self.shared.replace(digest) != Some(digest) {
+                    let says_more = self.shared.replace(digest) != Some(digest);
+                    if says_more {
                         self.replace_documents(session, documents);
                     }
                 }

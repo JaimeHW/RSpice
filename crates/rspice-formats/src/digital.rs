@@ -1130,7 +1130,8 @@ mod tests {
             zlib.write_all(table).unwrap();
             zlib.finish().unwrap()
         };
-        let refused = |edit: &dyn Fn(&[u8]) -> (u64, Vec<u8>)| {
+        type Edit<'a> = &'a dyn Fn(&[u8]) -> (u64, Vec<u8>);
+        let refused = |edit: Edit<'_>| {
             decode_fst(
                 &with_geometry(&written, edit),
                 ResultImportFormat::Fst,

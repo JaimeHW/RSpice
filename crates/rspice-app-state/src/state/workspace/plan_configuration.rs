@@ -72,20 +72,20 @@ impl Deref for PlanConfigurationSets<'_> {
     }
 }
 
+/// The stamp of the project's catalog, the configuration marked in it, and the
+/// view made of the two.
+type KeptView = (
+    u64,
+    Option<ConfigurationSetId>,
+    Stamped<ConfigurationSetCatalog>,
+);
+
 /// The plan's view of the catalog, kept under one stamp for as long as the
 /// project's catalog and the configuration marked in it stand, so the
 /// projections and checks keyed on it are reused rather than redone every
 /// frame.
 #[derive(Debug, Clone, Default)]
-pub(super) struct PlanConfigurationMemo(
-    RefCell<
-        Option<(
-            u64,
-            Option<ConfigurationSetId>,
-            Stamped<ConfigurationSetCatalog>,
-        )>,
-    >,
-);
+pub(super) struct PlanConfigurationMemo(RefCell<Option<KeptView>>);
 
 impl ProjectWorkspace {
     /// The catalog a plan naming `design` runs under, or why it cannot run.

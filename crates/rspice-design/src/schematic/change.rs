@@ -605,11 +605,11 @@ fn with_name(text: &str, from: &str, to: &str) -> String {
     let mut rest = text;
     while let Some(at) = rest.find(from) {
         let end = at + from.len();
-        let alone = !rest[..at].ends_with(within)
-            && !(at == 0 && written.ends_with(within))
-            && !rest[end..].starts_with(within);
+        let joined = rest[..at].ends_with(within)
+            || (at == 0 && written.ends_with(within))
+            || rest[end..].starts_with(within);
         written.push_str(&rest[..at]);
-        written.push_str(if alone { to } else { from });
+        written.push_str(if joined { from } else { to });
         rest = &rest[end..];
     }
     written.push_str(rest);

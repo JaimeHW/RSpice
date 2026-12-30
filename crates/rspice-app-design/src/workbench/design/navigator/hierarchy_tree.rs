@@ -876,11 +876,11 @@ fn block_hover(model: &Model, block: &BlockRow) -> String {
     let uses = model
         .design_projection_through_gesture()
         .ok()
-        .and_then(|projection| {
+        .map(|projection| {
             let bindings = &projection.hierarchy_resolution().bindings;
             let same = |other: &CellViewRef| identity(other) == identity(&block.master);
             let uses = bindings.iter().filter(|binding| same(&binding.reference));
-            Some(uses.map(|binding| binding.instance_count).sum::<usize>())
+            uses.map(|binding| binding.instance_count).sum::<usize>()
         });
     match uses {
         Some(uses) if uses > 1 && !block.path.is_root() => {

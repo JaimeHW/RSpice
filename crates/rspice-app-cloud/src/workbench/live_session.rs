@@ -121,7 +121,8 @@ pub enum Step {
     Close,
 }
 
-/// The project on this side of the session.
+/// The project on this side of the session, of which a window has one.
+#[allow(clippy::large_enum_variant)]
 enum Project {
     Hosts(HostsProject),
     Guests(GuestsProject),

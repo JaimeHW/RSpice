@@ -1029,10 +1029,10 @@ fn member(ui: &mut Ui, who: &Member, connected: bool, can: &Can, press: &mut Opt
             (false, false, true) => "VIEW \u{b7} YOU",
             (false, false, false) => "VIEW",
         };
-        if let Some(on) = can.follow {
-            if follow_button(ui, who.color, on) {
-                *press = Some(Press::Follow((!on).then_some(who.account)));
-            }
+        if let Some(on) = can.follow
+            && follow_button(ui, who.color, on)
+        {
+            *press = Some(Press::Follow((!on).then_some(who.account)));
         }
         if can.manage {
             ui.add_space(-6.0);

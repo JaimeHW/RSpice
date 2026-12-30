@@ -15,7 +15,7 @@ pub fn default_signal<W: AsRef<RetainedWaveform>>(
     waveforms: &[W],
     plotted: impl Fn(&W) -> bool,
 ) -> Option<&W> {
-    let saved = || waveforms.iter().filter(|waveform| holds_a_record(waveform));
+    let saved = || waveforms.iter().filter(holds_a_record);
     let voltage = |waveform: &&W| in_unit(waveform, "V");
     let mut first_plotted = None;
     saved()
@@ -38,7 +38,7 @@ pub fn named_signal<'a, W: AsRef<RetainedWaveform>>(
     waveforms: &'a [W],
     named: Option<&str>,
 ) -> Option<&'a W> {
-    let saved = || waveforms.iter().filter(|waveform| holds_a_record(waveform));
+    let saved = || waveforms.iter().filter(holds_a_record);
     let of_that_name = named.and_then(|named| {
         let called = |waveform: &&W| waveform.as_ref().name.eq_ignore_ascii_case(named);
         saved().find(called).or_else(|| {

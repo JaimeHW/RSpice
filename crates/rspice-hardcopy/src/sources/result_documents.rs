@@ -33,7 +33,6 @@ pub fn resolve_results_sheet(
     strips: &[DrawnStrip],
 ) -> Result<ResolvedHardcopyDocument, HardcopySourceError> {
     if !strips.is_empty() {
-        let run = run.as_ref();
         return resolve_results_strips(source_key, project_id, scope, run, presentation, strips);
     }
     let analysis = run.analyses.first().ok_or_else(|| {
@@ -49,7 +48,7 @@ pub fn resolve_results_sheet(
         source_key,
         project_id,
         scope,
-        &RetainedQuickViewSource::try_new(run.as_ref(), analysis.id, visible)?,
+        &RetainedQuickViewSource::try_new(run, analysis.id, visible)?,
         presentation,
     )
 }

@@ -650,8 +650,8 @@ fn place_of(
     // Blank lines around the text are no part of what its file keeps.
     let saved = edited.saved.lines().collect::<Vec<_>>();
     let written = |line: &&str| !line.trim().is_empty();
-    let first = saved.iter().position(|line| written(&line))?;
-    let last = saved.iter().rposition(|line| written(&line))?;
+    let first = saved.iter().position(written)?;
+    let last = saved.iter().rposition(written)?;
     let saved = &saved[first..=last];
     let opener = saved
         .iter()
