@@ -42,6 +42,17 @@ fn initial_state_property() -> PropertyDefinition {
         .with_category("Electrical")
 }
 
+/// The model card a switch runs on, common to the switch families.
+fn switch_model_property() -> PropertyDefinition {
+    PropertyDefinition::new("model")
+        .with_display_name("Model")
+        .with_description("The switch's model card; left empty, the values above are its model")
+        .with_type(PropertyType::String)
+        .with_default(PropertyValue::string(""))
+        .with_order(30)
+        .with_category("Model")
+}
+
 /// What a transfer source's output is.
 #[derive(Clone, Copy)]
 enum Transfer {
@@ -235,16 +246,7 @@ impl PropertyCatalog {
                 .with_category("Electrical"),
         );
         sheet.add(initial_state_property());
-        sheet.add(
-            PropertyDefinition::new("model")
-                .with_display_name("Model")
-                .with_description("Optional bound SW model; blank uses the generated parameters")
-                .with_type(PropertyType::String)
-                .with_default(PropertyValue::string(""))
-                .with_order(30)
-                .with_category("Model")
-                .advanced(),
-        );
+        sheet.add(switch_model_property().advanced());
         self.sheets.insert(ComponentType::GenericSwitch, sheet);
     }
 
@@ -303,6 +305,7 @@ impl PropertyCatalog {
         );
         sheet.add(smoothness_property(15));
         sheet.add(initial_state_property());
+        sheet.add(switch_model_property());
 
         self.sheets.insert(ComponentType::ISwitch, sheet);
     }
@@ -476,6 +479,7 @@ impl PropertyCatalog {
         );
         sheet.add(smoothness_property(14));
         sheet.add(initial_state_property());
+        sheet.add(switch_model_property());
 
         self.sheets.insert(ComponentType::VSwitch, sheet);
     }
