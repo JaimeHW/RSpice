@@ -17,7 +17,7 @@ use rspice_app_project::workbench::project::commands::ProjectCommand;
 use rspice_app_runs::simulation::controller::SimulationController;
 use rspice_app_state::state::TextEncoding;
 use rspice_app_state::workbench::workspace::Workspace;
-use rspice_app_workbench::workbench::framework::command_registry::ids;
+use rspice_app_workbench::workbench::framework::command_registry::{CommandAvailability, ids};
 
 /// A folder of one test's files, removed with it.
 pub(super) struct Folder(pub(super) PathBuf);
@@ -355,6 +355,39 @@ fn opening_a_deck_adds_it_to_the_open_project_and_keeps_its_runs() {
         .validate_simulation_configuration()
         .expect("a project with a deck is a valid project");
     assert_eq!(state.model.simulation.retained.runs.len(), 1);
+}
+
+/// A run in progress does not hold a deck back from the open project, which
+/// takes it as the run goes on; a project made for a deck would replace what
+/// the run belongs to, and waits for its end.
+#[test]
+fn a_deck_opens_in_the_open_project_while_a_run_goes_on() {
+    let folder = Folder::new();
+    let mut app = app_with_deck(&folder.write("amp.cir", "amp\nR1 a 0 1k\n.op\n.end\n"));
+    let bias = folder.write("bias.cir", "bias\nR1 b 0 1k\n.op\n.end\n");
+    let simulation = &mut app.state.model.simulation;
+    let run = simulation.start_run().execution_identity();
+    simulation.execution.active_execution = run;
+    simulation.execution.is_running = true;
+
+    for command in [SourceCommand::OpenNetlist, SourceCommand::NewDeck] {
+        assert_eq!(
+            app.command_availability(command.key()),
+            CommandAvailability::Available
+        );
+    }
+    assert!(!app.state.open_deck_at(&bias, true));
+    assert!(
+        app.state.open_deck_at(&bias, false),
+        "{:?}",
+        app.state.prompt_text()
+    );
+
+    let model = &app.state.model;
+    assert_eq!(model.workspace.content.decks.len(), 2);
+    assert_eq!(model.simulation.execution.active_execution, run);
+    assert!(model.simulation.execution.is_running);
+    assert_eq!(model.simulation.retained.runs.len(), 1);
 }
 
 /// With no project open, a deck opens in a new project named after it.

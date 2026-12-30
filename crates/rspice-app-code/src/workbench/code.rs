@@ -239,20 +239,22 @@ fn run_deck_readable(reads: &Reads<'_, SourceFeature>) -> bool {
 }
 
 /// Why no deck can be opened or added now, as the shell's deck transactions
-/// refuse one: a run in progress, or a project open read-only that the deck
-/// would be added to (none when `new_project` makes one for it), naming the
-/// folder or the window that keeps it so. `None` when one can: a deck open
-/// with unsaved work asks about it first.
+/// refuse one. A deck a project is made for (`new_project`) replaces what is
+/// open, which waits for a run in progress to end. One the open project takes
+/// goes in beside a run, which has its own copy of what it runs, unless the
+/// project is open read-only, naming the folder or the window that keeps it
+/// so.
 pub(crate) fn deck_open_refusal(
     model: &crate::workbench::app_state::Model,
     new_project: bool,
 ) -> Option<std::borrow::Cow<'static, str>> {
     use std::borrow::Cow;
-    if model.simulation.execution.has_active_execution() {
-        return Some(Cow::Borrowed("a run is in progress"));
-    }
     if new_project {
-        return None;
+        return model
+            .simulation
+            .execution
+            .has_active_execution()
+            .then_some(Cow::Borrowed("a run is in progress"));
     }
     model.safe_mode.read_only_summary().map(Cow::Owned)
 }

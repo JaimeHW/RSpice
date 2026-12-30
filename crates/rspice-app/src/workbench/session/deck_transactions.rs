@@ -678,15 +678,17 @@ impl AppState {
         true
     }
 
-    /// Why no deck can be opened now: a run in progress, or a project open
-    /// read-only that the deck would be added to, naming the folder or the
-    /// window that keeps it so, as the greyed deck commands name it.
+    /// Why no deck can be opened now. A project made for it would replace
+    /// what is open, which a run in progress and an unsaved drawing keep; the
+    /// open project takes it, a run in progress or not, unless it is open
+    /// read-only, naming the folder or the window that keeps it so, as the
+    /// greyed deck commands name it.
     fn deck_open_refusal(&self, new_project: bool) -> Option<String> {
         let messages = self.workbench.messages();
-        if self.model.simulation.execution.has_active_execution() {
-            return Some(messages.text(MessageId::NetlistDeckOpenWhileRunning));
-        }
         if new_project {
+            if self.model.simulation.execution.has_active_execution() {
+                return Some(messages.text(MessageId::NetlistDeckOpenWhileRunning));
+            }
             return self
                 .standalone_dirty()
                 .then(|| messages.text(MessageId::NetlistSaveDrawingBeforeDeck));
@@ -985,9 +987,9 @@ impl AppState {
         }
     }
 
-    /// Whether a deck file may open now, else the page says why not: no run
-    /// in progress and no read-only project it would be added to. It opens
-    /// beside the decks open, which keep their unsaved work.
+    /// Whether a deck file may open now, else the page says why not
+    /// ([`Self::deck_open_refusal`]). It opens beside the decks open, which
+    /// keep their unsaved work.
     #[cfg(not(target_arch = "wasm32"))]
     fn may_open_deck(&mut self, new_project: bool) -> bool {
         if let Some(reason) = self.deck_open_refusal(new_project) {
