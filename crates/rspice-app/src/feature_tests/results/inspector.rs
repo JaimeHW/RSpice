@@ -90,6 +90,7 @@ fn historical_result_revision_cannot_cross_probe_current_geometry() {
         )]),
     );
     app.state.model.simulation.retained.runs[0] = stale_run;
+    app.state.model.simulation.place_shown_run(Some(0));
     app.state.results.results.session.selected_trace = Some(
         rspice_results_ui::selection::SelectedResultTrace::from_run_indices(
             &app.state.model.simulation.retained.runs[0],
