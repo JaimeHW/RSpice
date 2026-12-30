@@ -21,6 +21,9 @@ const RIGHT_INSET: f32 = 8.0;
 const META_GAP: f32 = 8.0;
 /// The mark at the row where the canvas stands.
 const PLACE_BAR_W: f32 = 3.0;
+/// The outline of a page before a sheet's name, and the face of its number.
+const PAGE_SIZE: egui::Vec2 = egui::vec2(12.0, 15.0);
+const PAGE_NUMBER_SIZE: f32 = 9.5;
 
 /// Where the icons of a list stand, from the row's left end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,6 +81,9 @@ pub(super) struct Row<'a> {
     pub selected: bool,
     /// The row where the canvas stands.
     pub place: bool,
+    /// The row is one of the design's structure: its name is bright, and a
+    /// line under each row that holds it comes down past it.
+    pub structure: bool,
     pub sense: Sense,
 }
 
@@ -97,6 +103,7 @@ impl<'a> Row<'a> {
             alert: false,
             selected: false,
             place: false,
+            structure: false,
             sense: Sense::click(),
         }
     }
@@ -158,8 +165,18 @@ pub(super) fn draw(ui: &mut Ui, row: Row<'_>) -> RowResponse {
         let bar = rect.with_max_x(rect.left() + PLACE_BAR_W);
         ui.painter().rect_filled(bar, 0.0, t.color.accent);
     }
-    let bright = row.selected || row.place;
+    let bright = row.selected || row.place || row.structure;
     let icon_x = rect.left() + row.column.icon_x() + LEVEL_INDENT * row.level as f32;
+    if row.structure {
+        for level in 0..row.level {
+            let caret = row.column.icon_x() + LEVEL_INDENT * level as f32 - CARET_BEFORE_ICON;
+            ui.painter().vline(
+                rect.left() + caret,
+                rect.y_range(),
+                egui::Stroke::new(1.0, t.color.border),
+            );
+        }
+    }
     let caret_id = row.id.with("disclosure");
     let caret_pressed = unfolded.is_some_and(|unfolded| {
         let caret = egui::Rect::from_center_size(
@@ -203,19 +220,18 @@ pub(super) fn draw(ui: &mut Ui, row: Row<'_>) -> RowResponse {
         Lead::Icon(icon) => icon.paint(
             ui.painter(),
             egui::Rect::from_center_size(egui::pos2(icon_x, middle), egui::Vec2::splat(15.0)),
-            ink,
+            if row.place {
+                t.color.accent
+            } else if row.structure {
+                t.color.text_dim
+            } else {
+                ink
+            },
         ),
-        Lead::Page(page) => {
-            ui.painter().text(
-                egui::pos2(icon_x, middle),
-                egui::Align2::CENTER_CENTER,
-                page.to_string(),
-                meta_font.clone(),
-                if bright { ink } else { t.color.text_faint },
-            );
-        }
+        Lead::Page(page) => paint_page(ui, egui::pos2(icon_x, middle), page, row.place),
     }
-    let weight = if row.place {
+    // The cell at the top of the design heads what stands under it.
+    let weight = if row.place || (row.structure && row.level == 0) {
         FontWeight::SemiBold
     } else {
         FontWeight::Regular
@@ -294,6 +310,32 @@ pub(super) fn draw(ui: &mut Ui, row: Row<'_>) -> RowResponse {
         },
         caret_pressed,
     }
+}
+
+/// A sheet of the drawing at `center`: the outline of a page with its number
+/// in it, in the accent where the canvas stands on it.
+pub(super) fn paint_page(ui: &Ui, center: egui::Pos2, page: u32, place: bool) {
+    let t = Tokens::get(ui.ctx());
+    let ink = if place {
+        t.color.accent
+    } else {
+        t.color.text_dim
+    };
+    let number = ui.painter().layout_no_wrap(
+        page.to_string(),
+        theme::mono(PAGE_NUMBER_SIZE, FontWeight::Medium),
+        ink,
+    );
+    let width = PAGE_SIZE.x.max(number.size().x.ceil() + 4.0);
+    let sheet = egui::Rect::from_center_size(center, egui::vec2(width, PAGE_SIZE.y));
+    ui.painter().rect_stroke(
+        sheet,
+        1.5,
+        egui::Stroke::new(1.0, ink),
+        egui::StrokeKind::Inside,
+    );
+    let at = sheet.center() - number.size() * 0.5;
+    ui.painter().galley(at, number, ink);
 }
 
 /// A list of `count` rows of one height, drawn only where they are in view.

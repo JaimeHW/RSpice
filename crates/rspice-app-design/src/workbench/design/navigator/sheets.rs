@@ -17,7 +17,7 @@
 use egui::{Context, Id, Key, Modifiers, Response, Sense, Ui};
 
 use super::hierarchy_tree::LineRow;
-use super::rows::{self, Lead, NAME_AFTER_ICON, Row};
+use super::rows::{self, Lead, NAME_AFTER_ICON, Row, paint_page};
 use crate::state::{SheetCatalog, SheetId, ViewType};
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::Tokens;
@@ -25,7 +25,7 @@ use crate::ui::widgets::MenuRowReason as _;
 use crate::workbench::app_state::Model;
 use crate::workbench::design::DesignFeature;
 use crate::workbench::docks::navigator::{
-    SCHEMATIC_NAV_LABEL_SIZE, SCHEMATIC_NAV_META_SIZE, SCHEMATIC_NAV_ROW_HEIGHT, row_context_menu,
+    SCHEMATIC_NAV_LABEL_SIZE, SCHEMATIC_NAV_ROW_HEIGHT, row_context_menu,
 };
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::framework::requests::SheetRequest;
@@ -457,12 +457,11 @@ fn rename_row(
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), page.as_str())
     });
-    ui.painter().text(
+    paint_page(
+        ui,
         egui::pos2(number_x, rect.center().y),
-        egui::Align2::CENTER_CENTER,
-        &page,
-        theme::mono(SCHEMATIC_NAV_META_SIZE, FontWeight::Regular),
-        t.color.text_faint,
+        row.page,
+        line.place,
     );
     let field = egui::Rect::from_min_max(
         egui::pos2(number_x + NAME_AFTER_ICON - 4.0, rect.top() + 1.0),

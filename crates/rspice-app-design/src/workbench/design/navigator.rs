@@ -68,6 +68,8 @@ const TREE_LEAST_ROWS: f32 = 2.0;
 const LIST_LEAST_HEIGHT: f32 = 140.0;
 const DIVIDER_STEP: f32 = SCHEMATIC_NAV_ROW_HEIGHT;
 const TREE_PANEL_ID: &str = "workbench.design.navigator.tree-panel";
+/// The air over and under the rows of the design tree.
+const TREE_PAD: f32 = 4.0;
 /// Air around the switch over the list.
 const SWITCH_MARGIN: f32 = 8.0;
 
@@ -271,7 +273,7 @@ pub fn navigator(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
             })
         });
     }
-    list_switch(ui, &mut cx.state.navigator.view.list);
+    list_switch(ui, &mut cx.state.navigator.view.list, tree);
     let list = cx.state.navigator.view.list;
     let unfolded = rail_scroll(ui, list.label(), keys.rows && !tree, |ui| {
         lists::show(ui, cx);
@@ -309,7 +311,8 @@ fn rail_scroll(
         .inner
 }
 
-/// The design tree's part of the panel, over a divider that can be dragged.
+/// The design tree's part of the panel: a well on a ground of its own, over
+/// a divider that can be dragged.
 /// It is as tall as its `rows`, up to [`TREE_SHARE_LIMIT`] of the panel,
 /// until the reader sets its share.
 fn tree_panel<R>(
@@ -323,12 +326,13 @@ fn tree_panel<R>(
     // The panel draws the divider's line inside its own height, under the
     // rows.
     let line = ui.visuals().widgets.noninteractive.bg_stroke.width.round();
-    let least = SCHEMATIC_NAV_ROW_HEIGHT * TREE_LEAST_ROWS + line;
+    let around = 2.0 * TREE_PAD + line;
+    let least = SCHEMATIC_NAV_ROW_HEIGHT * TREE_LEAST_ROWS + around;
     let most = (room - LIST_LEAST_HEIGHT).max(least);
     let view = &mut cx.state.navigator.view;
     let height = match view.tree_share {
         Some(share) => room * share,
-        None => (rows as f32 * SCHEMATIC_NAV_ROW_HEIGHT + line).min(room * TREE_SHARE_LIMIT),
+        None => (rows as f32 * SCHEMATIC_NAV_ROW_HEIGHT + around).min(room * TREE_SHARE_LIMIT),
     }
     .clamp(least, most);
     let ctx = ui.ctx().clone();
@@ -352,13 +356,23 @@ fn tree_panel<R>(
         .default_size(height)
         .size_range(least..=most)
         .resizable(true)
-        .frame(egui::Frame::new().fill(t.color.bg_panel))
+        .frame(
+            egui::Frame::new()
+                .fill(t.color.bg_app)
+                .inner_margin(egui::Margin::symmetric(0, TREE_PAD as i8)),
+        )
         .show(ui, |ui| {
             let shown = contents(ui, cx);
             // The panel is as tall as it was set, whatever its rows fill.
             ui.expand_to_include_rect(ui.max_rect());
             shown
         });
+    // The divider's own line closes the well below.
+    ui.painter().hline(
+        shown.response.rect.x_range(),
+        shown.response.rect.top() + 0.5,
+        egui::Stroke::new(1.0, t.color.border),
+    );
     if dragged {
         let height = shown.response.rect.height().clamp(least, most);
         cx.state.navigator.view.tree_share = Some(height / room);
@@ -366,15 +380,20 @@ fn tree_panel<R>(
     shown.inner
 }
 
-/// The switch that says which list stands under the tree.
-fn list_switch(ui: &mut Ui, list: &mut NavigatorList) {
+/// The switch that says which list stands under the tree, or, where there is
+/// none (`under_tree` is false), under the search field, which keeps its own
+/// air below it.
+fn list_switch(ui: &mut Ui, list: &mut NavigatorList, under_tree: bool) {
     let labels = NavigatorList::ALL.map(NavigatorList::label);
     let mut chosen = NavigatorList::ALL
         .iter()
         .position(|shown| shown == list)
         .unwrap_or_default();
     egui::Frame::new()
-        .inner_margin(egui::Margin::same(SWITCH_MARGIN as i8))
+        .inner_margin(egui::Margin {
+            top: if under_tree { SWITCH_MARGIN as i8 } else { 0 },
+            ..egui::Margin::same(SWITCH_MARGIN as i8)
+        })
         .show(ui, |ui| {
             crate::ui::widgets::segmented(
                 ui,

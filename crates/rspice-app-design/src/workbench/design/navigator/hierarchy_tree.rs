@@ -783,6 +783,7 @@ impl<'a> LineRow<'a> {
             mono: false,
             selected: self.picked,
             place: self.place,
+            structure: true,
             ..Row::new(
                 egui::Id::new(("navigator-tree-row", &self.line.node)),
                 Column::Unfolding,
