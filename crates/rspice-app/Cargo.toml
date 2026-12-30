@@ -196,7 +196,7 @@ winresource = "0.1"
 # its backend-neutral integration instead and activate only wgpu's WebGPU path
 # below, so unreachable renderers cannot enter either browser image.
 eframe = { version = "0.36.2", default-features = false, features = ["wgpu_no_default_features", "persistence", "web_screen_reader"] }
-wgpu = { version = "30.0", default-features = false, features = ["webgpu"] }
+wgpu = { version = "31.0", default-features = false, features = ["webgpu"] }
 
 # No rayon on wasm. The interactive image retains portable Verilog-A
 # artifacts and validation, while secondary-module emission and verification
