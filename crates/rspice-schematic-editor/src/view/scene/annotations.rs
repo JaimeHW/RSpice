@@ -1414,14 +1414,73 @@ pub(super) fn flag_characters(probe: &SchematicProbe, status: ProbeVisualStatus)
     probe_flag_name(probe).chars().count() + status.suffix().chars().count()
 }
 
+/// The net labels of the sheet in front by where they stand, to find the one
+/// that names a net there. Two nets may show the same letters, as a supply
+/// symbol `VDD` and a label `VDD` do, so a label is found by the net it stands
+/// on and not by what it says.
+pub struct LabelsInPlace<'a> {
+    /// Each with its place in the drawing's order.
+    at: HashMap<Point, Vec<(usize, &'a NetLabel)>>,
+    on_wire: HashMap<u64, Vec<(usize, &'a NetLabel)>>,
+}
+
+impl<'a> LabelsInPlace<'a> {
+    #[must_use]
+    pub fn new(view: &DesignView<'a>) -> Self {
+        let mut labels = Self {
+            at: HashMap::new(),
+            on_wire: HashMap::new(),
+        };
+        let shown = view.document.net_labels.iter().enumerate();
+        for (place, label) in shown.filter(|(_, label)| view.object_is_visible(label.id)) {
+            let at = labels.at.entry(label.pos).or_default();
+            at.push((place, label));
+            if let Some(wire) = view.active_wire_at(label.pos) {
+                let on = labels.on_wire.entry(wire).or_default();
+                on.push((place, label));
+            }
+        }
+        labels
+    }
+
+    /// The label on the net `net` that holds `points` and `wires`: the first
+    /// that says its name, or else the first on it.
+    pub fn naming<'p>(
+        &self,
+        net: &str,
+        points: impl IntoIterator<Item = &'p Point>,
+        wires: &[u64],
+    ) -> Option<&'a NetLabel> {
+        let at = points.into_iter().filter_map(|point| self.at.get(point));
+        let on = wires.iter().filter_map(|wire| self.on_wire.get(wire));
+        let says = |label: &NetLabel| {
+            let global = label.global_declaration();
+            global
+                .as_deref()
+                .unwrap_or(&label.name)
+                .eq_ignore_ascii_case(net)
+                || label.name.eq_ignore_ascii_case(net)
+        };
+        at.chain(on)
+            .flatten()
+            .min_by_key(|(place, label)| (!says(label), *place))
+            .map(|(_, label)| *label)
+    }
+}
+
 /// The subject's own geometry, which its badge may stand against: for a
 /// net, its wires and every label on the sheet that names it.
 fn own(subject: &BadgeSubject, drawing: &Drawing<'_>) -> Vec<ObstacleOwner> {
     match subject {
         BadgeSubject::Net { label, wires, .. } => {
-            let name = label
-                .and_then(|id| drawing.labels.get(&id))
-                .map(|label| label.name.as_str());
+            let named = label.and_then(|id| drawing.labels.get(&id));
+            let same_net = |other: &NetLabel| {
+                named.is_some_and(|named| {
+                    other.name.eq_ignore_ascii_case(&named.name)
+                        && other.global_declaration().is_some()
+                            == named.global_declaration().is_some()
+                })
+            };
             let mut own = label
                 .map(ObstacleOwner::Label)
                 .into_iter()
@@ -1429,10 +1488,7 @@ fn own(subject: &BadgeSubject, drawing: &Drawing<'_>) -> Vec<ObstacleOwner> {
                     drawing
                         .labels
                         .values()
-                        .filter(|other| {
-                            Some(other.id) != *label
-                                && name.is_some_and(|name| other.name.eq_ignore_ascii_case(name))
-                        })
+                        .filter(|other| Some(other.id) != *label && same_net(other))
                         .map(|other| ObstacleOwner::Label(other.id)),
                 )
                 .chain(wires.iter().copied().map(ObstacleOwner::Wire))

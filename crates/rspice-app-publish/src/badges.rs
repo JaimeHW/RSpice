@@ -10,7 +10,7 @@ use rspice_design::symbol_resolver::SymbolResolver;
 use rspice_publication::format::{Align, CircuitNote};
 use rspice_schematic_editor::view::design_view::{DesignView, object_is_on_active_sheet};
 use rspice_schematic_editor::view::scene::{
-    BadgeSubject, OperatingPointCanvasAnnotation, standing_badges,
+    BadgeSubject, LabelsInPlace, OperatingPointCanvasAnnotation, standing_badges,
 };
 use rspice_schematic_editor::view::symbol_context::SchematicSymbolContext;
 
@@ -78,6 +78,14 @@ impl Sheets<'_> {
         let catalog = page.page.and(catalog.as_ref());
         let shown = |id: u64| object_is_on_active_sheet(catalog, id);
 
+        let view = DesignView {
+            document,
+            canvas_cache: None,
+            sheet_catalog: catalog,
+            parameter_labels: self.labels,
+        };
+        let labels = LabelsInPlace::new(&view);
+
         let mut subjects = Vec::new();
         for net in master.nets.iter() {
             let by_copy = texts(master, |copy| {
@@ -88,12 +96,9 @@ impl Sheets<'_> {
                 notes.nets.get(&full).cloned()
             });
             let Some(by_copy) = by_copy else { continue };
-            let wires: BTreeSet<u64> = net
-                .wire_ids
-                .iter()
-                .copied()
-                .filter(|id| shown(*id))
-                .collect();
+            let wires = net.wire_ids.iter().copied().filter(|id| shown(*id));
+            let wires = wires.collect::<BTreeSet<u64>>();
+            let wires = wires.into_iter().collect::<Vec<_>>();
             let points = document
                 .wires
                 .iter()
@@ -111,20 +116,22 @@ impl Sheets<'_> {
                         .filter(|(pin, _)| shown(component.id) && meets(pin))
                         .map(|(_, at)| at)
                         .collect::<Vec<_>>()
-                }));
-            let Some(anchor) = points.min_by_key(|point| (point.y, point.x)) else {
+                }))
+                .collect::<Vec<_>>();
+            let Some(anchor) = points
+                .iter()
+                .copied()
+                .min_by_key(|point| (point.y, point.x))
+            else {
                 continue;
             };
-            let label = document
-                .net_labels
-                .iter()
-                .find(|label| shown(label.id) && label.name.eq_ignore_ascii_case(&net.name));
+            let label = labels.naming(&net.name, &points, &wires);
             subjects.push(Subject {
                 annotation: OperatingPointCanvasAnnotation {
                     subject: BadgeSubject::Net {
                         anchor,
                         label: label.map(|label| label.id),
-                        wires: wires.into_iter().collect(),
+                        wires,
                     },
                     lines: vec![String::new()],
                     class: if label.is_some() { 1 } else { 3 },
@@ -166,12 +173,6 @@ impl Sheets<'_> {
             &content.schematic_buffers,
         );
         let symbols = SchematicSymbolContext::new(document, None, &resolver, 0);
-        let view = DesignView {
-            document,
-            canvas_cache: None,
-            sheet_catalog: catalog,
-            parameter_labels: self.labels,
-        };
         // Every copy has the same place for a value, so it is made wide
         // enough for the longest.
         let letters: Vec<(usize, Option<usize>)> = subjects

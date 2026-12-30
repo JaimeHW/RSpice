@@ -1292,13 +1292,7 @@ fn voltage_badges(
             wires_from.entry(*first).or_default().push(wire.id);
         }
     }
-    // The first net label on the active sheet that spells each name.
-    let mut labels = HashMap::new();
-    for label in document.net_labels.iter().filter(|label| visible(label.id)) {
-        labels
-            .entry(label.name.to_ascii_lowercase())
-            .or_insert(label.id);
-    }
+    let labels = scene::LabelsInPlace::new(&state.design_view());
     // The engine answers for a bus bit under the deck's `DATA#3`; the canvas
     // annotates the conductor the drawing shows, so it quotes the drawing's
     // own spelling of it.
@@ -1323,7 +1317,7 @@ fn voltage_badges(
                 .map(move |drawn| (voltage, *drawn))
         });
     for (voltage, (leaf, points)) in solved {
-        let (anchor, wires) = match &drawn {
+        let (anchor, wires, label) = match &drawn {
             None => {
                 let Some(anchor) = points
                     .iter()
@@ -1344,7 +1338,8 @@ fn voltage_badges(
                     .collect();
                 wires.sort_unstable();
                 wires.dedup();
-                (anchor, wires)
+                let label = labels.naming(leaf, points, &wires);
+                (anchor, wires, label)
             }
             Some(drawn) => {
                 let Some(net) = drawn.get(&leaf.to_ascii_lowercase()) else {
@@ -1367,7 +1362,8 @@ fn voltage_badges(
                 else {
                     continue;
                 };
-                (anchor, net.wires.clone())
+                let label = labels.naming(leaf, &net.points, &net.wires);
+                (anchor, net.wires.clone(), label)
             }
         };
         // A named net's value sits right after its own label, so it reads
@@ -1375,7 +1371,7 @@ fn voltage_badges(
         // drawing names it, `net1` as the navigator lists it, never the
         // engine's folded `NET1`, nor, inside a block, the path the engine
         // flattened it to. A bus bit reads in its bus's own notation.
-        let label = labels.get(&leaf.to_ascii_lowercase()).copied();
+        let label = label.map(|label| label.id);
         let shown = notations.display(leaf);
         let value = badge_quantity(voltage.value, &voltage.unit);
         let highlighted = editor_net_is_highlighted(state, leaf);
@@ -2012,6 +2008,60 @@ pub mod tests {
         );
         assert_eq!(annotations[0].lines, vec!["1.25 V".to_owned()]);
         assert_eq!(annotations[0].class, 1);
+    }
+
+    /// A supply symbol `VDD` and a label `VDD` show the same letters and name
+    /// two nets. Each voltage stands by the one on its own net.
+    #[test]
+    fn a_voltage_stands_by_the_label_on_its_net_and_not_by_its_letters() {
+        use crate::state::OperatingPointValue;
+        use rspice_design::schematic::net_label::{NetLabelKind, SupplyGlyph};
+
+        let mut state = state_with_operating_point();
+        let (labelled, supply) = (Point::new(20, 10), Point::new(200, 10));
+        let mut symbol = crate::state::NetLabel::new(9, supply, "VDD");
+        symbol.kind = NetLabelKind::supply(SupplyGlyph::Bar);
+        let plain = crate::state::NetLabel::new(12, labelled, "VDD");
+        state.model.schematic.document_mut_for_test().net_labels = vec![symbol, plain];
+        state
+            .model
+            .schematic
+            .add_wire(vec![supply, Point::new(260, 10)])
+            .expect("a wire");
+        let nets = [(labelled, "VDD"), (supply, "VDD!")];
+        state.model.simulation.source.cross_probe.update(
+            state.model.workspace.content.active_view.clone(),
+            nets.iter()
+                .map(|(at, net)| (*at, (*net).to_owned()))
+                .collect(),
+            nets.iter()
+                .map(|(at, net)| ((*net).to_owned(), vec![*at]))
+                .collect(),
+            HashMap::new(),
+            state.model.schematic.topology_version(),
+        );
+        let solved = &mut state.model.simulation.retained.runs[0].analyses[0];
+        let solved = solved.dc_op.as_mut().expect("fixture dc op");
+        solved.node_voltages = [("V(vdd)", 0.0), ("V(vdd!)", 5.0)]
+            .map(|(name, value)| OperatingPointValue {
+                name: name.to_owned(),
+                value,
+                unit: "V".to_owned(),
+            })
+            .to_vec();
+
+        let mut shown = operating_point_annotations(&canvas_facts(&state))
+            .into_iter()
+            .filter_map(|badge| match badge.subject {
+                BadgeSubject::Net { label, .. } => Some((label, badge.lines.join(" "))),
+                BadgeSubject::Device { .. } => None,
+            })
+            .collect::<Vec<_>>();
+        shown.sort();
+        assert_eq!(
+            shown,
+            [(Some(9), "5 V".to_owned()), (Some(12), "0 V".to_owned())]
+        );
     }
 
     /// An unnamed net's badge names it as the drawing does, `net1` as the

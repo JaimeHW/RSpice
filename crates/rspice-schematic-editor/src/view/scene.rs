@@ -43,8 +43,8 @@ mod focus;
 mod probe_flags;
 use annotations::draw_operating_point_annotations;
 pub use annotations::{
-    BadgeLayoutMemo, BadgeSubject, OperatingPointCanvasAnnotation, StandingBadge, badge_quantity,
-    sheet_values, standing_badges,
+    BadgeLayoutMemo, BadgeSubject, LabelsInPlace, OperatingPointCanvasAnnotation, StandingBadge,
+    badge_quantity, sheet_values, standing_badges,
 };
 pub use empty::{HintCommand, draw_empty_hint};
 pub use focus::{
