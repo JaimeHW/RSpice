@@ -94,6 +94,9 @@ pub struct ProjectState {
     pub copy_cell_include_children: bool,
     /// Copy Cell points the copies' instances at the copied cells.
     pub copy_cell_repoint: bool,
+    /// What the copies of those cells take after their names, where the
+    /// target library holds one of the names already.
+    pub copy_cell_child_suffix: Option<String>,
     /// Exact library catalog revision captured when Copy Cell opened.
     pub(crate) copy_cell_library_revision: u64,
     /// Rename Cell dialog

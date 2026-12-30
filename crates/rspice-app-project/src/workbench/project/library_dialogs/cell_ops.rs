@@ -62,6 +62,7 @@ impl ProjectState {
         self.copy_cell_name = free_copy_name(cell, |name| model.cell_name_taken(&target, name));
         self.copy_cell_target_library = target;
         self.copy_cell_include_children = false;
+        self.copy_cell_child_suffix = None;
         self.copy_cell_repoint = true;
         self.copy_cell_error = None;
         self.copy_cell_library_revision = model.library_manager.revision();
@@ -160,9 +161,14 @@ fn commit_copy_cell_dialog(cx: &mut Cx<'_, ProjectFeature>) -> Result<(usize, us
     let source_library = cx.state.copy_cell_source_library.clone();
     let source_cell = cx.state.copy_cell_source_cell.clone();
     let target = cx.state.copy_cell_target_library.clone();
+    let child_suffix = cx.state.copy_cell_child_suffix.clone().unwrap_or_default();
+    let child_suffix = child_suffix.trim().to_owned();
+    if let Some(error) = validate_lcv_name(&format!("cell{child_suffix}"), "Suffix") {
+        return Err(error);
+    }
     let hierarchy = HierarchyCopy {
         include_children: cx.state.copy_cell_include_children,
-        child_suffix: String::new(),
+        child_suffix,
         repoint: cx.state.copy_cell_repoint,
     };
     let (outcome, prompt) =
@@ -339,6 +345,13 @@ impl ProjectFeature {
             dialogs.copy_cell_source_library, dialogs.copy_cell_source_cell
         );
         let mut edited = false;
+        let hierarchy_asked = |dialogs: &ProjectState| {
+            (
+                dialogs.copy_cell_include_children,
+                dialogs.copy_cell_target_library.clone(),
+            )
+        };
+        let asked = hierarchy_asked(dialogs);
         let choice = CommandForm::new("Copy cell", "Copy")
             .describe(
                 "Copy every view and its content from the selected cell into a writable library under a new name.",
@@ -379,10 +392,31 @@ impl ProjectFeature {
                                 &mut dialogs.copy_cell_repoint,
                             )],
                         );
+                        if let Some(suffix) = &mut dialogs.copy_cell_child_suffix {
+                            let field = egui::Id::new("copy-cell-child-suffix");
+                            edited |= rows.text_sans("Suffix", field, suffix, "").changed();
+                            rows.derived(&format!(
+                                "{} already holds cells of these names, so each copied cell takes the suffix after its name.",
+                                dialogs.copy_cell_target_library
+                            ));
+                        }
                     }
                 }
                 Some(name)
             });
+        if hierarchy_asked(cx.state) != asked {
+            let dialogs = &mut *cx.state;
+            dialogs.copy_cell_child_suffix = dialogs
+                .copy_cell_include_children
+                .then(|| {
+                    cx.model.copied_children_suffix(
+                        &dialogs.copy_cell_source_library,
+                        &dialogs.copy_cell_source_cell,
+                        &dialogs.copy_cell_target_library,
+                    )
+                })
+                .flatten();
+        }
         // A refusal belongs to what it refused; an edited form has not been
         // refused yet.
         if edited && catalog_current {
