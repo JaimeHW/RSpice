@@ -25,6 +25,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
+use rspice_app_services::io::read_model_file_ahead;
 use rspice_model_library::{
     DatasheetCurve, PartTextEdit, ProjectModelCommit, model_bin_family, splice_part_text_at,
 };
@@ -465,21 +466,28 @@ impl EditSaving {
         let cards = cards.map(|card| card.name.clone()).collect::<Vec<_>>();
         let (held, files) = (Arc::clone(&saving.held), Arc::clone(&saving.files));
         let (after, subcircuit) = (Arc::clone(&saving.after), edit.subcircuit);
-        let read = move || {
-            let read =
-                std::panic::AssertUnwindSafe(|| read_again(&held, &files, &cards, subcircuit));
+        let read = move |ahead: bool| {
+            let read = std::panic::AssertUnwindSafe(|| {
+                let read = read_again(&held, &files, &cards, subcircuit)?;
+                if ahead {
+                    // The project checks a file it keeps by reading it once
+                    // more, which takes as long again.
+                    read_model_file_ahead(&read);
+                }
+                Ok(read)
+            });
             let stopped = || Err("The model file could not be read again.".to_owned());
             let _ = after.set(std::panic::catch_unwind(read).unwrap_or_else(|_| stopped()));
         };
         let kept = saving.held.source_contents.iter();
         let kept = kept.map(|content| content.bytes.len()).sum::<usize>();
         if kept <= READ_AT_ONCE || cfg!(target_arch = "wasm32") {
-            read();
+            read(false);
             return Ok(saving);
         }
         std::thread::Builder::new()
             .name("model-save".to_owned())
-            .spawn(read)
+            .spawn(move || read(true))
             .map_err(|error| format!("The model file cannot be read again: {error}."))?;
         Ok(saving)
     }

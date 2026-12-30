@@ -203,6 +203,16 @@ impl From<&ModelLibrary> for ProjectModelLibrary {
 }
 
 impl ProjectModelLibrary {
+    /// Read the file this keeps, from its bytes, before the project keeps it:
+    /// the captures that check it then find it read. A process kit takes long
+    /// to read, so a thread that writes one reads it ahead of the window.
+    pub fn read_ahead(&self) {
+        let root = self.root_path.as_deref();
+        if let Some(root) = root.filter(|_| !self.source_contents.is_empty()) {
+            KEPT_READINGS.read_ahead(self, root);
+        }
+    }
+
     pub fn into_model_library(mut self) -> ModelLibrary {
         if let ModelSourceAuthority::ProjectOwned { source_id, .. } = self.source_authority {
             let persisted_root = self

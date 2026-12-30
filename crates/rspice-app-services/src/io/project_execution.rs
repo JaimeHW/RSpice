@@ -3,7 +3,9 @@
 //! The project crate owns persisted data and validation. These
 //! adapters capture workbench state and report host source availability.
 
-use crate::state::model_library::{ModelLibraryManager, ModelSourceAuthority, ProjectDevices};
+use crate::state::model_library::{
+    ModelLibrary, ModelLibraryManager, ModelSourceAuthority, ProjectDevices,
+};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::state::model_library::{first_unreachable_source, is_foreign_platform_absolute_path};
 
@@ -26,6 +28,12 @@ pub fn capture_execution_context(
     )?;
     context.library_devices = model_libraries.catalog().devices().kept().to_vec();
     Ok(context)
+}
+
+/// Read `library` as a capture of the project checks it, before the project
+/// keeps it: on the thread that made it, so that the window need not.
+pub fn read_model_file_ahead(library: &ModelLibrary) {
+    ProjectModelLibrary::from(library).read_ahead();
 }
 
 /// Restore editor/catalog state after the schema check and validation succeed.

@@ -30,7 +30,9 @@ pub mod schematic_io;
 pub mod waveform_io;
 
 // Re-exports
-pub use project_execution::{capture_execution_context, restore_execution_context};
+pub use project_execution::{
+    capture_execution_context, read_model_file_ahead, restore_execution_context,
+};
 pub use project_io::{ProjectSimulationResults, ProjectSnapshot, load_project_file};
 #[cfg(any(test, feature = "test-support"))]
 pub use project_results::{WHOLE_RESULT_CAPTURES, simulation_state_from_results};

@@ -37,7 +37,8 @@ pub(super) struct KeptReading {
     pub(super) refusal: Option<String>,
 }
 
-/// Readings, one to a file.
+/// Readings, one to a file, and beside it for a time the one made ahead of
+/// what the project is about to keep in the file's place.
 pub(super) struct KeptReadings(Mutex<Vec<Arc<KeptReading>>>);
 
 impl KeptReadings {
@@ -50,12 +51,7 @@ impl KeptReadings {
         library: &ProjectModelLibrary,
         root: &Path,
     ) -> Result<Arc<KeptReading>, String> {
-        let known = self
-            .held()
-            .iter()
-            .find(|reading| reading.is_of(library, root))
-            .cloned();
-        if let Some(reading) = known {
+        if let Some(reading) = self.known(library, root) {
             return Ok(reading);
         }
         // Read with the list free: another file's reading need not wait.
@@ -64,6 +60,36 @@ impl KeptReadings {
         held.retain(|older| older.root != reading.root);
         held.push(Arc::clone(&reading));
         Ok(reading)
+    }
+
+    /// The reading held of `library`. One made ahead has taken the place of
+    /// the one before it once it is asked for.
+    fn known(&self, library: &ProjectModelLibrary, root: &Path) -> Option<Arc<KeptReading>> {
+        let mut held = self.held();
+        let at = held
+            .iter()
+            .position(|reading| reading.is_of(library, root))?;
+        let reading = Arc::clone(&held[at]);
+        let mut before = at;
+        held.retain(|older| {
+            let earlier = before > 0;
+            before = before.saturating_sub(1);
+            !earlier || older.root != reading.root
+        });
+        Some(reading)
+    }
+
+    /// Read what the project is about to keep in the place of the file at
+    /// `root`, and hold its reading beside the one of the file it keeps now.
+    pub(super) fn read_ahead(&self, library: &ProjectModelLibrary, root: &Path) {
+        // One that cannot be read says so when the project is captured.
+        let Ok(reading) = KeptReading::read(library, root) else {
+            return;
+        };
+        let mut held = self.held();
+        let mut kept = false;
+        held.retain(|older| older.root != reading.root || !std::mem::replace(&mut kept, true));
+        held.push(Arc::new(reading));
     }
 
     /// Let go of every reading but those of the files `libraries` keeps.
@@ -204,5 +230,28 @@ mod tests {
         assert_eq!(readings.held().len(), 1);
         readings.hold_only(&[]);
         assert!(readings.held().is_empty());
+    }
+
+    /// What is read ahead of a save is not read again once the project keeps
+    /// it, and until then the file the project keeps stays read.
+    #[test]
+    fn a_file_read_ahead_waits_beside_the_one_the_project_keeps() {
+        let readings = KeptReadings(Mutex::new(Vec::new()));
+        let root = Path::new("/kits/kit.lib");
+        let now = kept(root, ".model nch nmos (vto=0.8)\n");
+        let given_up = kept(root, ".model nch nmos (vto=0.7)\n");
+        let next = kept(root, ".model nch nmos (vto=0.6)\n");
+        let held = readings.of(&now, root).expect("the file reads");
+
+        readings.read_ahead(&given_up, root);
+        readings.read_ahead(&next, root);
+        let ahead = Arc::clone(&readings.held()[1]);
+        readings.hold_only(std::slice::from_ref(&now));
+        let still = readings.of(&now, root).expect("the file reads");
+        assert!(Arc::ptr_eq(&held, &still), "it is not read again");
+
+        let taken = readings.of(&next, root).expect("the file reads");
+        assert!(Arc::ptr_eq(&ahead, &taken), "it was read ahead");
+        assert_eq!(readings.held().len(), 1, "the one before it is let go of");
     }
 }
