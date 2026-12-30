@@ -51,6 +51,38 @@ fn project_index_resolves_cross_file_definitions_and_references_case_insensitive
     assert_eq!(index.deck().files().len(), 2);
 }
 
+/// The build of a text that has moved on can end after the build of the
+/// newer text. Its node names do not take the place of the newer ones, which
+/// the completion list and the navigator would then show until the next edit.
+#[test]
+fn an_older_build_that_ends_last_leaves_the_newer_node_names() {
+    let deck = |node: &str| {
+        vec![IndexText {
+            dependency_identity: None,
+            checked_alias: None,
+            display_name: "deck.cir".to_owned(),
+            path: "deck.cir".into(),
+            text: crate::state::RevisedText::new(format!("* nodes\nR1 {node} 0 1k\n.end\n")),
+        }]
+    };
+    let first = NetlistProjectIndex::build(NetlistRoot::Deck, &deck("first"));
+    let (older, newer) = (first.tables.turn(), first.tables.turn());
+    let newest = first.edited(NetlistRoot::Deck, &deck("newest"), newer, None);
+    let late = first.edited(NetlistRoot::Deck, &deck("older"), older, None);
+    assert!(
+        Arc::ptr_eq(&newest.tables, &late.tables),
+        "both were built from the first, whose tables they share"
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while newest.tables.state.lock().expect("the tables").building {
+        assert!(std::time::Instant::now() < deadline, "the tables are built");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let tables = newest.tables();
+    assert!(tables.node_named(0, "newest").is_some());
+    assert!(tables.node_named(0, "older").is_none());
+}
+
 #[test]
 fn verilog_a_sources_stay_out_of_the_spice_project_index() {
     let root =

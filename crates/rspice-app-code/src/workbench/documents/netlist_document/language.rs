@@ -207,6 +207,10 @@ struct TablesCell {
 #[derive(Debug, Default)]
 struct TablesState {
     latest: Option<Arc<ProjectTables>>,
+    /// The turn given out last ([`TablesCell::turn`]), and the turn of the
+    /// newest index whose tables were asked for.
+    given: u64,
+    newest: u64,
     building: bool,
     /// The deck of the newest revision, when it came while another's
     /// tables were being worked out.
@@ -238,9 +242,7 @@ impl TablesCell {
         Self {
             state: Mutex::new(TablesState {
                 latest: Some(Arc::new(ProjectTables::of(deck.clone()))),
-                building: false,
-                pending: None,
-                wake: None,
+                ..TablesState::default()
             }),
         }
     }
@@ -249,13 +251,28 @@ impl TablesCell {
         self.state.lock().ok()?.latest.clone()
     }
 
-    /// Work out the tables of `deck` away from this thread, after those
-    /// being worked out; `wake` once they are, or without one, the last
-    /// wake given.
-    fn refresh(self: &Arc<Self>, deck: DeckIndex, wake: Option<TablesWake>) {
+    /// The place of an index about to be built among those built from one
+    /// another, taken before its build starts. A build whose text has moved
+    /// on is let finish, so it can end after the build of the newer text.
+    fn turn(&self) -> u64 {
+        self.state.lock().map_or(0, |mut state| {
+            state.given += 1;
+            state.given
+        })
+    }
+
+    /// Work out the tables of `deck`, whose index was built at `turn`, away
+    /// from this thread, after those being worked out; `wake` once they are,
+    /// or without one, the last wake given. The tables of a newer index
+    /// asked for already stay.
+    fn refresh(self: &Arc<Self>, deck: DeckIndex, turn: u64, wake: Option<TablesWake>) {
         let Ok(mut state) = self.state.lock() else {
             return;
         };
+        if turn < state.newest {
+            return;
+        }
+        state.newest = turn;
         if wake.is_some() {
             state.wake = wake;
         }
@@ -530,9 +547,15 @@ impl NetlistProjectIndex {
     /// files before an edit: when one file was edited and the edit leaves
     /// what the deck defines as it was, the part of the engine's index it
     /// touched is read again and the rest shared, the definitions keep their
-    /// order, and the tables follow away from this thread; else it is built
-    /// anew.
-    fn edited(&self, root: NetlistRoot, texts: &[IndexText], wake: Option<TablesWake>) -> Self {
+    /// order, and the tables follow away from this thread, unless those of
+    /// an index with a later `turn` do; else it is built anew.
+    fn edited(
+        &self,
+        root: NetlistRoot,
+        texts: &[IndexText],
+        turn: u64,
+        wake: Option<TablesWake>,
+    ) -> Self {
         let same_files = self.files.len() == texts.len()
             && self.files.iter().zip(texts).all(|(file, text)| {
                 file.root == root
@@ -573,7 +596,7 @@ impl NetlistProjectIndex {
                 }
             }
         };
-        self.tables.refresh(deck.clone(), wake);
+        self.tables.refresh(deck.clone(), turn, wake);
         Self {
             deck,
             files,
@@ -1397,15 +1420,16 @@ pub(crate) fn project_index_in(
             .project_index
             .built()
             .filter(|(built, _)| built.0 == key.0)
-            .map(|(_, index)| index);
+            .map(|(_, index)| (index.tables.turn(), index));
         let wake = ctx.clone();
         let wake_tables = ctx.clone();
         netlist.project_index.start(
             key,
             move || match last {
-                Some(last) => last.edited(
+                Some((turn, last)) => last.edited(
                     root,
                     &texts,
+                    turn,
                     Some(TablesWake::new(move || wake_tables.request_repaint())),
                 ),
                 None => NetlistProjectIndex::build(root, &texts),
@@ -1435,9 +1459,9 @@ pub(crate) fn project_index_now(
         .project_index
         .built()
         .filter(|(built, _)| built.0 == key.0)
-        .map(|(_, index)| index);
+        .map(|(_, index)| (index.tables.turn(), index));
     let index = match last {
-        Some(last) => last.edited(root, &texts, None),
+        Some((turn, last)) => last.edited(root, &texts, turn, None),
         None => NetlistProjectIndex::build(root, &texts),
     };
     Some(netlist.project_index.store(key, index))
