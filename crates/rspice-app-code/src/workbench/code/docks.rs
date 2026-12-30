@@ -50,6 +50,7 @@ pub(super) fn show_navigator(cx: &mut Cx<'_, SourceFeature>, ui: &mut egui::Ui) 
         ui,
         &mut NetlistNavigator {
             model: cx.model,
+            runs: cx.runs,
             netlist: &mut cx.state.netlist,
             source_editing: &mut cx.state.source_editing,
             outline_collapsed: &mut cx.state.netlist_outline_collapsed,

@@ -31,10 +31,12 @@ use crate::workbench::documents::netlist_document::language::{
 use crate::workbench::documents::netlist_document::{NetlistDocumentState, NetlistRoot};
 use crate::workbench::documents::source_editing::SourceEditingState;
 use crate::workbench::{MessageCatalog, MessageId};
+use rspice_app_runs::workbench::slots::runs::RunsState;
 use rspice_app_state::workbench::app_state::model::Model;
 
 mod decks;
 mod lib_sections;
+mod measured;
 
 /// Width reserved for a disclosure caret. Root and include rows leave it
 /// empty so their icons line up with the groups' rather than sliding left.
@@ -46,14 +48,13 @@ const NETLIST_OUTLINE_CARET_SIZE: f32 = 9.0;
 /// rows beside it that do.
 const NETLIST_OUTLINE_LEVEL_STEP: f32 = NETLIST_OUTLINE_CARET_COLUMN;
 
-/// The Netlist page's outline over what it reads and writes in place, and
-/// what it asks of the whole application.
 /// What the Netlist page's outline reads, and writes in place: the model,
-/// the netlist editor's and the Verilog-A editor's state, the outline
-/// groups the reader collapsed, the include tabs the reader opened, the
-/// navigator's filter and the message catalogue.
+/// the runs, the netlist editor's and the Verilog-A editor's state, the
+/// outline groups the reader collapsed, the include tabs the reader opened,
+/// the navigator's filter and the message catalogue.
 pub(crate) struct NetlistNavigator<'a> {
     pub(crate) model: &'a mut Model,
+    pub(crate) runs: &'a RunsState,
     pub(crate) netlist: &'a mut NetlistDocumentState,
     pub(crate) source_editing: &'a mut SourceEditingState,
     pub(crate) outline_collapsed: &'a mut BTreeSet<OutlineSectionKind>,
@@ -192,6 +193,7 @@ fn outline(ui: &mut Ui, parts: &mut NetlistNavigator<'_>) -> NetlistNavigatorAsk
         front_include.as_deref(),
         messages,
     );
+    let measured = measured::by_last_run(ui.ctx(), parts.model, parts.netlist, parts.runs);
     let mut toggle_open = None;
     let mut toggle_include = None;
 
@@ -341,18 +343,28 @@ fn outline(ui: &mut Ui, parts: &mut NetlistNavigator<'_>) -> NetlistNavigatorAsk
                             open: Some(open),
                         }
                     });
+                    // A measurement says what the deck's last run read.
+                    let read = (group.section == OutlineSectionKind::Measurements)
+                        .then(|| measured.as_ref()?.row(&child.label, messages))
+                        .flatten();
                     let response = netlist_outline_row(
                         ui,
                         OutlineRowVisual {
                             label: &child.label,
-                            meta: child.meta.as_deref(),
-                            meta_tone: None,
+                            meta: read
+                                .as_ref()
+                                .map(|read| read.meta.as_str())
+                                .or(child.meta.as_deref()),
+                            meta_tone: read
+                                .as_ref()
+                                .filter(|read| read.failed)
+                                .map(|_| Tokens::get(ui.ctx()).color.warn),
                             icon: None,
                             shape,
                             selected: child.contains_line(active_line),
                             enabled: true,
                             height,
-                            hover: None,
+                            hover: read.as_ref().map(|read| read.hover.as_str()),
                             path: false,
                         },
                     );

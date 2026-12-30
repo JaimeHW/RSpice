@@ -220,10 +220,122 @@ pub fn measured_by_point<W: AsRef<RetainedWaveform>, A: AsRef<AnalysisResult<W>>
                     .and_then(|units| units.value.symbol())
                     .map(str::to_owned),
             )),
-            (None, None) => Err("The netlist measured no value.".to_owned()),
+            (None, None) => Err(NO_VALUE.to_owned()),
         })
     })
 }
+
+/// What a run measured under one name, over every point it solved.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Measured {
+    /// The name, as the netlist writes it.
+    pub name: String,
+    /// The least and the greatest value read, one value twice where one point
+    /// read it. `None` when no point read a value.
+    pub ends: Option<(f64, f64)>,
+    /// The values' unit, as the engine records it.
+    pub unit: Option<String>,
+    /// How many points measured it, and how many of those failed.
+    pub points: usize,
+    pub failed: usize,
+    /// Why the first point that failed did.
+    pub failure: Option<String>,
+}
+
+impl Measured {
+    /// The value, or the least and the greatest of several: `4.998 V`,
+    /// `4.9 V to 5.1 V`. `None` when no point read a value.
+    #[must_use]
+    pub fn value(&self) -> Option<String> {
+        let (least, greatest) = self.ends?;
+        let words = |value| {
+            crate::number_format::fmt_measured(value, self.unit.as_deref(), MEASURED_DIGITS)
+        };
+        let (least, greatest) = (words(least), words(greatest));
+        Some(if least == greatest {
+            least
+        } else {
+            format!("{least} to {greatest}")
+        })
+    }
+
+    /// What came of it, in a line without its full stop: the value, over how
+    /// many points where there were several, and why it failed where it did.
+    #[must_use]
+    pub fn outcome(&self) -> String {
+        let mut words = self.value().unwrap_or_default();
+        if self.points > 1 && !words.is_empty() {
+            words.push_str(&format!(" over {} points", self.points - self.failed));
+        }
+        if self.failed > 0 {
+            if !words.is_empty() {
+                words.push_str(", ");
+            }
+            words.push_str("failed");
+            if self.points > 1 {
+                words.push_str(&format!(" at {} of {} points", self.failed, self.points));
+            }
+            if let Some(why) = &self.failure {
+                words.push_str(": ");
+                words.push_str(why.trim_end_matches('.'));
+            }
+        }
+        words
+    }
+}
+
+/// How many digits a measured value is written with, here as in Results.
+const MEASURED_DIGITS: usize = 4;
+
+/// Everything `run` measured, each name once, in the order they first come,
+/// read in one pass over its points.
+pub fn measured<W: AsRef<RetainedWaveform>, A: AsRef<AnalysisResult<W>>>(
+    run: &SimulationRun<A>,
+) -> Vec<Measured> {
+    let mut places = std::collections::HashMap::<&str, usize>::new();
+    let mut measured = Vec::<Measured>::new();
+    for result in run
+        .analyses
+        .iter()
+        .flat_map(|analysis| &analysis.as_ref().measurements)
+    {
+        let at = *places.entry(result.name.as_str()).or_insert_with(|| {
+            measured.push(Measured {
+                name: result.name.clone(),
+                ends: None,
+                unit: None,
+                points: 0,
+                failed: 0,
+                failure: None,
+            });
+            measured.len() - 1
+        });
+        let kept = &mut measured[at];
+        kept.points += 1;
+        if result.error.is_some() || result.value.is_none() {
+            kept.failed += 1;
+            if kept.failure.is_none() {
+                kept.failure = Some(result.error.clone().unwrap_or_else(|| NO_VALUE.to_owned()));
+            }
+            continue;
+        }
+        let Some(value) = result.value else { continue };
+        kept.ends = Some(kept.ends.map_or((value, value), |(least, greatest)| {
+            (least.min(value), greatest.max(value))
+        }));
+        if kept.unit.is_none() {
+            kept.unit = result
+                .units
+                .as_ref()
+                .and_then(|units| units.value.symbol())
+                .map(str::to_owned);
+        }
+    }
+    measured
+}
+
+/// Why a measurement that gives no reason read nothing.
+const NO_VALUE: &str = "The netlist measured no value.";
 
 /// A run's readings of one name in a line: where it was least and greatest,
 /// and at how many points it read nothing.

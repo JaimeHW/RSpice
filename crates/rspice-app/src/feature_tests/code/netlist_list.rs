@@ -892,3 +892,70 @@ fn the_keys_move_over_the_outline_and_the_list() {
         .y;
     assert!((home - before).abs() < 0.5, "{before} {home}");
 }
+
+/// A deck's run writes what it measured in its log, a failed measurement
+/// with its reason, and the outline shows each value beside its measurement,
+/// as what it was once the deck is edited.
+#[test]
+fn what_a_deck_run_measured_is_in_its_log_and_beside_each_measurement() {
+    const MEASURED: &str = "* rc\nV1 in 0 PULSE(0 5 0 1n 1n 5u 10u)\nR1 in out 1k\nC1 out 0 1p\n\
+                            .tran 10n 4u\n.meas tran vtop MAX V(out)\n\
+                            .meas tran tnever WHEN V(out)=9\n.end\n";
+    let folder = Folder::new();
+    let path = folder.write("rc.cir", MEASURED);
+    let run = rspice_app_runs::simulation::controller::test_execution::run_manual_batch_at(
+        MEASURED,
+        &path,
+        rspice_results::run::SimulationRunLifecycle::Completed,
+    );
+    let table = run
+        .log
+        .lines()
+        .iter()
+        .map(|line| line.message.as_str())
+        .find(|line| line.starts_with(&format!("Run {} measured:", run.id)))
+        .expect("the log holds what the run measured");
+    let lines = table.lines().skip(1).collect::<Vec<_>>();
+    assert_eq!(lines[0], "  VTOP    5.000 V", "{table}");
+    assert!(lines[1].starts_with("  TNEVER  failed: "), "{table}");
+    assert!(
+        run.log
+            .lines()
+            .last()
+            .is_some_and(|line| line.message.contains(" completed in ")),
+        "the summary stays last"
+    );
+
+    let mut app = app_with_deck(&path);
+    app.state.workbench.activate(Workspace::Netlist);
+    rspice_app_code::workbench::surfaces::netlist::fixtures::keep_deck_run(
+        &app.state.code.netlist,
+        &mut app.state.runs,
+        run.id,
+        MEASURED,
+    );
+    app.state.model.simulation.retained.runs.push(run);
+    let mut replay = Replay::of(app);
+    let painted = |replay: &mut Replay| {
+        for _ in 0..4 {
+            replay.frames(Vec::new());
+        }
+        super::netlist_document::painted_text(&replay.frame(Vec::new()))
+    };
+    let shown = painted(&mut replay);
+    assert!(shown.lines().any(|text| text == "5.000 V"), "{shown}");
+    assert!(shown.lines().any(|text| text == "failed"), "{shown}");
+
+    let edited = MEASURED.replace("C1 out 0 1p", "C1 out 0 2p");
+    let state = &mut replay.app.state;
+    assert!(
+        rspice_app_code::workbench::documents::netlist_document::edit_deck_file(
+            &mut state.model,
+            &mut state.code.netlist,
+            edited
+        )
+    );
+    let shown = painted(&mut replay);
+    assert!(shown.lines().any(|text| text == "was 5.000 V"), "{shown}");
+    assert!(shown.lines().any(|text| text == "had failed"), "{shown}");
+}

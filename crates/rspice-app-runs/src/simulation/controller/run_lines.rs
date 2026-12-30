@@ -1,7 +1,8 @@
 //! What a run says.
 //!
 //! A run writes two lines in the session's log, both anchored to it: one when
-//! it starts, naming its analyses, and one when it ends, saying how. Every
+//! it starts, naming its analyses, and one when it ends, saying how. A deck's
+//! run writes what it measured before that one, as SPICE programs do. Every
 //! other line it writes goes in its own log, which the run owns: a header,
 //! each analysis's figures, its warnings and failures, and a summary that is
 //! the same text as the session's end line.
@@ -233,18 +234,50 @@ pub(super) fn announce_run_end(model: &mut Model, run_sequence: u64) {
             )
         }
     };
-    run.log.push(RunLogLine {
-        unix_ms,
-        severity,
-        source: LogSource::Run,
-        message: summary.clone(),
+    let measured = measured_table(run).map(|table| (LogSeverity::Info, table));
+    let lines = measured.into_iter().chain([(severity, summary)]);
+    for (severity, message) in lines.collect::<Vec<_>>() {
+        if let Some(run) = model.simulation.retained.run_by_sequence_mut(run_sequence) {
+            run.log.push(RunLogLine {
+                unix_ms,
+                severity,
+                source: LogSource::Run,
+                message: message.clone(),
+            });
+        }
+        model.record_anchored(
+            severity,
+            LogSource::Run,
+            message,
+            LogAnchor::ResultRun { run_sequence },
+        );
+    }
+}
+
+/// What a deck's run measured, a line a measurement under a heading, the
+/// values in a column. `None` for a run of anything else, whose outputs its
+/// test lists, and for one that measured nothing.
+fn measured_table(run: &crate::state::SimulationRun) -> Option<String> {
+    let of_a_deck = run.prepared_receipt().is_some_and(|receipt| {
+        receipt.source_domain() == crate::state::AnalysisResultSourceDomain::ManualDeck
     });
-    model.record_anchored(
-        severity,
-        LogSource::Run,
-        summary,
-        LogAnchor::ResultRun { run_sequence },
-    );
+    let measured = of_a_deck
+        .then(|| rspice_results::point_readings::measured(run))
+        .filter(|measured| !measured.is_empty())?;
+    let width = measured
+        .iter()
+        .map(|measured| measured.name.chars().count())
+        .max()
+        .unwrap_or(0);
+    let mut table = format!("Run {} measured:", run.id);
+    for measured in &measured {
+        table.push_str(&format!(
+            "\n  {:<width$}  {}",
+            measured.name,
+            measured.outcome()
+        ));
+    }
+    Some(table)
 }
 
 /// One line for an analysis that completed: its name, its wall time and,
