@@ -1,8 +1,6 @@
 //! `$simprobe` (Verilog-AMS LRM 2.4 section 9.16): a module reads what another
 //! instance of the design reports.
 
-#![cfg(feature = "veriloga")]
-
 use rspice_core::config::{HdlOutputCollector, HdlStream};
 use rspice_core::{Engine, Netlist, NoAbort};
 use std::path::PathBuf;
@@ -311,30 +309,6 @@ fn a_module_with_digital_parts_reads_the_last_accepted_point() {
     close(values[0][1], 0.5e-3);
     for pair in values.windows(2) {
         close(pair[1][1], pair[0][0] / 2e3);
-    }
-}
-
-/// A device whose model card names a built-in module is read like the
-/// others: 1 V across 1k.
-#[cfg(feature = "veriloga-model-r2-cmc")]
-#[test]
-fn a_probe_reads_a_built_in_module() {
-    let modules = reader(
-        "watch",
-        &[
-            "$simprobe(\"r1\", \"i\")",
-            "$simprobe(\"x2\", \"in2\")",
-            "$simprobe(\"x2\", \"wrong\", -7.0)",
-        ],
-    );
-    let deck = "v1 a 0 1\nr1 a 0 rmod 1k\nx2 a 0 r2_cmc r=1k\nx1 a 0 watch\n.model rmod r2_cmc\n";
-    let lines = Bench::new("built_in", &modules, deck)
-        .operating_point()
-        .unwrap();
-    let values = numbers(&lines);
-    assert_eq!(values.len(), 1, "{lines:?}");
-    for (found, expected) in values[0].iter().zip([1e-3, -1e-3, -7.0]) {
-        assert!((found / expected - 1.0).abs() < 1e-5, "{lines:?}");
     }
 }
 

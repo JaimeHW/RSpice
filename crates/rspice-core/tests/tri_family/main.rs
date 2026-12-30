@@ -9,6 +9,8 @@ mod digital_trace_invariants;
 
 #[cfg(all(feature = "veriloga", feature = "veriloga-model-diode-cmc"))]
 mod generated_route_parity;
+#[cfg(all(feature = "veriloga", feature = "veriloga-model-r2-cmc"))]
+mod simprobe_built_in;
 #[cfg(feature = "veriloga")]
 mod tri_family_events;
 #[cfg(feature = "veriloga")]

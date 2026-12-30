@@ -145,6 +145,8 @@ mod veriloga_operating_points;
 mod veriloga_project_runtime_batch;
 #[cfg(feature = "veriloga")]
 mod veriloga_project_virtual_identity;
+#[cfg(feature = "veriloga")]
+mod veriloga_simprobe;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 mod veriloga_source_dependencies;
 #[cfg(feature = "veriloga")]
