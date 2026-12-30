@@ -166,41 +166,6 @@ pub(crate) fn project_name_refusal(error: rspice_project::ProjectDescriptorError
     }
 }
 
-/// A project name as a file and folder name every system takes: the
-/// characters Windows refuses folded to `_`, no trailing dot or space, and
-/// a reserved device name given a `_` after it.
-pub(crate) fn project_file_stem(name: &str) -> String {
-    let folded: String = name
-        .chars()
-        .map(|character| {
-            if character.is_control() || "<>:\"/\\|?*".contains(character) {
-                '_'
-            } else {
-                character
-            }
-        })
-        .collect();
-    let trimmed = folded.trim_end_matches(['.', ' ']).trim_start();
-    if trimmed.is_empty() {
-        return "project".to_owned();
-    }
-    let device = trimmed
-        .split('.')
-        .next()
-        .unwrap_or_default()
-        .to_ascii_uppercase();
-    let reserved = matches!(device.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || ((device.starts_with("COM") || device.starts_with("LPT"))
-            && device.len() == 4
-            && device.as_bytes()[3].is_ascii_digit());
-    if reserved {
-        let (device, rest) = trimmed.split_at(device.len());
-        format!("{device}_{rest}")
-    } else {
-        trimmed.to_owned()
-    }
-}
-
 /// Why `value` cannot name a project's `field` (its library or top cell), as
 /// one sentence.
 pub(crate) fn validate_identity_segment(field: &str, value: &str) -> Result<(), String> {
@@ -479,7 +444,7 @@ pub fn project_save_dialog_default_name(model: &Model, platform: &PlatformState)
         .and_then(file_name_string)
         .or_else(|| platform.browser_project_save_name.clone())
         .unwrap_or_else(|| {
-            let stem = project_file_stem(project.name());
+            let stem = rspice_project::project_file_stem(project.name());
             format!("{stem}.rspiceproj")
         })
 }
@@ -580,7 +545,7 @@ pub fn save_native_scope(
     authority: DestinationAuthority,
     over: Option<&SavedVersion>,
 ) -> Result<(), String> {
-    // Read before the save: a first save of a default-named project names it.
+    // Read before the save, which may name the project after its file.
     let name_before = parts
         .lifecycle
         .model
@@ -674,9 +639,8 @@ pub fn report_native_save(
     }
 }
 
-/// What the status line says of a save: "Saved amp_v2". A first save that
-/// named a default-named project after its file says so, with the name it
-/// replaced.
+/// What the status line says of a save: "Saved amp_v2". A save that named
+/// the project after its file says so, with the name it replaced.
 pub fn saved_prompt(name_before: &str, name_after: &str) -> String {
     if name_before == name_after || name_before.trim().is_empty() {
         format!("Saved {name_after}")

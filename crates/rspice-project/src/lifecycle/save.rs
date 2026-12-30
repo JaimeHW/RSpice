@@ -98,17 +98,20 @@ impl PreparedBrowserSave {
     /// Name a default-named project after `file_name`, the file the reader
     /// picked for its first save, as a desktop save names it after its path,
     /// and serialize it again: the file written holds the name, and the
-    /// candidate adopted is the one written. Returns the name it replaced;
-    /// a copy, or a project already named, is written as it was staged.
+    /// candidate adopted is the one written. `saved_in` is the file the
+    /// project was saved in before. Returns the name it replaced; a copy, or
+    /// a project given a name of its own, is written as it was staged.
     pub fn name_after_file(
         &mut self,
+        saved_in: Option<&str>,
         file_name: &str,
     ) -> Result<Option<String>, ProjectLifecycleError> {
         if self.staged.project_copy {
             return Ok(None);
         }
         let mut candidate = self.staged.candidate.clone();
-        let Some(before) = candidate.workspace.project.name_after_file(file_name) else {
+        let project = &mut candidate.workspace.project;
+        let Some(before) = project.name_after_file(saved_in, file_name) else {
             return Ok(None);
         };
         let (bytes, staged_digest) = serialized_project(&candidate)?;

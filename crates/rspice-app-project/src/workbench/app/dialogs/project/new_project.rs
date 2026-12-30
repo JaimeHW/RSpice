@@ -17,9 +17,11 @@
 
 use std::path::{Path, PathBuf};
 
+use rspice_project::project_file_stem;
+
 use crate::state::workspace::DEFAULT_PROJECT_LIBRARY;
 use crate::workbench::workflows::project_workflow::{
-    NewProjectParams, project_file_stem, project_name_refusal, validate_identity_segment,
+    NewProjectParams, project_name_refusal, validate_identity_segment,
 };
 
 /// What the Location field says while it is empty.

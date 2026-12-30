@@ -65,11 +65,13 @@ impl ProjectPropertiesEditRecord {
     }
 
     pub(super) fn after_design_matches(&self, state: &Model) -> bool {
-        state.workspace.content.project.has_properties(&self.after)
+        let project = &state.workspace.content.project;
+        project.has_what_differs(&self.after, &self.before)
     }
 
     pub(super) fn before_design_matches(&self, state: &Model) -> bool {
-        state.workspace.content.project.has_properties(&self.before)
+        let project = &state.workspace.content.project;
+        project.has_what_differs(&self.before, &self.after)
     }
 
     pub(super) fn validate_mutation(&self, state: &Model, operation: &str) -> Result<(), String> {
@@ -94,8 +96,7 @@ impl ProjectPropertiesEditRecord {
             );
         }
         self.validate_mutation(state, "undone")?;
-        runnable_top(state, &self.after, &self.before, "undone")?;
-        replace(state, &self.after, &self.before)
+        step(state, &self.after, &self.before, "undone")
     }
 
     pub(super) fn apply_after(&mut self, state: &mut Model) -> Result<(), String> {
@@ -106,9 +107,23 @@ impl ProjectPropertiesEditRecord {
             );
         }
         self.validate_mutation(state, "redone")?;
-        runnable_top(state, &self.before, &self.after, "redone")?;
-        replace(state, &self.before, &self.after)
+        step(state, &self.before, &self.after, "redone")
     }
+}
+
+/// Take what the step changed from `from` to `to`, and leave the project's
+/// other properties as they are now.
+fn step(
+    state: &mut Model,
+    from: &ProjectProperties,
+    to: &ProjectProperties,
+    operation: &str,
+) -> Result<(), String> {
+    let current = state.workspace.content.project.properties();
+    let mut properties = current.clone();
+    properties.step(from, to);
+    runnable_top(state, &current, &properties, operation)?;
+    replace(state, &current, &properties)
 }
 
 /// Refuse a step that would move the top to a view the project can no

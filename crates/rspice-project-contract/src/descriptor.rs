@@ -52,6 +52,77 @@ pub struct ProjectProperties {
     pub include_search_paths: Vec<PathBuf>,
 }
 
+impl ProjectProperties {
+    /// The library, cell and view runs start from, which change together.
+    fn top(&self) -> (&str, &str, &str) {
+        (&self.root_library, &self.top_cell, &self.top_view)
+    }
+
+    /// Take from `to` each property in which it differs from `from`, and
+    /// keep the others as they are.
+    pub fn step(&mut self, from: &Self, to: &Self) {
+        if from.name != to.name {
+            self.name.clone_from(&to.name);
+        }
+        if from.description != to.description {
+            self.description.clone_from(&to.description);
+        }
+        if from.top() != to.top() {
+            self.root_library.clone_from(&to.root_library);
+            self.top_cell.clone_from(&to.top_cell);
+            self.top_view.clone_from(&to.top_view);
+        }
+        if from.include_search_paths != to.include_search_paths {
+            self.include_search_paths
+                .clone_from(&to.include_search_paths);
+        }
+    }
+}
+
+/// A project name as a file and folder name every system takes: the
+/// characters Windows refuses folded to `_`, no trailing dot or space, and
+/// a reserved device name given a `_` after it.
+#[must_use]
+pub fn project_file_stem(name: &str) -> String {
+    let folded: String = name
+        .chars()
+        .map(|character| {
+            if character.is_control() || "<>:\"/\\|?*".contains(character) {
+                '_'
+            } else {
+                character
+            }
+        })
+        .collect();
+    let trimmed = folded.trim_end_matches(['.', ' ']).trim_start();
+    if trimmed.is_empty() {
+        return "project".to_owned();
+    }
+    let device = trimmed
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    let reserved = matches!(device.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ((device.starts_with("COM") || device.starts_with("LPT"))
+            && device.len() == 4
+            && device.as_bytes()[3].is_ascii_digit());
+    if reserved {
+        let (device, rest) = trimmed.split_at(device.len());
+        format!("{device}_{rest}")
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+/// Whether the file `file_name` goes by the project name `name`.
+fn file_goes_by(file_name: &str, name: &str) -> bool {
+    let stem = Path::new(file_name)
+        .file_stem()
+        .and_then(|stem| stem.to_str());
+    stem.is_some_and(|stem| stem == name || stem == project_file_stem(name))
+}
+
 /// Metadata for the active RSpice project.
 #[derive(Debug, Clone, Serialize)]
 pub struct ProjectDescriptor {
@@ -409,17 +480,22 @@ impl ProjectDescriptor {
         }
     }
 
-    /// Whether the project's properties are `properties`, asked without
-    /// copying them: the Edit menu asks it of the step on top of Undo on
-    /// every frame.
+    /// Whether the properties in which `properties` differs from `other`
+    /// are the project's now. The ones the two share are not asked for: a
+    /// save to another file may have named the project after it since.
     #[must_use]
-    pub fn has_properties(&self, properties: &ProjectProperties) -> bool {
-        self.name == properties.name
-            && self.description == properties.description
-            && self.root_library == properties.root_library
-            && self.top_cell == properties.top_cell
-            && self.top_view == properties.top_view
-            && self.include_search_paths == properties.include_search_paths
+    pub fn has_what_differs(
+        &self,
+        properties: &ProjectProperties,
+        other: &ProjectProperties,
+    ) -> bool {
+        (properties.name == other.name || self.name == properties.name)
+            && (properties.description == other.description
+                || self.description == properties.description)
+            && (properties.top() == other.top()
+                || (&*self.root_library, &*self.top_cell, &*self.top_view) == properties.top())
+            && (properties.include_search_paths == other.include_search_paths
+                || self.include_search_paths == properties.include_search_paths)
     }
 
     /// Replace the project's properties as one fail-closed logical
@@ -466,28 +542,47 @@ impl ProjectDescriptor {
         Ok(next_revision)
     }
 
+    /// Read the project from `path`. A default-named project that names no
+    /// file takes this one's name; reopening or moving a named project must
+    /// not silently rename it or change its logical revision.
     pub fn set_path(&mut self, path: PathBuf) {
-        // The first save may supply a useful name for an otherwise untitled
-        // project. Reopening or moving a named project must not silently
-        // rename it or change its logical revision.
         if self.path.is_none()
             && let Some(file_name) = path.file_name().and_then(|name| name.to_str())
         {
-            let _ = self.name_after_file(file_name);
+            let _ = self.name_after_file(None, file_name);
         }
         self.path = Some(path);
     }
 
-    /// Name a default-named project after the file its first save writes,
-    /// `file_name`'s stem, as one revision: the browser's first save knows
-    /// its file only by the name the reader picked. Returns the name it
-    /// replaced; a project already named, or a stem that is not a valid
-    /// name, keeps its name and revision.
-    pub fn name_after_file(&mut self, file_name: &str) -> Option<String> {
-        if self.name != default_project_name() {
+    /// Save the project to `path` from now on, named after it as
+    /// [`Self::name_after_file`] says.
+    pub fn save_at(&mut self, path: PathBuf) {
+        if let Some(file_name) = path.file_name().and_then(|name| name.to_str()) {
+            let saved_in = self.path.as_deref().and_then(Path::file_name);
+            let saved_in = saved_in.map(|name| name.to_string_lossy().into_owned());
+            if saved_in.as_deref() != Some(file_name) {
+                let _ = self.name_after_file(saved_in.as_deref(), file_name);
+            }
+        }
+        self.path = Some(path);
+    }
+
+    /// Name the project after `file_name`, the file it is being saved to, as
+    /// one revision, where it has the default name still or goes by the name
+    /// of `saved_in`, the file it was saved in before: two files of one name
+    /// cannot be told apart. The browser knows both files only by name.
+    /// Returns the name it replaced; a project given a name of its own, or a
+    /// stem that is not a valid name, keeps its name and revision.
+    pub fn name_after_file(&mut self, saved_in: Option<&str>, file_name: &str) -> Option<String> {
+        if self.name != default_project_name()
+            && !saved_in.is_some_and(|saved_in| file_goes_by(saved_in, &self.name))
+        {
             return None;
         }
         let stem = Path::new(file_name).file_stem()?.to_str()?;
+        if stem == self.name {
+            return None;
+        }
         Self::validate_name(stem).ok()?;
         // Validation above and an available next revision make this
         // infallible for every practical project lifetime. If the revision

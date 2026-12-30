@@ -1814,10 +1814,11 @@ fn netlist_import_keeps_creating_the_default_project_without_a_dialog() {
     );
 }
 
-/// Save as is the same project in a new place: its identity, revision and
-/// name stay, and nothing is read back from disk, so the step before it is
-/// still on Undo. Its checkpoints follow it, as the checkpoint store's own
-/// test shows.
+/// Save as is the same project in a new place: its identity stays and its
+/// revisions go on, and nothing is read back from disk, so the step before it
+/// is still on Undo. A project that went by its file's name goes by the new
+/// file's. Its checkpoints follow it, as the checkpoint store's own test
+/// shows.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn save_as_keeps_the_project_its_revision_and_its_undo() {
@@ -1836,14 +1837,23 @@ fn save_as_keeps_the_project_its_revision_and_its_undo() {
         .expect("the description changes");
     assert!(state.model.can_undo_project_design());
     let project = &state.model.workspace.content.project;
-    let (id, revision, name) = (project.id(), project.revision(), project.name().to_owned());
+    let (id, revision) = (project.id(), project.revision());
+    assert_eq!(project.name(), "amp");
 
     assert!(state.save_project_as_to_path(&moved));
 
     let project = &state.model.workspace.content.project;
     assert_eq!(project.id(), id, "the same project");
-    assert_eq!(project.revision(), revision, "its history goes on");
-    assert_eq!(project.name(), name, "moving a project does not rename it");
+    assert_eq!(project.name(), "amp_v2", "it goes by its new file's name");
+    assert_eq!(
+        project.revision(),
+        revision.next().unwrap(),
+        "its history goes on, with the name as one revision"
+    );
+    assert_eq!(
+        crate::workbench::app_state::prompt_text(&state.workbench),
+        Some("Saved amp_v2, named after its file (was \u{201c}amp\u{201d})")
+    );
     assert_eq!(project.description, "Trimmed across corners");
     assert!(
         state.model.can_undo_project_design(),
@@ -1858,6 +1868,21 @@ fn save_as_keeps_the_project_its_revision_and_its_undo() {
         reread.contains(&id.to_string()),
         "the file keeps the identity"
     );
+    assert!(state.undo_project_design().expect("undo").is_some());
+    let project = &state.model.workspace.content.project;
+    assert_eq!(project.description, "");
+    assert_eq!(project.name(), "amp_v2", "the edit did not name it");
+
+    // A project given a name of its own keeps it wherever it is saved.
+    let mut properties = project.properties();
+    properties.name = "Precision reference".to_owned();
+    state
+        .model
+        .publish_project_properties(properties, "test")
+        .expect("the name changes");
+    assert!(state.save_project_as_to_path(&directory.join("first").join("amp_v3.rspiceproj")));
+    let project = &state.model.workspace.content.project;
+    assert_eq!(project.name(), "Precision reference");
     let _ = std::fs::remove_dir_all(directory);
 }
 

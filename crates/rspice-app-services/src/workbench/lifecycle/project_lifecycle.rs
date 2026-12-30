@@ -1702,10 +1702,10 @@ pub struct BrowserPreparedSave {
     workspace_session: crate::state::workspace::WorkspaceSession,
     pub suggested_name: String,
     pub handle_id: Option<u64>,
-    /// The project's first save in this browser, of the project itself: a
-    /// file the reader picks for it names a default-named project.
-    pub first_save: bool,
-    /// The name a first save replaced with its file's, once it has.
+    /// The file the project was saved in or opened from before, by name: the
+    /// file the reader picks next names a project that goes by this one's.
+    saved_in: Option<String>,
+    /// The name the save replaced with its file's, once it has.
     pub named_from: Option<String>,
     /// The project belongs to no published page once it is saved here.
     leaves_page: bool,
@@ -1783,7 +1783,7 @@ pub fn prepare_browser_save(
                     .as_ref())
             })
             .flatten();
-        let source_handle_id = state
+        let saved_in = state
             .platform
             .project_lifecycle
             .binding()
@@ -1799,8 +1799,9 @@ pub fn prepare_browser_save(
                 .as_ref()
                 .map(|conflict| &conflict.binding))
             .map(|binding| match binding {
-                PersistenceBinding::Browser { handle_id, .. } => *handle_id,
-            });
+                PersistenceBinding::Browser { binding, .. } => binding.display_name.clone(),
+            })
+            .or_else(|| state.platform.browser_project_save_name.clone());
         let handle_id = existing_binding.map(|binding| match binding {
             PersistenceBinding::Browser { handle_id, .. } => *handle_id,
         });
@@ -1826,7 +1827,7 @@ pub fn prepare_browser_save(
             workspace_session,
             suggested_name,
             handle_id,
-            first_save: !project_copy && source_handle_id.is_none(),
+            saved_in,
             named_from: None,
             leaves_page: leaves_page && !project_copy,
         })
@@ -1882,10 +1883,10 @@ pub fn start_browser_write(
     )
 }
 
-/// Write a project save through the browser. A first save to a file the
-/// reader picks names a default-named project after that file before its
-/// bytes are produced, as a desktop save names it after its path, so the
-/// file holds the name it is saved under.
+/// Write a project save through the browser. The file the reader picks
+/// names a default-named project, or one that goes by the name of the file
+/// it was saved in, before its bytes are produced, as a desktop save names
+/// it after its path, so the file holds the name it is saved under.
 #[cfg(target_arch = "wasm32")]
 pub fn start_browser_project_write(
     prepared: BrowserPreparedSave,
@@ -1906,12 +1907,10 @@ pub fn start_browser_project_write(
         &name,
         prepared,
         |prepared, picked| {
-            if let Some(file_name) = picked
-                && prepared.first_save
-            {
+            if let Some(file_name) = picked {
                 prepared.named_from = prepared
                     .save
-                    .name_after_file(file_name)
+                    .name_after_file(prepared.saved_in.as_deref(), file_name)
                     .map_err(|error| error.to_string())?;
             }
             Ok(prepared.save.take_bytes())

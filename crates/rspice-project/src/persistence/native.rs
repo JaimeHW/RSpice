@@ -181,7 +181,7 @@ impl<E> NativeSaveDestination<E> {
         mut candidate: ProjectFile,
         prepare_registry: impl FnOnce(&ProjectFile) -> Result<DocumentRegistry, ProjectLifecycleError>,
     ) -> Result<NativeSavePublication, ProjectLifecycleError> {
-        candidate.workspace.project.set_path(self.path.clone());
+        candidate.workspace.project.save_at(self.path.clone());
         let registry = prepare_registry(&candidate)?;
         let (accepted_digest, refused_runs) = {
             let savable = candidate.savable().map_err(PersistenceError::from)?;

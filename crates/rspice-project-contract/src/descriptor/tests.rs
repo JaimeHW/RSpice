@@ -103,6 +103,41 @@ fn changing_source_path_does_not_rename_an_existing_project() {
     );
 }
 
+/// A project that goes by its file's name takes the name of the file it is
+/// saved to next; one given a name of its own keeps it.
+#[test]
+fn a_project_named_as_its_file_takes_the_name_of_the_next() {
+    let mut project = ProjectDescriptor::new("Gain: stage 1", "user", "top");
+    project.save_at(PathBuf::from("first/Gain_ stage 1.rspiceproj"));
+    let revision = project.revision();
+    assert_eq!(project.name(), "Gain: stage 1");
+
+    project.save_at(PathBuf::from("second/Gain_ stage 1.rspiceproj"));
+    assert_eq!(
+        (project.name(), project.revision()),
+        ("Gain: stage 1", revision)
+    );
+
+    project.save_at(PathBuf::from("second/Gain stage 2.rspiceproj"));
+    let renamed = revision.next().unwrap();
+    assert_eq!(
+        (project.name(), project.revision()),
+        ("Gain stage 2", renamed)
+    );
+
+    project.rename("Precision reference").unwrap();
+    let revision = project.revision();
+    project.save_at(PathBuf::from("second/third.rspiceproj"));
+    assert_eq!(
+        (project.name(), project.revision()),
+        ("Precision reference", revision)
+    );
+    assert_eq!(
+        project.path.as_deref(),
+        Some(Path::new("second/third.rspiceproj"))
+    );
+}
+
 #[test]
 fn project_copy_has_independent_identity_without_rebinding_source() {
     let mut source = ProjectDescriptor::default();
@@ -215,7 +250,6 @@ fn properties_are_replaced_whole_with_one_revision() {
     assert_eq!(published, revision.next().unwrap());
     assert_eq!(project.revision(), published);
     assert_eq!(project.properties(), edited);
-    assert!(project.has_properties(&edited));
     assert_eq!(project.name(), "amp_v2");
     assert_eq!(project.top_cell, "bias");
 
@@ -244,10 +278,26 @@ fn properties_are_replaced_whole_with_one_revision() {
     ));
     assert_eq!(project.properties(), edited, "a refusal writes nothing");
     assert_eq!(project.revision(), published);
-    let mut moved = edited;
-    moved.include_search_paths.clear();
-    assert!(
-        !project.has_properties(&moved),
-        "one field apart is not the same properties"
+}
+
+/// A step takes the properties it changed and is judged by them alone.
+#[test]
+fn a_step_of_properties_moves_only_what_it_changed() {
+    let mut project = ProjectDescriptor::new("amp", "user", "top");
+    let before = project.properties();
+    let mut after = before.clone();
+    after.description = "Two-stage amplifier".to_owned();
+    after.include_search_paths = vec![PathBuf::from("models")];
+    project.replace_properties(after.clone()).unwrap();
+    project.rename("amp_v2").unwrap();
+    assert!(project.has_what_differs(&after, &before));
+    assert!(!project.has_what_differs(&before, &after));
+
+    let mut back = project.properties();
+    back.step(&after, &before);
+    assert_eq!(back.name, "amp_v2");
+    assert_eq!(
+        (back.description, back.include_search_paths),
+        (before.description, vec![])
     );
 }

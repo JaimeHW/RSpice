@@ -54,14 +54,17 @@ fn prepare(
 /// The first browser save of an untitled project names it after the file
 /// the reader picked, as a desktop save names it after its path: the bytes
 /// written hold the name, the publication of those bytes is accepted, and
-/// the candidate adopted carries it. A named project and a copy keep theirs.
+/// the candidate adopted carries it. A project given a name of its own and a
+/// copy keep theirs; one that goes by its file's name takes the next file's.
 #[test]
 fn a_first_browser_save_names_an_untitled_project_after_the_picked_file() {
     let mut lifecycle = ProjectLifecycle::default();
     let (mut prepared, project_id, mut publication) = prepare(&mut lifecycle, false);
     let staged_revision = prepared.candidate().workspace.project.revision();
     assert_eq!(
-        prepared.name_after_file("Amplifier.rspiceproj").unwrap(),
+        prepared
+            .name_after_file(None, "Amplifier.rspiceproj")
+            .unwrap(),
         Some("Untitled Project".to_owned())
     );
     let bytes = prepared.take_bytes();
@@ -73,7 +76,9 @@ fn a_first_browser_save_names_an_untitled_project_after_the_picked_file() {
         "the name is one revision"
     );
     assert_eq!(
-        prepared.name_after_file("Other.rspiceproj").unwrap(),
+        prepared
+            .name_after_file(Some("Third.rspiceproj"), "Other.rspiceproj")
+            .unwrap(),
         None,
         "a named project keeps its name"
     );
@@ -86,7 +91,22 @@ fn a_first_browser_save_names_an_untitled_project_after_the_picked_file() {
 
     let mut lifecycle = ProjectLifecycle::default();
     let (mut copy, _, _) = prepare(&mut lifecycle, true);
-    assert_eq!(copy.name_after_file("Amplifier.rspiceproj").unwrap(), None);
+    assert_eq!(
+        copy.name_after_file(None, "Amplifier.rspiceproj").unwrap(),
+        None
+    );
+
+    let mut lifecycle = ProjectLifecycle::default();
+    let (mut save_as, _, _) = prepare(&mut lifecycle, false);
+    save_as
+        .name_after_file(None, "Amplifier.rspiceproj")
+        .unwrap();
+    assert_eq!(
+        save_as
+            .name_after_file(Some("Amplifier.rspiceproj"), "Other.rspiceproj")
+            .unwrap(),
+        Some("Amplifier".to_owned())
+    );
 }
 
 #[test]
