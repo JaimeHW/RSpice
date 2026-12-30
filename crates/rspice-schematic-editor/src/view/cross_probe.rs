@@ -154,6 +154,21 @@ pub fn signal_scope(signal: &str) -> Option<InstancePath> {
     )
 }
 
+/// The signal a magnitude or a phase was taken of: `V(out)` of `|V(out)|` and
+/// of `phase(V(out))`, which are both read where `V(out)` is. Any other name
+/// is its own.
+pub fn source_signal(name: &str) -> &str {
+    let name = name.trim();
+    let magnitude = name
+        .strip_prefix('|')
+        .and_then(|inner| inner.strip_suffix('|'));
+    let phase = || {
+        name.strip_prefix("phase(")
+            .and_then(|inner| inner.strip_suffix(')'))
+    };
+    magnitude.or_else(phase).map_or(name, str::trim)
+}
+
 /// Whether a result signal names one thing the schematic draws: a net's
 /// voltage or digital lane, or a device's current.
 pub fn locates_on_schematic(signal: &str) -> bool {
@@ -187,8 +202,7 @@ impl LocateSignalError {
                 )
             }
             Self::NoCurrentMap => {
-                "The schematic changed since this result was produced; run again to cross-probe it."
-                    .to_owned()
+                format!("The schematic changed since this run. Run again to show {signal} on it.")
             }
             Self::UnknownNet(net) => {
                 format!("No sheet of this drawing has a conductor named {net}.")

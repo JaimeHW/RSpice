@@ -139,8 +139,8 @@ pub struct RunDetailsRoutes {
     /// Show this analysis on Results: the run, and the analysis's place in
     /// it.
     pub show_analysis: Option<(u64, usize)>,
-    /// Show this signal on the schematic.
-    pub show_signal: Option<String>,
+    /// Show this signal of the run on the schematic.
+    pub show_signal: Option<(crate::product::DatasetId, String)>,
 }
 
 /// Follow the inventory's route the reader took: the analysis shown on
@@ -171,8 +171,8 @@ pub fn follow_inventory_route(state: &mut ResultsParts<'_>, routes: &RunDetailsR
                 .prompt_warning("That analysis is no longer retained, so it cannot be shown.");
         }
     }
-    if let Some(signal) = &routes.show_signal
-        && let Err(reason) = show_signal_on_schematic(state, signal)
+    if let Some((run, signal)) = &routes.show_signal
+        && let Err(reason) = show_signal_on_schematic(state, *run, signal)
     {
         state.workbench.prompt_warning(reason);
     }
@@ -422,7 +422,7 @@ pub fn show(
 
     let (show_analysis, show_signal) = match inventory_route {
         Some(InventoryRoute::Analysis(index)) => (Some((run_id, index)), None),
-        Some(InventoryRoute::Signal(signal)) => (None, Some(signal)),
+        Some(InventoryRoute::Signal(signal)) => (None, Some((run.dataset_id, signal))),
         None => (None, None),
     };
     let close = matches!(choice, DialogChoice::Primary | DialogChoice::Cancelled);
@@ -1291,7 +1291,11 @@ fn inventory_table(
                         .to_owned(),
                 ),
                 Some(InventoryRoute::Signal(signal)) => {
-                    crate::workbench::commands::schematic_cross_probe::locate_refusal(model, signal)
+                    crate::workbench::commands::schematic_cross_probe::locate_refusal(
+                        model,
+                        run.dataset_id,
+                        signal,
+                    )
                 }
                 Some(InventoryRoute::Analysis(_)) => None,
             };

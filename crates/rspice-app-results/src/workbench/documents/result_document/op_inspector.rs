@@ -151,9 +151,8 @@ fn result_mapping_is_current(state: ResultsReads<'_>) -> bool {
     let Some(run) = state.model.simulation.active_run() else {
         return false;
     };
-    run.prepared_receipt().is_some_and(|receipt| {
-        receipt.project_revision() == state.model.workspace.content.project.revision()
-    }) && state.model.result_mapping_is_current()
+    run.prepared_receipt().is_some()
+        && crate::workbench::commands::schematic_cross_probe::drawing_is_as_run(state.model, run)
 }
 /// Whether the run shown was drawn from a schematic that has changed since,
 /// so its rows no longer cross-probe. A deck's run was drawn from no

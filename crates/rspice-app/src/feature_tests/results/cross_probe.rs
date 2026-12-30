@@ -89,7 +89,10 @@ fn a_noise_contributor_selects_the_part_that_makes_the_noise() {
         .components
         .push(Component::new(7, ComponentType::Resistor, place).with_name_value("R1", "1k"));
 
-    show_noise_contributor_on_schematic(&mut app.state.results_parts(), "R1").expect("R1 is drawn");
+    let run = app.state.model.simulation.active_run().expect("a run");
+    let run = run.dataset_id;
+    show_noise_contributor_on_schematic(&mut app.state.results_parts(), run, "R1")
+        .expect("R1 is drawn");
     app.after_contribution();
 
     assert_eq!(app.state.workbench.workspace, Workspace::Design);
@@ -110,6 +113,7 @@ fn two_level_design() -> RSpiceApp {
     let (a, b) = (Point::new(200, 200), Point::new(240, 200));
     let mut app = RSpiceApp::test_instance();
     app.state.open_project_session();
+    app.state.model.simulation.start_run();
     app.state.workbench.activate(Workspace::Results);
     let root = app.state.model.workspace.content.active_view.clone();
     let drawing = app.state.model.schematic.document_mut_for_test();
@@ -171,7 +175,9 @@ fn land_on(app: &mut RSpiceApp, occurrence: &InstancePath) {
 /// Show `signal` on the schematic as a data-browser row's "Show on
 /// schematic" does, then answer what that raised, as the shell does.
 fn show(app: &mut RSpiceApp, signal: &str) {
-    show_signal_on_schematic(&mut app.state.results_parts(), signal).expect("it locates");
+    let run = app.state.model.simulation.active_run().expect("a run");
+    let run = run.dataset_id;
+    show_signal_on_schematic(&mut app.state.results_parts(), run, signal).expect("it locates");
     app.after_contribution();
 }
 
@@ -680,7 +686,8 @@ fn run_details_inventory_rows_reach_their_places() {
     let (_, lines) = dialog.frame(&mut app, RunDetailsFrames::key(egui::Key::ArrowDown));
     assert_eq!(lines.len(), 2, "V(out) is listed under its analysis");
     let (routes, ..) = dialog.frame(&mut app, RunDetailsFrames::key(egui::Key::Enter));
-    assert_eq!(routes.show_signal.as_deref(), Some("V(out)"));
+    let (_, signal) = routes.show_signal.as_ref().expect("the signal is shown");
+    assert_eq!(signal, "V(out)");
     follow_inventory_route(&mut app.state.results_parts(), &routes);
     app.after_contribution();
     assert_eq!(app.state.workbench.workspace, Workspace::Design);

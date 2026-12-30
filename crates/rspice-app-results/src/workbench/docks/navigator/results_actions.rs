@@ -1,6 +1,7 @@
 //! What a data-browser row does when the reader acts on it: its tick, the
 //! keyboard, selection, and the context menus.
 
+use crate::product::DatasetId;
 use crate::state::command_catalog::CommandKey;
 use crate::workbench::documents::result_document::browser_plot::{
     EVENT_NET_ROW_PREFIX, result_quantity_ticked, set_result_signal_plotted,
@@ -425,7 +426,7 @@ pub(super) fn result_artifact_context_menu(
             .canonical_name()
             .strip_prefix(EVENT_NET_ROW_PREFIX)
         {
-            show_on_schematic_item(ui, state, net);
+            show_on_schematic_item(ui, state, artifact.identity.analysis().dataset_id(), net);
         }
         // Offered only while the session holds the run that produced it.
         if let Some(run) = producing_run(
@@ -636,7 +637,9 @@ pub(super) fn result_signal_context_menu(
             .resolve(&state.model.simulation.retained.runs)
             .map(|(.., waveform)| waveform.name.clone())
         {
-            Some(signal) => show_on_schematic_item(ui, state, &signal),
+            Some(signal) => {
+                show_on_schematic_item(ui, state, key.analysis().dataset_id(), &signal);
+            }
             None => {
                 ui.add_enabled(false, egui::Button::new("Show on schematic"))
                     .on_disabled_hover_text("This signal is no longer in its run.");
@@ -680,8 +683,8 @@ fn open_signal_table(
 
 /// Show what carries `signal` on the schematic, or say on the status line
 /// why nothing does.
-fn show_signal_on_schematic(state: &mut ResultsParts<'_>, signal: &str) {
-    if let Err(reason) = schematic_cross_probe::show_signal_on_schematic(state, signal) {
+fn show_signal_on_schematic(state: &mut ResultsParts<'_>, dataset: DatasetId, signal: &str) {
+    if let Err(reason) = schematic_cross_probe::show_signal_on_schematic(state, dataset, signal) {
         state.report_failure("Signal not shown on the schematic", reason);
     }
 }
@@ -695,23 +698,29 @@ fn show_signal_on_schematic(state: &mut ResultsParts<'_>, signal: &str) {
 pub(super) fn locate_on_schematic_menu(
     response: &egui::Response,
     state: &mut ResultsParts<'_>,
+    dataset: DatasetId,
     signal: &str,
 ) {
     crate::ui::widgets::context_menu_popup(response)
-        .show(|ui| show_on_schematic_item(ui, state, signal));
+        .show(|ui| show_on_schematic_item(ui, state, dataset, signal));
 }
 
 /// The menu row that shows `signal` on the schematic: disabled, saying why,
 /// when no one net or part carries it.
-fn show_on_schematic_item(ui: &mut egui::Ui, state: &mut ResultsParts<'_>, signal: &str) {
-    let refusal = schematic_cross_probe::locate_refusal(state.model, signal);
+fn show_on_schematic_item(
+    ui: &mut egui::Ui,
+    state: &mut ResultsParts<'_>,
+    dataset: DatasetId,
+    signal: &str,
+) {
+    let refusal = schematic_cross_probe::locate_refusal(state.model, dataset, signal);
     let show = ui.add_enabled(refusal.is_none(), egui::Button::new("Show on schematic"));
     match refusal {
         Some(refusal) => {
             show.on_disabled_hover_text(refusal);
         }
         None if show.clicked() => {
-            show_signal_on_schematic(state, signal);
+            show_signal_on_schematic(state, dataset, signal);
             ui.close();
         }
         None => {}

@@ -102,7 +102,7 @@ fn historical_result_revision_cannot_cross_probe_current_geometry() {
 
     let error = cross_probe(&mut app, "V(out)").expect_err("historical result must fail closed");
 
-    assert!(error.contains("different project revision"));
+    assert!(error.contains("changed since this run"), "{error}");
     assert_eq!(app.state.workbench.workspace, Workspace::Results);
     assert!(
         app.state
@@ -564,7 +564,7 @@ fn stale_cross_probe_map_fails_without_leaving_results() {
 
     let error = cross_probe(&mut app, "V(out)").expect_err("topology mismatch must fail closed");
 
-    assert!(error.contains("changed since this result"));
+    assert!(error.contains("changed since this run"), "{error}");
     assert_eq!(app.state.workbench.workspace, Workspace::Results);
     assert!(
         app.state

@@ -9,7 +9,7 @@ use egui::{Align2, Color32, Pos2, Rect, Sense, Ui, Vec2};
 
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
-use crate::workbench::app_state::Model;
+use crate::workbench::commands::schematic_cross_probe::{locate_refusal, show_signal_on_schematic};
 use crate::workbench::docks::RunDetailsDialogState;
 use crate::workbench::documents::result_document::analysis_evidence_failure;
 use crate::workbench::documents::result_document::manifest::active_manifest;
@@ -23,7 +23,7 @@ use super::super::super::design_system::{
 use super::{result_authority, run_details};
 use rspice_results::number_format::fmt_column_reading;
 use rspice_results::number_format::typed::FieldUnit;
-use rspice_schematic_editor::view::cross_probe::probed_device;
+use rspice_schematic_editor::view::cross_probe::{locates_on_schematic, source_signal};
 
 pub(in crate::workbench) fn results(
     ui: &mut Ui,
@@ -346,23 +346,16 @@ fn selected_result_trace(
             );
         }
 
-        if is_schematic_cross_probe_candidate(selected.source_name()) {
-            let signal = selected.source_name().to_owned();
-            let device = probed_device(&signal).is_some();
-            let unavailable = schematic_cross_probe_unavailability(state.model, selected, &signal);
-            let mut response = ui.add_enabled(
-                unavailable.is_none(),
-                egui::Button::new(if device {
-                    "Cross-probe part"
-                } else {
-                    "Cross-probe net"
-                }),
-            );
-            if let Some(reason) = unavailable {
+        let signal = selected.source_name();
+        if locates_on_schematic(source_signal(signal)) {
+            let refusal = locate_refusal(state.model, selected.dataset_id(), signal);
+            let mut response =
+                ui.add_enabled(refusal.is_none(), egui::Button::new("Show on schematic"));
+            if let Some(reason) = refusal {
                 response = response.on_disabled_hover_text(reason);
             }
             if response.clicked()
-                && let Err(message) = cross_probe_trace_to_design(state, &signal)
+                && let Err(message) = cross_probe_trace_to_design(state, signal)
             {
                 state.prompt_warning(message);
             }
@@ -882,78 +875,11 @@ fn trace_colour_row(ui: &mut Ui, color: &mut Color32) -> bool {
     swatch.changed()
 }
 
-fn is_schematic_cross_probe_candidate(signal: &str) -> bool {
-    (signal.starts_with("V(") && signal.ends_with(')')) || probed_device(signal).is_some()
-}
-
-fn schematic_cross_probe_unavailability(
-    model: &Model,
-    selected: &rspice_results_ui::selection::SelectedResultTrace,
-    signal: &str,
-) -> Option<String> {
-    let device = probed_device(signal).is_some();
-    let net = rspice_schematic_editor::view::cross_probe::wrapped_signal_name(signal, 'V');
-    if net.is_none() && !device {
-        return Some(
-            rspice_schematic_editor::view::cross_probe::LocateSignalError::NotANet.message(signal),
-        );
-    }
-    if model.signal_read_elsewhere(signal).is_none() && !model.result_mapping_is_current() {
-        return Some(
-            "The schematic changed since this result was produced; run again to cross-probe it."
-                .to_owned(),
-        );
-    }
-    let Some(run) = model.simulation.active_run() else {
-        return Some("The selected result dataset is no longer retained.".to_owned());
-    };
-    if run.dataset_id != selected.dataset_id() || selected.resolve(run).is_none() {
-        return Some("The selected trace does not belong to the open run.".to_owned());
-    }
-    let Some(receipt) = run.prepared_receipt() else {
-        return Some(
-            "This result does not record which project revision produced it, so it cannot be cross-probed."
-                .to_owned(),
-        );
-    };
-    if receipt.project_revision() != model.workspace.content.project.revision() {
-        return Some(
-            "The selected result was produced from a different project revision; run again before cross-probing it."
-                .to_owned(),
-        );
-    }
-    // A trace read in another occurrence takes the canvas there, when the
-    // run drew it: its scope is spelled by written instance names, `xamp`
-    // for a cell drawn `amp`, and named to the reader as the run drew it.
-    if let Some(scope) = model.signal_read_elsewhere(signal) {
-        let drawn = receipt
-            .hierarchy_map()
-            .iter()
-            .filter_map(|row| crate::state::InstancePath::parse(row.occurrence()).ok())
-            .collect::<Vec<_>>();
-        return (!scope.is_root() && scope.resolve_drawn(&drawn).is_none())
-            .then(|| format!("{signal} is read inside {scope}, which this run did not draw."));
-    }
-    let Some(net) = net else {
-        // A current names its part; the part's own rules say whether this
-        // drawing, at this occurrence, has it.
-        return model
-            .locate_signal_device(signal)
-            .err()
-            .map(|error| error.message(signal));
-    };
-    let leaf = crate::state::ProbeTarget::parse(net)
-        .map(|probe| probe.leaf)
-        .unwrap_or_else(|_| net.to_owned());
-    (!model.drawing_draws_net(&leaf))
-        .then(|| format!("No sheet of this drawing has a conductor named {leaf}."))
-}
-
-/// Resolve against the current schematic map before navigation. A stale or
-/// derived signal therefore leaves the engineer in Results with an exact
-/// explanation. On success, the Design surface opens once the inspector
-/// returns, at the occurrence that reads the trace; a remembered split
-/// remains active and projects Design + the same canonical Results document.
+/// Show the selected trace `signal` on the schematic. A stale or derived
+/// signal leaves the engineer in Results with an exact explanation. On
+/// success, the Design surface opens once the inspector returns, at the
+/// occurrence that reads the trace; a remembered split remains active and
+/// projects Design + the same canonical Results document.
 pub fn cross_probe_trace_to_design(
     state: &mut ResultsParts<'_>,
     signal: &str,
@@ -962,10 +888,7 @@ pub fn cross_probe_trace_to_design(
         .results
         .valid_selected_trace(&state.model.simulation)
         .ok_or_else(|| "No result trace is selected.".to_owned())?;
-    if let Some(reason) = schematic_cross_probe_unavailability(state.model, selected, signal) {
-        return Err(reason);
-    }
-    crate::workbench::commands::schematic_cross_probe::show_signal_on_schematic(state, signal)
+    show_signal_on_schematic(state, selected.dataset_id(), signal)
 }
 
 #[cfg(test)]

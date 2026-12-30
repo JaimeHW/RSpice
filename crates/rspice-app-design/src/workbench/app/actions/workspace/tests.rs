@@ -1230,7 +1230,7 @@ fn a_simulation_anchor_refuses_a_schematic_that_moved() {
         "a refusal must not navigate away from what the author was reading"
     );
     assert!(
-        prompt_text(&state).contains("changed since this result was produced"),
+        prompt_text(&state).contains("changed since this run"),
         "the refusal must say why, in the sentence every stale cross-probe uses: {}",
         prompt_text(&state)
     );

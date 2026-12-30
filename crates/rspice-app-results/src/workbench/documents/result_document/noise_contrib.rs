@@ -109,14 +109,16 @@ pub fn right_panel(ui: &mut Ui, state: &mut ResultsParts<'_>) {
     }
 }
 
-/// Why the part a noise contributor names cannot be shown on the
-/// schematic, known before its menu item is pressed.
+/// Why the part a noise contributor of the shown run names cannot be shown on
+/// the schematic, known before its menu item is pressed.
 pub(super) fn contributor_locate_refusal(
     model: &crate::workbench::app_state::Model,
     device: &str,
 ) -> Option<String> {
+    let run = model.simulation.active_run()?;
     crate::workbench::commands::schematic_cross_probe::locate_refusal(
         model,
+        run.dataset_id,
         &format!("I({device})"),
     )
 }
@@ -125,7 +127,11 @@ pub(super) fn contributor_locate_refusal(
 /// status line why it cannot be.
 pub(super) fn show_on_schematic(state: &mut ResultsParts<'_>, device: &str) {
     use crate::workbench::commands::schematic_cross_probe::show_noise_contributor_on_schematic;
-    if let Err(reason) = show_noise_contributor_on_schematic(state, device) {
+    let Some(run) = state.model.simulation.active_run() else {
+        return;
+    };
+    let dataset = run.dataset_id;
+    if let Err(reason) = show_noise_contributor_on_schematic(state, dataset, device) {
         state.workbench.prompt_warning(reason);
     }
 }

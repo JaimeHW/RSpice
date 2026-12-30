@@ -754,7 +754,12 @@ pub(in crate::workbench) fn results(
                     if responses.visibility.clicked() {
                         toggled_expression = Some(identity.clone());
                     }
-                    locate_on_schematic_menu(&responses.selection, state, &expression.text);
+                    locate_on_schematic_menu(
+                        &responses.selection,
+                        state,
+                        identity.analysis().dataset_id(),
+                        &expression.text,
+                    );
                 }
                 if let Some(identity) = toggled_expression {
                     match state
