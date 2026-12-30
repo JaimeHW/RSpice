@@ -17,6 +17,7 @@ use crate::state::{BusDeclaration, Component, NetLabel, SchematicState};
 use crate::ui::widgets::{CommandForm, DialogChoice, FieldLine};
 use rspice_schematic_editor::object_properties::clause;
 
+use crate::workbench::app::{bus_rename_reach, named_net_rename_reach, net_label_rename_reach};
 use crate::workbench::app_state::Model;
 use crate::workbench::state::WorkbenchSession;
 
@@ -61,6 +62,8 @@ pub struct RenameSelectionDialogState {
     pub(crate) active_schematic_epoch: u64,
     pub(crate) topology_version: u64,
     pub(crate) view_path: String,
+    /// What else the new name goes to, when the object names a net.
+    reach: Option<String>,
     pub(crate) validation_error: Option<String>,
 }
 
@@ -82,6 +85,7 @@ impl RenameSelectionDialogState {
             active_schematic_epoch,
             topology_version,
             view_path,
+            reach: None,
             validation_error: None,
         };
     }
@@ -176,6 +180,12 @@ pub fn open_selected_object_rename(
         model.schematic.own_topology_version(),
         model.workspace.content.active_view.display_path(),
     );
+    dialog.reach = dialog.target.as_ref().and_then(|target| match target {
+        RenameSelectionTarget::Component(_) => None,
+        RenameSelectionTarget::NetLabel(label) => net_label_rename_reach(model, label),
+        RenameSelectionTarget::NamedNet(net) => named_net_rename_reach(model, net),
+        RenameSelectionTarget::Bus(bus) => bus_rename_reach(model, bus),
+    });
     true
 }
 
@@ -241,7 +251,11 @@ pub(in crate::workbench) fn render_rename_selection_dialog(
     );
     let object = object_context(target);
     let previous = target.current_name().to_owned();
-    let scope = rename_scope(&model.schematic, target);
+    let scope = [rename_scope(&model.schematic, target), dialog.reach.clone()]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" ");
     let validation_message = dialog
         .validation_error
         .as_deref()
@@ -261,8 +275,8 @@ pub(in crate::workbench) fn render_rename_selection_dialog(
             edited = response.changed();
             // How far the rename reaches is fixed by what it renames, so
             // the line is there for the form's whole life or never.
-            if let Some(scope) = scope.as_deref() {
-                rows.field_line(Some(field), FieldLine::Derived(scope));
+            if !scope.is_empty() {
+                rows.field_line(Some(field), FieldLine::Derived(&scope));
             }
             Some(field)
         });
@@ -551,27 +565,44 @@ fn stale(message: &str) -> RenameValidation {
 }
 
 pub fn apply_commit(model: &mut Model, commit: RenameCommit) -> Result<bool, String> {
-    let content = &model.workspace.content;
-    let catalog = content
-        .design_management
-        .sheet_catalog(&content.active_schematic_reference().key());
-    let on_sheet =
-        |id| rspice_schematic_editor::view::design_view::object_is_on_active_sheet(catalog, id);
-    let schematic = &mut model.schematic;
     match commit {
         RenameCommit::Component { expected, name } => {
             model.rename_component_transaction(&expected, name)
         }
-        RenameCommit::NetLabel { expected, name } => schematic.rename_net_label(expected, name),
+        RenameCommit::NetLabel { expected, name } => model
+            .edit_net_names("rename net label", &|schematic| {
+                schematic.rename_net_label(expected.clone(), name.clone())
+            }),
         RenameCommit::NamedNet { expected, name } => {
-            crate::workbench::app::apply_named_net_rename(schematic, expected, name)
+            model.edit_net_names("rename named net", &|schematic| {
+                crate::workbench::app::apply_named_net_rename(
+                    schematic,
+                    expected.clone(),
+                    name.clone(),
+                )
+            })
         }
         RenameCommit::Bus {
             expected,
             declaration,
-        } => schematic
-            .edit_bus_properties(&expected, Some(declaration), &on_sheet)
-            .map_err(|error| format!("The bus rename was rejected: {error}.")),
+        } => {
+            let content = &model.workspace.content;
+            let catalog = content
+                .design_management
+                .sheet_catalog(&content.active_schematic_reference().key())
+                .cloned();
+            let on_sheet = |id| {
+                rspice_schematic_editor::view::design_view::object_is_on_active_sheet(
+                    catalog.as_ref(),
+                    id,
+                )
+            };
+            model.edit_net_names("rename bus", &|schematic| {
+                schematic
+                    .edit_bus_properties(&expected, Some(declaration.clone()), &on_sheet)
+                    .map_err(|error| format!("The bus rename was rejected: {error}."))
+            })
+        }
     }
 }
 
@@ -689,26 +720,25 @@ pub mod tests {
         let mut state = DesignTestHost::default();
         state.model.schematic = schematic;
         assert!(apply_commit(&mut state, *commit).unwrap());
-        let schematic = &mut state.model.schematic;
-        assert_eq!(schematic.document().buses[0].id, 71);
-        assert_eq!(
-            schematic.document().buses[0]
-                .declaration
-                .as_ref()
-                .unwrap()
-                .to_string(),
-            "ADDR[7:0]"
-        );
-        assert!(schematic.undo());
-        assert_eq!(
-            schematic.document().buses[0]
-                .declaration
-                .as_ref()
-                .unwrap()
-                .to_string(),
-            "DATA[7:0]"
-        );
-        assert!(!schematic.undo());
+        let named = |state: &DesignTestHost| {
+            let bus = &state.model.schematic.document().buses[0];
+            assert_eq!(bus.id, 71);
+            bus.declaration.as_ref().unwrap().to_string()
+        };
+        assert_eq!(named(&state), "ADDR[7:0]");
+
+        // The names that read the bus follow it, so the rename is a step of
+        // the project, and the only one.
+        let staged = state.model.stage_project_undo().unwrap();
+        let mut effects = Default::default();
+        let applied = state
+            .model
+            .apply_project_step(staged.expect("one step"), None, &mut effects)
+            .unwrap();
+        state.model.finish_project_step(applied).unwrap();
+        assert_eq!(named(&state), "DATA[7:0]");
+        assert!(state.model.stage_project_undo().unwrap().is_none());
+        assert!(!state.model.schematic.undo());
     }
 
     /// A bus drawn without a name is named by Rename with its width; a bare

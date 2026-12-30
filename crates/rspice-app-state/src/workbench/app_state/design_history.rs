@@ -44,6 +44,7 @@ mod stimulus_use;
 mod test_catalog;
 mod veriloga_build;
 
+pub use component_rename::RenameReach;
 pub use hierarchy_extraction::validate_hierarchy_target_unreferenced;
 #[cfg(any(test, feature = "test-support"))]
 pub use library_operation::DRAWINGS_TAKEN;

@@ -14,7 +14,8 @@ use crate::state::{
     DesignNoteKind, DocumentationShape, DocumentationShapeGeometry, NetLabel, Point,
     SchematicState, entered_text,
 };
-use crate::ui::widgets::{CommandForm, DialogChoice};
+use crate::ui::widgets::{CommandForm, DialogChoice, FieldLine};
+use crate::workbench::app::{bus_rename_reach, named_net_rename_reach, net_label_rename_reach};
 use crate::workbench::app_state::Model;
 use crate::workbench::state::WorkbenchSession;
 use rspice_schematic_editor::object_properties::{
@@ -44,6 +45,9 @@ pub struct ObjectPropertiesDialogState {
     /// text it left: the receipt, or why the plan would not take the card.
     /// Typing drops it.
     pub(crate) plan_outcome: Option<(Result<String, String>, String)>,
+    /// What else a new name goes to, when the object names a net; asked for
+    /// once, when the form is first drawn.
+    reach: Option<Option<String>>,
 }
 
 impl ObjectPropertiesDialogState {
@@ -67,6 +71,7 @@ impl ObjectPropertiesDialogState {
             dirty: false,
             validation_error: None,
             plan_outcome: None,
+            reach: None,
         };
     }
 
@@ -89,6 +94,7 @@ impl ObjectPropertiesDialogState {
             dirty: false,
             validation_error: None,
             plan_outcome: None,
+            reach: None,
         };
     }
 
@@ -113,6 +119,7 @@ impl ObjectPropertiesDialogState {
             dirty: false,
             validation_error: None,
             plan_outcome: None,
+            reach: None,
         };
     }
 
@@ -136,6 +143,7 @@ impl ObjectPropertiesDialogState {
             dirty: false,
             validation_error: None,
             plan_outcome: None,
+            reach: None,
         };
     }
 
@@ -161,6 +169,7 @@ impl ObjectPropertiesDialogState {
             dirty: false,
             validation_error: None,
             plan_outcome: None,
+            reach: None,
         };
     }
 
@@ -180,6 +189,7 @@ impl ObjectPropertiesDialogState {
             dirty: false,
             validation_error: None,
             plan_outcome: None,
+            reach: None,
         };
     }
 
@@ -340,6 +350,18 @@ pub(in crate::workbench) fn render_object_properties_dialog(
     if !dialog.open {
         return;
     }
+    let reach = match dialog.reach.take() {
+        Some(reach) => reach,
+        None => (dialog.draft.as_ref()).and_then(|draft| match draft {
+            ObjectPropertiesDraft::NetLabel(label) => {
+                net_label_rename_reach(model, &label.original)
+            }
+            ObjectPropertiesDraft::NamedNet(net) => named_net_rename_reach(model, &net.original),
+            ObjectPropertiesDraft::Bus(bus) => bus_rename_reach(model, &bus.original),
+            _ => None,
+        }),
+    };
+    dialog.reach = Some(reach.clone());
     let Some(draft) = dialog.draft.as_ref() else {
         // Fail closed instead of retaining an invisible modal owner.
         dialog.close();
@@ -423,6 +445,9 @@ pub(in crate::workbench) fn render_object_properties_dialog(
             refusal.as_deref(),
         );
         edited = changed;
+        if let Some(reach) = &reach {
+            rows.field_line(focus, FieldLine::Derived(reach));
+        }
         focus
     });
     if edited {
@@ -450,13 +475,18 @@ pub(in crate::workbench) fn render_object_properties_dialog(
                     let content = &model.workspace.content;
                     let catalog = content
                         .design_management
-                        .sheet_catalog(&content.active_schematic_reference().key());
+                        .sheet_catalog(&content.active_schematic_reference().key())
+                        .cloned();
                     let on_sheet = |id| {
                         rspice_schematic_editor::view::design_view::object_is_on_active_sheet(
-                            catalog, id,
+                            catalog.as_ref(),
+                            id,
                         )
                     };
-                    match apply_commit(&mut model.schematic, *commit, &on_sheet) {
+                    let applied = model.edit_net_names("edit properties", &|schematic| {
+                        apply_commit(schematic, (*commit).clone(), &on_sheet)
+                    });
+                    match applied {
                         // Closing is the report. A line saying the edit
                         // landed, next to the canvas that now shows it,
                         // is one more thing to read and nothing to act on.

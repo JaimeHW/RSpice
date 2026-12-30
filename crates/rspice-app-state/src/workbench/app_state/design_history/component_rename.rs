@@ -1,4 +1,4 @@
-//! One publication boundary for a component name and the live references
+//! One publication boundary for a component's or a net's name and the live references
 //! carried with it, every test's own names among them. History owns
 //! exact affected content, never retained runs.
 
@@ -8,6 +8,7 @@ use super::*;
 use crate::product::SimulationPlanId;
 use crate::state::Component;
 use crate::state::workspace::{PreparedReferences, ReferenceEdit};
+use rspice_design::references::DrawingRenames;
 use rspice_design::schematic::find_replace::Replacement;
 
 /// Only the Monte Carlo table's drawing edits join setup history in Simulate.
@@ -36,7 +37,109 @@ pub(super) struct PreparedComponentRename {
     setup: Option<RenamedSetup>,
 }
 
+/// What a new name reaches beyond the drawing it is given on, and beyond the
+/// labels, ports and taps that say it there.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RenameReach {
+    pub saved_outputs: usize,
+    /// Fields of the tests: their analyses and run sets, the voltages a run
+    /// starts from, and the safe operating area limits.
+    pub test_fields: usize,
+    pub probes: usize,
+    /// The parts whose expressions read it, each with its cell where that is
+    /// not the drawing in front.
+    pub parts: Vec<String>,
+    pub directives: usize,
+}
+
 impl Model {
+    /// Make `edit`, which may give nets of the drawing in front another name,
+    /// and carry each new name to what reads the net, as a part's is carried:
+    /// every test's outputs and fields, the probes, and the expressions and
+    /// directives on the sheets. It is one step of the project, which one Undo
+    /// takes back. An edit that renames no net is a step of the drawing alone.
+    pub fn edit_net_names(
+        &mut self,
+        description: &str,
+        edit: &dyn Fn(&mut SchematicState) -> Result<bool, String>,
+    ) -> Result<bool, String> {
+        let Some((before, mut after)) = self.net_name_edit(edit)? else {
+            return edit(&mut self.schematic);
+        };
+        after.session.is_dirty = true;
+        let document = self.workspace.content.active_schematic_reference();
+        let key = document.key();
+        self.publish_component_renames(
+            document,
+            BTreeMap::from([(key.clone(), before)]),
+            BTreeMap::from([(key, after)]),
+            description,
+        )
+    }
+
+    /// What [`Self::edit_net_names`] would carry the new names of `edit` to.
+    pub fn net_rename_reach(
+        &self,
+        edit: &dyn Fn(&mut SchematicState) -> Result<bool, String>,
+    ) -> Result<RenameReach, String> {
+        let Some((before, after)) = self.net_name_edit(edit)? else {
+            return Ok(RenameReach::default());
+        };
+        let key = self.workspace.content.active_schematic_reference().key();
+        let transaction = self.prepare_schematic_reference_transaction(
+            BTreeMap::from([(key.clone(), before)]),
+            BTreeMap::from([(key, after)]),
+            ReferenceEdit::New,
+        )?;
+        self.reach_of(&transaction)
+    }
+
+    /// The drawing in front before and after `edit`, where that gives a net
+    /// another name.
+    fn net_name_edit(
+        &self,
+        edit: &dyn Fn(&mut SchematicState) -> Result<bool, String>,
+    ) -> Result<Option<(SchematicState, SchematicState)>, String> {
+        let before = self.schematic.clone();
+        let mut after = before.clone();
+        let renames = edit(&mut after)?
+            && DrawingRenames::between(before.document(), after.document()).rename_a_net();
+        Ok(renames.then_some((before, after)))
+    }
+
+    fn reach_of(&self, transaction: &SchematicReferenceTransaction) -> Result<RenameReach, String> {
+        let setup = SetupRename::new(self, transaction.simulation_paths.clone())
+            .map(|mut setup| setup.prepare(self, true, "rename"))
+            .transpose()?
+            .flatten();
+        let mut reach = RenameReach {
+            saved_outputs: transaction.references.output_count(),
+            test_fields: setup.map_or(0, |setup| setup.fields),
+            ..RenameReach::default()
+        };
+        for (key, before) in &transaction.before {
+            let (before, after) = (before.document(), transaction.after[key].document());
+            let parts = before.components.iter().zip(&after.components);
+            let readers = parts
+                .filter(|(before, after)| {
+                    // A port says the name itself.
+                    before.kind != crate::state::ComponentType::Port
+                        && (before.value != after.value || before.params != after.params)
+                })
+                .map(|(before, _)| before.name.clone())
+                .collect();
+            let drawing = reference_from_key(key)?;
+            reach
+                .parts
+                .extend(self.named_from_the_front(&drawing, readers));
+            let notes = before.design_notes.iter().zip(&after.design_notes);
+            reach.directives += notes.filter(|(before, after)| before != after).count();
+            let probes = before.probes.iter().zip(&after.probes);
+            reach.probes += probes.filter(|(before, after)| before != after).count();
+        }
+        Ok(reach)
+    }
+
     pub fn rename_component_transaction(
         &mut self,
         expected: &Component,
@@ -48,7 +151,8 @@ impl Model {
     }
 
     /// Commit a complete property candidate, carrying any renamed references
-    /// in the same history entry. Value-only edits keep document-local history.
+    /// in the same history entry: a part's name, and the net a port names.
+    /// Value-only edits keep document-local history.
     pub fn edit_component_transaction(
         &mut self,
         expected: &Component,
@@ -75,7 +179,11 @@ impl Model {
             );
         }
         let components = prepared.into_components();
-        if candidate.name == expected.name || expected.kind.spice_prefix().is_empty() {
+        let names_a_net = expected.kind == crate::state::ComponentType::Port
+            && candidate.value.trim() != expected.value.trim();
+        if !names_a_net
+            && (candidate.name == expected.name || expected.kind.spice_prefix().is_empty())
+        {
             self.commit_components(components, description)?;
             return Ok(true);
         }

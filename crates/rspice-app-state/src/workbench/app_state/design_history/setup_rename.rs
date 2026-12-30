@@ -2,13 +2,13 @@
 //!
 //! An analysis names nets, parts, sources and loop probes; the run set steps
 //! sources; the initial conditions and node sets name nets; the safe
-//! operating area limits name devices. When a rename
-//! moves an instance, every such name that reaches through it follows in the
-//! same step as the rename, `x1.out` becoming `x2.out` when X1 becomes X2,
-//! in the spelling it was written in: the design's address (`/X1/out`) or
-//! the deck's (`x1.out`). Every test carries its own names, the open one and
+//! operating area limits name devices. When an instance or a net gets
+//! another name, every such name that is it, or reaches through it, follows
+//! in the same step, `x1.out` becoming `x2.out` when X1 becomes X2, in the
+//! spelling it was written in: the design's address (`/X1/out`) or the
+//! deck's (`x1.out`). Every test carries its own names, the open one and
 //! each one put away, as every test's saved outputs follow the rename, so no
-//! test is left naming an instance that is gone. Undo moves them back and
+//! test is left naming what is gone. Undo moves them back and
 //! Redo forward again, whichever test is open then, each test through a
 //! plan transaction of its own, so a plan's revision only moves forward.
 //!
@@ -35,7 +35,7 @@ use crate::product::SimulationPlanId;
 use crate::simulation::plan::OptionsDialogState;
 use crate::workbench::app_state::sim_setup::SimSetupState;
 
-/// The instance paths a rename moves under the simulated design.
+/// What an edit renames under the simulated design.
 #[derive(Debug, Clone)]
 pub(super) struct SetupRename {
     paths: PathMappings,
@@ -65,6 +65,8 @@ pub(super) struct RenamedSetup {
     receipt: Option<String>,
     /// Where each test whose names moved went.
     crossings: Vec<SetupCrossing>,
+    /// How many of the tests' fields the rename changes.
+    pub(super) fields: usize,
 }
 
 /// What a rename moves in one test's setup, each part `None` when no name
@@ -75,11 +77,12 @@ struct MovedNames {
     run_set: Option<RunSetState>,
     options: Option<SimulationOptions>,
     soa_checks: Option<SoaDialogState>,
+    fields: usize,
 }
 
 impl SetupRename {
-    /// The rename of `paths`, when a test is open and the rename moves an
-    /// instance under the simulated design.
+    /// The rename of `paths`, when a test is open and the edit renames
+    /// something under the simulated design.
     pub(super) fn new(state: &Model, paths: PathMappings) -> Option<Self> {
         state.active_plan_revision()?;
         (!paths.is_empty()).then_some(Self {
@@ -101,16 +104,14 @@ impl SetupRename {
         let paths: PathMappings = if forward {
             self.paths.clone()
         } else {
-            self.paths
-                .iter()
-                .map(|(from, to)| (to.clone(), from.clone()))
-                .collect()
+            self.paths.reversed()
         };
         let refused = |error: String| format!("The test's names cannot follow the rename: {error}");
         let mut setup = state.sim_setup.clone();
         let open = setup.stable_analysis_plan().map_err(refused)?;
         let open_id = open.id();
         let mut receipt = None;
+        let mut fields = 0;
         let mut crossings = Vec::new();
         let histories = &state.project_design_history.setup;
         let held = HeldNames {
@@ -121,6 +122,7 @@ impl SetupRename {
         };
         let from = open.revision();
         if let Some((names, crossing)) = self.crossing(held, &paths, histories).map_err(refused)? {
+            fields += names.fields;
             if let Some(options) = &names.options {
                 setup.session.options_draft = OptionsDialogState::from_options(options);
             }
@@ -129,7 +131,6 @@ impl SetupRename {
             crossings.push(self.crossed(crossing, from, reached));
         }
 
-        let mut stored_moved = false;
         for stored in state.sim_setup.inactive_plans() {
             let document = stored.to_document();
             let held = HeldNames {
@@ -144,6 +145,7 @@ impl SetupRename {
             else {
                 continue;
             };
+            fields += names.fields;
             // A test put away takes its names open in a copy of the setup,
             // then goes back to its place, the open test opening again.
             let mut candidate = setup.setup.clone();
@@ -159,17 +161,17 @@ impl SetupRename {
                 .activate_plan(open_id)
                 .map_err(|error| refused(error.to_string()))?;
             setup.setup = candidate;
-            stored_moved = true;
             crossings.push(self.crossed(crossing, from, reached));
         }
 
-        if receipt.is_none() && !stored_moved {
+        if fields == 0 {
             return Ok(None);
         }
         Ok(Some(RenamedSetup {
             setup,
             receipt,
             crossings,
+            fields,
         }))
     }
 
@@ -285,6 +287,7 @@ impl HeldNames<'_> {
             soa_checks: (names.soa_checks.is_some())
                 .then(|| self.soa_checks.cloned())
                 .flatten(),
+            fields: names.fields,
         }
     }
 }
@@ -299,25 +302,26 @@ fn moved_names(held: HeldNames<'_>, paths: &PathMappings) -> Result<Option<Moved
         soa_checks,
     } = held;
     let mut analyses = plan.clone();
-    let mut analyses_moved = false;
+    let mut in_analyses = 0;
     for instance in plan.instances() {
         let mut draft = instance.draft().clone();
-        if moved_draft(&mut draft, paths)? {
+        let moved = moved_draft(&mut draft, paths)?;
+        if moved > 0 {
             analyses
                 .edit(instance.id(), |held| *held = draft)
                 .map_err(|error| error.to_string())?;
-            analyses_moved = true;
+            in_analyses += moved;
         }
     }
 
     let mut run_set = run_set.clone();
-    let mut targets_moved = false;
+    let mut in_targets = 0;
     for dimension in &mut run_set.dimensions {
-        targets_moved |= moved_target(&mut dimension.target, paths)?;
+        in_targets += usize::from(moved_target(&mut dimension.target, paths)?);
     }
 
     let mut options = options.clone();
-    let mut options_moved = false;
+    let mut in_options = 0;
     for row in options
         .initial_conditions
         .iter_mut()
@@ -325,30 +329,32 @@ fn moved_names(held: HeldNames<'_>, paths: &PathMappings) -> Result<Option<Moved
     {
         if let Some(net) = moved_name(&row.net, false, paths)? {
             row.net = net;
-            options_moved = true;
+            in_options += 1;
         }
     }
 
     let mut soa_checks = soa_checks.cloned();
-    let mut limits_moved = false;
+    let mut in_limits = 0;
     for names in soa_checks
         .iter_mut()
         .flat_map(SoaDialogState::device_lists_mut)
     {
         if let Some(moved) = moved_devices(names, paths)? {
             *names = moved;
-            limits_moved = true;
+            in_limits += 1;
         }
     }
 
-    if !(analyses_moved || targets_moved || options_moved || limits_moved) {
+    let fields = in_analyses + in_targets + in_options + in_limits;
+    if fields == 0 {
         return Ok(None);
     }
     Ok(Some(MovedNames {
-        analyses: analyses_moved.then_some(analyses),
-        run_set: targets_moved.then_some(run_set),
-        options: options_moved.then_some(options),
-        soa_checks: soa_checks.filter(|_| limits_moved),
+        analyses: (in_analyses > 0).then_some(analyses),
+        run_set: (in_targets > 0).then_some(run_set),
+        options: (in_options > 0).then_some(options),
+        soa_checks: soa_checks.filter(|_| in_limits > 0),
+        fields,
     }))
 }
 
@@ -410,13 +416,13 @@ fn adopt_names(
     Ok(receipt.status_line())
 }
 
-/// Move every name field of `draft` the rename reaches. Whether one moved.
-fn moved_draft(draft: &mut AnalysisDraft, paths: &PathMappings) -> Result<bool, String> {
-    let mut moved = false;
+/// Move every name field of `draft` the rename reaches; how many moved.
+fn moved_draft(draft: &mut AnalysisDraft, paths: &PathMappings) -> Result<usize, String> {
+    let mut moved = 0;
     for field in draft.design_name_fields_mut() {
         if let Some(value) = moved_field(field.kind, field.list, field.value, paths)? {
             *field.value = value;
-            moved = true;
+            moved += 1;
         }
     }
     Ok(moved)
@@ -477,22 +483,24 @@ fn moved_name(name: &str, current: bool, paths: &PathMappings) -> Result<Option<
     if name.is_empty() || name.contains(['(', ')', ',', '"']) {
         return Ok(None);
     }
-    let call = if current { "I(" } else { "V(" };
-    let Some(moved) = remap_instance_probes_many(&format!("{call}{name})"), paths)? else {
-        return Ok(None);
+    let renamed_net = paths.renamed_net(name).filter(|_| !current);
+    let target = if let Some(net) = renamed_net {
+        net.clone()
+    } else {
+        let call = if current { "I(" } else { "V(" };
+        let Some(moved) = remap_instance_probes_many(&format!("{call}{name})"), paths)? else {
+            return Ok(None);
+        };
+        let address = moved
+            .strip_prefix(call)
+            .and_then(|rest| rest.strip_suffix(')'))
+            .unwrap_or(&moved)
+            .trim();
+        ProbeTarget::parse(address).map_err(|error| error.to_string())?
     };
-    let address = moved
-        .strip_prefix(call)
-        .and_then(|rest| rest.strip_suffix(')'))
-        .unwrap_or(&moved)
-        .trim();
-    if name.starts_with('/') {
-        return Ok(Some(address.to_owned()));
-    }
     // At the root the two spellings are the same name, as it was drawn.
-    let target = ProbeTarget::parse(address).map_err(|error| error.to_string())?;
-    if target.scope.is_root() {
-        return Ok(Some(address.to_owned()));
+    if name.starts_with('/') || target.scope.is_root() {
+        return Ok(Some(target.to_string()));
     }
     let deck = target.engine_name().map_err(|error| error.to_string())?;
     let written = ProbeTarget::parse(name).map_err(|error| error.to_string())?;
@@ -602,7 +610,30 @@ mod tests {
                     InstancePath::parse(to).unwrap(),
                 )
             })
-            .collect()
+            .collect::<Vec<_>>()
+            .into()
+    }
+
+    /// A net a test names follows in the spelling it was written in, inside a
+    /// renamed instance too, and a part of the same name stays.
+    #[test]
+    fn a_renamed_net_follows_in_the_spelling_a_test_wrote() {
+        let net = |path: &str| ProbeTarget::parse(path).unwrap();
+        let renamed = PathMappings {
+            nets: vec![(net("out"), net("vout")), (net("/X1/mid"), net("/X2/tap"))],
+            ..paths(&[("/X1", "/X2")])
+        };
+        let name = |name: &str| moved_name(name, false, &renamed).unwrap();
+        assert_eq!(name("Out").as_deref(), Some("vout"));
+        assert_eq!(name("x1.mid").as_deref(), Some("x2.tap"));
+        assert_eq!(name("/X1/mid").as_deref(), Some("/X2/tap"));
+        assert_eq!(name("x1.out").as_deref(), Some("x2.out"));
+        assert_eq!(name("mid"), None);
+        assert_eq!(moved_name("out", true, &renamed).unwrap(), None);
+        assert_eq!(
+            moved_signal("V(out, x1.mid)", &renamed).unwrap().as_deref(),
+            Some("V(vout, x2.tap)")
+        );
     }
 
     /// A name inside a list or a voltage follows, and what is written around

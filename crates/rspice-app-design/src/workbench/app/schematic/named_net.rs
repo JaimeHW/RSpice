@@ -10,10 +10,13 @@ pub use crate::state::named_net::{
     NamedNetTarget, apply_named_net_rename, validate_named_net_rename,
 };
 use crate::state::named_net::{NetMembership, net_name_eq, port_terminal};
-use crate::state::{Component, ComponentType, Point, SchematicState};
+use crate::state::{
+    Bus, BusDeclaration, Component, ComponentType, NetLabel, Point, SchematicState,
+};
 use rspice_design::connectivity::summary::{DesignNet, NetClass};
 
 use crate::workbench::app_state::Model;
+use crate::workbench::app_state::design_history::RenameReach;
 
 /// Resolve a wire/segment/vertex-only selection or one selected interface
 /// port to exactly one authored, non-ground net.
@@ -71,6 +74,84 @@ pub fn selected_named_net_target(model: &Model) -> Option<NamedNetTarget> {
     }
 
     capture_target(&model.schematic, net, selected_port, &wire_ids)
+}
+
+/// What else takes the new name of `net`, for the form that asks for it;
+/// `None` when nothing beyond its labels and ports reads the net.
+pub(crate) fn named_net_rename_reach(model: &Model, net: &NamedNetTarget) -> Option<String> {
+    rename_reach(model, &net.name, &|schematic, name| {
+        apply_named_net_rename(schematic, net.clone(), name)
+    })
+}
+
+/// [`named_net_rename_reach`] of the net one label names.
+pub(crate) fn net_label_rename_reach(model: &Model, label: &NetLabel) -> Option<String> {
+    rename_reach(model, &label.name, &|schematic, name| {
+        schematic.rename_net_label(label.clone(), name)
+    })
+}
+
+/// [`named_net_rename_reach`] of the nets of a bus.
+pub(crate) fn bus_rename_reach(model: &Model, bus: &Bus) -> Option<String> {
+    let old = bus.declaration.as_ref()?;
+    rename_reach(model, &old.name, &|schematic, name| {
+        BusDeclaration::new(name, old.msb, old.lsb, old.notation)
+            .and_then(|renamed| schematic.edit_bus_properties(bus, Some(renamed), &|_| true))
+            .map_err(|error| error.to_string())
+    })
+}
+
+/// What `rename` carries a new name to. The places that read a net are the
+/// same whatever its new name is, so they are asked for with one that no net
+/// of the drawing has.
+fn rename_reach(
+    model: &Model,
+    name: &str,
+    rename: &dyn Fn(&mut SchematicState, String) -> Result<bool, String>,
+) -> Option<String> {
+    let base = name.trim_end_matches('!');
+    let global = &name[base.len()..];
+    let document = model.schematic.document();
+    let candidate = (1..)
+        .map(|number| format!("{base}_{number}{global}"))
+        .find(|candidate| {
+            let labels = document.net_labels.iter().map(|label| label.name.as_str());
+            let ports = document.components.iter().map(|part| part.value.as_str());
+            !labels
+                .chain(ports)
+                .any(|taken| net_name_eq(taken, candidate))
+        })?;
+    let reach = model
+        .net_rename_reach(&|schematic| rename(schematic, candidate.clone()))
+        .ok()?;
+    places(reach).map(|places| format!("The new name also goes into {places}."))
+}
+
+/// The places of `reach`, as a sentence lists them.
+fn places(reach: RenameReach) -> Option<String> {
+    let counted = |count: usize, one: &str, many: &str| match count {
+        0 => None,
+        1 => Some(format!("1 {one}")),
+        count => Some(format!("{count} {many}")),
+    };
+    let mut places = vec![
+        counted(reach.saved_outputs, "saved output", "saved outputs"),
+        counted(reach.test_fields, "test setting", "test settings"),
+        counted(reach.probes, "probe", "probes"),
+        counted(reach.directives, "directive", "directives"),
+    ];
+    if reach.parts.len() > 3 {
+        places.push(Some(format!("{} parts", reach.parts.len())));
+    } else {
+        places.extend(reach.parts.into_iter().map(Some));
+    }
+    let mut places = places.into_iter().flatten().collect::<Vec<_>>();
+    let last = places.pop()?;
+    Some(if places.is_empty() {
+        last
+    } else {
+        format!("{} and {last}", places.join(", "))
+    })
 }
 
 fn wire_geometry_only(model: &Model) -> bool {
@@ -244,6 +325,46 @@ mod tests {
             !state.model.schematic.undo(),
             "rename must be exactly one undo step"
         );
+    }
+
+    /// The form says what else takes the net's new name, and says nothing
+    /// while another label keeps the old one, for then nothing else follows.
+    #[test]
+    fn a_net_says_what_else_takes_its_new_name() {
+        let mut state = named_wire_state("sense");
+        let plan_id = crate::product::SimulationPlanId::new();
+        let output = |expression: &str| {
+            crate::state::SavedOutput::new(
+                expression,
+                expression,
+                crate::state::SavedOutputCompatibility::AllCompatibleAnalyses,
+            )
+            .expect("a saved output")
+        };
+        state.model.workspace.content.simulation_plan_payloads.push(
+            crate::state::SimulationPlanPayloadRecord {
+                plan_id,
+                payload: crate::state::SimulationPlanPayload {
+                    saved_outputs: ["V(sense)", "2*V(SENSE)", "V(other)"].map(output).to_vec(),
+                    ..Default::default()
+                },
+            },
+        );
+        let drawing = state.model.schematic.document_mut_for_test();
+        drawing.components.push(
+            Component::new(31, ComponentType::BehavioralSource, Point::new(400, 400))
+                .with_name_value("B1", "V=2*V(sense)"),
+        );
+        let target = selected_named_net_target(&state.model).expect("named wire target");
+        let label = state.model.schematic.document().net_labels[0].clone();
+        let says = Some("The new name also goes into 2 saved outputs and B1.".to_owned());
+        assert_eq!(named_net_rename_reach(&state.model, &target), says);
+        assert_eq!(net_label_rename_reach(&state.model, &label), says);
+
+        let twin = NetLabel::new(22, Point::new(200, 200), "sense");
+        let drawing = state.model.schematic.document_mut_for_test();
+        drawing.net_labels.push(twin);
+        assert_eq!(net_label_rename_reach(&state.model, &label), None);
     }
 
     /// Two drawn groups one name joins are one node in the deck, so the rename

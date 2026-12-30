@@ -3,7 +3,7 @@
 
 use std::ops::Range;
 
-use super::{InstancePath, ProbeTarget};
+use super::{PathMappings, ProbeTarget};
 
 /// What the arguments of a probe call name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,23 +127,23 @@ pub(super) fn spliced(text: &str, edits: Vec<(Range<usize>, String)>) -> Option<
     Some(result)
 }
 
-/// Apply a simultaneous identity map once to each original probe argument.
+/// Apply a simultaneous identity map once to each original probe argument: a
+/// net by its own new name, and anything else by its instance's.
 /// Destinations already include ancestor edits; longest-prefix matching keeps
 /// a child rename from being lost when its parent is renamed in the same edit.
 pub fn remap_instance_probes_many(
     expression: &str,
-    mappings: &[(InstancePath, InstancePath)],
+    mappings: &PathMappings,
 ) -> Result<Option<String>, String> {
     if let Some((device, _)) = rspice_vocabulary::raw_probe::device_trace_probe(expression) {
         let start = expression.len() - expression.trim_start().len() + 1;
-        let edit = remap_argument(device, mappings, true)?
+        let edit = remap_argument(device, mappings, ProbeCall::Current)?
             .map(|replacement| (start..start + device.len(), replacement));
         return Ok(spliced(expression, edit.into_iter().collect()));
     }
     let mut edits = Vec::new();
     for (call, range) in probe_calls(expression).arguments {
-        let current = call == ProbeCall::Current;
-        if let Some(replacement) = remap_argument(&expression[range.clone()], mappings, current)? {
+        if let Some(replacement) = remap_argument(&expression[range.clone()], mappings, call)? {
             edits.push((range, replacement));
         }
     }
@@ -152,9 +152,14 @@ pub fn remap_instance_probes_many(
 
 fn remap_argument(
     raw: &str,
-    mappings: &[(InstancePath, InstancePath)],
-    current: bool,
+    mappings: &PathMappings,
+    call: ProbeCall,
 ) -> Result<Option<String>, String> {
+    let current = call == ProbeCall::Current;
+    if !current && let Some(net) = mappings.renamed_net(raw) {
+        let moved = net.to_string();
+        return Ok((moved != raw).then_some(moved));
+    }
     let Ok(target) = ProbeTarget::parse(raw) else {
         return Ok(None);
     };
@@ -169,6 +174,7 @@ fn remap_argument(
     };
     let device = current.then(|| target.scope.child(element).ok()).flatten();
     let Some((from, to)) = mappings
+        .instances
         .iter()
         .filter(|(from, _)| {
             target.scope.engine_scope_starts_with(from)
@@ -209,16 +215,63 @@ fn remap_argument(
 
 #[cfg(test)]
 mod tests {
+    use super::super::InstancePath;
     use super::*;
+
+    fn instances(pairs: &[(&str, &str)]) -> PathMappings {
+        let path = |text: &str| InstancePath::parse(text).unwrap();
+        let pairs = pairs.iter().map(|(from, to)| (path(from), path(to)));
+        pairs.collect::<Vec<_>>().into()
+    }
+
+    /// A net follows by its own name in its own scope, in either spelling,
+    /// even one a scope could be read from; the same name in another cell,
+    /// and a part of that name, stay.
+    #[test]
+    fn a_renamed_net_follows_where_it_is_read_and_nowhere_else() {
+        let net = |scope: &str, leaf: &str| ProbeTarget {
+            scope: if scope.is_empty() {
+                InstancePath::root()
+            } else {
+                InstancePath::parse(scope).unwrap()
+            },
+            leaf: leaf.to_owned(),
+        };
+        let mut mappings = instances(&[("/amp", "/buf")]);
+        mappings.nets = vec![
+            (net("", "out"), net("", "vout")),
+            (net("", "3.3V"), net("", "vdd")),
+            (net("/amp", "mid"), net("/buf", "tap")),
+        ];
+        for (input, expected) in [
+            ("V(out)/V(OUT,in)", "V(vout)/V(vout,in)"),
+            ("V(3.3V)", "V(vdd)"),
+            ("V(/amp/mid)+V(xamp.mid)", "V(/buf/tap)+V(/buf/tap)"),
+            ("V(/amp/out)-I(out)", "V(/buf/out)-I(out)"),
+        ] {
+            assert_eq!(
+                remap_instance_probes_many(input, &mappings)
+                    .unwrap()
+                    .as_deref(),
+                Some(expected),
+                "{input}"
+            );
+        }
+        for input in ["V(outer)", "V(/X2/out)", "V(mid)", "out*2"] {
+            let moved = remap_instance_probes_many(input, &mappings).unwrap();
+            assert_eq!(moved, None, "{input}");
+        }
+        assert_eq!(
+            remap_instance_probes_many("V(tap)+V(vout)", &mappings.reversed())
+                .unwrap()
+                .as_deref(),
+            Some("V(tap)+V(out)")
+        );
+    }
 
     #[test]
     fn hb_device_current_terminal_probe_follows_device_and_ancestor_renames() {
-        let mappings = [("/X1", "/X9"), ("/X1/M1", "/X9/M2")].map(|(from, to)| {
-            (
-                InstancePath::parse(from).unwrap(),
-                InstancePath::parse(to).unwrap(),
-            )
-        });
+        let mappings = instances(&[("/X1", "/X9"), ("/X1/M1", "/X9/M2")]);
         assert_eq!(
             remap_instance_probes_many("  @/X1/M1[ig]  ", &mappings)
                 .unwrap()
@@ -238,20 +291,15 @@ mod tests {
     /// Renaming the instance moves the probe with it.
     #[test]
     fn a_probe_in_the_engines_spelling_follows_the_instance_it_names() {
-        let renamed = [("/amp", "/amp2"), ("/amp/B1", "/amp/B2")].map(|(from, to)| {
-            (
-                InstancePath::parse(from).unwrap(),
-                InstancePath::parse(to).unwrap(),
-            )
-        });
+        let renamed = [("/amp", "/amp2"), ("/amp/B1", "/amp/B2")];
         assert_eq!(
-            remap_instance_probes_many("V(xamp.n1)", &renamed[..1])
+            remap_instance_probes_many("V(xamp.n1)", &instances(&renamed[..1]))
                 .unwrap()
                 .as_deref(),
             Some("V(/amp2/n1)")
         );
         assert_eq!(
-            remap_instance_probes_many("I(xamp.b1)", &renamed[1..])
+            remap_instance_probes_many("I(xamp.b1)", &instances(&renamed[1..]))
                 .unwrap()
                 .as_deref(),
             Some("I(/amp/B2)")
@@ -263,26 +311,21 @@ mod tests {
     /// instance after the keyword.
     #[test]
     fn a_keyword_element_probe_follows_the_instance_after_its_keyword() {
-        let renamed = [("/MR1", "/MR2"), ("/amp/MR1", "/amp/MR2")].map(|(from, to)| {
-            (
-                InstancePath::parse(from).unwrap(),
-                InstancePath::parse(to).unwrap(),
-            )
-        });
+        let renamed = [("/MR1", "/MR2"), ("/amp/MR1", "/amp/MR2")];
         assert_eq!(
-            remap_instance_probes_many("I(YMEMRISTOR!MR1)", &renamed[..1])
+            remap_instance_probes_many("I(YMEMRISTOR!MR1)", &instances(&renamed[..1]))
                 .unwrap()
                 .as_deref(),
             Some("I(YMEMRISTOR!MR2)")
         );
         assert_eq!(
-            remap_instance_probes_many("I(xamp.ymemristor!mr1)", &renamed[1..])
+            remap_instance_probes_many("I(xamp.ymemristor!mr1)", &instances(&renamed[1..]))
                 .unwrap()
                 .as_deref(),
             Some("I(/amp/ymemristor!MR2)")
         );
         assert_eq!(
-            remap_instance_probes_many("V(YMEMRISTOR!MR1_X)", &renamed[..1])
+            remap_instance_probes_many("V(YMEMRISTOR!MR1_X)", &instances(&renamed[..1]))
                 .unwrap()
                 .as_deref(),
             None,
@@ -297,20 +340,18 @@ mod tests {
             ("/V2", "/V1"),
             ("/X1", "/X9"),
             ("/X1/V1", "/X9/V3"),
-        ]
-        .map(|(from, to)| {
-            (
-                InstancePath::parse(from).unwrap(),
-                InstancePath::parse(to).unwrap(),
-            )
-        });
+        ];
         assert_eq!(
-            remap_instance_probes_many("I(V1)-I(V2)+I(/X1/V1)+V(/X1/n)+V(V1)", &mappings,)
-                .unwrap()
-                .as_deref(),
+            remap_instance_probes_many(
+                "I(V1)-I(V2)+I(/X1/V1)+V(/X1/n)+V(V1)",
+                &instances(&mappings)
+            )
+            .unwrap()
+            .as_deref(),
             Some("I(V2)-I(V1)+I(/X9/V3)+V(/X9/n)+V(V1)")
         );
         let reversed = mappings.into_iter().rev().collect::<Vec<_>>();
+        let reversed = instances(&reversed);
         assert_eq!(
             remap_instance_probes_many("I(/X1/V1)", &reversed)
                 .unwrap()
@@ -321,8 +362,7 @@ mod tests {
 
     #[test]
     fn only_probe_instance_paths_change_and_authored_formatting_survives() {
-        let from = InstancePath::parse("/X1").unwrap();
-        let to = InstancePath::parse("/X9").unwrap();
+        let renamed = instances(&[("/X1", "/X9")]);
         for (input, expected) in [
             ("V(/X1/n) - V(/X2/n)", "V(/X9/n) - V(/X2/n)"),
             ("V( /X1/n , /X1/p )", "V( /X9/n , /X9/p )"),
@@ -332,7 +372,7 @@ mod tests {
             ("param(X1) + avg(I(X1))", "param(X1) + avg(I(X9))"),
         ] {
             assert_eq!(
-                remap_instance_probes_many(input, &[(from.clone(), to.clone())])
+                remap_instance_probes_many(input, &renamed)
                     .unwrap()
                     .as_deref(),
                 Some(expected),
@@ -348,7 +388,7 @@ mod tests {
             "someI(X1)",
         ] {
             assert_eq!(
-                remap_instance_probes_many(input, &[(from.clone(), to.clone())]).unwrap(),
+                remap_instance_probes_many(input, &renamed).unwrap(),
                 None,
                 "{input}"
             );

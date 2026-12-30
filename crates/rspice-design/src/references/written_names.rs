@@ -8,13 +8,15 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
-use rspice_vocabulary::hierarchy_path::{SUBCIRCUIT_INSTANCE_PREFIX, written_instance_name};
+use rspice_vocabulary::hierarchy_path::{
+    InstancePath, SUBCIRCUIT_INSTANCE_PREFIX, written_instance_name,
+};
 
-use super::InstancePath;
+use super::PathMappings;
 use super::probe_rewrite::{ProbeCall, probe_calls, spliced};
 
 /// What stands between an instance and a name inside it.
-const SEPARATORS: [char; 2] = ['.', ':'];
+pub(super) const SEPARATORS: [char; 2] = ['.', ':'];
 
 /// The new names of a sheet's elements and nets, each by the name the deck
 /// writes for it now.
@@ -86,15 +88,29 @@ pub fn reads_inside_a_cell(expression: &str) -> bool {
         .any(|(_, range)| expression[range].contains(SEPARATORS))
 }
 
-/// `expression`, which a part of some sheet evaluates, with the names inside
-/// the cells that sheet places moved as `paths` moves them, each path from
-/// that sheet down. The instance at the head of a path is the sheet's own,
-/// so the expression names it as it will be. `None` when nothing moves.
+/// `expression`, which a part of some sheet evaluates, with the sheet's nets
+/// and the names inside the cells that sheet places moved as `paths` moves
+/// them, each path from that sheet down. The instance at the head of a path
+/// is the sheet's own, whose rename the expression follows with the sheet's
+/// other parts, so the expression names it as it will be. `None` when nothing
+/// moves.
 #[must_use]
-pub fn remap_written_paths(
-    expression: &str,
-    paths: &[(InstancePath, InstancePath)],
-) -> Option<String> {
+pub fn remap_written_paths(expression: &str, paths: &PathMappings) -> Option<String> {
+    moved(expression, paths, true)
+}
+
+/// The net a card of a sheet's directives names `name`, moved as `paths`
+/// moves it. The instance at the head of its path has not followed yet.
+pub(super) fn moved_node(name: &str, paths: &PathMappings) -> Option<String> {
+    let probe = moved(&format!("V({name})"), paths, false)?;
+    let name = probe.strip_prefix("V(")?.strip_suffix(')')?;
+    Some(name.to_owned())
+}
+
+/// `head_moved` says that the instance at the head of a path has its new name
+/// in `expression` already.
+fn moved(expression: &str, paths: &PathMappings, head_moved: bool) -> Option<String> {
+    let first = usize::from(head_moved);
     let written = |name: &str| written_instance_name(SUBCIRCUIT_INSTANCE_PREFIX, name);
     let mut edits = Vec::new();
     for (call, range) in probe_calls(expression).arguments {
@@ -109,13 +125,52 @@ pub fn remap_written_paths(
             let element = element_of(&argument[start..]);
             names.push(start + element.start..argument.len());
         }
+        if call == ProbeCall::Voltage {
+            // By its whole name first, which may hold a separator: `3.3V`.
+            let own = (paths.nets.iter())
+                .find(|(from, _)| from.scope.is_root() && from.leaf.eq_ignore_ascii_case(argument));
+            if let Some((_, to)) = own {
+                edits.push((range, to.leaf.clone()));
+                continue;
+            }
+            let inside = (paths.nets.iter()).find(|(from, to)| {
+                let depth = from.scope.depth();
+                depth > 0
+                    && depth == names.len()
+                    && from.leaf.eq_ignore_ascii_case(&argument[start..])
+                    && names.iter().enumerate().all(|(at, name)| {
+                        let headed = at == 0 && head_moved && !to.scope.is_root();
+                        let known = if headed { &to.scope } else { &from.scope };
+                        written(&known.segments()[at])
+                            .eq_ignore_ascii_case(&written(&argument[name.clone()]))
+                    })
+            });
+            if let Some((from, to)) = inside {
+                if to.scope.is_root() {
+                    // It became a global, which no scope leads to.
+                    edits.push((range, to.leaf.clone()));
+                    continue;
+                }
+                for (at, name) in names.iter().enumerate().skip(first) {
+                    let (old, new) = (&from.scope.segments()[at], &to.scope.segments()[at]);
+                    if old != new {
+                        edits.push((
+                            range.start + name.start..range.start + name.end,
+                            written(new),
+                        ));
+                    }
+                }
+                edits.push((range.start + start..range.end, to.leaf.clone()));
+                continue;
+            }
+        }
         let element = (call == ProbeCall::Current).then(|| names.len() - 1);
         let moves = |(from, to): &&(InstancePath, InstancePath)| {
             let depth = from.depth();
-            (2..=names.len()).contains(&depth)
+            (first + 1..=names.len()).contains(&depth)
                 && names.iter().take(depth).enumerate().all(|(at, name)| {
                     let name = &argument[name.clone()];
-                    let known = if at == 0 { to } else { from };
+                    let known = if at == 0 && head_moved { to } else { from };
                     let known = known.segments()[at].as_str();
                     if element == Some(at) {
                         known.eq_ignore_ascii_case(name)
@@ -125,13 +180,14 @@ pub fn remap_written_paths(
                 })
         };
         let Some((from, to)) = paths
+            .instances
             .iter()
             .filter(moves)
             .max_by_key(|(from, _)| from.depth())
         else {
             continue;
         };
-        for (at, name) in names.iter().enumerate().take(from.depth()).skip(1) {
+        for (at, name) in names.iter().enumerate().take(from.depth()).skip(first) {
             let (old, new) = (&from.segments()[at], &to.segments()[at]);
             if old != new {
                 let new = if element == Some(at) {
@@ -148,6 +204,8 @@ pub fn remap_written_paths(
 
 #[cfg(test)]
 mod tests {
+    use rspice_vocabulary::hierarchy_path::ProbeTarget;
+
     use super::*;
 
     /// Two names trade places, a name inside a longer one stays, and what is
@@ -195,17 +253,36 @@ mod tests {
                 InstancePath::parse(to).expect("path"),
             )
         });
+        let mut paths = PathMappings::from(paths.to_vec());
+        let net = |path: &str| ProbeTarget::parse(path).expect("path");
+        paths.nets = vec![
+            (net("out"), net("load")),
+            (net("/amp/mid"), net("/buf/tap")),
+            (net("/X3/X4/n2"), net("/X3/X9/n7")),
+        ];
         for (input, expected) in [
             ("I(Xbuf.V1)", Some("I(Xbuf.V5)")),
             ("I(Xamp.V1)", None),
             ("I(X3.X4.R1)+V(x3:x4:n1)", Some("I(X3.X9.R2)+V(x3:X9:n1)")),
             ("V(X3.X4)+I(V1)", None),
+            ("V(OUT,mid)*2", Some("V(load,mid)*2")),
+            ("V(Xbuf.mid)-V(Xamp.mid)", Some("V(Xbuf.tap)-V(Xamp.mid)")),
+            ("V(X3.X4.n2)", Some("V(X3.X9.n7)")),
         ] {
             assert_eq!(
                 remap_written_paths(input, &paths).as_deref(),
                 expected,
                 "{input}"
             );
+        }
+        for (name, expected) in [
+            ("out", Some("load")),
+            ("Xamp.mid", Some("Xbuf.tap")),
+            ("Xamp.in", Some("Xbuf.in")),
+            ("Xbuf.mid", Some("Xamp.mid")),
+            ("in", None),
+        ] {
+            assert_eq!(moved_node(name, &paths).as_deref(), expected, "{name}");
         }
         assert!(reads_inside_a_cell("2*V(X3.n)") && !reads_inside_a_cell("V(n)*1.5"));
     }

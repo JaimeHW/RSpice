@@ -676,6 +676,129 @@ fn a_rename_inside_a_block_carries_the_expressions_that_read_it() {
     assert_eq!(read(&app), "V=I(X1.R7)*1k+V(X1.out)");
 }
 
+/// A net renamed inside a block is renamed wherever it is read, in one step:
+/// in the test's fields and its saved output, in the block's own expression
+/// and directive, and in an expression above. The net of the same name on the
+/// root sheet, a comment and a part keep theirs, and one Undo takes the new
+/// name back everywhere.
+#[test]
+fn a_net_renamed_in_a_block_is_renamed_wherever_it_is_read() {
+    let mut app = with_noise(rc_in_a_block(), "x1.out");
+    let mut options = app.state.model.sim_setup.options.clone();
+    for net in ["/X1/out", "out"] {
+        options.initial_conditions.push(NodeVoltage {
+            net: net.to_owned(),
+            value: "250m".to_owned(),
+        });
+    }
+    app.state.model.sim_setup.commit_options(&options);
+    let plan = app
+        .state
+        .model
+        .sim_setup
+        .stable_analysis_plan()
+        .expect("a stable plan")
+        .id();
+    let content = &mut app.state.model.workspace.content;
+    let saved = SavedOutput::new(
+        "ratio",
+        "V(/X1/out)/V(out)",
+        SavedOutputCompatibility::AllCompatibleAnalyses,
+    );
+    content
+        .add_saved_output(plan, saved.expect("a saved output"))
+        .expect("the plan saves it");
+    let reader = |id, name: &str, value: &str| {
+        Component::new(id, ComponentType::BehavioralSource, Point::new(900, 900))
+            .with_name_value(name, value)
+    };
+    let root = content.simulation_root_reference().key();
+    let above = content.schematic_buffers.get_mut(&root).expect("the root");
+    let above = above.document_mut_for_test();
+    above
+        .components
+        .push(reader(900, "B1", "V=V(X1.out)+V(out)"));
+    let block = app.state.model.schematic.document_mut_for_test();
+    block
+        .components
+        .push(reader(901, "B2", "V=2*V(OUT)-I(out)"));
+    let directive = DesignNote::new(
+        902,
+        Point::new(900, 700),
+        DesignNoteKind::SpiceDirective,
+        "* out starts low\n.ic V(out)=0\nR9 out 0 1meg",
+    );
+    block.design_notes.push(directive.expect("a directive"));
+    app.state.sync_active_schematic_to_workspace();
+
+    let names = |app: &RSpiceApp| {
+        let content = &app.state.model.workspace.content;
+        let value = |parts: &[Component], name: &str| {
+            let part = parts.iter().find(|part| part.name == name);
+            part.expect("the part").value.clone()
+        };
+        let block = app.state.model.schematic.document();
+        let directive = block.design_notes.iter().find(|note| note.id == 902);
+        [
+            noise_names(app).0,
+            (app.state.model.sim_setup.options.initial_conditions)
+                .iter()
+                .map(|row| row.net.clone())
+                .collect::<Vec<_>>()
+                .join(" "),
+            content.plan_data(plan).expect("the plan").saved_outputs[0]
+                .source_expression
+                .clone(),
+            value(
+                &content.schematic_buffers[&root].document().components,
+                "B1",
+            ),
+            value(&block.components, "B2"),
+            directive.expect("the directive").text.clone(),
+        ]
+    };
+    let before = names(&app);
+    let label = (app.state.model.schematic.document().net_labels.iter())
+        .find(|label| label.name.eq_ignore_ascii_case("out"))
+        .cloned();
+    let ports = app.state.model.schematic.document().components.iter();
+    let port = ports
+        .filter(|part| part.kind == ComponentType::Port)
+        .find(|port| port.value.eq_ignore_ascii_case("out"))
+        .cloned();
+    match (label, port) {
+        (Some(label), None) => {
+            let renamed = app
+                .state
+                .model
+                .edit_net_names("rename net label", &|schematic| {
+                    schematic.rename_net_label(label.clone(), "vout".to_owned())
+                });
+            assert_eq!(renamed, Ok(true));
+        }
+        (label, port) => panic!("one label names the net: {label:?} {port:?}"),
+    }
+    assert_eq!(
+        names(&app),
+        [
+            "x1.vout",
+            "/X1/vout out",
+            "V(/X1/vout)/V(out)",
+            "V=V(X1.vout)+V(out)",
+            "V=2*V(vout)-I(out)",
+            "* out starts low\n.ic V(vout)=0\nR9 vout 0 1meg",
+        ]
+    );
+    app.state
+        .undo_project_design()
+        .expect("the rename is undone");
+    assert_eq!(names(&app), before, "one Undo takes every name back");
+    app.state
+        .redo_project_design()
+        .expect("the rename is redone");
+    assert_eq!(names(&app)[0], "x1.vout");
+}
+
 /// A rename made with one test open carries the names the other tests give
 /// as well: a second test's noise output follows the block. One Undo, made
 /// with the second test open, takes the name back in both.

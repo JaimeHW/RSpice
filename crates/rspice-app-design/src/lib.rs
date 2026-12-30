@@ -132,8 +132,8 @@ pub mod workbench {
             SchematicEditAuthority, symbol_context_revision,
         };
         pub(crate) use schematic::named_net::{
-            NamedNetTarget, apply_named_net_rename, selected_named_net_target,
-            validate_named_net_rename,
+            NamedNetTarget, apply_named_net_rename, bus_rename_reach, named_net_rename_reach,
+            net_label_rename_reach, selected_named_net_target, validate_named_net_rename,
         };
         pub(crate) use schematic::placement::arm_schematic_tool;
 

@@ -38,6 +38,11 @@ impl ReferenceChanges {
         self
     }
 
+    /// How many saved outputs the edit changes.
+    pub fn output_count(&self) -> usize {
+        self.outputs.len()
+    }
+
     pub(crate) fn between(
         workspace: &ProjectWorkspace,
         configurations: &ConfigurationSetCatalog,

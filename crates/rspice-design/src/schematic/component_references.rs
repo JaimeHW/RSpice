@@ -237,9 +237,10 @@ pub(super) fn rewrite_expressions(
     Ok(())
 }
 
-/// The components of a sheet after the parts inside the cells it places move
-/// as `paths` says; `None` when no expression of the sheet reads one.
-pub(super) fn follow_inner_renames(
+/// The components of a sheet after its nets, and the nets and parts inside the
+/// cells it places, move as `paths` says; `None` when no expression of the
+/// sheet reads one.
+pub(super) fn follow_renames(
     components: &[Component],
     paths: &crate::references::PathMappings,
 ) -> Result<Option<Vec<Component>>, String> {
@@ -249,7 +250,7 @@ pub(super) fn follow_inner_renames(
         rewrite_expressions(component, |expression| {
             crate::references::remap_written_paths(expression, paths)
         })
-        .map_err(|why| format!("Cannot rename a part {name} reads: {why}"))?;
+        .map_err(|why| format!("Cannot rename what {name} reads: {why}"))?;
     }
     Ok((followed != components).then_some(followed))
 }

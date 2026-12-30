@@ -2,13 +2,16 @@
 
 use super::{PreparedReferences, ProjectHierarchy, ProjectWorkspace, ReferenceChanges};
 use rspice_design::{
-    hierarchy::{HierarchyResolution, HierarchySourceFiles},
+    hierarchy::HierarchySourceFiles,
     projection::ProjectionSources,
-    references::{PathMappings, ReferenceComponents, remap_instance_probes_many},
+    references::{
+        DrawingRenames, PathMappings, hierarchy_reference_paths, remap_instance_probes_many,
+        written_globals,
+    },
     schematic::owned::Schematic,
 };
 use rspice_design_model::cell_view::CellViewRef;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 pub struct ProjectReferenceTransaction {
     pub before: BTreeMap<String, Schematic>,
@@ -17,16 +20,16 @@ pub struct ProjectReferenceTransaction {
     pub prepared_references: PreparedReferences,
     /// Documents whose probes or expressions changed during preparation.
     pub follower_documents: Vec<String>,
-    /// The instance paths the edit moves under the simulation root, each as
-    /// it was and as it becomes: what a test's names follow.
+    /// What the edit renames under the simulation root: what a test's names
+    /// follow.
     pub simulation_paths: PathMappings,
 }
 
 /// Where the edited drawings of a reference transaction come from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReferenceEdit {
-    /// A new edit, whose expressions may still name a part inside a cell by
-    /// the name it had.
+    /// A new edit, whose expressions and directives may still name a net, or
+    /// a part inside a cell, by the name it had.
     New,
     /// A step of the history, whose drawings already name what they read.
     History,
@@ -46,21 +49,32 @@ impl<S: ProjectionSources, F: HierarchySourceFiles> ProjectHierarchy<'_, S, F> {
             return Err("Reference edit documents do not match their original sources.".to_owned());
         }
         let projected = self.schematic_reference_sources();
+        let mut renames = (before.iter())
+            .map(|(key, source)| {
+                let renames = DrawingRenames::between(source.document(), after[key].document());
+                (key.to_ascii_lowercase(), renames)
+            })
+            .collect::<BTreeMap<_, _>>();
+        if renames.values().any(DrawingRenames::rename_a_global) {
+            let standing = (projected.iter())
+                .map(|(key, source)| after.get(key).unwrap_or(source).document())
+                .flat_map(written_globals)
+                .collect::<HashSet<_>>();
+            for renames in renames.values_mut() {
+                renames.keep_globals(&standing);
+            }
+        }
+        let renames = |drawing: &CellViewRef| renames.get(&drawing.key().to_ascii_lowercase());
         let mut configurations = self.workspace.configuration_sets.clone();
         let mut probe_roots: BTreeMap<String, PathMappings> = BTreeMap::new();
         if !before.is_empty() {
             for configuration in self.workspace.configuration_sets.configurations() {
                 let resolution =
                     self.resolve_for_reference(configuration.root(), Some(configuration.id()))?;
-                let mappings = hierarchy_reference_paths(
-                    configuration.root(),
-                    &resolution,
-                    &before,
-                    &after,
-                    false,
-                )?;
+                let mappings =
+                    hierarchy_reference_paths(configuration.root(), &resolution, &renames, false)?;
                 configurations
-                    .remap_configuration_instance_paths(configuration.id(), &mappings)
+                    .remap_configuration_instance_paths(configuration.id(), &mappings.instances)
                     .map_err(|error| error.to_string())?;
                 if self.workspace.configuration_sets.active_configuration_id()
                     == Some(configuration.id())
@@ -70,8 +84,7 @@ impl<S: ProjectionSources, F: HierarchySourceFiles> ProjectHierarchy<'_, S, F> {
                         hierarchy_reference_paths(
                             configuration.root(),
                             &resolution,
-                            &before,
-                            &after,
+                            &renames,
                             true,
                         )?,
                     );
@@ -85,8 +98,7 @@ impl<S: ProjectionSources, F: HierarchySourceFiles> ProjectHierarchy<'_, S, F> {
                 entry.insert(hierarchy_reference_paths(
                     &root,
                     &resolution,
-                    &before,
-                    &after,
+                    &renames,
                     true,
                 )?);
             }
@@ -101,7 +113,7 @@ impl<S: ProjectionSources, F: HierarchySourceFiles> ProjectHierarchy<'_, S, F> {
                 let resolution = self.resolve_for_reference(&root, None)?;
                 probe_roots.insert(
                     root.key().to_ascii_lowercase(),
-                    hierarchy_reference_paths(&root, &resolution, &before, &after, true)?,
+                    hierarchy_reference_paths(&root, &resolution, &renames, true)?,
                 );
             }
         }
@@ -157,13 +169,13 @@ impl<S: ProjectionSources, F: HierarchySourceFiles> ProjectHierarchy<'_, S, F> {
                     continue;
                 }
                 let current = edited.unwrap_or(source);
-                if !current.expressions_read_inside_a_cell() {
+                let sheet = reference_from_key(key)?;
+                let own_net = renames(&sheet).is_some_and(DrawingRenames::rename_a_net);
+                if !own_net && !current.reads_inside_a_cell() {
                     continue;
                 }
-                let sheet = reference_from_key(key)?;
                 let resolution = self.resolve_for_reference(&sheet, None)?;
-                let mappings =
-                    hierarchy_reference_paths(&sheet, &resolution, &before, &after, true)?;
+                let mappings = hierarchy_reference_paths(&sheet, &resolution, &renames, true)?;
                 let Some(expressions) = current.prepare_expression_reference_update(&mappings)?
                 else {
                     continue;
@@ -211,29 +223,6 @@ pub fn reference_from_key(key: &str) -> Result<CellViewRef, String> {
         .validate_name_segments()
         .map_err(|error| error.to_string())?;
     Ok(reference)
-}
-
-fn hierarchy_reference_paths(
-    root: &CellViewRef,
-    resolution: &HierarchyResolution,
-    before: &BTreeMap<String, Schematic>,
-    after: &BTreeMap<String, Schematic>,
-    emitted: bool,
-) -> Result<PathMappings, String> {
-    rspice_design::references::hierarchy_reference_paths(
-        root,
-        resolution,
-        &|reference| {
-            before
-                .iter()
-                .find(|(key, _)| key.eq_ignore_ascii_case(&reference.key()))
-                .map(|(key, source)| ReferenceComponents {
-                    before: &source.document().components,
-                    after: &after[key].document().components,
-                })
-        },
-        emitted,
-    )
 }
 
 fn reference_document_root(workspace: &ProjectWorkspace, key: &str) -> Result<CellViewRef, String> {

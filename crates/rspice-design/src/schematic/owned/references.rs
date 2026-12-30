@@ -1,7 +1,7 @@
 //! Prepared structural-reference changes retain their live source borrow.
 use super::super::{
-    component::Component, component_references as reference_edit, find_replace::Replacement,
-    history::SchematicSnapshot, probe::SchematicProbe,
+    component::Component, component_references as reference_edit, design_note::DesignNote,
+    find_replace::Replacement, history::SchematicSnapshot, probe::SchematicProbe,
 };
 use super::Schematic;
 use std::collections::BTreeMap;
@@ -32,14 +32,21 @@ impl PreparedProbeReferences {
     }
 }
 
-/// Expressions that follow parts renamed inside the cells their drawing
-/// places, for an upper project reference transaction.
+/// The expressions and directives of a drawing that follow the nets renamed on
+/// it, and the nets and parts renamed inside the cells it places, for an upper
+/// project reference transaction.
 pub struct PreparedExpressionReferences {
-    components: Vec<Component>,
+    components: Option<Vec<Component>>,
+    notes: Option<Vec<DesignNote>>,
 }
 impl PreparedExpressionReferences {
     pub fn apply_to(self, candidate: &mut Schematic) {
-        candidate.document.components = self.components;
+        if let Some(components) = self.components {
+            candidate.document.components = components;
+        }
+        if let Some(notes) = self.notes {
+            candidate.document.design_notes = notes;
+        }
         candidate.invalidate_topology();
     }
 }
@@ -130,17 +137,21 @@ impl Schematic {
         crate::references::remap_schematic_probes(&self.document.probes, mappings)
             .map(|probes| probes.map(|probes| PreparedProbeReferences { probes }))
     }
-    /// Whether an expression of this drawing reads a name inside a cell it
-    /// places.
-    pub fn expressions_read_inside_a_cell(&self) -> bool {
+    /// Whether an expression or a directive of this drawing reads a name
+    /// inside a cell it places.
+    pub fn reads_inside_a_cell(&self) -> bool {
         reference_edit::reads_inside_a_cell(&self.document.components)
+            || crate::references::directives_read_inside_a_cell(&self.document.design_notes)
     }
     /// `mappings` are the paths an edit moves, each from this drawing down.
     pub fn prepare_expression_reference_update(
         &self,
         mappings: &crate::references::PathMappings,
     ) -> Result<Option<PreparedExpressionReferences>, String> {
-        reference_edit::follow_inner_renames(&self.document.components, mappings)
-            .map(|parts| parts.map(|components| PreparedExpressionReferences { components }))
+        let components = reference_edit::follow_renames(&self.document.components, mappings)?;
+        let notes =
+            crate::references::follow_nets_in_directives(&self.document.design_notes, mappings);
+        Ok((components.is_some() || notes.is_some())
+            .then_some(PreparedExpressionReferences { components, notes }))
     }
 }
