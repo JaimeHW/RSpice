@@ -52,6 +52,57 @@ pub fn listed_name(recent: &RecentFile) -> String {
     )
 }
 
+/// Where a new project's folder is offered to be made, and one from the cloud
+/// to be put: where the most recently opened project's folder is, else the
+/// reader's documents folder. A project kept in a folder of its own name sits
+/// in its own folder, so the offer is that folder's parent; otherwise it is
+/// the file's own folder.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn project_folder(recent_files: &[RecentFile]) -> Option<std::path::PathBuf> {
+    recent_files
+        .iter()
+        .filter(|recent| recent.kind == RecentKind::Project)
+        .max_by_key(|recent| recent.opened_at_unix_ms)
+        .and_then(|recent| {
+            let folder = recent.path.parent()?;
+            let own_folder = folder.file_name().is_some_and(|name| {
+                recent
+                    .path
+                    .file_stem()
+                    .is_some_and(|stem| stem.eq_ignore_ascii_case(name))
+            });
+            if own_folder {
+                folder.parent()
+            } else {
+                Some(folder)
+            }
+            .map(Path::to_path_buf)
+        })
+        .or_else(documents_folder)
+}
+
+/// The reader's documents folder, else their home folder.
+#[cfg(all(not(target_arch = "wasm32"), not(any(test, feature = "test-support"))))]
+fn documents_folder() -> Option<std::path::PathBuf> {
+    dirs::document_dir().or_else(dirs::home_dir)
+}
+
+/// A test's documents folder is a new temporary one: a project it made in the
+/// real one would stay there, and the next run's would be refused the folder
+/// the last one left.
+#[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-support")))]
+fn documents_folder() -> Option<std::path::PathBuf> {
+    Some(crate::workbench::lifecycle::recovery::unique_temp_dir(
+        "new-project-documents",
+    ))
+}
+
+/// The browser writes a project where its first save is asked to.
+#[cfg(target_arch = "wasm32")]
+pub fn project_folder(_recent_files: &[RecentFile]) -> Option<std::path::PathBuf> {
+    None
+}
+
 /// Where a browser keeps a project it can open again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BrowserStore {

@@ -13,7 +13,7 @@ use rspice_app_project::workbench::workflows::project_workflow::ProjectLoadOrigi
 use rspice_app_project::workbench::workflows::project_workflow::report_lifecycle_error;
 #[cfg(test)]
 use rspice_app_services::io::ProjectSnapshot;
-use rspice_app_services::services::recent_files::{RecentFile, RecentKind};
+use rspice_app_services::services::recent_files::project_folder;
 use rspice_app_state::state::workspace::{DEFAULT_PROJECT_LIBRARY, DEFAULT_TOP_CELL};
 use rspice_app_state::workbench::examples::Example;
 use rspice_app_workbench::workbench::app::dialogs::confirmation_state::ConfirmationAction;
@@ -26,66 +26,14 @@ use rspice_app_workbench::workbench::app::dialogs::confirmation_state::Confirmat
 pub(crate) fn open_new_project_dialog(state: &mut AppState) {
     state.project.new_project = NewProjectDialogState {
         open: true,
-        location: default_project_location(&state.platform.recent_files),
+        location: project_folder(&state.platform.recent_files)
+            .map(|folder| folder.display().to_string())
+            .unwrap_or_default(),
         library: DEFAULT_PROJECT_LIBRARY.to_owned(),
         top_cell: DEFAULT_TOP_CELL.to_owned(),
         ..NewProjectDialogState::default()
     };
     state.project.new_project.offer_free_name();
-}
-
-/// Where New project offers to make the project's folder: where the most
-/// recently opened project's folder is, else the reader's documents folder.
-/// A project kept in a folder of its own name sits in its own folder, so the
-/// offer is that folder's parent; otherwise it is the file's own folder.
-#[cfg(not(target_arch = "wasm32"))]
-fn default_project_location(recent_files: &[RecentFile]) -> String {
-    recent_files
-        .iter()
-        .filter(|recent| recent.kind == RecentKind::Project)
-        .max_by_key(|recent| recent.opened_at_unix_ms)
-        .and_then(|recent| {
-            let folder = recent.path.parent()?;
-            let own_folder = folder.file_name().is_some_and(|name| {
-                recent
-                    .path
-                    .file_stem()
-                    .is_some_and(|stem| stem.eq_ignore_ascii_case(name))
-            });
-            if own_folder {
-                folder.parent()
-            } else {
-                Some(folder)
-            }
-            .map(std::path::Path::to_path_buf)
-        })
-        .or_else(documents_folder)
-        .map(|folder| folder.display().to_string())
-        .unwrap_or_default()
-}
-
-/// The reader's documents folder, else their home folder.
-#[cfg(all(not(target_arch = "wasm32"), not(test)))]
-fn documents_folder() -> Option<std::path::PathBuf> {
-    dirs::document_dir().or_else(dirs::home_dir)
-}
-
-/// A test's documents folder is a fresh one of its own: a project created
-/// in a test would otherwise be written among the developer's documents,
-/// and the next run's would be refused the folder the last one left.
-#[cfg(all(not(target_arch = "wasm32"), test))]
-fn documents_folder() -> Option<std::path::PathBuf> {
-    Some(
-        rspice_app_services::workbench::lifecycle::recovery::unique_temp_dir(
-            "new-project-documents",
-        ),
-    )
-}
-
-/// The browser writes a project where its first save is asked to.
-#[cfg(target_arch = "wasm32")]
-fn default_project_location(_recent_files: &[RecentFile]) -> String {
-    String::new()
 }
 
 /// What ends the live session that this window hosts, held while the host is
