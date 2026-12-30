@@ -404,23 +404,29 @@ fn handle_canvas_interaction(
             // symbol cannot pick up what lies under it; anywhere else it pans,
             // or with the box latch on draws a selection box.
             if input.box_latched && edit.session.tool == SymbolTool::Select {
-                edit.session.marquee_start = Some(body_point);
-                edit.session.marquee_current = Some(body_point);
+                edit.session.marquee_start = Some(raw_point);
+                edit.session.marquee_current = Some(raw_point);
             } else {
                 edit.outcome.pan = true;
             }
         } else if grab_belongs_to_group(edit, document, editor, viewport, pointer) {
-            edit.session.dragging_group = Some(body_point);
+            edit.session.dragging_group = Some(group_point(edit.session, raw_point));
             edit.session.drag_undo_recorded = false;
         } else if let Some(pick) = pick_at(document, editor, edit.session, viewport, pointer, true)
         {
             match pick {
                 SymbolPick::Pin(pin) => {
                     edit.session.select_pin(pin.clone());
+                    if let Some(tip) = document.pin(&pin).and_then(|pin| pin.position) {
+                        edit.session.grab_offset = tip - raw_point;
+                    }
                     edit.session.dragging_pin = Some(pin);
                 }
                 SymbolPick::Label(kind) => {
                     edit.session.select_attribute(kind);
+                    if let Some(label) = editor.attribute(kind) {
+                        edit.session.grab_offset = label.position - raw_point;
+                    }
                     edit.session.dragging_label = Some(kind);
                 }
                 SymbolPick::Origin => {
@@ -434,8 +440,8 @@ fn handle_canvas_interaction(
             }
             edit.session.drag_undo_recorded = false;
         } else if matches!(edit.session.tool, SymbolTool::Select) {
-            edit.session.marquee_start = Some(body_point);
-            edit.session.marquee_current = Some(body_point);
+            edit.session.marquee_start = Some(raw_point);
+            edit.session.marquee_current = Some(raw_point);
         }
         if edit.session.drag_live() {
             edit.session.drag_before = Some(before);
@@ -467,14 +473,15 @@ fn handle_canvas_interaction(
             edit.session.clear_drag_state();
             return false;
         }
-        let delta = body_point - last_point;
+        let point = group_point(edit.session, raw_point);
+        let delta = point - last_point;
         if delta == Point::origin() || group_lands_on_a_pin(edit, document, delta) {
             return false;
         }
         let moved = selection_subject(document, &edit.session.effective_selection());
         record_drag_symbol_edit(edit, document, || format!("Move {moved}"));
         translate_selection(edit, document, editor, delta);
-        edit.session.dragging_group = Some(body_point);
+        edit.session.dragging_group = Some(point);
         return true;
     }
     if input.dragged
@@ -484,8 +491,9 @@ fn handle_canvas_interaction(
             edit.session.clear_drag_state();
             return false;
         }
-        if document.pin(&name).and_then(|pin| pin.position) != Some(terminal_point)
-            && let Some(moved) = pin_placed_at(document, &name, terminal_point)
+        let tip = snap_to_terminal_grid(raw_point + edit.session.grab_offset);
+        if document.pin(&name).and_then(|pin| pin.position) != Some(tip)
+            && let Some(moved) = pin_placed_at(document, &name, tip)
         {
             // Passing over another pin holds this one at its last free
             // point; it never lands there, even for one frame.
@@ -512,17 +520,18 @@ fn handle_canvas_interaction(
             edit.session.clear_drag_state();
             return false;
         }
+        let anchor = carry_snap(edit.session, false, raw_point + edit.session.grab_offset);
         if editor
             .attribute(kind)
-            .is_some_and(|attribute| attribute.position != body_point)
+            .is_some_and(|attribute| attribute.position != anchor)
         {
             record_drag_symbol_edit(edit, document, || {
                 format!("Move {} label", label_name(kind).to_lowercase())
             });
             if let Some(attribute) = editor.attribute_mut(kind) {
-                attribute.position = body_point;
+                attribute.position = anchor;
             }
-            sync_legacy_attribute_anchor(document, kind, body_point);
+            sync_legacy_attribute_anchor(document, kind, anchor);
             edit.session.select_attribute(kind);
             return true;
         }
@@ -557,12 +566,12 @@ fn handle_canvas_interaction(
         }
     }
     if input.dragged && edit.session.marquee_start.is_some() {
-        edit.session.marquee_current = Some(body_point);
+        edit.session.marquee_current = Some(raw_point);
     }
 
     if input.drag_stopped {
         if let Some(start) = edit.session.marquee_start.take() {
-            let end = edit.session.marquee_current.take().unwrap_or(body_point);
+            let end = edit.session.marquee_current.take().unwrap_or(raw_point);
             let mut taken = SymbolSelection::in_rect(document, editor, start, end);
             if input.extend_selection {
                 let mut selection = edit.session.effective_selection();
@@ -747,6 +756,13 @@ fn carries_pin(session: &SymbolEditorSession) -> bool {
         Some(copy) => !copy.items.pins.is_empty(),
         None => !session.effective_selection().pins.is_empty(),
     }
+}
+
+/// Where a pointer at `raw` holds the dragged group: on the terminal grid
+/// when it has a pin, so the group moves in whole terminal steps and its
+/// pins stay with its body.
+fn group_point(session: &SymbolEditorSession, raw: Point) -> Point {
+    carry_snap(session, carries_pin(session), raw)
 }
 
 /// How far one arrow key steps the carried selection: a terminal step when

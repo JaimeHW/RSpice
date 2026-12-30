@@ -407,6 +407,10 @@ pub struct SymbolEditorSession {
     pub dragging_shape: Option<(usize, rspice_design_model::Point)>,
     pub dragging_label: Option<rspice_design::symbol::SymbolAttributeKind>,
     pub dragging_origin: bool,
+    /// How far the pin's tip or the label's anchor being dragged stands from
+    /// the pointer: what was taken half way along a lead or at the far end of
+    /// a word stays under the hand there.
+    pub grab_offset: rspice_design_model::Point,
     /// Last drag point of a whole-selection move. Set instead of the
     /// single-object drags when the grabbed object belongs to a
     /// multi-object selection.
@@ -491,6 +495,7 @@ impl Default for SymbolEditorSession {
             dragging_shape: None,
             dragging_label: None,
             dragging_origin: false,
+            grab_offset: rspice_design_model::Point::origin(),
             dragging_group: None,
             dragging_handle: None,
             drag_undo_recorded: false,
@@ -591,6 +596,7 @@ impl SymbolEditorSession {
         self.dragging_shape = None;
         self.dragging_label = None;
         self.dragging_origin = false;
+        self.grab_offset = rspice_design_model::Point::origin();
         self.dragging_group = None;
         self.dragging_handle = None;
         self.drag_undo_recorded = false;

@@ -1,6 +1,8 @@
 //! Local symbol draft edits and their undo intent, without application state.
 
+use super::super::session::SymbolGridSpacing;
 use super::*;
+use rspice_design::symbol::SYMBOL_TERMINAL_GRID;
 use rspice_ui_kit::raster::HeadlessContext as _;
 
 #[test]
@@ -1244,4 +1246,152 @@ fn r_turns_a_dragged_pin_inside_the_drag() {
     // With no pin in hand, R on the canvas is not the pin's.
     let idle = feed(&mut session, &mut document, Point::origin(), turned);
     assert!(!idle.changed);
+}
+
+/// A body with one pin on its left, at the finest grid the editor has.
+fn box_with_a_pin() -> SymbolDocument {
+    SymbolDocument {
+        body: vec![SymbolShape::Circle {
+            center: Point::new(0, 0),
+            radius: 20,
+            style: Default::default(),
+        }],
+        pins: vec![
+            SymbolPin::new("IN", PortDirection::In, Some(Point::new(-40, 0)))
+                .with_side(SymbolPinSide::Left),
+        ],
+        ..SymbolDocument::default()
+    }
+}
+
+/// A selection that holds a pin moves as one, by whole terminal steps,
+/// however fine the body's grid is and however slowly it is dragged.
+#[test]
+fn a_dragged_selection_keeps_its_pins_with_its_body() {
+    for snap in [true, false] {
+        for step in [1, 5, -3] {
+            let mut session = armed(SymbolTool::Select);
+            session.snap_to_grid = snap;
+            session.grid_spacing = SymbolGridSpacing::ALL[0];
+            session.set_selection(SymbolSelection {
+                shapes: [0].into_iter().collect(),
+                pins: ["IN".to_owned()].into_iter().collect(),
+                ..SymbolSelection::default()
+            });
+            let mut document = box_with_a_pin();
+            let started = SymbolCanvasInput {
+                drag_started: true,
+                dragged: true,
+                ..Default::default()
+            };
+            let dragged = SymbolCanvasInput {
+                dragged: true,
+                ..Default::default()
+            };
+            let press = Point::new(20, 0);
+            feed(&mut session, &mut document, press, started);
+            for pace in 1..=14 {
+                let at = press + Point::new(step * pace, 0);
+                feed(&mut session, &mut document, at, dragged);
+                let SymbolShape::Circle { center, .. } = document.body[0] else {
+                    panic!("the circle");
+                };
+                let tip = document.pin("IN").and_then(|pin| pin.position);
+                assert_eq!(
+                    tip,
+                    Some(center + Point::new(-40, 0)),
+                    "snap {snap}, {step} a frame, frame {pace}"
+                );
+                assert!((center.x - step * pace).abs() <= SYMBOL_TERMINAL_GRID);
+            }
+        }
+    }
+}
+
+/// A pin taken by its lead and a label taken by its far end keep the point
+/// they were taken by under the pointer.
+#[test]
+fn what_is_dragged_stays_where_it_was_taken() {
+    let mut session = armed(SymbolTool::Select);
+    let mut document = box_with_a_pin();
+    // Half way along the lead, 10 units in from the tip.
+    drag(
+        &mut session,
+        &mut document,
+        Point::new(-30, 0),
+        Point::new(-30, 31),
+    );
+    assert_eq!(
+        document.pin("IN").and_then(|pin| pin.position),
+        Some(Point::new(-40, 30))
+    );
+
+    let mut session = armed(SymbolTool::Select);
+    let mut editor = SymbolEditorMetadata::for_document(&document);
+    let kind = SymbolAttributeKind::Reference;
+    let anchor = editor.attribute(kind).expect("a label").position;
+    session.dragging_label = Some(kind);
+    session.grab_offset = Point::new(-35, 4);
+    let mut at = |pointer: Point| {
+        edit_canvas(
+            &mut session,
+            &mut document,
+            &mut editor,
+            unit_viewport(),
+            SymbolCanvasInput {
+                pointer: unit_viewport().world_to_screen(pointer),
+                dragged: true,
+                ..Default::default()
+            },
+            SymbolEditCapabilities { edit: true },
+        );
+        editor.attribute(kind).expect("a label").position
+    };
+    let grab = anchor + Point::new(35, -4);
+    let near = |found: Point, wanted: Point| {
+        (found.x - wanted.x).abs() <= 5 && (found.y - wanted.y).abs() <= 5
+    };
+    assert!(near(at(grab), anchor), "it jumped to the pointer");
+    let by = Point::new(20, 30);
+    assert!(near(at(grab + by), anchor + by));
+}
+
+/// The selection box is drawn from where it was pressed to the pointer, off
+/// the grid too, so it can take one of two objects closer than a grid step.
+#[test]
+fn the_selection_box_follows_the_pointer() {
+    let dot = |x: i32| SymbolShape::Dot {
+        center: Point::new(x, 0),
+        radius: 1,
+    };
+    let mut document = SymbolDocument {
+        body: vec![dot(100), dot(106), dot(112)],
+        ..SymbolDocument::default()
+    };
+    let mut session = armed(SymbolTool::Select);
+    let started = SymbolCanvasInput {
+        drag_started: true,
+        dragged: true,
+        ..Default::default()
+    };
+    let dragged = SymbolCanvasInput {
+        dragged: true,
+        ..Default::default()
+    };
+    let released = SymbolCanvasInput {
+        drag_stopped: true,
+        ..Default::default()
+    };
+    let (press, held) = (Point::new(103, -13), Point::new(109, 14));
+    feed(&mut session, &mut document, press, started);
+    feed(&mut session, &mut document, held, dragged);
+    assert_eq!(
+        (session.marquee_start, session.marquee_current),
+        (Some(press), Some(held))
+    );
+    feed(&mut session, &mut document, held, released);
+    assert_eq!(
+        session.effective_selection().shapes,
+        [1].into_iter().collect()
+    );
 }
