@@ -828,6 +828,44 @@ fn the_reference_lint_counts_only_the_branch_the_parser_takes() {
     );
 }
 
+/// The lines of `deck` the check marks as errors, counted from one, each
+/// with what it says.
+fn marked_errors(deck: &str) -> Vec<(usize, String)> {
+    let mut marked = validated(deck)
+        .state
+        .netlist
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.severity == DiagnosticSeverity::Error)
+        .map(|diagnostic| {
+            let line = diagnostic.line.expect("the finding is at a line");
+            (line + 1, diagnostic.message.clone())
+        })
+        .collect::<Vec<_>>();
+    marked.sort();
+    marked
+}
+
+/// An instance whose nodes are not as many as its subcircuit has ports is
+/// marked while the deck is edited, as a run would refuse it, inside a
+/// subcircuit too; one of a subcircuit the deck lacks is only unknown.
+#[test]
+fn an_instance_with_the_wrong_number_of_nodes_is_marked_at_its_line() {
+    let marked = marked_errors(
+        "counts\nV1 a 0 1\n.subckt amp in out vdd\nR1 in out 1k\nR2 vdd 0 1k\n.ends\n\
+         .subckt pair a b\nXin a amp\n.ends\nX1 a b amp\nX2 a b 0 amp\nX3 a b pair\n\
+         R3 b 0 1k\n.end\n",
+    );
+    let [(8, inside), (10, top)] = marked.as_slice() else {
+        panic!("{marked:?}");
+    };
+    assert!(
+        inside.contains("'Xin' connects 1 node(s)") && inside.contains("3 port(s): IN OUT VDD"),
+        "{inside}"
+    );
+    assert!(top.contains("'X1' connects 2 node(s)"), "{top}");
+}
+
 /// What the reference lint calls an unknown model or subcircuit in `deck`.
 fn unknown_references(deck: &str) -> Vec<String> {
     validated(deck)

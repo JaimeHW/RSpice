@@ -2210,6 +2210,7 @@ fn parse_findings(
             if let Err(error) = rspice_core::netlist::validate_output_requests(&netlist) {
                 diagnostics.extend(parse_error_diagnostics_at(error, parse_source, messages));
             }
+            diagnostics.extend(connection_count_findings(&netlist, parse_source));
             diagnostics.extend(unknown_reference_diagnostics(
                 buffer,
                 Some(&netlist),
@@ -2248,6 +2249,20 @@ fn parse_findings(
             None,
         ),
     }
+}
+
+/// One finding at each instance whose nodes are not as many as its
+/// subcircuit has ports, which a run refuses.
+fn connection_count_findings(
+    netlist: &rspice_core::Netlist,
+    parse_source: Option<&Path>,
+) -> impl Iterator<Item = Diagnostic> {
+    netlist
+        .connection_count_refusals()
+        .into_iter()
+        .map(move |(origin, refusal)| {
+            Diagnostic::error(refusal).with_source_location(&origin, parse_source)
+        })
 }
 
 /// The absolute name a deck that is no file on disk is read under: its own
