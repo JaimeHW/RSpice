@@ -47,6 +47,7 @@ pub(super) fn parts(
             site: None,
             line: None,
             text: None,
+            comments: String::new(),
             also_in: Vec::new(),
             runs: functional.is_none() || runs(NamedAs::Subcircuit, model.registry_name),
             read: true,

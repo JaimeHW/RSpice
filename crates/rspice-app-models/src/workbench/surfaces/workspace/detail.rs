@@ -555,8 +555,9 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
             );
         }
         DetailTab::Text => {
-            let text = part.text.clone().unwrap_or_default();
-            card_text(ui, &text, part.line.unwrap_or(0));
+            let comments = part.comments.lines().count();
+            let first = part.line.map_or(0, |line| line.saturating_sub(comments));
+            card_text(ui, &part.text_in_its_file(), first);
         }
     }
     if place {

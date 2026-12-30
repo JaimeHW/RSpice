@@ -171,6 +171,9 @@ pub struct PartRow {
     pub site: Option<rspice_model_library::ModelEditSite>,
     /// The part's text: its card or its block.
     pub text: Option<String>,
+    /// The comment lines straight above that text in its file, as the file
+    /// has them.
+    pub comments: String,
     /// Every other source that defines the same name, in lookup order.
     pub also_in: Vec<String>,
     /// A run of the open test reads this copy, or no other source defines
@@ -259,6 +262,17 @@ impl PartRow {
     pub fn text_refusal(&self) -> Option<&'static str> {
         (self.text.is_none() && self.built_in_veriloga().is_none())
             .then_some("The project keeps no text of this part.")
+    }
+
+    /// The part's text as its file has it: the comment lines above it, then
+    /// the card or block, which is all that a copy or a placement takes.
+    #[must_use]
+    pub fn text_in_its_file(&self) -> String {
+        let text = self.text.as_deref().unwrap_or_default();
+        if self.comments.is_empty() {
+            return text.to_owned();
+        }
+        format!("{}\n{text}", self.comments)
     }
 
     /// What the part states for the rating column `head`, if it does.
@@ -534,6 +548,7 @@ impl PartRow {
             site: None,
             line: None,
             text: None,
+            comments: String::new(),
             also_in: Vec::new(),
             runs: true,
             read: true,
@@ -1116,6 +1131,7 @@ fn catalog_of(model: &Model, listing: &Listing, held: Option<&Catalog>) -> Catal
                 site: None,
                 line: None,
                 text: Some(family.card_source().trim().to_owned()),
+                comments: String::new(),
                 also_in: Vec::new(),
                 read: true,
                 used_by: left.get(&upper).cloned().unwrap_or_default(),
@@ -1539,6 +1555,9 @@ fn functional_parts(
                 line: None,
                 text: rspice_design::schematic::functional_catalog::library_text(descriptor)
                     .map(|library| library.text),
+                comments: (functional_comments().get(part.name.as_str()))
+                    .cloned()
+                    .unwrap_or_default(),
                 also_in: Vec::new(),
                 runs: runs(NamedAs::Subcircuit, &part.name),
                 read: true,
@@ -1558,6 +1577,22 @@ fn functional_parts(
             }
         })
         .collect()
+}
+
+/// The comment lines above each part of the functional library, by the name
+/// of its subcircuit.
+fn functional_comments() -> &'static HashMap<&'static str, String> {
+    static COMMENTS: std::sync::OnceLock<HashMap<&'static str, String>> =
+        std::sync::OnceLock::new();
+    COMMENTS.get_or_init(|| {
+        let lines = (rspice_core::builtin_lib::FUNCTIONAL_LIB.lines()).collect::<Vec<_>>();
+        (rspice_core::netlist::functional_library().iter())
+            .filter_map(|part| {
+                let text = part_text_at(&lines, &part.name, true, None)?;
+                Some((part.name.as_str(), text.comments))
+            })
+            .collect()
+    })
 }
 
 /// The parts of the RSpice library's functional library that the
@@ -1808,6 +1843,7 @@ fn library_parts(
             path: card.file_path.clone().or_else(|| library.root_path.clone()),
             line: text.as_ref().map(|text| text.first_line),
             site,
+            comments: (text.as_ref()).map_or_else(String::new, |text| text.comments.clone()),
             text: text.map(|text| text.text),
             also_in: Vec::new(),
             runs: true,
@@ -1887,6 +1923,7 @@ fn library_parts(
                 .map(|text| text.first_line)
                 .or(interface.source_line),
             site,
+            comments: (text.as_ref()).map_or_else(String::new, |text| text.comments.clone()),
             text: text.map(|text| text.text),
             also_in: Vec::new(),
             runs: true,
@@ -2296,7 +2333,9 @@ fn passive(kind: Option<&str>) -> bool {
 pub struct PartText {
     pub first_line: usize,
     pub text: String,
-    /// What the comment above it says the part is, in one line.
+    /// The comment lines straight above it, as the file has them.
+    pub comments: String,
+    /// What they say the part is, in one line.
     pub said: String,
 }
 
@@ -2354,6 +2393,7 @@ fn part_text_at(
     Some(PartText {
         first_line: first,
         text: lines[range].join("\n"),
+        comments: lines[first - above..first].join("\n"),
         said: described::own_line(&lines[first - above..first], name),
     })
 }
@@ -3032,6 +3072,36 @@ e1 out vss in vss 1
         assert!(row(&model).0.older.is_empty());
         assert!(model.update_library_device("2N7002").is_err());
         assert!(model.can_undo_project_design());
+    }
+
+    /// A part's text reads as in its file, under the comment lines that say
+    /// what its model leaves out. What a placement keeps is the card alone.
+    #[test]
+    fn a_parts_text_stands_under_its_comment_lines() {
+        let index = build(&Model::session_start());
+        let part = |name: &str| {
+            let row = index.parts.iter().find(|part| part.name == name);
+            row.unwrap_or_else(|| panic!("{name} is listed"))
+        };
+        let shipped = rspice_core::builtin_lib::parts::named_part("LM317").expect("it ships");
+        let lm317 = part("LM317");
+        assert!(lm317.comments.lines().count() > 1);
+        assert_eq!(lm317.text_in_its_file(), shipped.text.trim_end());
+        assert_eq!(lm317.text.as_deref(), Some(shipped.model()));
+        let placed = lm317.placement(&ModelLibraryManager::new());
+        let Some(Ok(PartPlacement::CellInstance(binding))) = placed else {
+            panic!("the LM317 is placed as a part");
+        };
+        let kept = binding.device_card().expect("its card");
+        assert_eq!(kept.text, shipped.model());
+        assert!(kept.text.starts_with(".model LM317 "), "{}", kept.text);
+
+        // The generic parts have the library's own, and a part whose file says
+        // nothing has its text alone.
+        let regulator = part("Linear Regulator").text_in_its_file();
+        assert!(regulator.starts_with("* Linear regulator."), "{regulator}");
+        assert!(regulator.contains("\n.subckt RSPICE_FN_LINREG "));
+        assert!((index.parts.iter()).any(|part| part.text.is_some() && part.comments.is_empty()));
     }
 
     /// A project that defines a device's name runs its own, and the library's
