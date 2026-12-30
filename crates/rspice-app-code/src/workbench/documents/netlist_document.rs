@@ -737,6 +737,19 @@ pub(crate) fn active_dependency_in<'a>(
         .find(|dependency| dependency.locator().logical_identity() == identity)
 }
 
+/// Whether the page shows the last Generated netlist that built, which the
+/// design as it stands can no longer be turned into: its text is not the
+/// design's, and its tab and Problems say why.
+#[must_use]
+fn kept_build_in_front(model: &Model, netlist: &NetlistDocumentState) -> bool {
+    netlist.front.include().is_none()
+        && netlist.front.shows_generated()
+        && matches!(
+            model.netlist_artifacts.generation_refusal,
+            Some(crate::state::GenerationRefusal::Refused { .. })
+        )
+}
+
 /// Whether the editor edits what it shows: the open deck and the includes
 /// open beside it, which save to their files. The generated netlist, its
 /// includes, a comparison and a run's input are read-only. It reads the

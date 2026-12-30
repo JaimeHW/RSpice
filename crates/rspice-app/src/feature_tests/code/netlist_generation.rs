@@ -490,7 +490,7 @@ fn with_no_deck_the_page_states_why_the_design_cannot_be_built() {
 /// the page with nothing over it: Netlist details say it cannot be built,
 /// and Problems states why once, in Run's words, at the Generated netlist,
 /// going where it is mended. Run's own check stating the same cause leaves
-/// it one finding.
+/// it one finding. No new deck is made from it, for the same reason.
 #[test]
 fn a_deck_the_design_has_moved_past_says_why_on_problems() {
     use rspice_app_state::state::{
@@ -531,6 +531,14 @@ fn a_deck_the_design_has_moved_past_says_why_on_problems() {
             .lines()
             .any(|line| line == messages.text(MessageId::NetlistShowCause)),
         "no band stands over the deck:\n{painted}"
+    );
+    let new_deck = rspice_app_code::workbench::code::commands::SourceCommand::SaveNetlistAsDeck;
+    assert_eq!(
+        app.command_availability(new_deck.key()),
+        rspice_app_workbench::workbench::framework::command_registry::CommandAvailability::refused(
+            observed
+        ),
+        "a new deck would hold the netlist of an earlier design"
     );
     assert!(
         !painted.to_lowercase().contains("older than the schematic"),

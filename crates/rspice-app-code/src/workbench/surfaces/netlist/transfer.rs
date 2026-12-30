@@ -4,10 +4,30 @@
 #![cfg_attr(not(test), deny(clippy::panic, clippy::unreachable))]
 
 use crate::ui::widgets::{CommandForm, DialogChoice};
-use crate::workbench::MessageId;
+use crate::workbench::app_state::Model;
 use crate::workbench::code::SourceFeature;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::menu_bar::netlist_export::{GeneratedExport, export_generated_netlist};
+use crate::workbench::{MessageCatalog, MessageId};
+
+/// Why the netlist of the design as it stands cannot leave the project: it
+/// has nothing to netlist, or cannot be built, for each cause of it. A build
+/// kept from before is not its netlist.
+pub(crate) fn unbuilt_refusal(model: &Model, messages: MessageCatalog) -> Option<String> {
+    use crate::state::GenerationRefusal;
+    match model.netlist_artifacts.generation_refusal.as_ref()? {
+        GenerationRefusal::NothingToNetlist { cell } => {
+            Some(messages.format(MessageId::NetlistExportNothingToNetlist, &[("cell", cell)]))
+        }
+        GenerationRefusal::Refused { causes, .. } => Some(
+            causes
+                .iter()
+                .map(|cause| cause.observed.as_str())
+                .collect::<Vec<_>>()
+                .join("; "),
+        ),
+    }
+}
 
 pub fn export_generated_dialog_window(ctx: &egui::Context, cx: &mut Cx<'_, SourceFeature>) {
     if !cx.state.netlist.export_dialog.open {
@@ -55,17 +75,8 @@ pub fn export_generated_dialog_window(ctx: &egui::Context, cx: &mut Cx<'_, Sourc
     }
     // Each refusal is one line over Cancel and Export…: the page's own
     // state, in its words.
-    let refusal = match &netlist.generation_refusal {
-        Some(crate::state::GenerationRefusal::NothingToNetlist { cell }) => {
-            Some(messages.format(MessageId::NetlistExportNothingToNetlist, &[("cell", cell)]))
-        }
-        Some(crate::state::GenerationRefusal::Refused { causes, .. }) => Some(
-            causes
-                .iter()
-                .map(|cause| cause.observed.as_str())
-                .collect::<Vec<_>>()
-                .join("; "),
-        ),
+    let refusal = match unbuilt_refusal(cx.model, messages) {
+        Some(refusal) => Some(refusal),
         None if cx.state.generated.under_way() => {
             Some(messages.text(MessageId::NetlistExportStillBuilding))
         }

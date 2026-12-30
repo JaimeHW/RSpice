@@ -401,7 +401,10 @@ impl CommandSet for SourceCommand {
                     "no deck is open"
                 },
             ),
-            Self::SaveNetlistAsDeck => match deck_open_refusal(model, false) {
+            Self::SaveNetlistAsDeck => match deck_open_refusal(model, false).or_else(|| {
+                crate::workbench::surfaces::netlist::transfer::unbuilt_refusal(model, messages)
+                    .map(std::borrow::Cow::Owned)
+            }) {
                 Some(reason) => return refused(reason),
                 None => (
                     !model.netlist_artifacts.generated_source.trim().is_empty(),

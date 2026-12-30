@@ -369,6 +369,8 @@ pub fn show(
             owner_history: false,
             find_in_files: false,
         };
+        // Read as what it is, with its caret, selection and marks as ever.
+        let kept_build = super::kept_build_in_front(model, netlist);
         // The buffer holds the rope the editor gave it at the editor's
         // revision, so the editor takes it back as it left it: shared, with
         // nothing copied or compared.
@@ -382,6 +384,9 @@ pub fn show(
             requested_line,
             &style,
             |ui, row, font| {
+                if kept_build {
+                    return highlight::plain_job(row.text, font, c.text_dim);
+                }
                 // Coloured from the line's start, then cut to the part shown.
                 let (line, comments) = source_comments.on_line(ui.ctx(), row, &shown_source);
                 row.shown_part(&line, highlight::layout_job(&line, &comments, font, &c))

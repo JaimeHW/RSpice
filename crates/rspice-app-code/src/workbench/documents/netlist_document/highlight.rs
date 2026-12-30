@@ -229,6 +229,20 @@ pub fn layout_job(text: &str, comments: &[Range<usize>], font: FontId, c: &Palet
     job
 }
 
+/// The layout job for one line's `text` in `color` alone: a netlist that is
+/// no longer the design's, whose text does not read as one that is.
+pub fn plain_job(text: &str, font: FontId, color: Color32) -> LayoutJob {
+    LayoutJob::single_section(
+        text.to_owned(),
+        TextFormat {
+            font_id: font,
+            color,
+            line_height: Some(EDITOR_LINE_HEIGHT),
+            ..Default::default()
+        },
+    )
+}
+
 /// Append one line's tokens to the job, its `comments` (byte ranges of the
 /// line, in order) faint.
 fn highlight_line(
