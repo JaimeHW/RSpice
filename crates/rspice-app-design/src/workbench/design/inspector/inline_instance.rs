@@ -370,7 +370,7 @@ impl<'a> EmptyValue<'a> {
 /// a read-only document shows the value alone.
 #[expect(
     clippy::too_many_arguments,
-    reason = "the row's component, field and label, the note after its value, what its empty value shows and its action"
+    reason = "the row's component, field and label, the note after its value, what its empty value shows, its caption and its action"
 )]
 pub fn edit_row_with_action(
     ui: &mut Ui,
@@ -380,6 +380,7 @@ pub fn edit_row_with_action(
     label: &str,
     note: Option<&str>,
     empty: EmptyValue<'_>,
+    caption: PropertyRowCaption<'_>,
     action: crate::workbench::design_system::PropertyRowAction<'_>,
 ) -> (Option<String>, bool) {
     edit_row_in(
@@ -389,7 +390,7 @@ pub fn edit_row_with_action(
         field,
         label,
         empty.text(),
-        PropertyRowCaption::default(),
+        caption,
         Some((action, note, empty)),
         None,
         None,
@@ -492,6 +493,9 @@ fn edit_row_in(
                         action,
                     ),
                 };
+                if let Some(description) = caption.description {
+                    describe_row(ui, label, &response, description);
+                }
                 (response, action.clicked())
             } else if let Some((look, reset)) = module {
                 let shown = crate::workbench::design_system::property_row_input_parameter(
@@ -597,6 +601,28 @@ fn edit_row_in(
         });
     }
     (rejection, acted)
+}
+
+/// Say what the property of a row just drawn is when its label is hovered, and
+/// with its field to a screen reader, as a row without a button says it.
+fn describe_row(ui: &Ui, label: &str, field: &egui::Response, description: &str) {
+    if description.is_empty() {
+        return;
+    }
+    let beside = egui::Rect::from_min_max(
+        egui::pos2(ui.max_rect().left(), field.rect.top()),
+        field.rect.left_bottom(),
+    );
+    let _ = ui
+        .interact(
+            beside,
+            ui.id().with(("property-row-caption", label)),
+            egui::Sense::hover(),
+        )
+        .on_hover_text(format!("{label} \u{2014} {description}"));
+    ui.ctx().accesskit_node_builder(field.id, |node| {
+        node.set_description(description.to_owned());
+    });
 }
 
 /// Start the field `id`'s own Undo at `held`, the value the design holds as

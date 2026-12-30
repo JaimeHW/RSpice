@@ -4,7 +4,8 @@
 
 use crate::workbench::RSpiceApp;
 use rspice_app_design::workbench::design::inspector::component::{
-    CHOOSE_MODEL, SOURCE_FUNCTION, identity_section, parameters_section,
+    CHOOSE_DATA_FILE, CHOOSE_MODEL, SOURCE_FUNCTION, identity_section, parameters_section,
+    take_chosen_file,
 };
 use rspice_app_design::workbench::design::inspector::inline_instance::field_value;
 use rspice_app_design::workbench::design::inspector::model_evidence::component_model_evidence;
@@ -497,6 +498,85 @@ fn the_button_beside_a_model_opens_choose_model() {
         !panel.app.state.design.tabbed_property_dialog.open,
         "the component editor stays shut"
     );
+}
+
+/// The data file of a part that reads one has a button at its field's end,
+/// which opens the file picker: a PWL source read from a file, an electronic
+/// load that follows one, and an S-parameter block. A read-only drawing shows
+/// the file alone.
+#[test]
+fn a_parts_data_file_has_a_button_that_picks_it() {
+    use rspice_design::schematic::electronic_load;
+    use rspice_design::schematic::nport_catalog::nport_file_binding;
+    let part = |place: &dyn Fn(&mut rspice_app_state::state::SchematicState) -> u64| {
+        let mut app = RSpiceApp::test_instance();
+        let id = place(&mut app.state.model.schematic);
+        Panel::new(app, id)
+    };
+    let with_file = |schematic: &mut rspice_app_state::state::SchematicState, id: u64, params| {
+        let document = schematic.document_mut_for_test();
+        let part = (document.components.iter_mut()).find(|part| part.id == id);
+        part.expect("the part").params = params;
+        id
+    };
+    let source = |schematic: &mut rspice_app_state::state::SchematicState| {
+        schematic.add_component(ComponentType::VoltageSourcePwlFile, Point::origin())
+    };
+    let load = |schematic: &mut rspice_app_state::state::SchematicState| {
+        let id = schematic.add_component(ComponentType::ElectronicLoad, Point::origin());
+        let params = format!(
+            "{}={} {}=step.csv",
+            electronic_load::FUNCTION,
+            electronic_load::LoadFunction::PwlFile.token(),
+            electronic_load::FILE
+        );
+        with_file(schematic, id, params)
+    };
+    let block = |schematic: &mut rspice_app_state::state::SchematicState| {
+        let binding = nport_file_binding("amp.s2p", 2);
+        let id = schematic.add_library_cell_component(Point::origin(), binding);
+        with_file(schematic, id, "file=amp.s2p".to_owned())
+    };
+    for (name, mut panel) in [
+        ("the source", part(&source)),
+        ("the load", part(&load)),
+        ("the block", part(&block)),
+    ] {
+        let button = |panel: &Panel| panel.controls.contains_key(CHOOSE_DATA_FILE);
+        assert!(button(&panel), "{name}: {:?}", panel.texts());
+        panel.app.state.model.schematic.session.read_only = true;
+        panel.controls.clear();
+        panel.pass(Vec::new());
+        assert!(!button(&panel), "{name}, read-only");
+    }
+}
+
+/// A file chosen for a source is one undo step. One that cannot be taken says
+/// why under the field, changes nothing and holds nothing up, and the reason
+/// goes when a file is taken.
+#[test]
+fn a_chosen_data_file_is_one_step_and_a_refused_one_says_why() {
+    let mut panel = Panel::with_part(ComponentType::VoltageSourcePwlFile);
+    let (ctx, id) = (panel.ctx.clone(), panel.id);
+    let field = InlineEditField::Value;
+    let take = |panel: &mut Panel, chosen| {
+        take_chosen_file(&ctx, &mut panel.app.design_cx(), id, &field, chosen);
+        panel.pass(Vec::new());
+    };
+
+    let why = "Cannot copy the file.";
+    take(&mut panel, Err(why.to_owned()));
+    panel.pass(Vec::new());
+    panel.painted(why);
+    assert!(!panel.app.state.workbench.inline_edit.is_open());
+    assert!(!panel.app.state.model.schematic.can_undo());
+
+    take(&mut panel, Ok(Some("data/first step.csv".to_owned())));
+    assert_eq!(panel.component().value, "data/first step.csv");
+    assert!(!panel.texts().iter().any(|text| text == why));
+    assert!(panel.app.state.model.schematic.undo());
+    assert_eq!(panel.component().value, "");
+    assert!(!panel.app.state.model.schematic.can_undo());
 }
 
 /// A source's function is a property: choosing SIN on a DC source swaps it

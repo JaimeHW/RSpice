@@ -159,6 +159,15 @@ pub fn is_identity_category(category: &str) -> bool {
         .any(|identity| identity.eq_ignore_ascii_case(category))
 }
 
+/// Whether `definition`, a property of a part of `kind`, names a file of data
+/// the part reads, which is picked rather than typed: the waveform of a
+/// source or an electronic load, or the network data of an S-parameter block.
+#[must_use]
+pub fn names_data_file(definition: &PropertyDefinition, kind: ComponentType) -> bool {
+    definition.name == "file"
+        && (definition.wide || kind.is_pwl_file_source() || kind == ComponentType::ElectronicLoad)
+}
+
 /// Where whether a group of a part's form is open is remembered: by the kind
 /// of part and the group, so the inspector and the component editor open and
 /// shut a group together, and every part of the kind shows it the same way.
@@ -1305,11 +1314,9 @@ fn render_property_field(
         String::new()
     };
     let numeric_text_draft = draft.numeric_text_draft(&def.name).map(str::to_owned);
-    let picks_data_file = def.name == "file"
-        && (def.wide
-            || draft.component_type.is_some_and(|kind| {
-                kind.is_pwl_file_source() || kind == ComponentType::ElectronicLoad
-            }));
+    let picks_data_file = draft
+        .component_type
+        .is_some_and(|kind| names_data_file(def, kind));
     let has_browser = def.name == "model" || picks_data_file;
     let part = drafted_part(draft);
 

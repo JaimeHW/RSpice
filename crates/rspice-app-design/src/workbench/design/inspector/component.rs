@@ -1383,6 +1383,7 @@ fn model_binding(
             &row.label,
             library.as_deref(),
             empty,
+            PropertyRowCaption::default(),
             crate::workbench::design_system::PropertyRowAction {
                 icon: crate::workbench::design_system::WorkbenchIcon::Models,
                 label: CHOOSE_MODEL,
@@ -1415,6 +1416,9 @@ fn model_binding(
 
 /// What the button beside a model's name is called.
 pub const CHOOSE_MODEL: &str = "Choose model\u{2026}";
+
+/// What the button at the end of a data file's field is called.
+pub const CHOOSE_DATA_FILE: &str = "Choose a data file\u{2026}";
 
 /// What the route that shows a part's model on the Models page is called.
 pub const SHOW_IN_MODELS: &str = "Show in Models";
@@ -1544,6 +1548,39 @@ fn parameter_row(
             }
             rejection
         }
+        _ if row.data_file => {
+            let empty = if row.hint.is_empty() {
+                super::inline_instance::EmptyValue::Blank
+            } else {
+                super::inline_instance::EmptyValue::Prompt(&row.hint)
+            };
+            let (rejection, choose) = edit_row_with_action(
+                ui,
+                cx,
+                component,
+                field.clone(),
+                &row.label,
+                None,
+                empty,
+                caption,
+                crate::workbench::design_system::PropertyRowAction {
+                    icon: crate::workbench::design_system::WorkbenchIcon::Folder,
+                    label: CHOOSE_DATA_FILE,
+                    enabled: true,
+                    disabled_reason: None,
+                },
+            );
+            if choose && commit_pending_inspector_edit(cx.model, cx.wb) {
+                let root = cx.model.workspace.content.project.data_root();
+                let chosen =
+                    crate::properties::tabbed_dialog::choose_data_file(Some(component), root);
+                take_chosen_file(ui.ctx(), cx, component.id, &field, chosen);
+            }
+            rejection.or_else(|| {
+                let typing = cx.wb.inline_edit.is_editing(component.id, &field);
+                chosen_file_refusal(ui.ctx(), component.id, typing)
+            })
+        }
         _ if sweepable => {
             let (rejection, sweep) = super::inline_instance::edit_row_with_menu(
                 ui,
@@ -1576,6 +1613,50 @@ fn parameter_row(
     };
     field_rejection_slot(ui, cx.wb, component.id, &field, rejection.as_deref());
     None
+}
+
+/// Give `component`'s `field` the data file `chosen` for it, as one undo step.
+/// Why a file could not be taken stands under the field, where a value that
+/// was typed and refused has its reason; it is no draft, so it holds nothing
+/// up. A picker that was dismissed changes nothing.
+pub fn take_chosen_file(
+    ctx: &egui::Context,
+    cx: &mut Cx<'_, DesignFeature>,
+    component: u64,
+    field: &InlineEditField,
+    chosen: Result<Option<String>, String>,
+) {
+    let refusal = chosen_file_slot(component);
+    match chosen {
+        Ok(Some(file)) => {
+            ctx.data_mut(|data| data.remove_temp::<(String, u64)>(refusal));
+            super::inline_instance::commit_field_now(cx, component, field.clone(), file);
+        }
+        Ok(None) => {}
+        Err(reason) => {
+            let now = ctx.cumulative_frame_nr();
+            ctx.data_mut(|data| data.insert_temp(refusal, (reason, now)));
+        }
+    }
+}
+
+fn chosen_file_slot(component: u64) -> egui::Id {
+    egui::Id::new(("design-inspector-data-file", component))
+}
+
+/// Why the file last chosen for `component` could not be taken, until its
+/// field is `typing` or the row leaves the panel.
+fn chosen_file_refusal(ctx: &egui::Context, component: u64, typing: bool) -> Option<String> {
+    let (slot, now) = (chosen_file_slot(component), ctx.cumulative_frame_nr());
+    ctx.data_mut(|data| {
+        let (reason, seen) = data.get_temp::<(String, u64)>(slot)?;
+        if typing || seen + 1 < now {
+            data.remove_temp::<(String, u64)>(slot);
+            return None;
+        }
+        data.insert_temp(slot, (reason.clone(), now));
+        Some(reason)
+    })
 }
 
 /// The rows of a module's parameters, read once for the section, and the
@@ -2006,6 +2087,8 @@ pub struct InlineParameterContract {
     /// The row is the part's value: the sheet's primary property, which the
     /// part stores as its value rather than as a parameter.
     pub primary: bool,
+    /// The value names a data file, which a button at the field's end picks.
+    pub data_file: bool,
     pub editor: InlineEditor,
 }
 
@@ -2146,6 +2229,10 @@ pub fn inline_parameter_contract(
             group: group.to_owned(),
             advanced,
             primary: is_value(&definition.name),
+            data_file: rspice_schematic_editor::component_properties::names_data_file(
+                definition,
+                component.kind,
+            ),
             editor: inline_editor(definition),
         }
     };
@@ -2235,6 +2322,7 @@ pub fn inline_parameter_contract(
                 group: String::new(),
                 advanced: false,
                 primary: false,
+                data_file: false,
                 editor: InlineEditor::Text,
             });
         }
@@ -2274,6 +2362,7 @@ pub fn inline_parameter_contract(
                 group: String::new(),
                 advanced: false,
                 primary: false,
+                data_file: false,
                 editor: InlineEditor::Text,
             },
         }

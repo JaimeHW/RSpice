@@ -177,17 +177,7 @@ impl ComponentPropertyServices for ComponentDialogServices<'_> {
     fn browse(&mut self, request: PropertyBrowseRequest<'_>, draft: &mut ComponentPropertyDraft) {
         match request {
             PropertyBrowseRequest::DataFile(property) => {
-                let kind = if self.preview.baseline.is_some_and(|component| {
-                    component
-                        .library_cell
-                        .as_ref()
-                        .is_some_and(|binding| binding.is_builtin_nport())
-                }) {
-                    AttachedFile::Touchstone
-                } else {
-                    AttachedFile::Waveform
-                };
-                match attach_data_file(kind, self.preview.data_root) {
+                match choose_data_file(self.preview.baseline, self.preview.data_root) {
                     Ok(Some(reference)) => {
                         draft.set_value(property, PropertyValue::String(reference));
                         *self.browse_error = None;
@@ -349,6 +339,25 @@ impl AttachedFile {
             ),
         }
     }
+}
+
+/// Ask for the data file `component` reads and return the reference to store
+/// for it: network data for an S-parameter block, a waveform for any other
+/// part. The project whose folder is `data_root` keeps a copy. `Ok(None)`
+/// means that the picker was dismissed.
+pub(crate) fn choose_data_file(
+    component: Option<&Component>,
+    data_root: Option<&std::path::Path>,
+) -> Result<Option<String>, String> {
+    let network = component
+        .and_then(|component| component.library_cell.as_ref())
+        .is_some_and(|binding| binding.is_builtin_nport());
+    let kind = if network {
+        AttachedFile::Touchstone
+    } else {
+        AttachedFile::Waveform
+    };
+    attach_data_file(kind, data_root)
 }
 
 /// Folder inside a project that attached data is copied into.
