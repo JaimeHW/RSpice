@@ -538,12 +538,13 @@ fn read_bounded_utf8(path: &Path, kind: FileKind, max_bytes: usize) -> Result<St
 fn read_bounded_bytes(path: &Path, kind: FileKind, max_bytes: usize) -> Result<Vec<u8>, String> {
     use std::io::Read as _;
 
+    let named = format!("{} {}", kind.subject, chosen_name(path, kind));
     let file = std::fs::File::open(path)
-        .map_err(|error| format!("{} could not be opened: {error}", kind.subject))?;
+        .map_err(|error| format!("{named} could not be opened: {error}"))?;
     let mut bytes = Vec::new();
     file.take((max_bytes as u64).saturating_add(1))
         .read_to_end(&mut bytes)
-        .map_err(|error| format!("{} could not be read: {error}", kind.subject))?;
+        .map_err(|error| format!("{named} could not be read: {error}"))?;
     if bytes.len() > max_bytes {
         return Err(format!(
             "{} exceeds the {max_bytes} byte limit.",
@@ -805,7 +806,9 @@ mod tests {
             .expect("the answer is waiting")
             .expect_err("an unreadable path is a refusal");
         assert!(
-            error.starts_with("the spec sheet could not be opened"),
+            error.starts_with(
+                "the spec sheet rspice-file-exchange-no-such-sheet.csv could not be opened"
+            ),
             "{error}"
         );
     }

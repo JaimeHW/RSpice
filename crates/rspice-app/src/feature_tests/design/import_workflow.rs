@@ -368,7 +368,7 @@ fn a_symbol_that_cannot_be_read_does_not_leave_the_one_before_it() {
             .iter()
             .any(|control| control.label.contains(text) || control.value.contains(text))
     };
-    assert!(says("The symbol file could not be opened"));
+    assert!(says("The symbol file not there.asy could not be opened"));
     assert!(!says("the symbol, 5 pins"), "nothing of the first is drawn");
 }
 
