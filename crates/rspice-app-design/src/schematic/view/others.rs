@@ -4,15 +4,19 @@
 //! This is painted over the canvas in the window and nowhere else, so an
 //! export or a print of the drawing holds nothing of it.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use egui::{Color32, Id, Painter, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2, pos2, vec2};
 use rspice_schematic_editor::view::scene::{ObjectShape, object_shapes};
 
 use super::{
-    CanvasFrame, drawing::ProbeVisualStatus, frame_symbol_context, viewport::Viewport,
+    CanvasFrame,
+    drawing::{ProbeVisualStatus, chain_conductors, paint_conductor},
+    frame_symbol_context,
+    viewport::Viewport,
     viewport_from_camera,
 };
+use crate::state::Point;
 use crate::ui::people::{TAG_HEIGHT, paint_tag, tag_size};
 use crate::ui::tokens::Tokens;
 use crate::workbench::framework::feature::LivePerson;
@@ -112,23 +116,42 @@ pub(crate) fn paint_others(
         objects.dedup();
         // The name belongs on a part before a wire that only goes along.
         let mut first: Option<(bool, Rect)> = None;
+        // Wires by how many others have them too, who each widen the band.
+        let mut wires: BTreeMap<usize, Vec<&[Point]>> = BTreeMap::new();
         for object in objects {
             let Some(shape) = shapes.get(&object) else {
                 continue;
             };
             let inside = taken.entry(object).or_default();
-            let apart = APART * *inside as f32;
+            let others = *inside;
             *inside += 1;
-            let mark = Mark::of(shape, &viewport, apart);
-            let bounds = mark.bounds();
+            let bounds = marked(shape, &viewport, APART * others as f32);
             if !area.intersects(bounds) {
                 continue;
             }
-            mark.paint(&painter, line, holds.contains(&object));
+            let wire = match shape {
+                ObjectShape::Box(..) => {
+                    paint_box(&painter, bounds, line, holds.contains(&object));
+                    false
+                }
+                ObjectShape::Line(points) => {
+                    wires.entry(others).or_default().push(points);
+                    true
+                }
+            };
             let place = |(wire, bounds): (bool, Rect)| (wire, bounds.top(), bounds.left());
-            let here = (matches!(mark, Mark::Band(..)), bounds);
+            let here = (wire, bounds);
             if first.is_none_or(|other| place(here) < place(other)) {
                 first = Some(here);
+            }
+        }
+        for (others, wires) in wires {
+            let width = BAND + 2.0 * APART * others as f32;
+            let stroke = Stroke::new(width, line.gamma_multiply(BAND_OPACITY));
+            // Wires that meet in a corner share one band, which has neither a
+            // notch nor a brighter spot there.
+            for way in chain_conductors(wires) {
+                paint_conductor(&painter, on_screen(&way, &viewport), stroke);
             }
         }
         if let Some((_, bounds)) = first {
@@ -214,63 +237,39 @@ fn tag_words(ui: &Ui, name: &str, edits: bool) -> String {
     }
 }
 
-/// What shows that somebody has an object.
-enum Mark {
-    /// A line around a part.
-    Box(Rect),
-    /// A band along a wire, and how wide it is.
-    Band(Vec<Pos2>, f32),
+fn on_screen(points: &[Point], viewport: &Viewport) -> Vec<Pos2> {
+    (points.iter())
+        .map(|point| viewport.schematic_to_screen(*point))
+        .collect()
 }
 
-impl Mark {
-    /// The mark of `shape`, `apart` from the one that another person has there.
-    fn of(shape: &ObjectShape, viewport: &Viewport, apart: f32) -> Self {
-        match shape {
-            ObjectShape::Box(min, max) => {
-                let rect = Rect::from_two_pos(
-                    viewport.schematic_to_screen(*min),
-                    viewport.schematic_to_screen(*max),
-                );
-                Self::Box(rect.expand(AROUND + apart))
-            }
-            ObjectShape::Line(points) => {
-                let points = (points.iter())
-                    .map(|point| viewport.schematic_to_screen(*point))
-                    .collect();
-                Self::Band(points, BAND + 2.0 * apart)
-            }
+/// What the mark of `shape` takes up: the line around a part or the band along
+/// a wire, `apart` from the one that another person has there.
+fn marked(shape: &ObjectShape, viewport: &Viewport, apart: f32) -> Rect {
+    match shape {
+        ObjectShape::Box(min, max) => {
+            Rect::from_points(&on_screen(&[*min, *max], viewport)).expand(AROUND + apart)
+        }
+        ObjectShape::Line(points) => {
+            Rect::from_points(&on_screen(points, viewport)).expand(BAND * 0.5 + apart)
         }
     }
+}
 
-    fn bounds(&self) -> Rect {
-        match self {
-            Self::Box(rect) => *rect,
-            Self::Band(points, width) => Rect::from_points(points).expand(width * 0.5),
-        }
-    }
-
-    fn paint(&self, painter: &Painter, color: Color32, held: bool) {
-        match self {
-            Self::Box(rect) => {
-                let stroke = Stroke::new(LINE, color);
-                let mut path = vec![
-                    rect.left_top(),
-                    rect.right_top(),
-                    rect.right_bottom(),
-                    rect.left_bottom(),
-                ];
-                if held {
-                    path.push(path[0]);
-                    painter.extend(Shape::dashed_line(&path, stroke, DASH, GAP));
-                } else {
-                    painter.add(Shape::closed_line(path, stroke));
-                }
-            }
-            Self::Band(points, width) => {
-                let stroke = Stroke::new(*width, color.gamma_multiply(BAND_OPACITY));
-                painter.add(Shape::line(points.clone(), stroke));
-            }
-        }
+/// The line around a part, dashed while somebody holds it.
+fn paint_box(painter: &Painter, rect: Rect, color: Color32, held: bool) {
+    let stroke = Stroke::new(LINE, color);
+    let mut path = vec![
+        rect.left_top(),
+        rect.right_top(),
+        rect.right_bottom(),
+        rect.left_bottom(),
+    ];
+    if held {
+        path.push(path[0]);
+        painter.extend(Shape::dashed_line(&path, stroke, DASH, GAP));
+    } else {
+        painter.add(Shape::closed_line(path, stroke));
     }
 }
 
