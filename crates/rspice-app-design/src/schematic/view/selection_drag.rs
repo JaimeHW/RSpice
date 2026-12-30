@@ -145,8 +145,12 @@ pub fn apply(
     match request.action {
         // A read-only view selects what the drag began on and says why it
         // does not move, as a drawing tool there does.
-        SelectionDragAction::BeginSelection { target, position } => {
-            select_drag_target(&mut state.model.schematic.session.editor.selection, target);
+        SelectionDragAction::BeginSelection {
+            target,
+            position,
+            add,
+        } => {
+            select_drag_target(&mut state.model.schematic.session.editor, target, add);
             if state.deny_read_only_edit() {
                 return;
             }
@@ -156,8 +160,9 @@ pub fn apply(
         // drag moves the text alone.
         SelectionDragAction::BeginText { hit, position } => {
             select_drag_target(
-                &mut state.model.schematic.session.editor.selection,
+                &mut state.model.schematic.session.editor,
                 PointerTarget::Component(hit.component),
+                false,
             );
             if state.deny_read_only_edit() {
                 return;

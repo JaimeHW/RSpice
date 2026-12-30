@@ -1072,16 +1072,23 @@ fn pin_to_pin_wire_and_bus_body_drags_bend_then_undo_in_one_step() {
     }
 }
 
-/// A selected group grabbed by one of its wires moves as one and stays
-/// selected; the drag does not start a selection box that replaces it.
+/// A selected group grabbed by one of its wires, on its body or at a corner,
+/// moves as one and stays selected; the drag does not start a selection box
+/// that replaces it, nor pull the corner out of the group.
 #[test]
 fn a_selection_grabbed_by_one_of_its_wires_moves_as_one_and_stays_selected() {
+    for x in [150.0, 100.0] {
+        a_selection_grabbed_at(x);
+    }
+}
+
+fn a_selection_grabbed_at(x: f32) {
     let mut fixture = Fixture::new(true);
     let drawn = fixture.app.state.model.schematic.document().wires.clone();
     let selection = &mut fixture.app.state.model.schematic.session.editor.selection;
     selection.select_wire(1);
     selection.select_wire(2);
-    let press = fixture.origin + egui::vec2(150.0, 100.0);
+    let press = fixture.origin + egui::vec2(x, 100.0);
     drag_from(
         &mut fixture,
         press,
@@ -1118,6 +1125,57 @@ fn a_selection_grabbed_by_one_of_its_wires_moves_as_one_and_stays_selected() {
             "wire {} did not move with the group: {wires:?}",
             wire.id
         );
+    }
+}
+
+/// A drag carries what is selected under the press, though another object
+/// lies on top of it. With Shift held it adds what it starts on to the
+/// selection and carries all of it; without, that alone is taken.
+#[test]
+fn a_drag_keeps_the_selection_it_starts_on_or_adds_to() {
+    let resistors = |fixture: &mut Fixture, at: [Point; 2]| {
+        let schematic = &mut fixture.app.state.model.schematic;
+        schematic.document_mut_for_test().components.clear();
+        let ids = at.map(|at| schematic.add_component(ComponentType::Resistor, at));
+        schematic.clear_undo_history();
+        ids
+    };
+    let moved = |fixture: &Fixture, id: u64, from: Point| {
+        let parts = &fixture.app.state.model.schematic.document().components;
+        parts
+            .iter()
+            .find(|part| part.id == id)
+            .expect("the part")
+            .pos
+            != from
+    };
+    let steps = [egui::vec2(10.0, 0.0), egui::vec2(60.0, 40.0)];
+    let near = Point::new(100, 100);
+
+    for lower in [0, 1] {
+        let mut fixture = Fixture::new(false);
+        let ids = resistors(&mut fixture, [near, near]);
+        let selection = &mut fixture.app.state.model.schematic.session.editor.selection;
+        selection.select_only_component(ids[lower]);
+        let press = fixture.origin + egui::vec2(100.0, 100.0);
+        drag_from(&mut fixture, press, &steps);
+        assert!(moved(&fixture, ids[lower], near), "the selected one goes");
+        assert!(!moved(&fixture, ids[1 - lower], near), "the other stays");
+    }
+
+    let far = Point::new(300, 100);
+    for shift in [true, false] {
+        let mut fixture = Fixture::new(false);
+        let ids = resistors(&mut fixture, [near, far]);
+        let selection = &mut fixture.app.state.model.schematic.session.editor.selection;
+        selection.select_only_component(ids[1]);
+        fixture.modifiers.shift = shift;
+        let press = fixture.origin + egui::vec2(100.0, 100.0);
+        drag_from(&mut fixture, press, &steps);
+        assert!(moved(&fixture, ids[0], near));
+        assert_eq!(moved(&fixture, ids[1], far), shift);
+        let selection = &fixture.app.state.model.schematic.session.editor.selection;
+        assert_eq!(selection.has_component(ids[1]), shift);
     }
 }
 
@@ -1189,6 +1247,8 @@ pub(crate) struct Fixture {
     pub(crate) ctx: Context,
     pub(crate) app: RSpiceApp,
     pub(crate) origin: egui::Pos2,
+    /// The keys held while the frames are drawn.
+    modifiers: egui::Modifiers,
     time: f64,
 }
 
@@ -1226,6 +1286,7 @@ impl Fixture {
             ctx,
             app,
             origin: egui::Pos2::ZERO,
+            modifiers: egui::Modifiers::NONE,
             time: 0.0,
         };
         fixture.frame(vec![], true);
@@ -1239,14 +1300,16 @@ impl Fixture {
     /// [`Self::frame`], keeping what the frame painted.
     pub(crate) fn frame_output(
         &mut self,
-        events: Vec<egui::Event>,
+        mut events: Vec<egui::Event>,
         focused: bool,
     ) -> egui::FullOutput {
         self.time += 0.02;
+        events.insert(0, egui::Event::ModifiersChanged(self.modifiers));
         let Self {
             ctx,
             app,
             origin,
+            modifiers: _,
             time,
         } = self;
         ctx.run_headless(

@@ -73,6 +73,7 @@ pub fn drag_selection(
     let begin = SelectionDragAction::BeginSelection {
         target,
         position: from,
+        add: false,
     };
     selection_drag::dispatch(&mut frame.parts(), ctx, &symbols, begin);
     let Some(operation_id) = frame.model.schematic.pending_operation_id() else {

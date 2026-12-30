@@ -6,7 +6,10 @@ use super::{
     instance_text::{InstanceTextHit, instance_texts_at},
     mobile_controls::touch_latches,
     pointer_drag::left_drag,
-    pointer_target::{PointerHit, PointerQuery, PointerTarget, canvas_touch_mode, pointer_target},
+    pointer_target::{
+        PointerHit, PointerQuery, PointerTarget, canvas_touch_mode, pointer_targets_all,
+        select_pointer_target,
+    },
     snap_resolution::{resolve_grid_pointer, resolve_target_pointer, target_acquisition_radius},
     stretch_interaction::stretch_delta_for_policy,
     symbol_context::SchematicSymbolContext,
@@ -51,6 +54,8 @@ pub enum SelectionDragAction {
     BeginSelection {
         target: PointerTarget,
         position: Point,
+        /// Take the target beside what is selected, which it then goes with.
+        add: bool,
     },
     /// A drag that began on a part's name or value: it moves that text and
     /// leaves the part, and anything else selected, where they are.
@@ -139,9 +144,12 @@ pub fn hover_wire_vertex(
         response.hover_pos()?,
     )
     .snapped_position;
-    view.design
-        .active_wire_point_is_draggable(position)
-        .then_some(position)
+    // A press on one of several selected wires carries them all, corner or not.
+    let selection = &view.editor.selection;
+    let in_a_group = selection.count() > 1
+        && (view.design.document.wires.iter())
+            .any(|wire| selection.has_wire(wire.id) && wire.points.contains(&position));
+    (!in_a_group && view.design.active_wire_point_is_draggable(position)).then_some(position)
 }
 
 pub fn start(
@@ -178,7 +186,10 @@ pub fn start(
         )
         .snapped_position
     };
-    let target = pointer_target(
+    // What is selected is what a drag from it carries, though something lies
+    // on top of it: that is what picking an object from under another is for.
+    let selection = &view.editor.selection;
+    let under = pointer_targets_all(
         &view.design,
         PointerQuery {
             hit: PointerHit::new(grid, screen_to_schematic(viewport, position)),
@@ -191,12 +202,16 @@ pub fn start(
         viewport,
         sheet_variables,
     );
+    let target = (under.iter().copied())
+        .find(|target| target_is_selected(selection, *target))
+        .or_else(|| under.first().copied());
+    let add = adds_to_selection(ui);
     // The rubber band follows the pointer, not the grid.
     let band = screen_to_schematic(viewport, position);
     // A press on a part's name or value takes the part, as a click does,
     // and the drag carries the text alone.
     let text = match target {
-        Some(PointerTarget::Component(id)) => {
+        Some(PointerTarget::Component(id)) if !add => {
             let components = view
                 .design
                 .visible_objects(&view.design.document.components, |item| item.id);
@@ -230,6 +245,7 @@ pub fn start(
             wire: wire(),
             band,
             read_only,
+            add,
             box_latched: touch_latches(ui.ctx()).select_box,
         };
         return Some(start.action(view, target));
@@ -255,6 +271,15 @@ pub fn start(
     {
         return Some(SelectionDragAction::BeginNetName { id, position: band });
     }
+    if let Some(target) = target
+        && carries_selection(selection, target, add)
+    {
+        return Some(SelectionDragAction::BeginSelection {
+            target,
+            position: grid,
+            add,
+        });
+    }
     Some(match target {
         Some(
             target @ (PointerTarget::Component(_)
@@ -266,6 +291,7 @@ pub fn start(
         ) => SelectionDragAction::BeginSelection {
             target,
             position: grid,
+            add: false,
         },
         Some(PointerTarget::Bus(id)) => {
             bus_body_drag(view, id, band, grid).unwrap_or(SelectionDragAction::BeginMarquee(band))
@@ -285,23 +311,29 @@ pub fn start(
     })
 }
 
-/// What a drag that began on wire `id`'s body, away from its corners,
-/// starts. Grabbed as one member of a larger selection, the wire carries the
-/// whole selection, as a part does; otherwise the wire is taken alone and
-/// the segment under `band` slides, keeping the wires at its ends attached.
+/// Whether a drag from `target` carries the selection: a press on one of
+/// several selected objects does, on any point of a wire too, and so does one
+/// that adds the object it is on to them.
+fn carries_selection(selection: &Selection, target: PointerTarget, add: bool) -> bool {
+    add || (selection.count() > 1 && target_is_selected(selection, target))
+}
+
+/// Whether what is picked now goes beside the selection. The add latch stands
+/// in for the modifier on touch.
+fn adds_to_selection(ui: &Ui) -> bool {
+    ui.input(|i| i.modifiers.ctrl || i.modifiers.shift || i.modifiers.command)
+        || (canvas_touch_mode(ui.ctx()) && touch_latches(ui.ctx()).select_add)
+}
+
+/// What a drag that began on wire `id`'s body, away from its corners, starts:
+/// the wire is taken alone and the segment under `band` slides, keeping the
+/// wires at its ends attached.
 fn wire_body_drag(
     view: &SelectionDragView<'_>,
     id: u64,
     band: Point,
     grid: Point,
 ) -> Option<SelectionDragAction> {
-    let selection = &view.editor.selection;
-    if selection.has_wire(id) && selection.count() > 1 {
-        return Some(SelectionDragAction::BeginSelection {
-            target: PointerTarget::Wire(id),
-            position: grid,
-        });
-    }
     Some(SelectionDragAction::BeginConductorSegment {
         target: StretchTarget::WireSegment {
             wire_id: id,
@@ -317,13 +349,6 @@ fn bus_body_drag(
     band: Point,
     grid: Point,
 ) -> Option<SelectionDragAction> {
-    let selection = &view.editor.selection;
-    if selection.has_bus(id) && selection.count() > 1 {
-        return Some(SelectionDragAction::BeginSelection {
-            target: PointerTarget::Bus(id),
-            position: grid,
-        });
-    }
     let bus = view.design.document.buses.iter().find(|bus| bus.id == id)?;
     Some(SelectionDragAction::BeginConductorSegment {
         target: StretchTarget::BusSegment {
@@ -387,6 +412,7 @@ struct TouchDragStart {
     wire: Point,
     band: Point,
     read_only: bool,
+    add: bool,
     box_latched: bool,
 }
 
@@ -400,10 +426,16 @@ impl TouchDragStart {
         view: &SelectionDragView<'_>,
         target: Option<PointerTarget>,
     ) -> SelectionDragAction {
+        let selection = &view.editor.selection;
         match target {
-            Some(target)
-                if !self.read_only && target_is_selected(&view.editor.selection, target) =>
-            {
+            Some(target) if !self.read_only && carries_selection(selection, target, self.add) => {
+                SelectionDragAction::BeginSelection {
+                    target,
+                    position: self.grid,
+                    add: self.add,
+                }
+            }
+            Some(target) if !self.read_only && target_is_selected(selection, target) => {
                 match target {
                     PointerTarget::Bus(id) => bus_body_drag(view, id, self.band, self.grid)
                         .unwrap_or(SelectionDragAction::BeginTouchPan),
@@ -422,6 +454,7 @@ impl TouchDragStart {
                     target => SelectionDragAction::BeginSelection {
                         target,
                         position: self.grid,
+                        add: false,
                     },
                 }
             }
@@ -574,34 +607,15 @@ pub fn finish(
             operation_id: drag.operation_id,
         },
         None => SelectionDragAction::FinishMarquee {
-            // The add latch stands in for the modifier on touch.
-            additive: ui.input(|i| i.modifiers.ctrl || i.modifiers.shift || i.modifiers.command)
-                || (canvas_touch_mode(ui.ctx()) && touch_latches(ui.ctx()).select_add),
+            additive: adds_to_selection(ui),
         },
     })
 }
 
-/// Preserve an existing group selection when its member starts a drag.
-pub fn select_drag_target(selection: &mut Selection, target: PointerTarget) {
-    match target {
-        PointerTarget::Component(id) if !selection.has_component(id) => {
-            selection.clear();
-            selection.select_component(id);
-        }
-        PointerTarget::DesignNote(id) if !selection.has_design_note(id) => {
-            selection.select_only_design_note(id)
-        }
-        PointerTarget::DocumentationShape(id) if !selection.has_documentation_shape(id) => {
-            selection.select_only_documentation_shape(id)
-        }
-        PointerTarget::Probe(id) if !selection.has_probe(id) => selection.select_only_probe(id),
-        PointerTarget::NetLabel(id) if !selection.has_net_label(id) => {
-            selection.select_only_net_label(id)
-        }
-        PointerTarget::BusTap(id) if !selection.has_bus_tap(id) => {
-            selection.select_only_bus_tap(id)
-        }
-        PointerTarget::Bus(id) if !selection.has_bus(id) => selection.select_only_bus(id),
-        _ => {}
+/// Select what a drag starts on, beside what is selected when it is to `add`.
+/// A drag from something selected leaves the selection as it is.
+pub fn select_drag_target(session: &mut EditorSession, target: PointerTarget, add: bool) {
+    if !target_is_selected(&session.selection, target) {
+        select_pointer_target(session, Some(target), add, false);
     }
 }

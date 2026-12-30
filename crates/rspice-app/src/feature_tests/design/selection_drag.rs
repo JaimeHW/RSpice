@@ -79,6 +79,7 @@ fn drag(
         SelectionDragAction::BeginSelection {
             target,
             position: from,
+            add: false,
         },
     );
     let operation_id = state
@@ -123,6 +124,7 @@ fn drag_through(
         SelectionDragAction::BeginSelection {
             target,
             position: from,
+            add: false,
         },
     );
     let operation_id = state
@@ -490,6 +492,7 @@ fn queued_drag_requests_reject_changed_sources_and_replacement_transactions() {
         let action = SelectionDragAction::BeginSelection {
             target: PointerTarget::Component(id),
             position: Point::new(100, 100),
+            add: false,
         };
         let request = capture(&state.canvas_parts(), action);
         match change {
@@ -593,6 +596,7 @@ fn a_drag_on_a_read_only_view_selects_the_part_and_says_why_it_stays() {
         SelectionDragAction::BeginSelection {
             target: PointerTarget::Component(id),
             position: Point::new(100, 100),
+            add: false,
         },
     );
 

@@ -4,7 +4,8 @@ use super::pointer_drag::left_drag;
 use super::{
     coordinates::screen_to_schematic,
     design_view::DesignView,
-    pointer_target::{PointerHit, PointerQuery, PointerTarget, pointer_target},
+    pointer_target::{PointerHit, PointerQuery, pointer_targets_all},
+    selection_drag::target_is_selected,
     snap_resolution::resolve_grid_pointer,
     symbol_context::SchematicSymbolContext,
     transform_input::{
@@ -209,7 +210,7 @@ fn pointer_is_in_frozen_move_selection(
 ) -> bool {
     let hit_position = screen_to_schematic(viewport, position);
     let hit_radius = (6.0 / viewport.zoom.max(0.1)).ceil() as i32;
-    let Some(target) = pointer_target(
+    let under = pointer_targets_all(
         &view.design,
         PointerQuery {
             hit: PointerHit::new(grid_position, hit_position),
@@ -221,21 +222,9 @@ fn pointer_is_in_frozen_move_selection(
         context,
         viewport,
         sheet_variables,
-    ) else {
-        return false;
-    };
-    let selection = view.selection;
-    match target {
-        PointerTarget::Component(id) => selection.has_component(id),
-        PointerTarget::Wire(id) => selection.has_wire(id),
-        PointerTarget::Bus(id) => selection.has_bus(id),
-        PointerTarget::BusTap(id) => selection.has_bus_tap(id),
-        PointerTarget::NetLabel(id) => selection.has_net_label(id),
-        PointerTarget::DesignNote(id) => selection.has_design_note(id),
-        PointerTarget::DocumentationShape(id) => selection.has_documentation_shape(id),
-        PointerTarget::Probe(id) => selection.has_probe(id),
-        PointerTarget::Junction(_) => false,
-    }
+    );
+    // Something may lie on top of what is being moved.
+    (under.into_iter()).any(|target| target_is_selected(view.selection, target))
 }
 
 #[cfg(test)]
