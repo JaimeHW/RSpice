@@ -10,8 +10,10 @@
 //!
 //! The deck is bound and every transistor resolved on the task threads the
 //! runs share, never in the frame: over a foundry library or a design of
-//! thousands of transistors that takes far longer than one. The rows state
-//! the last answer until the next arrives.
+//! thousands of transistors that takes far longer than one. A drag asks
+//! nothing before the drop. While an answer is under way, the rows of a part
+//! that is sized as it was keep the last one, and any other part's say that
+//! its bin is being worked out.
 
 use std::sync::Arc;
 
@@ -80,6 +82,39 @@ pub fn component_bin(
     })
 }
 
+/// What settles a transistor's bin, as it stood when the inspector stated
+/// one: the part's own values, and the variables and models they are read
+/// with. Where it stands on the sheet settles none of it.
+#[derive(Clone, PartialEq)]
+struct StatedFor {
+    drawing: String,
+    part: u64,
+    value: String,
+    params: String,
+    variables: Vec<crate::state::DesignVariable>,
+    setup: u64,
+    models: u64,
+}
+
+impl StatedFor {
+    fn of(model: &Model, component: &Component) -> Self {
+        let content = &model.workspace.content;
+        let plan = model.sim_setup.analysis_plan.as_ref();
+        Self {
+            drawing: content.active_schematic_reference().key(),
+            part: component.id,
+            value: component.value.clone(),
+            params: component.params.clone(),
+            variables: plan
+                .and_then(|plan| content.plan_data(plan.id()))
+                .map(|payload| payload.design_variables.clone())
+                .unwrap_or_default(),
+            setup: model.sim_setup.setup.content_stamp(),
+            models: model.model_library_manager.content_stamp(),
+        }
+    }
+}
+
 /// What the inspector keeps of the design's bins between frames.
 #[derive(Clone, Default)]
 struct KeptBins {
@@ -87,6 +122,8 @@ struct KeptBins {
     inputs: Option<crate::product::ContentDigest>,
     /// The newest answer.
     bins: Option<Arc<Result<DesignBins, String>>>,
+    /// The part the newest answer was last stated for.
+    stated: Option<StatedFor>,
     /// The answer under way, for `inputs`.
     #[cfg(not(target_arch = "wasm32"))]
     job: Option<Arc<DesignBinsJob>>,
@@ -97,20 +134,27 @@ fn kept_bins_id() -> egui::Id {
     egui::Id::new("design-inspector-model-bins")
 }
 
-/// The design's bins, worked out again only when what the design deck reads
-/// has changed, and off the frame: building the deck over a foundry library
-/// and resolving every transistor of a large design costs far more than a
-/// frame. The last answer stands until the next arrives; `None` until the
-/// first does.
-fn design_bins(ui: &Ui, model: &Model) -> Option<Arc<Result<DesignBins, String>>> {
-    let inputs = crate::simulation::controller::prepared_run::design_inspection_input_digest(model);
+/// The design's bins as they can be stated of `component`, worked out again
+/// only when what the design deck reads has changed, and off the frame:
+/// building the deck over a foundry library and resolving every transistor
+/// of a large design costs far more than a frame. A drag changes the drawing
+/// at every step and the bin of nothing, so it asks at the drop. `None`
+/// while the answer for `component` as it is sized now is being worked out.
+fn design_bins(
+    ui: &Ui,
+    model: &Model,
+    component: &Component,
+) -> Option<Arc<Result<DesignBins, String>>> {
+    use crate::simulation::controller::prepared_run::design_inspection_input_digest;
+    let inputs =
+        (!model.canvas_gesture_in_progress()).then(|| design_inspection_input_digest(model));
     let id = kept_bins_id();
     let mut kept = ui
         .ctx()
         .data(|data| data.get_temp::<KeptBins>(id))
         .unwrap_or_default();
-    if kept.inputs != Some(inputs) {
-        kept.inputs = Some(inputs);
+    if inputs.is_some() && kept.inputs != inputs {
+        kept.inputs = inputs;
         #[cfg(not(target_arch = "wasm32"))]
         {
             // The job asked for before is let go: its answer is stale.
@@ -139,9 +183,27 @@ fn design_bins(ui: &Ui, model: &Model) -> Option<Arc<Result<DesignBins, String>>
             kept.job = None;
         }
     }
-    let bins = kept.bins.clone();
+    #[cfg(not(target_arch = "wasm32"))]
+    let answered = kept.job.is_none();
+    #[cfg(target_arch = "wasm32")]
+    let answered = true;
+    let now = StatedFor::of(model, component);
+    let stands = kept.stated.as_ref() == Some(&now);
+    let bins = (stands || (answered && inputs.is_some()))
+        .then(|| kept.bins.clone())
+        .flatten();
+    if bins.is_some() && !stands {
+        kept.stated = Some(now);
+    }
     ui.ctx().data_mut(|data| data.insert_temp(id, kept));
     bins
+}
+
+/// Whether the inspector in `ctx` is working the design's bins out.
+#[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-support")))]
+pub fn is_working_out_design_bins(ctx: &egui::Context) -> bool {
+    ctx.data(|data| data.get_temp::<KeptBins>(kept_bins_id()))
+        .is_some_and(|kept| kept.job.is_some())
 }
 
 /// Wait until the bins the inspector in `ctx` is working out are ready, so
@@ -181,7 +243,7 @@ fn is_a_kits_transistor(model: &Model, component: &Component) -> bool {
         .unwrap_or(false)
 }
 
-/// What the Bin row says until the design's bins are first worked out.
+/// What the Bin row says while the part's bin is being worked out.
 pub const WORKING_OUT_THE_BIN: &str = "Working out the bin\u{2026}";
 
 /// The rows that say which bin a transistor runs as, under its Model row:
@@ -190,8 +252,8 @@ pub const WORKING_OUT_THE_BIN: &str = "Working out the bin\u{2026}";
 /// says the run check lists it in Problems. A transistor whose model is not binned
 /// has no rows, and neither does one whose design deck does not build,
 /// which the run check reports.
-/// Until the design's bins are first worked out, a transistor bound to a
-/// binned family `model` says its bin is being worked out.
+/// While the bins of a changed design are being worked out, a transistor
+/// bound to a binned family `model` says so, unless it is sized as it was.
 pub(super) fn bin_rows(
     ui: &mut Ui,
     cx: &mut Cx<'_, DesignFeature>,
@@ -201,7 +263,7 @@ pub(super) fn bin_rows(
     if component.kind.spice_prefix() != "M" && !is_a_kits_transistor(cx.model, component) {
         return;
     }
-    let Some(bins) = design_bins(ui, cx.model) else {
+    let Some(bins) = design_bins(ui, cx.model, component) else {
         if names_a_binned_family(cx.model, model) {
             let faint = crate::ui::tokens::Tokens::get(ui.ctx()).color.text_faint;
             crate::workbench::design_system::property_row_toned(

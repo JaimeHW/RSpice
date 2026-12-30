@@ -7,7 +7,7 @@ use rspice_ui_kit::raster::HeadlessContext as _;
 
 use rspice_app_design::workbench::design::inspector::component::component_panel;
 use rspice_app_design::workbench::design::inspector::model_bin::{
-    WORKING_OUT_THE_BIN, wait_for_design_bins,
+    WORKING_OUT_THE_BIN, is_working_out_design_bins, wait_for_design_bins,
 };
 use rspice_app_design::workbench::design::inspector::sheet_connectivity;
 use rspice_app_state::state::part_placement::PartPlacement;
@@ -518,8 +518,8 @@ fn row_in(painted: &[(String, egui::Rect)], label: &str) -> Option<String> {
 }
 
 /// The bin row follows an edit of the transistor's length made the way the
-/// inspector makes it, in a window that keeps what it drew before: the last
-/// answer stands until the edited design's arrives.
+/// inspector makes it, in a window that keeps what it drew before: until the
+/// edited design's answer arrives it states no bin of the older length.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn the_bin_row_follows_an_edit_of_the_length() {
@@ -543,10 +543,48 @@ fn the_bin_row_follows_an_edit_of_the_length() {
     assert!(app.state.commit_inline_component_edit().unwrap());
 
     let edited = panel_frame(&ctx, &mut app, pull_down, Vec::new());
-    assert_eq!(row_in(&edited, "Bin").as_deref(), Some("nch.3"));
+    assert_eq!(row_in(&edited, "Bin").as_deref(), Some(WORKING_OUT_THE_BIN));
     wait_for_design_bins(&ctx);
     let after = panel_frame(&ctx, &mut app, pull_down, Vec::new());
     assert_eq!(row_in(&after, "Bin").as_deref(), Some("Outside every bin"));
+}
+
+/// A drag of a transistor asks for no bin at any of its steps and keeps the
+/// one it runs in view. The drop asks once.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_dragged_transistor_keeps_its_bin_and_asks_at_the_drop() {
+    let mut app = inverter_on(binned_library(None));
+    app.state.model.schematic.init_undo_history();
+    let pull_down = drawn(&app, "MN");
+    let ctx = themed();
+    panel_frame(&ctx, &mut app, pull_down, Vec::new());
+    wait_for_design_bins(&ctx);
+    let bin = |app: &mut RSpiceApp| {
+        let painted = panel_frame(&ctx, app, pull_down, Vec::new());
+        (row_in(&painted, "Bin"), is_working_out_design_bins(&ctx))
+    };
+    let stated = Some("nch.3".to_owned());
+    assert_eq!(bin(&mut app), (stated.clone(), false));
+
+    let step = |app: &mut RSpiceApp| {
+        let document = app.state.model.schematic.document_mut_for_test();
+        let part = document
+            .components
+            .iter_mut()
+            .find(|part| part.id == pull_down);
+        part.expect("the pull-down").pos.x += 10;
+    };
+    app.state
+        .model
+        .schematic
+        .begin_operation("move the pull-down");
+    for _ in 0..3 {
+        step(&mut app);
+        assert_eq!(bin(&mut app), (stated.clone(), false), "a step");
+    }
+    app.state.model.schematic.end_operation();
+    assert_eq!(bin(&mut app), (stated, true), "the drop");
 }
 
 /// The names of the buttons the inspector over the component `id` offers
