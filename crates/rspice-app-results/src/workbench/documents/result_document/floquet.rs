@@ -60,22 +60,24 @@ pub(super) fn analysis_is_renderable(analysis: &AnalysisResult) -> bool {
     data_of(analysis).is_some()
 }
 
-/// The analysis the sheet reads: the one shown when it holds a spectrum,
-/// else the run's first that does.
+/// The analysis the sheet reads: the PSS shown, or with another kind shown
+/// the run's first that holds a spectrum.
 pub(super) fn data(state: ResultsReads<'_>) -> Option<view::FloquetData> {
     data_with_analysis(state).map(|(_, data)| data)
 }
 
 /// [`data`], with the analysis it was read from.
 fn data_with_analysis(state: ResultsReads<'_>) -> Option<(&AnalysisResult, view::FloquetData)> {
-    let run = state.model.simulation.active_run()?;
-    let read = |analysis| data_of(analysis).map(|data| (analysis, data));
-    state
-        .model
-        .simulation
-        .active_analysis()
-        .and_then(read)
-        .or_else(|| run.analyses.iter().find_map(read))
+    let simulation = &state.model.simulation;
+    let run = simulation.active_run()?;
+    let index = rspice_results::renderability::bound_analysis(
+        simulation.view.active_analysis_idx,
+        &run.analyses,
+        |kind| kind == crate::state::AnalysisType::Pss,
+        analysis_is_renderable,
+    )?;
+    let analysis = run.analyses.get(index)?;
+    data_of(analysis).map(|data| (analysis, data))
 }
 
 /// The sheet's tables in its words, for a printed page.

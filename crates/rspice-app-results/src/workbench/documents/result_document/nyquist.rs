@@ -30,31 +30,32 @@ pub(crate) struct LoopGainSource {
     imaginary: usize,
 }
 
-/// The stability analysis the sheet draws: the selected analysis when it
-/// measured a loop gain, else the shown run's first that did. A solve that
-/// failed retained whatever the engine emitted before it gave up, which is no
-/// loop gain to read a criterion off.
+/// The stability analysis the sheet draws: the selected one, or with another
+/// kind selected the shown run's first that measured a loop gain. A solve
+/// that failed retained whatever the engine emitted before it gave up, which
+/// is no loop gain to read a criterion off: selected, it draws nothing.
 pub(crate) fn loop_gain_source(state: ResultsReads<'_>) -> Option<LoopGainSource> {
     let simulation = &state.model.simulation;
     let run = simulation.active_run()?;
-    let source = |index: usize| {
-        let analysis = run.analyses.get(index)?;
-        if !analysis.success {
-            return None;
-        }
-        let (real, imaginary) = loop_gain_traces(analysis.analysis_type, &analysis.waveforms)?;
-        Some(LoopGainSource {
-            dataset: run.dataset_id,
-            analysis: index,
-            real,
-            imaginary,
-        })
+    let traces = |analysis: &crate::state::AnalysisResult| {
+        analysis
+            .success
+            .then(|| loop_gain_traces(analysis.analysis_type, &analysis.waveforms))
+            .flatten()
     };
-    simulation
-        .view
-        .active_analysis_idx
-        .and_then(source)
-        .or_else(|| (0..run.analyses.len()).find_map(source))
+    let analysis = rspice_results::renderability::bound_analysis(
+        simulation.view.active_analysis_idx,
+        &run.analyses,
+        |kind| kind == crate::state::AnalysisType::Stb,
+        |analysis| traces(analysis).is_some(),
+    )?;
+    let (real, imaginary) = traces(&run.analyses[analysis])?;
+    Some(LoopGainSource {
+        dataset: run.dataset_id,
+        analysis,
+        real,
+        imaginary,
+    })
 }
 
 /// The frequencies the shown run's loop gain spans, lowest to highest, once
@@ -388,6 +389,31 @@ mod tests {
         assert!(state.model.simulation.select_run(1));
         let second = gain_margin_db(&mut state).expect("the second run's locus");
         assert!((second - 20.0 * 4f64.log10()).abs() < 1.0e-3, "{second}");
+    }
+
+    /// A run with a stability analysis for each of two loops, the second of
+    /// which failed: selected, the second draws nothing and never the first
+    /// loop's margins; the first is drawn when it, or another kind, is
+    /// selected.
+    #[test]
+    fn a_failed_stability_analysis_draws_no_other_loops_margins() {
+        let mut state = ResultsTestHost::default();
+        let mut run = run_of(stability_analysis(4.0));
+        let mut failed = stability_analysis(2.0);
+        (failed.id, failed.success) = (2, false);
+        run.add_analysis(failed);
+        run.add_analysis(AnalysisResult::new(3, AnalysisType::Ac, "AC"));
+        state.model.simulation.retained.runs = vec![run].into();
+        assert!(state.model.simulation.select_run(0));
+
+        for (selected, drawn) in [(0, Some(0)), (1, None), (2, Some(0))] {
+            state.model.simulation.view.active_analysis_idx = Some(selected);
+            assert_eq!(
+                loop_gain_source(state.results_reads()).map(|source| source.analysis),
+                drawn,
+                "with analysis {selected} selected"
+            );
+        }
     }
 
     /// A stored stability run draws its locus from the results store: each

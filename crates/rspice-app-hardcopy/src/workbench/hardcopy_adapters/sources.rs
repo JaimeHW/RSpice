@@ -35,9 +35,9 @@ use rspice_results::drawn_strip::DrawnStrip;
 use rspice_results::fft::settings::SpectrumSettings;
 use rspice_results::fft::source::named_signal;
 use rspice_results::renderability::{
-    analysis_supports_viewer, bode_analysis_is_renderable, harmonic_spectrum_is_renderable,
-    ordinary_noise_spectrum_is_renderable, phase_noise_is_renderable,
-    qpnoise_spectrum_is_renderable, smith_analysis_is_renderable,
+    analysis_supports_viewer, bode_analysis_is_renderable, bound_analysis,
+    harmonic_spectrum_is_renderable, ordinary_noise_spectrum_is_renderable,
+    phase_noise_is_renderable, qpnoise_spectrum_is_renderable, smith_analysis_is_renderable,
 };
 // The persisted source-set records and the validation they share with these
 // adapters are owned one layer down, where `state` can reach them.
@@ -1137,9 +1137,9 @@ fn quick_result_analysis_index(
     .then_some(model.simulation.view.active_analysis_idx)
     .flatten();
     match viewer {
-        // The sheet's binding: the selected analysis when it measured a loop
-        // gain, else the run's first that did. A run that measured none
-        // prints the selected complex response.
+        // The sheet's binding: the selected stability analysis, or with
+        // another kind selected the run's first that measured a loop gain. A
+        // run that measured none prints the selected complex response.
         ResultViewer::Nyquist => {
             let loop_gain = |analysis: &AnalysisResult| {
                 analysis.success
@@ -1149,23 +1149,38 @@ fn quick_result_analysis_index(
                     )
                     .is_some()
             };
-            globally_selected
-                .filter(|&index| run.analyses.get(index).is_some_and(loop_gain))
-                .or_else(|| run.analyses.iter().position(loop_gain))
-                .or_else(|| {
-                    globally_selected
-                        .filter(|&index| {
-                            run.analyses.get(index).is_some_and(|analysis| {
-                                analysis_supports_viewer(viewer, analysis, |_| {})
-                            })
+            let selected_stb = globally_selected
+                .and_then(|index| run.analyses.get(index))
+                .is_some_and(|analysis| analysis.analysis_type == AnalysisType::Stb);
+            bound_analysis(
+                globally_selected,
+                &run.analyses,
+                |kind| kind == AnalysisType::Stb,
+                loop_gain,
+            )
+            .or_else(|| {
+                if selected_stb {
+                    return None;
+                }
+                globally_selected
+                    .filter(|&index| {
+                        run.analyses.get(index).is_some_and(|analysis| {
+                            analysis_supports_viewer(viewer, analysis, |_| {})
                         })
-                        .or_else(|| {
-                            run.analyses.iter().position(|analysis| {
-                                analysis_supports_viewer(viewer, analysis, |_| {})
-                            })
-                        })
-                })
+                    })
+                    .or_else(|| {
+                        run.analyses
+                            .iter()
+                            .position(|analysis| analysis_supports_viewer(viewer, analysis, |_| {}))
+                    })
+            })
         }
+        ResultViewer::Floquet => bound_analysis(
+            globally_selected,
+            &run.analyses,
+            |kind| kind == AnalysisType::Pss,
+            |analysis| analysis_supports_viewer(viewer, analysis, |_| {}),
+        ),
         ResultViewer::PhaseNoise => globally_selected
             .filter(|&index| {
                 run.analyses
@@ -1177,17 +1192,12 @@ fn quick_result_analysis_index(
                     .iter()
                     .position(|analysis| phase_noise_is_renderable(analysis, |_| {}))
             }),
-        ResultViewer::HarmonicBalance => globally_selected
-            .filter(|&index| {
-                run.analyses
-                    .get(index)
-                    .is_some_and(|analysis| harmonic_spectrum_is_renderable(analysis, |_| {}))
-            })
-            .or_else(|| {
-                run.analyses
-                    .iter()
-                    .position(|analysis| harmonic_spectrum_is_renderable(analysis, |_| {}))
-            }),
+        ResultViewer::HarmonicBalance => bound_analysis(
+            globally_selected,
+            &run.analyses,
+            rspice_results::harmonic_spectrum::is_spectrum_analysis,
+            |analysis| harmonic_spectrum_is_renderable(analysis, |_| {}),
+        ),
         _ => globally_selected
             .filter(|&index| {
                 run.analyses

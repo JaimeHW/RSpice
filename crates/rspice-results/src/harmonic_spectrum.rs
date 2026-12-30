@@ -25,6 +25,14 @@ pub fn spectrum_trace_is_renderable(
         && waveform.x.ascends()
 }
 
+/// Whether an analysis of this kind keeps a line spectrum.
+pub const fn is_spectrum_analysis(kind: AnalysisType) -> bool {
+    matches!(
+        kind,
+        AnalysisType::HarmonicBalance | AnalysisType::Fourier | AnalysisType::Qpss
+    )
+}
+
 pub fn analysis_is_renderable<W: AsRef<RetainedWaveform>>(
     success: bool,
     analysis_type: AnalysisType,
@@ -32,10 +40,7 @@ pub fn analysis_is_renderable<W: AsRef<RetainedWaveform>>(
     mut note_scan: impl FnMut(),
 ) -> bool {
     success
-        && matches!(
-            analysis_type,
-            AnalysisType::HarmonicBalance | AnalysisType::Fourier | AnalysisType::Qpss
-        )
+        && is_spectrum_analysis(analysis_type)
         && waveforms
             .iter()
             .any(|waveform| spectrum_trace_is_renderable(waveform.as_ref(), &mut note_scan))

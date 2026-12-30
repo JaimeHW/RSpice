@@ -141,19 +141,15 @@ pub(super) fn active_analysis_is_renderable(state: ResultsReads<'_>) -> bool {
 }
 
 fn selected_hb_analysis(state: ResultsReads<'_>) -> Option<&AnalysisResult> {
-    let run = state.model.simulation.active_run()?;
-    state
-        .model
-        .simulation
-        .view
-        .active_analysis_idx
-        .and_then(|index| run.analyses.get(index))
-        .filter(|analysis| analysis_is_renderable(analysis))
-        .or_else(|| {
-            run.analyses
-                .iter()
-                .find(|analysis| analysis_is_renderable(analysis))
-        })
+    let simulation = &state.model.simulation;
+    let run = simulation.active_run()?;
+    let index = rspice_results::renderability::bound_analysis(
+        simulation.view.active_analysis_idx,
+        &run.analyses,
+        rspice_results::harmonic_spectrum::is_spectrum_analysis,
+        analysis_is_renderable,
+    )?;
+    run.analyses.get(index)
 }
 
 pub(super) fn build_model(

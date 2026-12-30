@@ -211,13 +211,32 @@ pub fn select_ordinary_noise_analysis<A: AsRef<Analysis>>(
     analyses: &[A],
     mut renderable: impl FnMut(&A) -> bool,
 ) -> Option<usize> {
+    bound_analysis(
+        globally_selected,
+        analyses,
+        is_noise_analysis,
+        &mut renderable,
+    )
+}
+
+/// The analysis a sheet that draws one kind reads. A selected analysis of the
+/// kind binds strictly: when `drawable` refuses it, for its solve failed, the
+/// sheet reads none rather than showing a neighbour's numbers under the
+/// reader's selection. With another kind selected, or nothing, it reads the
+/// run's first that can be drawn.
+pub fn bound_analysis<A: AsRef<Analysis>>(
+    globally_selected: Option<usize>,
+    analyses: &[A],
+    of_kind: impl Fn(AnalysisType) -> bool,
+    mut drawable: impl FnMut(&A) -> bool,
+) -> Option<usize> {
     if let Some(selected) = globally_selected
         && let Some(analysis) = analyses.get(selected)
-        && is_noise_analysis(analysis.as_ref().analysis_type)
+        && of_kind(analysis.as_ref().analysis_type)
     {
-        return renderable(analysis).then_some(selected);
+        return drawable(analysis).then_some(selected);
     }
-    analyses.iter().position(renderable)
+    analyses.iter().position(drawable)
 }
 
 /// The one noise analysis a run's noise surfaces bind to, QPNOISE included,
