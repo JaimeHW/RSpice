@@ -388,6 +388,47 @@ fn follow_the_resize(
     }
 }
 
+/// The part of the drawing in front that a canvas of `size` shows: where its
+/// middle is, and how wide and how high it is, in grid units.
+pub fn part_on_canvas(model: &Model, size: (f32, f32)) -> [f32; 4] {
+    let editor = &model.schematic.session.editor;
+    let unit = editor.zoom * f64::from(model.schematic.document().grid_size.max(1));
+    let (width, height) = (f64::from(size.0), f64::from(size.1));
+    [
+        (width * 0.5 - editor.pan.0) / unit,
+        (height * 0.5 - editor.pan.1) / unit,
+        width / unit,
+        height / unit,
+    ]
+    .map(|value| value as f32)
+}
+
+/// Show all of `part` of the drawing in front, as [`part_on_canvas`] gives
+/// it, on a canvas of `size`.
+pub fn show_on_canvas(model: &mut Model, part: [f32; 4], size: (f32, f32)) {
+    let grid = f64::from(model.schematic.document().grid_size.max(1));
+    let [x, y, width, height] = part.map(|value| f64::from(value) * grid);
+    let (canvas_width, canvas_height) = (f64::from(size.0), f64::from(size.1));
+    let min_zoom = crate::state::SchematicState::zoom_floor_for_sheet(
+        model.active_drawing_sheet().geometry.paper.as_tuple(),
+        canvas_width,
+        canvas_height,
+        drawing_sheet::FIT_SCREEN_INSET,
+    );
+    model.schematic.zoom_to_fit_world_rect(
+        (
+            x - width * 0.5,
+            y - height * 0.5,
+            x + width * 0.5,
+            y + height * 0.5,
+        ),
+        canvas_width,
+        canvas_height,
+        0.0,
+        min_zoom,
+    );
+}
+
 pub fn render_schematic_view(
     ui: &mut Ui,
     canvas: &mut CanvasFrame<'_>,
@@ -668,6 +709,7 @@ pub fn render_schematic_view(
         .or_else(|| response.hover_pos())
         .map(|cursor| to_grid_units(cursor, &*canvas.model));
     canvas.design.canvas_view_center = Some(to_grid_units(available.center(), &*canvas.model));
+    canvas.design.canvas_size = Some(available.size().into());
 
     let shortcut_platform = crate::workbench::app_state::runtime_command_platform(ui.ctx());
     let operating_system = ui.ctx().os();

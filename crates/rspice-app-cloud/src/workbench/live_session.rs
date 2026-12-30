@@ -8,6 +8,7 @@
 
 mod changed;
 pub(crate) mod documents;
+mod follow;
 mod guest;
 mod host;
 mod people;
@@ -20,10 +21,13 @@ use std::collections::{HashSet, VecDeque};
 use std::sync::mpsc;
 
 use rspice_app_services::workbench::platform::spawn_or_inline;
+pub use rspice_cloud_live::View;
 use rspice_cloud_live::{Person, RunState, Seat, Uuid};
 use rspice_design::schematic::clipboard::ClipboardData;
 
 pub use changed::put_changed;
+use follow::Following;
+pub use follow::{Followed, OnScreen, Stand};
 use guest::GuestsProject;
 pub(crate) use guest::hosts_results;
 use host::HostsProject;
@@ -65,6 +69,8 @@ pub struct OpenProject<'a> {
     pub presentation: &'a dyn SignalSetSource,
     pub design: &'a dyn DesignPort,
     pub preflight: &'a PreflightDialogState,
+    /// What the window shows, for the others to see and to follow.
+    pub on_screen: Option<OnScreen>,
 }
 
 impl LifecycleSource for OpenProject<'_> {
@@ -121,6 +127,9 @@ pub struct Live {
     /// How the last session ended.
     ended: Option<String>,
     people: People,
+    following: Option<Following>,
+    /// What the window shows, for the next [`Self::pump`].
+    pub on_screen: Option<OnScreen>,
     steps: VecDeque<Step>,
 }
 
@@ -186,6 +195,8 @@ impl Live {
     fn hold(&mut self, session: LiveSession, project: Project) {
         self.ended = None;
         self.people = People::default();
+        self.following = None;
+        self.on_screen = None;
         self.ending = false;
         self.session = Some((session, project));
     }
@@ -282,11 +293,18 @@ impl Live {
             return;
         }
         let is_open = project.is_open();
+        open.on_screen.take_if(|_| !is_open);
         let mine = open.sheet_on_screen().filter(|_| is_open);
-        let mine = mine.and_then(|sheet| says(&open.activity(Some(&sheet)), open.model, is_open));
+        let mine = says(&open.activity(mine.as_deref()), open.model, is_open);
         (self.people).follow(&session.state(), open.model, is_open, mine);
         if session.state().side.is_none() {
             return;
+        }
+        // Whoever follows shows what the other one looks at, so two who follow
+        // each other stay where they are.
+        let theirs = self.following.as_ref().and_then(Following::shown);
+        if let (Some(on_screen), Some(theirs)) = (&mut open.on_screen, theirs) {
+            on_screen.view = theirs.clone();
         }
         match project {
             Project::Hosts(_) if self.ending => {
@@ -337,6 +355,7 @@ impl Live {
         let Some((session, project)) = self.session.take() else {
             return;
         };
+        self.following = None;
         self.ended = Some(why.to_owned());
         let Project::Guests(project) = project else {
             open.model.set_live_editing(LiveEditing::default());
@@ -375,6 +394,75 @@ impl Live {
     /// Everybody who has joined or waits to be let in, the host first.
     pub(crate) fn people(&self) -> &[Member] {
         &self.people.members
+    }
+
+    /// Show in this window what `account` looks at, from now on.
+    pub(crate) fn follow(&mut self, account: Uuid) {
+        self.following = Some(Following::new(account));
+    }
+
+    pub fn stop_following(&mut self) {
+        self.following = None;
+    }
+
+    /// Whom this window follows, and whether what they look at is not here
+    /// yet.
+    pub(crate) fn followed(&self) -> Option<(&Member, bool)> {
+        let following = self.following.as_ref()?;
+        let member = self
+            .people()
+            .iter()
+            .find(|member| member.account == following.account)?;
+        Some((member, following.waits))
+    }
+
+    /// Whether this window follows somebody.
+    pub const fn follows(&self) -> bool {
+        self.following.is_some()
+    }
+
+    pub const fn in_session(&self) -> bool {
+        self.session.is_some()
+    }
+
+    /// The window shows `now` at the end of a frame. The following ends when
+    /// it does not stand as it was left.
+    pub fn shows(&mut self, now: OnScreen) {
+        self.following
+            .take_if(|following| following.moved(&now.stand));
+        self.on_screen = Some(now);
+    }
+
+    /// What the window has to show now, because the person whom it follows
+    /// looks at it. The following ends when they are gone.
+    pub fn next_view(&mut self) -> Option<View> {
+        let following = self.following.as_mut()?;
+        let theirs = self.session.as_ref().and_then(|(session, project)| {
+            let member = (self.people.members.iter())
+                .find(|member| member.account == following.account && member.here)?;
+            let state = session.state();
+            let side = state.side.as_ref().filter(|_| project.is_open())?;
+            let window = people::windows(side)
+                .into_iter()
+                .find(|window| Some(window.seat) == member.seat)?;
+            Some(window.view.clone())
+        });
+        let Some(theirs) = theirs else {
+            self.following = None;
+            return None;
+        };
+        following.next(&theirs?)
+    }
+
+    /// The window stands so once the changes of the others are in. `how` is
+    /// how it took what [`Self::next_view`] gave.
+    pub fn stands(&mut self, now: Stand, how: Option<Followed>) {
+        if how == Some(Followed::Refused) {
+            self.following = None;
+        }
+        if let Some(following) = &mut self.following {
+            following.stands(now, how);
+        }
     }
 
     /// The others who look at the drawing under the key `view`, whose page

@@ -79,6 +79,7 @@ pub mod workbench {
         pub(crate) use rspice_app_state::workbench::app_state::model::Model;
     }
     pub mod chrome {
+        pub mod followed;
         pub mod live_panel;
         pub mod presence;
     }

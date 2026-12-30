@@ -25,7 +25,7 @@ pub use context_menu::{context_menu_may_show, context_menu_open};
 pub use find_bar::FindInFiles;
 pub use find_bar::queue_open as queue_find_bar;
 pub use view::EditorView;
-pub use view::queue_view;
+pub use view::{queue_top_line, queue_view, shown_lines};
 
 /// The search field of the find bar over the editor `editor_id`, which has
 /// the keyboard while the reader types a search.
@@ -770,6 +770,8 @@ pub fn show_virtual_text_editor(
             input.page_rows,
         )
         .or(restored_scroll);
+        let top_line = view::take_top_line(ui.ctx(), editor_id, &session, style.line_height);
+        let scroll_offset = top_line.or(scroll_offset);
         let mut scroll_area = egui::ScrollArea::both()
             .id_salt(editor_id.with("scroll"))
             .auto_shrink([false, false]);
@@ -1573,7 +1575,9 @@ pub fn show_virtual_text_editor(
         );
     }
     let unanswered_history = session.unanswered_history.take();
-    let view = EditorView::of(&session, scroll_output.inner.state.offset);
+    let scrolled = scroll_output.inner.state.offset;
+    view::keep_shown_lines(ui.ctx(), editor_id, &session, scrolled.y, style.line_height);
+    let view = EditorView::of(&session, scrolled);
     crate::workbench::text_editor::text_editor_commands::publish_history_steps(
         ui.ctx(),
         editor_id,

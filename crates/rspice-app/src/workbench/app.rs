@@ -1021,7 +1021,7 @@ impl eframe::App for RSpiceApp {
         );
         self.poll_cloud_account(&ctx);
         self.poll_publishing(&ctx);
-        self.pump_live_session();
+        self.meet_live_session(&ctx);
         rspice_app_workbench::workbench::framework::requests::drain(
             self,
             |app| &mut app.state.workbench.outbox,

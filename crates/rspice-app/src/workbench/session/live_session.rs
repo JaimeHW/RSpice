@@ -31,6 +31,7 @@ impl RSpiceApp {
     /// Meet the live session for this frame, and do what it asks for.
     pub(crate) fn pump_live_session(&mut self) {
         let (state, live) = (&mut self.state, &mut self.cloud.live);
+        let on_screen = live.on_screen.take();
         live.pump(&mut OpenProject {
             model: &mut state.model,
             workbench: &mut state.workbench,
@@ -38,6 +39,7 @@ impl RSpiceApp {
             presentation: &*state.results.results,
             design: &*state.design,
             preflight: &state.runs.preflight,
+            on_screen,
         });
         while let Some(step) = live.next_step() {
             if let Err(NotYet(step)) = take_step(state, live, step) {

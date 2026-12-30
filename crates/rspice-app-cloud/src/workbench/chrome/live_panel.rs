@@ -7,7 +7,7 @@
 
 use egui::{Align, Color32, Id, Layout, Rect, Response, Sense, Stroke, Ui, WidgetInfo, WidgetType};
 use egui::{pos2, vec2};
-use rspice_cloud_live::{RunState, Seat};
+use rspice_cloud_live::{RunState, Seat, Uuid};
 
 use super::presence::{session_button, spaced, standing};
 use crate::services::cloud_account::{
@@ -18,7 +18,7 @@ use crate::state::SimulationRunLifecycle;
 use crate::time_compat::local_date_time;
 use crate::ui::icons::Icon;
 use crate::ui::panels::elide_text;
-use crate::ui::people::{Standing, paint_initials};
+use crate::ui::people::{PersonColor, Standing, paint_initials};
 use crate::ui::theme::{self, FontWeight, mix};
 use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::{
@@ -48,6 +48,7 @@ const RUN_ROW: f32 = 32.0;
 /// A longer reason why a run failed is in the hint of its first rows.
 const REASON_ROWS: usize = 4;
 const CONTROL: f32 = 26.0;
+const FOLLOW: f32 = 24.0;
 const TOUCH_CONTROL: f32 = 40.0;
 const MENU_ROW: f32 = 27.0;
 const MENU_WIDTH: f32 = 132.0;
@@ -142,6 +143,8 @@ enum Press {
     Ask(Ask),
     AnswerRun(Seat, bool),
     AskToRun,
+    /// Show what somebody looks at from now on, or no longer.
+    Follow(Option<Uuid>),
     Get(String),
     Turn(Page),
     Join,
@@ -218,6 +221,19 @@ pub(in crate::workbench) fn show(ui: &mut Ui, parts: &mut LivePanelParts<'_>, la
     }
 }
 
+fn panel_id() -> Id {
+    Id::new("live-session.panel")
+}
+
+/// Where the panel is while it is open.
+pub(super) fn place(ctx: &egui::Context) -> Option<Rect> {
+    let layer = egui::LayerId::new(egui::Order::Middle, panel_id());
+    ctx.memory(|memory| {
+        let shown = memory.areas().is_visible(&layer);
+        memory.area_rect(panel_id()).filter(|_| shown)
+    })
+}
+
 fn panel(ctx: &egui::Context, parts: &mut LivePanelParts<'_>, corner: egui::Pos2) {
     let window = ctx.content_rect();
     let narrow = window.width() < NARROW;
@@ -227,7 +243,7 @@ fn panel(ctx: &egui::Context, parts: &mut LivePanelParts<'_>, corner: egui::Pos2
         (WIDTH, (corner.x - WIDTH).max(window.left() + MARGIN))
     };
     let t = Tokens::get(ctx);
-    let area = egui::Area::new(Id::new("live-session.panel"))
+    let area = egui::Area::new(panel_id())
         .order(egui::Order::Middle)
         .sense(Sense::click())
         .fixed_pos(pos2(left, corner.y));
@@ -283,6 +299,8 @@ fn act(parts: &mut LivePanelParts<'_>, ctx: &egui::Context, press: Press) {
             }
         }
         Press::AskToRun => parts.live.ask_to_run(),
+        Press::Follow(Some(account)) => parts.live.follow(account),
+        Press::Follow(None) => parts.live.stop_following(),
         Press::Get(document) => parts.live.get(&document),
         Press::Turn(page) => parts.panel.page = page,
         Press::Join => {
@@ -348,6 +366,8 @@ fn contents(ui: &mut Ui, parts: &mut LivePanelParts<'_>, room: f32) -> Option<Pr
                 session(ui, parts.live, shown, facts, &mut press);
             });
             let top = ui.cursor().top();
+            let edge = Stroke::new(1.0, Tokens::get(ui.ctx()).color.border);
+            ui.painter().hline(ui.max_rect().x_range(), top - 0.5, edge);
             run_line(ui, parts.model, shown, facts, &mut press);
             let run = ui.cursor().top() - top;
             ui.data_mut(|data| data.insert_temp(id, run));
@@ -930,10 +950,14 @@ fn session(ui: &mut Ui, live: &Live, shown: &Shown, facts: &Facts, press: &mut O
             );
         }
     }
+    let open = shown.guest.as_ref().is_none_or(|guest| guest.open);
+    let followed = live.followed().map(|(member, _)| member.account);
     for (at, who) in people.iter().filter(|person| !person.waits).enumerate() {
-        ui.push_id(at, |ui| {
-            member(ui, who, shown.connected, hosting && !who.host, press);
-        });
+        let can = Can {
+            manage: hosting && !who.host,
+            follow: (open && who.here && !who.me).then_some(followed == Some(who.account)),
+        };
+        ui.push_id(at, |ui| member(ui, who, shown.connected, &can, press));
     }
 }
 
@@ -943,8 +967,55 @@ fn answers(ui: &mut Ui, yes: &str, no: &str) -> Option<bool> {
     (refused || agreed).then_some(agreed)
 }
 
+/// What the person here can do about somebody in the session.
+struct Can {
+    /// Change what they may do, or remove them.
+    manage: bool,
+    /// Follow them, and whether this window does already.
+    follow: Option<bool>,
+}
+
+/// The button that follows somebody. While it does, it is in their colour.
+fn follow_button(ui: &mut Ui, color: PersonColor, on: bool) -> bool {
+    let t = Tokens::get(ui.ctx());
+    let c = &t.color;
+    let font = theme::sans(tokens::FS_1, FontWeight::Medium);
+    let painter = ui.painter();
+    let galley = painter.layout_no_wrap("Follow".to_owned(), font, Color32::PLACEHOLDER);
+    let size = vec2(
+        galley.size().x + 2.0 * 9.0,
+        FOLLOW.max(control(ui) - CONTROL + FOLLOW),
+    );
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    response.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, on, "Follow"));
+    let (fill, edge, ink) = if on {
+        (color.fill(), Stroke::NONE, color.ink())
+    } else {
+        let fill = if response.hovered() {
+            c.bg_hover
+        } else {
+            c.bg_elevated
+        };
+        (fill, Stroke::new(1.0, c.border), c.info)
+    };
+    ui.painter()
+        .rect(rect, t.radius, fill, edge, egui::StrokeKind::Inside);
+    let text = egui::Align2::CENTER_CENTER.anchor_size(rect.center(), galley.size());
+    ui.painter().galley(text.min, galley, ink);
+    theme::paint_focus_ring_outset(ui, &response, rect);
+    let hint = if on {
+        "Stop following"
+    } else {
+        "Show here what they look at"
+    };
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(hint)
+        .clicked()
+}
+
 /// Somebody in the session. The host can change what they may do.
-fn member(ui: &mut Ui, who: &Member, connected: bool, manage: bool, press: &mut Option<Press>) {
+fn member(ui: &mut Ui, who: &Member, connected: bool, can: &Can, press: &mut Option<Press>) {
     let look = standing(who, who.here);
     let under = match &who.at {
         _ if connected && !who.here => "not connected",
@@ -960,8 +1031,16 @@ fn member(ui: &mut Ui, who: &Member, connected: bool, manage: bool, press: &mut 
             (false, false, true) => "VIEW \u{b7} YOU",
             (false, false, false) => "VIEW",
         };
-        let label = capability(ui, may, manage);
-        if !manage {
+        if let Some(on) = can.follow {
+            if follow_button(ui, who.color, on) {
+                *press = Some(Press::Follow((!on).then_some(who.account)));
+            }
+        }
+        if can.manage {
+            ui.add_space(-6.0);
+        }
+        let label = capability(ui, may, can.manage);
+        if !can.manage {
             return;
         }
         menu_popup(&label).width(MENU_WIDTH).show(|ui| {

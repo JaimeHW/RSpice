@@ -8,14 +8,33 @@ use rspice_app_cloud::services::live_sessions::Choices;
 use rspice_app_cloud::workbench::live_session::together::Together;
 use rspice_app_project::workbench::workflows::project_workflow::NewProjectParams;
 use rspice_app_runs::workbench::preflight;
+use rspice_app_design::schematic::view::part_on_canvas;
+#[cfg(not(target_arch = "wasm32"))]
+use rspice_app_hardcopy::workbench::app::dialogs::hardcopy::HardcopyWorkflow;
+#[cfg(not(target_arch = "wasm32"))]
+use rspice_app_hardcopy::workbench::app::dialogs::hardcopy::publish::{
+    active_retained_source_selection, apply_open_resolved, current_metadata, current_plan,
+};
+#[cfg(not(target_arch = "wasm32"))]
+use rspice_app_hardcopy::workbench::hardcopy_adapters::sources::ResolvedHardcopyDocument;
 use rspice_app_services::workbench::lifecycle::project_lifecycle::ProjectCloseDestination;
 use rspice_app_state::state::{
     AnalysisResult, AnalysisType, ComponentType, Point, RetainedTrace, SimulationRun,
     SimulationRunLifecycle, SimulationRunProvenance,
 };
+use rspice_app_state::workbench::workspace::Workspace;
+use rspice_app_workbench::workbench::framework::feature::CloudSessionPort;
 use rspice_app_workbench::workbench::framework::requests::LiveSheetAction;
+#[cfg(not(target_arch = "wasm32"))]
+use rspice_app_workbench::workbench::state::workbench_session::WorkspaceDocumentId;
+#[cfg(not(target_arch = "wasm32"))]
+use rspice_hardcopy::render::HardcopyRenderer;
+#[cfg(not(target_arch = "wasm32"))]
+use rspice_hardcopy_contract::OutputFormat;
 use rspice_simulation_contract::run_setup::TestSetup;
 
+#[cfg(not(target_arch = "wasm32"))]
+use crate::feature_tests::hardcopy::{hardcopy_parts, resolve_retained_hardcopy_source};
 use crate::workbench::RSpiceApp;
 
 const LOOK: Choices = Choices {
@@ -325,4 +344,92 @@ fn the_host_is_asked_before_the_shared_project_goes() {
     assert_eq!(project.id(), shared);
     assert_eq!(project.name(), "Filter");
     assert_eq!(parts(&room.max), [ComponentType::Resistor]);
+}
+
+/// The middle of what `app` shows of its drawing.
+fn middle(app: &RSpiceApp) -> [f32; 2] {
+    let size = app.state.design.canvas_size.unwrap();
+    let [x, y, _, _] = part_on_canvas(&app.state.model, size);
+    [x, y].map(f32::round)
+}
+
+#[test]
+fn a_follower_sees_what_the_other_looks_at_until_a_step_of_their_own() {
+    let mut room = Room::open(EDIT);
+    let ctx = egui::Context::default();
+    for app in [&mut room.ada, &mut room.max] {
+        app.state.workbench.activate(Workspace::Design);
+        app.state.design.canvas_size = Some((800.0, 600.0));
+    }
+    let step = |room: &mut Room| {
+        for _ in 0..40 {
+            room.ada.meet_live_session(&ctx);
+            room.max.meet_live_session(&ctx);
+            (room.together).carry(&room.ada.cloud.live, &room.max.cloud.live);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    room.together.follow(&mut room.max.cloud.live);
+    step(&mut room);
+
+    room.ada.state.model.schematic.session.editor.pan = (-900.0, 340.0);
+    step(&mut room);
+    assert!(room.max.cloud.live.follows());
+    assert_eq!(middle(&room.max), middle(&room.ada));
+
+    // What Ada draws arrives, and is no step of Max's.
+    draw(&mut room.ada, ComponentType::Capacitor, 8);
+    step(&mut room);
+    assert_eq!(parts(&room.max).len(), 2);
+    assert!(room.max.cloud.live.follows());
+
+    room.max.state.model.schematic.session.editor.pan.0 += 200.0;
+    step(&mut room);
+    assert!(!room.max.cloud.live.follows());
+    assert_ne!(middle(&room.max), middle(&room.ada), "Max stays there");
+}
+
+/// The page that an export or a print of the sheet in front of `app` makes.
+#[cfg(not(target_arch = "wasm32"))]
+fn exported(app: &mut RSpiceApp) -> (ResolvedHardcopyDocument, String) {
+    let front = app.state.model.workspace.content.active_view.clone();
+    let documents = &mut app.state.workbench.documents;
+    documents.activate(WorkspaceDocumentId::CellView(front));
+    let (source, scope) = active_retained_source_selection(&hardcopy_parts(app)).unwrap();
+    let page = resolve_retained_hardcopy_source(&app.state, &source, scope).unwrap();
+    let mut parts = hardcopy_parts(app);
+    apply_open_resolved(&mut parts, HardcopyWorkflow::Export, page.clone()).unwrap();
+    app.state.hardcopy.hardcopy.format = OutputFormat::SvgVector;
+    app.state.hardcopy.hardcopy.refresh_preview();
+    let parts = hardcopy_parts(app);
+    let plan = current_plan(&parts, &page).unwrap();
+    let metadata = current_metadata(&parts).unwrap();
+    let file = HardcopyRenderer::render_resolved(&plan, &page, metadata).unwrap();
+    let svg = String::from_utf8(file.parts()[0].bytes().to_vec()).unwrap();
+    (page, svg)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn nothing_of_the_others_gets_into_an_export() {
+    let mut room = Room::open(EDIT);
+    let (page, _) = exported(&mut room.ada);
+
+    let max = &mut room.max.state;
+    max.workbench.activate(Workspace::Design);
+    let part = max.model.schematic.document().components[0].id;
+    let selection = &mut max.model.schematic.session.editor.selection;
+    selection.components.insert(part);
+    max.design.canvas_hover = Some((6.0, 6.0));
+    let drawing = sheet(&room.ada);
+    let front = room.ada.state.model.active_sheet_id();
+    room.until("Ada's sheet shows Max", |room| {
+        let others = room.ada.cloud.others_on(&drawing, front);
+        let max = others.iter().find(|person| person.name == "Max");
+        max.is_some_and(|max| max.selected == [part] && max.pointer.is_some())
+    });
+
+    let (with_max, svg) = exported(&mut room.ada);
+    assert_eq!(with_max, page);
+    assert!(!svg.contains("Max"));
 }

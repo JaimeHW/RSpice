@@ -113,6 +113,11 @@ impl Together {
         }
     }
 
+    /// The window of `guest` follows the host.
+    pub fn follow(&self, guest: &mut Live) {
+        guest.follow(self.ada.account);
+    }
+
     /// The server ended the session of `live`.
     pub fn end(live: &Live, why: &str) {
         if let Some(session) = live.session() {

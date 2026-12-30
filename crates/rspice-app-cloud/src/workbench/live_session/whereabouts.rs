@@ -16,7 +16,8 @@ impl OpenProject<'_> {
             .map(|view| documents::sheet_name(&view))
     }
 
-    /// What this person does with `document`, the one in front.
+    /// What this person does with `document`, the drawing in front, or what
+    /// they look at instead of one.
     pub(super) fn activity(&self, document: Option<&str>) -> Activity {
         let selection = document.map(|_| &self.model.schematic.session.editor.selection);
         let mut selected: Vec<u64> = (selection.into_iter())
@@ -36,8 +37,13 @@ impl OpenProject<'_> {
             .collect();
         selected.sort_unstable();
         selected.dedup();
+        let page = (self.on_screen.as_ref()).filter(|_| document.is_none());
+        let result = page.and_then(|page| page.run.as_ref());
         Activity {
-            looks_at: document.map(str::to_owned),
+            looks_at: document
+                .map(str::to_owned)
+                .or_else(|| result.map(documents::result_name)),
+            detail: page.and_then(|page| page.says.clone()),
             selected,
             ..Activity::default()
         }
@@ -56,7 +62,8 @@ impl OpenProject<'_> {
                 x: x as f32,
                 y: y as f32,
             });
-        (pointer, None)
+        let view = self.on_screen.as_ref().map(|page| page.view.clone());
+        (pointer, view)
     }
 }
 

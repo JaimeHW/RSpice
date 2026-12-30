@@ -103,3 +103,59 @@ pub fn queue_view(context: &egui::Context, editor_id: egui::Id, view: EditorView
 pub(super) fn take_queued_view(context: &egui::Context, editor_id: egui::Id) -> Option<EditorView> {
     context.data_mut(|data| data.remove_temp::<EditorView>(queued_view_id(editor_id)))
 }
+
+/// Where an editor is in its text, in lines counted from zero.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ShownLines {
+    /// The topmost one on screen.
+    pub top: usize,
+    /// The one with the caret.
+    pub caret: usize,
+}
+
+fn shown_lines_id(editor_id: egui::Id) -> egui::Id {
+    editor_id.with("shown-lines")
+}
+
+/// Where the editor `editor_id` was in its text when it was last drawn.
+#[must_use]
+pub fn shown_lines(context: &egui::Context, editor_id: egui::Id) -> Option<ShownLines> {
+    context.data(|data| data.get_temp(shown_lines_id(editor_id)))
+}
+
+pub(super) fn keep_shown_lines(
+    context: &egui::Context,
+    editor_id: egui::Id,
+    session: &VirtualEditorSession,
+    scrolled: f32,
+    line_height: f32,
+) {
+    let row = (scrolled / line_height).round().max(0.0) as usize;
+    let top = session.rows.span(&session.model, row);
+    let caret = session.model.selections().last();
+    let lines = ShownLines {
+        top: top.map_or(0, |span| span.line),
+        caret: caret.map_or(0, |at| session.model.line_column_for_char(at.cursor).0),
+    };
+    context.data_mut(|data| data.insert_temp(shown_lines_id(editor_id), lines));
+}
+
+/// Scroll the editor `editor_id` until `line`, counted from zero, is the
+/// topmost one, the next time it is drawn. Its caret stays where it is.
+pub fn queue_top_line(context: &egui::Context, editor_id: egui::Id, line: usize) {
+    context.data_mut(|data| data.insert_temp(editor_id.with("top-line"), line));
+}
+
+/// How far to scroll for the line that was asked for, taken once.
+pub(super) fn take_top_line(
+    context: &egui::Context,
+    editor_id: egui::Id,
+    session: &VirtualEditorSession,
+    line_height: f32,
+) -> Option<Vec2> {
+    let line = context.data_mut(|data| data.remove_temp::<usize>(editor_id.with("top-line")))?;
+    let line = line.min(session.model.line_count().saturating_sub(1));
+    let visible = session.model.projected_visible_row_for_logical_line(line)?;
+    let row = session.rows.first_row_of(visible);
+    Some(Vec2::new(0.0, row as f32 * line_height))
+}

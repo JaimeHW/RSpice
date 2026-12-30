@@ -12,6 +12,7 @@ use crate::services::cloud_account::CloudAccountAvailability;
 use crate::workbench::account_organization::{self, AccountConsoleParts};
 use crate::workbench::app::dialogs::update_check::{open_update_check, render_update_check_dialog};
 use crate::workbench::app_state::Model;
+use crate::workbench::chrome::followed::{self, FollowedPage};
 use crate::workbench::chrome::live_panel::{self, LivePanelParts};
 use crate::workbench::framework::command_registry::{CommandAvailability, CommandSpec};
 use crate::workbench::framework::dialogs::DialogKey;
@@ -54,6 +55,13 @@ impl CloudFeature {
             workbench: cx.wb,
         };
         live_panel::show(ui, &mut parts, large_targets);
+    }
+
+    /// Draw around `page` that this window follows somebody in the live
+    /// session.
+    pub fn show_followed(cx: &mut Cx<'_, CloudFeature>, ctx: &egui::Context, page: &FollowedPage) {
+        let editor = cx.wb.active_source_editor.map(|editor| editor.id);
+        followed::show(ctx, &mut cx.own.live, page, editor);
     }
 
     /// Close the live session's panel. The session goes on.

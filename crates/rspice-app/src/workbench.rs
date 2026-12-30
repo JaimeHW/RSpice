@@ -65,6 +65,7 @@ pub(crate) mod system_contrast;
 /// work asks for one.
 pub(crate) mod session {
     pub(crate) mod deck_transactions;
+    mod live_follow;
     mod live_session;
     pub(crate) mod project_transactions;
 }

@@ -1132,6 +1132,7 @@ const PUBLIC_MODULES: &[(&str, &[(&str, &str)])] = &[
             ("lib.rs", "cloud_account"),
             ("lib.rs", "dialogs"),
             ("lib.rs", "dpapi"),
+            ("lib.rs", "followed"),
             ("lib.rs", "live_panel"),
             ("lib.rs", "live_session"),
             ("lib.rs", "live_sessions"),

@@ -1,0 +1,370 @@
+//! What this window shows, as the others in a live session follow it, and
+//! showing here what somebody looks at who is followed.
+
+use egui::{Context, Rect};
+use rspice_app_cloud::workbench::chrome::followed::FollowedPage;
+use rspice_app_cloud::workbench::cloud::CloudFeature;
+use rspice_app_cloud::workbench::live_session::{Followed, OnScreen, Stand, View};
+use rspice_app_design::schematic::view::{part_on_canvas, show_on_canvas};
+use rspice_app_design::workbench::design::surface::canvas_corner;
+use rspice_app_state::state::{CellViewRef, SheetId, ViewType};
+use rspice_app_state::workbench::workspace::Workspace;
+use rspice_app_workbench::workbench::chrome::document_bar;
+use rspice_app_workbench::workbench::state::WorkspaceDocumentId;
+use rspice_app_workbench::workbench::text_editor::virtual_text_editor::{
+    queue_top_line, shown_lines,
+};
+use rspice_results::result_presentation::ResultViewer;
+use rspice_results::visualization_document::PageId;
+use rspice_results_ui::presentation::PlotView;
+use rspice_results_ui::session::{PlotPresentationKey, ResultViewerState, SavedPlotView};
+
+use crate::workbench::RSpiceApp;
+use crate::workbench::app_state::AppState;
+use crate::workbench::features;
+
+/// A page as it goes to the window of a follower, which has the same project.
+#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
+enum Page {
+    /// A page of the drawing under a key.
+    Sheet(String, Option<SheetId>),
+    /// The document of a tab, or what a workspace without tabs shows.
+    Document(Workspace, Option<WorkspaceDocumentId>),
+    Graph {
+        document: Option<WorkspaceDocumentId>,
+        page: Option<PageId>,
+        viewer: ResultViewer,
+        analysis: Option<usize>,
+        /// The plots that are not shown whole.
+        zoomed: Vec<SavedPlotView>,
+    },
+}
+
+impl Page {
+    fn name(&self) -> String {
+        serde_json::to_string(self).unwrap_or_default()
+    }
+}
+
+impl RSpiceApp {
+    /// Meet the live session for this frame, and show what the person looks at
+    /// whom this window follows.
+    pub(crate) fn meet_live_session(&mut self, ctx: &Context) {
+        if self.cloud.live.in_session() {
+            self.cloud.live.shows(on_screen(&self.state, ctx));
+        }
+        self.pump_live_session();
+        let (state, live) = (&mut self.state, &mut self.cloud.live);
+        let theirs = live.next_view();
+        let how = theirs.map(|theirs| show(state, ctx, &theirs));
+        if how == Some(Followed::Shown) {
+            // The page still has to be drawn, and may arrange itself.
+            ctx.request_repaint();
+        }
+        if live.follows() {
+            live.stands(on_screen(state, ctx).stand, how);
+        }
+    }
+
+    /// Draw around the page in front, which is in `area`, that this window
+    /// follows somebody.
+    pub(in crate::workbench) fn show_followed(&mut self, ctx: &Context, area: Rect) {
+        if !self.cloud.live.follows() {
+            return;
+        }
+        let is_drawing = drawing_in_front(&self.state).is_some();
+        let page = FollowedPage {
+            area,
+            corner: (canvas_corner(ctx).filter(|_| is_drawing)).reduce(|one, other| one | other),
+            is_drawing,
+            large_target: ctx.content_rect().width() <= 820.0,
+        };
+        CloudFeature::show_followed(&mut features::cx(self), ctx, &page);
+    }
+}
+
+/// The key of the drawing in front.
+fn drawing_in_front(state: &AppState) -> Option<String> {
+    let content = &state.model.workspace.content;
+    let drawing = matches!(
+        content.active_view_type(),
+        Some(ViewType::Schematic | ViewType::Testbench)
+    );
+    (state.workbench.workspace == Workspace::Design && drawing)
+        .then(|| content.active_schematic_reference().key())
+}
+
+/// What the window shows.
+fn on_screen(state: &AppState, ctx: &Context) -> OnScreen {
+    let model = &state.model;
+    let mut stand = Stand {
+        steps: steps(state),
+        in_hand: model.schematic.has_pending_operation(),
+        ..Stand::default()
+    };
+    let mut part = [0.0; 4];
+    let (mut says, mut run) = (None, None);
+    let page = if let Some(drawing) = drawing_in_front(state) {
+        let editor = &model.schematic.session.editor;
+        stand.camera = Some((editor.zoom, editor.pan));
+        stand.canvas = state.design.canvas_size;
+        if let Some(size) = stand.canvas {
+            part = part_on_canvas(model, size);
+        }
+        let page = Page::Sheet(drawing, model.active_sheet_id());
+        stand.page = page.name();
+        page
+    } else {
+        let workspace = state.workbench.workspace;
+        let front = (document_bar::document_descriptors(state).into_iter())
+            .find(|document| document.active);
+        let (document, label) = front.map_or((None, None), |document| {
+            (Some(document.id), Some(document.label))
+        });
+        let label = label.unwrap_or_else(|| workspace.label().to_owned());
+        if workspace == Workspace::Results {
+            let session = &state.results.results.session;
+            let shown = model.simulation.active_run();
+            run = shown.map(|run| run.run_id);
+            says = Some(if shown.is_some() {
+                format!("{label} \u{b7} {}", session.viewer.tab_label())
+            } else {
+                label
+            });
+            let graph = |zoomed| Page::Graph {
+                document: document.clone(),
+                page: result_page(session, document.as_ref()),
+                viewer: session.viewer,
+                analysis: model.simulation.view.active_analysis_idx,
+                zoomed,
+            };
+            stand.page = graph(Vec::new()).name();
+            graph(zoomed(state, document.as_ref()))
+        } else {
+            let editor = state.workbench.active_source_editor;
+            let lines = editor.and_then(|editor| shown_lines(ctx, editor.id));
+            says = Some(match lines {
+                Some(lines) => {
+                    part[1] = lines.top as f32;
+                    format!("{label} \u{b7} line {}", lines.caret + 1)
+                }
+                None => label,
+            });
+            let page = Page::Document(workspace, document);
+            stand.page = page.name();
+            page
+        }
+    };
+    let [x, y, width, height] = part;
+    OnScreen {
+        view: View {
+            document: page.name(),
+            x,
+            y,
+            width,
+            height,
+        },
+        says,
+        run,
+        stand,
+    }
+}
+
+/// The next steps of Undo and Redo, which every edit changes.
+fn steps(state: &AppState) -> [Option<u64>; 6] {
+    let model = &state.model;
+    let drawing = model.schematic.history();
+    [
+        drawing.undo_sequence(),
+        drawing.redo_sequence(),
+        model.project_undo_sequence(),
+        model.project_redo_sequence(),
+        model.simulation_setup_undo_sequence(),
+        model.simulation_setup_redo_sequence(),
+    ]
+}
+
+/// The page of a result document with several.
+fn result_page(
+    session: &ResultViewerState,
+    document: Option<&WorkspaceDocumentId>,
+) -> Option<PageId> {
+    match document? {
+        WorkspaceDocumentId::VisualizationDocument(id) => session.persistent_document_page(*id),
+        _ => None,
+    }
+}
+
+/// Whether `plot` belongs to what the results page shows now.
+fn is_in_front(document: Option<&WorkspaceDocumentId>, plot: &PlotPresentationKey) -> bool {
+    let PlotPresentationKey::Document(id, _) = plot else {
+        return true;
+    };
+    document == Some(&WorkspaceDocumentId::VisualizationDocument(*id))
+}
+
+/// The plots in front that are not shown whole.
+fn zoomed(state: &AppState, document: Option<&WorkspaceDocumentId>) -> Vec<SavedPlotView> {
+    let session = &state.results.results.session;
+    let mut zoomed: Vec<_> = (session.views.iter())
+        .filter(|((viewer, plot, _), view)| {
+            *viewer == session.viewer && view.is_zoomed() && is_in_front(document, plot)
+        })
+        .map(|(&(viewer, plot, ordinal), view)| SavedPlotView {
+            viewer,
+            plot,
+            ordinal,
+            x: view.x,
+            y: view.y,
+        })
+        .collect();
+    zoomed.sort_by_cached_key(|plot| format!("{:?}", (plot.plot, plot.ordinal)));
+    zoomed
+}
+
+/// Show `theirs`, what somebody else has on their screen.
+fn show(state: &mut AppState, ctx: &Context, theirs: &View) -> Followed {
+    let part = [theirs.x, theirs.y, theirs.width, theirs.height];
+    let page = serde_json::from_str(&theirs.document);
+    let (Ok(page), true) = (page, part.iter().all(|value| value.is_finite())) else {
+        return Followed::NotHere;
+    };
+    match page {
+        Page::Sheet(drawing, sheet) => show_sheet(state, &drawing, sheet, part),
+        Page::Document(workspace, document) => {
+            let was_in_front = state.workbench.workspace == workspace
+                && document_bar::active_document_id(state) == document;
+            let shown = show_document(state, workspace, document.as_ref());
+            // A text that comes to the front is drawn before it is scrolled.
+            let editor = state.workbench.active_source_editor;
+            if let Some(editor) = editor.filter(|_| was_in_front) {
+                queue_top_line(ctx, editor.id, part[1].max(0.0) as usize);
+            }
+            shown
+        }
+        Page::Graph {
+            document,
+            page,
+            viewer,
+            analysis,
+            zoomed,
+        } => {
+            let shown = show_document(state, Workspace::Results, document.as_ref());
+            if shown == Followed::Shown {
+                if let Some(analysis) = analysis
+                    && state.model.simulation.view.active_analysis_idx != Some(analysis)
+                {
+                    state.model.simulation.select_analysis(analysis);
+                }
+                show_graph(state, document.as_ref(), page, viewer, zoomed);
+            }
+            shown
+        }
+    }
+}
+
+fn show_sheet(
+    state: &mut AppState,
+    drawing: &str,
+    sheet: Option<SheetId>,
+    part: [f32; 4],
+) -> Followed {
+    let view = CellViewRef::from_key(drawing).filter(|view| {
+        matches!(
+            state.model.cell_view_type(view),
+            Some(ViewType::Schematic | ViewType::Testbench)
+        )
+    });
+    let Some(view) = view else {
+        return Followed::NotHere;
+    };
+    let in_front = drawing_in_front(state).as_deref() == Some(drawing)
+        && (sheet.is_none() || state.model.active_sheet_id() == sheet);
+    if !in_front {
+        let (model, workbench) = (&mut state.model, &mut state.workbench);
+        let mut navigation = (state.design).navigation_parts(model, workbench, &state.runs);
+        if !navigation.show_sheet(&view, sheet) {
+            return Followed::Refused;
+        }
+    }
+    let [_, _, width, height] = part;
+    if let Some(size) = state.design.canvas_size
+        && width > 0.0
+        && height > 0.0
+    {
+        show_on_canvas(&mut state.model, part, size);
+    }
+    Followed::Shown
+}
+
+/// Bring `document` to the front, in its workspace.
+fn show_document(
+    state: &mut AppState,
+    workspace: Workspace,
+    document: Option<&WorkspaceDocumentId>,
+) -> Followed {
+    if let Some(WorkspaceDocumentId::ResultDataset(dataset)) = document
+        && (state.model.simulation.retained)
+            .run_by_dataset_id(*dataset)
+            .is_none()
+    {
+        return Followed::NotHere;
+    }
+    if state.workbench.workspace != workspace {
+        state.workbench.activate(workspace);
+    }
+    let Some(document) = document else {
+        return Followed::Shown;
+    };
+    if document_bar::active_document_id(state).as_ref() == Some(document) {
+        return Followed::Shown;
+    }
+    let WorkspaceDocumentId::CellView(view) = document else {
+        return if document_bar::activate_document_by_id(state, document) {
+            Followed::Shown
+        } else {
+            Followed::NotHere
+        };
+    };
+    // A symbol or a model of the library, whether its tab is open or not.
+    if state.model.cell_view_type(view).is_none() {
+        return Followed::NotHere;
+    }
+    let (model, workbench) = (&mut state.model, &mut state.workbench);
+    let mut navigation = (state.design).navigation_parts(model, workbench, &state.runs);
+    navigation.open_workspace_view(view.clone());
+    if state.model.workspace.content.active_view == *view {
+        Followed::Shown
+    } else {
+        Followed::Refused
+    }
+}
+
+fn show_graph(
+    state: &mut AppState,
+    document: Option<&WorkspaceDocumentId>,
+    page: Option<PageId>,
+    viewer: ResultViewer,
+    zoomed: Vec<SavedPlotView>,
+) {
+    let session = &mut state.results.results.session;
+    if let (Some(WorkspaceDocumentId::VisualizationDocument(id)), Some(page)) = (document, page) {
+        session.select_persistent_document_page(*id, page);
+    }
+    session.viewer = viewer;
+    session
+        .views
+        .retain(|(of, plot, _), _| *of != viewer || !is_in_front(document, plot));
+    let drawable = |range: Option<(f64, f64)>| {
+        range.filter(|(from, to)| from.is_finite() && to.is_finite() && from < to)
+    };
+    for plot in zoomed {
+        if plot.viewer == viewer && is_in_front(document, &plot.plot) {
+            let view = PlotView {
+                x: drawable(plot.x),
+                y: drawable(plot.y),
+            };
+            (session.views).insert((plot.viewer, plot.plot, plot.ordinal), view);
+        }
+    }
+}
