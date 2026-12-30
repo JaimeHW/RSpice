@@ -197,7 +197,7 @@ pub(crate) fn valid_transfer_artifact_upload(
     let kind = match upload.artifact.kind {
         ArtifactKind::CircuitAttachment => ClientUploadArtifactKind::CircuitAttachment,
         ArtifactKind::ModelLibrary => ClientUploadArtifactKind::ModelLibrary,
-        ArtifactKind::PublicationSnapshot => ClientUploadArtifactKind::PublicationSnapshot,
+        ArtifactKind::PublicationFile => ClientUploadArtifactKind::PublicationFile,
         ArtifactKind::SimulationResult => return false,
     };
     let request = CreateArtifactUploadRequest {

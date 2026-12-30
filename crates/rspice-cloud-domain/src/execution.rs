@@ -72,7 +72,7 @@ pub struct SimulationExecutionArtifact {
 }
 
 /// Validates the complete bounded execution-provenance projection shared by
-/// workers, the API, public snapshots, and native/browser clients. Version 1
+/// workers, the API, and native/browser clients. Version 1
 /// and version 2 remain readable for retained attempts; version 3 binds the
 /// adapter's runtime mode and any separately executed solver binary.
 #[must_use]

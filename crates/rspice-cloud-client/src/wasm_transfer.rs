@@ -1,14 +1,13 @@
 //! Browser direct-object artifact transfer implementation.
 
-use std::{cell::Cell, future::Future, rc::Rc};
+use std::{cell::Cell, future::Future, rc::Rc, sync::Arc};
 
-use base64::{Engine as _, engine::general_purpose::STANDARD};
 use gloo_timers::callback::Timeout;
 use http::StatusCode;
 use rspice_cloud_contract::{ArtifactDownload, ArtifactUpload};
 use sha2::{Digest as _, Sha256};
 use url::Url;
-use wasm_bindgen::JsCast as _;
+use wasm_bindgen::{JsCast as _, JsValue, prelude::Closure};
 use wasm_bindgen_futures::JsFuture;
 use wasm_streams::ReadableStream;
 
@@ -17,81 +16,37 @@ use futures_util::StreamExt as _;
 use crate::{
     ArtifactTransferError, ArtifactTransferFailure, ArtifactTransferReceipt, CloudClient,
     MAX_ARTIFACT_SINK_CHUNK_BYTES,
-    artifacts::{valid_transfer_artifact_download, valid_transfer_artifact_upload},
-    transfer::{expected_digest, require_fresh_capability},
+    artifacts::valid_transfer_artifact_download,
+    transfer::{UploadTarget, expected_digest, require_fresh_capability, upload_target},
     wasm_transport::{fetch_with_request, timeout_millis},
 };
 
 const TRANSFER_ACCEPT: &str = "application/octet-stream";
 
 impl CloudClient {
-    /// Verifies and uploads an immutable browser [`web_sys::Blob`] without
-    /// buffering the complete artifact in WebAssembly memory.
+    /// Sends the bytes of a file to the storage that `upload` names.
     ///
-    /// The blob stream is first counted and hashed in Rust. Fetch then streams
-    /// the same immutable blob through the exact checksum-bound headers. The
-    /// method makes one object request and exposes no capability URL in errors.
-    pub async fn upload_artifact_from_blob(
+    /// `progress` gets the number of bytes sent so far. Dropping the returned
+    /// future cancels the upload. Storage refuses bytes with another SHA-256
+    /// than the one that was declared.
+    pub async fn upload_artifact(
         &self,
         upload: &ArtifactUpload,
-        source: &web_sys::Blob,
+        bytes: Arc<Vec<u8>>,
+        progress: impl FnMut(u64) + 'static,
     ) -> Result<ArtifactTransferReceipt, ArtifactTransferError> {
-        if !valid_transfer_artifact_upload(
-            upload,
-            self.config.mode,
-            &self.config.object_storage_origin,
-        ) {
-            return Err(transfer_error(ArtifactTransferFailure::InvalidHandoff));
-        }
-        if source.size() != upload.artifact.content_length as f64 {
-            return Err(transfer_error(
-                ArtifactTransferFailure::SourceLengthMismatch,
-            ));
-        }
-        let observed = hash_blob(source, upload.artifact.content_length).await?;
-        let expected = expected_digest(&upload.artifact.content_sha256)?;
-        if observed != expected {
-            return Err(transfer_error(
-                ArtifactTransferFailure::SourceDigestMismatch,
-            ));
-        }
-
-        let Some(expires_at) = upload.upload_expires_at.as_deref() else {
-            return Err(transfer_error(ArtifactTransferFailure::InvalidHandoff));
-        };
-        require_fresh_capability(expires_at)?;
-        let Some(upload_url) = upload.upload_url.as_deref() else {
-            return Err(transfer_error(ArtifactTransferFailure::InvalidHandoff));
-        };
-        let url = Url::parse(upload_url)
-            .map_err(|_| transfer_error(ArtifactTransferFailure::InvalidHandoff))?;
-        let headers = web_sys::Headers::new()
+        let target = upload_target(&self.config, upload, bytes.len())?;
+        let request = BrowserUpload::new(progress)?;
+        request
+            .open(&target, self.config.transfer_timeout)
             .map_err(|_| transfer_error(ArtifactTransferFailure::Request))?;
-        let Some(upload_headers) = upload.upload_headers.as_ref() else {
-            return Err(transfer_error(ArtifactTransferFailure::InvalidHandoff));
-        };
-        for (name, value) in upload_headers {
-            headers
-                .append(name, value)
-                .map_err(|_| transfer_error(ArtifactTransferFailure::InvalidHandoff))?;
-        }
-        let transfer = BrowserTransfer::start(self.config.transfer_timeout)?;
-        let init = hardened_request_init("PUT", &headers);
-        init.set_signal(Some(&transfer.controller.signal()));
-        init.set_body_opt_blob(Some(source));
-        let request = web_sys::Request::new_with_str_and_init(url.as_str(), &init)
-            .map_err(|_| transfer_error(ArtifactTransferFailure::Request))?;
-        let response = transfer.send(&request).await?;
-        if let Err(error) = validate_upload_response(&response, &url, &STANDARD.encode(expected)) {
-            transfer.controller.abort();
-            return Err(error);
-        }
-
-        Ok(ArtifactTransferReceipt::verified(
-            upload.artifact.id,
-            upload.artifact.content_length,
-            upload.artifact.content_sha256.clone(),
-        ))
+        // A copy outside WebAssembly memory, which a browser can refuse to
+        // send when it is shared between threads.
+        let body = js_sys::Uint8Array::from(bytes.as_slice());
+        drop(bytes);
+        request.send(&body).await?;
+        request.validate(&target)?;
+        Ok(target.receipt)
     }
 
     /// Streams a browser artifact download through an asynchronous chunk sink.
@@ -205,6 +160,97 @@ impl CloudClient {
     }
 }
 
+/// An upload through `XMLHttpRequest`, because Fetch does not tell how much of
+/// a body has been sent.
+struct BrowserUpload {
+    request: web_sys::XmlHttpRequest,
+    timed_out: Rc<Cell<bool>>,
+    on_progress: Closure<dyn FnMut(web_sys::ProgressEvent)>,
+    on_timeout: Closure<dyn FnMut()>,
+}
+
+impl BrowserUpload {
+    fn new(mut progress: impl FnMut(u64) + 'static) -> Result<Self, ArtifactTransferError> {
+        let timed_out = Rc::new(Cell::new(false));
+        let timeout_flag = Rc::clone(&timed_out);
+        Ok(Self {
+            request: web_sys::XmlHttpRequest::new()
+                .map_err(|_| transfer_error(ArtifactTransferFailure::Request))?,
+            timed_out,
+            on_progress: Closure::new(move |event: web_sys::ProgressEvent| {
+                progress(event.loaded() as u64);
+            }),
+            on_timeout: Closure::new(move || timeout_flag.set(true)),
+        })
+    }
+
+    fn open(&self, target: &UploadTarget<'_>, timeout: std::time::Duration) -> Result<(), JsValue> {
+        self.request.open("PUT", target.url.as_str())?;
+        self.request.set_timeout(timeout_millis(timeout));
+        for (name, value) in target.headers {
+            self.request.set_request_header(name, value)?;
+        }
+        self.request
+            .upload()?
+            .set_onprogress(Some(self.on_progress.as_ref().unchecked_ref()));
+        self.request
+            .set_ontimeout(Some(self.on_timeout.as_ref().unchecked_ref()));
+        Ok(())
+    }
+
+    async fn send(&self, body: &js_sys::Uint8Array) -> Result<(), ArtifactTransferError> {
+        let finished = js_sys::Promise::new(&mut |resolve, _| {
+            self.request.set_onloadend(Some(&resolve));
+        });
+        self.request
+            .send_with_opt_js_u8_array(Some(body))
+            .map_err(|_| transfer_error(ArtifactTransferFailure::Request))?;
+        JsFuture::from(finished)
+            .await
+            .map_err(|_| transfer_error(ArtifactTransferFailure::Other))?;
+        Ok(())
+    }
+
+    fn validate(&self, target: &UploadTarget<'_>) -> Result<(), ArtifactTransferError> {
+        let status = match self.request.status() {
+            Ok(status) if status != 0 => status,
+            _ if self.timed_out.get() => {
+                return Err(transfer_error(ArtifactTransferFailure::Timeout));
+            }
+            _ => return Err(transfer_error(ArtifactTransferFailure::Request)),
+        };
+        let failure = if !same_url(&self.request.response_url(), &target.url) {
+            ArtifactTransferFailure::RedirectedResponse
+        } else if status != StatusCode::OK.as_u16() {
+            ArtifactTransferFailure::UnexpectedStatus
+        } else if self
+            .request
+            .get_response_header("x-amz-checksum-sha256")
+            .ok()
+            .flatten()
+            .as_ref()
+            != Some(&target.checksum)
+        {
+            ArtifactTransferFailure::UploadAcknowledgementMismatch
+        } else {
+            return Ok(());
+        };
+        Err(ArtifactTransferError::new(failure, Some(status)))
+    }
+}
+
+impl Drop for BrowserUpload {
+    fn drop(&mut self) {
+        self.request.set_onloadend(None);
+        self.request.set_ontimeout(None);
+        if let Ok(upload) = self.request.upload() {
+            upload.set_onprogress(None);
+        }
+        // Does nothing once the request has finished.
+        let _ = self.request.abort();
+    }
+}
+
 struct BrowserTransfer {
     controller: web_sys::AbortController,
     timed_out: Rc<Cell<bool>>,
@@ -258,56 +304,6 @@ fn hardened_request_init(method: &str, headers: &web_sys::Headers) -> web_sys::R
     init.set_redirect(web_sys::RequestRedirect::Error);
     init.set_referrer_policy(web_sys::ReferrerPolicy::NoReferrer);
     init
-}
-
-async fn hash_blob(
-    source: &web_sys::Blob,
-    expected_length: u64,
-) -> Result<[u8; 32], ArtifactTransferError> {
-    let mut stream = ReadableStream::from_raw(source.stream()).into_stream();
-    let mut digest = Sha256::new();
-    let mut observed = 0_u64;
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk
-            .map_err(|_| transfer_error(ArtifactTransferFailure::InvalidSource))?
-            .dyn_into::<js_sys::Uint8Array>()
-            .map_err(|_| transfer_error(ArtifactTransferFailure::InvalidSource))?;
-        let chunk_length =
-            usize::try_from(chunk.length()).expect("WebAssembly Uint8Array length fits usize");
-        observed = checked_received(observed, chunk_length, expected_length)
-            .map_err(|_| transfer_error(ArtifactTransferFailure::SourceLengthMismatch))?;
-        for (start, end) in chunk_segments(chunk.length()) {
-            let segment = chunk.subarray(start, end);
-            let mut bytes = vec![0_u8; usize::try_from(end - start).expect("segment fits usize")];
-            segment.copy_to(&mut bytes);
-            digest.update(&bytes);
-        }
-    }
-    if observed != expected_length {
-        return Err(transfer_error(
-            ArtifactTransferFailure::SourceLengthMismatch,
-        ));
-    }
-    Ok(digest.finalize().into())
-}
-
-fn validate_upload_response(
-    response: &web_sys::Response,
-    requested: &Url,
-    expected_checksum: &str,
-) -> Result<(), ArtifactTransferError> {
-    let status = validate_response_status(response, requested)?;
-    if !exact_header(
-        &response.headers(),
-        "x-amz-checksum-sha256",
-        expected_checksum,
-    ) {
-        return Err(ArtifactTransferError::new(
-            ArtifactTransferFailure::UploadAcknowledgementMismatch,
-            Some(status),
-        ));
-    }
-    Ok(())
 }
 
 fn validate_response_status(
@@ -432,33 +428,6 @@ mod tests {
     use wasm_bindgen_test::wasm_bindgen_test;
 
     use super::*;
-
-    fn blob(bytes: &[u8]) -> web_sys::Blob {
-        let parts = js_sys::Array::new();
-        parts.push(&js_sys::Uint8Array::from(bytes).into());
-        web_sys::Blob::new_with_u8_array_sequence(&parts).expect("test Blob")
-    }
-
-    #[wasm_bindgen_test]
-    async fn blob_hashing_executes_through_the_javascript_stream_boundary() {
-        let bytes = b"rspice-browser-artifact";
-        let observed = hash_blob(
-            &blob(bytes),
-            u64::try_from(bytes.len()).expect("fixture length fits u64"),
-        )
-        .await
-        .expect("hash immutable Blob");
-        let expected: [u8; 32] = Sha256::digest(bytes).into();
-
-        assert_eq!(observed, expected);
-        let mismatch = hash_blob(&blob(bytes), 1)
-            .await
-            .expect_err("declared Blob length must remain authoritative");
-        assert_eq!(
-            mismatch.failure(),
-            ArtifactTransferFailure::SourceLengthMismatch
-        );
-    }
 
     #[wasm_bindgen_test]
     fn browser_request_construction_enforces_the_transfer_policy() {

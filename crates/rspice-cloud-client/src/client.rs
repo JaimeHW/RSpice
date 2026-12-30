@@ -8,14 +8,14 @@ use http::{
 };
 use reqwest::RequestBuilder;
 use rspice_cloud_contract::{
-    API_VERSION, Artifact, ArtifactDownload, ArtifactState, ArtifactUpload, BuildInfo, Circuit,
-    CircuitRevision, CreateArtifactUploadRequest, CreateCircuitRequest,
-    CreateCircuitRevisionRequest, CreateLiveSessionRequest, CreateLiveSessionTicketRequest,
-    CreatePublicationRequest, CreateSimulationRunRequest, CreatedLiveSession, CurrentPrincipal,
-    Entitlements, JoinLiveSessionRequest, JoinedLiveSession, LiveSession, LiveSessionPolicy,
-    LiveSessionTicketProtocol, Page, ProblemDetails, PublicPublication, Publication, SimulationRun,
-    UpdateCircuitRequest, UpdateLiveSessionParticipantRequest, UpdateLiveSessionPolicyRequest,
-    UpdatePublicationRequest, Uuid,
+    API_VERSION, AnswerPublicationRemovalRequest, Artifact, ArtifactDownload, ArtifactState,
+    ArtifactUpload, BuildInfo, Circuit, CircuitRevision, CreateArtifactUploadRequest,
+    CreateCircuitRequest, CreateCircuitRevisionRequest, CreateLiveSessionRequest,
+    CreateLiveSessionTicketRequest, CreatePublicationRequest, CreateSimulationRunRequest,
+    CreatedLiveSession, CurrentPrincipal, Entitlements, JoinLiveSessionRequest, JoinedLiveSession,
+    LiveSession, LiveSessionPolicy, LiveSessionTicketProtocol, Page, ProblemDetails, Publication,
+    SimulationRun, UpdateCircuitRequest, UpdateLiveSessionParticipantRequest,
+    UpdateLiveSessionPolicyRequest, UpdatePublicationRequest, Uuid,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use url::Url;
@@ -40,8 +40,7 @@ use crate::{
     },
     pagination::valid_page_shape,
     publications::{
-        PublicationSlug, publication_api_path, publication_matches_request,
-        valid_public_publication, valid_publication_list,
+        PublicationSlug, Published, published, valid_publication, valid_publication_list,
     },
     simulations::{
         simulation_run_api_path, simulation_run_matches_request, valid_simulation_run,
@@ -889,26 +888,19 @@ impl CloudClient {
             .await
     }
 
-    /// Lists immutable publication management records for one circuit.
-    pub async fn list_circuit_publications(
+    /// Lists the person's open and removed pages, newest first, each with its
+    /// versions. A page of the list can hold fewer items than its limit.
+    pub async fn list_publications(
         &self,
         token: &BearerToken<'_>,
-        circuit_id: Uuid,
         page: PageRequest<'_>,
     ) -> Result<CloudResponse<Page<Publication>>, CloudError> {
-        let circuit_id_path = circuit_id.to_string();
-        let mut url = self.url([
-            "api",
-            API_VERSION,
-            "circuits",
-            circuit_id_path.as_str(),
-            "publications",
-        ])?;
+        let mut url = self.url(["api", API_VERSION, "publications"])?;
         add_page_query(&mut url, page);
         let response: CloudResponse<Page<Publication>> =
             self.get_json(url, Some(token), &[StatusCode::OK]).await?;
         if !valid_page_shape(&response.body, page.limit())
-            || !valid_publication_list(&response.body.items, circuit_id)
+            || !valid_publication_list(&response.body.items, self.config.mode)
         {
             return Err(CloudError::Protocol {
                 failure: ProtocolFailure::InvalidSuccessResponse,
@@ -919,157 +911,140 @@ impl CloudClient {
         Ok(response)
     }
 
-    /// Creates or exactly replays one immutable public publication.
+    /// Publishes uploaded files as a new page or as a new version of one.
     ///
-    /// The caller durably owns the complete disclosure command and
-    /// idempotency key. This method makes one attempt, requires replay
-    /// evidence, and validates the returned non-secret `/c/<slug>` identity
-    /// against the circuit, revision, simulation, and normalized metadata.
-    pub async fn create_circuit_publication_idempotent(
+    /// Make a new key for each version, and keep it until there is an answer.
+    /// When the connection is lost, send the same request with the same key
+    /// again: it tells what the first one did, or does it now.
+    pub async fn publish(
         &self,
         token: &BearerToken<'_>,
         key: &IdempotencyKey<'_>,
-        circuit_id: Uuid,
         request: &CreatePublicationRequest,
-    ) -> Result<CloudResponse<Publication>, CloudError> {
-        let circuit_id_path = circuit_id.to_string();
-        let url = self.url([
-            "api",
-            API_VERSION,
-            "circuits",
-            circuit_id_path.as_str(),
-            "publications",
-        ])?;
+    ) -> Result<CloudResponse<Published>, CloudError> {
+        let url = self.url(["api", API_VERSION, "publications"])?;
         let http_request = self
             .request(Method::POST, url.clone(), Some(token))
             .header(IDEMPOTENCY_KEY, key.value())
             .json(request);
-        let response: CloudResponse<Publication> = self
-            .execute_json(http_request, url, &[StatusCode::CREATED])
+        let CloudResponse {
+            body,
+            status,
+            metadata,
+        } = self
+            .execute_json::<Publication>(http_request, url, &[StatusCode::CREATED])
             .await?;
-        let Some(replayed) = response.metadata.idempotency_replayed() else {
-            return Err(CloudError::Protocol {
-                failure: ProtocolFailure::InvalidMetadata,
-                status: Some(StatusCode::CREATED.as_u16()),
-                metadata: response.metadata,
-            });
+        let protocol = |failure, metadata| CloudError::Protocol {
+            failure,
+            status: Some(status.as_u16()),
+            metadata,
         };
-        if response.metadata.location() != Some(publication_api_path(&response.body.slug).as_str())
-            || !publication_matches_request(&response.body, circuit_id, request, replayed)
-        {
-            return Err(CloudError::Protocol {
-                failure: ProtocolFailure::InvalidSuccessResponse,
-                status: Some(StatusCode::CREATED.as_u16()),
-                metadata: response.metadata,
-            });
+        let Some(replayed) = metadata.idempotency_replayed() else {
+            return Err(protocol(ProtocolFailure::InvalidMetadata, metadata));
+        };
+        match published(
+            body,
+            metadata.location(),
+            replayed,
+            request,
+            self.config.mode,
+        ) {
+            Some(body) => Ok(CloudResponse {
+                body,
+                status,
+                metadata,
+            }),
+            None => Err(protocol(ProtocolFailure::InvalidSuccessResponse, metadata)),
         }
-        Ok(response)
     }
 
-    /// Lists or unlists one live publication. Its address and content stay the
-    /// same.
-    pub async fn update_circuit_publication(
+    /// Gets one of the person's own pages, also after it was taken down.
+    pub async fn get_publication(
         &self,
         token: &BearerToken<'_>,
-        circuit_id: Uuid,
-        publication_id: Uuid,
+        slug: PublicationSlug<'_>,
+    ) -> Result<CloudResponse<Publication>, CloudError> {
+        let url = self.url(["api", API_VERSION, "publications", slug.as_str()])?;
+        let response = self.get_json(url, Some(token), &[StatusCode::OK]).await?;
+        self.require_publication(response, slug)
+    }
+
+    /// Changes who can find a page. Its address and content stay the same.
+    pub async fn update_publication(
+        &self,
+        token: &BearerToken<'_>,
+        slug: PublicationSlug<'_>,
         request: &UpdatePublicationRequest,
     ) -> Result<CloudResponse<Publication>, CloudError> {
-        let circuit_id_path = circuit_id.to_string();
-        let publication_id_path = publication_id.to_string();
-        let url = self.url([
-            "api",
-            API_VERSION,
-            "circuits",
-            circuit_id_path.as_str(),
-            "publications",
-            publication_id_path.as_str(),
-        ])?;
-        let response: CloudResponse<Publication> = self
+        let url = self.url(["api", API_VERSION, "publications", slug.as_str()])?;
+        let response = self
             .mutation_json(Method::PATCH, url, token, request, &[StatusCode::OK])
             .await?;
-        if response.body.id != publication_id
-            || response.body.visibility != request.visibility
-            || response.body.unpublished_at.is_some()
-            || !valid_publication_list(std::slice::from_ref(&response.body), circuit_id)
-        {
-            return Err(CloudError::Protocol {
-                failure: ProtocolFailure::InvalidSuccessResponse,
-                status: Some(StatusCode::OK.as_u16()),
-                metadata: response.metadata,
-            });
-        }
-        Ok(response)
+        self.require_publication(response, slug)
     }
 
-    /// Soft-unpublishes one immutable publication without recycling its slug.
-    ///
-    /// The server operation is idempotent, but the client makes one network
-    /// attempt and leaves ambiguous-result reconciliation to the caller.
-    pub async fn unpublish_circuit_publication(
+    /// Takes a page and all its versions down for good. Repeating it is safe.
+    pub async fn unpublish(
         &self,
         token: &BearerToken<'_>,
-        circuit_id: Uuid,
-        publication_id: Uuid,
+        slug: PublicationSlug<'_>,
     ) -> Result<CloudResponse<()>, CloudError> {
-        let circuit_id_path = circuit_id.to_string();
-        let publication_id_path = publication_id.to_string();
+        let url = self.url(["api", API_VERSION, "publications", slug.as_str()])?;
+        let request = self.request(Method::DELETE, url.clone(), Some(token));
+        self.execute_empty(request, url, &[StatusCode::NO_CONTENT])
+            .await
+    }
+
+    /// Removes one version for good. Repeating it is safe.
+    pub async fn remove_publication_version(
+        &self,
+        token: &BearerToken<'_>,
+        slug: PublicationSlug<'_>,
+        version: u32,
+    ) -> Result<CloudResponse<()>, CloudError> {
+        let version = version.to_string();
         let url = self.url([
             "api",
             API_VERSION,
-            "circuits",
-            circuit_id_path.as_str(),
             "publications",
-            publication_id_path.as_str(),
+            slug.as_str(),
+            "versions",
+            version.as_str(),
         ])?;
         let request = self.request(Method::DELETE, url.clone(), Some(token));
         self.execute_empty(request, url, &[StatusCode::NO_CONTENT])
             .await
     }
 
-    /// Resolves one active immutable publication without authentication.
-    pub async fn resolve_publication(
+    /// Answers the removal of a page by RSpice.
+    pub async fn answer_publication_removal(
         &self,
+        token: &BearerToken<'_>,
         slug: PublicationSlug<'_>,
-    ) -> Result<CloudResponse<PublicPublication>, CloudError> {
-        let url = self.url(["api", API_VERSION, "publications", slug.value()])?;
-        let response: CloudResponse<PublicPublication> =
-            self.get_json(url, None, &[StatusCode::OK]).await?;
-        if !valid_public_publication(&response.body, slug) {
+        request: &AnswerPublicationRemovalRequest,
+    ) -> Result<CloudResponse<Publication>, CloudError> {
+        let url = self.url(["api", API_VERSION, "publications", slug.as_str(), "answer"])?;
+        let response = self
+            .mutation_json(Method::POST, url, token, request, &[StatusCode::OK])
+            .await?;
+        self.require_publication(response, slug)
+    }
+
+    fn require_publication(
+        &self,
+        response: CloudResponse<Publication>,
+        slug: PublicationSlug<'_>,
+    ) -> Result<CloudResponse<Publication>, CloudError> {
+        if response.body.slug != slug.as_str()
+            || !valid_publication(&response.body, self.config.mode)
+        {
             return Err(CloudError::Protocol {
                 failure: ProtocolFailure::InvalidSuccessResponse,
-                status: Some(StatusCode::OK.as_u16()),
+                status: Some(response.status.as_u16()),
                 metadata: response.metadata,
             });
         }
         Ok(response)
-    }
-
-    /// Issues a short-lived download for one explicitly published artifact.
-    pub async fn download_publication_artifact(
-        &self,
-        slug: PublicationSlug<'_>,
-        artifact_id: Uuid,
-    ) -> Result<CloudResponse<ArtifactDownload>, CloudError> {
-        let artifact_id_path = artifact_id.to_string();
-        let url = self.url([
-            "api",
-            API_VERSION,
-            "publications",
-            slug.value(),
-            "artifacts",
-            artifact_id_path.as_str(),
-            "download",
-        ])?;
-        let response: CloudResponse<ArtifactDownload> =
-            self.get_json(url, None, &[StatusCode::OK]).await?;
-        require_artifact_download(
-            response,
-            artifact_id,
-            self.config.mode,
-            &self.config.object_storage_origin,
-            StatusCode::OK,
-        )
     }
 
     async fn get_json<T: DeserializeOwned>(

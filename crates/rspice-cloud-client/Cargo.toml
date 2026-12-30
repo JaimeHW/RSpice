@@ -1,4 +1,4 @@
-# VENDORED from JaimeHW/RSpice-Cloud@5b3d61eeedb3719042e096b53caae281ae1598cc — do not edit.
+# VENDORED from JaimeHW/RSpice-Cloud@17fd3245d51edddc9b6ecc5ba1f7053fd0b8e65c — do not edit.
 # Re-sync with: python tools/cloud/sync_vendored_client.py --source <checkout>
 # The client's native dev-dependency section is stripped: its integration
 # tests stay in RSpice-Cloud, where they run against the real API handlers.
@@ -31,7 +31,6 @@ getrandom.workspace = true
 # JavaScript symbols.
 reqwest = { workspace = true, features = ["stream", "system-proxy"] }
 tokio.workspace = true
-tokio-util.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 gloo-timers.workspace = true

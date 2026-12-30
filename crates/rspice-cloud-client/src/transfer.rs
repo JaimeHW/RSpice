@@ -1,9 +1,13 @@
-use std::{error::Error, fmt};
+use std::{collections::BTreeMap, error::Error, fmt};
 
-use rspice_cloud_contract::Uuid;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use rspice_cloud_contract::{ArtifactUpload, Uuid};
 use time::{Duration, OffsetDateTime};
+use url::Url;
 
 use crate::{
+    ClientConfig,
+    artifacts::valid_transfer_artifact_upload,
     clock::current_time_utc,
     validation::{decode_lower_hex_sha256, parse_timestamp_text},
 };
@@ -20,12 +24,8 @@ pub enum ArtifactTransferFailure {
     InvalidHandoff,
     /// The capability expired or was too close to expiry to start safely.
     CapabilityExpired,
-    /// A native upload source was not a regular file.
-    InvalidSource,
     /// Upload source bytes did not have the declared exact length.
     SourceLengthMismatch,
-    /// Upload source bytes did not have the declared SHA-256.
-    SourceDigestMismatch,
     /// A native download destination already existed.
     DestinationExists,
     /// Local file-system access failed.
@@ -145,6 +145,45 @@ impl ArtifactTransferReceipt {
     pub fn content_sha256(&self) -> &str {
         &self.content_sha256
     }
+}
+
+/// Everything an upload needs from its handoff.
+pub(crate) struct UploadTarget<'a> {
+    pub(crate) url: Url,
+    pub(crate) headers: &'a BTreeMap<String, String>,
+    /// How storage writes the SHA-256 when it confirms the upload.
+    pub(crate) checksum: String,
+    pub(crate) receipt: ArtifactTransferReceipt,
+}
+
+pub(crate) fn upload_target<'a>(
+    config: &ClientConfig,
+    upload: &'a ArtifactUpload,
+    length: usize,
+) -> Result<UploadTarget<'a>, ArtifactTransferError> {
+    let invalid = || ArtifactTransferError::new(ArtifactTransferFailure::InvalidHandoff, None);
+    if !valid_transfer_artifact_upload(upload, config.mode, &config.object_storage_origin) {
+        return Err(invalid());
+    }
+    let artifact = &upload.artifact;
+    if length as u64 != artifact.content_length {
+        return Err(ArtifactTransferError::new(
+            ArtifactTransferFailure::SourceLengthMismatch,
+            None,
+        ));
+    }
+    require_fresh_capability(upload.upload_expires_at.as_deref().ok_or_else(invalid)?)?;
+    Ok(UploadTarget {
+        url: Url::parse(upload.upload_url.as_deref().ok_or_else(invalid)?)
+            .map_err(|_| invalid())?,
+        headers: upload.upload_headers.as_ref().ok_or_else(invalid)?,
+        checksum: STANDARD.encode(expected_digest(&artifact.content_sha256)?),
+        receipt: ArtifactTransferReceipt::verified(
+            artifact.id,
+            artifact.content_length,
+            artifact.content_sha256.clone(),
+        ),
+    })
 }
 
 pub(crate) fn expected_digest(value: &str) -> Result<[u8; 32], ArtifactTransferError> {

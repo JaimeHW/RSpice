@@ -1,6 +1,5 @@
-use std::{future::Future, io::ErrorKind, path::Path};
+use std::{convert::Infallible, future::Future, io::ErrorKind, path::Path, sync::Arc};
 
-use base64::{Engine as _, engine::general_purpose::STANDARD};
 use http::{
     HeaderMap, HeaderName, HeaderValue, Method, StatusCode,
     header::{
@@ -12,106 +11,62 @@ use rspice_cloud_contract::{ArtifactDownload, ArtifactUpload};
 use sha2::{Digest as _, Sha256};
 use tokio::{
     fs::{self, File, OpenOptions},
-    io::{AsyncReadExt as _, AsyncSeekExt as _, AsyncWriteExt as _, SeekFrom},
+    io::AsyncWriteExt as _,
 };
-use tokio_util::io::ReaderStream;
 use url::Url;
 
 use crate::{
     ArtifactTransferError, ArtifactTransferFailure, ArtifactTransferReceipt, CloudClient,
     MAX_ARTIFACT_SINK_CHUNK_BYTES,
-    artifacts::{valid_transfer_artifact_download, valid_transfer_artifact_upload},
-    transfer::{expected_digest, require_fresh_capability},
+    artifacts::valid_transfer_artifact_download,
+    transfer::{expected_digest, require_fresh_capability, upload_target},
 };
 
 const TRANSFER_ACCEPT: &str = "application/octet-stream";
+const UPLOAD_CHUNK_BYTES: usize = 64 * 1024;
 
 impl CloudClient {
-    /// Verifies and streams one regular local file through a checksum-bound
-    /// direct-upload capability without buffering the complete artifact.
+    /// Sends the bytes of a file to the storage that `upload` names.
     ///
-    /// The source is read once to prove its exact length and SHA-256, rewound,
-    /// and then streamed through the returned signed headers. The method makes
-    /// one network attempt and never logs or returns the capability URL.
-    pub async fn upload_artifact_from_path(
+    /// `progress` gets the number of bytes sent so far. Dropping the returned
+    /// future cancels the upload. Storage refuses bytes with another SHA-256
+    /// than the one that was declared.
+    pub async fn upload_artifact(
         &self,
         upload: &ArtifactUpload,
-        source: impl AsRef<Path>,
+        bytes: Arc<Vec<u8>>,
+        mut progress: impl FnMut(u64) + Send + 'static,
     ) -> Result<ArtifactTransferReceipt, ArtifactTransferError> {
-        if !valid_transfer_artifact_upload(
-            upload,
-            self.config.mode,
-            &self.config.object_storage_origin,
-        ) {
-            return Err(transfer_error(ArtifactTransferFailure::InvalidHandoff));
+        let target = upload_target(&self.config, upload, bytes.len())?;
+        let mut headers = HeaderMap::new();
+        for (name, value) in target.headers {
+            let name = HeaderName::from_bytes(name.as_bytes())
+                .map_err(|_| transfer_error(ArtifactTransferFailure::InvalidHandoff))?;
+            let value = HeaderValue::from_str(value)
+                .map_err(|_| transfer_error(ArtifactTransferFailure::InvalidHandoff))?;
+            headers.insert(name, value);
         }
-        let source = source.as_ref();
-        let source_type = fs::symlink_metadata(source)
-            .await
-            .map_err(|_| transfer_error(ArtifactTransferFailure::FileSystem))?
-            .file_type();
-        if !source_type.is_file() || source_type.is_symlink() {
-            return Err(transfer_error(ArtifactTransferFailure::InvalidSource));
-        }
-
-        let mut file = File::open(source)
-            .await
-            .map_err(|_| transfer_error(ArtifactTransferFailure::FileSystem))?;
-        let metadata = file
-            .metadata()
-            .await
-            .map_err(|_| transfer_error(ArtifactTransferFailure::FileSystem))?;
-        if !metadata.is_file() {
-            return Err(transfer_error(ArtifactTransferFailure::InvalidSource));
-        }
-        if metadata.len() != upload.artifact.content_length {
-            return Err(transfer_error(
-                ArtifactTransferFailure::SourceLengthMismatch,
-            ));
-        }
-
-        let observed_digest = hash_file(&mut file, upload.artifact.content_length).await?;
-        let expected = expected_digest(&upload.artifact.content_sha256)?;
-        if observed_digest != expected {
-            return Err(transfer_error(
-                ArtifactTransferFailure::SourceDigestMismatch,
-            ));
-        }
-        file.seek(SeekFrom::Start(0))
-            .await
-            .map_err(|_| transfer_error(ArtifactTransferFailure::FileSystem))?;
-
-        let Some(expires_at) = upload.upload_expires_at.as_deref() else {
-            return Err(transfer_error(ArtifactTransferFailure::InvalidHandoff));
-        };
-        require_fresh_capability(expires_at)?;
-        let Some(upload_url) = upload.upload_url.as_deref() else {
-            return Err(transfer_error(ArtifactTransferFailure::InvalidHandoff));
-        };
-        let url = Url::parse(upload_url)
-            .map_err(|_| transfer_error(ArtifactTransferFailure::InvalidHandoff))?;
-        let mut headers = upload_headers(upload)?;
-        headers.insert(
-            CONTENT_LENGTH,
-            HeaderValue::from_str(&upload.artifact.content_length.to_string())
-                .map_err(|_| transfer_error(ArtifactTransferFailure::InvalidHandoff))?,
-        );
+        headers.insert(CONTENT_LENGTH, HeaderValue::from(bytes.len()));
+        let chunks = (0..bytes.len())
+            .step_by(UPLOAD_CHUNK_BYTES)
+            .map(move |start| {
+                let end = (start + UPLOAD_CHUNK_BYTES).min(bytes.len());
+                progress(end as u64);
+                Ok::<_, Infallible>(bytes[start..end].to_vec())
+            });
         let response = self
             .http
-            .request(Method::PUT, url.clone())
+            .request(Method::PUT, target.url.clone())
             .headers(headers)
             .timeout(self.config.transfer_timeout)
-            .body(reqwest::Body::wrap_stream(ReaderStream::new(file)))
+            .body(reqwest::Body::wrap_stream(futures_util::stream::iter(
+                chunks,
+            )))
             .send()
             .await
             .map_err(map_transport)?;
-        validate_upload_response(&response, &url, &STANDARD.encode(expected))?;
-
-        Ok(ArtifactTransferReceipt::verified(
-            upload.artifact.id,
-            upload.artifact.content_length,
-            upload.artifact.content_sha256.clone(),
-        ))
+        validate_upload_response(&response, &target.url, &target.checksum)?;
+        Ok(target.receipt)
     }
 
     /// Streams and verifies a direct artifact download into a new local file.
@@ -235,48 +190,6 @@ impl CloudClient {
         validate_download_response(&response, &url, download.content_length)?;
         Ok(response)
     }
-}
-
-async fn hash_file(
-    file: &mut File,
-    expected_length: u64,
-) -> Result<[u8; 32], ArtifactTransferError> {
-    let mut digest = Sha256::new();
-    let mut observed = 0_u64;
-    let mut buffer = [0_u8; 64 * 1024];
-    loop {
-        let count = file
-            .read(&mut buffer)
-            .await
-            .map_err(|_| transfer_error(ArtifactTransferFailure::FileSystem))?;
-        if count == 0 {
-            break;
-        }
-        observed = checked_received(observed, count, expected_length)
-            .map_err(|_| transfer_error(ArtifactTransferFailure::SourceLengthMismatch))?;
-        digest.update(&buffer[..count]);
-    }
-    if observed != expected_length {
-        return Err(transfer_error(
-            ArtifactTransferFailure::SourceLengthMismatch,
-        ));
-    }
-    Ok(digest.finalize().into())
-}
-
-fn upload_headers(upload: &ArtifactUpload) -> Result<HeaderMap, ArtifactTransferError> {
-    let mut headers = HeaderMap::new();
-    let Some(upload_headers) = upload.upload_headers.as_ref() else {
-        return Err(transfer_error(ArtifactTransferFailure::InvalidHandoff));
-    };
-    for (name, value) in upload_headers {
-        let name = HeaderName::from_bytes(name.as_bytes())
-            .map_err(|_| transfer_error(ArtifactTransferFailure::InvalidHandoff))?;
-        let value = HeaderValue::from_str(value)
-            .map_err(|_| transfer_error(ArtifactTransferFailure::InvalidHandoff))?;
-        headers.insert(name, value);
-    }
-    Ok(headers)
 }
 
 fn validate_upload_response(

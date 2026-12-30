@@ -95,7 +95,12 @@ impl Default for BuildInfo {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+/// What every problem type begins with.
+pub const PROBLEM_TYPE_BASE: &str = "https://rspice.app/problems/";
+
+/// RFC 9457 problem details. `title` and `detail` are plain English that an
+/// app may show.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ProblemDetails {
     #[serde(rename = "type")]
     pub kind: String,
@@ -103,6 +108,90 @@ pub struct ProblemDetails {
     pub status: u16,
     pub detail: String,
     pub instance: String,
+    /// With [`ProblemCode::NewerVersion`]: the newest version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub newer_version: Option<NewerVersion>,
+    /// With [`ProblemCode::PageTooLarge`] and [`ProblemCode::AccountFull`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage: Option<StorageUse>,
+}
+
+impl ProblemDetails {
+    /// The problem, when it is one that an app answers in a way of its own.
+    #[must_use]
+    pub fn code(&self) -> Option<ProblemCode> {
+        ProblemCode::from_name(self.kind.strip_prefix(PROBLEM_TYPE_BASE)?)
+    }
+}
+
+/// The problems of publishing that an app answers in a way of its own.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProblemCode {
+    /// 409: someone published a newer version in the meantime.
+    NewerVersion,
+    /// 403: the person's plan does not include publishing.
+    PlanWithoutPublishing,
+    /// 413: the page is larger than a page can be.
+    PageTooLarge,
+    /// 422: the page breaks a rule. `detail` says which one.
+    PageNotValid,
+    /// 409: an uploaded file is missing, unfinished, expired or used already.
+    /// Upload the page again.
+    UploadNotUsable,
+    /// 429: 100 versions in the last 24 hours. `Retry-After` says when the
+    /// next one is possible.
+    TooManyVersions,
+    /// 409: the only open version. Unpublish the page instead.
+    LastVersion,
+    /// 413: the account has no room for the file.
+    AccountFull,
+}
+
+impl ProblemCode {
+    const ALL: [Self; 8] = [
+        Self::NewerVersion,
+        Self::PlanWithoutPublishing,
+        Self::PageTooLarge,
+        Self::PageNotValid,
+        Self::UploadNotUsable,
+        Self::TooManyVersions,
+        Self::LastVersion,
+        Self::AccountFull,
+    ];
+
+    /// The last part of the problem's type.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::NewerVersion => "newer-version",
+            Self::PlanWithoutPublishing => "plan-without-publishing",
+            Self::PageTooLarge => "page-too-large",
+            Self::PageNotValid => "page-not-valid",
+            Self::UploadNotUsable => "upload-not-usable",
+            Self::TooManyVersions => "too-many-versions",
+            Self::LastVersion => "last-version",
+            Self::AccountFull => "account-full",
+        }
+    }
+
+    fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|code| code.name() == name)
+    }
+}
+
+/// The version that another computer published in the meantime.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct NewerVersion {
+    pub number: u32,
+    pub published_at: String,
+}
+
+/// How much is used and how much is allowed.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct StorageUse {
+    /// The size of the page, or what the account's files take now.
+    pub used_bytes: u64,
+    pub limit_bytes: u64,
 }
 
 #[derive(Clone, Deserialize, PartialEq, Serialize)]
@@ -333,8 +422,8 @@ pub enum ArtifactKind {
     ModelLibrary,
     /// Result generated only by a lease-owning simulation worker.
     SimulationResult,
-    /// Sealed publication-snapshot document rendered into a public page.
-    PublicationSnapshot,
+    /// The description or a part of a published page.
+    PublicationFile,
 }
 
 impl ArtifactKind {
@@ -345,7 +434,7 @@ impl ArtifactKind {
             Self::CircuitAttachment => "circuit_attachment",
             Self::ModelLibrary => "model_library",
             Self::SimulationResult => "simulation_result",
-            Self::PublicationSnapshot => "publication_snapshot",
+            Self::PublicationFile => "publication_file",
         }
     }
 
@@ -356,7 +445,7 @@ impl ArtifactKind {
             b"circuit_attachment" => Some(Self::CircuitAttachment),
             b"model_library" => Some(Self::ModelLibrary),
             b"simulation_result" => Some(Self::SimulationResult),
-            b"publication_snapshot" => Some(Self::PublicationSnapshot),
+            b"publication_file" => Some(Self::PublicationFile),
             _ => None,
         }
     }
@@ -373,8 +462,8 @@ pub enum ClientUploadArtifactKind {
     CircuitAttachment,
     /// Reusable device-model or process-model library.
     ModelLibrary,
-    /// Sealed publication-snapshot document rendered into a public page.
-    PublicationSnapshot,
+    /// The description or a part of a published page.
+    PublicationFile,
 }
 
 impl From<ClientUploadArtifactKind> for ArtifactKind {
@@ -382,7 +471,7 @@ impl From<ClientUploadArtifactKind> for ArtifactKind {
         match value {
             ClientUploadArtifactKind::CircuitAttachment => Self::CircuitAttachment,
             ClientUploadArtifactKind::ModelLibrary => Self::ModelLibrary,
-            ClientUploadArtifactKind::PublicationSnapshot => Self::PublicationSnapshot,
+            ClientUploadArtifactKind::PublicationFile => Self::PublicationFile,
         }
     }
 }
@@ -488,129 +577,137 @@ pub struct SimulationRun {
     pub updated_at: String,
 }
 
-/// Creates one immutable public circuit and optional simulation snapshot.
-#[derive(Clone, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct CreatePublicationRequest {
-    /// Verified `publication_snapshot` artifact the public page renders from.
-    pub snapshot_artifact_id: Uuid,
-    /// Omit to pin the circuit's sealed head at first acceptance.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub revision_id: Option<Uuid>,
-    /// Optional succeeded simulation for the selected revision.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub simulation_run_id: Option<Uuid>,
-    /// Omit to snapshot the circuit title.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub title: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-    /// Omit for an unlisted page: reachable by its address, kept out of search
-    /// engines.
-    #[serde(default)]
-    pub visibility: PublicationVisibility,
-    /// Revision inputs explicitly authorized for unauthenticated download.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub input_artifact_ids: Vec<Uuid>,
+/// Characters of [`CreatePublicationRequest::what_changed`].
+pub const MAX_WHAT_CHANGED: usize = 200;
+/// Characters of [`AnswerPublicationRemovalRequest::text`].
+pub const MAX_REMOVAL_ANSWER: usize = 4_000;
+
+/// Characters of a page's address.
+pub const PUBLICATION_SLUG_LENGTH: usize = 12;
+/// The letters and digits of a page's address, without the ones that are
+/// easily taken for another.
+pub const PUBLICATION_SLUG_LETTERS: &[u8] = b"23456789abcdefghjkmnpqrstuvwxyz";
+
+/// Whether this can be the part of a page's address after the host.
+#[must_use]
+pub fn is_publication_slug(value: &str) -> bool {
+    value.len() == PUBLICATION_SLUG_LENGTH
+        && value
+            .bytes()
+            .all(|byte| PUBLICATION_SLUG_LETTERS.contains(&byte))
 }
 
-/// Lists or unlists a published page without changing its address or content.
+/// Makes the address of a new page from a random (version 4) UUID.
+///
+/// Nobody can guess the address of an unlisted page, so it has to be random.
+#[must_use]
+pub fn new_publication_slug(random: Uuid) -> String {
+    let count = PUBLICATION_SLUG_LETTERS.len() as u128;
+    let mut rest = random.as_u128();
+    (0..PUBLICATION_SLUG_LENGTH)
+        .map(|_| {
+            let letter = PUBLICATION_SLUG_LETTERS[(rest % count) as usize];
+            rest /= count;
+            char::from(letter)
+        })
+        .collect()
+}
+
+/// Publishes a page, or a new version of one.
+///
+/// RSpice uploads the description and the parts first, each as a
+/// [`ClientUploadArtifactKind::PublicationFile`]. A file belongs to one
+/// version only.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreatePublicationRequest {
+    /// The address of the page. RSpice makes the one of a new page with
+    /// [`new_publication_slug`], so that the files of the page can name it.
+    pub slug: String,
+    /// The newest version the author has seen, or nothing for a new page. When
+    /// a newer one is open, the server answers [`ProblemCode::NewerVersion`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_version: Option<u32>,
+    pub visibility: PublicationVisibility,
+    /// What is new in this version, in the author's words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub what_changed: Option<String>,
+    /// The uploaded description of the page.
+    pub description: Uuid,
+    /// The uploaded parts, in the order in which the description lists them.
+    pub parts: Vec<Uuid>,
+}
+
+/// Changes who can find a page.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct UpdatePublicationRequest {
     pub visibility: PublicationVisibility,
 }
 
-/// Lifecycle of one publication's rendered public page.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PublicationPageStatus {
-    /// The render task is queued or running; the page URL shows a placeholder.
-    Preparing,
-    /// The immutable page bundle is rendered and served at the page URL.
-    Live,
-    /// Rendering dead-lettered; the page URL answers not-found until an
-    /// operator requeues the render.
-    Failed,
+/// The author's answer to the removal of a page by RSpice.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnswerPublicationRemovalRequest {
+    pub text: String,
 }
 
-/// Authenticated management projection for one immutable publication.
-#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+/// A published page, as its author sees it.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Publication {
-    pub id: Uuid,
+    /// Twelve letters and digits. They are never used for another page.
     pub slug: String,
-    pub url_path: String,
-    pub circuit_id: Uuid,
-    pub revision_id: Uuid,
-    pub simulation_run_id: Option<Uuid>,
-    pub snapshot_artifact_id: Uuid,
-    pub input_artifact_ids: Vec<Uuid>,
-    pub title: String,
-    pub description: Option<String>,
+    /// The full address of the newest version. `/v2` after it is version 2.
+    pub url: String,
     pub visibility: PublicationVisibility,
-    pub page_status: PublicationPageStatus,
-    pub published_at: String,
-    pub sealed_at: String,
-    pub unpublished_at: Option<String>,
-}
-
-/// Immutable succeeded-simulation snapshot disclosed by a publication.
-#[derive(Clone, Deserialize, PartialEq, Serialize)]
-pub struct PublishedSimulation {
-    pub id: Uuid,
-    pub request_digest_version: i16,
-    pub request_sha256: String,
-    pub execution_manifest: Value,
-    pub result_manifest: Value,
-    pub artifact_ids: Vec<Uuid>,
-}
-
-/// Provenance category for one downloadable publication artifact.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PublicationArtifactCategory {
-    Input,
-    Result,
-}
-
-/// Immutable integrity metadata for a publicly downloadable artifact.
-#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
-pub struct PublishedArtifact {
-    pub id: Uuid,
-    pub category: PublicationArtifactCategory,
-    pub kind: ArtifactKind,
-    pub file_name: Option<String>,
-    pub content_type: String,
-    pub size_bytes: u64,
-    pub sha256: String,
-}
-
-/// Unauthenticated immutable circuit, simulation, and artifact publication.
-#[derive(Clone, Deserialize, PartialEq, Serialize)]
-pub struct PublicPublication {
-    pub id: Uuid,
-    pub slug: String,
-    pub url_path: String,
-    pub title: String,
-    pub description: Option<String>,
-    pub circuit_id: Uuid,
-    pub revision: PublishedRevision,
-    pub simulation: Option<PublishedSimulation>,
-    pub downloadable_artifacts: Vec<PublishedArtifact>,
-    pub published_at: String,
-    pub sealed_at: String,
-}
-
-/// Immutable revision projection disclosed by a publication.
-#[derive(Clone, Deserialize, PartialEq, Serialize)]
-pub struct PublishedRevision {
-    pub id: Uuid,
-    pub schema_version: i32,
-    pub content_digest_version: i16,
-    pub document: Value,
-    pub artifact_ids: Vec<Uuid>,
-    pub content_sha256: String,
     pub created_at: String,
+    /// When the author took the page down. It cannot come back.
+    pub unpublished_at: Option<String>,
+    /// Set while RSpice keeps the page down.
+    pub removal: Option<PublicationRemoval>,
+    /// Every version, newest first, removed ones included.
+    pub versions: Vec<PublicationVersion>,
+}
+
+impl Publication {
+    /// Whether people can open the page.
+    #[must_use]
+    pub const fn is_open(&self) -> bool {
+        self.unpublished_at.is_none() && self.removal.is_none()
+    }
+
+    /// The version that the address without a number shows.
+    #[must_use]
+    pub fn newest_open_version(&self) -> Option<&PublicationVersion> {
+        self.versions
+            .iter()
+            .find(|version| version.removed_at.is_none())
+    }
+}
+
+/// Why RSpice took a page down, and whether the author answered.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct PublicationRemoval {
+    pub removed_at: String,
+    /// It continues the sentence "RSpice removed this page, because ...".
+    pub reason: String,
+    pub answered_at: Option<String>,
+}
+
+/// One version of a published page.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct PublicationVersion {
+    /// 1 for the first version, and one more for each after it.
+    pub number: u32,
+    pub title: String,
+    pub author: String,
+    pub summary: Option<String>,
+    pub what_changed: Option<String>,
+    /// Stored bytes of the description and the parts.
+    pub size_bytes: u64,
+    pub published_at: String,
+    /// When the author removed this version. Its number is not used again.
+    pub removed_at: Option<String>,
 }
 
 /// Short-lived, self-verifying object-storage download handoff.
@@ -639,6 +736,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn new_page_addresses_are_valid_and_differ() {
+        let slugs = (0..1000_u128)
+            .map(|number| new_publication_slug(Uuid::from_u128(number)))
+            .chain([new_publication_slug(Uuid::max())])
+            .collect::<std::collections::HashSet<_>>();
+        assert_eq!(slugs.len(), 1001);
+        assert!(slugs.iter().all(|slug| is_publication_slug(slug)));
+    }
+
+    #[test]
     fn problem_details_uses_the_rfc_type_field() {
         let problem = ProblemDetails {
             kind: "https://rspice.app/problems/conflict".to_owned(),
@@ -646,10 +753,25 @@ mod tests {
             status: 409,
             detail: "The request conflicts with durable state.".to_owned(),
             instance: "/api/v1/circuits".to_owned(),
+            ..ProblemDetails::default()
         };
+        assert_eq!(problem.code(), None);
         let value = serde_json::to_value(problem).expect("serialize problem");
         assert_eq!(value["type"], "https://rspice.app/problems/conflict");
         assert!(value.get("kind").is_none());
+        assert!(value.get("storage").is_none());
+
+        let full = serde_json::from_value::<ProblemDetails>(json!({
+            "type": "https://rspice.app/problems/account-full",
+            "title": "Your account is full",
+            "status": 413,
+            "detail": "",
+            "instance": "/api/v1/artifacts",
+            "storage": {"used_bytes": 20, "limit_bytes": 20}
+        }))
+        .expect("problem with an extension member");
+        assert_eq!(full.code(), Some(ProblemCode::AccountFull));
+        assert_eq!(full.storage.map(|storage| storage.limit_bytes), Some(20));
     }
 
     #[test]
@@ -687,36 +809,27 @@ mod tests {
             json!({"analysis": {"kind": "operating_point"}})
         );
 
-        let unknown_publication = serde_json::from_value::<CreatePublicationRequest>(json!({
-            "revision_id": Uuid::from_u128(10),
-            "unexpected": true
-        }));
-        assert!(unknown_publication.is_err());
+        let publish = CreatePublicationRequest {
+            slug: "k7q2m9xdab3c".to_owned(),
+            after_version: None,
+            visibility: PublicationVisibility::Unlisted,
+            what_changed: None,
+            description: Uuid::from_u128(11),
+            parts: vec![Uuid::from_u128(12)],
+        };
+        let mut publish = serde_json::to_value(publish).expect("serialize publication command");
         assert_eq!(
-            serde_json::to_value(CreatePublicationRequest {
-                snapshot_artifact_id: Uuid::from_u128(11),
-                revision_id: None,
-                simulation_run_id: None,
-                title: None,
-                description: None,
-                visibility: PublicationVisibility::Unlisted,
-                input_artifact_ids: Vec::new(),
-            })
-            .expect("serialize publication command"),
+            publish,
             json!({
-                "snapshot_artifact_id": Uuid::from_u128(11),
-                "visibility": "unlisted"
+                "slug": "k7q2m9xdab3c",
+                "visibility": "unlisted",
+                "description": Uuid::from_u128(11),
+                "parts": [Uuid::from_u128(12)]
             })
         );
+        publish["unexpected"] = json!(true);
+        assert!(serde_json::from_value::<CreatePublicationRequest>(publish).is_err());
 
-        assert_eq!(
-            serde_json::from_value::<CreatePublicationRequest>(json!({
-                "snapshot_artifact_id": Uuid::from_u128(11),
-            }))
-            .expect("a publication without a visibility")
-            .visibility,
-            PublicationVisibility::Unlisted
-        );
         let unknown_visibility = serde_json::from_value::<UpdatePublicationRequest>(json!({
             "visibility": "private"
         }));
@@ -869,53 +982,45 @@ mod tests {
         assert_eq!(simulation.status, SimulationRunStatus::Succeeded);
 
         let publication = serde_json::from_value::<Publication>(json!({
-            "id": Uuid::from_u128(16),
-            "slug": "23456789abcdefghjkmn",
-            "url_path": "/c/23456789abcdefghjkmn",
-            "circuit_id": Uuid::from_u128(8),
-            "revision_id": Uuid::from_u128(10),
-            "simulation_run_id": Uuid::from_u128(14),
-            "snapshot_artifact_id": Uuid::from_u128(17),
-            "input_artifact_ids": [],
-            "title": "Precision amplifier",
-            "description": "Verified response",
+            "slug": "k7q2m9xdab3c",
+            "url": "https://share.rspice.test/k7q2m9xdab3c",
             "visibility": "public",
-            "page_status": "live",
-            "published_at": "2026-07-19T00:00:00Z",
-            "sealed_at": "2026-07-19T00:00:01Z",
+            "created_at": "2026-07-19T00:00:00Z",
             "unpublished_at": null,
-            "future_moderation_state": "clear",
+            "removal": null,
+            "versions": [
+                {
+                    "number": 2,
+                    "title": "Precision amplifier",
+                    "author": "Ada Moreau",
+                    "summary": null,
+                    "what_changed": "A faster op-amp",
+                    "size_bytes": 128,
+                    "published_at": "2026-07-20T00:00:00Z",
+                    "removed_at": "2026-07-21T00:00:00Z",
+                    "future_version_field": 1,
+                },
+                {
+                    "number": 1,
+                    "title": "Precision amplifier",
+                    "author": "Ada Moreau",
+                    "summary": null,
+                    "what_changed": null,
+                    "size_bytes": 128,
+                    "published_at": "2026-07-19T00:00:00Z",
+                    "removed_at": null,
+                },
+            ],
+            "future_page_field": "clear",
         }))
-        .expect("additive publication management fields remain compatible");
-        assert_eq!(publication.id, Uuid::from_u128(16));
-        assert_eq!(publication.page_status, PublicationPageStatus::Live);
-        assert_eq!(publication.visibility, PublicationVisibility::Public);
-
-        let public_publication = serde_json::from_value::<PublicPublication>(json!({
-            "id": Uuid::from_u128(16),
-            "slug": "23456789abcdefghjkmn",
-            "url_path": "/c/23456789abcdefghjkmn",
-            "title": "Precision amplifier",
-            "description": null,
-            "circuit_id": Uuid::from_u128(8),
-            "revision": {
-                "id": Uuid::from_u128(10),
-                "schema_version": 1,
-                "content_digest_version": 2,
-                "document": {"components": [], "future_schema_hint": 2},
-                "artifact_ids": [],
-                "content_sha256": "00".repeat(32),
-                "created_at": "2026-07-19T00:00:00Z",
-                "future_revision_field": true
-            },
-            "simulation": null,
-            "downloadable_artifacts": [],
-            "published_at": "2026-07-19T00:00:00Z",
-            "sealed_at": "2026-07-19T00:00:01Z",
-            "future_publication_field": {"ignored": true},
-        }))
-        .expect("additive public-publication fields remain compatible");
-        assert_eq!(public_publication.revision.id, Uuid::from_u128(10));
+        .expect("additive publication fields remain compatible");
+        assert!(is_publication_slug(&publication.slug) && publication.is_open());
+        assert_eq!(
+            publication
+                .newest_open_version()
+                .map(|version| version.number),
+            Some(1)
+        );
 
         let artifact = serde_json::from_value::<ArtifactUpload>(json!({
             "artifact": {

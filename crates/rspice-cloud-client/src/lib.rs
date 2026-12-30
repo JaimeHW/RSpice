@@ -36,7 +36,7 @@ pub use config::{ClientConfig, ConfigurationError, EndpointMode};
 pub use error::{CloudError, ProtocolFailure, ResponseMetadata, TransportFailure};
 pub use idempotency::{IdempotencyKey, IdempotencyKeyError};
 pub use pagination::{PageRequest, PaginationError};
-pub use publications::{PublicationSlug, PublicationSlugError};
+pub use publications::{PublicationSlug, PublicationSlugError, Published};
 pub use transfer::{
     ArtifactTransferError, ArtifactTransferFailure, ArtifactTransferReceipt,
     MAX_ARTIFACT_SINK_CHUNK_BYTES,
