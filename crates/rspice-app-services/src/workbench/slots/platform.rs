@@ -37,6 +37,9 @@ pub struct PlatformState {
     /// What the browser's local storage holds of the session, each part
     /// written again only when it changed. Transient.
     pub session_parts: Box<crate::workbench::app_state::session::browser_session::KeptParts>,
+    /// Whether the browser keeps what this site stores until the reader
+    /// removes it. Transient.
+    pub storage_kept: crate::workbench::app_state::session::browser_session::StorageKept,
     /// The scanned native checkpoint catalog the Project Launcher's recovery
     /// page lists. Runtime state, never project or user preferences.
     pub recovery_catalog: Box<crate::workbench::lifecycle::recovery::RecoveryCatalog>,
@@ -120,6 +123,7 @@ impl Default for PlatformState {
             autosave_failing: false,
             session_kept: Default::default(),
             tab_session: Default::default(),
+            storage_kept: Default::default(),
             session_runs: Default::default(),
             session_parts: Box::default(),
             recovery_catalog: Default::default(),

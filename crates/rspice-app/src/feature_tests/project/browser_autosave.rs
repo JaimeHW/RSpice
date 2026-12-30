@@ -24,8 +24,9 @@ use crate::workbench::app_state::services_access::initialize_from_session;
 use crate::workbench::app_state::session::session_store::read_browser_session;
 use rspice_app_project::workbench::project::library_dialogs::new_cell::create_new_cell;
 use rspice_app_project::workbench::workflows::project_workflow::SaveRequestOutcome;
-use rspice_app_services::workbench::app_state::session::browser_session::tabs::{
-    SESSIONS_KEY, TabSession,
+use rspice_app_services::workbench::app_state::session::browser_session::{
+    StorageKept,
+    tabs::{SESSIONS_KEY, TabSession},
 };
 use rspice_app_services::workbench::lifecycle::durable_records::{
     BrowserRecords, DurableRecords, KeptInMemory, MemoryOrigin, MemoryRecords, Record, RecordError,
@@ -495,6 +496,10 @@ impl DurableRecords for ListsMidWrite {
     fn keys(&self) -> RecordFuture<'_, Vec<String>> {
         self.records.keys()
     }
+
+    fn persist(&self) -> RecordFuture<'_, bool> {
+        self.records.persist()
+    }
 }
 
 /// The checkpoints are listed while an autosave is being written, its
@@ -743,6 +748,29 @@ fn a_run_the_page_was_left_before_keeping_is_named_at_the_reload() {
         ),
         1
     );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// The browser is asked to keep what is stored once there is an autosave to
+/// lose, and not again.
+#[test]
+fn the_browser_is_asked_once_to_keep_what_is_stored_after_the_first_autosave() {
+    let browser = Browser::open();
+    let (mut app, root) = saved_project("browser-keep-storage");
+    app.state.platform.storage_kept = StorageKept::NotAsked;
+    let ctx = offscreen();
+    app_frame(&ctx, &mut app, Vec::new());
+    run_browser_tasks();
+    assert_eq!(browser.origin.times_asked_to_persist(), 0);
+    for index in 1..=2 {
+        edit(&mut app, index);
+        autosave_interval_passes(&ctx, &mut app);
+        app_frame(&ctx, &mut app, Vec::new());
+        run_browser_tasks();
+        app_frame(&ctx, &mut app, Vec::new());
+        assert_eq!(app.state.platform.storage_kept, StorageKept::Kept);
+    }
+    assert_eq!(browser.origin.times_asked_to_persist(), 1);
     let _ = std::fs::remove_dir_all(root);
 }
 

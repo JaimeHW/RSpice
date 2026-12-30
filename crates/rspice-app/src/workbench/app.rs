@@ -1283,6 +1283,7 @@ impl RSpiceApp {
         crate::workbench::app_state::services_access::settle_restart_offer(&mut self.state);
         browser_session::settle_finished(&mut self.state.model, &mut self.state.platform);
         browser_session::keep_runs(&self.state.model, &mut self.state.platform, Some(ctx));
+        browser_session::ask_to_keep_storage(&mut self.state.platform, ctx);
         #[cfg(not(target_arch = "wasm32"))]
         {
             autosave::take_unopened_project(&mut self.state.platform);

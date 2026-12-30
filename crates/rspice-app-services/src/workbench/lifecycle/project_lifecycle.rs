@@ -2234,6 +2234,7 @@ fn adopt_successful_save(
         .platform
         .project_lifecycle
         .accept_project(candidate, Some(binding));
+    state.platform.storage_kept.want();
     kept_runs::settle_deletions(state);
     #[cfg(not(target_arch = "wasm32"))]
     {

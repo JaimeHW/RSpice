@@ -67,6 +67,68 @@ pub struct KeptRuns {
     pub writing: bool,
 }
 
+/// Whether the browser keeps what this site stores, the session, the
+/// autosaves and the results, until the reader removes it. A browser may
+/// clear it otherwise, when space runs low or the site is not visited, and an
+/// emptied store then looks like a first visit.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum StorageKept {
+    /// Not asked: nothing worth keeping was stored yet. A browser may put the
+    /// question to the reader, so it waits for the first save or autosave.
+    #[default]
+    NotAsked,
+    /// A save or an autosave is stored: the next frame asks.
+    Wanted,
+    Asking,
+    Kept,
+    /// The browser did not agree.
+    MayBeCleared,
+    /// The browser gave no answer.
+    Unknown,
+}
+
+impl StorageKept {
+    /// Something worth keeping is stored.
+    pub fn want(&mut self) {
+        if *self == Self::NotAsked {
+            *self = Self::Wanted;
+        }
+    }
+}
+
+thread_local! {
+    static STORAGE_ANSWER: std::cell::Cell<Option<StorageKept>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Ask the browser, once a save or an autosave is stored, to keep it, and
+/// take its answer when it comes.
+pub fn ask_to_keep_storage(platform: &mut PlatformState, ctx: &Context) {
+    if platform.storage_kept == StorageKept::Asking
+        && let Some(answer) = STORAGE_ANSWER.take()
+    {
+        platform.storage_kept = answer;
+    }
+    if platform.storage_kept != StorageKept::Wanted {
+        return;
+    }
+    let Some(records) = durable_records::browser_records() else {
+        return;
+    };
+    platform.storage_kept = StorageKept::Asking;
+    durable_records::spawn_task(Some(ctx), async move {
+        let answer = match records.session.persist().await {
+            Ok(true) => StorageKept::Kept,
+            Ok(false) => StorageKept::MayBeCleared,
+            Err(error) => {
+                log::warn!("the browser was not asked to keep what is stored: {error}");
+                StorageKept::Unknown
+            }
+        };
+        STORAGE_ANSWER.set(Some(answer));
+    });
+}
+
 /// The runs record: the runs, tagged with the write that kept them.
 fn runs_record(generation: u64, results: &str) -> String {
     format!("{{\"generation\":{generation},\"results\":{results}}}")

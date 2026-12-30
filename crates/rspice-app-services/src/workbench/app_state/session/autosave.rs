@@ -527,6 +527,7 @@ fn note_autosave_result(parts: &mut LifecycleParts<'_>, result: Result<AutosaveW
         Ok(written) => {
             // It replaced the ones written before it.
             autosave.written = vec![written.summary];
+            parts.platform.storage_kept.want();
             #[cfg(not(target_arch = "wasm32"))]
             {
                 autosave.writer = written.writer;

@@ -92,6 +92,10 @@ pub trait DurableRecords {
     fn delete<'a>(&'a self, key: &'a str) -> RecordFuture<'a, ()>;
     /// Every key in the store.
     fn keys(&self) -> RecordFuture<'_, Vec<String>>;
+    /// Ask the browser to keep everything the site stores until the reader
+    /// removes it, where it may otherwise clear it when space runs low or the
+    /// site is not visited. Whether it agreed. The reader may be asked.
+    fn persist(&self) -> RecordFuture<'_, bool>;
 }
 
 /// Where the browser keeps the session and the projects' checkpoints.
@@ -316,6 +320,21 @@ impl DurableRecords for IndexedDbRecords {
                 .map_err(RecordError::from_browser)
         })
     }
+
+    fn persist(&self) -> RecordFuture<'_, bool> {
+        Box::pin(async move {
+            let unanswered =
+                || RecordError::Failed("this browser does not offer to keep it".to_owned());
+            let storage = browser_store::storage_manager().ok_or_else(unanswered)?;
+            // The reader may be asked, and may take their time.
+            let answer = browser_store::storage_call(&storage, "persist", 10 * 60 * 1_000)
+                .await
+                .map_err(RecordError::Failed)?;
+            answer
+                .and_then(|answer| answer.as_bool())
+                .ok_or_else(unanswered)
+        })
+    }
 }
 
 /// An origin's storage in memory: the records of each of its stores count
@@ -325,6 +344,7 @@ impl DurableRecords for IndexedDbRecords {
 pub struct MemoryOrigin {
     quota: std::cell::Cell<Option<usize>>,
     used: std::cell::Cell<usize>,
+    asked: std::cell::Cell<usize>,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -334,7 +354,13 @@ impl MemoryOrigin {
         Rc::new(Self {
             quota: std::cell::Cell::new(quota),
             used: std::cell::Cell::new(0),
+            asked: std::cell::Cell::new(0),
         })
+    }
+
+    /// How often it was asked to keep what it stores.
+    pub fn times_asked_to_persist(&self) -> usize {
+        self.asked.get()
     }
 
     pub fn set_quota(&self, quota: Option<usize>) {
@@ -406,5 +432,10 @@ impl DurableRecords for MemoryRecords {
 
     fn keys(&self) -> RecordFuture<'_, Vec<String>> {
         Box::pin(std::future::ready(Ok(self.stored_keys())))
+    }
+
+    fn persist(&self) -> RecordFuture<'_, bool> {
+        self.origin.asked.set(self.origin.asked.get() + 1);
+        Box::pin(std::future::ready(Ok(true)))
     }
 }
