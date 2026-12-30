@@ -7,7 +7,8 @@ use rspice_cloud_client::{PageRequest, PublicationSlug};
 use rspice_project::publication::PendingVersion;
 
 use super::sending::{ask_for, visibility};
-use super::{AT_A_WINDOW, Failure, Sent, Server};
+use super::{Failure, Sent, Server};
+use crate::services::server::AT_A_WINDOW;
 
 /// The largest list the server gives at once.
 const AT_ONCE: usize = 100;

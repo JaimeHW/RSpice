@@ -401,9 +401,11 @@ fn failure_words(failure: &Failure) -> String {
         Failure::SignedOut => "Your sign-in ended. Nothing was published.".to_owned(),
         Failure::NoPlan => "Your plan does not include publishing.".to_owned(),
         Failure::NewerVersion { number, published } => newer_words(*number, published),
-        Failure::AccountFull => "Your account has no room for this page. Unpublish a page or \
+        Failure::StorageFull { .. } => {
+            "Your account has no room for this page. Unpublish a page or \
                                  remove old versions first."
-            .to_owned(),
+                .to_owned()
+        }
         Failure::TooManyVersions => {
             "This page has too many versions from today. Publish the next one tomorrow.".to_owned()
         }
@@ -414,7 +416,7 @@ fn failure_words(failure: &Failure) -> String {
             "The server did not take the page: {}. Nothing was published.",
             why.trim_end_matches('.')
         ),
-        Failure::FilesGone | Failure::LastVersion | Failure::Server => {
+        Failure::FilesGone | Failure::LastVersion | Failure::NewerSave(_) | Failure::Server => {
             "The server could not make the page from this project. Nothing was published."
                 .to_owned()
         }
@@ -522,7 +524,7 @@ fn foot(work: &Work, form: &Form, account: &CloudAccountService) -> Foot {
                 ),
                 ready,
             ),
-            Trouble::Failed(Failure::AccountFull) => warn(
+            Trouble::Failed(Failure::StorageFull { .. }) => warn(
                 said,
                 Some(("Published pages…".to_owned(), Act::Pages)),
                 again(),
@@ -757,7 +759,7 @@ fn page_rows(
     account: &CloudAccountService,
     change: &mut Change,
 ) -> bool {
-    let address = work.kept.slug.as_ref().zip(account.pages());
+    let address = work.kept.slug.as_ref().zip(account.server());
     let link = address.map(|(slug, server)| server.page_url(slug));
     let from = &form.outline.based_on;
     match (&work.page, link) {

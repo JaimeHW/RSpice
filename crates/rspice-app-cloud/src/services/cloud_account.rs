@@ -33,7 +33,7 @@ use rspice_cloud_client::{ClientConfig, CloudClient};
 
 use crate::services::access::Access;
 use crate::services::live_sessions::Connector;
-use crate::services::publishing::Server;
+use crate::services::server::Server;
 
 /// Entitlement feature key the service requires before accepting a
 /// publication. Must match the API's `require_cloud_publishing_entitlement`.
@@ -319,8 +319,8 @@ pub struct CloudAccountService {
     #[cfg(not(target_arch = "wasm32"))]
     commands: Option<std::sync::mpsc::SyncSender<CloudAccountCommand>>,
     events: Option<CloudAccountEventReceiver>,
-    /// Where published pages are kept, asked in the name of this account.
-    pages: Option<Server>,
+    /// The server of pages and saved projects, asked in the name of this account.
+    server: Option<Server>,
     /// What it takes to open a live session with this account.
     live: Option<Connector>,
 }
@@ -336,7 +336,7 @@ impl CloudAccountService {
             return Self::without_endpoints();
         };
         let access = Access::default();
-        let pages = client_config(&configuration)
+        let server = client_config(&configuration)
             .ok()
             .and_then(|client| CloudClient::new(client).ok())
             .map(|cloud| Server::new(cloud, access.clone(), &configuration, repaint.clone()));
@@ -354,7 +354,7 @@ impl CloudAccountService {
             },
             commands: Some(commands),
             events: Some(events),
-            pages,
+            server,
             live: Some(live),
             ..Self::without_endpoints()
         }
@@ -370,14 +370,15 @@ impl CloudAccountService {
             pending_commands: std::collections::VecDeque::new(),
             commands: None,
             events: None,
-            pages: None,
+            server: None,
             live: None,
         }
     }
 
-    /// The server's published pages. `None` in a build without endpoints.
-    pub(crate) fn pages(&self) -> Option<&Server> {
-        self.pages.as_ref()
+    /// The server of pages and saved projects. `None` in a build without
+    /// endpoints.
+    pub(crate) fn server(&self) -> Option<&Server> {
+        self.server.as_ref()
     }
 
     /// What it takes to open a live session with this account.
@@ -403,6 +404,35 @@ impl CloudAccountService {
             availability,
             snapshot,
             ..Self::unconfigured()
+        }
+    }
+
+    /// A service whose pages and saved projects are on a server on this
+    /// computer: the addresses of its interface and of its files. Nobody is
+    /// signed in until [`Self::sign_in_as`].
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn at(api: &str, files: &str) -> Self {
+        Self {
+            server: Some(Server::at(api, files)),
+            ..Self::with_snapshot(CloudAccountAvailability::Native, Default::default())
+        }
+    }
+
+    /// Have `person` signed in from now on, with these features of a plan, or
+    /// nobody.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn sign_in_as(&mut self, person: Option<rspice_cloud_live::Uuid>, features: &[&str]) {
+        if let Some(server) = &self.server {
+            server.sign_in_as(person);
+        }
+        self.snapshot = CloudSessionSnapshot::default();
+        if let Some(person) = person {
+            self.snapshot.phase = CloudSessionPhase::Active;
+            self.snapshot.principal = Some(PrincipalSummary {
+                email: Some(format!("{person}@example.com")),
+                display_name: None,
+            });
+            self.snapshot.features = features.iter().map(|&name| name.to_owned()).collect();
         }
     }
 

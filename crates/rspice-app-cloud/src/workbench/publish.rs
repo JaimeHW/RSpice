@@ -569,7 +569,9 @@ impl Work {
                     self.page = Known::New;
                     return;
                 };
-                let Some(server) = account.pages().filter(|_| is_signed_in(account.snapshot()))
+                let Some(server) = account
+                    .server()
+                    .filter(|_| is_signed_in(account.snapshot()))
                 else {
                     return;
                 };
@@ -770,7 +772,7 @@ impl Work {
         let Some(built) = self.built.as_ref().filter(|built| built.slug == address) else {
             return self.make(ctx, Then::Preview);
         };
-        let (Some(form), Some(server)) = (&self.form, account.pages()) else {
+        let (Some(form), Some(server)) = (&self.form, account.server()) else {
             return;
         };
         let after = self.published_after();
@@ -848,7 +850,7 @@ impl Work {
             }
             Known::New | Known::Unpublished | Known::Unknown | Known::Removed(_) => None,
         };
-        let Some(server) = account.pages() else {
+        let Some(server) = account.server() else {
             self.step = Step::Form;
             return;
         };

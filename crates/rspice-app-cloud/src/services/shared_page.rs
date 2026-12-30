@@ -149,7 +149,7 @@ pub(crate) async fn load(
         &load,
     )
     .await?;
-    super::publishing::let_draw().await;
+    super::server::let_draw().await;
     let based_on = BasedOn {
         title: page.title,
         author: page.author,

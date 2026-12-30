@@ -46,7 +46,7 @@ use crate::services::cloud_account::CloudAccountService;
 #[cfg(any(test, feature = "test-support"))]
 use crate::services::live_sessions::State;
 use crate::services::live_sessions::{Ask, Choices, LiveSession, Side};
-use crate::services::publishing::beside;
+use crate::services::server::beside;
 use crate::state::SheetId;
 use crate::state::write_policy::{LiveEditing, OpenedReadOnly};
 use crate::ui::people::PersonColor;

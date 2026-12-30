@@ -23,8 +23,8 @@ use sha2::{Digest as _, Sha256};
 use tokio::sync::Notify;
 use uuid::Uuid;
 
-use super::{Failure, ON_ITS_WAY, Patience, Server, beside};
 use crate::services::pause::pause;
+use crate::services::server::{Failure, ON_ITS_WAY, Patience, Server, beside};
 
 /// How many files are on their way at once.
 const AT_ONCE: usize = 4;

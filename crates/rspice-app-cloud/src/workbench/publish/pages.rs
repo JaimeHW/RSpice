@@ -129,7 +129,10 @@ impl Pages {
     fn poll(&mut self, account: &CloudAccountService) {
         match &self.listing {
             Listing::NotAsked => {
-                if let Some(server) = account.pages().filter(|_| is_signed_in(account.snapshot())) {
+                if let Some(server) = account
+                    .server()
+                    .filter(|_| is_signed_in(account.snapshot()))
+                {
                     self.listing =
                         Listing::Asking(server.beside(async |server| server.pages().await));
                 }
@@ -219,7 +222,7 @@ impl Pages {
         F: Future<Output = Result<Change, Failure>> + 'static,
     {
         self.failed = None;
-        if let Some(server) = account.pages() {
+        if let Some(server) = account.server() {
             self.asked = Some(Asked(server.beside(what)));
         }
     }

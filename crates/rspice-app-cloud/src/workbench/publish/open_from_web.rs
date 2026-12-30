@@ -93,7 +93,7 @@ impl OpenFromWeb {
     }
 
     fn start(&mut self, account: &CloudAccountService) {
-        let Some(server) = account.pages() else {
+        let Some(server) = account.server() else {
             self.trouble = Some("This build of RSpice cannot reach published pages.".to_owned());
             return;
         };
