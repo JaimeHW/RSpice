@@ -502,7 +502,9 @@ fn include_folder_row(
             );
     }
     theme::paint_focus_ring(ui, &response, rect);
-    response.on_hover_text(entry.resolved().display().to_string());
+    response.on_hover_text(crate::workbench::documents::deck_files::path_text(
+        entry.resolved(),
+    ));
     pressed
 }
 

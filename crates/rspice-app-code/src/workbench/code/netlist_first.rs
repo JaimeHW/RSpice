@@ -142,7 +142,10 @@ impl NoDeckYet {
                 MessageId::NetlistDeckOnTheDesktop,
                 &[
                     ("name", &deck.name),
-                    ("path", &deck.path.display().to_string()),
+                    (
+                        "path",
+                        &crate::workbench::documents::deck_files::path_text(&deck.path),
+                    ),
                 ],
             ));
         }

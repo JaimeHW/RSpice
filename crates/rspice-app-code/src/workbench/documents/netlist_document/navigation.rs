@@ -102,7 +102,10 @@ pub fn open_source_location(
                 .ok_or_else(|| {
                     workbench.messages().format(
                         MessageId::NetlistFindingFileGone,
-                        &[("file", &source_path.display().to_string())],
+                        &[(
+                            "file",
+                            &crate::workbench::documents::deck_files::path_text(source_path),
+                        )],
                     )
                 })
         }?;

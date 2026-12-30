@@ -492,7 +492,7 @@ pub(in crate::workbench) fn missing_deck_rows(
     property_row(
         ui,
         &messages.text(MessageId::SourceFileFile),
-        &missing.path.display().to_string(),
+        &crate::workbench::documents::deck_files::path_text(&missing.path),
     );
     property_row_problem(
         ui,

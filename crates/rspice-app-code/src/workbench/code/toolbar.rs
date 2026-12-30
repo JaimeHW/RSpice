@@ -420,7 +420,10 @@ fn missing_deck_save(cx: &mut Cx<'_, SourceFeature>, ui: &mut egui::Ui, layout: 
                     MessageId::NetlistDeckMissing,
                     &[
                         ("name", &missing.name),
-                        ("path", &missing.path.display().to_string()),
+                        (
+                            "path",
+                            &crate::workbench::documents::deck_files::path_text(&missing.path),
+                        ),
                     ],
                 )
             })

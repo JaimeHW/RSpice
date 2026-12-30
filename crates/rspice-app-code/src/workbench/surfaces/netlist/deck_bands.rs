@@ -47,7 +47,10 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) {
                     MessageId::NetlistDeckOnTheDesktop,
                     &[
                         ("name", &deck.name),
-                        ("path", &deck.path.display().to_string()),
+                        (
+                            "path",
+                            &crate::workbench::documents::deck_files::path_text(&deck.path),
+                        ),
                     ],
                 ),
                 &[],
@@ -186,7 +189,10 @@ pub(in crate::workbench) fn missing_body(
         ),
         &messages.format(
             MessageId::NetlistDeckMissingDescription,
-            &[("path", &missing.path.display().to_string())],
+            &[(
+                "path",
+                &crate::workbench::documents::deck_files::path_text(&missing.path),
+            )],
         ),
         |ui| {
             let answers = if confirming {
@@ -284,7 +290,10 @@ fn answer_missing(
                 MessageId::NetlistDeckLocated,
                 &[
                     ("name", &missing.name),
-                    ("path", &path.display().to_string()),
+                    (
+                        "path",
+                        &crate::workbench::documents::deck_files::path_text(&path),
+                    ),
                 ],
             )),
             Ok(false) => {}

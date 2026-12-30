@@ -1421,7 +1421,7 @@ fn include_chain_text(
         lines.push(format!(
             "{}  {}  \u{2014} {verdict}",
             chain_stage_text(messages, candidate.stage(), project_paths),
-            candidate.path().display()
+            crate::workbench::documents::deck_files::path_text(candidate.path())
         ));
     }
     lines.join("\n")
@@ -1700,11 +1700,9 @@ pub(super) fn retained_include_facts(
                     &include.resolution,
                     project_paths,
                 )),
-                shadowed_by: include
-                    .resolution
-                    .shadowed()
-                    .next()
-                    .map(|candidate| candidate.path().display().to_string()),
+                shadowed_by: include.resolution.shadowed().next().map(|candidate| {
+                    crate::workbench::documents::deck_files::path_text(candidate.path())
+                }),
                 sections: include.sections.to_vec(),
                 locator: include.requested.clone(),
                 refusal: None,
@@ -1748,10 +1746,9 @@ pub(super) fn retained_include_facts(
                         include_chain_text(messages, &locator, resolution, project_paths)
                     }),
                     shadowed_by: resolution.and_then(|resolution| {
-                        resolution
-                            .shadowed()
-                            .next()
-                            .map(|candidate| candidate.path().display().to_string())
+                        resolution.shadowed().next().map(|candidate| {
+                            crate::workbench::documents::deck_files::path_text(candidate.path())
+                        })
                     }),
                     sections: lib_sections::declared(source_editing, &locator),
                     file: dependency

@@ -233,7 +233,9 @@ fn outline_title(parts: &NetlistNavigator<'_>) -> (String, Option<String>, Optio
         return (
             missing.name,
             Some(messages.text(MessageId::NetlistNavigatorDeckMissing)),
-            Some(missing.path.display().to_string()),
+            Some(crate::workbench::documents::deck_files::path_text(
+                &missing.path,
+            )),
         );
     }
     (
@@ -409,7 +411,9 @@ pub(super) fn rows(parts: &NetlistNavigator<'_>) -> Vec<Row> {
                 .as_deref()
                 .and_then(std::path::Path::parent)
                 .map(std::path::Path::to_path_buf),
-            tooltip: path.map(|path| path.display().to_string()),
+            tooltip: path
+                .as_deref()
+                .map(crate::workbench::documents::deck_files::path_text),
             spoken,
         });
     }

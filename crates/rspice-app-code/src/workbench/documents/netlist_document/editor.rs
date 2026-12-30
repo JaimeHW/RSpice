@@ -2469,7 +2469,12 @@ fn shadowed_include_diagnostics(
                         MessageId::NetlistIncludeShadows,
                         &[
                             ("name", &requested),
-                            ("found", &resolution.resolved().display().to_string()),
+                            (
+                                "found",
+                                &crate::workbench::documents::deck_files::path_text(
+                                    resolution.resolved(),
+                                ),
+                            ),
                             ("hidden", &shadowed.path().display().to_string()),
                         ],
                     ),

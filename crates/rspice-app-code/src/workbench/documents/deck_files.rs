@@ -59,14 +59,7 @@ pub fn path_text(path: &Path) -> String {
 }
 
 fn shown(path: &Path) -> PathBuf {
-    let text = path.to_string_lossy();
-    if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
-        PathBuf::from(format!(r"\\{unc}"))
-    } else {
-        text.strip_prefix(r"\\?\")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| path.to_owned())
-    }
+    PathBuf::from(rspice_core::display_source_path(path))
 }
 
 /// The line separators a file was read with, which the inspector shows.
@@ -704,7 +697,7 @@ pub fn read_file(path: &Path, messages: MessageCatalog) -> Result<OpenFile, Stri
     }
     source_file::clear_leftovers_away(path.to_owned(), reads_away());
     let (bytes, seen) = read_settled(path, |path| std::fs::read(path))
-        .map_err(|error| unreadable(messages, &path.display().to_string(), &error))?;
+        .map_err(|error| unreadable(messages, &path_text(path), &error))?;
     let mut file = OpenFile::from_bytes(path.to_path_buf(), &bytes, messages)?;
     file.disk = Some(stamp_of(path, &file.text, &bytes, Some(seen)));
     Ok(file)
@@ -1021,7 +1014,7 @@ pub fn check_disk(
         .map(|backup| {
             messages.format(
                 MessageId::NetlistSaveAsBackupKept,
-                &[("path", &backup.display().to_string())],
+                &[("path", &path_text(&backup))],
             )
         })
         .collect::<Vec<_>>();
@@ -1617,10 +1610,7 @@ fn save_stored_deck_as_files(
             return Err(messages
                 .format(
                     MessageId::NetlistSaveAsFilesTwice,
-                    &[
-                        ("name", &deck.root.name()),
-                        ("path", &at.display().to_string()),
-                    ],
+                    &[("name", &deck.root.name()), ("path", &path_text(&at))],
                 )
                 .into());
         }
@@ -1628,10 +1618,7 @@ fn save_stored_deck_as_files(
             return Err(messages
                 .format(
                     MessageId::NetlistSaveAsFilesTaken,
-                    &[
-                        ("path", &at.display().to_string()),
-                        ("name", &deck.root.name()),
-                    ],
+                    &[("path", &path_text(&at)), ("name", &deck.root.name())],
                 )
                 .into());
         }
@@ -1645,10 +1632,7 @@ fn save_stored_deck_as_files(
                 return Err(messages
                     .format(
                         MessageId::NetlistSaveAsFilesTaken,
-                        &[
-                            ("path", &at.display().to_string()),
-                            ("name", &deck.root.name()),
-                        ],
+                        &[("path", &path_text(&at)), ("name", &deck.root.name())],
                     )
                     .into());
             }
@@ -2242,7 +2226,7 @@ fn run_paths(
         {
             return Err(messages.format(
                 MessageId::NetlistRunConflictingEdits,
-                &[("path", &file.path.display().to_string())],
+                &[("path", &path_text(&file.path))],
             ));
         }
     }
@@ -2261,8 +2245,8 @@ fn run_paths(
                     MessageId::NetlistRunShadowedInclude,
                     &[
                         ("requested", edge.requested_path()),
-                        ("resolved", &edge.resolved_path().display().to_string()),
-                        ("shadowed", &other.path().display().to_string()),
+                        ("resolved", &path_text(edge.resolved_path())),
+                        ("shadowed", &path_text(other.path())),
                     ],
                 ));
             }
@@ -2305,10 +2289,7 @@ pub fn sync_before_run(
         if let Some(missing) = run_deck.and_then(|id| missing_deck_of(model, netlist, id)) {
             return Err(messages.format(
                 MessageId::NetlistDeckMissing,
-                &[
-                    ("name", &missing.name),
-                    ("path", &missing.path.display().to_string()),
-                ],
+                &[("name", &missing.name), ("path", &path_text(&missing.path))],
             ));
         }
         let notices = if look {
@@ -2598,7 +2579,7 @@ pub fn save_edited_files(edited: Vec<EditedFile>, messages: MessageCatalog) -> S
             }) {
                 saved.refusal = Some(messages.format(
                     MessageId::NetlistRunNewerSaveFailed,
-                    &[("path", &file.path.display().to_string())],
+                    &[("path", &path_text(&file.path))],
                 ));
             }
             None
@@ -3049,7 +3030,7 @@ pub fn locate_deck(
     }
     if reads_away() {
         std::fs::File::open(&path)
-            .map_err(|error| unreadable(messages, &path.display().to_string(), &error))?;
+            .map_err(|error| unreadable(messages, &path_text(&path), &error))?;
         let file = path.clone();
         start_reading(
             model,
@@ -3548,10 +3529,7 @@ fn read_project_deck(
     #[cfg(target_arch = "wasm32")]
     Err(messages.format(
         MessageId::NetlistDeckOnDesktop,
-        &[
-            ("name", &deck.name()),
-            ("path", &path.display().to_string()),
-        ],
+        &[("name", &deck.name()), ("path", &path_text(&path))],
     ))
 }
 
@@ -3958,7 +3936,7 @@ impl DeckRead {
 pub fn deck_file_refusal(path: &Path, messages: MessageCatalog) -> Option<String> {
     std::fs::File::open(path)
         .err()
-        .map(|error| unreadable(messages, &path.display().to_string(), &error))
+        .map(|error| unreadable(messages, &path_text(path), &error))
 }
 
 /// Open the deck file at `path` as the application opens one, beside the
@@ -4018,7 +3996,7 @@ pub fn read_deck_file_away(
             indexed_anyway: false,
         })
     })
-    .map_err(|error| unreadable(messages, &path.display().to_string(), &error))?;
+    .map_err(|error| unreadable(messages, &path_text(&path), &error))?;
     let content = &mut *model.workspace.content;
     let decks_dirty = content.decks_dirty;
     let listed = added.is_some();
@@ -4215,7 +4193,7 @@ pub fn land_deck_read(
                     MessageId::NetlistDeckLocated,
                     &[
                         ("name", &deck_name(model, reading.id)),
-                        ("path", &path.display().to_string()),
+                        ("path", &path_text(path)),
                     ],
                 );
                 relocate(model, reading.id, path);

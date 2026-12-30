@@ -9,7 +9,7 @@
 use super::{
     DeckId, HashSet, Landed, MessageCatalog, Model, NetlistDocumentState, NetlistTab, OpenFile,
     Path, PathBuf, ReadAway, RunsState, WorkspaceDocumentId, deck_tab_id, file_identity, file_name,
-    read_include, unreadable,
+    path_text, read_include, unreadable,
 };
 use crate::workbench::documents::netlist_document::{
     close_active_dependency_in, put_dependency_in_front,
@@ -140,7 +140,7 @@ fn start(
             }
         })
     })
-    .map_err(|error| unreadable(messages, &path.display().to_string(), &error))?;
+    .map_err(|error| unreadable(messages, &path_text(path), &error))?;
     Ok(IncludeRead {
         deck,
         path: path.to_path_buf(),
@@ -226,7 +226,7 @@ pub fn land_include_reads(
             Landed::Read(found) => found,
             Landed::Lost => Err(unreadable(
                 messages,
-                &read.path.display().to_string(),
+                &path_text(&read.path),
                 &std::io::Error::from(std::io::ErrorKind::Interrupted),
             )),
         };
