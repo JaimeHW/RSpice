@@ -80,6 +80,10 @@ class NativeReleasePackageTests(unittest.TestCase):
                 ui_executable = package.getmember(f"{prefix}/rspice-app")
                 self.assertEqual(executable.mode, 0o755)
                 self.assertEqual(ui_executable.mode, 0o755)
+                entry = f"{prefix}/share/applications/app.rspice.RSpice.desktop"
+                entry = package.extractfile(entry).read().decode("ascii")
+                self.assertIn("\nExec=rspice-app %u\n", entry)
+                self.assertIn("\nMimeType=x-scheme-handler/rspice;\n", entry)
 
             self.assertEqual(manifest["schema_version"], 1)
             self.assertEqual(manifest["source"]["commit"], COMMIT)
@@ -119,6 +123,8 @@ class NativeReleasePackageTests(unittest.TestCase):
             self.assertEqual(info["CFBundleShortVersionString"], workspace_version())
             self.assertEqual(info["CFBundleVersion"], workspace_version())
             self.assertEqual(info["CFBundleIconFile"], "RSpice.icns")
+            [link] = info["CFBundleURLTypes"]
+            self.assertEqual(link["CFBundleURLSchemes"], ["rspice"])
             self.assertTrue(info["NSHighResolutionCapable"])
 
             self.assertEqual(icon[:4], b"icns")

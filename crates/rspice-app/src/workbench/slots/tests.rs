@@ -273,6 +273,9 @@ const DIALOG_GATE: &[DialogRow] = &[
     ("live_session", |dialogs| {
         dialogs.cloud.live_session.open = true
     }),
+    ("open_from_web", |dialogs| {
+        dialogs.cloud.windows.open_from_web = true
+    }),
     ("published_pages", |dialogs| {
         dialogs.cloud.windows.pages = true
     }),

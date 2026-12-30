@@ -71,6 +71,8 @@ pub(crate) mod session {
 pub(crate) mod session_end;
 pub(crate) mod shell_host;
 pub(crate) mod slots;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod start_link;
 pub(crate) mod state;
 pub(crate) mod workflows;
 

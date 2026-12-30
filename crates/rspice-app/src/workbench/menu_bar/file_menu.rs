@@ -172,7 +172,7 @@ fn request_exit(state: &mut AppState) {
     }
 }
 
-fn require_project_save_confirmation_if_dirty(
+pub(crate) fn require_project_save_confirmation_if_dirty(
     state: &mut AppState,
     action: ConfirmationAction,
 ) -> bool {

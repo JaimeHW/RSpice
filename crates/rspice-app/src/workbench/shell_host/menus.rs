@@ -150,6 +150,7 @@ const FILE_MENU: &[MenuEntry] = &[
     #[cfg(target_arch = "wasm32")]
     project(ProjectCommand::OpenProjectCopy),
     code(SourceCommand::OpenNetlist).access('K'),
+    cloud(CloudCommand::OpenFromWeb),
     MenuEntry::submenu("Open recent", OPEN_RECENT_MENU).access('R'),
     Separator,
     command(ShellCommand::CloseActiveDocument).access('C'),

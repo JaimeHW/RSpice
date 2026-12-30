@@ -123,6 +123,7 @@ fn render_save_confirmation_dialog(app: &mut impl ConfirmationHost, ctx: &Contex
                 && match action {
                     ConfirmationAction::ProjectNew
                     | ConfirmationAction::ProjectOpen
+                    | ConfirmationAction::OpenShared
                     | ConfirmationAction::CloseProject(_) => true,
                     #[cfg(target_arch = "wasm32")]
                     ConfirmationAction::ProjectOpenCopy => true,

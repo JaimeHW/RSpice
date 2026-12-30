@@ -545,6 +545,9 @@ the active display server. For X11 sessions, including Xvfb, install
 `libxkbcommon-x11-0` on Debian and Ubuntu, or `libxkbcommon-x11` on RHEL,
 Rocky and Alma.
 
+To let your browser open published pages in RSpice on Linux, copy the `share`
+folder of the download into `~/.local` and put `rspice-app` on your `PATH`.
+
 The macOS downloads carry no paid Apple signature, so macOS refuses RSpice
 until you allow it. Open RSpice.app once and close the message. Then open
 System Settings, choose Privacy & Security and click Open Anyway. To allow

@@ -75,11 +75,11 @@ use rspice_app_workbench::workbench::framework::requests::{
     ArmPartPlacement, CellHousekeeping, ClearSelectedModel, CloseForLiveMirror, CopyVerilogAModel,
     EditCellParameters, EditModel, ExportDataset, FollowSchematicGrid, ImportVerilogAFiles,
     LocateModelFile, MarkFailureSites, OpenInDesign, OpenInVerify, OpenPropertyEditor,
-    OpenPublishedPage, OpenRunSetup, OpenStimulusDefinition, OpenTestAt, OpenWebPage,
-    PrintActiveView, ProjectFileAction, PromptAfterCommands, ReplaceModel, RevealExecutedDeck,
-    RevealModel, RevealUndefinedModel, RunPlanAnyway, SaveTraceAsStimulus, SetFamilyFilter,
-    SheetRequest, ShowOnSchematic, ShowPlacedInstance, ShowProjectDeck, ShowSchematicAnnotations,
-    ShowSweepOutput, ShowWaveforms, StateFile, VoidVerilogAEvidence,
+    OpenPublishedPage, OpenRunSetup, OpenSharedProject, OpenStimulusDefinition, OpenTestAt,
+    OpenWebPage, PrintActiveView, ProjectFileAction, PromptAfterCommands, ReplaceModel,
+    RevealExecutedDeck, RevealModel, RevealUndefinedModel, RunPlanAnyway, SaveTraceAsStimulus,
+    SetFamilyFilter, SheetRequest, ShowOnSchematic, ShowPlacedInstance, ShowProjectDeck,
+    ShowSchematicAnnotations, ShowSweepOutput, ShowWaveforms, StateFile, VoidVerilogAEvidence,
 };
 
 /// The run Sweep value asked for, started in the next frame's preparation:
@@ -908,6 +908,11 @@ impl RSpiceApp {
                         .push(OpenWebPage(link.to_owned()));
                 }
             },
+        );
+        requests::drain(
+            self,
+            |app| &mut app.state.workbench.outbox,
+            |app, OpenSharedProject| app.answer_shared_project(),
         );
         requests::drain(
             self,

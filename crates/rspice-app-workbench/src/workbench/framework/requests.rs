@@ -593,6 +593,15 @@ impl Request for OpenPublishedPage {
     const DRAIN: Drain = Drain::AfterContribution;
 }
 
+/// Open the project of somebody's page, which the cloud feature has loaded,
+/// in place of the open one.
+#[derive(Clone, Copy, Debug)]
+pub struct OpenSharedProject;
+
+impl Request for OpenSharedProject {
+    const DRAIN: Drain = Drain::AfterContribution;
+}
+
 /// Put this text on the platform clipboard.
 #[derive(Clone, Debug)]
 pub struct ClipboardText(pub String);

@@ -91,6 +91,11 @@ impl CloudFeature {
     pub fn poll_publishing(cx: &mut Cx<'_, CloudFeature>, ctx: &egui::Context) {
         publish::poll(cx, ctx);
     }
+
+    /// Open the project behind `link`, which came from outside RSpice.
+    pub fn open_link(cx: &mut Cx<'_, CloudFeature>, link: String) {
+        publish::open_from_web::open_link(cx, link);
+    }
 }
 
 /// Open the sign-in page the account service asked for in a new tab.
@@ -132,6 +137,11 @@ const DIALOGS: &[FeatureDialog<CloudFeature>] = &[
         key: DialogKey("cloud.published_pages"),
         is_open: |cloud| cloud.windows.pages,
         render: publish::pages::show,
+    },
+    FeatureDialog {
+        key: DialogKey("cloud.open_from_web"),
+        is_open: |cloud| cloud.windows.open_from_web,
+        render: publish::open_from_web::show,
     },
     FeatureDialog {
         key: DialogKey("cloud.live_session"),
@@ -190,6 +200,7 @@ impl CommandSet for CloudCommand {
             Self::LiveSession
             | Self::Publish
             | Self::PublishedPages
+            | Self::OpenFromWeb
             | Self::AccountOrganization => {
                 reads.own.account.availability() != CloudAccountAvailability::UnconfiguredBuild
             }
@@ -203,7 +214,7 @@ impl CommandSet for CloudCommand {
     fn availability(self, reads: &Reads<'_, CloudFeature>) -> CommandAvailability {
         let account = &reads.own.account;
         match self {
-            Self::Publish | Self::PublishedPages
+            Self::Publish | Self::PublishedPages | Self::OpenFromWeb
                 if account.availability() == CloudAccountAvailability::UnconfiguredBuild =>
             {
                 CommandAvailability::Disabled("this build has no cloud endpoints pinned")
@@ -232,6 +243,7 @@ impl CommandSet for CloudCommand {
             },
             Self::Publish
             | Self::PublishedPages
+            | Self::OpenFromWeb
             | Self::AccountOrganization
             | Self::CheckForUpdates => CommandAvailability::Available,
         }
@@ -244,6 +256,7 @@ impl CommandSet for CloudCommand {
             }
             Self::Publish => publish::open(cx),
             Self::PublishedPages => publish::pages::open(cx),
+            Self::OpenFromWeb => publish::open_from_web::open(cx),
             Self::AccountOrganization => {
                 cx.wb.navigate(
                     SurfaceRoute::surface(SurfaceId::AccountOrganization),

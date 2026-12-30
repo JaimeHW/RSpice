@@ -77,6 +77,15 @@ pub use workbench::app_state::session::session_store::{
 #[cfg(not(target_arch = "wasm32"))]
 pub use workbench::session_end::hosted;
 
+/// The link that RSpice was started with, unless a window that runs took it.
+#[cfg(not(target_arch = "wasm32"))]
+pub use workbench::start_link::{StartLink, start_link};
+
+/// Take the links that macOS opens with RSpice. Called before the
+/// application is created.
+#[cfg(target_os = "macos")]
+pub use workbench::start_link::mac::listen as listen_for_links;
+
 /// The desktop binary's logger: stderr as before, plus the running analysis's
 /// own Console log.
 #[cfg(not(target_arch = "wasm32"))]

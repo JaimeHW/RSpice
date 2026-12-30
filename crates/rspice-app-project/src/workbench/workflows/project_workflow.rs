@@ -39,6 +39,8 @@ pub enum ProjectLoadOrigin<'a> {
     /// A live-session host's project snapshot; carries the host's display
     /// name. Never touches recent files or persistence bindings.
     LiveSession(&'a str),
+    /// The project of a published page, by the page's address.
+    Shared(&'a str),
     #[cfg(any(test, feature = "test-support", target_arch = "wasm32"))]
     BrowserImport(&'a str),
     #[cfg(any(test, feature = "test-support", target_arch = "wasm32"))]
@@ -53,6 +55,7 @@ impl<'a> ProjectLoadOrigin<'a> {
             #[cfg(not(target_arch = "wasm32"))]
             Self::Recovered(name) => name.to_string(),
             Self::LiveSession(host) => host.to_string(),
+            Self::Shared(address) => address.to_string(),
             #[cfg(any(test, feature = "test-support", target_arch = "wasm32"))]
             Self::BrowserImport(name) | Self::BrowserCanonical(name) => name.to_string(),
         }
@@ -64,7 +67,7 @@ impl<'a> ProjectLoadOrigin<'a> {
             Self::PersistentPath(path) => Some(path),
             #[cfg(not(target_arch = "wasm32"))]
             Self::Recovered(_) => None,
-            Self::LiveSession(_) => None,
+            Self::LiveSession(_) | Self::Shared(_) => None,
             #[cfg(any(test, feature = "test-support", target_arch = "wasm32"))]
             Self::BrowserImport(_) | Self::BrowserCanonical(_) => None,
         }
@@ -77,6 +80,7 @@ impl<'a> ProjectLoadOrigin<'a> {
             #[cfg(not(target_arch = "wasm32"))]
             Self::Recovered(_) => "Recovered project",
             Self::LiveSession(_) => "Synchronized live session project",
+            Self::Shared(_) => "Opened project",
             #[cfg(any(test, feature = "test-support", target_arch = "wasm32"))]
             Self::BrowserImport(_) => "Imported project",
             #[cfg(any(test, feature = "test-support", target_arch = "wasm32"))]
@@ -1415,9 +1419,9 @@ pub fn prepare_loaded_project(
             project.file.workspace.project.path = None;
             platform.browser_project_save_name = None;
         }
-        ProjectLoadOrigin::LiveSession(_) => {
-            // The host's on-disk location is meaningless on this machine and
-            // must never become a save target here.
+        ProjectLoadOrigin::LiveSession(_) | ProjectLoadOrigin::Shared(_) => {
+            // Where the project lies on its author's disk is meaningless on
+            // this machine and must never become a save target here.
             project.file.workspace.project.path = None;
             platform.browser_project_save_name = None;
         }

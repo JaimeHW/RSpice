@@ -38,11 +38,25 @@ ZIP_EPOCH_FLOOR = 315_532_800  # 1980-01-01, the earliest ZIP timestamp.
 # macOS gives notifications, the Dock and Finder to an application bundle, not to a
 # bare executable, so the macOS archives carry the UI binary inside RSpice.app.
 APPLE_BUNDLE = "RSpice.app"
-APPLE_BUNDLE_IDENTIFIER = "app.rspice.RSpice"
+APPLICATION_ID = "app.rspice.RSpice"
 APPLE_ICON = "RSpice.icns"
 # What the hardened runtime must allow for compiled Verilog-A to run.
 APPLE_ENTITLEMENTS = ROOT / "crates" / "rspice-app" / "macos" / "RSpice.entitlements"
 BRAND_ICON = Path("assets") / "brand" / "rspice.ico"
+# "Open in RSpice" on a published page opens a link of this kind.
+LINK_SCHEME = "rspice"
+LINUX_ICON = Path("assets") / "brand" / "icon-256.png"
+LINUX_DESKTOP_ENTRY = f"""\
+[Desktop Entry]
+Type=Application
+Name=RSpice
+Comment=Circuit simulator
+Exec=rspice-app %u
+Icon={APPLICATION_ID}
+Terminal=false
+Categories=Science;Engineering;Electronics;
+MimeType=x-scheme-handler/{LINK_SCHEME};
+"""
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 # The icns slots that take a PNG of each edge length the brand icon carries:
 # icp4, icp5, icp6 (48 px), ic07 and ic08 at 1x; ic11, ic12 and ic13 at 2x.
@@ -170,11 +184,17 @@ def apple_info_plist(version: str) -> bytes:
             "CFBundleDisplayName": "RSpice",
             "CFBundleExecutable": "rspice-app",
             "CFBundleIconFile": APPLE_ICON,
-            "CFBundleIdentifier": APPLE_BUNDLE_IDENTIFIER,
+            "CFBundleIdentifier": APPLICATION_ID,
             "CFBundleInfoDictionaryVersion": "6.0",
             "CFBundleName": "RSpice",
             "CFBundlePackageType": "APPL",
             "CFBundleShortVersionString": version,
+            "CFBundleURLTypes": [
+                {
+                    "CFBundleURLName": APPLICATION_ID,
+                    "CFBundleURLSchemes": [LINK_SCHEME],
+                }
+            ],
             "CFBundleVersion": version,
             "NSHighResolutionCapable": True,
         },
@@ -251,6 +271,11 @@ def release_payloads(
     else:
         ui_executable = "rspice-app.exe" if "windows" in target else "rspice-app"
         payloads.append(file_payload(ui_executable, ui_binary, 0o755))
+    if "linux" in target:
+        entry = f"share/applications/{APPLICATION_ID}.desktop"
+        icon = f"share/icons/hicolor/256x256/apps/{APPLICATION_ID}.png"
+        payloads.append(Payload(entry, LINUX_DESKTOP_ENTRY.encode("ascii"), 0o644))
+        payloads.append(file_payload(icon, ROOT / LINUX_ICON, 0o644))
     payloads.sort(key=lambda payload: payload.path)
     paths = [payload.path for payload in payloads]
     if len(paths) != len(set(paths)):

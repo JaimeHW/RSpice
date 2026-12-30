@@ -7,11 +7,14 @@
 
 mod form;
 mod list;
+pub(crate) mod open_from_web;
 pub(crate) mod pages;
 mod preview;
 mod window;
 mod words;
 
+#[cfg(target_arch = "wasm32")]
+pub use open_from_web::take_link_from_address;
 pub(crate) use window::show;
 
 use std::collections::BTreeMap;
@@ -42,6 +45,7 @@ use form::Form;
 pub struct PublishWindows {
     pub publish: bool,
     pub pages: bool,
+    pub open_from_web: bool,
 }
 
 /// What publishing keeps between frames.
@@ -52,6 +56,8 @@ pub struct Publishing {
     /// The links that notices open.
     links: Vec<String>,
     pages: pages::Pages,
+    /// The project of somebody's page, on its way into RSpice.
+    pub web: open_from_web::OpenFromWeb,
     repaint: Option<Context>,
 }
 
@@ -312,6 +318,9 @@ pub(crate) fn open(cx: &mut Cx<'_, CloudFeature>) {
 
 /// Take what the threads beside the window finished. Runs every frame.
 pub(crate) fn poll(cx: &mut Cx<'_, CloudFeature>, ctx: &Context) {
+    if let Some(link) = cx.own.publishing.web.links().take() {
+        open_from_web::open_link(cx, link);
+    }
     let open_id = open_project(cx);
     let is_shown = cx.state.windows.publish;
     let ids: Vec<String> = cx.own.publishing.works.keys().cloned().collect();
@@ -828,6 +837,7 @@ impl Publishing {
     /// Publishing that has `repaint` drawn when something beside it ends.
     pub fn new(repaint: Option<Context>) -> Self {
         Self {
+            web: open_from_web::OpenFromWeb::new(repaint.clone()),
             repaint,
             ..Self::default()
         }

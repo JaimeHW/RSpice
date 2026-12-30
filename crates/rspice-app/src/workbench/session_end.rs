@@ -17,8 +17,24 @@ use crate::workbench::RSpiceApp;
 struct Hosted(Rc<RefCell<RSpiceApp>>);
 
 /// The application, ready for eframe to run.
-pub fn hosted(cc: &eframe::CreationContext<'_>) -> Box<dyn eframe::App> {
-    let app = Rc::new(RefCell::new(RSpiceApp::new(cc)));
+///
+/// `link` is the page RSpice was started with. Other starts hand theirs to
+/// this window while it runs.
+pub fn hosted(cc: &eframe::CreationContext<'_>, link: Option<String>) -> Box<dyn eframe::App> {
+    let app = RSpiceApp::new(cc);
+    let links = app.cloud.publishing.web.links().clone();
+    if let Some(link) = link {
+        links.put(link);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let links = links.clone();
+        super::start_link::mac::give_to(move |link| links.put(link));
+    }
+    if let Some(window) = &app.state.platform.open_window {
+        window.take_links(move |link| links.put(link));
+    }
+    let app = Rc::new(RefCell::new(app));
     #[cfg(windows)]
     windows::listen(cc, &app);
     #[cfg(unix)]

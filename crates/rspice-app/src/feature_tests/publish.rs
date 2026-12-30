@@ -12,7 +12,7 @@ use rspice_app_runs::simulation::controller::test_execution::{
 use rspice_app_simulate::workbench::simulate::commands::SimulateCommand;
 use rspice_app_state::state::AnalysisResultPayload;
 use rspice_app_state::workbench::examples::{EXAMPLES, Example};
-use rspice_publication::format::{Block, Cell, Content, Data, Events, Rows, Strips};
+use rspice_publication::format::{BasedOn, Block, Cell, Content, Data, Events, Rows, Strips};
 use rspice_publication::{Packed, check, pack};
 use rspice_results::result_presentation::{AnalysisPresentationKey, SourceWaveformPresentationKey};
 
@@ -887,6 +887,66 @@ fn the_project_on_the_page_holds_only_what_is_ticked() {
         .set_publication(Default::default());
     let alone = publish(self::contents(&app.state), |_| {});
     assert_eq!(alone.packed.page.based_on, None);
+}
+
+/// The project of somebody's page opens as a new one that knows its page.
+/// Whatever its author wrote in it of a computer is gone, so that opening it
+/// reads no file and saving it writes none of theirs.
+#[test]
+fn the_project_of_a_page_opens_as_a_new_one_and_names_no_file() {
+    use rspice_app_cloud::services::shared_page::{SharedProject, open};
+    use rspice_app_services::io::project_io::{load_project_text, serialize_project_file};
+    use rspice_app_state::workbench::app_state::model::LibraryReference;
+    use rspice_design::library::folder::LibraryPath;
+
+    let user = solved(EXAMPLES[1]);
+    let built = publish(contents(&user.app.state), |_| {});
+    let index = built.packed.page.project.expect("the page has a project");
+    let bytes = built.packed.file(index).expect("the project unpacks");
+    let text = String::from_utf8(bytes).expect("a project is text");
+    let mut project = load_project_text(&text, None).expect("the project opens");
+    let file = &mut project.file;
+    file.workspace.publication.slug = Some("bcdefghjkmnp".to_owned());
+    file.workspace.project.path = Some(PathBuf::from("//elsewhere.test/theirs.rspiceproj"));
+    file.libraries.insert_reference(LibraryReference::new(
+        "theirs",
+        LibraryPath::new("//elsewhere.test/share").expect("a path"),
+        uuid::Uuid::new_v4(),
+    ));
+    let text = serialize_project_file(&project).expect("the project is written");
+    assert!(text.contains("elsewhere.test"));
+
+    let from = built.packed.page.clone();
+    let project = open(
+        text.into_bytes(),
+        BasedOn {
+            title: from.title,
+            author: from.author,
+            slug: "23456789abcd".to_owned(),
+        },
+    )
+    .expect("the project of the page opens");
+    let mut app = RSpiceApp::test_instance();
+    app.cloud.publishing.web.hold(SharedProject {
+        project,
+        url: "https://share.rspice.app/23456789abcd/v1".to_owned(),
+    });
+    app.answer_shared_project();
+    let content = &app.state.model.workspace.content;
+    assert_eq!(
+        content.project.name(),
+        user.app.state.model.workspace.content.project.name()
+    );
+    assert_eq!(content.project.path, None);
+    assert_eq!(content.publication.slug, None);
+    let based_on = content.publication.based_on.as_ref().expect("its page");
+    assert_eq!(based_on.slug, "23456789abcd");
+    assert_eq!(app.state.model.simulation.retained.runs.len(), 1);
+    assert!(app.state.closing_loses_nothing(), "its page still has it");
+    let held = rspice_app_services::workbench::lifecycle::project_lifecycle::snapshot(&app.state)
+        .expect("the project is read");
+    let held = serialize_project_file(&held).expect("the project is written");
+    assert!(!held.contains("elsewhere.test"));
 }
 
 /// Choices saved in the project start the next version, which can tell a new

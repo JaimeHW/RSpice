@@ -138,6 +138,14 @@ fn main() {
     #[cfg(all(windows, not(debug_assertions)))]
     attach_to_the_console_of_the_caller();
 
+    let link = match rspice_app::start_link(std::env::args().skip(1)) {
+        rspice_app::StartLink::Handed => return,
+        rspice_app::StartLink::Open(link) => Some(link),
+        rspice_app::StartLink::None => None,
+    };
+    #[cfg(target_os = "macos")]
+    rspice_app::listen_for_links();
+
     // Keep RSpice diagnostics visible while suppressing routine GPU backend
     // probe warnings from normal desktop stderr — and carry what the engine
     // logs during a run into that run's Console, which is the only place a
@@ -185,10 +193,10 @@ fn main() {
     if let Err(e) = eframe::run_native(
         "RSpice",
         options,
-        Box::new(|cc| {
+        Box::new(move |cc| {
             #[cfg(target_os = "macos")]
             quit_through_the_window_close(cc);
-            Ok(rspice_app::hosted(cc))
+            Ok(rspice_app::hosted(cc, link))
         }),
     ) {
         log::error!("Failed to launch RSpice: {}", e);

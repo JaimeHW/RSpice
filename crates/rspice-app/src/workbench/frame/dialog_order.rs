@@ -75,6 +75,12 @@ pub(in crate::workbench) const DIALOG_ORDER: &[DialogSpec<RSpiceApp, AppState>] 
         render: |app, ctx| features::render_dialog(app, ctx, DialogKey("project.new_project")),
     },
     DialogSpec {
+        key: DialogKey("cloud.open_from_web"),
+        modality: Modality::Dialog,
+        is_open: Some(|state| features::dialog_open(state, DialogKey("cloud.open_from_web"))),
+        render: |app, ctx| features::render_dialog(app, ctx, DialogKey("cloud.open_from_web")),
+    },
+    DialogSpec {
         key: DialogKey("cloud.published_pages"),
         modality: Modality::Dialog,
         is_open: Some(|state| features::dialog_open(state, DialogKey("cloud.published_pages"))),

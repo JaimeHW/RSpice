@@ -6,6 +6,9 @@
 //! file's lease, so no window's list replaces another's. A window that closes
 //! takes its entry out. An entry left by a window that no longer runs names
 //! the project the next start opens again.
+//!
+//! A window also says there where it takes links, so that a start with a link
+//! can hand it over.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -20,6 +23,7 @@ use crate::io::durable_file::open_lease::{
     OpenLease, OpenLeaseAttempt, OpenLeaseHolder, acquire_open_lease,
 };
 use crate::io::durable_file::{self, CompareExchangeError, ExpectedContent};
+use crate::services::links::Door;
 use crate::services::recent_files::RecentFile;
 
 const RECORD: &str = "windows.json";
@@ -44,6 +48,7 @@ struct WindowEntry {
     /// The start opened the project again after RSpice ended with it open,
     /// and it was neither saved nor opened by the reader since.
     opened_again: bool,
+    links: Option<Door>,
 }
 
 impl Shared {
@@ -91,6 +96,7 @@ struct Recorded {
     project: Option<PathBuf>,
     opened_again: bool,
     opening_again: bool,
+    links: Option<Door>,
 }
 
 struct Writer {
@@ -123,6 +129,7 @@ impl OpenWindow {
             project: None,
             since_unix_ms: now(),
             opened_again: false,
+            links: None,
         };
         let entered = change(&record, &|shared| {
             shared.not_kept.clear();
@@ -182,6 +189,7 @@ impl OpenWindow {
         recorded.project = project.map(Path::to_path_buf);
         recorded.opened_again = opened_again;
         let (id, project, since_unix_ms) = (self.id, recorded.project.clone(), now());
+        let links = recorded.links.clone();
         self.send(Box::new(move |shared| {
             shared.windows.retain(|window| window.id != id);
             shared.windows.push(WindowEntry {
@@ -189,7 +197,26 @@ impl OpenWindow {
                 project: project.clone(),
                 since_unix_ms,
                 opened_again,
+                links: links.clone(),
             });
+        }));
+    }
+
+    /// Take the links that other starts are given, from now on.
+    pub fn take_links(&self, take: impl Fn(String) + Send + 'static) {
+        let door = match Door::open(take) {
+            Ok(door) => door,
+            Err(error) => {
+                log::warn!("this window cannot take links from other starts: {error}");
+                return;
+            }
+        };
+        lock(&self.recorded).links = Some(door.clone());
+        let id = self.id;
+        self.send(Box::new(move |shared| {
+            for window in shared.windows.iter_mut().filter(|window| window.id == id) {
+                window.links = Some(door.clone());
+            }
         }));
     }
 
@@ -266,6 +293,21 @@ impl std::fmt::Debug for OpenWindow {
             .field("id", &self.id)
             .finish_non_exhaustive()
     }
+}
+
+/// Hand `link` to a window that runs with the settings in `folder`, the one
+/// that opened its project last first. `before` is told the window's process.
+/// False when no window took it.
+pub fn hand_link(folder: &Path, link: &str, before: impl Fn(u32)) -> bool {
+    let Ok((_, shared)) = read(&folder.join(RECORD)) else {
+        return false;
+    };
+    let mut windows = shared.windows;
+    windows.sort_by_key(|window| std::cmp::Reverse(window.since_unix_ms));
+    (windows.iter().filter_map(|window| window.links.as_ref())).any(|door| {
+        before(door.process);
+        door.hand(link)
+    })
 }
 
 /// Where the session of the RSpice whose settings are in `folder` is kept.
@@ -467,6 +509,30 @@ mod tests {
         drop(window);
         let (_window, found) = OpenWindow::start(&folder);
         assert!(found.not_kept.is_empty(), "it is said once");
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    /// A start that was given a link hands it to the window that runs.
+    #[test]
+    fn a_link_goes_to_the_window_that_runs() {
+        let folder = folder("links");
+        let hand = |link: &str| hand_link(&folder, link, |_| {});
+        assert!(!hand("rspice://share/x"), "nothing runs");
+        let (window, _) = OpenWindow::start(&folder);
+        let (sender, links) = channel();
+        window.take_links(move |link| sender.send(link).expect("the test takes it"));
+        window.project_is(Some(Path::new("amp.rspiceproj")));
+        window.finish();
+        assert!(hand("rspice://share/x/v3"));
+        assert_eq!(links.recv().as_deref(), Ok("rspice://share/x/v3"));
+
+        let (_, mut shared) = read(&folder.join(RECORD)).expect("the record");
+        let door = shared.windows[0].links.take().expect("it takes links");
+        let mut other = serde_json::to_value(&door).expect("a door");
+        other["key"] = Uuid::new_v4().to_string().into();
+        let other: Door = serde_json::from_value(other).expect("a door");
+        assert!(!other.hand("rspice://share/y"), "the key is wrong");
+        drop(window);
         let _ = std::fs::remove_dir_all(folder);
     }
 

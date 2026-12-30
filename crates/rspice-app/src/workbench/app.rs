@@ -336,7 +336,16 @@ impl RSpiceApp {
         state.restore_active_schematic_from_workspace();
         state.open_session_project();
         #[cfg(target_arch = "wasm32")]
+        let shared_page = rspice_app_cloud::workbench::publish::take_link_from_address();
+        #[cfg(target_arch = "wasm32")]
         initialize_browser_surface_navigation(&mut state, &cc.egui_ctx);
+
+        let publishing =
+            rspice_app_cloud::workbench::publish::Publishing::new(Some(cc.egui_ctx.clone()));
+        #[cfg(target_arch = "wasm32")]
+        if let Some(link) = shared_page {
+            publishing.web.links().put(link);
+        }
 
         // Load symbol library
         let symbol_library =
@@ -393,9 +402,7 @@ impl RSpiceApp {
                 )),
                 live_session: rspice_app_cloud::workbench::live_session::LiveSessionEngine::default(
                 ),
-                publishing: rspice_app_cloud::workbench::publish::Publishing::new(Some(
-                    cc.egui_ctx.clone(),
-                )),
+                publishing,
             },
             file_workflow_io: Box::new(rspice_app_services::io::NativeFileWorkflowIo),
             read_system_contrast: crate::workbench::system_contrast::read,

@@ -28,6 +28,8 @@ pub enum ConfirmationAction {
     /// Open the recovered project the reader chose, which has no file
     #[cfg(not(target_arch = "wasm32"))]
     OpenRecovered,
+    /// Open the project of somebody's page, which is loaded
+    OpenShared,
     /// Close the application
     Exit,
     /// Close the application, with nothing to save, while a simulation runs:
@@ -54,7 +56,8 @@ impl ConfirmationAction {
             | ConfirmationAction::ProjectOpen
             | ConfirmationAction::CloseProject(_)
             | ConfirmationAction::FileOpen
-            | ConfirmationAction::OpenRecent => named(),
+            | ConfirmationAction::OpenRecent
+            | ConfirmationAction::OpenShared => named(),
             #[cfg(target_arch = "wasm32")]
             ConfirmationAction::ProjectOpenCopy => named(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -81,6 +84,7 @@ impl ConfirmationAction {
             | ConfirmationAction::CloseProject(_)
             | ConfirmationAction::FileOpen
             | ConfirmationAction::OpenRecent
+            | ConfirmationAction::OpenShared
             | ConfirmationAction::Exit => "Save",
             #[cfg(target_arch = "wasm32")]
             ConfirmationAction::ProjectOpenCopy => "Save",
@@ -106,7 +110,8 @@ impl ConfirmationAction {
             | ConfirmationAction::ProjectOpen
             | ConfirmationAction::CloseProject(_)
             | ConfirmationAction::FileOpen
-            | ConfirmationAction::OpenRecent => "Your changes will be lost if you don't save them.",
+            | ConfirmationAction::OpenRecent
+            | ConfirmationAction::OpenShared => "Your changes will be lost if you don't save them.",
             #[cfg(target_arch = "wasm32")]
             ConfirmationAction::ProjectOpenCopy => {
                 "Your changes will be lost if you don't save them."

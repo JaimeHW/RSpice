@@ -14,16 +14,18 @@ pub enum CloudCommand {
     LiveSession,
     Publish,
     PublishedPages,
+    OpenFromWeb,
     AccountOrganization,
     CheckForUpdates,
 }
 
 impl CloudCommand {
     /// Every command of the feature.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::LiveSession,
         Self::Publish,
         Self::PublishedPages,
+        Self::OpenFromWeb,
         Self::AccountOrganization,
         Self::CheckForUpdates,
     ];
@@ -34,6 +36,7 @@ impl CloudCommand {
             Self::LiveSession => CommandKey::new("live-session"),
             Self::Publish => CommandKey::new("publish"),
             Self::PublishedPages => CommandKey::new("published-pages"),
+            Self::OpenFromWeb => CommandKey::new("open-from-web"),
             Self::AccountOrganization => ids::ACCOUNT_ORGANIZATION,
             Self::CheckForUpdates => CommandKey::new("check-for-updates"),
         }
@@ -52,6 +55,7 @@ impl CloudCommand {
                 CommandFlags::PALETTE_VISIBLE.with(CommandFlags::REQUIRES_OPEN_PROJECT, true),
             ),
             Self::PublishedPages => ("Published pages…", "File", CommandFlags::PALETTE_VISIBLE),
+            Self::OpenFromWeb => ("Open from Web…", "File", CommandFlags::PALETTE_VISIBLE),
             Self::AccountOrganization => ("Account…", "Account", CommandFlags::PALETTE_VISIBLE),
             Self::CheckForUpdates => ("Check for updates…", "Help", CommandFlags::PALETTE_VISIBLE),
         };

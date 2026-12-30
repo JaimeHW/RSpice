@@ -43,7 +43,9 @@ impl RSpiceApp {
         self.state.workbench.confirmation_dialog.close();
 
         match response {
-            ConfirmationResponse::Cancel => {}
+            ConfirmationResponse::Cancel => {
+                self.cloud.publishing.web.take();
+            }
             ConfirmationResponse::Yes if pending == Some(ConfirmationAction::StopAndExit) => {
                 self.execute_pending_action(ConfirmationAction::StopAndExit, None, None, None);
             }
@@ -319,6 +321,7 @@ impl RSpiceApp {
                     self.restore_workspace_after_project_load();
                 }
             }
+            ConfirmationAction::OpenShared => self.open_shared_project(),
             // The frame update closes the window. What was given up goes only
             // once RSpice really closes, since the close can still be called off.
             // A simulation is stopped first, so that what it has is kept.
@@ -523,6 +526,50 @@ impl RSpiceApp {
         };
 
         if opened {
+            self.state
+                .workbench
+                .activate(rspice_app_state::workbench::workspace::Workspace::Design);
+        }
+    }
+
+    /// Open the project of somebody's page, once the reader has said what
+    /// becomes of the open one.
+    pub(crate) fn answer_shared_project(&mut self) {
+        let asks = crate::workbench::menu_bar::require_project_save_confirmation_if_dirty(
+            &mut self.state,
+            ConfirmationAction::OpenShared,
+        );
+        if !asks {
+            self.open_shared_project();
+        }
+    }
+
+    /// The project opens as a new one, which has no file yet. Nothing of it
+    /// is lost while nobody changes it: its page still has it.
+    fn open_shared_project(&mut self) {
+        use rspice_app_project::workbench::workflows::project_workflow::ProjectLoadOrigin;
+        use rspice_app_services::workbench::lifecycle::project_lifecycle;
+
+        let Some(shared) = self.cloud.publishing.web.take() else {
+            return;
+        };
+        let transaction = match project_lifecycle::begin_project_replacement(&mut self.state) {
+            Ok(transaction) => transaction,
+            Err(error) => {
+                self.state
+                    .report_failure("Project open blocked", error.to_string());
+                return;
+            }
+        };
+        let opened = self.state.apply_loaded_project_authorized(
+            shared.project,
+            ProjectLoadOrigin::Shared(&shared.url),
+            None,
+            transaction,
+        );
+        if opened {
+            project_lifecycle::reset_for_new_project(&mut self.state);
+            self.restore_workspace_after_project_load();
             self.state
                 .workbench
                 .activate(rspice_app_state::workbench::workspace::Workspace::Design);

@@ -1320,6 +1320,7 @@ fn a_build_without_cloud_endpoints_leaves_out_what_needs_one() {
         CloudCommand::LiveSession,
         CloudCommand::Publish,
         CloudCommand::PublishedPages,
+        CloudCommand::OpenFromWeb,
         CloudCommand::AccountOrganization,
     ] {
         assert_eq!(
