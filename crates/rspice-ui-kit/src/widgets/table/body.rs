@@ -944,6 +944,7 @@ impl DataTable<'_> {
                 Ink::Plain | Ink::Toned(Tone::Neutral) => (t.color.text, None),
                 Ink::Secondary => (t.color.text_dim, None),
                 Ink::Faint => (t.color.text_faint, None),
+                Ink::Accent => (t.color.accent, None),
                 Ink::Toned(Tone::Caution) => (t.color.warn, None),
                 Ink::Toned(Tone::Error) => (t.color.err, None),
                 Ink::Problem(problem) => (t.color.text_dim, Some(super::Mark::Problem(problem))),

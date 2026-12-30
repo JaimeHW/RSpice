@@ -598,6 +598,8 @@ enum Ink {
     Secondary,
     /// The metadata register: a value the run does not hold.
     Faint,
+    /// The accent: what is new to the reader.
+    Accent,
     Toned(Tone),
     /// A problem's mark in front of neutral words.
     Problem(Problem),
@@ -899,6 +901,12 @@ impl Cell {
     /// from the values other rows leave at their defaults.
     pub fn strong(mut self) -> Self {
         self.strong = true;
+        self
+    }
+
+    /// The same words in the accent: what the row says is new to the reader.
+    pub fn accented(mut self) -> Self {
+        self.ink = Ink::Accent;
         self
     }
 
