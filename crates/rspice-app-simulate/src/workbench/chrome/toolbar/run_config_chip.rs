@@ -270,7 +270,7 @@ fn run_config_chip_copy(
                         rspice_vocabulary::quantity::format_elapsed(*seconds)
                     )
                 },
-                |unmet| capitalised(&unmet.count_words()),
+                |unmet| capitalised(&unmet.fail_words()),
             )),
         ),
         ChipState::Failed {
@@ -1869,7 +1869,7 @@ mod tests {
             },
         );
         assert_eq!(missed.title, finished.title);
-        assert_eq!(missed.summary, "1 of 3 specifications not met");
+        assert_eq!(missed.summary, "1 of 3 specifications fails");
         assert!(matches!(missed.lead, ChipLead::Problem(Problem::Failure)));
 
         let failed = run_config_chip_copy(

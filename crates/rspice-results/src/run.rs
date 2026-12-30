@@ -30,7 +30,7 @@ pub struct UnmetSpecifications {
 }
 
 impl UnmetSpecifications {
-    /// What the run's end is told with, after its number: `1 of 3
+    /// What the run is said to have come to, after its number: `1 of 3
     /// specifications fails`.
     #[must_use]
     pub fn fail_words(self) -> String {
@@ -40,15 +40,6 @@ impl UnmetSpecifications {
             (unmet, of) if unmet == of => format!("all {of} specifications fail"),
             (1, of) => format!("1 of {of} specifications fails"),
             (unmet, of) => format!("{unmet} of {of} specifications fail"),
-        }
-    }
-
-    /// The count alone: `1 of 3 specifications not met`.
-    #[must_use]
-    pub fn count_words(self) -> String {
-        match (self.unmet, self.of) {
-            (1, 1) => "specification not met".to_owned(),
-            (unmet, of) => format!("{unmet} of {of} specifications not met"),
         }
     }
 }

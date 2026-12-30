@@ -649,7 +649,7 @@ fn run_outcome(app: &RSpiceApp, availability: &EngineAvailability) -> Option<Run
     }
     let unmet = run
         .unmet_specifications()
-        .map(rspice_results::run::UnmetSpecifications::count_words);
+        .map(rspice_results::run::UnmetSpecifications::fail_words);
     let count = |severity, one: &str, many: &str| match run.log.findings(severity) {
         0 => None,
         1 => Some(format!("1 {one}")),
