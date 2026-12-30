@@ -811,6 +811,8 @@ struct DialogTransactionState {
 /// Declarative description of one modal frame.
 pub struct Dialog<'a> {
     title: String,
+    /// The title that the dialog opened with: see [`Self::step_of`].
+    opened_as: Option<String>,
     description: Option<String>,
     size: DialogSize,
     primary: String,
@@ -853,6 +855,7 @@ impl<'a> Dialog<'a> {
     pub fn new(title: impl Into<String>, primary: impl Into<String>) -> Self {
         Self {
             title: title.into(),
+            opened_as: None,
             description: None,
             size: DialogSize::Transaction,
             primary: primary.into(),
@@ -943,6 +946,13 @@ impl<'a> Dialog<'a> {
     /// Enter key (multiline editors, where Enter must insert a newline).
     pub fn primary_on_enter(mut self, on: bool) -> Self {
         self.primary_on_enter = on;
+        self
+    }
+
+    /// Make this a later step of the dialog that opened with the title
+    /// `opened_as`, under a title of its own. The window stays the same one.
+    pub fn step_of(mut self, opened_as: impl Into<String>) -> Self {
+        self.opened_as = Some(opened_as.into());
         self
     }
 
@@ -1203,7 +1213,8 @@ impl<'a> Dialog<'a> {
         let t = Tokens::get(ctx);
         let c = t.color;
         let screen = ctx.content_rect();
-        let id = Id::new(("rspice.dialog", self.title.as_str()));
+        let opened_as = self.opened_as.as_ref().unwrap_or(&self.title);
+        let id = Id::new(("rspice.dialog", opened_as.as_str()));
         let measured_height_id =
             id.with(("measured-surface-height", self.transaction_state.is_some()));
         let fixed_height = self.fixed_height.or_else(|| {
