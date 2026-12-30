@@ -733,6 +733,11 @@ impl ResolvedIncludeDependency {
         &self.source
     }
 
+    /// The text of [`Self::source`], shared with this record.
+    pub fn shared_source(&self) -> Arc<str> {
+        Arc::clone(&self.source)
+    }
+
     /// The ordered chain this edge was resolved through.
     pub const fn resolution(&self) -> &IncludeResolution {
         &self.resolution
