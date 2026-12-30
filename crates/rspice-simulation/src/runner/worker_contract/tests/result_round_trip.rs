@@ -348,6 +348,7 @@ fn worker_result_round_trip() {
         node_units: HashMap::new(),
         branch_currents: HashMap::from([("V1".to_string(), -0.01)]),
         device_report: None,
+        measurements: Vec::new(),
         checks: Default::default(),
         power: None,
     }));

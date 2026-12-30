@@ -304,6 +304,7 @@ fn worker_transport_extracts_and_authenticates_dc_op_mna_solution() {
             node_units: HashMap::new(),
             branch_currents: HashMap::from([("V1".to_owned(), -0.001)]),
             device_report: None,
+            measurements: Vec::new(),
             power: None,
             checks: Default::default(),
         })),

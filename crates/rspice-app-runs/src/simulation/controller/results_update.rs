@@ -110,8 +110,10 @@ impl SimulationController {
             | SimulationResult::Noise { measurements, .. } => {
                 self.echo_measurements(state.model_mut(), measurements);
             }
-            SimulationResult::DcOp(_)
-            | SimulationResult::PoleZero { .. }
+            SimulationResult::DcOp(op) => {
+                self.echo_measurements(state.model_mut(), &op.measurements);
+            }
+            SimulationResult::PoleZero { .. }
             | SimulationResult::SensitivityStudy { .. }
             | SimulationResult::DcMismatch { .. }
             | SimulationResult::AcMismatch { .. }

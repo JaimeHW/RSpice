@@ -169,6 +169,7 @@ impl<Clock: Fn() -> f64> ResultConversion<Clock> {
                 let mut result =
                     AnalysisResult::new(1, analysis_type, label.to_string(), (self.now)())
                         .with_dc_op(state_dc_op)
+                        .with_measurements(dc_result.measurements)
                         .with_result_payload(op_payload);
                 if let Some(report) = dc_result.device_report {
                     result = result.with_device_op(report);

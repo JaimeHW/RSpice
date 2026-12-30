@@ -214,7 +214,8 @@ fn validate_worker_measurements(result: &WorkerSimulationResult) -> Result<(), S
         unit.validate()?;
     }
     let measurements = match result {
-        WorkerSimulationResult::DcSweep { measurements, .. }
+        WorkerSimulationResult::DcOp { measurements, .. }
+        | WorkerSimulationResult::DcSweep { measurements, .. }
         | WorkerSimulationResult::Transient { measurements, .. }
         | WorkerSimulationResult::Pss { measurements, .. }
         | WorkerSimulationResult::Hb { measurements, .. }
@@ -928,6 +929,8 @@ pub(crate) enum WorkerSimulationResultTransport {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         power: Option<rspice_results::operating_point::PowerBalance>,
         device_report: Option<WorkerDeviceOpReport>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        measurements: Vec<WorkerMeasurement>,
         #[serde(default, skip_serializing_if = "WorkerChecks::is_empty")]
         checks: WorkerChecks,
     },

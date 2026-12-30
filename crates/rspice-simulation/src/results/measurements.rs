@@ -23,6 +23,7 @@ impl SimulationResult {
         let (mode, key) = request.split_once(':').unwrap_or(("meas", request));
         if mode.eq_ignore_ascii_case("meas") {
             let measurements = match self {
+                Self::DcOp(op) => &op.measurements,
                 Self::DcSweep { measurements, .. }
                 | Self::Transient { measurements, .. }
                 | Self::Ac { measurements, .. }
@@ -265,7 +266,8 @@ impl SimulationResult {
         }
 
         match self {
-            SimulationResult::DcOp(op) => measurement_from_dc_op(op, key),
+            SimulationResult::DcOp(op) => measurement_result_by_name(&op.measurements, key)
+                .or_else(|| measurement_from_dc_op(op, key)),
             SimulationResult::Stb {
                 measurements,
                 response,

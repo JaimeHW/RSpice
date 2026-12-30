@@ -208,6 +208,12 @@ impl EngineBridge {
         result.configuration = config.clone();
         result.validated_startup_directives = validated_startup_directives;
         ensure_not_aborted(abort)?;
+        result.measurements = rspice_core::analysis::evaluate_op_measurements_with_abort(
+            &execution_netlist,
+            &core_result,
+            abort,
+        )
+        .map_err(|error| self.translate_error(error))?;
         // The device forms read the whole report, whatever this request
         // retains of it.
         result.checks = crate::results::SimulationChecks::new(

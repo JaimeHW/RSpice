@@ -473,6 +473,9 @@ pub struct DcOpResult {
     /// behind the OP inspector.
     pub device_report: Option<rspice_core::circuit::DeviceOpReport>,
 
+    /// What the deck's `.MEAS OP` statements read at the point.
+    pub measurements: Vec<rspice_core::MeasureResult>,
+
     /// The HDL severity records and `.ASSERT OP` reports of the solve.
     pub checks: SimulationChecks,
 }

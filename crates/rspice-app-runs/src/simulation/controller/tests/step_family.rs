@@ -346,6 +346,50 @@ fn worst_difference(stepped: &AnalysisResult, alone: &AnalysisResult) -> (f64, S
     worst
 }
 
+/// A deck's `.meas op` cards read its operating point: one value from one
+/// point, one from each point of a stepped deck, and a card with nothing to
+/// read there fails with its reason.
+#[test]
+fn a_deck_measures_its_operating_point_at_every_point_it_solves() {
+    let deck = |steps: &str| {
+        format!(
+            "divider\n.param r=1k\nV1 in 0 6\nR1 in out {{r}}\nR2 out 0 1k\n.op\n{steps}\
+             .meas op vtop FIND V(out)\n.meas op twice PARAM='2*vtop'\n\
+             .meas op lost WHEN V(out)=99\n.end\n"
+        )
+    };
+    let measured = |steps: &str| {
+        let run = super::super::test_execution::run_manual_batch(&deck(steps));
+        rspice_results::point_readings::measured(&run)
+            .into_iter()
+            .map(|measured| {
+                let failure = measured.failure.is_some();
+                (measured.name, measured.points, measured.ends, failure)
+            })
+            .collect::<Vec<_>>()
+    };
+    let near = |ends: Option<(f64, f64)>, least: f64, greatest: f64| {
+        ends.is_some_and(|ends| (ends.0 - least).abs() < 1e-6 && (ends.1 - greatest).abs() < 1e-6)
+    };
+    for (steps, points, least, greatest) in [
+        ("", 1, 3.0, 3.0),
+        (".step param r list 1k 2k 5k\n", 3, 1.0, 3.0),
+    ] {
+        let measured = measured(steps);
+        let [vtop, twice, lost] = measured.as_slice() else {
+            panic!("three measurements: {measured:?}");
+        };
+        assert_eq!((vtop.0.as_str(), vtop.1), ("VTOP", points), "{measured:?}");
+        assert!(near(vtop.2, least, greatest), "{measured:?}");
+        assert!(near(twice.2, 2.0 * least, 2.0 * greatest), "{measured:?}");
+        assert_eq!(
+            (lost.1, lost.2, lost.3),
+            (points, None, true),
+            "{measured:?}"
+        );
+    }
+}
+
 /// Every analysis of a stepped deck runs at every point as it would in a deck
 /// written with the point's value: the operating point a harmonic balance
 /// starts from, the spectrum read off the point's transient, and the analyses

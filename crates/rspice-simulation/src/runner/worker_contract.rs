@@ -587,6 +587,8 @@ pub(crate) enum WorkerSimulationResult {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         power: Option<rspice_results::operating_point::PowerBalance>,
         device_report: Option<WorkerDeviceOpReport>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        measurements: Vec<WorkerMeasurement>,
         #[serde(default, skip_serializing_if = "WorkerChecks::is_empty")]
         checks: WorkerChecks,
     },
@@ -836,6 +838,7 @@ impl TryFrom<SimulationResult> for WorkerSimulationResult {
                 branch_currents: result.branch_currents,
                 power: result.power,
                 device_report: result.device_report.map(WorkerDeviceOpReport::from),
+                measurements: worker_measurements(result.measurements),
                 checks: result.checks.into(),
             }),
             SimulationResult::DcSweep {
@@ -1179,6 +1182,7 @@ impl From<WorkerSimulationResult> for SimulationResult {
                 branch_currents,
                 power,
                 device_report,
+                measurements,
                 checks,
             } => Self::DcOp(Box::new(DcOpResult {
                 configuration,
@@ -1191,6 +1195,7 @@ impl From<WorkerSimulationResult> for SimulationResult {
                 branch_currents,
                 power,
                 device_report: device_report.map(rspice_core::circuit::DeviceOpReport::from),
+                measurements: measure_results(measurements),
                 checks: checks.into(),
             })),
             WorkerSimulationResult::DcSweep {

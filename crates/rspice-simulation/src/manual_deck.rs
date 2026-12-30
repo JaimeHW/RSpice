@@ -271,6 +271,10 @@ fn queue_manual_deck_analyses(
                 queue,
                 &points,
                 stepped_operating_point(parsed).map_err(|error| vec![error])?,
+                parsed
+                    .measurements
+                    .iter()
+                    .any(|statement| statement.analysis.eq_ignore_ascii_case("OP")),
             ),
             (None, Some(trials)) => at_each_trial(queue, &trials),
             (None, None) => queue,
@@ -440,11 +444,13 @@ fn stepped_operating_point(parsed: &Netlist) -> Result<Option<QueuedAnalysis>, S
 /// of one analysis stand together.
 ///
 /// `operating_point` takes the place of an `.OP` no other analysis starts
-/// from.
+/// from. What the deck's `.MEAS OP` cards read, they read at each point, so
+/// a deck that measures its operating point solves it there as well.
 fn at_each_point(
     queue: Vec<QueuedAnalysis>,
     points: &[FamilyMember],
     operating_point: Option<QueuedAnalysis>,
+    measures_operating_point: bool,
 ) -> Vec<QueuedAnalysis> {
     let seeds = queue.iter().any(|task| {
         crate::prepared_dependency::required_artifact_kinds(&task.spec, &task.spec_options)
@@ -461,6 +467,9 @@ fn at_each_point(
                 ) =>
             {
                 family.push(operating_point.clone());
+                if measures_operating_point {
+                    family.extend(solved_as(&task, points));
+                }
             }
             _ => family.extend(solved_as(&task, points)),
         }

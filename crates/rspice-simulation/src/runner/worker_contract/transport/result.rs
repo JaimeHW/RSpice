@@ -19,6 +19,7 @@ impl WorkerSimulationResultTransport {
                 branch_currents,
                 power,
                 device_report,
+                measurements,
                 checks,
             } => Self::DcOp {
                 checks,
@@ -36,6 +37,7 @@ impl WorkerSimulationResultTransport {
                 branch_currents,
                 power,
                 device_report,
+                measurements,
             },
             WorkerSimulationResult::DcSweep {
                 evidence,
@@ -293,6 +295,7 @@ impl WorkerSimulationResultTransport {
                 branch_currents,
                 power,
                 device_report,
+                measurements,
                 checks,
             } => {
                 let configuration = configuration.into_config(buffers)?;
@@ -323,6 +326,7 @@ impl WorkerSimulationResultTransport {
                     branch_currents,
                     power,
                     device_report,
+                    measurements,
                     checks,
                 })
             }

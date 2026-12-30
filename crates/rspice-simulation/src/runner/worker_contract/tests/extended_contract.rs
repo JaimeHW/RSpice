@@ -853,6 +853,7 @@ fn worker_request_from_runner_parts_preserves_payload() {
 #[test]
 fn dc_op_worker_result_round_trip_preserves_exact_mna_state_and_contract() {
     let expected_config = nondefault_op_config();
+    let measured = measure_results(vec![projected_worker_measurement()]);
     let result = SimulationResult::DcOp(Box::new(DcOpResult {
         configuration: expected_config.clone(),
         validated_startup_directives: 2,
@@ -863,6 +864,7 @@ fn dc_op_worker_result_round_trip_preserves_exact_mna_state_and_contract() {
         node_units: HashMap::from([("out".to_owned(), "K".to_owned())]),
         branch_currents: HashMap::from([("V1".to_owned(), -1.0e-3)]),
         device_report: None,
+        measurements: measured.clone(),
         checks: Default::default(),
         power: None,
     }));
@@ -871,6 +873,7 @@ fn dc_op_worker_result_round_trip_preserves_exact_mna_state_and_contract() {
     let SimulationResult::DcOp(restored) = restored else {
         panic!("expected OP result");
     };
+    assert_eq!(restored.measurements, measured);
     assert_eq!(restored.configuration, expected_config);
     assert_eq!(restored.validated_startup_directives, 2);
     assert_eq!(restored.mna_node_names, ["out"]);
