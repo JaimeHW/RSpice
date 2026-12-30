@@ -155,6 +155,36 @@ fn what_two_people_moved_stays_with_the_wires_on_it() {
 }
 
 #[test]
+fn a_wire_that_stays_keeps_its_dot() {
+    let mut drawing = Schematic::default();
+    let wire_with_dots = |drawing: &mut Schematic, points| {
+        drawing.begin_operation("wire");
+        let id = drawing.add_wire(points).expect("a wire");
+        drawing.update_wire_junctions();
+        drawing.rebuild_connections();
+        drawing.end_operation();
+        id
+    };
+    wire_with_dots(
+        &mut drawing,
+        vec![Point::new(20, -100), Point::new(20, 100)],
+    );
+    let (middle, right) = (place(&mut drawing, 200), place(&mut drawing, 400));
+    let meets = pins(part(&drawing, middle))[0];
+    let branch = wire_with_dots(&mut drawing, vec![Point::new(20, 0), meets]);
+    assert_eq!(drawing.document().junctions.len(), 1);
+    wire(&mut drawing, middle, right);
+    shift(&mut drawing, middle, -40);
+    another(&mut drawing, |theirs| shift(theirs, right, 60));
+
+    while drawing.undo().is_some() {
+        let document = drawing.document();
+        let stays = document.wires.iter().any(|wire| wire.id == branch);
+        assert_eq!(document.junctions.len(), usize::from(stays));
+    }
+}
+
+#[test]
 fn undo_does_not_pull_a_part_off_the_wire_that_somebody_else_drew_to_it() {
     let mut drawing = Schematic::default();
     let (left, right) = (place(&mut drawing, 0), place(&mut drawing, 200));

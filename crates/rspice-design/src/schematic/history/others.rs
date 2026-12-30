@@ -169,9 +169,14 @@ fn keep_together(
         // A wire that somebody else drew holds on to what the step moved, not
         // to what it brought: that goes as a deleted part does.
         let of_both = stays.contains(&id) && held.contains(&id);
+        // The dots on a wire of the step stay with it.
+        let marked = stays.contains(&id);
         let reach = Reach::of(&object);
         let mut next: Vec<u64> = (leaving.iter())
-            .filter(|(leaves, _)| of_both || held.contains(leaves))
+            .filter(|(leaves, object)| {
+                let dot = matches!(object, DrawnObject::Junction(_));
+                of_both || held.contains(leaves) || (marked && dot)
+            })
             .filter(|(_, leaves)| {
                 reach.meets(&Reach::of(leaves)) || recorded_together(current, &object, leaves)
             })
