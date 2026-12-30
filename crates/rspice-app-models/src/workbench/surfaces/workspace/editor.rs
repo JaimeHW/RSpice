@@ -1425,12 +1425,16 @@ fn crumb(ui: &mut Ui, name: Option<&str>, kind: &str) {
 }
 
 /// The open size bin's name on the bar, with a list of the others, each
-/// with the sizes it is for. Returns the one picked.
+/// with the sizes it is for: the lengths of all of them start at one place,
+/// and so do the widths. Returns the one picked.
 fn bin_choice(ui: &mut Ui, bins: &[String], sizes: &[String], open: usize) -> Option<usize> {
+    let sizes = &size_columns(sizes);
+    let name = bins.iter().map(|bin| bin.chars().count()).max();
+    let name = name.unwrap_or_default();
     let whole = bins
         .iter()
         .zip(sizes)
-        .map(|(bin, sizes)| format!("{bin}   {sizes}"))
+        .map(|(bin, sizes)| format!("{bin:<name$}   {sizes}"))
         .collect::<Vec<_>>();
     let width = compact_select_mono_width(ui, &whole);
     compact_select_mono_with_details(
@@ -1443,6 +1447,24 @@ fn bin_choice(ui: &mut Ui, bins: &[String], sizes: &[String], open: usize) -> Op
         width,
     )
     .picked
+}
+
+/// What each of the `sizes` of [`sizes_of`] says, one axis under another in
+/// a mono face.
+fn size_columns(sizes: &[String]) -> Vec<String> {
+    let axes = |sizes: &str| sizes.split(", ").map(str::to_owned).collect::<Vec<_>>();
+    let rows = sizes.iter().map(|sizes| axes(sizes)).collect::<Vec<_>>();
+    let width = |axis: usize| {
+        let said = rows.iter().filter_map(|row| row.get(axis));
+        said.map(|said| said.chars().count()).max().unwrap_or(0)
+    };
+    rows.iter()
+        .map(|row| {
+            let padded = row.iter().enumerate();
+            let padded = padded.map(|(axis, said)| format!("{said:<0$}", width(axis)));
+            padded.collect::<Vec<_>>().join("  ").trim_end().to_owned()
+        })
+        .collect()
 }
 
 /// The lengths, the widths and the fin counts the size bin `read` is for;

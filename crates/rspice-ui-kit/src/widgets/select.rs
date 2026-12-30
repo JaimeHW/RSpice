@@ -222,7 +222,7 @@ pub fn flat_select_with_response(
 }
 
 /// [`select_with_details`] whose well says the chosen name alone: a detail
-/// stands in the open list only, dim at its row's end, and the list is wide
+/// stands in the open list only, dim after the names, and the list is wide
 /// enough for both. A name too long for its place is cut at its end, where
 /// a name says least, and is read whole by resting the pointer on it.
 pub fn select_named_with_details(
@@ -336,10 +336,11 @@ pub fn compact_select_mono_with_response_muted(
     .0
 }
 
-/// [`select_with_response`] whose choices each carry a detail set dim at the
-/// row's end, as a version beside the name it qualifies: `details[i]` goes
-/// with `options[i]`, and an empty one leaves its row plain. The chosen
-/// one's detail stands in the well too, before the chevron. Where a row
+/// [`select_with_response`] whose choices each carry a detail set dim after
+/// the names, as a version beside the name it qualifies: `details[i]` goes
+/// with `options[i]`, and an empty one leaves its row plain. The details
+/// start at one place, after the widest name, in the list and in the well,
+/// which says the chosen one's. Where a row
 /// cannot hold both whole, the detail gives way and the name keeps the room:
 /// a name cut short to fit its version reads as another name.
 pub fn select_with_details(
@@ -404,20 +405,30 @@ fn value_width(ui: &Ui, selected: &str, font: &egui::FontId) -> f32 {
     text_width(ui, selected, font) + VALUE_INSET + CHEVRON_ROOM
 }
 
-/// The widest of `options` in `font` with its detail after it.
+/// The width of `options` in `font` with their details in a column after
+/// them.
 fn widest_detailed(ui: &Ui, options: &[String], details: &[String], font: &egui::FontId) -> f32 {
-    options
-        .iter()
-        .enumerate()
-        .map(|(index, option)| {
-            let detail = details
-                .get(index)
-                .filter(|detail| !detail.is_empty())
-                .map_or(0.0, |detail| text_width(ui, detail, font) + DETAIL_GAP);
-            text_width(ui, option, font) + detail
-        })
-        .fold(0.0_f32, f32::max)
-        .ceil()
+    let details = match widest_option(ui, details, font) {
+        0.0 => 0.0,
+        width => width + DETAIL_GAP,
+    };
+    widest_option(ui, options, font) + details
+}
+
+/// Where the details of `options` start in a row that holds `room`: after
+/// the widest name, or as far before that as the widest detail needs.
+fn detail_column(
+    ui: &Ui,
+    options: &[String],
+    details: &[String],
+    font: &egui::FontId,
+    room: f32,
+) -> f32 {
+    if details.is_empty() {
+        return 0.0;
+    }
+    let names = widest_option(ui, options, font) + DETAIL_GAP;
+    names.min(room - widest_option(ui, details, font))
 }
 
 /// The widest of `options` in `font`, rounded up to a whole point.
@@ -1073,7 +1084,18 @@ fn select_with_look(
         .position(|option| option == selected)
         .and_then(|index| details.get(index))
         .filter(|_| well != Well::NameAlone);
-    let selected_detail = fitting_detail(ui, selected, selected_detail, &value_font, value_room);
+    let column = match selected_detail {
+        Some(_) => detail_column(ui, options, details, &value_font, value_room),
+        None => 0.0,
+    };
+    let selected_detail = fitting_detail(
+        ui,
+        selected,
+        selected_detail,
+        &value_font,
+        value_room,
+        column,
+    );
     // A value wider than the well is shortened and named whole on hover: cut
     // at the chevron, it read as complete.
     let shown = fitted_value(
@@ -1082,7 +1104,7 @@ fn select_with_look(
         selected,
         &value_font,
         ink,
-        value_room - selected_detail.map_or(0.0, |(_, room)| room),
+        selected_detail.map_or(value_room, |(_, left)| left - DETAIL_GAP),
     );
     let response = if shown == selected {
         response
@@ -1097,10 +1119,10 @@ fn select_with_look(
     } else {
         paint_well(painter, &t, rect, hover);
     }
-    if let Some((detail, _)) = selected_detail {
+    if let Some((detail, left)) = selected_detail {
         painter.text(
-            egui::pos2(rect.right() - CHEVRON_ROOM, rect.center().y),
-            egui::Align2::RIGHT_CENTER,
+            egui::pos2(rect.left() + VALUE_INSET + left, rect.center().y),
+            egui::Align2::LEFT_CENTER,
             detail,
             value_font.clone(),
             c.text_dim,
@@ -1303,6 +1325,7 @@ fn option_list(
         .id_salt(("rspice.select.options", id_salt))
         .show(ui, |ui| {
             ui.scope(|ui| {
+                let mut column = None;
                 for (index, option) in options.iter().enumerate() {
                     let is_current = option == selected;
                     let unavailable = disabled
@@ -1319,14 +1342,18 @@ fn option_list(
                         },
                     );
                     let room = (row.width() - 2.0 * VALUE_INSET).max(1.0);
-                    let detail = fitting_detail(ui, option, details.get(index), value_font, room);
+                    let column = *column.get_or_insert_with(|| {
+                        detail_column(ui, options, details, value_font, room)
+                    });
+                    let detail =
+                        fitting_detail(ui, option, details.get(index), value_font, room, column);
                     let shown = fitted_value(
                         ui,
                         well,
                         option,
                         value_font,
                         c.text,
-                        room - detail.map_or(0.0, |(_, room)| room),
+                        detail.map_or(room, |(_, left)| left - DETAIL_GAP),
                     );
                     let row_response = if let Some(reason) = unavailable {
                         row_response.on_hover_text(reason)
@@ -1355,10 +1382,10 @@ fn option_list(
                     if row_response.hovered() {
                         painter.rect_filled(row, t.radius, c.bg_hover);
                     }
-                    if let Some((detail, _)) = detail {
+                    if let Some((detail, left)) = detail {
                         painter.text(
-                            egui::pos2(row.right() - VALUE_INSET, row.center().y),
-                            egui::Align2::RIGHT_CENTER,
+                            egui::pos2(row.left() + VALUE_INSET + left, row.center().y),
+                            egui::Align2::LEFT_CENTER,
                             detail,
                             value_font.clone(),
                             if unavailable.is_some() {
@@ -1410,6 +1437,7 @@ fn fitting_detail<'a>(
     detail: Option<&'a String>,
     font: &egui::FontId,
     room: f32,
+    column: f32,
 ) -> Option<(&'a str, f32)> {
     let detail = detail.filter(|detail| !detail.is_empty())?;
     let width = |text: &str| {
@@ -1418,8 +1446,9 @@ fn fitting_detail<'a>(
             .size()
             .x
     };
-    let taken = width(detail) + DETAIL_GAP;
-    (width(name) + taken <= room).then_some((detail.as_str(), taken))
+    let left = column.max(width(name) + DETAIL_GAP);
+    let left = left.min(room - width(detail));
+    (width(name) + DETAIL_GAP <= left).then_some((detail.as_str(), left))
 }
 
 fn keyboard_selection(
