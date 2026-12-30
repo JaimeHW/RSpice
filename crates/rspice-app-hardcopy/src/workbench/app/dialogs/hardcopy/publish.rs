@@ -26,8 +26,6 @@ pub(super) fn repaint_context() -> egui::Context {
 }
 use crate::product::ContentDigest;
 use crate::workbench::hardcopy_adapters::print::HardcopyCancellationToken;
-#[cfg(not(target_arch = "wasm32"))]
-use crate::workbench::hardcopy_adapters::print::discover_native_printers;
 #[cfg(target_arch = "wasm32")]
 use crate::workbench::hardcopy_adapters::print::{
     BrowserPrintReservation, finalize_browser_print, reserve_browser_print_window,
@@ -62,12 +60,6 @@ fn retain_hardcopy_receipt(
 
 #[cfg(not(target_arch = "wasm32"))]
 thread_local! {
-    static PRINTER_DISCOVERY: std::cell::RefCell<Option<
-        std::sync::mpsc::Receiver<Result<
-            crate::workbench::hardcopy_adapters::print::PrinterDiscoveryReport,
-            String,
-        >>,
-    >> = const { std::cell::RefCell::new(None) };
     static SOURCE_RESOLUTION: std::cell::RefCell<Option<ActiveSourceResolution>> =
         const { std::cell::RefCell::new(None) };
 }
@@ -626,7 +618,7 @@ pub fn apply_open_resolved(
         && crate::workbench::hardcopy_adapters::print::native_print_platform_support()
             == crate::workbench::hardcopy_adapters::print::NativePrintPlatformSupport::Available
     {
-        refresh_printer_catalog(parts);
+        look_for_printers(parts.dialog);
     }
     Ok(())
 }
@@ -782,66 +774,20 @@ fn identity_lines(project: &str, project_revision: &str, source_digest: &str) ->
     )
 }
 
+/// Ask the system for its printers, once for each time the dialog is open.
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn refresh_printer_catalog(parts: &mut HardcopyParts<'_>) {
+pub(super) fn look_for_printers(dialog: &mut super::HardcopyDialogState) {
     if crate::workbench::hardcopy_adapters::print::native_print_platform_support()
-        != crate::workbench::hardcopy_adapters::print::NativePrintPlatformSupport::Available
+        == crate::workbench::hardcopy_adapters::print::NativePrintPlatformSupport::Available
     {
-        parts.dialog.printer_report = None;
-        parts.dialog.clear_printer();
-        parts.dialog.error = Some(DialogError::printer(
-            "System printers are available on Windows, macOS and Linux only.",
-        ));
-        return;
-    }
-    if parts.dialog.printer_discovery_busy {
-        return;
-    }
-    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
-    match std::thread::Builder::new()
-        .name("rspice-printer-discovery".to_owned())
-        .spawn(move || {
-            let _ = sender.send(discover_native_printers().map_err(|error| error.to_string()));
-        }) {
-        Ok(_) => {
-            parts.dialog.printer_discovery_busy = true;
-            PRINTER_DISCOVERY.with(|slot| *slot.borrow_mut() = Some(receiver));
-        }
-        Err(error) => {
-            parts.dialog.error = Some(DialogError::printer(format!(
-                "The search for printers could not start: {error}"
-            )));
-        }
+        dialog.printers.look();
+    } else {
+        dialog
+            .printers
+            .none_because("System printers are available on Windows, macOS and Linux only.");
+        dialog.clear_printer();
     }
 }
-
-#[cfg(not(target_arch = "wasm32"))]
-pub(super) fn poll_printer_catalog(parts: &mut HardcopyParts<'_>) {
-    let result = PRINTER_DISCOVERY.with(|slot| {
-        let mut slot = slot.borrow_mut();
-        let result = slot
-            .as_ref()
-            .and_then(|receiver| match receiver.try_recv() {
-                Ok(result) => Some(result),
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    Some(Err(wording::own_error("the search for printers broke off")))
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => None,
-            });
-        if result.is_some() {
-            *slot = None;
-        }
-        result
-    });
-    let Some(result) = result else {
-        return;
-    };
-    parts.dialog.printer_discovery_busy = false;
-    parts.dialog.take_printer_list(result);
-}
-
-#[cfg(target_arch = "wasm32")]
-pub(super) fn poll_printer_catalog(_parts: &mut HardcopyParts<'_>) {}
 
 pub(super) fn commit_hardcopy_workflow(parts: &mut HardcopyParts<'_>) {
     if parts.dialog.busy {

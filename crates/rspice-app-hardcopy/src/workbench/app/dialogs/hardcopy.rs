@@ -4,6 +4,7 @@
 //! to the project. Preview and publication are resolved from the same sealed
 //! plan so the dialog cannot preview one layout and emit another.
 
+use self::printer_service::PrinterWait;
 use self::wording::DialogError;
 use crate::workbench::hardcopy_adapters::sources::{
     HardcopySemanticDocument, ResolvedHardcopyDocument,
@@ -26,6 +27,7 @@ pub mod execution;
 #[cfg(not(target_arch = "wasm32"))]
 mod finalize;
 mod printer_job;
+pub mod printer_service;
 pub mod publish;
 pub mod render;
 #[cfg(test)]
@@ -478,11 +480,12 @@ pub struct HardcopyDialogState {
     /// printer has the page's paper.
     pub printer_job: Option<PrinterJobSettings>,
     pub(crate) printer_choices: printer_job::PrinterChoices,
-    pub(crate) printer_mode: Option<printer_job::AnsweredMode>,
-    pub printer_report: Option<crate::workbench::hardcopy_adapters::print::PrinterDiscoveryReport>,
+    /// The system's printers, as far as they have answered.
+    pub printers: printer_service::Printers,
+    /// What the chosen printer's driver says against the page, where it does.
+    pub(crate) refused_page: Option<String>,
     pub(crate) printer_capabilities:
         Option<crate::workbench::hardcopy_adapters::print::PrinterCapabilitySnapshot>,
-    pub(crate) printer_discovery_busy: bool,
     /// The last setup was refused only for want of a printer.
     lacks_printer: bool,
     pub format: OutputFormat,
@@ -570,18 +573,42 @@ impl HardcopyDialogState {
         self.open && self.busy && self.source.is_none() && self.error.is_none()
     }
 
-    /// Whether the setup lacks only a printer, and the system is still
-    /// listing them, which takes it a moment.
+    /// Whether the page goes to a printer that has yet to answer. Nothing is
+    /// printed until it has.
+    pub(crate) fn waits_for_printer(&self) -> bool {
+        self.format == OutputFormat::NativePrinter && self.printers.waits_for().is_some()
+    }
+
+    /// Whether the setup lacks only what the printer has yet to answer.
     pub(crate) fn looks_for_its_printer(&self) -> bool {
-        self.printer_discovery_busy && self.lacks_printer
+        self.lacks_printer && self.waits_for_printer()
     }
 
     /// What the page waits for while nothing is wrong with the setup.
-    pub(crate) fn preview_wait(&self) -> Option<&'static str> {
+    pub(crate) fn preview_wait(&self) -> Option<String> {
         if self.looks_for_its_printer() {
-            Some("The page is shown as soon as the printers are found.")
+            let printer = match self.printer_id.as_str() {
+                "" => "the printer",
+                printer => printer,
+            };
+            Some(match self.printers.waits_for()? {
+                PrinterWait::Names { late: false } => {
+                    "The page is shown as soon as the printers are found.".to_owned()
+                }
+                PrinterWait::Names { late: true } => {
+                    "This computer has not named its printers yet. You can still print to a file."
+                        .to_owned()
+                }
+                PrinterWait::Answer { late: false } => {
+                    format!("The page is shown as soon as {printer} answers.")
+                }
+                PrinterWait::Answer { late: true } => render::sentence(&format!(
+                    "{printer} has not answered yet. It may be switched off or out of reach. You \
+                     can choose another printer"
+                )),
+            })
         } else if self.busy {
-            Some("The page is shown as soon as the document has been read.")
+            Some("The page is shown as soon as the document has been read.".to_owned())
         } else {
             None
         }
@@ -643,10 +670,9 @@ impl HardcopyDialogState {
                 .map(printer_job::PrinterChoices::from)
                 .unwrap_or_default(),
             printer_job,
-            printer_mode: None,
-            printer_report: None,
+            printers: printer_service::Printers::default(),
+            refused_page: None,
             printer_capabilities: None,
-            printer_discovery_busy: false,
             lacks_printer: false,
             format,
             raster_dpi_draft: format
@@ -813,7 +839,7 @@ impl HardcopyDialogState {
         self.error = None;
         self.error_section = None;
         self.busy = false;
-        self.printer_discovery_busy = false;
+        self.printers = printer_service::Printers::default();
         self.cancellation.cancel();
     }
 
@@ -1141,9 +1167,22 @@ impl HardcopyDialogState {
     }
 
     pub fn refresh_preview(&mut self) {
-        self.invalidate_preview_raster();
         self.remake_printer_job();
-        match self.compile_preview_plan() {
+        let compiled = self.compile_preview_plan();
+        if self.waits_for_printer()
+            && compiled
+                .as_ref()
+                .is_err_and(|blocked| blocked.lacks_printer)
+        {
+            // The page on the desk stays until the printer has said how it
+            // takes this one.
+            self.lacks_printer = true;
+            self.error = None;
+            self.error_section = None;
+            return;
+        }
+        self.invalidate_preview_raster();
+        match compiled {
             Ok(plan) => {
                 self.preview_page = self
                     .preview_page
@@ -1157,7 +1196,14 @@ impl HardcopyDialogState {
             Err(blocked) => {
                 self.preview_plan = None;
                 self.lacks_printer = blocked.lacks_printer;
-                self.error = Some(DialogError::settings(blocked.message));
+                let fault = self
+                    .printers
+                    .fault(&self.printer_id)
+                    .filter(|_| blocked.lacks_printer);
+                self.error = Some(fault.map_or_else(
+                    || DialogError::settings(blocked.message),
+                    DialogError::printer,
+                ));
                 self.error_section = blocked.section;
             }
         }
@@ -1404,10 +1450,10 @@ mod tests {
         );
         assert!(draft.preview_plan.is_none());
         assert_eq!(draft.preview_wait(), None);
-        draft.printer_discovery_busy = true;
+        draft.printers = printer_service::Printers::still_looking();
         assert!(draft.looks_for_its_printer());
         assert_eq!(
-            draft.preview_wait(),
+            draft.preview_wait().as_deref(),
             Some("The page is shown as soon as the printers are found.")
         );
 

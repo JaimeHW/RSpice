@@ -17,28 +17,22 @@ pub(super) fn printer_properties_body(ui: &mut Ui, draft: &mut HardcopyDialogSta
         0 => {
             #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
             {
-                let selected_name = draft
-                    .printer_capabilities
-                    .as_ref()
-                    .map_or("No printer selected", |value| value.display_name());
+                let selected_name = match draft.printer_id.as_str() {
+                    "" => "No printer selected",
+                    printer => printer,
+                };
                 let mut selected_device = None;
                 field(ui, "Printer", |ui| {
                     crate::ui::widgets::Combo::from_id_salt("hardcopy-printer")
                         .selected_text(selected_name)
                         .width(ui.available_width())
                         .show_ui(ui, |ui| {
-                            if let Some(report) = draft.printer_report.as_ref() {
-                                for entry in report.printers() {
-                                    if ui
-                                        .selectable_label(
-                                            draft.printer_id == entry.capabilities().device_id(),
-                                            entry.capabilities().display_name(),
-                                        )
-                                        .clicked()
-                                    {
-                                        selected_device =
-                                            Some(entry.capabilities().device_id().to_owned());
-                                    }
+                            for name in draft.printers.names() {
+                                if ui
+                                    .selectable_label(draft.printer_id == *name, name)
+                                    .clicked()
+                                {
+                                    selected_device = Some(name.clone());
                                 }
                             }
                         });
@@ -299,6 +293,15 @@ pub(super) fn custom_paper_body(ui: &mut Ui, draft: &mut HardcopyDialogState) {
                 _ => false,
             };
             let capability_ok = native_job_ok && setup.is_some() && exact_plan_ok;
+            if draft.waits_for_printer() {
+                workflow_status(
+                    column,
+                    true,
+                    "Waiting for the printer",
+                    "The page is checked as soon as the printer answers.",
+                );
+                return;
+            }
             workflow_status(
                 column,
                 capability_ok,

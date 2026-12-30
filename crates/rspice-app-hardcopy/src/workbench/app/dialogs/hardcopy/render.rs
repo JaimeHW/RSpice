@@ -169,7 +169,8 @@ pub fn render_hardcopy_dialog(parts: &mut HardcopyParts<'_>, ctx: &Context) {
         return;
     }
     publish::poll_source_resolution(parts);
-    publish::poll_printer_catalog(parts);
+    #[cfg(not(target_arch = "wasm32"))]
+    parts.dialog.take_printer_answers();
     publish::poll_publication(parts);
     if !parts.dialog.open {
         clear_preview_textures(ctx);
@@ -181,7 +182,8 @@ pub fn render_hardcopy_dialog(parts: &mut HardcopyParts<'_>, ctx: &Context) {
         ctx.request_repaint_after(std::time::Duration::from_millis(50));
         return;
     }
-    if parts.dialog.printer_discovery_busy || parts.dialog.busy {
+    let waits_for_printer = parts.dialog.waits_for_printer();
+    if waits_for_printer || parts.dialog.printers.looks_for_names() || parts.dialog.busy {
         ctx.request_repaint_after(std::time::Duration::from_millis(50));
     }
     let page = parts.dialog.page;
@@ -224,7 +226,9 @@ pub fn render_hardcopy_dialog(parts: &mut HardcopyParts<'_>, ctx: &Context) {
         .flush_body()
         .description(description)
         .primary_on_enter(false)
-        .primary_enabled(!busy && (plan_valid || page != HardcopyDialogPage::Main))
+        .primary_enabled(
+            !busy && !waits_for_printer && (plan_valid || page != HardcopyDialogPage::Main),
+        )
         .secondary("Cancel");
     if page == HardcopyDialogPage::Main
         && let Some(warning) = parts.dialog.printer_margin_warning()
@@ -285,20 +289,7 @@ pub fn render_hardcopy_dialog(parts: &mut HardcopyParts<'_>, ctx: &Context) {
             .dialog
             .open_subflow(HardcopyDialogPage::CustomPaperMargins),
         BodyAction::SelectPrinter(device_id) => {
-            let capabilities = parts
-                .dialog
-                .printer_report
-                .as_ref()
-                .and_then(|report| {
-                    report
-                        .printers()
-                        .iter()
-                        .find(|entry| entry.capabilities().device_id() == device_id)
-                })
-                .map(|entry| entry.capabilities().clone());
-            if let Some(capabilities) = capabilities {
-                parts.dialog.choose_printer(capabilities, None);
-            }
+            parts.dialog.ask_printer(&device_id);
         }
         BodyAction::DriverProperties => {
             #[cfg(target_os = "windows")]
@@ -793,7 +784,7 @@ pub(super) fn schematic_sheet_relationship(draft: &HardcopyDialogState) -> Optio
 /// "choose a printer to print to".
 /// `text` as a sentence: a capital first, and a full stop last where it has
 /// no end of its own.
-fn sentence(text: &str) -> String {
+pub(super) fn sentence(text: &str) -> String {
     let mut chars = text.chars();
     let mut said = chars.next().map_or_else(String::new, |first| {
         first.to_uppercase().chain(chars).collect::<String>()

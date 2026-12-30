@@ -157,9 +157,6 @@ fn app_state_clone_drops_runtime_hardcopy_authority_and_payloads() {
         .expect("one requested preview page"),
     ));
     app.state.hardcopy.hardcopy.source_resolution_generation = 19;
-    app.state.hardcopy.hardcopy.printer_report = Some(
-        rspice_app_hardcopy::workbench::hardcopy_adapters::print::PrinterDiscoveryReport::default(),
-    );
     app.state.hardcopy.hardcopy.printer_job = Some(
         PrinterJobSettings::try_new(
             ContentDigest::from_bytes([0x50; 32]),
@@ -185,7 +182,6 @@ fn app_state_clone_drops_runtime_hardcopy_authority_and_payloads() {
     assert!(hardcopy.preview.is_none());
     assert!(hardcopy.preview_adjacent.is_none());
     assert_eq!(hardcopy.source_resolution_generation, 0);
-    assert!(hardcopy.printer_report.is_none());
     assert!(hardcopy.printer_job.is_none());
     assert!(!hardcopy.busy);
     assert!(hardcopy.error.is_none());

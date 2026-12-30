@@ -5,17 +5,14 @@
 //! made again, with the same choices, whenever the source, its extent, the
 //! paper or the orientation changes.
 
+use super::printer_service::PrinterMode;
 use super::*;
-#[cfg(not(target_arch = "wasm32"))]
-use crate::workbench::hardcopy_adapters::print::PrinterDiscoveryReport;
+#[cfg(any(test, not(target_arch = "wasm32")))]
+use crate::workbench::hardcopy_adapters::print::PrinterDescription;
 use crate::workbench::hardcopy_adapters::print::{
     PrinterCapabilitySnapshot, PrinterDriverSettingsSuggestion, PrinterPaperCapability,
-    resolve_native_printer_mode,
 };
-use rspice_hardcopy_contract::{
-    DuplexMode, PrinterMediaSource, PrinterRasterGeometry, ResolvedOrientation,
-};
-use rspice_vocabulary::product::ContentDigest;
+use rspice_hardcopy_contract::{DuplexMode, PrinterMediaSource, ResolvedOrientation};
 
 /// The resolution a new job starts at, where the printer has it.
 const USUAL_PRINTER_DPI: u16 = 600;
@@ -97,24 +94,6 @@ impl PrinterChoices {
     }
 }
 
-/// One way a printer lays a page: what its driver states the page's pixels
-/// and printable area for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct PrinterMode {
-    printer: ContentDigest,
-    paper_id: i16,
-    dpi: u16,
-    orientation: ResolvedOrientation,
-}
-
-/// What the driver answered for the mode it was last asked about. Asking
-/// reads the whole printer again, so it is asked once for each.
-#[derive(Debug, Clone)]
-pub(crate) struct AnsweredMode {
-    mode: PrinterMode,
-    geometry: Result<PrinterRasterGeometry, String>,
-}
-
 impl HardcopyDialogState {
     /// Print to `printer`, with the choices made so far or, where the reader
     /// set it up in its driver's own dialog, with `settings`. A page with
@@ -132,7 +111,7 @@ impl HardcopyDialogState {
         self.printer_id = printer.device_id().to_owned();
         self.printer_capabilities = Some(printer);
         // Chosen again, a printer that would not answer is asked again.
-        self.printer_mode = None;
+        self.printers.ask_none();
         // The page previews in the colors the chosen printer prints, not
         // only once Output is opened.
         self.fit_colors_to_printer();
@@ -142,44 +121,71 @@ impl HardcopyDialogState {
         self.refresh_preview();
     }
 
-    /// Take the list of printers once they have answered. A print to a file
-    /// only offers them: its page, and a job on its way, are no printer's.
+    /// Print to the printer named `printer_id`, once it has said what it is.
+    pub(crate) fn ask_printer(&mut self, printer_id: &str) {
+        if self.printer_id != printer_id {
+            self.printer_id = printer_id.to_owned();
+            self.printer_job = None;
+        }
+        self.printer_capabilities = None;
+        self.printers.ask(printer_id);
+        self.refresh_preview();
+    }
+
+    /// Print to `printer`, which has just said what it is. A print to a file
+    /// has no use for it: its page, and a job on its way, are no printer's.
+    #[cfg(any(test, not(target_arch = "wasm32")))]
+    pub(crate) fn take_printer(&mut self, printer: PrinterDescription) {
+        self.printers.know(&printer);
+        if self.format == OutputFormat::NativePrinter {
+            self.choose_printer(printer.capabilities, None);
+        }
+    }
+
+    /// Take what the system and its printers have answered since they were
+    /// last looked at. The page goes to the printer it was saved for, else to
+    /// the one the system prints on.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn take_printer_list(&mut self, answer: Result<PrinterDiscoveryReport, String>) {
+    pub(crate) fn take_printer_answers(&mut self) {
         let to_printer = self.format == OutputFormat::NativePrinter;
-        let (report, refusal) = match answer {
-            Ok(report) => (Some(report), None),
-            Err(error) => (None, Some(error)),
-        };
-        let printers = report.as_ref().map(PrinterDiscoveryReport::printers);
-        let preferred = printers.and_then(|printers| {
-            printers
+        if self.printers.names_came() && to_printer {
+            let names = self.printers.names();
+            let first = names
                 .iter()
-                .find(|entry| entry.capabilities().device_id() == self.printer_id)
-                .or_else(|| printers.iter().find(|entry| entry.is_default()))
-                .or_else(|| printers.first())
-                .map(|entry| entry.capabilities().clone())
-        });
-        let unusable = report
-            .as_ref()
-            .and_then(|report| report.failures().first())
-            .cloned();
-        self.printer_report = report;
-        if !to_printer {
-            return;
+                .find(|name| **name == self.printer_id)
+                .or_else(|| names.first())
+                .cloned();
+            match first {
+                Some(printer) => self.ask_printer(&printer),
+                None => self.clear_printer(),
+            }
         }
-        if let Some(printer) = preferred {
-            self.choose_printer(printer, None);
-            return;
+        if let Some((asked, answer)) = self.printers.chosen_came() {
+            match answer {
+                Some(printer) => self.take_printer(printer),
+                None if to_printer && asked == self.printer_id => {
+                    self.printer_job = None;
+                    self.refresh_preview();
+                }
+                None => {}
+            }
         }
-        self.clear_printer();
-        let refusal = refusal.unwrap_or_else(|| {
-            unusable.map_or_else(
-                || "No printer is installed on this computer.".to_owned(),
-                |refused| format!("{} cannot be used: {}.", refused.device_id, refused.message),
+        if self.printers.mode_came() {
+            self.fit_page_to_printer();
+            self.refresh_preview();
+        }
+        // The page on the desk is no longer the one that is set up: once the
+        // printer is late with the new one, the desk says so.
+        if self.preview_plan.is_some()
+            && self.looks_for_its_printer()
+            && matches!(
+                self.printers.waits_for(),
+                Some(PrinterWait::Answer { late: true } | PrinterWait::Names { late: true })
             )
-        });
-        self.error = Some(DialogError::printer(refusal));
+        {
+            self.preview_plan = None;
+            self.invalidate_preview_raster();
+        }
     }
 
     /// Whether what the dialog makes is a file: an export, or a print to one.
@@ -199,16 +205,7 @@ impl HardcopyDialogState {
         let Some(printer) = self.printer_capabilities.clone() else {
             return;
         };
-        let default_paper = self
-            .printer_report
-            .as_ref()
-            .and_then(|report| {
-                report
-                    .printers()
-                    .iter()
-                    .find(|entry| entry.capabilities().device_id() == printer.device_id())
-            })
-            .and_then(|entry| entry.default_paper_platform_id());
+        let default_paper = self.printers.default_paper(printer.device_id());
         if self.fit_unsaved_page_to_printer(&printer, default_paper)
             && self.remake_printer_job()
             && let Some(job) = self.printer_job.as_ref()
@@ -226,6 +223,7 @@ impl HardcopyDialogState {
         if self.format != OutputFormat::NativePrinter {
             return true;
         }
+        self.refused_page = None;
         let Some(printer) = self.printer_capabilities.as_ref() else {
             return false;
         };
@@ -243,17 +241,15 @@ impl HardcopyDialogState {
             dpi: chosen.resolution_dpi.unwrap_or(USUAL_PRINTER_DPI),
             orientation: self.page_orientation(),
         };
-        let geometry = match &self.printer_mode {
-            Some(answered) if answered.mode == mode => answered.geometry.clone(),
-            _ => resolve_native_printer_mode(
-                printer,
-                &paper_id.to_string(),
-                mode.dpi,
-                mode.orientation,
-            )
-            .map_err(|error| error.to_string()),
+        let geometry = match self.printers.geometry(printer, mode) {
+            Some(Err(refusal)) => {
+                self.refused_page = Some(refusal);
+                None
+            }
+            Some(Ok(geometry)) => Some(geometry),
+            None => None,
         };
-        self.printer_job = geometry.clone().ok().and_then(|geometry| {
+        self.printer_job = geometry.and_then(|geometry| {
             PrinterJobSettings::try_new(
                 mode.printer,
                 paper_id.to_string(),
@@ -266,7 +262,6 @@ impl HardcopyDialogState {
             )
             .ok()
         });
-        self.printer_mode = Some(AnsweredMode { mode, geometry });
         self.printer_job.is_some()
     }
 
@@ -276,14 +271,10 @@ impl HardcopyDialogState {
         if let Some(paper) = self.paper_the_printer_lacks() {
             return HardcopyDialogError::PrinterLacksPaper { paper };
         }
-        match self
-            .printer_mode
-            .as_ref()
-            .map(|answered| &answered.geometry)
-        {
-            Some(Err(refusal)) => HardcopyDialogError::PrinterRefusedPage(refusal.clone()),
-            _ => HardcopyDialogError::MissingPrinterCapabilities,
-        }
+        self.refused_page.clone().map_or(
+            HardcopyDialogError::MissingPrinterCapabilities,
+            HardcopyDialogError::PrinterRefusedPage,
+        )
     }
 
     /// The paper of `printer` the page is laid on: the one its driver's
@@ -438,10 +429,8 @@ impl HardcopyDialogState {
         self.printer_id = last.printer_id;
         self.printer_job = last.printer_job;
         self.printer_choices = last.printer_choices;
-        self.printer_report = last.printer_report;
+        self.printers = last.printers;
         self.printer_capabilities = last.printer_capabilities;
-        self.printer_mode = last.printer_mode;
-        self.printer_discovery_busy = last.printer_discovery_busy;
         self.follow_target();
         self.refresh_preview();
         Ok(())

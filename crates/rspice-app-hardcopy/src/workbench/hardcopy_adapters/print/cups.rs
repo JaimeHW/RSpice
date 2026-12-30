@@ -762,14 +762,14 @@ pub(super) fn spool_with(
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-pub(super) use host::{discover_native_printers, spool_native_hardcopy};
+pub(super) use host::{describe_native_printer, list_native_printers, spool_native_hardcopy};
 
 /// Running the CUPS tools: the macOS and Linux half of the backend.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod host {
     use super::super::{
         HardcopyCancellationToken, HardcopySpoolResult, PrinterCapabilitySnapshot,
-        PrinterCatalogEntry, PrinterDiscoveryFailure, PrinterDiscoveryReport,
+        PrinterDescription, PrinterList,
     };
     use super::*;
     use rspice_hardcopy::render::PrinterPages;
@@ -799,9 +799,9 @@ mod host {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     }
 
-    fn describe(
+    pub(in super::super) fn describe_native_printer(
         queue: &str,
-    ) -> Result<(PrinterCapabilitySnapshot, Option<i16>), HardcopyPrintError> {
+    ) -> Result<PrinterDescription, HardcopyPrintError> {
         let options = run(
             "reading the queue's options",
             "lpoptions",
@@ -817,45 +817,20 @@ mod host {
             .unwrap_or_default();
         let (descriptor, default_paper) =
             describe_queue(queue, &parse_options(&options), &imageable)?;
-        Ok((
-            PrinterCapabilitySnapshot::try_from_descriptor(descriptor)?,
+        Ok(PrinterDescription {
+            capabilities: PrinterCapabilitySnapshot::try_from_descriptor(descriptor)?,
             default_paper,
-        ))
+        })
     }
 
-    pub(in super::super) fn discover_native_printers()
-    -> Result<PrinterDiscoveryReport, HardcopyPrintError> {
+    pub(in super::super) fn list_native_printers() -> Result<PrinterList, HardcopyPrintError> {
         let queues =
             parse_destinations(&run("listing the print queues", "lpstat", &["-e".into()])?);
         // A host with no default says so on stderr and exits non-zero.
         let default = run("naming the default queue", "lpstat", &["-d".into()])
             .ok()
             .and_then(|output| parse_default_destination(&output));
-        let mut report = PrinterDiscoveryReport::default();
-        for queue in queues {
-            match describe(&queue) {
-                Ok((capabilities, default_paper_platform_id)) => {
-                    report.printers.push(PrinterCatalogEntry {
-                        is_default: default.as_deref() == Some(queue.as_str()),
-                        capabilities,
-                        queue_status_flags: 0,
-                        default_paper_platform_id,
-                    });
-                }
-                Err(error) => report.failures.push(PrinterDiscoveryFailure {
-                    device_id: queue,
-                    message: error.to_string(),
-                }),
-            }
-        }
-        report.printers.sort_by(|left, right| {
-            right.is_default.cmp(&left.is_default).then_with(|| {
-                left.capabilities
-                    .device_id
-                    .cmp(&right.capabilities.device_id)
-            })
-        });
-        Ok(report)
+        Ok(PrinterList::new(queues, default.as_deref()))
     }
 
     pub(in super::super) fn spool_native_hardcopy(

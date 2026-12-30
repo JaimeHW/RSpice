@@ -1,5 +1,6 @@
 //! What a print job keeps when its printer, document or paper changes.
 
+use super::super::printer_service::Printers;
 use super::*;
 use crate::product::ObjectRevision;
 use crate::state::{SchematicPageOrientation, SchematicPageSize, SchematicSheetFormat};
@@ -266,10 +267,10 @@ fn a_page_starts_on_the_paper_of_where_it_goes_until_it_is_changed() {
     assert_eq!(paper(&draft), letter);
     draft = opened(without_a_sheet(3), LengthUnit::Millimetres);
     assert_eq!(paper(&draft), a4);
-    draft.take_printer_list(Ok(PrinterDiscoveryReport::of(
-        printer("Office", &[]),
-        Some(1),
-    )));
+    draft.take_printer(PrinterDescription {
+        capabilities: printer("Office", &[]),
+        default_paper: Some(1),
+    });
     assert_eq!(paper(&draft), letter, "the printer starts on Letter");
     assert!(draft.printer_job.is_some());
     draft.format = OutputFormat::PdfVector;
@@ -281,20 +282,96 @@ fn a_page_starts_on_the_paper_of_where_it_goes_until_it_is_changed() {
     draft.follow_target();
     draft.error = None;
     let page = draft.page_layout().unwrap();
-    draft.take_printer_list(Ok(PrinterDiscoveryReport::of(
-        printer("Office", &[]),
-        Some(1),
-    )));
+    draft.take_printer(PrinterDescription {
+        capabilities: printer("Office", &[]),
+        default_paper: Some(1),
+    });
     assert_eq!(draft.page_layout().unwrap(), page, "a file keeps its page");
-    draft.take_printer_list(Err("no printers".to_owned()));
+    draft.printers.none_because("no printers");
+    draft.take_printer_answers();
     assert_eq!(draft.error, None, "a file needs no printer");
     assert_eq!(paper(&draft), PaperDraft::MatchAuthoredSheets);
 
     draft.paper = PaperDraft::Standard(StandardPaper::A2);
     draft.format = OutputFormat::NativePrinter;
-    draft.take_printer_list(Ok(PrinterDiscoveryReport::of(
-        printer("Office", &[]),
-        Some(1),
-    )));
+    draft.take_printer(PrinterDescription {
+        capabilities: printer("Office", &[]),
+        default_paper: Some(1),
+    });
     assert_eq!(paper(&draft), PaperDraft::Standard(StandardPaper::A2));
+}
+
+fn description(name: &str) -> PrinterDescription {
+    PrinterDescription {
+        capabilities: printer(name, &[]),
+        default_paper: Some(1),
+    }
+}
+
+/// While its driver is asked how it lays the page out, the last page stays on
+/// the desk and nothing can be printed; the answer to the page as it is now
+/// is what makes the job, whatever was asked for before.
+#[test]
+fn a_page_waits_for_its_printers_answer_with_the_last_one_still_shown() {
+    let mut draft = printing_a3();
+    let shown = draft.preview_plan.clone().expect("a page is shown");
+    draft.printers = Printers::standing_in(vec![("Office", Ok(description("Office")))]);
+    draft.orientation = Orientation::Portrait;
+    draft.refresh_preview();
+    draft.paper = PaperDraft::Standard(StandardPaper::Letter);
+    draft.refresh_preview();
+    assert!(draft.waits_for_printer() && draft.looks_for_its_printer());
+    assert!(draft.printer_job.is_none());
+    assert_eq!(draft.error, None);
+    assert_eq!(draft.preview_plan.as_ref(), Some(&shown));
+
+    // The first answer is about a page that is no longer set up.
+    draft.printers.let_answer();
+    assert!(draft.printers.mode_came());
+    draft.refresh_preview();
+    assert!(draft.waits_for_printer() && draft.printer_job.is_none());
+    draft.printers.let_answer();
+    assert!(draft.printers.mode_came());
+    draft.refresh_preview();
+    assert!(!draft.waits_for_printer());
+    let job = draft.printer_job.as_ref().expect("the printer has a job");
+    assert_eq!(job.selected_paper_id(), "1");
+    assert_ne!(draft.preview_plan.as_ref(), Some(&shown));
+}
+
+/// The page goes to the printer the system prints on. One that cannot be used
+/// is named with why, and leaves the others to choose from.
+#[test]
+fn a_printer_that_cannot_be_used_says_why_and_leaves_the_others() {
+    let mut draft = HardcopyDialogState::default();
+    draft
+        .open_resolved(
+            HardcopyWorkflow::Print,
+            sheet(5, SchematicPageSize::A3),
+            None,
+            LengthUnit::Millimetres,
+        )
+        .unwrap();
+    draft.printers = Printers::standing_in(vec![
+        ("Office", Err("it is switched off".to_owned())),
+        ("Attic", Ok(description("Attic"))),
+    ]);
+    draft.take_printer_answers();
+    assert_eq!(draft.printer_id, "Office");
+    assert_eq!(
+        draft.error.as_deref(),
+        Some("Office cannot be used: it is switched off")
+    );
+    assert_eq!(draft.printers.names(), ["Office", "Attic"]);
+
+    draft.ask_printer("Attic");
+    draft.take_printer_answers();
+    assert!(
+        draft.waits_for_printer(),
+        "its driver is asked for the page"
+    );
+    draft.printers.let_answer();
+    draft.take_printer_answers();
+    assert_eq!(draft.error, None);
+    assert!(draft.printer_job.is_some() && draft.preview_plan.is_some());
 }

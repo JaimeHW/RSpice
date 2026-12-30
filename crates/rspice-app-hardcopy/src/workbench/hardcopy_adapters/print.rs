@@ -506,70 +506,33 @@ impl PrinterCapabilitySnapshot {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PrinterCatalogEntry {
-    capabilities: PrinterCapabilitySnapshot,
-    is_default: bool,
-    queue_status_flags: u32,
-    /// The paper the driver's own settings print on, when it names one.
-    #[serde(default)]
-    default_paper_platform_id: Option<i16>,
+/// The printers a computer has, by the names it knows them by, the one it
+/// prints on unless told otherwise first.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PrinterList {
+    names: Vec<String>,
 }
 
-impl PrinterCatalogEntry {
+impl PrinterList {
     #[must_use]
-    pub const fn capabilities(&self) -> &PrinterCapabilitySnapshot {
-        &self.capabilities
-    }
-
-    #[must_use]
-    pub const fn is_default(&self) -> bool {
-        self.is_default
+    pub fn new(mut names: Vec<String>, default: Option<&str>) -> Self {
+        names.sort_by_key(|name| (Some(name.as_str()) != default, name.to_lowercase()));
+        names.dedup();
+        Self { names }
     }
 
     #[must_use]
-    pub const fn default_paper_platform_id(&self) -> Option<i16> {
-        self.default_paper_platform_id
+    pub fn names(&self) -> &[String] {
+        &self.names
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PrinterDiscoveryFailure {
-    pub device_id: String,
-    pub message: String,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PrinterDiscoveryReport {
-    printers: Vec<PrinterCatalogEntry>,
-    failures: Vec<PrinterDiscoveryFailure>,
-}
-
-impl PrinterDiscoveryReport {
-    /// A list of one printer, the system's default, which starts on
-    /// `default_paper`.
-    #[cfg(test)]
-    pub(crate) fn of(capabilities: PrinterCapabilitySnapshot, default_paper: Option<i16>) -> Self {
-        Self {
-            printers: vec![PrinterCatalogEntry {
-                capabilities,
-                is_default: true,
-                queue_status_flags: 0,
-                default_paper_platform_id: default_paper,
-            }],
-            failures: Vec::new(),
-        }
-    }
-
-    #[must_use]
-    pub fn printers(&self) -> &[PrinterCatalogEntry] {
-        &self.printers
-    }
-
-    /// The printers that could not be read, with why.
-    pub(crate) fn failures(&self) -> &[PrinterDiscoveryFailure] {
-        &self.failures
-    }
+/// What one printer says of itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrinterDescription {
+    pub capabilities: PrinterCapabilitySnapshot,
+    /// The paper its own settings start on.
+    pub default_paper: Option<i16>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1029,21 +992,40 @@ fn canonical_digest<T: Serialize>(
     Ok(ContentDigest::from_bytes(digest.finalize().into()))
 }
 
-#[cfg(target_os = "windows")]
-pub fn discover_native_printers() -> Result<PrinterDiscoveryReport, HardcopyPrintError> {
-    windows_backend::discover_native_printers()
-}
-
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-pub fn discover_native_printers() -> Result<PrinterDiscoveryReport, HardcopyPrintError> {
-    cups::discover_native_printers()
-}
-
-#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
-pub fn discover_native_printers() -> Result<PrinterDiscoveryReport, HardcopyPrintError> {
+/// The printers this computer has, without asking any of them.
+pub fn list_native_printers() -> Result<PrinterList, HardcopyPrintError> {
+    #[cfg(target_os = "windows")]
+    return windows_backend::list_native_printers();
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    return cups::list_native_printers();
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     Err(HardcopyPrintError::PlatformUnavailable(
         HardcopyPlatformUnavailableReason::NativePrintingIsWindowsOnly,
     ))
+}
+
+/// What `printer_id` says of itself. One that is switched off, or on another
+/// network, can take half a minute to fail.
+pub fn describe_native_printer(printer_id: &str) -> Result<PrinterDescription, HardcopyPrintError> {
+    #[cfg(target_os = "windows")]
+    return windows_backend::describe_native_printer(printer_id);
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    return cups::describe_native_printer(printer_id);
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    {
+        let _ = printer_id;
+        Err(HardcopyPrintError::PlatformUnavailable(
+            HardcopyPlatformUnavailableReason::NativePrintingIsWindowsOnly,
+        ))
+    }
+}
+
+/// Whether [`resolve_native_printer_mode`] asks the printer's driver, which
+/// takes as long as the printer does to answer, or reads the answer off what
+/// the printer said of itself.
+#[must_use]
+pub(crate) fn mode_is_the_drivers(printer: &PrinterCapabilitySnapshot) -> bool {
+    cfg!(target_os = "windows") && !(cfg!(test) && printer.port_name == "TESTPORT:")
 }
 
 #[cfg(target_os = "windows")]

@@ -150,7 +150,9 @@ fn preview_desk(
                 .max_rect(desk)
                 .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
             |ui| {
-                let words = wait.unwrap_or("Finish the setup to see the page.");
+                let words = wait
+                    .as_deref()
+                    .unwrap_or("Finish the setup to see the page.");
                 ui.add(egui::Label::new(words).wrap());
             },
         );

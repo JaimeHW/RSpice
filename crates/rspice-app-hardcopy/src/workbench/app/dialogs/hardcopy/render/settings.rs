@@ -339,7 +339,7 @@ fn whole_number(
 
 // ---- Printer, or the format an export is written in -------------------------
 
-/// What a print goes to: a system printer, found by discovery, or a file.
+/// What a print goes to: one of the system's printers, or a file.
 #[derive(Clone, PartialEq)]
 enum Destination {
     Printer(String),
@@ -350,17 +350,11 @@ enum Destination {
 
 fn printer_row(rows: &mut Rows<'_>, draft: &mut HardcopyDialogState, action: &mut BodyAction) {
     let selected_text = match draft.format {
-        OutputFormat::NativePrinter => draft
-            .printer_capabilities
-            .as_ref()
-            .map(|printer| printer.display_name().to_owned())
-            .unwrap_or_else(|| {
-                if draft.printer_discovery_busy {
-                    "Looking for printers…".to_owned()
-                } else {
-                    "No printer".to_owned()
-                }
-            }),
+        OutputFormat::NativePrinter if !draft.printer_id.is_empty() => draft.printer_id.clone(),
+        OutputFormat::NativePrinter if draft.printers.looks_for_names() => {
+            "Looking for printers…".to_owned()
+        }
+        OutputFormat::NativePrinter => "No printer".to_owned(),
         OutputFormat::BrowserPrintDocument => runtime_print_label().to_owned(),
         OutputFormat::PdfVector => "PDF file".to_owned(),
         OutputFormat::SvgVector => "SVG file".to_owned(),
@@ -416,31 +410,23 @@ fn printer_row(rows: &mut Rows<'_>, draft: &mut HardcopyDialogState, action: &mu
     }
 }
 
-/// The system printers discovery found, or what stands in for them.
+/// The system's printers, or what stands in for them.
 fn printer_entries(ui: &mut Ui, draft: &HardcopyDialogState, picked: &mut Option<Destination>) {
     #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
     {
-        let printers = draft
-            .printer_report
-            .as_ref()
-            .map(|report| report.printers())
-            .unwrap_or_default();
-        for entry in printers {
-            let capabilities = entry.capabilities();
-            let selected = draft.format == OutputFormat::NativePrinter
-                && draft.printer_id == capabilities.device_id();
+        let printers = draft.printers.names();
+        for printer in printers {
+            let selected =
+                draft.format == OutputFormat::NativePrinter && draft.printer_id == *printer;
             if ui
-                .add(egui::Button::selectable(
-                    selected,
-                    capabilities.display_name(),
-                ))
+                .add(egui::Button::selectable(selected, printer))
                 .clicked()
             {
-                *picked = Some(Destination::Printer(capabilities.device_id().to_owned()));
+                *picked = Some(Destination::Printer(printer.clone()));
             }
         }
         if printers.is_empty() {
-            let text = if draft.printer_discovery_busy {
+            let text = if draft.printers.looks_for_names() {
                 "Looking for printers…"
             } else {
                 "No printers found"

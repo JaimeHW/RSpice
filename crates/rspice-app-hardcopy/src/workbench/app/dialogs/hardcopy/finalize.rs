@@ -20,7 +20,7 @@ use sha2::{Digest as _, Sha256};
 use super::wording;
 use crate::product::ContentDigest;
 use crate::workbench::hardcopy_adapters::print::{
-    HardcopyCancellationToken, HardcopyPrintError, discover_native_printers,
+    HardcopyCancellationToken, HardcopyPrintError, describe_native_printer,
     handoff_desktop_print_document, spool_native_hardcopy,
 };
 use crate::workbench::workflows::export_workflow::{
@@ -35,6 +35,8 @@ use rspice_hardcopy_contract::{
 const NATIVE_FINALIZATION_THREAD_NAME: &str = "rspice-hardcopy-finalize";
 const MAX_MEDIA_TYPE_BYTES: usize = 128;
 const MAX_PRINTER_ID_BYTES: usize = 256;
+/// What Windows answers for a printer it does not have.
+const ERROR_INVALID_PRINTER_NAME: u32 = 1801;
 
 /// Complete, owned input for the post-render publication boundary.
 #[derive(Debug)]
@@ -420,22 +422,23 @@ fn execute_owned(
             capabilities_digest,
             cancellation,
         } => {
-            // Discovery is blocking but reversible, so it intentionally occurs
-            // before the irreversible marker is raised.
-            let report =
-                discover_native_printers().map_err(|error| FinalizationFailure::Print {
-                    error,
-                    pages_completed: 0,
-                })?;
-            let capabilities = report
-                .printers()
-                .iter()
-                .find(|entry| entry.capabilities().device_id() == printer_id)
-                .map(|entry| entry.capabilities().clone())
-                .ok_or_else(|| FinalizationFailure::DeviceUnavailable {
-                    printer_id: printer_id.clone(),
-                    pages_completed: 0,
-                })?;
+            // Asking the printer again is blocking but reversible, so it
+            // intentionally occurs before the irreversible marker is raised.
+            let capabilities = describe_native_printer(&printer_id)
+                .map_err(|error| match error {
+                    HardcopyPrintError::Windows {
+                        code: ERROR_INVALID_PRINTER_NAME,
+                        ..
+                    } => FinalizationFailure::DeviceUnavailable {
+                        printer_id: printer_id.clone(),
+                        pages_completed: 0,
+                    },
+                    error => FinalizationFailure::Print {
+                        error,
+                        pages_completed: 0,
+                    },
+                })?
+                .capabilities;
             validate_capabilities_digest(capabilities_digest, capabilities.content_digest())
                 .map_err(|error| FinalizationFailure::Print {
                     error,

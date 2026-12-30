@@ -25,9 +25,9 @@ use windows_sys::Win32::Graphics::Gdi::{
     PHYSICALOFFSETY, PHYSICALWIDTH, SetDIBitsToDevice, VERTRES,
 };
 use windows_sys::Win32::Graphics::Printing::{
-    ClosePrinter, DocumentPropertiesW, EnumPrintersW, GetPrinterW, OpenPrinterW,
-    PRINTER_ATTRIBUTE_DEFAULT, PRINTER_ENUM_CONNECTIONS, PRINTER_ENUM_LOCAL, PRINTER_HANDLE,
-    PRINTER_INFO_2W, PRINTER_INFO_4W,
+    ClosePrinter, DocumentPropertiesW, EnumPrintersW, GetDefaultPrinterW, GetPrinterW,
+    OpenPrinterW, PRINTER_ENUM_CONNECTIONS, PRINTER_ENUM_LOCAL, PRINTER_HANDLE, PRINTER_INFO_2W,
+    PRINTER_INFO_4W,
 };
 use windows_sys::Win32::Storage::Xps::{
     AbortDoc, DC_BINNAMES, DC_BINS, DC_COLLATE, DC_COLORDEVICE, DC_COPIES, DC_DUPLEX,
@@ -89,50 +89,24 @@ struct ResolvedWindowsPrinter {
     name_wide: Vec<u16>,
     port_wide: Vec<u16>,
     devmode: DevModeBuffer,
-    attributes: u32,
-    status: u32,
 }
 
-pub(super) fn discover_native_printers() -> Result<PrinterDiscoveryReport, HardcopyPrintError> {
-    let names = enum_printer_names()?;
-    let mut report = PrinterDiscoveryReport::default();
-    for name in names {
-        match resolve_printer(&name) {
-            Ok(printer) => report.printers.push(PrinterCatalogEntry {
-                default_paper_platform_id: suggestion_from_devmode(
-                    &printer.devmode,
-                    &printer.capabilities,
-                )
-                .paper_platform_id,
-                capabilities: printer.capabilities,
-                is_default: printer.attributes & PRINTER_ATTRIBUTE_DEFAULT != 0,
-                queue_status_flags: printer.status,
-            }),
-            Err(error) => report.failures.push(PrinterDiscoveryFailure {
-                device_id: name,
-                message: error.to_string(),
-            }),
-        }
-    }
-    report.printers.sort_by(|left, right| {
-        right
-            .is_default
-            .cmp(&left.is_default)
-            .then_with(|| {
-                left.capabilities
-                    .display_name
-                    .cmp(&right.capabilities.display_name)
-            })
-            .then_with(|| {
-                left.capabilities
-                    .device_id
-                    .cmp(&right.capabilities.device_id)
-            })
-    });
-    report
-        .failures
-        .sort_by(|left, right| left.device_id.cmp(&right.device_id));
-    Ok(report)
+pub(super) fn list_native_printers() -> Result<PrinterList, HardcopyPrintError> {
+    Ok(PrinterList::new(
+        enum_printer_names()?,
+        default_printer_name().as_deref(),
+    ))
+}
+
+pub(super) fn describe_native_printer(
+    printer_id: &str,
+) -> Result<PrinterDescription, HardcopyPrintError> {
+    let printer = resolve_printer(printer_id)?;
+    let own = suggestion_from_devmode(&printer.devmode, &printer.capabilities);
+    Ok(PrinterDescription {
+        default_paper: own.paper_platform_id,
+        capabilities: printer.capabilities,
+    })
 }
 
 pub(super) fn show_native_printer_properties(
@@ -300,9 +274,20 @@ fn enum_printer_names() -> Result<Vec<String>, HardcopyPrintError> {
             CAPABILITY_TEXT_CAP,
         )?);
     }
-    names.sort();
-    names.dedup();
     Ok(names)
+}
+
+/// The printer Windows prints on unless told otherwise, if it has one.
+fn default_printer_name() -> Option<String> {
+    let mut length = 0_u32;
+    // SAFETY: null output with zero size is the documented sizing call.
+    unsafe { GetDefaultPrinterW(null_mut(), &mut length) };
+    let mut name = vec![0_u16; usize::try_from(length).ok().filter(|length| *length > 0)?];
+    // SAFETY: `name` has the `length` writable units the sizing call asked
+    // for, and the result is checked before it is read.
+    let ok = unsafe { GetDefaultPrinterW(name.as_mut_ptr(), &mut length) };
+    let end = name.iter().position(|unit| *unit == 0)?;
+    (ok != 0).then(|| String::from_utf16_lossy(&name[..end]))
 }
 
 /// Why Windows does not list its printers: the print service answers for
@@ -361,8 +346,6 @@ fn resolve_printer(printer_id: &str) -> Result<ResolvedWindowsPrinter, HardcopyP
         name_wide,
         port_wide,
         devmode,
-        attributes: info.Attributes,
-        status: info.Status,
     })
 }
 
