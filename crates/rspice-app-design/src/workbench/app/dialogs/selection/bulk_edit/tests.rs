@@ -971,3 +971,43 @@ fn where_finds_parts_by_name() {
         [1, 3]
     );
 }
+
+/// What a source drives comes from the stimulus it follows, so a new value
+/// for it would be stored and never run. The row says so and Apply leaves the
+/// source alone; what the source itself owns still changes.
+#[test]
+fn a_source_that_follows_a_stimulus_is_passed_over_for_what_the_stimulus_sets() {
+    use rspice_design::stimulus_library::definition::StimulusDefinition;
+
+    let mut state = DesignTestHost::default();
+    let mut vdd = StimulusDefinition::new("vdd", ComponentType::VoltageSource).expect("a stimulus");
+    vdd.value = "3.3".to_owned();
+    let mut follower =
+        Component::new(1, ComponentType::VoltageSource, Point::new(0, 0)).with_name_value("V1", "");
+    follower.follows = Some(vdd.id());
+    let library = &mut state.model.workspace.content.stimulus_library;
+    library.insert(vdd).expect("the library takes it");
+    let local = Component::new(2, ComponentType::VoltageSource, Point::new(200, 0))
+        .with_name_value("V2", "1");
+    let document = state.model.schematic.document_mut_for_test();
+    document.components = vec![follower.clone(), local];
+    state.model.schematic.init_undo_history();
+
+    open_ticking_all(&mut state);
+    state.design.selection_bulk_edit.new_value = "5".to_owned();
+    let (rows, plan) = plan_of(&state);
+    assert_eq!(names(&rows), ["V1", "V2"]);
+    assert_eq!(
+        plan.rows[0],
+        RowChange::Skipped("Follows stimulus vdd".to_owned())
+    );
+    assert_eq!(plan.changed(), 1);
+    commit(&mut state).expect("V2 takes the value");
+    let parts = &state.model.schematic.document().components;
+    assert_eq!(parts[0], follower, "nothing is stored on the follower");
+    assert_eq!(parts[1].value, "5");
+
+    apply_to_all(&mut state, SelectionBulkProperty::ParameterOverride, "rs=2")
+        .expect("the series resistance is the source's own");
+    assert_eq!(params(&state), ["rs=2", "rs=2"]);
+}

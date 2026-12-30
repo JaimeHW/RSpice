@@ -16,6 +16,9 @@ use rspice_design::properties::field_edit::field_text;
 use rspice_design::schematic::owned::ByOthers;
 use rspice_design::schematic::tolerance::{DISTRIBUTION_KEY, TOLERANCE_KEY};
 use rspice_design::schematic::tolerance::{ToleranceDistribution, supports_tolerance};
+use rspice_design::stimulus_library::follow::Drive;
+use rspice_design::stimulus_library::library::StimulusLibrary;
+use rspice_design::stimulus_library::ownership;
 use rspice_ui_kit::icons::Icon;
 use rspice_ui_kit::widgets::table::{
     self, Cell, Column, DataTable, Group, RowKey, TableState, Tone,
@@ -666,6 +669,10 @@ fn plan_rows(
         if let Some(reason) = row
             .lock
             .clone()
+            .or_else(|| {
+                let stimuli = &model.workspace.content.stimulus_library;
+                driven_by_a_stimulus(stimuli, component, property, reading_key.as_deref())
+            })
             .or_else(|| property_out_of_reach(component, property).map(str::to_owned))
         {
             plan.rows.push(RowChange::Skipped(reason));
@@ -702,6 +709,33 @@ fn plan_rows(
         }
     }
     plan
+}
+
+/// The stimulus that sets `property` of `component`, in a few words, or
+/// `None` where the part's own value counts. What a source drives comes from
+/// the stimulus it follows, whatever its own fields hold; `key` is the
+/// parameter an override names.
+fn driven_by_a_stimulus(
+    stimuli: &StimulusLibrary,
+    component: &Component,
+    property: SelectionBulkProperty,
+    key: Option<&str>,
+) -> Option<String> {
+    let owned = match property {
+        SelectionBulkProperty::Value => true,
+        SelectionBulkProperty::ParameterOverride => key.is_some_and(|key| {
+            !key.eq_ignore_ascii_case("m") && ownership::owner(key) == ownership::Owner::Stimulus
+        }),
+        _ => false,
+    };
+    if !owned {
+        return None;
+    }
+    match stimuli.drive_of(component) {
+        Drive::Local => None,
+        Drive::Follows(stimulus) => Some(format!("Follows stimulus {}", stimulus.name())),
+        Drive::Missing(_) => Some("Follows a deleted stimulus".to_owned()),
+    }
 }
 
 /// Why `property` does not reach `component` though its drawing can be
