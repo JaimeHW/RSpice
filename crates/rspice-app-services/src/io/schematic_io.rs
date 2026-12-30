@@ -282,14 +282,18 @@ pub fn show_save_dialog(default_name: Option<&str>) -> Result<PathBuf, Schematic
 /// `keep_backup` is Projects and files ▸ Keep a backup when saving: the
 /// previous file is first copied to `.rsch.bak`.
 ///
-/// A schematic saved to the file it was opened from replaces that version
-/// alone: a file written by anything else since is left as it is, with
-/// [`SchematicIoError::ChangedOnDisk`].
+/// Whatever is at `path` is replaced: the reader picked the file, and
+/// answered for what it holds.
 pub fn save_schematic(
     schematic: &SchematicState,
     path: &Path,
     keep_backup: bool,
 ) -> Result<SavedSchematic, SchematicIoError> {
+    save_schematic_file(&titled_after(schematic, path), path, None, keep_backup)
+}
+
+/// The file `schematic` is saved as at `path`.
+fn titled_after(schematic: &SchematicState, path: &Path) -> SchematicFile {
     // Create the file structure
     let mut file = SchematicFile::new(schematic.clone());
 
@@ -302,11 +306,7 @@ pub fn save_schematic(
         file.metadata.title = Some(stem.to_string_lossy().to_string());
     }
 
-    let session = &schematic.session;
-    let opened = (session.current_file.as_deref() == Some(path))
-        .then_some(session.file_digest)
-        .flatten();
-    save_schematic_file(&file, path, opened, keep_backup)
+    file
 }
 
 /// What a save of a schematic file did.
@@ -319,10 +319,7 @@ pub struct SavedSchematic {
 }
 
 /// Save a complete schematic file structure over the version `opened`, or
-/// over whatever is at `path` where that is `None`: the reader picked the
-/// file then, and answered for what it holds.
-///
-/// This is the low-level save function used by `save_schematic`.
+/// over whatever is at `path` where that is `None`.
 fn save_schematic_file(
     file: &SchematicFile,
     path: &Path,
@@ -560,6 +557,18 @@ pub trait FileWorkflowIo {
         path: &Path,
         keep_backup: bool,
     ) -> Result<SavedSchematic, SchematicIoError>;
+    /// The same over the version `opened` alone: a file written by anything
+    /// else since is left as it is, with [`SchematicIoError::ChangedOnDisk`].
+    fn save_schematic_over(
+        &self,
+        schematic: &SchematicState,
+        path: &Path,
+        opened: crate::product::ContentDigest,
+        keep_backup: bool,
+    ) -> Result<SavedSchematic, SchematicIoError> {
+        let _ = opened;
+        self.save_schematic(schematic, path, keep_backup)
+    }
     fn saved_paths_are_reopenable(&self) -> bool {
         true
     }
@@ -590,6 +599,17 @@ impl FileWorkflowIo for NativeFileWorkflowIo {
         keep_backup: bool,
     ) -> Result<SavedSchematic, SchematicIoError> {
         crate::io::save_schematic(schematic, path, keep_backup)
+    }
+
+    fn save_schematic_over(
+        &self,
+        schematic: &SchematicState,
+        path: &Path,
+        opened: crate::product::ContentDigest,
+        keep_backup: bool,
+    ) -> Result<SavedSchematic, SchematicIoError> {
+        let file = titled_after(schematic, path);
+        save_schematic_file(&file, path, Some(opened), keep_backup)
     }
 
     fn saved_paths_are_reopenable(&self) -> bool {

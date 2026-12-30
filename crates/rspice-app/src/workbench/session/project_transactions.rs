@@ -470,7 +470,9 @@ impl AppState {
     /// Write the standalone schematic to `path` through `io`. A path the
     /// reader can reopen clears its unsaved mark, and becomes its file when
     /// `update_current_file` says so; a browser download leaves it unsaved.
-    /// Returns whether it was written.
+    /// That path was picked in the file dialog, which asked about replacing
+    /// what it holds; the schematic's own file is replaced only as the
+    /// version opened. Returns whether it was written.
     pub(crate) fn save_schematic_to_path_with_io(
         &mut self,
         path: &std::path::Path,
@@ -481,7 +483,13 @@ impl AppState {
             .model
             .preferences
             .toggle(rspice_app_state::workbench::preferences::TogglePreference::KeepSaveBackup);
-        match io.save_schematic(&self.model.schematic, path, keep_backup) {
+        let schematic = &self.model.schematic;
+        let opened = schematic.session.file_digest;
+        let saved = match opened.filter(|_| !update_current_file) {
+            Some(opened) => io.save_schematic_over(schematic, path, opened, keep_backup),
+            None => io.save_schematic(schematic, path, keep_backup),
+        };
+        match saved {
             Ok(saved) => {
                 let saved_path_is_reopenable = io.saved_paths_are_reopenable();
                 let session = &mut self.model.schematic.session;

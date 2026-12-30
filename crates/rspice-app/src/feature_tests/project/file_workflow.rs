@@ -379,7 +379,8 @@ fn download_only_schematic_save_keeps_document_dirty_without_recent_entry() {
 /// A schematic opened from a file is saved over the version opened, and over
 /// no other: written by anything else since, the file is left as it is, its
 /// backup too, and Save as keeps the work under another name. The version a
-/// save wrote is the one the next replaces.
+/// save wrote is the one the next replaces. Save as to the changed file
+/// itself replaces it, because the file dialog asked, and keeps a backup.
 #[test]
 fn a_schematic_file_changed_since_it_was_opened_is_not_saved_over() {
     use rspice_app_services::io::NativeFileWorkflowIo;
@@ -429,6 +430,19 @@ fn a_schematic_file_changed_since_it_was_opened_is_not_saved_over() {
         "saved under the new name"
     );
     assert_eq!(std::fs::read(&path).unwrap(), theirs);
+
+    std::fs::write(&kept, theirs).unwrap();
+    place(&mut state, 400);
+    assert!(!state.save_schematic_with_io(&io), "changed since");
+    assert_eq!(std::fs::read(&kept).unwrap(), theirs);
+    assert!(state.save_schematic_to_path_with_io(&kept, true, &io));
+    assert_ne!(std::fs::read(&kept).unwrap(), theirs);
+    assert_eq!(
+        std::fs::read(kept.with_extension("rsch.bak")).unwrap(),
+        theirs
+    );
+    place(&mut state, 500);
+    assert!(state.save_schematic_with_io(&io), "the version just saved");
     let _ = std::fs::remove_dir_all(folder);
 }
 
