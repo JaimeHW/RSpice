@@ -4,9 +4,11 @@
 use super::netlist_workflow::{Folder, app_with_deck};
 use crate::feature_tests::replay::Replay;
 use rspice_app_code::workbench::documents::netlist_document::edit_deck_file;
+use rspice_app_runs::simulation::manual_run::{PendingDeckRun, RunInclude};
 use rspice_app_state::workbench::app_state::diagnostic_store::listing::{RowStanding, listing};
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::framework::command_registry::ids;
+use rspice_core::netlist::NetlistSourceLocation;
 use rspice_results::run::SimulationRunLifecycle;
 
 /// The rows of Problems about a deck: each one's code, subject, place and
@@ -130,6 +132,33 @@ fn a_run_that_a_card_stops_is_one_row_that_leads_to_the_card() {
             .any(|control| control.description.contains("diagnostic on this line")),
         "the line reads otherwise now"
     );
+
+    // A failure said as a sentence begins with a capital, its file's name
+    // too. A line of a file the run did not read is no line of the deck.
+    let run = PendingDeckRun {
+        deck: rspice_app_state::state::DeckId::new(),
+        run: 1,
+        text: "* amp\nR1 in o 1k\n".into(),
+        includes: [RunInclude {
+            path: "load.inc".into(),
+            text: "* load\nR2 o 0 2k\n".into(),
+        }]
+        .into(),
+    };
+    let own = std::path::Path::new("amp.cir");
+    let line = |sentence: &str| {
+        let (place, said) = NetlistSourceLocation::leading(sentence).expect("a place");
+        let stopped = run.stopped_at(&place, Some(own), said)?;
+        Some((stopped.include.is_some(), stopped.text))
+    };
+    let deck_line = Some((false, "R1 in o 1k".to_owned()));
+    assert_eq!(
+        line("Load.inc:2: No value."),
+        Some((true, "R2 o 0 2k".to_owned()))
+    );
+    assert_eq!(line("Line 2: No value."), deck_line);
+    assert_eq!(line("Amp.cir:2: No value."), deck_line);
+    assert_eq!(line("Other.inc:2: No value."), None);
 }
 
 fn edit(replay: &mut Replay, text: &str) {

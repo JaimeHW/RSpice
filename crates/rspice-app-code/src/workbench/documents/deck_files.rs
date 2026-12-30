@@ -38,6 +38,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 
+pub use rspice_app_runs::simulation::manual_run::same_file_path;
 use rspice_app_runs::workbench::slots::runs::RunsState;
 use rspice_app_state::workbench::app_state::model::Model;
 
@@ -2193,38 +2194,6 @@ fn expanded_with(
         .expand_content(&deck.root.text, &deck.root.path)
         .map_err(|error| error.to_string())?;
     Ok((expanded, processor.resolved_dependencies().to_vec()))
-}
-
-/// Whether `a` and `b` name one file as a tab and the check write it: the
-/// check names a file by its canonical path, which on Windows starts with
-/// the verbatim prefix `\\?\` a tab's path does not, and Windows paths
-/// ignore ASCII case and accept either slash. Called when drawing a frame,
-/// so compare borrowed paths without querying the disk.
-pub fn same_file_path(a: &Path, b: &Path) -> bool {
-    // Keep UNC paths distinct from relative paths without constructing a
-    // new string for the leading slashes of a verbatim UNC path.
-    fn plain(path: &Path) -> (bool, &[u8]) {
-        let bytes = path.as_os_str().as_encoded_bytes();
-        if let Some(share) = bytes.strip_prefix(r"\\?\UNC\".as_bytes()) {
-            (true, share)
-        } else if let Some(local) = bytes.strip_prefix(r"\\?\".as_bytes()) {
-            (false, local)
-        } else if let [b'\\' | b'/', b'\\' | b'/', share @ ..] = bytes {
-            (true, share)
-        } else {
-            (false, bytes)
-        }
-    }
-    if !cfg!(windows) {
-        return a.as_os_str() == b.as_os_str();
-    }
-    let (unc_a, a) = plain(a);
-    let (unc_b, b) = plain(b);
-    unc_a == unc_b
-        && a.len() == b.len()
-        && a.iter().zip(b).all(|(&x, &y)| {
-            x.eq_ignore_ascii_case(&y) || matches!((x, y), (b'\\', b'/') | (b'/', b'\\'))
-        })
 }
 
 /// Physical identity used for dirty buffers as well as include edges.

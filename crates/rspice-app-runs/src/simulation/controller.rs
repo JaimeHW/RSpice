@@ -2380,7 +2380,8 @@ impl SimulationController {
                 .and_then(|pending| {
                     let (place, said) =
                         rspice_core::netlist::NetlistSourceLocation::leading(sentence)?;
-                    pending.stopped_at(&place, said)
+                    let own = state.model().simulation.source.manual_deck_path.as_deref();
+                    pending.stopped_at(&place, own, said)
                 });
             if let Some(stopped) = stopped_at {
                 state.model_mut().publish_deck_failure(

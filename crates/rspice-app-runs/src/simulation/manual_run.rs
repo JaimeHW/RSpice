@@ -11,7 +11,7 @@
 //! together with the editor.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::state::{DeckId, RevisedText};
@@ -55,23 +55,29 @@ pub struct StoppedAt {
 
 impl PendingDeckRun {
     /// The line `place` names in the texts the run reads, where `said` is
-    /// wrong. A place in none of the files it includes is a line of the deck.
+    /// wrong: of the deck, whose own file is `own`, when it names no file or
+    /// that one, and of an included file. A line of any other file is none.
     #[must_use]
     pub fn stopped_at(
         &self,
         place: &rspice_core::netlist::NetlistSourceLocation,
+        own: Option<&Path>,
         said: &str,
     ) -> Option<StoppedAt> {
-        let include = place.path.as_ref().and_then(|_| {
-            let named = place.to_string();
-            self.includes.iter().find(|include| {
-                let line = rspice_core::netlist::NetlistSourceLocation {
-                    path: Some(include.path.clone()),
-                    line: place.line,
-                };
-                line.to_string() == named
-            })
-        });
+        let include = match &place.path {
+            None => None,
+            Some(path) => {
+                // The place began a sentence, which made its first letter a
+                // capital.
+                let named = with_a_capital(path);
+                let is = |file: &Path| same_file_path(&named, &with_a_capital(file));
+                let include = self.includes.iter().find(|include| is(&include.path));
+                if include.is_none() && !own.is_some_and(is) {
+                    return None;
+                }
+                include
+            }
+        };
         let text = include.map_or(self.text.as_str(), |include| &include.text);
         Some(StoppedAt {
             deck: self.deck,
@@ -82,6 +88,46 @@ impl PendingDeckRun {
             said: said.to_owned(),
         })
     }
+}
+
+/// `path` as a message shows it, its first letter a capital.
+fn with_a_capital(path: &Path) -> PathBuf {
+    let shown = rspice_core::display_source_path(path);
+    let mut letters = shown.chars();
+    let first = letters.next().into_iter().flat_map(char::to_uppercase);
+    first.chain(letters).collect::<String>().into()
+}
+
+/// Whether `a` and `b` name one file as a tab and the check write it: the
+/// check names a file by its canonical path, which on Windows starts with
+/// the verbatim prefix `\\?\` a tab's path does not, and Windows paths
+/// ignore ASCII case and accept either slash. Called when drawing a frame,
+/// so compare borrowed paths without querying the disk.
+pub fn same_file_path(a: &Path, b: &Path) -> bool {
+    // Keep UNC paths distinct from relative paths without constructing a
+    // new string for the leading slashes of a verbatim UNC path.
+    fn plain(path: &Path) -> (bool, &[u8]) {
+        let bytes = path.as_os_str().as_encoded_bytes();
+        if let Some(share) = bytes.strip_prefix(r"\\?\UNC\".as_bytes()) {
+            (true, share)
+        } else if let Some(local) = bytes.strip_prefix(r"\\?\".as_bytes()) {
+            (false, local)
+        } else if let [b'\\' | b'/', b'\\' | b'/', share @ ..] = bytes {
+            (true, share)
+        } else {
+            (false, bytes)
+        }
+    }
+    if !cfg!(windows) {
+        return a.as_os_str() == b.as_os_str();
+    }
+    let (unc_a, a) = plain(a);
+    let (unc_b, b) = plain(b);
+    unc_a == unc_b
+        && a.len() == b.len()
+        && a.iter().zip(b).all(|(&x, &y)| {
+            x.eq_ignore_ascii_case(&y) || matches!((x, y), (b'\\', b'/') | (b'/', b'\\'))
+        })
 }
 
 /// A file a deck's run read through an include line.
