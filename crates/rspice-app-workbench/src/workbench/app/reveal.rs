@@ -23,37 +23,58 @@ use crate::workbench::app_state::Model;
 use crate::workbench::framework::requests::{ShowOnSchematic, ShowPlacedInstance};
 use crate::workbench::state::{WorkbenchSession, Workspace};
 
-/// Show the design with this instance selected and centred, over the parts
-/// it reads and writes, in whatever occurrence it is drawn.
+/// Show the design with this instance selected and centred, on the sheet
+/// that draws it, in whatever occurrence it is drawn.
 pub fn placed_instance_in(
-    model: &mut Model,
+    model: &Model,
     wb: &mut WorkbenchSession,
     occurrence: Option<&InstancePath>,
     component_id: u64,
 ) {
     wb.activate(Workspace::Design);
-    if let Some(occurrence) = occurrence.filter(|_| !reaches_in(model, occurrence)) {
-        wb.outbox.push(ShowPlacedInstance {
+    match occurrence.filter(|_| !reaches_in(model, occurrence)) {
+        Some(occurrence) => wb.outbox.push(ShowPlacedInstance {
             occurrence: occurrence.clone(),
             component_id,
-        });
-        return;
+        }),
+        None => placed_instances_here(model, wb, &[component_id]),
     }
-    let position = model
+}
+
+/// Show the design with these instances of the drawing in front selected,
+/// centred on the first of them, on the sheet that draws it.
+pub fn placed_instances_here(model: &Model, wb: &mut WorkbenchSession, component_ids: &[u64]) {
+    wb.activate(Workspace::Design);
+    if let Some(place) = place_in_front(model, component_ids) {
+        wb.outbox.push(place);
+    }
+}
+
+/// Where the drawing in front shows these components: all of them selected,
+/// centred on the first, on the sheet that draws it. `None` when the drawing
+/// no longer has the first. Every list that shows a part of the drawing in
+/// front arrives through this, so none selects a part on a sheet that is not
+/// in view.
+#[must_use]
+pub fn place_in_front(model: &Model, component_ids: &[u64]) -> Option<ShowOnSchematic> {
+    let first = *component_ids.first()?;
+    let point = model
         .schematic
         .document()
         .components
         .iter()
-        .find(|component| component.id == component_id)
-        .map(|component| component.pos);
-    model
-        .schematic
-        .session
-        .editor
-        .selection
-        .select_only_component(component_id);
-    model.schematic.session.editor.net_highlight.clear();
-    model.schematic.session.editor.center_request = position;
+        .find(|component| component.id == first)?
+        .pos;
+    let mut selection = rspice_design::schematic::selection::Selection::default();
+    for id in component_ids {
+        selection.select_component(*id);
+    }
+    Some(ShowOnSchematic {
+        cell_view: model.workspace.content.active_schematic_reference(),
+        sheet: model.sheet_drawing(first),
+        point,
+        selection,
+    })
 }
 
 /// Show the design with the component `id` of the drawing of `cell_view`
@@ -96,12 +117,21 @@ pub fn named_net_in(model: &mut Model, wb: &mut WorkbenchSession, name: &str) ->
     model.show_design_net(name)
 }
 
-/// Whether the buffer on screen is the one this occurrence names.
+/// Whether the buffer on screen is the one this occurrence of the design the
+/// open test simulates names: the same path in a tab of another design is
+/// another sheet.
 ///
 /// `None` is the reading a single-sheet walk produces, which is by definition
 /// the sheet in front of the reader. Every verb that edits one instance asks
 /// this first, because the component id it holds means nothing anywhere else.
 #[must_use]
 pub fn reaches_in(model: &Model, occurrence: Option<&InstancePath>) -> bool {
-    occurrence.is_none_or(|occurrence| *occurrence == model.workspace.content.occurrence_path())
+    occurrence.is_none_or(|occurrence| {
+        let content = &model.workspace.content;
+        *occurrence == content.occurrence_path()
+            && content
+                .occurrence_root()
+                .key()
+                .eq_ignore_ascii_case(&model.plan_root_reference().key())
+    })
 }

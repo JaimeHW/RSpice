@@ -2785,16 +2785,8 @@ fn find_in_design(cx: &mut Cx<'_, SimulateFeature>, name: &str) {
         .map(|(occurrence, _)| occurrence.to_string())
         .collect::<Vec<_>>()
         .join(", ");
-    if let Some((&first, rest)) = here.split_first() {
-        reveal::placed_instance_in(cx.model, cx.wb, None, first);
-        for &id in rest {
-            cx.model
-                .schematic
-                .session
-                .editor
-                .selection
-                .select_component(id);
-        }
+    if !here.is_empty() {
+        reveal::placed_instances_here(cx.model, cx.wb, &here);
         if !elsewhere.is_empty() {
             cx.wb.prompt(format!(
                 "Selected the parts here that read {name}; it is also read inside {inside}."

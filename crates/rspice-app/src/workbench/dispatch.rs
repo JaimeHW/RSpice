@@ -1037,11 +1037,14 @@ fn show_placed_instance(
             );
         }
         None => {
-            crate::workbench::app::actions::reveal::placed_instance(
-                &mut app.state,
-                None,
-                component_id,
+            app.state.workbench.activate(Workspace::Design);
+            let place = rspice_app_workbench::workbench::app::reveal::place_in_front(
+                &app.state.model,
+                &[component_id],
             );
+            if let Some(place) = place {
+                app.state.navigation().show_on_schematic(place);
+            }
         }
     }
     reaches_in(&app.state.model, occurrence)

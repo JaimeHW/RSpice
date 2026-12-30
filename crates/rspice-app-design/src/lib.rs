@@ -157,7 +157,7 @@ pub mod workbench {
 
             pub(crate) mod reveal {
                 pub(crate) use rspice_app_workbench::workbench::app::reveal::{
-                    placed_instance_in, reaches_in,
+                    place_in_front, placed_instance_in, reaches_in,
                 };
             }
         }

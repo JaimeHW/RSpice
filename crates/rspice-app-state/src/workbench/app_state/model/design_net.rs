@@ -7,8 +7,9 @@ use std::sync::Arc;
 use rspice_design::connectivity::summary::{DesignNet, projection_net_numbers, projection_nets};
 
 use super::Model;
-use crate::state::Selection;
+use crate::state::{Point, Selection, SheetId};
 use rspice_schematic_editor::view::cross_probe::bus_bit_segments;
+use rspice_schematic_editor::view::design_view::object_is_on_active_sheet;
 
 impl Model {
     /// The nets of the open cell view as the configured design resolves
@@ -88,9 +89,12 @@ impl Model {
     }
 
     /// Select the net of this name on the drawing on screen, light it, and
-    /// centre the view on its label, wire, bus or attached instance.
-    /// Whether the open cell view has a net of that name; when it
-    /// has none, nothing changes.
+    /// centre the view on its label, wire, bus or attached instance, on the
+    /// sheet that draws it. Whether the open cell view has a net of that
+    /// name; when it has none, nothing changes.
+    ///
+    /// Only a page that hands Design a net asks this, so no canvas gesture
+    /// can be under way on the sheet being left.
     pub fn show_design_net(&mut self, name: &str) -> bool {
         let nets = self.active_design_nets();
         let Some(net) = nets.iter().find(|net| net.name.eq_ignore_ascii_case(name)) else {
@@ -104,42 +108,73 @@ impl Model {
         if selection.is_empty() && net.name.contains('#') {
             return false;
         }
-        let document = self.schematic.document();
-        let position = document
-            .net_labels
-            .iter()
-            .find(|label| label.name.eq_ignore_ascii_case(&net.name))
-            .map(|label| label.pos)
-            .or_else(|| {
-                document
-                    .wires
-                    .iter()
-                    .find(|wire| net.wire_ids.contains(&wire.id))
-                    .and_then(crate::state::Wire::start)
-            })
-            .or_else(|| {
-                document
-                    .buses
-                    .iter()
-                    .find(|bus| selection.has_bus(bus.id))
-                    .and_then(|bus| bus.points.first().copied())
-            })
-            .or_else(|| {
-                net.terminals.iter().find_map(|terminal| {
-                    document
-                        .components
-                        .iter()
-                        .find(|component| component.id == terminal.component_id)
-                        .map(|component| component.pos)
-                })
-            });
+        let place = self.net_place(&[&net.name], &selection);
+        if let Some((_, Some(sheet))) = place
+            && self.activate_sheet(sheet, |_| {}).is_err()
+        {
+            return false;
+        }
         let editor = &mut self.schematic.session.editor;
         editor.selection = selection;
         editor
             .net_highlight
             .highlight_named_wires(&net.name, net.wire_ids.iter().copied().collect());
-        editor.center_request = position;
+        editor.center_request = place.map(|(point, _)| point);
         true
+    }
+
+    /// The sheet of the open drawing that draws `object_id`; `None` where the
+    /// drawing has one sheet or no sheet claims the object.
+    #[must_use]
+    pub fn sheet_drawing(&self, object_id: u64) -> Option<SheetId> {
+        self.multi_sheet_catalog()?.sheet_for_object(object_id)
+    }
+
+    /// Where the open drawing shows the nets `names`, whose wires, buses and
+    /// pins `selection` holds: the first of their labels, wires, buses or
+    /// pins that the sheet in view draws, or else the first another sheet
+    /// draws, with that sheet. A net that crosses sheets stays on the sheet
+    /// in view where it is drawn there.
+    #[must_use]
+    pub fn net_place(
+        &self,
+        names: &[&str],
+        selection: &Selection,
+    ) -> Option<(Point, Option<SheetId>)> {
+        let document = self.schematic.document();
+        let labels = document
+            .net_labels
+            .iter()
+            .filter(|label| {
+                names
+                    .iter()
+                    .any(|name| label.name.eq_ignore_ascii_case(name))
+            })
+            .map(|label| (label.id, label.pos));
+        let wires = document
+            .wires
+            .iter()
+            .filter(|wire| selection.has_wire(wire.id))
+            .filter_map(|wire| Some((wire.id, wire.start()?)));
+        let buses = document
+            .buses
+            .iter()
+            .filter(|bus| selection.has_bus(bus.id))
+            .filter_map(|bus| Some((bus.id, *bus.points.first()?)));
+        let pins = document
+            .components
+            .iter()
+            .filter(|component| selection.has_component(component.id))
+            .map(|component| (component.id, component.pos));
+        let catalog = self.multi_sheet_catalog();
+        let mut elsewhere = None;
+        for (id, point) in labels.chain(wires).chain(buses).chain(pins) {
+            if object_is_on_active_sheet(catalog, id) {
+                return Some((point, None));
+            }
+            elsewhere = elsewhere.or_else(|| Some((point, self.sheet_drawing(id))));
+        }
+        elsewhere
     }
 
     /// The one net the selection on the drawing names: a net the navigator

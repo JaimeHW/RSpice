@@ -118,7 +118,7 @@ fn selecting_a_bus_bit_preserves_its_identity_without_selecting_instances_or_sib
     assert_eq!(selection.single_bus(), Some(10));
     assert!(selection.components.is_empty());
     assert_eq!(
-        net_place(&model, &[&bit.name], &selection),
+        model.net_place(&[&bit.name], &selection),
         Some((Point::new(20, 60), None))
     );
     model.schematic.session.editor.selection = selection;

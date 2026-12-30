@@ -22,11 +22,13 @@ use egui::{Sense, Ui};
 use rspice_ui_kit::arranged::Noted as _;
 
 use crate::state::stimulus_library::definition::StimulusDefinition;
+use crate::state::{CellViewRef, InstancePath};
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::Button;
 use crate::workbench::MessageId;
 use crate::workbench::app::actions::stimulus as stimulus_actions;
+use crate::workbench::app_state::Model;
 use crate::workbench::app_state::design_history::StimulusUser;
 use crate::workbench::design::DesignFeature;
 use crate::workbench::framework::command_registry::ids;
@@ -449,6 +451,8 @@ fn reveal(cx: &mut Cx<'_, DesignFeature>, name: &str, user: &StimulusUser) {
         .find(|reached| {
             reached.source.component_id == user.component_id
                 && reached.source.reference == user.reference
+                && drawn_in(cx.model, reached.source.occurrence.as_ref()).as_ref()
+                    == Some(&user.cell_view)
         });
     if let Some(reached) = reached {
         crate::workbench::app::actions::reveal::placed_instance_in(
@@ -477,6 +481,19 @@ fn reveal(cx: &mut Cx<'_, DesignFeature>, name: &str, user: &StimulusUser) {
             point: user.position,
             selection,
         });
+}
+
+/// The cell view drawn at `occurrence` of the design the open test
+/// simulates, the drawing in front where the walk named none: an id and a
+/// name say which source only inside one cell view, for two cells may each
+/// hold a V1 of the same id.
+fn drawn_in(model: &Model, occurrence: Option<&InstancePath>) -> Option<CellViewRef> {
+    let Some(occurrence) = occurrence else {
+        return Some(model.workspace.content.active_schematic_reference());
+    };
+    let projection = model.plan_execution_projection().ok()?;
+    let binding = projection.plan().binding(occurrence)?;
+    Some(binding.resolved_reference().clone())
 }
 
 /// Carry out one thing the reader asked for.

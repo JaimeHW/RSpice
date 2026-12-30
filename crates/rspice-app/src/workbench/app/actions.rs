@@ -10,7 +10,6 @@ pub(in crate::workbench) mod export_image;
 pub(in crate::workbench) mod file;
 #[cfg(any(target_arch = "wasm32", test))]
 pub(in crate::workbench) mod linked_page;
-pub(in crate::workbench) mod reveal;
 
 use egui::text_selection::LabelSelectionState;
 use egui::{Context, Key, Popup};

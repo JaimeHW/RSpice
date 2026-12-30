@@ -25,6 +25,7 @@ use crate::schematic::view::sheet_visibility::{self, SheetScope};
 use crate::state::{Point, PortDirection, SavedOutputKind, SheetId};
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
+use crate::workbench::app::actions::reveal::{place_in_front, reaches_in};
 use crate::workbench::app_state::Model;
 use crate::workbench::design::{DesignFeature, own_command_available};
 use crate::workbench::framework::command_registry::ids;
@@ -803,7 +804,7 @@ pub(super) fn select_navigator_bus(cx: &mut Cx<'_, DesignFeature>, segments: &[u
         Some(&(_, point)) => Some((point, None)),
         None => drawn
             .first()
-            .map(|&(id, point)| (point, sheet_drawing(cx.model, id))),
+            .map(|&(id, point)| (point, cx.model.sheet_drawing(id))),
     };
     let Some((point, sheet)) = place else {
         return;
@@ -917,61 +918,6 @@ fn net_row(
     );
 }
 
-/// Where a net row takes the reader: the first of the net's labels, wires,
-/// buses or pins that the sheet in view draws, or else the first another sheet
-/// draws, with that sheet. A net that crosses sheets stays on the sheet in
-/// view where it is drawn there.
-fn net_place(
-    model: &Model,
-    names: &[&str],
-    selection: &Selection,
-) -> Option<(Point, Option<SheetId>)> {
-    let document = model.schematic.document();
-    let labels = document
-        .net_labels
-        .iter()
-        .filter(|label| {
-            names
-                .iter()
-                .any(|name| label.name.eq_ignore_ascii_case(name))
-        })
-        .map(|label| (label.id, label.pos));
-    let wires = document
-        .wires
-        .iter()
-        .filter(|wire| selection.has_wire(wire.id))
-        .filter_map(|wire| Some((wire.id, wire.start()?)));
-    let buses = document
-        .buses
-        .iter()
-        .filter(|bus| selection.has_bus(bus.id))
-        .filter_map(|bus| Some((bus.id, *bus.points.first()?)));
-    let pins = document
-        .components
-        .iter()
-        .filter(|component| selection.has_component(component.id))
-        .map(|component| (component.id, component.pos));
-    let candidates = labels
-        .chain(wires)
-        .chain(buses)
-        .chain(pins)
-        .collect::<Vec<_>>();
-    if let Some(&(_, point)) = candidates
-        .iter()
-        .find(|(id, _)| sheet_visibility::object_is_on_active_sheet(model, *id))
-    {
-        return Some((point, None));
-    }
-    let &(id, point) = candidates.first()?;
-    Some((point, sheet_drawing(model, id)))
-}
-
-/// The sheet of the cell view in front that draws `object_id`; `None` where
-/// the drawing has one sheet or no sheet claims the object.
-fn sheet_drawing(model: &Model, object_id: u64) -> Option<SheetId> {
-    model.multi_sheet_catalog()?.sheet_for_object(object_id)
-}
-
 /// Show an object of the cell view in front as a row's click does, through
 /// the one route every "show me this" takes: its sheet forward, `selection`
 /// in place of the old one, and the canvas centred on `point`.
@@ -996,7 +942,7 @@ fn show_on_canvas(
 fn show_navigator_component(cx: &mut Cx<'_, DesignFeature>, id: u64, position: Point) {
     let mut selection = Selection::default();
     selection.select_component(id);
-    let sheet = sheet_drawing(cx.model, id);
+    let sheet = cx.model.sheet_drawing(id);
     show_on_canvas(cx, sheet, position, selection);
 }
 
@@ -1294,15 +1240,22 @@ pub fn row_is_elsewhere<'a>(
     occurrence.filter(|occurrence| **occurrence != model.workspace.content.occurrence_path())
 }
 
-/// Show placed instance `component_id` of `occurrence`, however deep it is
-/// drawn: the descent a row of this rail makes, for every other list that
-/// names an instance below the sheet on screen.
+/// Show placed instance `component_id` of `occurrence` of the design the open
+/// test simulates, however deep it is drawn: the descent a row of this rail
+/// makes, for every other list that names an instance below the sheet on
+/// screen.
 pub fn show_placed_in_occurrence(
     cx: &mut Cx<'_, DesignFeature>,
     occurrence: &crate::state::InstancePath,
     component_id: u64,
 ) {
-    descend_to_placed(cx.state, cx.model, cx.wb, cx.runs, occurrence, component_id);
+    let Ok(projection) = cx.model.plan_execution_projection() else {
+        return;
+    };
+    hierarchy_tree::open_occurrence_in(cx.state, cx.model, cx.wb, cx.runs, &projection, occurrence);
+    if reaches_in(cx.model, Some(occurrence)) {
+        select_placed(cx.state, cx.model, cx.wb, cx.runs, component_id);
+    }
 }
 
 /// Land the session on the occurrence a row names, then select and centre the
@@ -1329,27 +1282,24 @@ fn descend_to_placed(
     component_id: u64,
 ) {
     hierarchy_tree::open_occurrence(design, model, wb, runs, occurrence);
-    if model.workspace.content.occurrence_path() != *occurrence {
-        return;
+    if model.workspace.content.occurrence_path() == *occurrence {
+        select_placed(design, model, wb, runs, component_id);
     }
-    let Some(position) = model
-        .schematic
-        .document()
-        .components
-        .iter()
-        .find(|component| component.id == component_id)
-        .map(|component| component.pos)
-    else {
-        return;
-    };
-    model
-        .schematic
-        .session
-        .editor
-        .selection
-        .select_only_component(component_id);
-    model.schematic.session.editor.net_highlight.clear();
-    model.schematic.session.editor.center_request = Some(position);
+}
+
+/// Select and centre an instance of the drawing in front, on its own sheet.
+fn select_placed(
+    design: &mut DesignState,
+    model: &mut Model,
+    wb: &mut WorkbenchSession,
+    runs: &RunsState,
+    component_id: u64,
+) {
+    if let Some(place) = place_in_front(model, &[component_id]) {
+        design
+            .navigation_parts(model, wb, runs)
+            .show_on_schematic(place);
+    }
 }
 
 /// Every RF port the design places, in the order an S-parameter matrix indexes
@@ -2074,7 +2024,7 @@ fn select_navigator_net(
     if selection.is_empty() && names.iter().any(|name| name.contains('#')) {
         return;
     }
-    match net_place(cx.model, names, &selection) {
+    match cx.model.net_place(names, &selection) {
         Some((point, sheet)) => {
             if !show_on_canvas(cx, sheet, point, selection) {
                 return;
