@@ -8,9 +8,12 @@
 //! edit did not touch stay until the next check.
 
 use egui::Painter;
+use std::sync::Arc;
 
 use crate::workbench::app_state::{Model, model_location_anchor};
-use rspice_design::drc::{DrcLocation, DrcSeverity};
+use rspice_design::drc::{DrcLocation, DrcSeverity, DrcViolation};
+use rspice_design_model::cell_view::CellViewRef;
+use rspice_design_model::design_management::SheetCatalog;
 
 use super::parts::CanvasFacts;
 use super::viewport::Viewport;
@@ -83,14 +86,41 @@ pub(super) fn draw_violation_markers(
     // keeps its marker until the next check; one whose part, pin or wire the
     // edit touched leaves the canvas, since the edit may have fixed it. Its
     // row stays in the console and the dialog either way.
-    let untouched = result
-        .violations()
-        .iter()
-        .zip(&checks.drc_sites)
-        .filter(|(violation, site)| {
-            markers::site_fingerprint(view.document, &violation.location) == **site
-        })
-        .map(|(violation, _)| violation.clone())
-        .collect::<Vec<_>>();
+    let of = UntouchedOf {
+        drawing: state.model.workspace.content.active_schematic_reference(),
+        checked: checks.drc_checked_version,
+        drawn: state.model.schematic.topology_version(),
+        sheets: view.sheet_catalog.map(SheetCatalog::revision),
+    };
+    let id = egui::Id::new("schematic.untouched-findings");
+    let held = painter
+        .ctx()
+        .data(|data| data.get_temp::<(UntouchedOf, Arc<Vec<DrcViolation>>)>(id))
+        .filter(|(held, _)| *held == of);
+    let untouched = held.map_or_else(
+        || {
+            let kept = result.violations().iter().zip(&checks.drc_sites);
+            let kept = kept.filter(|(violation, site)| {
+                let location = &violation.location;
+                markers::site_fingerprint(view.document, view.sheet_catalog, location) == **site
+            });
+            let kept = kept.map(|(violation, _)| violation.clone());
+            let kept = Arc::new(kept.collect::<Vec<_>>());
+            let holding = (of, Arc::clone(&kept));
+            painter.ctx().data_mut(|data| data.insert_temp(id, holding));
+            kept
+        },
+        |(_, kept)| kept,
+    );
     markers::draw_violation_markers(painter, viewport, &view, &untouched, pointer);
+}
+
+/// What the findings an edit left alone were gathered from: they are held
+/// until one of these moves, as every frame draws them.
+#[derive(Clone, PartialEq)]
+struct UntouchedOf {
+    drawing: CellViewRef,
+    checked: u64,
+    drawn: u64,
+    sheets: Option<u64>,
 }

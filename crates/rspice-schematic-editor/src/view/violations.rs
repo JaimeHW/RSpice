@@ -11,6 +11,7 @@ use rspice_ui_kit::palette::Palette;
 use rspice_ui_kit::panels::elide_chars;
 use rspice_ui_kit::theme::{self, FontWeight};
 use rspice_ui_kit::tokens::Tokens;
+use std::hash::{Hash, Hasher};
 
 /// Marker half-extent in screen px (badges do not scale with zoom — they
 /// are annotations, not geometry).
@@ -416,92 +417,181 @@ fn draw_hover_card(
     }
 }
 
-/// A digest of the drawing where a finding sits: the parts, wires and pins
-/// its location names and whatever is joined to them there.
+/// A digest of the drawing where a finding sits: the parts, wires, labels,
+/// buses and pins its location names and whatever is joined to them there.
+/// `sheets` tells the sheets of the drawing apart, since a check lays them
+/// out side by side and the drawing draws each at its own place.
 ///
 /// Taken while a check is current and taken again after an edit, it tells a
 /// finding the edit did not touch, which keeps its marker as KiCad and
 /// Virtuoso keep markers until the next check, from one whose objects the
-/// edit moved, rewired, renamed or removed, which the edit may have fixed.
-pub fn site_fingerprint(document: &SchematicDocument, location: &DrcLocation) -> u64 {
-    use std::hash::{Hash, Hasher};
-
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    let part = |hasher: &mut std::collections::hash_map::DefaultHasher, id: u64| {
-        let component = document
-            .components
-            .iter()
-            .find(|component| component.id == id);
-        component
-            .map(|component| {
-                (
-                    &component.name,
-                    &component.value,
-                    component.terminal_positions(),
-                )
-            })
-            .hash(hasher);
-    };
-    // What meets at `point`: the wires through it, the pins on it, its
-    // junctions and labels.
-    let joined_at = |hasher: &mut std::collections::hash_map::DefaultHasher, point: Point| {
-        for wire in document
-            .wires
-            .iter()
-            .filter(|wire| wire.contains_point(point))
-        {
-            wire.id.hash(hasher);
-        }
-        for component in &document.components {
-            if component
-                .terminal_positions()
-                .iter()
-                .any(|(_, terminal)| *terminal == point)
-            {
-                component.id.hash(hasher);
-            }
-        }
-        for junction in document
-            .junctions
-            .iter()
-            .filter(|junction| junction.pos == point)
-        {
-            junction.id.hash(hasher);
-        }
-        for label in document
-            .net_labels
-            .iter()
-            .filter(|label| label.pos == point)
-        {
-            (label.id, &label.name).hash(hasher);
-        }
+/// edit moved, rewired, set, renamed or removed, which the edit may have
+/// fixed.
+pub fn site_fingerprint(
+    document: &SchematicDocument,
+    sheets: Option<&SheetCatalog>,
+    location: &DrcLocation,
+) -> u64 {
+    let mut site = Site {
+        document,
+        sheets,
+        digest: Default::default(),
     };
     match location {
-        DrcLocation::Component { id, .. } => part(&mut hasher, *id),
+        DrcLocation::Component { id, .. } => site.part(*id),
         DrcLocation::Terminal {
             component_id,
             point,
             ..
         } => {
-            part(&mut hasher, *component_id);
-            joined_at(&mut hasher, *point);
+            site.part(*component_id);
+            let point = live_terminal_point(sheets, *component_id, *point);
+            site.joined_at(point, site.sheet_of(*component_id));
         }
         DrcLocation::Wire { id } => {
             let wire = document.wires.iter().find(|wire| wire.id == *id);
-            wire.map(|wire| &wire.points).hash(&mut hasher);
+            wire.map(|wire| &wire.points).hash(&mut site.digest);
             for point in wire
                 .iter()
                 .flat_map(|wire| [wire.points.first(), wire.points.last()])
                 .flatten()
             {
-                joined_at(&mut hasher, *point);
+                site.joined_at(*point, site.sheet_of(*id));
             }
         }
-        DrcLocation::Point { x, y } => joined_at(&mut hasher, Point::new(*x as i32, *y as i32)),
+        DrcLocation::Bus { id } => site.bus(*id),
+        DrcLocation::BusTap { id } => site.tap(*id),
+        // Every label of the name: a partner on another sheet, or a second
+        // supply of the name, answers a finding on this one.
+        DrcLocation::NetLabel { name } => {
+            for label in document
+                .net_labels
+                .iter()
+                .filter(|label| label.name.eq_ignore_ascii_case(name))
+            {
+                (label.id, &label.name, label.pos).hash(&mut site.digest);
+                site.words(format_args!("{:?}", label.kind));
+                site.joined_at(label.pos, site.sheet_of(label.id));
+            }
+        }
+        DrcLocation::Point { x, y } => {
+            if let Some(placed) = projected_point(sheets, Point::new(*x as i32, *y as i32)) {
+                site.joined_at(placed.point, placed.sheet);
+            }
+        }
         // Nothing of this drawing marks the rest on the canvas.
-        _ => {}
+        DrcLocation::InsideInstance { .. }
+        | DrcLocation::Node { .. }
+        | DrcLocation::Global
+        | DrcLocation::CellView { .. }
+        | DrcLocation::SymbolPin { .. } => {}
     }
-    hasher.finish()
+    site.digest.finish()
+}
+
+/// What [`site_fingerprint`] reads of a drawing, as it reads it.
+struct Site<'a> {
+    document: &'a SchematicDocument,
+    sheets: Option<&'a SheetCatalog>,
+    digest: std::collections::hash_map::DefaultHasher,
+}
+
+impl Site<'_> {
+    /// The sheet the object is on; one no sheet claims is on the active
+    /// one, as it is when a check lays the sheets out.
+    fn sheet_of(&self, id: u64) -> Option<SheetId> {
+        let sheets = self.sheets?;
+        sheets
+            .sheet_for_object(id)
+            .or(sheets.active_sheet_id())
+            .or_else(|| sheets.sheets().first().map(|sheet| sheet.id()))
+    }
+
+    /// Digest what a value reads as, for one that has no digest of its own.
+    fn words(&mut self, words: std::fmt::Arguments<'_>) {
+        words.to_string().hash(&mut self.digest);
+    }
+
+    /// Everything a part is set to and where its pins stand; not where its
+    /// name and value are lettered, which settles no finding.
+    fn part(&mut self, id: u64) {
+        let part = self.document.components.iter().find(|part| part.id == id);
+        let Some(part) = part else {
+            return;
+        };
+        (&part.name, &part.value, &part.params).hash(&mut self.digest);
+        (&part.symbol_variant, part.terminal_positions()).hash(&mut self.digest);
+        part.is_excluded_from_simulation().hash(&mut self.digest);
+        self.words(format_args!(
+            "{:?} {:?} {:?} {:?}",
+            part.kind, part.multiplicity, part.follows, part.library_cell
+        ));
+        for (pin, _) in part.terminal_positions() {
+            (part.is_no_connect(&pin), part.pin_net(&pin)).hash(&mut self.digest);
+        }
+    }
+
+    /// A bus: its run, the signals it declares, and its taps.
+    fn bus(&mut self, id: u64) {
+        let bus = self.document.buses.iter().find(|bus| bus.id == id);
+        bus.map(|bus| (&bus.points, &bus.declaration))
+            .hash(&mut self.digest);
+        for tap in self.document.bus_taps.iter().filter(|tap| tap.bus_id == id) {
+            (tap.id, &tap.slice, tap.bus_point).hash(&mut self.digest);
+        }
+    }
+
+    /// A bus tap: what it takes off which bus, and what its end meets.
+    fn tap(&mut self, id: u64) {
+        let Some(tap) = self.document.bus_taps.iter().find(|tap| tap.id == id) else {
+            return;
+        };
+        (tap.id, &tap.slice, tap.bus_point).hash(&mut self.digest);
+        let bus = self.document.buses.iter().find(|bus| bus.id == tap.bus_id);
+        bus.map(|bus| (bus.id, &bus.points, &bus.declaration))
+            .hash(&mut self.digest);
+        self.joined_at(tap.connection_point, self.sheet_of(id));
+    }
+
+    /// What meets at `point` of `sheet`: the wires through it, the pins on
+    /// it, its junctions, labels and bus taps.
+    fn joined_at(&mut self, point: Point, sheet: Option<SheetId>) {
+        point.hash(&mut self.digest);
+        let document = self.document;
+        let wires = document
+            .wires
+            .iter()
+            .filter(|wire| wire.contains_point(point))
+            .map(|wire| wire.id);
+        let parts = document
+            .components
+            .iter()
+            .filter(|part| {
+                let pins = part.terminal_positions();
+                pins.iter().any(|(_, pin)| *pin == point)
+            })
+            .map(|part| part.id);
+        let junctions = document
+            .junctions
+            .iter()
+            .filter(|junction| junction.pos == point)
+            .map(|junction| junction.id);
+        let taps = document
+            .bus_taps
+            .iter()
+            .filter(|tap| tap.connection_point == point)
+            .map(|tap| tap.id);
+        for id in wires.chain(parts).chain(junctions).chain(taps) {
+            if self.sheet_of(id) == sheet {
+                id.hash(&mut self.digest);
+            }
+        }
+        for label in &document.net_labels {
+            if label.pos == point && self.sheet_of(label.id) == sheet {
+                (label.id, &label.name).hash(&mut self.digest);
+            }
+        }
+    }
 }
 
 #[cfg(test)]

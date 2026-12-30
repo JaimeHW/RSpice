@@ -344,8 +344,8 @@ fn a_findings_site_changes_only_when_its_objects_do() {
     };
     let sites = |document: &SchematicDocument| {
         (
-            site_fingerprint(document, &floating),
-            site_fingerprint(document, &part),
+            site_fingerprint(document, None, &floating),
+            site_fingerprint(document, None, &part),
         )
     };
     let before = sites(&document);
@@ -368,4 +368,156 @@ fn a_findings_site_changes_only_when_its_objects_do() {
 
     document.components[0].value = "2k".to_owned();
     assert_ne!(sites(&document).1, before.1, "the part itself was edited");
+}
+
+/// The digest of a finding on `location`, before and after `edit`.
+fn moves(
+    document: &SchematicDocument,
+    sheets: Option<&SheetCatalog>,
+    location: &DrcLocation,
+    edit: impl FnOnce(&mut SchematicDocument),
+) -> bool {
+    let before = site_fingerprint(document, sheets, location);
+    let mut edited = document.clone();
+    edit(&mut edited);
+    site_fingerprint(&edited, sheets, location) != before
+}
+
+/// Whatever a part is set to counts as an edit of it, and where its name is
+/// lettered does not.
+#[test]
+fn a_parts_settings_belong_to_its_findings_site() {
+    let mut document = SchematicDocument::default();
+    document.components.push(
+        Component::new(7, ComponentType::Nmos, Point::new(0, 0)).with_name_value("M1", "nch"),
+    );
+    let part = DrcLocation::Component {
+        id: 7,
+        name: "M1".to_owned(),
+    };
+    let moved = |edit: fn(&mut Component)| {
+        moves(&document, None, &part, |document| {
+            edit(&mut document.components[0]);
+        })
+    };
+    assert!(moved(|part| part.params = "w=2u l=1u".to_owned()));
+    assert!(moved(|part| part.kind = ComponentType::Pmos));
+    assert!(moved(|part| {
+        part.library_cell = Some(
+            rspice_design::schematic::component::LibraryCellInstance::new("work", "amp", "symbol"),
+        );
+    }));
+    assert!(!moved(|part| {
+        part.name_label_pos = part.value_label_pos.clone();
+        part.value_pieces.clear();
+    }));
+}
+
+/// A finding on a label is touched by every label of its name, on any
+/// sheet, and by what meets it; one on a bus or a tap by the bus, its taps
+/// and what the tap's end meets.
+#[test]
+fn labels_buses_and_taps_have_sites_of_their_own() {
+    use rspice_design::schematic::bus::{Bus, BusTap, BusTapOrientation};
+    use rspice_design::schematic::net_label::NetLabel;
+    use rspice_design_model::bus::{BusDeclaration, BusSlice};
+    let mut document = SchematicDocument::default();
+    document
+        .net_labels
+        .push(NetLabel::new(1, Point::new(100, 100), "BIAS"));
+    let bus = Bus::new(
+        2,
+        vec![Point::new(0, 0), Point::new(0, 100)],
+        BusDeclaration::parse("D[7:0]").ok(),
+    )
+    .expect("a bus");
+    let tap = BusTap::new(
+        3,
+        &bus,
+        Point::new(0, 50),
+        Point::new(20, 50),
+        BusSlice::parse("D[3]").expect("one bit"),
+        BusTapOrientation::Right,
+    )
+    .expect("a tap");
+    document.buses.push(bus);
+    document.bus_taps.push(tap);
+
+    let label = DrcLocation::NetLabel {
+        name: "BIAS".to_owned(),
+    };
+    let bus = DrcLocation::Bus { id: 2 };
+    let tap = DrcLocation::BusTap { id: 3 };
+    let partner = |document: &mut SchematicDocument| {
+        let label = NetLabel::new(4, Point::new(600, 0), "bias");
+        document.net_labels.push(label);
+    };
+    let wired = |document: &mut SchematicDocument| {
+        let wire = Wire::new(5, vec![Point::new(20, 50), Point::new(100, 50)]);
+        document.wires.push(wire);
+    };
+    let narrowed = |document: &mut SchematicDocument| {
+        document.buses[0].declaration = BusDeclaration::parse("D[3:0]").ok();
+    };
+    let shifted = |document: &mut SchematicDocument| {
+        document.net_labels[0].pos = Point::new(100, 120);
+    };
+    for (location, touched) in [
+        (&label, [true, false, false, true]),
+        (&bus, [false, false, true, false]),
+        (&tap, [false, true, true, false]),
+    ] {
+        let found = [
+            moves(&document, None, location, partner),
+            moves(&document, None, location, wired),
+            moves(&document, None, location, narrowed),
+            moves(&document, None, location, shifted),
+        ];
+        assert_eq!(found, touched, "{location:?}");
+    }
+}
+
+/// A check lays the sheets side by side. A pin it found on the second one
+/// is looked up where that sheet draws it, among that sheet's own objects.
+#[test]
+fn a_finding_on_a_later_sheet_is_looked_up_where_it_is_drawn() {
+    let mut document = SchematicDocument::default();
+    document.components.push(
+        Component::new(20, ComponentType::Resistor, Point::new(0, 0)).with_name_value("R1", "1k"),
+    );
+    let pin = document.components[0].terminal_positions()[0].1;
+    let mut catalog = catalog_with_hidden_object(20);
+    let (first, second) = (catalog.sheets()[0].id(), catalog.sheets()[1].id());
+    catalog
+        .assign_objects(catalog.revision(), second, [31])
+        .unwrap();
+    catalog
+        .assign_objects(catalog.revision(), first, [32])
+        .unwrap();
+    let offset = rspice_design::schematic::owned::projected_sheet_offset(&catalog, 20);
+    let projected = Point::new(pin.x + offset.x, pin.y + offset.y);
+    assert_ne!(projected, pin);
+    let floating = DrcLocation::Terminal {
+        component_id: 20,
+        component_name: "R1".to_owned(),
+        pin_name: "1".to_owned(),
+        point: projected,
+    };
+    let anchor = DrcLocation::Point {
+        x: f64::from(projected.x),
+        y: f64::from(projected.y),
+    };
+    let wire = |id: u64| {
+        move |document: &mut SchematicDocument| {
+            let points = vec![pin, Point::new(pin.x, pin.y - 100)];
+            document.wires.push(Wire::new(id, points));
+        }
+    };
+    for location in [&floating, &anchor] {
+        assert!(moves(&document, Some(&catalog), location, wire(31)));
+        assert!(
+            !moves(&document, Some(&catalog), location, wire(32)),
+            "a wire at the same place of the first sheet meets nothing there"
+        );
+    }
 }

@@ -883,6 +883,7 @@ impl Model {
         }
         let subject = self.workspace.content.active_schematic_reference();
         let document = self.schematic.document();
+        let sheets = self.active_sheet_catalog();
         let sites = |result: &DrcResult| -> Vec<u64> {
             result
                 .violations()
@@ -890,6 +891,7 @@ impl Model {
                 .map(|violation| {
                     rspice_schematic_editor::view::violations::site_fingerprint(
                         document,
+                        sheets,
                         &violation.location,
                     )
                 })
@@ -987,10 +989,12 @@ impl Model {
             return None;
         }
         let document = self.schematic.document();
+        let sheets = self.active_sheet_catalog();
         let mut kept = DrcResult::new();
         for (violation, site) in receipt.result.violations().iter().zip(sites) {
             if rspice_schematic_editor::view::violations::site_fingerprint(
                 document,
+                sheets,
                 &violation.location,
             ) == *site
             {
