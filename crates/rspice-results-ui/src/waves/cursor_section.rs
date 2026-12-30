@@ -42,8 +42,8 @@ use crate::session::{HorizontalCursors, ReadingColumnId, ResultViewerState};
 use rspice_vocabulary::quantity::QuantityPresentationPolicy;
 
 /// The section with nothing to read.
-pub const NO_CURSORS: &str = "No cursor stands on this pane. Switch on A|B in the sheet's bar, then click the plot to \
-     place A and B.";
+pub const NO_CURSORS: &str =
+    "This plot has no cursors. With Cursors switched on above it, click the plot to place A and B.";
 /// The tab of a trace's colour leading its row.
 const SWATCH_W: f32 = 10.0;
 /// Columns before the readings: the swatch and the name.
