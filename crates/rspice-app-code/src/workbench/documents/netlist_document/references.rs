@@ -24,6 +24,7 @@ use super::language::{NetlistProjectIndex, project_index_now};
 use super::{
     Model, NetlistDocumentState, NetlistRoot, OwnedNetlistReplacement, canonical_root_document_in,
 };
+use crate::workbench::state::{ReferencesIn, SourceReferences};
 use crate::workbench::{MessageCatalog, MessageId};
 
 /// What a name under the caret names.
@@ -114,9 +115,28 @@ fn indexed_texts(
     index.indexed(&borrowed).then(|| texts.into())
 }
 
+/// The text of the open deck `deck`'s file `identity`, the deck itself for
+/// `None`: for a file no tab holds, as the last check of the deck read it.
+fn deck_text<'a>(
+    netlist: &'a NetlistDocumentState,
+    deck: crate::state::DeckId,
+    identity: Option<&str>,
+) -> Option<&'a crate::state::RevisedText> {
+    netlist
+        .decks
+        .file(deck, identity)
+        .map(|file| &file.text)
+        .or_else(|| {
+            netlist
+                .decks
+                .unopened_includes(deck)
+                .find(|read| Some(read.key().as_str()) == identity)
+                .map(|read| &read.text)
+        })
+}
+
 /// The text of the file `identity` names under `root`, the root itself for
-/// `None`: for the open deck, a file no tab holds as the last check of the
-/// deck read it.
+/// `None`.
 fn file_text(
     model: &Model,
     netlist: &NetlistDocumentState,
@@ -125,17 +145,7 @@ fn file_text(
 ) -> Option<String> {
     if root == NetlistRoot::Deck {
         let deck = netlist.front_deck()?.id;
-        return netlist
-            .decks
-            .file(deck, identity)
-            .map(|file| file.text.as_str().to_owned())
-            .or_else(|| {
-                netlist
-                    .decks
-                    .unopened_includes(deck)
-                    .find(|read| Some(read.key().as_str()) == identity)
-                    .map(|read| read.text.as_str().to_owned())
-            });
+        return deck_text(netlist, deck, identity).map(|text| text.as_str().to_owned());
     }
     let document = canonical_root_document_in(model, netlist, root)?;
     match identity {
@@ -1015,12 +1025,27 @@ pub(crate) fn find_references(
         .collect::<std::collections::BTreeSet<_>>()
         .len();
     let count = rows.len();
-    let revision = deck_revision(model, netlist).unwrap_or_default();
-    workbench.show_references(crate::workbench::state::SourceReferences::deck(
-        caret.written.clone(),
-        revision,
-        rows,
-    ));
+    let name = caret.written.clone();
+    let root = netlist.front.root_kind();
+    let deck = netlist
+        .front_deck()
+        .filter(|_| root == NetlistRoot::Deck)
+        .map(|deck| deck.id);
+    workbench.show_references(if let Some(deck) = deck {
+        let texts = (0..caret.index.deck().files().len())
+            .filter_map(|file| {
+                let identity = caret.index.file_dependency(file);
+                deck_text(netlist, deck, identity)
+                    .map(|text| (identity.map(str::to_owned), text.clone()))
+            })
+            .collect();
+        SourceReferences::deck(name, deck, texts, rows)
+    } else {
+        let revision = canonical_root_document_in(model, netlist, root)
+            .map(|document| document.revision().get())
+            .unwrap_or_default();
+        SourceReferences::generated(name, revision, rows)
+    });
     Ok(messages.format(
         MessageId::NetlistReferencesFound,
         &[
@@ -1038,20 +1063,43 @@ pub(crate) fn find_references(
     ))
 }
 
-/// Say on the References page when the deck its list was read from has
-/// changed since.
+/// Say on the References page when a file its list was read from has changed
+/// since. Another deck in front, or an include opened on a tab, changes none:
+/// a text read again and found the same is the same.
 pub(crate) fn settle_deck_references(
     model: &Model,
     netlist: &NetlistDocumentState,
     workbench: &mut crate::workbench::state::WorkbenchSession,
 ) {
-    if let Some(list) = workbench.source_references.as_mut()
-        && list.source == crate::workbench::state::ReferencesIn::Deck
-        && !list.stale
-        && deck_revision(model, netlist) != Some(list.revision)
-    {
-        list.stale = true;
-    }
+    let Some(list) = workbench
+        .source_references
+        .as_mut()
+        .filter(|list| !list.stale)
+    else {
+        return;
+    };
+    list.stale = match list.source {
+        ReferencesIn::Bundle(_) => return,
+        ReferencesIn::Deck(deck) => list.texts.iter_mut().any(|(identity, listed)| {
+            let Some(now) = deck_text(netlist, deck, identity.as_deref()) else {
+                // The deck was closed, or its files are being read again.
+                return false;
+            };
+            if now.revision() == listed.revision() {
+                return false;
+            }
+            let same = now == &*listed;
+            if same {
+                // One look at the text answers for this revision.
+                *listed = now.clone();
+            }
+            !same
+        }),
+        ReferencesIn::GeneratedNetlist => {
+            canonical_root_document_in(model, netlist, NetlistRoot::Generated)
+                .is_none_or(|document| document.revision().get() != list.revision)
+        }
+    };
 }
 
 /// Rename the name the open rename names to its new name, as one change
@@ -1104,18 +1152,30 @@ pub(crate) fn commit_rename(
     ))
 }
 
-/// Open the deck at `place`: the file an include's identity names, or the
-/// deck itself, and the one-based line and column there, with the caret on
-/// it.
+/// Open the open deck `deck`, or the generated netlist with none, at
+/// `place`: the file an include's identity names, or the deck itself, and
+/// the one-based line and column there, with the caret on it.
 pub fn open_deck_place(
-    ctx: &egui::Context,
     model: &mut Model,
     netlist: &mut NetlistDocumentState,
     open_documents: &mut std::collections::HashSet<crate::workbench::state::WorkspaceDocumentId>,
     workbench: &mut crate::workbench::state::WorkbenchSession,
+    deck: Option<crate::state::DeckId>,
     (include, line, column): (Option<&str>, usize, usize),
 ) -> Result<(), String> {
-    let root = netlist.front.root_kind();
+    let messages = workbench.messages();
+    if let Some(refusal) = super::deck_place_refusal(model, netlist, deck, include, messages) {
+        return Err(refusal);
+    }
+    let root = match deck {
+        Some(deck) => {
+            if netlist.front_deck_id() != Some(deck) {
+                crate::workbench::documents::deck_files::show_deck(model, netlist, deck);
+            }
+            NetlistRoot::Deck
+        }
+        None => NetlistRoot::Generated,
+    };
     super::language::open_project_location_in(
         model,
         netlist,
@@ -1126,20 +1186,10 @@ pub fn open_deck_place(
             line,
             column,
         },
-        workbench.messages(),
+        messages,
     )?;
+    netlist.requested_column = Some(column);
     workbench.activate(crate::workbench::state::Workspace::Netlist);
-    let buffer = &model.simulation.source.netlist_content;
-    let line_start = buffer
-        .split_inclusive('\n')
-        .take(line.saturating_sub(1))
-        .map(|line| line.chars().count())
-        .sum::<usize>();
-    crate::workbench::text_editor::text_editor_commands::queue_caret_char_index(
-        ctx,
-        super::editor_id_in(model, netlist),
-        line_start + column.saturating_sub(1),
-    );
     Ok(())
 }
 

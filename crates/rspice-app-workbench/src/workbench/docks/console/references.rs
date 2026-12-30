@@ -45,7 +45,7 @@ pub(super) fn settle(app: &mut impl WorkbenchHost) {
                 .project_sources
                 .get_bundle(bundle)
                 .is_some(),
-            ReferencesIn::Deck => true,
+            ReferencesIn::Deck(_) | ReferencesIn::GeneratedNetlist => true,
         });
     if !has_list {
         let workbench = app.workbench_mut();
@@ -93,7 +93,7 @@ pub(super) fn references(ui: &mut Ui, app: &mut impl WorkbenchHost) {
                 .project_sources
                 .get_bundle(bundle)
                 .is_some_and(|bundle| bundle.revision().get() != list.revision),
-            ReferencesIn::Deck => false,
+            ReferencesIn::Deck(_) | ReferencesIn::GeneratedNetlist => false,
         };
     let summary = summary(list);
     let clear = toolbar(ui, |ui| {
@@ -319,6 +319,12 @@ fn body(ui: &mut Ui, rect: egui::Rect, current: Option<(egui::Id, egui::Rect)>) 
 /// Where a row opens: its document at its line and column.
 fn route_to(list: &SourceReferences, index: usize) -> Option<DiagnosticRoute> {
     let row = list.rows.get(index)?;
+    let in_deck = |deck| DiagnosticRoute::DeckPlace {
+        deck,
+        include: row.include.as_deref().map(Into::into),
+        line: row.line,
+        column: row.column,
+    };
     Some(match list.source {
         ReferencesIn::Bundle(bundle) => DiagnosticRoute::CodeDocument {
             bundle,
@@ -326,11 +332,8 @@ fn route_to(list: &SourceReferences, index: usize) -> Option<DiagnosticRoute> {
             line: Some(row.line),
             column: Some(row.column),
         },
-        ReferencesIn::Deck => DiagnosticRoute::DeckPlace {
-            include: row.include.as_deref().map(Into::into),
-            line: row.line,
-            column: row.column,
-        },
+        ReferencesIn::Deck(deck) => in_deck(Some(deck)),
+        ReferencesIn::GeneratedNetlist => in_deck(None),
     })
 }
 

@@ -787,69 +787,56 @@ pub fn diagnostic_location_refusal(
     }
 }
 
-/// Why [`open_deck_place`] would refuse to open the place in `include`,
-/// or in the deck itself with none, read against the root in front without
-/// opening anything; `None` when it would open. An include of a deck file
-/// that is not open yet is read from disk only as the place opens, so one
-/// that then does not read is said there.
+/// Why [`open_deck_place`] would refuse to open the place in `include` of
+/// the open deck `deck`, or of the generated netlist with none; in the deck
+/// itself with no include. Read without opening anything; `None` when it
+/// would open. An include of a deck file that is not open yet is read from
+/// disk only as the place opens, so one that then does not read is said
+/// there.
 #[must_use]
 pub fn deck_place_refusal(
     model: &Model,
     netlist: &NetlistDocumentState,
+    deck: Option<crate::state::DeckId>,
     include: Option<&str>,
     messages: MessageCatalog,
 ) -> Option<String> {
-    let root = netlist.front.root_kind();
-    let Some(identity) = include else {
-        return match root {
-            NetlistRoot::Deck if netlist.front_deck().is_none() => {
-                Some(messages.text(MessageId::NetlistDeckClosed))
-            }
-            NetlistRoot::Comparison => {
-                Some(messages.text(MessageId::NetlistComparisonHasNoDefinitions))
-            }
-            NetlistRoot::RunInput => {
-                Some(messages.text(MessageId::NetlistRunInputHasNoDefinitions))
-            }
-            NetlistRoot::Generated | NetlistRoot::Deck => None,
-        };
-    };
-    match root {
-        NetlistRoot::Deck => {
-            let Some(deck) = netlist.front_deck() else {
-                return Some(messages.text(MessageId::NetlistNoDeckOpen));
-            };
-            let path = std::path::Path::new(identity);
-            let key = if deck.is_stored() {
-                rspice_design::deck::stored_file_path(path)
-            } else {
-                path.to_string_lossy().into_owned()
-            };
-            let kept = netlist.decks.include(deck.id, &key).is_some()
-                || deck
-                    .stored_files
-                    .as_ref()
-                    .is_none_or(|files| files.iter().any(|file| file.path == key));
-            (!kept).then(|| {
-                let file = path.file_name().map_or_else(
-                    || path.display().to_string(),
-                    |name| name.to_string_lossy().into_owned(),
-                );
-                messages.format(MessageId::NetlistIncludeNotKept, &[("file", &file)])
-            })
-        }
-        NetlistRoot::Comparison => Some(messages.text(MessageId::NetlistComparisonHasNoIncludes)),
-        _ => match canonical_root_document_in(model, netlist, root) {
-            None => Some(messages.text(MessageId::NetlistIncludeRootGone)),
-            Some(document) => document
+    let Some(deck) = deck else {
+        let document = canonical_root_document_in(model, netlist, NetlistRoot::Generated);
+        return match (document, include) {
+            (None, _) => Some(messages.text(MessageId::NetlistIncludeRootGone)),
+            (Some(_), None) => None,
+            (Some(document), Some(identity)) => document
                 .dependencies()
                 .iter()
                 .find(|dependency| dependency.locator().logical_identity() == identity)
                 .and_then(crate::state::DependencyMetadata::source)
                 .is_none()
                 .then(|| messages.text(MessageId::NetlistIncludeGone)),
-        },
-    }
+        };
+    };
+    let Some(deck) = netlist.decks.get(deck) else {
+        return Some(messages.text(MessageId::NetlistDeckClosed));
+    };
+    let identity = include?;
+    let path = std::path::Path::new(identity);
+    let key = if deck.is_stored() {
+        rspice_design::deck::stored_file_path(path)
+    } else {
+        path.to_string_lossy().into_owned()
+    };
+    let kept = netlist.decks.include(deck.id, &key).is_some()
+        || deck
+            .stored_files
+            .as_ref()
+            .is_none_or(|files| files.iter().any(|file| file.path == key));
+    (!kept).then(|| {
+        let file = path.file_name().map_or_else(
+            || path.display().to_string(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+        messages.format(MessageId::NetlistIncludeNotKept, &[("file", &file)])
+    })
 }
 
 /// Open a dependency of the given root document, over the model, the netlist
@@ -941,6 +928,7 @@ pub(crate) fn put_dependency_in_front(
     netlist.active_document_initialized = true;
     model.simulation.source.netlist_content = source;
     netlist.requested_line = None;
+    netlist.requested_column = None;
     netlist.cursor_line = 0;
     netlist.changed_lines_wanted = false;
     netlist.close_completion();
@@ -968,6 +956,7 @@ pub(crate) fn close_active_dependency_in(
         _ => model.netlist_artifacts.generated_source.clone().into(),
     };
     netlist.requested_line = None;
+    netlist.requested_column = None;
     netlist.cursor_line = 0;
     netlist.close_completion();
     netlist.next_revision(&model.simulation.source.netlist_content);
@@ -1237,6 +1226,9 @@ pub struct NetlistDocumentState {
     /// One-based source line requested by outline, diagnostics, or find. The
     /// editor consumes this exactly once and places the caret there.
     pub requested_line: Option<usize>,
+    /// The one-based column, in characters, the caret takes on the line
+    /// requested with it.
+    pub(crate) requested_column: Option<usize>,
     /// One-based line selected through the current schematic's authoritative
     /// generated source map. Unlike the caret this can remain highlighted
     /// while another editor interaction has focus.

@@ -200,10 +200,11 @@ pub enum DiagnosticRoute {
         line: Option<usize>,
         column: Option<usize>,
     },
-    /// A place in the Netlist page's deck: the include it is in, by its
-    /// identity in the deck (none for the deck itself), and the one-based
-    /// line and column.
+    /// A place in the open deck `deck`, or in the generated netlist with
+    /// none: the include it is in, by its identity there (none for the deck
+    /// itself), and the one-based line and column.
     DeckPlace {
+        deck: Option<crate::state::DeckId>,
         include: Option<Arc<str>>,
         line: usize,
         column: usize,

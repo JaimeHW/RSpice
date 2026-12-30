@@ -267,6 +267,19 @@ pub fn show(
     // Take the buffer out so the layouter and the post-edit bookkeeping
     // don't fight over `model`.
     let mut buffer = std::mem::take(&mut model.simulation.source.netlist_content);
+    if let (Some(line), Some(column)) = (netlist.requested_line, netlist.requested_column.take()) {
+        let before = buffer
+            .as_str()
+            .split_inclusive('\n')
+            .take(line.saturating_sub(1))
+            .map(|line| line.chars().count())
+            .sum::<usize>();
+        crate::workbench::text_editor::text_editor_commands::queue_caret_char_index(
+            ui.ctx(),
+            editor_id,
+            before + column.saturating_sub(1),
+        );
+    }
     let requested_line = netlist
         .requested_line
         .take()

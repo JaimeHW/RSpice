@@ -93,19 +93,73 @@ fn a_parameter_is_found_on_a_continuation_line_and_in_the_file_the_deck_includes
     assert_eq!(said, "Parameter w is written in 3 places in 2 files.");
 
     // Following the include's row opens the include on that line.
-    let ctx = egui::Context::default();
-    let row = harness.wb.source_references.as_ref().unwrap().rows[2].clone();
+    open_row(&mut harness, 2).expect("the include opens at the row");
+    assert_eq!(harness.state.netlist.front.include(), Some(DECK_INCLUDE));
+    assert_eq!(harness.state.netlist.cursor_line, 1);
+}
+
+/// Open the place the References page's row `row` names, as a click does.
+fn open_row(harness: &mut SourceHarness, row: usize) -> Result<(), String> {
+    let list = harness.wb.source_references.as_ref().expect("a list");
+    let ReferencesIn::Deck(deck) = list.source else {
+        panic!("the list is of a deck: {:?}", list.source);
+    };
+    let row = list.rows[row].clone();
     open_deck_place(
-        &ctx,
         &mut harness.model,
         &mut harness.state.netlist,
         &mut harness.state.netlist_open_documents,
         &mut harness.wb,
+        Some(deck),
         (row.include.as_deref(), row.line, row.column),
     )
-    .expect("the include opens at the row");
+}
+
+/// Whether the References page says the source changed since its list.
+fn out_of_date(harness: &mut SourceHarness) -> bool {
+    settle_deck_references(&harness.model, &harness.state.netlist, &mut harness.wb);
+    harness.wb.source_references.as_ref().expect("a list").stale
+}
+
+/// A list stands for the deck it was made of: another tab in front does not
+/// put it out of date, its rows open that deck whichever is in front, and
+/// only a change of one of its files does.
+#[test]
+fn a_references_list_keeps_to_its_deck_and_goes_out_of_date_only_by_an_edit() {
+    use crate::workbench::documents::deck_files::{DeckFiles, OpenDeck, show_deck};
+    let root = format!("amp_tb\n{INCLUDE_INCLUDE}.param w=2u\nR2 a 0 {{w}}\n.end\n");
+    let mut harness = deck(&root, "R1 a 0 {w*1k}\n");
+    let listed_deck = harness.state.netlist.front_deck_id().expect("the deck");
+    caret_on(&mut harness, ".param", "w=");
+    find_references(&harness.model, &mut harness.state.netlist, &mut harness.wb)
+        .expect("the parameter has places");
+
+    open_row(&mut harness, 2).expect("the include opens");
     assert_eq!(harness.state.netlist.front.include(), Some(DECK_INCLUDE));
-    assert_eq!(harness.state.netlist.cursor_line, 1);
+    assert!(!out_of_date(&mut harness), "an include came to the front");
+
+    let other = DeckFiles::from(OpenDeck::in_memory("other.cir", "other\nR1 a 0 1\n.end\n"));
+    let id = other.id;
+    harness.state.netlist.decks.put(other);
+    assert!(show_deck(
+        &mut harness.model,
+        &mut harness.state.netlist,
+        id
+    ));
+    assert!(!out_of_date(&mut harness), "another deck came to the front");
+
+    open_row(&mut harness, 1).expect("the listed deck opens");
+    assert_eq!(harness.state.netlist.front_deck_id(), Some(listed_deck));
+    assert_eq!(harness.state.netlist.requested_line, Some(4));
+    assert_eq!(
+        harness.model.simulation.source.netlist_content.as_str(),
+        root
+    );
+
+    let mut rename = renamed_to(&mut harness, "R2 ", "a", "b");
+    commit_rename(&mut harness.model, &mut harness.state.netlist, &mut rename)
+        .expect("the node is renamed");
+    assert!(out_of_date(&mut harness), "a file of the deck was edited");
 }
 
 #[test]

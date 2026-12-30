@@ -305,7 +305,8 @@ fn take_place(
         .include(read.deck, name)
         .map(|file| file.text.clone())
         .unwrap_or_default();
-    let (line, caret) = (netlist.requested_line, netlist.cursor_line);
+    let (line, column) = (netlist.requested_line, netlist.requested_column);
+    let caret = netlist.cursor_line;
     put_dependency_in_front(
         model,
         netlist,
@@ -317,6 +318,7 @@ fn take_place(
         messages,
     )?;
     netlist.requested_line = line;
+    netlist.requested_column = column;
     netlist.cursor_line = caret;
     Ok(())
 }

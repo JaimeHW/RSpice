@@ -76,6 +76,7 @@ pub(crate) fn apply_pending(ctx: &Context, app: &mut RSpiceApp) {
             column,
         } => open_code_document(ctx, app, bundle, &logical_path, line, column),
         DiagnosticRoute::DeckPlace {
+            deck,
             include,
             line,
             column,
@@ -83,11 +84,11 @@ pub(crate) fn apply_pending(ctx: &Context, app: &mut RSpiceApp) {
             let state = &mut app.state;
             if let Err(error) =
                 rspice_app_code::workbench::documents::netlist_document::open_deck_place(
-                    ctx,
                     &mut state.model,
                     &mut state.code.netlist,
                     &mut state.code.netlist_open_documents,
                     &mut state.workbench,
+                    deck,
                     (include.as_deref(), line, column),
                 )
             {
@@ -759,9 +760,10 @@ pub(crate) fn route_refusal(state: &AppState, route: &DiagnosticRoute) -> Option
                 messages,
             )
         }
-        DiagnosticRoute::DeckPlace { include, .. } => netlist_document::deck_place_refusal(
+        DiagnosticRoute::DeckPlace { deck, include, .. } => netlist_document::deck_place_refusal(
             &state.model,
             &state.code.netlist,
+            *deck,
             include.as_deref(),
             messages,
         ),

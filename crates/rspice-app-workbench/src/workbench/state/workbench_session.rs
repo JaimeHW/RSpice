@@ -524,9 +524,16 @@ pub struct SourceReference {
 pub enum ReferencesIn {
     /// A project source bundle; its rows' paths are inside it.
     Bundle(crate::state::ProjectSourceId),
-    /// The Netlist page's deck and the files it includes.
-    Deck,
+    /// An open deck and the files it includes.
+    Deck(crate::state::DeckId),
+    /// The generated netlist and the files it includes.
+    GeneratedNetlist,
 }
+
+/// The files of a deck a Find references list was read from, each with its
+/// text as it then stood: the deck itself, and each include by its identity
+/// in the deck.
+pub type ReferenceTexts = Vec<(Option<String>, crate::state::RevisedText)>;
 
 /// What Find references last found, for the References page. A reading
 /// position over the source, never persisted.
@@ -534,8 +541,10 @@ pub enum ReferencesIn {
 pub struct SourceReferences {
     pub name: String,
     pub source: ReferencesIn,
-    /// The source's revision the rows were read from.
+    /// The source's revision the rows were read from; for a deck `texts`
+    /// says it, file by file.
     pub revision: u64,
+    pub texts: ReferenceTexts,
     /// The source has changed since: its owner says so, where the page
     /// cannot read the revision itself.
     pub stale: bool,
@@ -560,6 +569,7 @@ impl SourceReferences {
             name,
             source: ReferencesIn::Bundle(bundle),
             revision,
+            texts: Vec::new(),
             stale: false,
             rows,
             text_matches: false,
@@ -582,12 +592,37 @@ impl SourceReferences {
         }
     }
 
-    /// The places a deck writes `name`, read at the deck's `revision`.
-    pub fn deck(name: String, revision: u64, rows: Vec<SourceReference>) -> Self {
+    /// The places the open deck `deck` and its includes write `name`, read
+    /// from `texts`.
+    pub fn deck(
+        name: String,
+        deck: crate::state::DeckId,
+        texts: ReferenceTexts,
+        rows: Vec<SourceReference>,
+    ) -> Self {
+        Self {
+            texts,
+            ..Self::netlist(name, ReferencesIn::Deck(deck), 0, rows)
+        }
+    }
+
+    /// The places the generated netlist writes `name`, read at its
+    /// `revision`.
+    pub fn generated(name: String, revision: u64, rows: Vec<SourceReference>) -> Self {
+        Self::netlist(name, ReferencesIn::GeneratedNetlist, revision, rows)
+    }
+
+    fn netlist(
+        name: String,
+        source: ReferencesIn,
+        revision: u64,
+        rows: Vec<SourceReference>,
+    ) -> Self {
         Self {
             name,
-            source: ReferencesIn::Deck,
+            source,
             revision,
+            texts: Vec::new(),
             stale: false,
             rows,
             text_matches: false,
