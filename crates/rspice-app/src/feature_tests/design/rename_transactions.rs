@@ -13,6 +13,7 @@ use rspice_app_state::state::{
     SavedOutput, SavedOutputCompatibility, SchematicProbe, UnresolvedBindingPolicy,
 };
 use rspice_app_workbench::workbench::framework::command_registry::ids;
+use rspice_simulation_contract::cost_probe::{Derivation, count, reset};
 
 fn assert_reference(
     app: &RSpiceApp,
@@ -375,6 +376,51 @@ fn undo_goes_back_through_forty_renames_to_the_drawing_step_before_them() {
         app.state.model.schematic.document().components.len(),
         placed - 400
     );
+}
+
+/// Every frame asks whether Undo can be taken, which compares every drawing
+/// the step holds: it is compared once, and again only once something the step
+/// reads has changed.
+#[test]
+fn whether_a_rename_can_be_undone_is_compared_once_until_something_changes() {
+    let (mut app, expected, _, _) = fixture();
+    let model = &mut app.state.model;
+    model
+        .rename_component_transaction(&expected, "V9".to_owned())
+        .unwrap();
+    let asked = |model: &rspice_app_state::workbench::app_state::model::Model| {
+        reset();
+        let answers = [(); 4].map(|()| {
+            (
+                model.can_undo_project_design(),
+                model.project_step_document_changed(true),
+            )
+        });
+        assert_eq!(answers, [answers[0]; 4]);
+        (answers[0], count(Derivation::ProjectStepStanding))
+    };
+    assert_eq!(asked(model), ((true, false), 1));
+    assert_eq!(asked(model), ((true, false), 0), "nothing changed");
+
+    model.schematic.document_mut_for_test().components[0].value = "7".to_owned();
+    assert_eq!(asked(model), ((false, true), 1), "the drawing was edited");
+    model.schematic.document_mut_for_test().components[0].value = expected.value.clone();
+    assert_eq!(asked(model), ((true, false), 1), "and put back");
+
+    model.schematic.session.read_only = true;
+    assert_eq!(
+        asked(model),
+        ((false, false), 1),
+        "the drawing takes no edit"
+    );
+    model.schematic.session.read_only = false;
+
+    app.execute_command_key(ids::UNDO);
+    let model = &app.state.model;
+    assert!(model.can_redo_project_design());
+    reset();
+    assert!(model.can_redo_project_design());
+    assert_eq!(count(Derivation::ProjectStepStanding), 0);
 }
 
 #[test]

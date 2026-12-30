@@ -42,10 +42,14 @@ pub enum Derivation {
     /// Reading what the drawing's selection holds: a pass over every object
     /// of the drawing. A menu's rows all answer from one.
     SelectedObjects,
+    /// Comparing the project with what the next Undo or Redo step left: as
+    /// much as whole drawings and model files. A frame that changed nothing
+    /// has nothing to compare.
+    ProjectStepStanding,
 }
 
 /// How many derivations are counted.
-const SLOTS: usize = 8;
+const SLOTS: usize = 9;
 
 thread_local! {
     static COUNTS: Cell<[usize; SLOTS]> = const { Cell::new([0; SLOTS]) };
@@ -61,6 +65,7 @@ const fn slot(derivation: Derivation) -> usize {
         Derivation::StimulusUses => 5,
         Derivation::TableParse => 6,
         Derivation::SelectedObjects => 7,
+        Derivation::ProjectStepStanding => 8,
     }
 }
 

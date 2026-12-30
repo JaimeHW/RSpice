@@ -37,6 +37,7 @@ mod reference_preparation;
 mod renumber;
 mod setup_rename;
 mod simulation_setup;
+mod standing;
 mod stimulus_library;
 mod stimulus_use;
 mod test_catalog;
@@ -87,6 +88,8 @@ pub struct ProjectDesignHistory {
     /// The newest step any history had taken when what they hold was last
     /// counted against their limit.
     counted: UndoSequence,
+    /// Whether the next step each way can be taken, as last compared.
+    standings: standing::Standings,
 }
 
 /// One project transaction: where it sits in the global undo order and which
@@ -822,13 +825,8 @@ impl Model {
     }
 
     pub fn can_undo_project_design(&self) -> bool {
-        self.project_design_history
-            .undo
-            .last()
-            .is_some_and(|record| {
-                record.after_design_matches(self)
-                    && record.validate_mutation(self, "undone").is_ok()
-            })
+        self.project_step_standing(true)
+            .is_some_and(|step| step.available)
     }
 
     /// Whether the project history's next step that way (Undo when `undo`,
@@ -837,31 +835,17 @@ impl Model {
     /// cannot reach past it. A redo step a newer edit replaced is retired
     /// before any step is taken, so it holds nothing back.
     pub fn project_step_document_changed(&self, undo: bool) -> bool {
-        if undo {
-            self.project_design_history
-                .undo
-                .last()
-                .is_some_and(|record| !record.after_design_matches(self))
-        } else {
-            !self.project_redo_is_replaced()
-                && self
-                    .project_design_history
-                    .redo
-                    .last()
-                    .is_some_and(|record| !record.before_design_matches(self))
-        }
+        (undo || !self.project_redo_is_replaced())
+            && self
+                .project_step_standing(undo)
+                .is_some_and(|step| !step.stands)
     }
 
     pub fn can_redo_project_design(&self) -> bool {
         !self.project_redo_is_replaced()
             && self
-                .project_design_history
-                .redo
-                .last()
-                .is_some_and(|record| {
-                    record.before_design_matches(self)
-                        && record.validate_mutation(self, "redone").is_ok()
-                })
+                .project_step_standing(false)
+                .is_some_and(|step| step.available)
     }
 
     /// Whether the active schematic has a step to redo that no newer step
@@ -1534,14 +1518,14 @@ impl ProjectDesignBody {
 impl ModelLibrariesRecord {
     fn after_design_matches(&self, state: &Model) -> bool {
         model_library_snapshots_match(
-            &state.model_library_manager.library_snapshot(),
+            state.model_library_manager.catalog().libraries(),
             self.after.iter(),
         )
     }
 
     fn before_design_matches(&self, state: &Model) -> bool {
         model_library_snapshots_match(
-            &state.model_library_manager.library_snapshot(),
+            state.model_library_manager.catalog().libraries(),
             self.before.iter(),
         )
     }
@@ -1692,11 +1676,11 @@ fn model_library_sources_match(
 }
 
 fn model_library_snapshots_match<'a>(
-    observed: &[ModelLibrary],
+    observed: impl IntoIterator<Item = &'a ModelLibrary>,
     expected: impl IntoIterator<Item = &'a ModelLibrary>,
 ) -> bool {
     let mut expected = expected.into_iter();
-    observed.iter().all(|observed| {
+    observed.into_iter().all(|observed| {
         expected.next().is_some_and(|expected| {
             observed.name == expected.name
                 && model_library_semantics_match(Some(observed), Some(expected))
