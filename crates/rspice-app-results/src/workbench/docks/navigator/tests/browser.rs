@@ -1,7 +1,9 @@
 //! The whole browser in whole frames: the tree folding and opening, a glob
 //! narrowing it, and the height its rows keep at every interface scale.
 
-use rspice_results::result_presentation::ResultArtifactPresentationKey;
+use rspice_results::result_presentation::{
+    ResultArtifactPresentationKey, ResultViewer, SourceWaveformPresentationKey,
+};
 use rspice_results_ui::selection::ResultBrowserSelectionKey;
 use rspice_ui_kit::raster::HeadlessContext as _;
 
@@ -1028,4 +1030,31 @@ fn a_filter_on_an_analysis_that_is_gone_filters_nothing() {
             .iter()
             .any(|label| label.starts_with("V(in)"))
     );
+}
+
+/// "Export source analysis (CSV)…" opens the export form on the signal's own
+/// analysis, set to write every signal of it as CSV, whatever sheet was up.
+#[test]
+fn a_signals_source_analysis_is_offered_for_export_as_csv() {
+    use super::super::results_actions::export_source_analysis;
+    use crate::workbench::menu_bar::waveform_export::ExportedSignals;
+    let mut host = finished_hierarchical_run();
+    let results = crate::workbench::state::Workspace::Results;
+    host.workbench.activate(results);
+    host.results.results.session.viewer = ResultViewer::Table;
+    let run = host.model.simulation.active_run().expect("a run");
+    let analysis = AnalysisPresentationKey::new(run.dataset_id, &run.analyses[0]);
+    let key = SourceWaveformPresentationKey::new(analysis, "V(out)");
+    export_source_analysis(&mut host.results_parts(), &key);
+
+    let mut form = host.results.dataset_export.take().expect("the form opens");
+    let mut asked = None;
+    form.check_choice(false, |format, choice| {
+        asked = Some((format, choice.clone()));
+        Ok(())
+    });
+    let (format, choice) = asked.expect("the form states its choice");
+    assert_eq!(format, 0, "CSV is the first format");
+    assert_eq!(choice.analysis, Some(0));
+    assert_eq!(choice.signals, ExportedSignals::All);
 }

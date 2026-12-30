@@ -84,6 +84,8 @@ pub enum StackDelimiter {
 
 /// One analysis of the stack and the traces of it the table writes.
 pub struct StackAnalysis<'a, W> {
+    /// The run it is of.
+    pub dataset: DatasetId,
     pub analysis: &'a AnalysisResult<W>,
     pub waveforms: Vec<&'a W>,
 }
@@ -205,7 +207,6 @@ pub fn check_analysis_stack<W: AsRef<RetainedWaveform>>(
 /// cannot be written or read stops the write; what reached `out` is then a partial table its
 /// caller discards.
 pub fn write_analysis_stack<W: AsRef<RetainedWaveform>>(
-    dataset_id: DatasetId,
     analyses: &[StackAnalysis<'_, W>],
     delimiter: StackDelimiter,
     out: &mut dyn Write,
@@ -235,11 +236,11 @@ pub fn write_analysis_stack<W: AsRef<RetainedWaveform>>(
     )
     .collect::<Vec<_>>();
     table.write_record(&header).map_err(written)?;
-    let dataset = dataset_id.to_string();
     let mut rows = 0;
     let mut record = Vec::with_capacity(header.len());
     for stacked in analyses {
         let analysis = stacked.analysis;
+        let dataset = stacked.dataset.to_string();
         let sequence = analysis.id.to_string();
         let cells = parameter_cells(analysis, &facts.parameters);
         let analysis_type = analysis.analysis_type.short_label();
@@ -321,7 +322,7 @@ mod tests {
         analyses: &[StackAnalysis<'_, RetainedWaveform>],
     ) -> Result<(Vec<csv::StringRecord>, AnalysisStackFacts), AnalysisStackCsvError> {
         let mut bytes = Vec::new();
-        let facts = write_analysis_stack(dataset(), analyses, StackDelimiter::Comma, &mut bytes)?;
+        let facts = write_analysis_stack(analyses, StackDelimiter::Comma, &mut bytes)?;
         let rows = csv::Reader::from_reader(bytes.as_slice())
             .records()
             .collect::<Result<Vec<_>, _>>()
@@ -339,10 +340,12 @@ mod tests {
         ]);
         let (rows, facts) = written(&[
             StackAnalysis {
+                dataset: dataset(),
                 analysis: &first,
                 waveforms: first.waveforms.iter().collect(),
             },
             StackAnalysis {
+                dataset: dataset(),
                 analysis: &second,
                 waveforms: second.waveforms.iter().collect(),
             },
@@ -366,6 +369,7 @@ mod tests {
                 RetainedWaveform::new(" V(a,\nb) ", vec![f64::NAN], vec![]),
             ]);
         let error = written(&[StackAnalysis {
+            dataset: dataset(),
             analysis: &ragged,
             waveforms: ragged.waveforms.iter().collect(),
         }])
@@ -379,6 +383,7 @@ mod tests {
                 RetainedWaveform::new("V(a,b)", vec![0.0, 1.0], vec![2.0, f64::INFINITY]),
             ]);
         let error = written(&[StackAnalysis {
+            dataset: dataset(),
             analysis: &infinite,
             waveforms: infinite.waveforms.iter().collect(),
         }])
@@ -430,6 +435,7 @@ mod tests {
         let stacked = members
             .iter()
             .map(|analysis| StackAnalysis {
+                dataset: dataset(),
                 analysis,
                 waveforms: analysis.waveforms.iter().collect(),
             })
@@ -450,7 +456,7 @@ mod tests {
             assert_eq!(&row[9], y);
         }
         let mut tab = Vec::new();
-        write_analysis_stack(dataset(), &stacked, StackDelimiter::Tab, &mut tab).unwrap();
+        write_analysis_stack(&stacked, StackDelimiter::Tab, &mut tab).unwrap();
         let tab = String::from_utf8(tab).unwrap();
         let mut lines = tab.lines();
         assert_eq!(

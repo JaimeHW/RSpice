@@ -18,6 +18,7 @@ pub use crate::workbench::documents::result_document::{
 };
 use crate::workbench::framework::feature::{Execute, held_back};
 use crate::workbench::framework::requests::ExportResultQuantities;
+use crate::workbench::menu_bar::waveform_export::dataset_export_form_of;
 use crate::workbench::results::commands::ResultsCommand;
 use rspice_results::calculator::signal_name::signal_formula;
 use rspice_results::number_format::grouped_count;
@@ -546,7 +547,7 @@ pub(super) fn result_signal_context_menu(
             table.clone().on_disabled_hover_text(error);
         }
         if table.clicked() {
-            open_signal_table(state, &key, false);
+            open_signal_table(state, &key);
             ui.close();
         }
         let export = ui.add_enabled(
@@ -557,7 +558,7 @@ pub(super) fn result_signal_context_menu(
             export.clone().on_disabled_hover_text(error);
         }
         if export.clicked() {
-            open_signal_table(state, &key, true);
+            export_source_analysis(state, &key);
             ui.close();
         }
         let compare_enabled = exact_available && compare_enabled(state);
@@ -657,27 +658,44 @@ pub(super) fn result_signal_context_menu(
     });
 }
 
-fn open_signal_table(
+fn open_signal_table(state: &mut ResultsParts<'_>, key: &SourceWaveformPresentationKey) {
+    if select_result_signal_by_key(state, key) {
+        if let Some(selected) = &state.results.session.selected_trace {
+            let (analysis, column) = selected.table_binding();
+            state.results.session.table.analysis = Some(analysis);
+            state.results.session.table.columns = vec![column];
+        }
+        execute(
+            state,
+            ResultsCommand::ResultViewer(ResultViewer::Table).key(),
+        );
+    }
+}
+
+/// Bring up the analysis `key` is a signal of and open the export form on it,
+/// set to write every signal it retains as CSV. A sheet that writes a table
+/// of its own, or not this analysis, gives way to the waveforms.
+pub(super) fn export_source_analysis(
     state: &mut ResultsParts<'_>,
     key: &SourceWaveformPresentationKey,
-    request_export: bool,
 ) {
-    if select_result_signal_by_key(state, key) {
-        if request_export {
-            state.workbench.outbox.push(ExportResultQuantities(vec![
-                ResultBrowserSelectionKey::Waveform(key.clone()),
-            ]));
-        } else {
-            if let Some(selected) = &state.results.session.selected_trace {
-                let (analysis, column) = selected.table_binding();
-                state.results.session.table.analysis = Some(analysis);
-                state.results.session.table.columns = vec![column];
-            }
-            execute(
-                state,
-                ResultsCommand::ResultViewer(ResultViewer::Table).key(),
-            );
-        }
+    let Some((_, analysis, ..)) = key.resolve(&state.model.simulation.retained.runs) else {
+        return;
+    };
+    if !select_result_signal_by_key(state, key) {
+        return;
+    }
+    let mut form = dataset_export_form_of(state.results_reads(), analysis);
+    if !matches!(form, Ok(Some(_))) {
+        state.results.session.viewer = ResultViewer::Waves;
+        form = dataset_export_form_of(state.results_reads(), analysis);
+    }
+    match form {
+        Ok(Some(form)) => *state.dataset_export = Some(Box::new(form)),
+        Ok(None) => state
+            .workbench
+            .prompt_warning("This analysis has no table of signals to export."),
+        Err(reason) => state.workbench.prompt_warning(reason),
     }
 }
 

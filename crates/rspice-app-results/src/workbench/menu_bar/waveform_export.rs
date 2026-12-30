@@ -12,6 +12,8 @@ mod pwl;
 pub(crate) use pwl::{stimulus_name, stimulus_table, takes_pwl_form};
 mod raw;
 mod report;
+mod selection;
+pub use selection::action_export_result_selection_with_io;
 mod sheet_table;
 mod vcd;
 
@@ -25,7 +27,7 @@ use sheet_table::{CapturedTable, shown_table, signals_refusal};
 
 pub use format_picker::{
     DatasetExportChoice, DatasetExportForm, EXPORT_BUSY_REFUSAL, ExportedSignals,
-    dataset_export_form, show_dataset_export_picker,
+    dataset_export_form, dataset_export_form_of, show_dataset_export_picker,
 };
 pub use job::{ResultExportJob, finish_export_job};
 
@@ -164,82 +166,6 @@ enum TabularExportFormat {
     Csv,
     Tsv,
     TouchstoneWhereCompatible,
-}
-
-/// Export the exact dataset-bound Data Browser selection, never whatever
-/// payload the currently visible sheet happens to choose as its default.
-pub fn action_export_result_selection_with_io(
-    state: &mut ResultsParts<'_>,
-    io: &(impl ExportWorkflowIo + ?Sized),
-    keys: &[rspice_results_ui::selection::ResultBrowserSelectionKey],
-) {
-    if keys.is_empty() {
-        state.prompt_warning("Select quantities in the Data browser to export.");
-        return;
-    }
-    let contents =
-        match crate::workbench::documents::result_document::exact_result_browser_selection_bundle(
-            keys,
-            &state.model.simulation.retained.runs,
-        ) {
-            Ok(contents) => contents,
-            Err(message) => {
-                state.prompt_warning(message);
-                return;
-            }
-        };
-    let name_source = if keys.len() == 1 {
-        crate::workbench::documents::result_document::result_browser_selection_stable_path(
-            &keys[0],
-            &state.model.simulation.retained.runs,
-        )
-        .ok()
-        .and_then(|path| path.rsplit('/').next().map(str::to_owned))
-        .unwrap_or_else(|| "result-evidence".to_owned())
-    } else {
-        "selected-result-evidence".to_owned()
-    };
-    let slug = name_source
-        .chars()
-        .map(|character| {
-            if character.is_ascii_alphanumeric() || matches!(character, '-' | '_') {
-                character
-            } else {
-                '-'
-            }
-        })
-        .collect::<String>();
-    let default_name = format!("rspice-{slug}.txt");
-    let export = match io.show_save_dialog(SaveDialogConfig {
-        title: "Export Result Values",
-        default_name: &default_name,
-        filter_name: "Text",
-        filter_extensions: &["txt"],
-    }) {
-        Ok(Some(mut path)) => {
-            crate::io::file_exchange::ensure_file_extension(&mut path, "txt");
-            io.observe_destination(&path)
-                .and_then(|destination| io.write_text_file_observed(&destination, &contents))
-        }
-        Ok(None) => return,
-        Err(error) => Err(error),
-    };
-    match export {
-        Ok(()) => {
-            let count = keys.len();
-            note_result_export_success(
-                state,
-                if count == 1 {
-                    "Exported 1 result quantity.".to_owned()
-                } else {
-                    format!("Exported {count} result quantities.")
-                },
-            );
-        }
-        Err(error) => {
-            state.report_failure("Result text export failed", error.to_string());
-        }
-    }
 }
 
 /// The view an export of `choice` writes: the displayed one, narrowed to the
@@ -686,8 +612,7 @@ pub(crate) fn active_sheet_values(state: ResultsReads<'_>) -> Result<String, Str
             .evaluate(&std::sync::atomic::AtomicBool::new(false))?;
         let mut bytes = Vec::new();
         rspice_formats::result_csv::write_analysis_stack(
-            displayed.dataset_id,
-            &stacked(&members.members()),
+            &stacked(&members.members(), |_| displayed.dataset_id),
             rspice_formats::result_csv::StackDelimiter::Tab,
             &mut bytes,
         )
@@ -1258,19 +1183,25 @@ fn displayed_member<'a>(
     Ok(member)
 }
 
-/// The displayed analyses as the long-form table takes them.
+/// The members as the long-form table takes them, each with the run
+/// `dataset_of` says it is of.
 fn stacked<'a>(
     members: &[rspice_formats::waveform_io::result::ExportMember<
         'a,
         crate::state::RetainedTrace,
     >],
+    dataset_of: impl Fn(usize) -> crate::product::DatasetId,
 ) -> Vec<rspice_formats::result_csv::StackAnalysis<'a, crate::state::RetainedTrace>> {
     members
         .iter()
-        .map(|member| rspice_formats::result_csv::StackAnalysis {
-            analysis: member.analysis,
-            waveforms: member.waveforms.clone(),
-        })
+        .enumerate()
+        .map(
+            |(index, member)| rspice_formats::result_csv::StackAnalysis {
+                dataset: dataset_of(index),
+                analysis: member.analysis,
+                waveforms: member.waveforms.clone(),
+            },
+        )
         .collect()
 }
 
@@ -1282,7 +1213,8 @@ fn stack_members<'a>(
     signals: ExportedSignals,
 ) -> Result<members::Members<'a>, String> {
     let members = members::exported_members(state, displayed, signals)?;
-    rspice_formats::result_csv::check_analysis_stack(&stacked(&members::export_members(&members)))
+    let exported = members::export_members(&members);
+    rspice_formats::result_csv::check_analysis_stack(&stacked(&exported, |_| displayed.dataset_id))
         .map_err(|error| error.to_string())?;
     Ok(members)
 }
@@ -1342,7 +1274,7 @@ fn export_displayed_stack(
         },
         owned,
         move |members, out| {
-            write_analysis_stack(dataset_id, &stacked(members), delimiter, out)
+            write_analysis_stack(&stacked(members, |_| dataset_id), delimiter, out)
                 .map(|facts| {
                     let mut detail = format!(
                         "{} visible traces, {} exported samples",

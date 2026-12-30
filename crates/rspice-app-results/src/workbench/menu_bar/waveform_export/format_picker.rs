@@ -196,6 +196,7 @@ const FORMATS: [Format; 13] = [
 ];
 
 /// Stored indices of the formats that have something particular to ask.
+const CSV: usize = 0;
 const VCD: usize = 5;
 const RAW_BINARY: usize = 10;
 const RAW_ASCII: usize = 11;
@@ -225,6 +226,28 @@ pub fn dataset_export_form(state: ResultsReads<'_>) -> Result<DatasetExportForm,
             .min(FORMATS.len() - 1),
         ..offered(state, ReadFrom::of(state))
     })
+}
+
+/// The form over the view that is showing, open on a CSV of every signal the
+/// analysis at run-local index `analysis` retains. `None` when that view
+/// writes no table of the analysis's signals.
+pub fn dataset_export_form_of(
+    state: ResultsReads<'_>,
+    analysis: usize,
+) -> Result<Option<DatasetExportForm>, String> {
+    let form = dataset_export_form(state)?;
+    let chosen = form
+        .analyses
+        .iter()
+        .position(|offered| offered.index == analysis);
+    Ok(chosen
+        .filter(|_| !form.owns_table)
+        .map(|position| DatasetExportForm {
+            format: CSV,
+            analysis: Some(position),
+            signals: ExportedSignals::All,
+            ..form
+        }))
 }
 
 /// What the form offers over the view it is `read_from`: each displayed

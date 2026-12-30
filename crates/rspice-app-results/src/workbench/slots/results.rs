@@ -95,6 +95,8 @@ impl ResultsState {
             result_document_dialog: &mut self.result_document_dialog,
             create_result_document: &mut self.create_result_document,
             result_import: &mut self.result_import,
+            dataset_export: &mut self.dataset_export,
+            dataset_export_job: &mut self.dataset_export_job,
             clear_history: &mut self.clear_history,
             calculator: &mut self.calculator_panel,
             model,

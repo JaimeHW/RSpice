@@ -856,6 +856,11 @@ pub struct ResultsParts<'a> {
     pub(crate) result_document_dialog: &'a mut Option<ResultDocumentDialog>,
     pub(crate) create_result_document: &'a mut CreateResultDocumentDialogState,
     pub(crate) result_import: &'a mut import::ResultImportDialogState,
+    /// The form "Export dataset…" asks, and the export being written.
+    pub(crate) dataset_export:
+        &'a mut Option<Box<crate::workbench::menu_bar::waveform_export::DatasetExportForm>>,
+    pub(crate) dataset_export_job:
+        &'a mut Option<crate::workbench::menu_bar::waveform_export::ResultExportJob>,
     /// What is asked before runs are deleted.
     pub(crate) clear_history:
         &'a mut Option<crate::workbench::results::clear_history::ClearHistoryDialog>,

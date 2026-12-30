@@ -60,6 +60,18 @@ impl<'a> Member<'a> {
         })
     }
 
+    /// `signals` of `analysis`, and nothing beside them.
+    pub(super) const fn chosen(
+        analysis: &'a AnalysisResult,
+        signals: Vec<&'a RetainedTrace>,
+    ) -> Self {
+        Self {
+            analysis,
+            signals,
+            calculated: Vec::new(),
+        }
+    }
+
     /// Every curve the export writes of the analysis.
     pub(super) fn waveforms(&self) -> Vec<&RetainedTrace> {
         self.signals
@@ -94,8 +106,14 @@ pub(super) struct Members<'a> {
 
 impl<'a> From<Member<'a>> for Members<'a> {
     fn from(member: Member<'a>) -> Self {
+        vec![member].into()
+    }
+}
+
+impl<'a> From<Vec<Member<'a>>> for Members<'a> {
+    fn from(list: Vec<Member<'a>>) -> Self {
         Self {
-            list: vec![member],
+            list,
             left_out: Vec::new(),
         }
     }
