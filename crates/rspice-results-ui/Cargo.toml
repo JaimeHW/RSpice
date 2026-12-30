@@ -15,7 +15,7 @@ test-support = ["rspice-results/test-support"]
 
 [dependencies]
 egui = { version = "0.36.2", default-features = false }
-egui_extras = { version = "0.36.2", default-features = false }
+egui_extras = { version = "0.37.0", default-features = false }
 rspice-ui-kit = { workspace = true, features = ["plot"] }
 rspice-vocabulary.workspace = true
 rspice-results = { workspace = true, features = ["engine-evidence"] }
