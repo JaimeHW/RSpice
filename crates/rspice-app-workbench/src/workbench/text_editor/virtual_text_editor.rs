@@ -15,6 +15,7 @@ mod pairs;
 mod press;
 mod touch;
 mod view;
+mod words;
 mod wrap;
 
 pub use accessibility::bounded_accessible_text;
@@ -35,6 +36,7 @@ pub fn find_field_id(editor_id: egui::Id) -> egui::Id {
     editor_id.with("find-bar-query")
 }
 use keymap::{KeyAction, Motion, Reach};
+use words::{Words, is_word_character};
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -855,7 +857,7 @@ pub fn show_virtual_text_editor(
                 session.press = mouse.map(|pointer| {
                     let place = hit(&session, pointer);
                     let beside = pointer.x <= gutter_right;
-                    press::begin(ui, &mut session, pointer, place, beside)
+                    press::begin(ui, &mut session, Words::of(syntax), pointer, place, beside)
                 });
             }
             if session.touch.is_touch() {
@@ -886,7 +888,7 @@ pub fn show_virtual_text_editor(
             {
                 let (line, column) = hit(&session, pointer);
                 let index = session.model.char_at_line_column(line, column);
-                select_word_at(&mut session.model, index);
+                words::select_word_at(&mut session.model, Words::of(syntax), index);
                 session.preferred_column = None;
                 session.touch.show_handles(true);
             }
@@ -967,7 +969,7 @@ pub fn show_virtual_text_editor(
                 });
                 if !inside_selection {
                     if long_touched {
-                        select_word_at(&mut session.model, index);
+                        words::select_word_at(&mut session.model, Words::of(syntax), index);
                     } else {
                         session
                             .model
@@ -1713,40 +1715,6 @@ fn fold_region_at(
         .copied()
 }
 
-/// Select the word at `char_index`.
-fn select_word_at(model: &mut TextDocumentModel, char_index: usize) {
-    let word = word_range(model, char_index);
-    model.set_selections(vec![TextSelection {
-        anchor: word.start,
-        cursor: word.end,
-    }]);
-}
-
-/// The word at `char_index`, or the single character there when it is not
-/// part of a word. A line break is never in it.
-fn word_range(model: &TextDocumentModel, char_index: usize) -> Range<usize> {
-    let length = model.len_chars();
-    let is_word = |index: usize| model.char_at(index).is_some_and(is_word_character);
-    if is_word(char_index) || (char_index > 0 && is_word(char_index - 1)) {
-        let mut start = char_index;
-        while start > 0 && is_word(start - 1) {
-            start -= 1;
-        }
-        let mut end = char_index;
-        while end < length && is_word(end) {
-            end += 1;
-        }
-        start..end
-    } else if model
-        .char_at(char_index)
-        .is_some_and(|character| !matches!(character, '\r' | '\n'))
-    {
-        char_index..char_index + 1
-    } else {
-        char_index..char_index
-    }
-}
-
 /// Rows one PageUp or PageDown moves: the whole rows the viewport shows.
 fn page_rows(session: &VirtualEditorSession, ui: &Ui, style: &VirtualEditorStyle<'_>) -> usize {
     let height = session
@@ -2200,9 +2168,12 @@ fn apply_key_action(
                     let forward = matches!(motion, Motion::Forward(_));
                     match reach {
                         Reach::Character => {
-                            move_horizontal(&mut session.model, forward, extend, false);
+                            move_horizontal(&mut session.model, forward, extend, None);
                         }
-                        Reach::Word => move_horizontal(&mut session.model, forward, extend, true),
+                        Reach::Word => {
+                            let words = Words::of(keys.syntax);
+                            move_horizontal(&mut session.model, forward, extend, Some(words));
+                        }
                         Reach::LineEdge => {
                             move_line_edge(&mut session.model, forward, extend, false);
                         }
@@ -2242,7 +2213,7 @@ fn apply_key_action(
                         .keystroke(Keystroke::DeletingForward, "", keys.now);
                 }
                 (Reach::Word | Reach::LineEdge, _) => {
-                    delete_to(&mut session.model, forward, reach);
+                    delete_to(&mut session.model, Words::of(keys.syntax), forward, reach);
                 }
             }
             session.preferred_column = None;
@@ -2420,7 +2391,7 @@ fn delete_empty_pair(model: &mut TextDocumentModel) -> bool {
 /// direction asked. A caret already on the line edge deletes the line break
 /// instead, so the key keeps working across lines. Selections delete
 /// themselves.
-fn delete_to(model: &mut TextDocumentModel, forward: bool, reach: Reach) {
+fn delete_to(model: &mut TextDocumentModel, words: Words, forward: bool, reach: Reach) {
     let selections = model
         .selections()
         .iter()
@@ -2438,14 +2409,14 @@ fn delete_to(model: &mut TextDocumentModel, forward: bool, reach: Reach) {
                 if cursor >= line_range.end {
                     model.next_character(cursor)
                 } else if reach == Reach::Word {
-                    next_boundary(model, cursor, true).min(line_range.end)
+                    words::next_boundary(model, words, cursor).min(line_range.end)
                 } else {
                     line_range.end
                 }
             } else if cursor <= line_range.start {
                 model.previous_character(cursor)
             } else if reach == Reach::Word {
-                previous_boundary(model, cursor, true).max(line_range.start)
+                words::previous_boundary(model, words, cursor).max(line_range.start)
             } else {
                 line_range.start
             };
@@ -2923,7 +2894,14 @@ fn insert_smart_newline(
     model.replace_at_selections(&replacements)
 }
 
-fn move_horizontal(model: &mut TextDocumentModel, forward: bool, extend: bool, by_word: bool) {
+/// Move each caret one character, or by word where `by_word` says what one
+/// is.
+fn move_horizontal(
+    model: &mut TextDocumentModel,
+    forward: bool,
+    extend: bool,
+    by_word: Option<Words>,
+) {
     let selections = model
         .selections()
         .iter()
@@ -2932,10 +2910,15 @@ fn move_horizontal(model: &mut TextDocumentModel, forward: bool, extend: bool, b
             let range = selection.range();
             let cursor = if !extend && !range.is_empty() {
                 if forward { range.end } else { range.start }
-            } else if forward {
-                next_boundary(model, selection.cursor, by_word)
             } else {
-                previous_boundary(model, selection.cursor, by_word)
+                match (forward, by_word) {
+                    (true, Some(words)) => words::next_boundary(model, words, selection.cursor),
+                    (true, None) => model.next_character(selection.cursor),
+                    (false, Some(words)) => {
+                        words::previous_boundary(model, words, selection.cursor)
+                    }
+                    (false, None) => model.previous_character(selection.cursor),
+                }
             };
             TextSelection {
                 anchor: if extend { selection.anchor } else { cursor },
@@ -2944,56 +2927,6 @@ fn move_horizontal(model: &mut TextDocumentModel, forward: bool, extend: bool, b
         })
         .collect();
     model.set_selections(selections);
-}
-
-/// Where a move forward from `cursor` ends: past one character, or, by word,
-/// past the blanks there and the word or the punctuation after them.
-fn next_boundary(model: &TextDocumentModel, cursor: usize, by_word: bool) -> usize {
-    if !by_word {
-        return model.next_character(cursor);
-    }
-    let mut crossed = None;
-    let mut at = cursor;
-    while let Some(character) = model.char_at(at) {
-        if !crosses(&mut crossed, character) {
-            break;
-        }
-        at = model.next_character(at);
-    }
-    at
-}
-
-/// [`next_boundary`] for a move backward.
-fn previous_boundary(model: &TextDocumentModel, cursor: usize, by_word: bool) -> usize {
-    if !by_word {
-        return model.previous_character(cursor);
-    }
-    let mut crossed = None;
-    let mut at = cursor;
-    while at > 0 {
-        let before = model.previous_character(at);
-        let character = model.char_at(before);
-        if !character.is_some_and(|character| crosses(&mut crossed, character)) {
-            break;
-        }
-        at = before;
-    }
-    at
-}
-
-/// Whether a move by word goes on over `character`: over blanks until it
-/// meets something else, and then over what is of that kind, a word or a run
-/// of punctuation. `crossed` is whether that is a word, once it is met.
-fn crosses(crossed: &mut Option<bool>, character: char) -> bool {
-    if character.is_whitespace() {
-        return crossed.is_none();
-    }
-    let word = is_word_character(character);
-    *crossed.get_or_insert(word) == word
-}
-
-fn is_word_character(character: char) -> bool {
-    character.is_alphanumeric() || matches!(character, '_' | '$')
 }
 
 /// Move every caret `delta` rows on screen, so a folded region counts as the

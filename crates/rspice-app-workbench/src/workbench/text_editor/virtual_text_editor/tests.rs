@@ -322,9 +322,9 @@ fn release_text_fidelity_matrix_preserves_large_unicode_ime_clipboard_and_paste_
 fn word_navigation_is_unicode_safe() {
     let mut model = TextDocumentModel::from_source("αβ gamma");
     model.set_selections(vec![TextSelection::caret(model.len_chars())]);
-    move_horizontal(&mut model, false, false, true);
+    move_horizontal(&mut model, false, false, Some(Words::Plain));
     assert_eq!(model.selections(), &[TextSelection::caret(3)]);
-    move_horizontal(&mut model, false, false, true);
+    move_horizontal(&mut model, false, false, Some(Words::Plain));
     assert_eq!(model.selections(), &[TextSelection::caret(0)]);
 }
 
@@ -414,7 +414,7 @@ fn a_word_move_takes_a_word_or_a_run_of_punctuation_and_not_both() {
     ] {
         let mut model = TextDocumentModel::from_source(text);
         model.set_selections(vec![TextSelection::caret(caret)]);
-        delete_to(&mut model, forward, Reach::Word);
+        delete_to(&mut model, Words::Plain, forward, Reach::Word);
         assert_eq!(model.to_source(), left, "{text:?} from {caret}");
     }
 
@@ -423,7 +423,7 @@ fn a_word_move_takes_a_word_or_a_run_of_punctuation_and_not_both() {
     let mut stops = |forward: bool, end: usize| {
         let mut stops = Vec::new();
         while model.selections()[0].cursor != end {
-            move_horizontal(&mut model, forward, false, true);
+            move_horizontal(&mut model, forward, false, Some(Words::Plain));
             stops.push(model.selections()[0].cursor);
         }
         stops

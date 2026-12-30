@@ -20,11 +20,17 @@ enum Unit {
 
 impl Unit {
     /// The piece of text around `column` of `line`.
-    fn around(self, model: &TextDocumentModel, line: usize, column: usize) -> Range<usize> {
+    fn around(
+        self,
+        model: &TextDocumentModel,
+        words: Words,
+        line: usize,
+        column: usize,
+    ) -> Range<usize> {
         let index = model.char_at_line_column(line, column);
         match self {
             Self::Character | Self::Columns => index..index,
-            Self::Word => word_range(model, index),
+            Self::Word => words::word_range(model, words, index),
             Self::Line => line_range(model, line),
         }
     }
@@ -33,6 +39,8 @@ impl Unit {
 #[derive(Clone)]
 pub(super) struct SelectingPress {
     unit: Unit,
+    /// What a word of the text is.
+    words: Words,
     /// What stays selected whichever way the drag goes: what was pressed or,
     /// with Shift, the place the selection there already started from.
     anchor: Range<usize>,
@@ -51,6 +59,7 @@ pub(super) struct SelectingPress {
 pub(super) fn begin(
     ui: &Ui,
     session: &mut VirtualEditorSession,
+    words: Words,
     pointer: egui::Pos2,
     (line, column): (usize, usize),
     beside: bool,
@@ -79,7 +88,8 @@ pub(super) fn begin(
     };
     let mut press = SelectingPress {
         unit,
-        anchor: unit.around(model, line, column),
+        words,
+        anchor: unit.around(model, words, line, column),
         kept: Vec::new(),
         at: pointer,
         count,
@@ -126,7 +136,7 @@ impl SelectingPress {
     /// Select from what was pressed to `column` of `line`, whole words or
     /// lines where the press selected one.
     pub(super) fn select_to(&self, model: &mut TextDocumentModel, line: usize, column: usize) {
-        let to = self.unit.around(model, line, column);
+        let to = self.unit.around(model, self.words, line, column);
         let (anchor, cursor) = if to.start < self.anchor.start {
             (self.anchor.end, to.start)
         } else {
