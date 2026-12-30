@@ -7,15 +7,19 @@ const day = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', y
 
 /** `state()` gives what is on screen, for the address. */
 export function fillBar(header, { facts, design, store, state }) {
-  const { slug, version, versions } = facts;
+  const { slug, version, versions, preview } = facts;
   const newest = versions.find((each) => !each.removed)?.number ?? version;
   const old = version !== newest;
   const page = `/${slug}`;
   header.append(
     panel(h('button.ver', null, `Version ${version}`, icon('down')), versionMenu(page, version, versions, newest)),
     ...(old ? [h('p.old', null, icon('warning'), h('span', null, `Replaced by version ${newest}`), h('a', { href: page }, 'Open it'))] : []),
+    // RSpice says so itself around a preview that it shows in a frame.
+    ...(preview && window.top === window ? [h('p.old', null, h('span', null, 'Preview. Only you can see this page.'))] : []),
     h('div.acts', null, share({ page, version, old, state }), download(design, store), open(slug, version, design)),
   );
+  // Nobody can follow a link to a preview.
+  if (preview) header.querySelectorAll('.share, .opened').forEach((menu) => (menu.previousElementSibling.disabled = true));
 }
 
 function versionMenu(page, version, versions, newest) {

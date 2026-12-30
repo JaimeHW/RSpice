@@ -35,7 +35,7 @@ function rails(depths, i) {
 
 export class List {
   /** `choose(entry, how)` is called with 'show', 'beside' or 'toggle'. */
-  constructor(design, { choose, report }) {
+  constructor(design, { choose, report, preview }) {
     Object.assign(this, { design, choose });
     const { sheets, figures, texts, page } = design;
     const depths = sheets.map((sheet) => sheet.depth);
@@ -57,8 +57,8 @@ export class List {
     this.element = h('aside', null,
       count > SEARCHED && h('label.find', null, icon('find'), seek),
       this.scroll,
-      page.based_on && h('p.based', { dir: 'auto' }, 'Based on ', h('a', { href: `/${page.based_on.slug}` }, name(page.based_on.title)), ' by ', name(page.based_on.author)),
-      h('footer', null, this.#licence(), h('button', { onclick: report }, 'Report')));
+      page.based_on && h('p.based', { dir: 'auto' }, 'Based on ', h('a', { href: `${preview?.origin ?? ''}/${page.based_on.slug}` }, name(page.based_on.title)), ' by ', name(page.based_on.author)),
+      h('footer', null, this.#licence(), h('button', { onclick: report, disabled: Boolean(preview) }, 'Report')));
     this.#fill('');
     phone.addEventListener('change', () => this.#fill(seek.value.trim().toLowerCase()));
   }

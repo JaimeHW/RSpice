@@ -197,6 +197,17 @@ struct Facts<'a> {
     version: u32,
     versions: Vec<Version>,
     embed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    preview: Option<Preview<'a>>,
+}
+
+/// What is different while only the author sees the page.
+#[derive(Clone, Copy, Serialize)]
+struct Preview<'a> {
+    /// The beginning of every address of the page and of its program.
+    root: &'a str,
+    /// Where the pages of other people are.
+    origin: &'a str,
 }
 
 /// The HTML of a page.
@@ -204,8 +215,21 @@ struct Facts<'a> {
 /// It holds the title, the author and the text of the page, so a link card, a
 /// search engine and a browser without JavaScript can read them.
 pub fn index(front: &Front) -> String {
+    html(front, None)
+}
+
+/// The HTML of a page before it is published. It asks for everything, its
+/// program too, at an address that begins with `root`, such as `/3f9c…`.
+/// Nobody else can open those, so the page offers no link to itself.
+pub fn preview(front: &Front, root: &str) -> String {
+    let origin = front.origin;
+    html(front, Some(Preview { root, origin }))
+}
+
+fn html(front: &Front, preview: Option<Preview>) -> String {
     let page = front.page;
-    let base = format!("/{}/v{}", front.slug, front.version);
+    let root = preview.map_or("", |preview| preview.root);
+    let base = format!("{root}/{}/v{}", front.slug, front.version);
     let title = escape(&page.title);
     let author = escape(&page.author);
     let summary = match page.summary.trim() {
@@ -266,20 +290,20 @@ pub fn index(front: &Front) -> String {
     ] {
         let _ = writeln!(
             head,
-            "<link rel=\"preload\" href=\"/_page/{}/{name}\" as=\"font\" type=\"font/woff2\" crossorigin>",
+            "<link rel=\"preload\" href=\"{root}/_page/{}/{name}\" as=\"font\" type=\"font/woff2\" crossorigin>",
             hash(),
         );
     }
     for asset in PROGRAM.iter().filter(|asset| asset.name.ends_with(".js")) {
         let _ = writeln!(
             head,
-            "<link rel=\"modulepreload\" href=\"{}\">",
+            "<link rel=\"modulepreload\" href=\"{root}{}\">",
             asset.address()
         );
     }
     let _ = write!(
         head,
-        "<script type=\"module\" src=\"/_page/{}/main.js\"></script>",
+        "<script type=\"module\" src=\"{root}/_page/{}/main.js\"></script>",
         hash()
     );
 
@@ -288,6 +312,7 @@ pub fn index(front: &Front) -> String {
         version: front.version,
         versions,
         embed: front.embed,
+        preview,
     })
     .expect("facts are plain data")
     // The text of a script ends at the first "</script", also inside a string.
@@ -305,10 +330,11 @@ pub fn index(front: &Front) -> String {
     let bar = format!(
         "<header class=\"top\">{}<div class=\"who\"><h1 dir=\"auto\" title=\"{title}\">{title}</h1>\
          <p class=\"by\">{by}</p></div></header>",
-        brand(),
+        brand(root),
     );
     let class = if front.embed { "app embed" } else { "app" };
     document(
+        root,
         &format!("{title}, by {author}"),
         &head,
         &format!(
@@ -354,25 +380,26 @@ pub fn message(message: Message) -> String {
         ),
     };
     document(
+        "",
         &heading,
         "<meta name=\"robots\" content=\"noindex\">",
         &format!(
             "<header class=\"top solo\">{}</header>\n\
              <main class=\"gone\"><h1>{heading}</h1><p>{text}</p></main>",
-            brand(),
+            brand(""),
         ),
     )
 }
 
-fn document(title: &str, head: &str, body: &str) -> String {
+fn document(root: &str, title: &str, head: &str, body: &str) -> String {
     format!(
         "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
          <title>{title}</title>\n\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
          <meta name=\"color-scheme\" content=\"dark\">\n\
          <meta name=\"theme-color\" content=\"#1a2024\">\n\
-         <link rel=\"icon\" href=\"{}\" type=\"image/svg+xml\">\n\
-         <link rel=\"stylesheet\" href=\"/_page/{}/page.css\">\n\
+         <link rel=\"icon\" href=\"{root}{}\" type=\"image/svg+xml\">\n\
+         <link rel=\"stylesheet\" href=\"{root}/_page/{}/page.css\">\n\
          {head}\n</head>\n<body>\n{body}\n</body>\n</html>\n",
         LOGO.address(),
         hash(),
@@ -380,9 +407,9 @@ fn document(title: &str, head: &str, body: &str) -> String {
 }
 
 /// The way to RSpice's own site. It leaves a frame that the page is in.
-fn brand() -> String {
+fn brand(root: &str) -> String {
     format!(
-        "<a class=\"brand\" href=\"{HOME}\" target=\"_top\"><img src=\"{}\" alt=\"\" width=\"26\" height=\"26\">RSpice</a>",
+        "<a class=\"brand\" href=\"{HOME}\" target=\"_top\"><img src=\"{root}{}\" alt=\"\" width=\"26\" height=\"26\">RSpice</a>",
         LOGO.address()
     )
 }

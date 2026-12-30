@@ -13,7 +13,7 @@ import { Store } from './store.js';
 import { View } from './view.js';
 
 const facts = JSON.parse($('#facts').textContent);
-const base = `/${facts.slug}/v${facts.version}`;
+const base = `${facts.preview?.root ?? ''}/${facts.slug}/v${facts.version}`;
 const app = $('.app');
 const main = $('main');
 
@@ -56,6 +56,7 @@ async function start() {
   } else {
     list = new List(design, {
       report: () => reportWindow(facts),
+      preview: facts.preview,
       choose(entry, how) {
         if (entry.is) return view.showTop(entry, true);
         const { chosen } = view;
