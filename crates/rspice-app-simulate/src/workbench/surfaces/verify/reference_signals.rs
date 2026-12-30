@@ -299,6 +299,10 @@ pub(super) struct Signals {
     pub(super) list: Vec<Signal>,
     /// The signal each row is of, by its place in the list.
     of_row: Vec<usize>,
+    /// How many of its signal's rows before each row are of a point of the
+    /// same name, or of none as it is: a run that solved an analysis twice at
+    /// one point has two rows there, which this tells apart.
+    repeats: Vec<u32>,
     tally: ReferenceTally,
 }
 
@@ -329,6 +333,16 @@ impl Signals {
             let signal = &mut signals.list[*signal];
             signal.rows.push(index);
             signal.add(index, row);
+        }
+        signals.repeats = vec![0; rows.len()];
+        let mut seen = HashMap::<Option<&str>, u32>::new();
+        for signal in signals.list.iter().filter(|signal| signal.unfolds()) {
+            seen.clear();
+            for row in &signal.rows {
+                let before = seen.entry(rows[*row].point_name()).or_default();
+                signals.repeats[*row] = *before;
+                *before += 1;
+            }
         }
         for signal in &signals.list {
             signals.tally.count(signal, 1);
@@ -430,7 +444,11 @@ impl Line {
         let signal = signals.list.get(self.signal())?;
         match self {
             Self::Signal(_) => Some(RowKey::Text(signal.key.clone())),
-            Self::Point { row, .. } => Some(point_key(signal, row, rows.get(row)?)),
+            Self::Point { row, .. } => Some(point_key(
+                signal,
+                rows.get(row)?,
+                *signals.repeats.get(row)?,
+            )),
         }
     }
 
@@ -512,21 +530,14 @@ impl Lines {
     }
 }
 
-/// What the line of a signal's point is known by when the rows change.
-fn point_key(signal: &Signal, row: usize, point: &ReferenceRow) -> RowKey {
-    // Two of a signal's rows are of one point only where the run solved its
-    // analysis twice there, which their order then tells apart.
-    let again = signal
-        .rows
-        .iter()
-        .take_while(|other| **other != row)
-        .filter(|_| point.point_name().is_none())
-        .count();
+/// What the line of a signal's point is known by when the rows change: the
+/// point's name, and its number among the rows of that name past the first.
+fn point_key(signal: &Signal, point: &ReferenceRow, repeat: u32) -> RowKey {
     let name = point.point_name().unwrap_or_default();
-    RowKey::Text(if again == 0 {
+    RowKey::Text(if repeat == 0 {
         format!("{} @ {name}", signal.key)
     } else {
-        format!("{} @ {name} #{again}", signal.key)
+        format!("{} @ {name} #{repeat}", signal.key)
     })
 }
 

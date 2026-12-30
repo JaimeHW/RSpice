@@ -426,6 +426,42 @@ fn a_tolerance_holds_at_every_point_and_a_signal_unfolds_to_them() {
     assert_eq!(shown, ["gain", "SS_hot"]);
 }
 
+/// Every point's line has a key of its own, two points of one name among
+/// them, so a selected one is still the one selected when the rows change.
+#[test]
+fn points_of_one_name_have_keys_of_their_own() {
+    use super::super::raster::seed_reference_at_points;
+
+    let mut harness = SimulateTestHost::harness();
+    let points = [
+        (Some("SS_hot"), 125.0, 40.0),
+        (Some("FF_cold"), -40.0, 44.0),
+        (Some("SS_hot"), 125.0, 41.0),
+    ];
+    seed_reference_at_points(&mut harness.model, &points, &points);
+    draw(&mut harness);
+    let session = &mut harness.state.verification;
+    let signals = &session.reference.signals.list;
+    session
+        .reference_view
+        .open
+        .extend(signals.iter().map(|signal| signal.key.clone()));
+    settle(&mut harness);
+    let view = &harness.state.verification.reference_view.lines;
+    let points = view
+        .list
+        .iter()
+        .filter(|line| matches!(line, Line::Point { .. }))
+        .count();
+    assert!(points >= 6, "three points of each signal, not {points}");
+    let keys = view
+        .keys
+        .iter()
+        .map(|key| format!("{key:?}"))
+        .collect::<BTreeSet<_>>();
+    assert_eq!(keys.len(), view.list.len(), "{keys:?}");
+}
+
 /// Which runs may be the reference is asked of what they hold by name, never
 /// of samples that may still have to be read: a run whose waveform turns out
 /// unreadable is offered, and the waveform's own row says what is wrong.
