@@ -44,7 +44,7 @@ use crate::ui::widgets::{Problem, paint_problem_mark};
 
 use super::text_document_model::{Keystroke, TextDocumentModel, TextSelection};
 use super::text_editor_commands::{
-    ByteSelection, EditorSyntax, Indentation, apply_structural_command, publish_caret_line,
+    EditorSyntax, Indentation, apply_structural_command, leading_blanks, publish_caret_line,
     take_queued_caret_char_index, take_queued_caret_position, take_queued_standard_command,
     take_queued_structural_command, take_queued_text_replacement, take_queued_view_command,
     veriloga_blocks::{
@@ -2603,23 +2603,45 @@ fn apply_model_structural(
     ) {
         return false;
     }
-    let mut groups = structural_line_groups(model);
-    if groups.is_empty() {
+    let groups = structural_line_groups(model);
+    let (Some(first), Some(last)) = (groups.first(), groups.last()) else {
         return false;
-    }
-    if matches!(
-        command,
-        StructuralCommand::MoveLineUp | StructuralCommand::MoveLineDown
-    ) && groups.len() > 1
-    {
-        let combined = groups[0].start..groups.last().unwrap().end;
-        groups.clear();
-        groups.push(combined);
-    }
+    };
     // A command reads and rewrites the lines it acts on and, for a move,
     // the line either side it trades places with. Only those lines are
     // taken out of the document and put back, so the cost of a command
     // follows the lines it touches, not the length of the document.
+    let read = first.start.saturating_sub(1)..last.end.saturating_add(1);
+    let rewritten = rewrite_lines(model, syntax, indentation, command, &groups, read);
+    if rewritten.changed {
+        model.replace_range_transaction(rewritten.window, &rewritten.source, rewritten.selections)
+    } else {
+        model.set_selections(rewritten.selections);
+        false
+    }
+}
+
+/// What a line command makes of the lines it reads.
+struct RewrittenLines {
+    /// The characters of the document it read.
+    window: Range<usize>,
+    /// What stands there after it.
+    source: String,
+    /// The document's selections after it.
+    selections: Vec<TextSelection>,
+    changed: bool,
+}
+
+/// `command` on each of the `groups` of lines, which lie within the lines
+/// `read`.
+fn rewrite_lines(
+    model: &TextDocumentModel,
+    syntax: EditorSyntax,
+    indentation: Indentation,
+    command: StructuralCommand,
+    groups: &[Range<usize>],
+    read: Range<usize>,
+) -> RewrittenLines {
     let line_start = |line: usize| {
         if line < model.line_count() {
             model.char_at_line_column(line, 0)
@@ -2627,54 +2649,51 @@ fn apply_model_structural(
             model.len_chars()
         }
     };
-    let first_line = groups[0].start.saturating_sub(1);
-    let window = line_start(first_line)
-        ..line_start(groups.last().map_or(0, |group| group.end).saturating_add(1));
+    let window = line_start(read.start)..line_start(read.end);
     let window_byte = model.char_to_byte(window.start);
     let mut source = model.text_range(window.clone());
-    let mut mapped_byte_selections: Vec<ByteSelection> = Vec::with_capacity(groups.len());
-    let mut any_changed = false;
-    for group in groups.into_iter().rev() {
-        let selection = ByteSelection {
-            anchor: model.char_to_byte(line_start(group.start)) - window_byte,
-            cursor: model.char_to_byte(line_start(group.end)) - window_byte,
-        };
-        let before_len = source.len();
-        let result = apply_structural_command(&mut source, selection, syntax, indentation, command);
-        let delta = source.len() as isize - before_len as isize;
-        let changed_from = selection
-            .anchor
-            .min(selection.cursor)
-            .min(result.selection.anchor.min(result.selection.cursor));
-        if delta != 0 {
-            for mapped in &mut mapped_byte_selections {
-                mapped.anchor = shift_byte_after(mapped.anchor, changed_from, delta);
-                mapped.cursor = shift_byte_after(mapped.cursor, changed_from, delta);
-            }
-        }
-        mapped_byte_selections.push(result.selection);
-        any_changed |= result.changed;
+    let mut changed = vec![false; groups.len()];
+    // From the last group up, so that no group's lines have moved when its
+    // turn comes.
+    for (group, changed) in groups.iter().zip(&mut changed).rev() {
+        let start = model.char_to_byte(line_start(group.start)) - window_byte;
+        let end = model.char_to_byte(line_start(group.end)) - window_byte;
+        *changed = apply_structural_command(&mut source, start..end, syntax, indentation, command);
     }
-    mapped_byte_selections.reverse();
-    let mapped = if matches!(
+    // How many lines down each group's selections went: with their lines, and
+    // by what the groups above gained or lost.
+    let mut above = 0_isize;
+    let shifts = groups
+        .iter()
+        .zip(&changed)
+        .map(|(group, changed)| {
+            let lines = group.len() as isize;
+            let (own, gained) = match command {
+                _ if !changed => (0, 0),
+                StructuralCommand::MoveLineUp => (-1, 0),
+                StructuralCommand::MoveLineDown => (1, 0),
+                StructuralCommand::DuplicateLine => (lines, lines),
+                StructuralCommand::DeleteLine => (0, -lines),
+                _ => (0, 0),
+            };
+            let shift = above + own;
+            above += gained;
+            shift
+        })
+        .collect::<Vec<_>>();
+    let selections = selections_after_line_command(
+        model,
         command,
-        StructuralCommand::Indent | StructuralCommand::Outdent
-    ) {
-        selections_after_reindent(model, first_line, window.start, &source)
-    } else {
-        mapped_byte_selections
-            .into_iter()
-            .map(|selection| TextSelection {
-                anchor: window.start + byte_to_char_index(&source, selection.anchor),
-                cursor: window.start + byte_to_char_index(&source, selection.cursor),
-            })
-            .collect::<Vec<_>>()
-    };
-    if any_changed {
-        model.replace_range_transaction(window, &source, mapped)
-    } else {
-        model.set_selections(mapped);
-        false
+        groups,
+        &shifts,
+        (read.start, window.start),
+        &source,
+    );
+    RewrittenLines {
+        window,
+        source,
+        selections,
+        changed: changed.contains(&true),
     }
 }
 
@@ -2709,58 +2728,94 @@ fn indent_at_selections(
     model.replace_at_selections(&padding);
 }
 
-/// The model's selections carried across a change of leading indentation to
-/// `source`, the same lines from `first_line` on, which start at character
-/// `window_start`. Each end keeps its line and the text it sits before: a
-/// caret moves with its text, and a selection that starts at a line's start
-/// keeps the indentation inside it.
-fn selections_after_reindent(
+/// The model's selections after a line command wrote `source` over the lines
+/// that began at line `window.0` and character `window.1`, and moved those of
+/// each of the `groups` down by its shift. Each end keeps its line and the
+/// text it sits before: a caret moves with its text, and a selection that
+/// starts where indentation or a comment mark goes keeps that inside it. A
+/// caret in a line that is deleted keeps its column in the line that takes
+/// its place.
+fn selections_after_line_command(
     model: &TextDocumentModel,
-    first_line: usize,
-    window_start: usize,
+    command: StructuralCommand,
+    groups: &[Range<usize>],
+    shifts: &[isize],
+    window: (usize, usize),
     source: &str,
 ) -> Vec<TextSelection> {
+    let (first_line, window_start) = window;
     let mut starts = vec![0];
     let mut lengths = Vec::new();
     let mut length = 0;
-    for (index, character) in source.chars().enumerate() {
+    let mut characters = 0;
+    for character in source.chars() {
+        characters += 1;
         if character == '\n' {
             lengths.push(length);
-            starts.push(index + 1);
+            starts.push(characters);
             length = 0;
         } else if character != '\r' {
             length += 1;
         }
     }
     lengths.push(length);
-    let carry = |index: usize, keep_line_start: bool| {
-        let (line, column) = model.line_column_for_char(index);
-        let local = line.wrapping_sub(first_line);
-        let (Some(&start), Some(&new_length)) = (starts.get(local), lengths.get(local)) else {
-            return index;
-        };
-        let old_length = model
-            .line_content_char_range(line)
-            .map_or(new_length, |range| range.len());
-        let column = if new_length >= old_length {
-            if column == 0 && keep_line_start {
-                0
-            } else {
-                column + (new_length - old_length)
+    // The end of the lines rewritten stands in for a line past the last.
+    let place = |line: usize, column: usize| {
+        let local = line - first_line;
+        window_start
+            + match (starts.get(local), lengths.get(local)) {
+                (Some(start), Some(length)) => start + column.min(*length),
+                _ => characters,
             }
+    };
+    let carry = |index: usize, shift: isize, starts_selection: bool| {
+        let (line, column) = model.line_column_for_char(index);
+        let to = line.saturating_add_signed(shift);
+        if !matches!(
+            command,
+            StructuralCommand::Indent
+                | StructuralCommand::Outdent
+                | StructuralCommand::ToggleComment
+        ) {
+            return place(to, column);
+        }
+        // The one place in the line where it grew or shrank.
+        let text = model
+            .line_content_char_range(line)
+            .map(|range| model.text_range(range))
+            .unwrap_or_default();
+        let at = if command == StructuralCommand::ToggleComment {
+            leading_blanks(&text)
         } else {
-            column.saturating_sub(old_length - new_length)
+            0
         };
-        window_start + start + column.min(new_length)
+        let before = text.chars().count();
+        let after = lengths.get(line - first_line).copied().unwrap_or(before);
+        let column = if column < at || (column == at && starts_selection) {
+            column
+        } else if after >= before {
+            column + (after - before)
+        } else {
+            column.saturating_sub(before - after).max(at)
+        };
+        place(to, column)
     };
     model
         .selections()
         .iter()
         .map(|selection| {
             let range = selection.range();
+            let line = model.line_column_for_char(range.start).0;
+            let group = groups.partition_point(|group| group.end <= line);
+            let shift = shifts.get(group).copied().unwrap_or(0);
+            if command == StructuralCommand::DeleteLine {
+                let column = model.line_column_for_char(selection.cursor).1;
+                let line = groups.get(group).map_or(line, |group| group.start);
+                return TextSelection::caret(place(line.saturating_add_signed(shift), column));
+            }
             let selected = !range.is_empty();
-            let start = carry(range.start, selected);
-            let end = carry(range.end, false);
+            let start = carry(range.start, shift, selected);
+            let end = carry(range.end, shift, false);
             if selection.anchor <= selection.cursor {
                 TextSelection {
                     anchor: start,
@@ -2805,22 +2860,6 @@ fn structural_line_groups(model: &TextDocumentModel) -> Vec<Range<usize>> {
         }
     }
     merged
-}
-
-fn shift_byte_after(value: usize, threshold: usize, delta: isize) -> usize {
-    if value < threshold {
-        value
-    } else {
-        value.saturating_add_signed(delta)
-    }
-}
-
-fn byte_to_char_index(source: &str, byte_index: usize) -> usize {
-    let mut index = byte_index.min(source.len());
-    while index > 0 && !source.is_char_boundary(index) {
-        index -= 1;
-    }
-    source[..index].chars().count()
 }
 
 fn copy_selection(ui: &Ui, model: &TextDocumentModel) {

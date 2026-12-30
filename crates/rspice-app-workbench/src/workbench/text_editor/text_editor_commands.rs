@@ -239,24 +239,6 @@ fn in_block_comment_after(text: &str, mut inside: bool) -> bool {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ByteSelection {
-    pub anchor: usize,
-    pub cursor: usize,
-}
-
-impl ByteSelection {
-    fn sorted(self) -> Range<usize> {
-        self.anchor.min(self.cursor)..self.anchor.max(self.cursor)
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct StructuralEditResult {
-    pub changed: bool,
-    pub selection: ByteSelection,
-}
-
 pub fn queue_structural_command(
     context: &egui::Context,
     editor_id: Id,
@@ -639,145 +621,61 @@ fn current_one_based_line(context: &egui::Context, editor_id: Id, line_count: us
         .map_or(1, |line| (line + 1).min(line_count))
 }
 
+/// Carry out `command` on `lines`, the bytes of whole lines of `source`, and
+/// say whether it changed them.
 pub(crate) fn apply_structural_command(
     source: &mut String,
-    selection: ByteSelection,
+    lines: Range<usize>,
     syntax: EditorSyntax,
     indentation: Indentation,
     command: StructuralCommand,
-) -> StructuralEditResult {
-    let selection = clamp_selection(source, selection);
-    let lines = selected_line_range(source, selection);
+) -> bool {
     match command {
-        StructuralCommand::Indent => indent(source, selection, lines, indentation.text()),
-        StructuralCommand::Outdent => outdent(source, selection, lines, indentation.text()),
-        StructuralCommand::ToggleComment => {
-            toggle_comment(source, selection, lines, syntax.comment())
+        StructuralCommand::Indent => indent(source, lines, indentation.text()),
+        StructuralCommand::Outdent => outdent(source, lines, indentation.text()),
+        StructuralCommand::ToggleComment => toggle_comment(source, lines, syntax.comment()),
+        StructuralCommand::DuplicateLine => duplicate_lines(source, lines),
+        StructuralCommand::DeleteLine => {
+            source.replace_range(lines, "");
+            true
         }
-        StructuralCommand::DuplicateLine => duplicate_lines(source, selection, lines),
-        StructuralCommand::DeleteLine => delete_lines(source, lines),
-        StructuralCommand::MoveLineUp => move_lines_up(source, selection, lines),
-        StructuralCommand::MoveLineDown => move_lines_down(source, selection, lines),
+        StructuralCommand::MoveLineUp => move_lines_up(source, lines),
+        StructuralCommand::MoveLineDown => move_lines_down(source, lines),
         // The editor's pair finder moves the caret, and its block comment
         // wraps characters: no line changes here.
-        StructuralCommand::MatchBracket | StructuralCommand::ToggleBlockComment => {
-            StructuralEditResult {
-                changed: false,
-                selection,
-            }
-        }
+        StructuralCommand::MatchBracket | StructuralCommand::ToggleBlockComment => false,
     }
 }
 
-fn clamp_selection(source: &str, selection: ByteSelection) -> ByteSelection {
-    ByteSelection {
-        anchor: previous_char_boundary(source, selection.anchor.min(source.len())),
-        cursor: previous_char_boundary(source, selection.cursor.min(source.len())),
-    }
-}
-
-fn selected_line_range(source: &str, selection: ByteSelection) -> Range<usize> {
-    let sorted = selection.sorted();
-    let start = source[..sorted.start]
-        .rfind('\n')
-        .map_or(0, |newline| newline + 1);
-    let effective_end = if sorted.end > sorted.start
-        && sorted.end > 0
-        && source.as_bytes().get(sorted.end - 1) == Some(&b'\n')
-    {
-        sorted.end - 1
-    } else {
-        sorted.end
-    };
-    let end = source[effective_end..]
-        .find('\n')
-        .map_or(source.len(), |relative| effective_end + relative + 1);
-    start..end
-}
-
-fn line_starts(block: &str) -> Vec<usize> {
-    let mut starts = vec![0];
-    starts.extend(block.bytes().enumerate().filter_map(|(index, byte)| {
-        (byte == b'\n' && index + 1 < block.len()).then_some(index + 1)
-    }));
-    starts
-}
-
-fn indent(
-    source: &mut String,
-    selection: ByteSelection,
-    lines: Range<usize>,
-    indentation: &str,
-) -> StructuralEditResult {
+/// Indent `lines`. Among several, a blank one stays as it is: indentation
+/// alone on a line is only trailing space.
+fn indent(source: &mut String, lines: Range<usize>, indentation: &str) -> bool {
     let block = &source[lines.clone()];
-    let starts = line_starts(block);
-    let mut replacement = String::with_capacity(block.len() + starts.len() * indentation.len());
-    for (index, line) in block.split_inclusive('\n').enumerate() {
-        replacement.push_str(indentation);
-        replacement.push_str(line);
-        if index + 1 == starts.len() && !block.ends_with('\n') {
-            break;
+    let rows = block.split_inclusive('\n').collect::<Vec<_>>();
+    let mut replacement = String::with_capacity(block.len() + rows.len() * indentation.len());
+    for row in &rows {
+        if rows.len() == 1 || !row.trim().is_empty() {
+            replacement.push_str(indentation);
         }
+        replacement.push_str(row);
     }
     if block.is_empty() {
         replacement.push_str(indentation);
     }
-    source.replace_range(lines.clone(), &replacement);
-    let before_anchor = starts
-        .iter()
-        .filter(|start| **start <= selection.anchor - lines.start)
-        .count();
-    let before_cursor = starts
-        .iter()
-        .filter(|start| **start <= selection.cursor - lines.start)
-        .count();
-    StructuralEditResult {
-        changed: true,
-        selection: ByteSelection {
-            anchor: selection.anchor + before_anchor * indentation.len(),
-            cursor: selection.cursor + before_cursor * indentation.len(),
-        },
-    }
+    let changed = replacement.len() != block.len();
+    source.replace_range(lines, &replacement);
+    changed
 }
 
-fn outdent(
-    source: &mut String,
-    selection: ByteSelection,
-    lines: Range<usize>,
-    indentation: &str,
-) -> StructuralEditResult {
-    let block = source[lines.clone()].to_owned();
-    let mut replacement = String::with_capacity(block.len());
-    let mut removed_before_anchor = 0;
-    let mut removed_before_cursor = 0;
-    let mut offset = 0;
-    let mut total_removed = 0;
-    for line in block.split_inclusive('\n') {
-        let removed = removable_indent(line, indentation.len());
-        replacement.push_str(&line[removed..]);
-        if offset < selection.anchor.saturating_sub(lines.start) {
-            removed_before_anchor += removed.min(selection.anchor - lines.start - offset);
-        }
-        if offset < selection.cursor.saturating_sub(lines.start) {
-            removed_before_cursor += removed.min(selection.cursor - lines.start - offset);
-        }
-        total_removed += removed;
-        offset += line.len();
-    }
-    if total_removed == 0 {
-        return StructuralEditResult {
-            changed: false,
-            selection,
-        };
-    }
+fn outdent(source: &mut String, lines: Range<usize>, indentation: &str) -> bool {
+    let block = &source[lines.clone()];
+    let replacement = block
+        .split_inclusive('\n')
+        .map(|line| &line[removable_indent(line, indentation.len())..])
+        .collect::<String>();
+    let changed = replacement.len() != block.len();
     source.replace_range(lines, &replacement);
-    StructuralEditResult {
-        changed: true,
-        selection: ByteSelection {
-            anchor: selection.anchor.saturating_sub(removed_before_anchor),
-            cursor: selection.cursor.saturating_sub(removed_before_cursor),
-        },
-    }
+    changed
 }
 
 fn removable_indent(line: &str, width: usize) -> usize {
@@ -791,100 +689,50 @@ fn removable_indent(line: &str, width: usize) -> usize {
     }
 }
 
-fn toggle_comment(
-    source: &mut String,
-    selection: ByteSelection,
-    lines: Range<usize>,
-    comment: &str,
-) -> StructuralEditResult {
-    let block = source[lines.clone()].to_owned();
+fn toggle_comment(source: &mut String, lines: Range<usize>, comment: &str) -> bool {
+    let block = &source[lines.clone()];
     let rows = block.split_inclusive('\n').collect::<Vec<_>>();
     let uncomment = rows
         .iter()
         .filter(|line| !line.trim().is_empty())
-        .all(|line| {
-            let indent = line.len() - line.trim_start_matches([' ', '\t']).len();
-            line[indent..].starts_with(comment.trim_end())
-        });
+        .all(|line| line[leading_blanks(line)..].starts_with(comment.trim_end()));
     let mut replacement = String::with_capacity(block.len() + rows.len() * comment.len());
-    let mut anchor = selection.anchor;
-    let mut cursor = selection.cursor;
-    let mut offset = lines.start;
-    let mut cumulative_delta = 0_isize;
-    let mut changed = false;
     for line in rows {
         if line.trim().is_empty() {
             replacement.push_str(line);
-            offset += line.len();
             continue;
         }
-        let indent = line.len() - line.trim_start_matches([' ', '\t']).len();
-        let edit_at = (offset + indent).saturating_add_signed(cumulative_delta);
+        let (indent, text) = line.split_at(leading_blanks(line));
+        replacement.push_str(indent);
         if uncomment {
-            let tail = &line[indent..];
-            let marker = if tail.starts_with(comment) {
+            let marker = if text.starts_with(comment) {
                 comment.len()
             } else {
                 comment.trim_end().len()
             };
-            replacement.push_str(&line[..indent]);
-            replacement.push_str(&tail[marker..]);
-            anchor = shift_after(anchor, edit_at, -(marker as isize));
-            cursor = shift_after(cursor, edit_at, -(marker as isize));
-            cumulative_delta -= marker as isize;
+            replacement.push_str(&text[marker..]);
         } else {
-            replacement.push_str(&line[..indent]);
             replacement.push_str(comment);
-            replacement.push_str(&line[indent..]);
-            anchor = shift_after(anchor, edit_at, comment.len() as isize);
-            cursor = shift_after(cursor, edit_at, comment.len() as isize);
-            cumulative_delta += comment.len() as isize;
+            replacement.push_str(text);
         }
-        changed = true;
-        offset += line.len();
     }
-    if changed {
-        source.replace_range(lines, &replacement);
-    }
-    StructuralEditResult {
-        changed,
-        selection: ByteSelection { anchor, cursor },
-    }
+    let changed = replacement.len() != block.len();
+    source.replace_range(lines, &replacement);
+    changed
 }
 
-fn duplicate_lines(
-    source: &mut String,
-    selection: ByteSelection,
-    lines: Range<usize>,
-) -> StructuralEditResult {
-    let mut block = source[lines.clone()].to_owned();
-    let insert_at = lines.end;
-    let insertion = if block.ends_with('\n') {
-        block
-    } else {
-        block.insert(0, '\n');
-        block
-    };
-    source.insert_str(insert_at, &insertion);
-    StructuralEditResult {
-        changed: true,
-        selection: ByteSelection {
-            anchor: selection.anchor + insertion.len(),
-            cursor: selection.cursor + insertion.len(),
-        },
-    }
+/// How many spaces and tabs `line` begins with: where its comment mark goes.
+pub(crate) fn leading_blanks(line: &str) -> usize {
+    line.len() - line.trim_start_matches([' ', '\t']).len()
 }
 
-fn delete_lines(source: &mut String, lines: Range<usize>) -> StructuralEditResult {
-    let caret = lines.start;
-    source.replace_range(lines, "");
-    StructuralEditResult {
-        changed: true,
-        selection: ByteSelection {
-            anchor: caret.min(source.len()),
-            cursor: caret.min(source.len()),
-        },
+fn duplicate_lines(source: &mut String, lines: Range<usize>) -> bool {
+    let mut copy = source[lines.clone()].to_owned();
+    if !copy.ends_with('\n') {
+        copy.insert(0, '\n');
     }
+    source.insert_str(lines.end, &copy);
+    true
 }
 
 /// Moving lines swaps the block with the line beside it, and both keep a line
@@ -892,83 +740,44 @@ fn delete_lines(source: &mut String, lines: Range<usize>) -> StructuralEditResul
 /// ending goes between them and whichever ends up last has none, so the file
 /// still ends (or does not end) with a newline as before. The empty line after
 /// a final newline does not move: moving it would change that.
-fn move_lines_up(
-    source: &mut String,
-    selection: ByteSelection,
-    lines: Range<usize>,
-) -> StructuralEditResult {
+fn move_lines_up(source: &mut String, lines: Range<usize>) -> bool {
     if lines.start == 0 || lines.is_empty() {
-        return StructuralEditResult {
-            changed: false,
-            selection,
-        };
+        return false;
     }
     let previous_start = source[..lines.start - 1]
         .rfind('\n')
         .map_or(0, |newline| newline + 1);
-    let previous = source[previous_start..lines.start].to_owned();
-    let block = source[lines.clone()].to_owned();
-    let (block_text, block_ending) = split_line_ending(&block);
+    let previous = &source[previous_start..lines.start];
+    let block = &source[lines.clone()];
+    let (block_text, block_ending) = split_line_ending(block);
     let moved = if block_ending.is_empty() {
-        let (previous_text, previous_ending) = split_line_ending(&previous);
+        let (previous_text, previous_ending) = split_line_ending(previous);
         format!("{block_text}{previous_ending}{previous_text}")
     } else {
         format!("{block}{previous}")
     };
     source.replace_range(previous_start..lines.end, &moved);
-    let shift = lines.start - previous_start;
-    StructuralEditResult {
-        changed: true,
-        selection: ByteSelection {
-            anchor: selection.anchor - shift,
-            cursor: selection.cursor - shift,
-        },
-    }
+    true
 }
 
-fn move_lines_down(
-    source: &mut String,
-    selection: ByteSelection,
-    lines: Range<usize>,
-) -> StructuralEditResult {
+fn move_lines_down(source: &mut String, lines: Range<usize>) -> bool {
     if lines.end >= source.len() {
-        return StructuralEditResult {
-            changed: false,
-            selection,
-        };
+        return false;
     }
     let next_end = source[lines.end..]
         .find('\n')
         .map_or(source.len(), |relative| lines.end + relative + 1);
-    let block = source[lines.clone()].to_owned();
-    let next = source[lines.end..next_end].to_owned();
-    let (next_text, next_ending) = split_line_ending(&next);
-    let (moved, block_start, block_len) = if next_ending.is_empty() {
-        let (block_text, block_ending) = split_line_ending(&block);
-        (
-            format!("{next_text}{block_ending}{block_text}"),
-            lines.start + next.len() + block_ending.len(),
-            block_text.len(),
-        )
+    let block = &source[lines.clone()];
+    let next = &source[lines.end..next_end];
+    let (next_text, next_ending) = split_line_ending(next);
+    let moved = if next_ending.is_empty() {
+        let (block_text, block_ending) = split_line_ending(block);
+        format!("{next_text}{block_ending}{block_text}")
     } else {
-        (
-            format!("{next}{block}"),
-            lines.start + next.len(),
-            block.len(),
-        )
+        format!("{next}{block}")
     };
     source.replace_range(lines.start..next_end, &moved);
-    // A selection that took in the block's ending ends at the block's text
-    // when the block becomes the unterminated last line.
-    let place =
-        |position: usize| (block_start + (position - lines.start)).min(block_start + block_len);
-    StructuralEditResult {
-        changed: true,
-        selection: ByteSelection {
-            anchor: place(selection.anchor),
-            cursor: place(selection.cursor),
-        },
-    }
+    true
 }
 
 /// A line's text and its ending: `\r\n`, `\n`, or nothing for the
@@ -980,223 +789,49 @@ fn split_line_ending(line: &str) -> (&str, &str) {
     line.split_at(text.len())
 }
 
-fn shift_after(position: usize, edit_at: usize, delta: isize) -> usize {
-    if position < edit_at {
-        position
-    } else if delta >= 0 {
-        position.saturating_add(delta as usize)
-    } else {
-        position.saturating_sub((-delta) as usize)
-    }
-}
-
-fn previous_char_boundary(source: &str, mut byte: usize) -> usize {
-    while !source.is_char_boundary(byte) {
-        byte -= 1;
-    }
-    byte
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use egui::{Key, Modifiers};
     use rspice_ui_kit::raster::HeadlessContext as _;
 
-    fn caret(position: usize) -> ByteSelection {
-        ByteSelection {
-            anchor: position,
-            cursor: position,
-        }
-    }
-
-    #[test]
-    fn indent_outdent_and_comment_are_selection_stable() {
-        let mut source = "α = 1\nβ = 2\n".to_owned();
-        let selection = ByteSelection {
-            anchor: 0,
-            cursor: source.len(),
-        };
-        let indented = apply_structural_command(
-            &mut source,
-            selection,
-            EditorSyntax::Toml,
-            Indentation::default(),
-            StructuralCommand::Indent,
-        );
-        assert_eq!(source, "    α = 1\n    β = 2\n");
-        let commented = apply_structural_command(
-            &mut source,
-            indented.selection,
-            EditorSyntax::Toml,
-            Indentation::default(),
-            StructuralCommand::ToggleComment,
-        );
-        assert_eq!(source, "    # α = 1\n    # β = 2\n");
-        let uncommented = apply_structural_command(
-            &mut source,
-            commented.selection,
-            EditorSyntax::Toml,
-            Indentation::default(),
-            StructuralCommand::ToggleComment,
-        );
-        assert_eq!(source, "    α = 1\n    β = 2\n");
-        apply_structural_command(
-            &mut source,
-            uncommented.selection,
-            EditorSyntax::Toml,
-            Indentation::default(),
-            StructuralCommand::Outdent,
-        );
-        assert_eq!(source, "α = 1\nβ = 2\n");
-    }
-
-    #[test]
-    fn duplicate_delete_and_move_operate_on_complete_lines() {
-        let mut source = "one\ntwo\nthree\n".to_owned();
-        let duplicated = apply_structural_command(
-            &mut source,
-            caret(5),
-            EditorSyntax::Spice,
-            Indentation::default(),
-            StructuralCommand::DuplicateLine,
-        );
-        assert_eq!(source, "one\ntwo\ntwo\nthree\n");
-        let moved = apply_structural_command(
-            &mut source,
-            duplicated.selection,
-            EditorSyntax::Spice,
-            Indentation::default(),
-            StructuralCommand::MoveLineDown,
-        );
-        assert_eq!(source, "one\ntwo\nthree\ntwo\n");
-        apply_structural_command(
-            &mut source,
-            moved.selection,
-            EditorSyntax::Spice,
-            Indentation::default(),
-            StructuralCommand::DeleteLine,
-        );
-        assert_eq!(source, "one\ntwo\nthree\n");
-    }
-
-    #[test]
-    fn duplicate_final_line_without_trailing_newline_preserves_two_lines() {
-        let mut source = "one\ntwo".to_owned();
-        let duplicated = apply_structural_command(
-            &mut source,
-            caret(5),
-            EditorSyntax::Spice,
-            Indentation::default(),
-            StructuralCommand::DuplicateLine,
-        );
-        assert_eq!(source, "one\ntwo\ntwo");
-        assert_eq!(duplicated.selection, caret(9));
-    }
-
-    fn select(anchor: usize, cursor: usize) -> ByteSelection {
-        ByteSelection { anchor, cursor }
-    }
-
-    fn apply(
+    /// Carry out `command` on every line of `source`.
+    fn on_every_line(
         source: &mut String,
-        selection: ByteSelection,
+        syntax: EditorSyntax,
+        indentation: Indentation,
         command: StructuralCommand,
-    ) -> StructuralEditResult {
-        apply_structural_command(
+    ) {
+        let lines = 0..source.len();
+        assert!(apply_structural_command(
             source,
-            selection,
-            EditorSyntax::Spice,
-            Indentation::default(),
-            command,
-        )
+            lines,
+            syntax,
+            indentation,
+            command
+        ));
     }
 
     #[test]
-    fn moving_the_unterminated_last_line_up_keeps_both_lines_whole() {
-        let mut source = "one\ntwo\nthree".to_owned();
-        let up = apply(&mut source, caret(10), StructuralCommand::MoveLineUp);
-        assert_eq!(source, "one\nthree\ntwo");
-        assert_eq!(
-            up.selection,
-            caret(6),
-            "the caret stays on the same character"
-        );
-
-        let down = apply(&mut source, up.selection, StructuralCommand::MoveLineDown);
-        assert_eq!(source, "one\ntwo\nthree");
-        assert_eq!(down.selection, caret(10));
-    }
-
-    #[test]
-    fn moving_a_line_down_past_the_unterminated_last_line_keeps_both_lines_whole() {
-        let mut source = "R1 in out 1k\n.end".to_owned();
-        let down = apply(&mut source, caret(3), StructuralCommand::MoveLineDown);
-        assert_eq!(source, ".end\nR1 in out 1k");
-        assert_eq!(down.selection, caret(8));
-
-        let up = apply(&mut source, down.selection, StructuralCommand::MoveLineUp);
-        assert_eq!(source, "R1 in out 1k\n.end");
-        assert_eq!(up.selection, caret(3));
-    }
-
-    #[test]
-    fn moving_lines_in_a_file_with_a_final_newline_keeps_it() {
-        let mut source = "one\ntwo\nthree\n".to_owned();
-        let up = apply(&mut source, caret(9), StructuralCommand::MoveLineUp);
-        assert_eq!(source, "one\nthree\ntwo\n");
-        assert_eq!(up.selection, caret(5));
-        let down = apply(&mut source, up.selection, StructuralCommand::MoveLineDown);
-        assert_eq!(source, "one\ntwo\nthree\n");
-        assert_eq!(down.selection, caret(9));
-        let last = apply(&mut source, caret(9), StructuralCommand::MoveLineDown);
-        assert!(!last.changed);
-        assert_eq!(source, "one\ntwo\nthree\n");
-    }
-
-    #[test]
-    fn the_empty_line_after_a_final_newline_does_not_move() {
-        let mut source = "one\ntwo\n".to_owned();
-        let up = apply(&mut source, caret(8), StructuralCommand::MoveLineUp);
-        assert!(!up.changed);
-        assert_eq!(source, "one\ntwo\n");
-        assert_eq!(up.selection, caret(8));
-    }
-
-    #[test]
-    fn moving_lines_keeps_crlf_endings_whole() {
-        let mut source = "one\r\ntwo\r\nthree".to_owned();
-        let up = apply(&mut source, caret(10), StructuralCommand::MoveLineUp);
-        assert_eq!(source, "one\r\nthree\r\ntwo");
-        assert_eq!(up.selection, caret(5));
-
-        let down = apply(&mut source, caret(0), StructuralCommand::MoveLineDown);
-        assert_eq!(source, "three\r\none\r\ntwo");
-        assert_eq!(down.selection, caret(7));
-
-        let down = apply(&mut source, down.selection, StructuralCommand::MoveLineDown);
-        assert_eq!(source, "three\r\ntwo\r\none");
-        assert_eq!(down.selection, caret(12));
-    }
-
-    #[test]
-    fn a_multi_line_selection_moves_whole_and_stays_selected() {
-        let mut source = "a\nb\nc\nd".to_owned();
-        let down = apply(&mut source, select(2, 5), StructuralCommand::MoveLineDown);
-        assert_eq!(source, "a\nd\nb\nc");
-        assert_eq!(&source[4..7], "b\nc");
-        assert_eq!(down.selection, select(4, 7));
-
-        let up = apply(&mut source, down.selection, StructuralCommand::MoveLineUp);
-        assert_eq!(source, "a\nb\nc\nd");
-        assert_eq!(up.selection, select(2, 5));
-
-        // Whole lines selected through their ending: the block becomes the
-        // last line and the selection ends where its text ends.
-        let mut source = "one\ntwo\nthree".to_owned();
-        let down = apply(&mut source, select(0, 8), StructuralCommand::MoveLineDown);
-        assert_eq!(source, "three\none\ntwo");
-        assert_eq!(down.selection, select(6, 13));
+    fn indent_outdent_and_comment_act_on_every_line_and_back() {
+        let mut source = "α = 1\nβ = 2\n".to_owned();
+        for (command, after) in [
+            (StructuralCommand::Indent, "    α = 1\n    β = 2\n"),
+            (
+                StructuralCommand::ToggleComment,
+                "    # α = 1\n    # β = 2\n",
+            ),
+            (StructuralCommand::ToggleComment, "    α = 1\n    β = 2\n"),
+            (StructuralCommand::Outdent, "α = 1\nβ = 2\n"),
+        ] {
+            on_every_line(
+                &mut source,
+                EditorSyntax::Toml,
+                Indentation::default(),
+                command,
+            );
+            assert_eq!(source, after);
+        }
     }
 
     #[test]
@@ -1239,22 +874,16 @@ mod tests {
     #[test]
     fn indent_and_outdent_use_the_files_step() {
         let mut source = "a\n\tb\n".to_owned();
-        let indented = apply_structural_command(
+        on_every_line(
             &mut source,
-            ByteSelection {
-                anchor: 0,
-                cursor: 5,
-            },
             EditorSyntax::VerilogA,
             Indentation::Tab,
             StructuralCommand::Indent,
         );
-        assert!(indented.changed);
         assert_eq!(source, "\ta\n\t\tb\n");
         let mut source = "    a\n".to_owned();
-        apply_structural_command(
+        on_every_line(
             &mut source,
-            caret(0),
             EditorSyntax::VerilogA,
             Indentation::Spaces(2),
             StructuralCommand::Outdent,
@@ -1265,9 +894,8 @@ mod tests {
     #[test]
     fn spice_comments_begin_after_existing_indentation() {
         let mut source = "  R1 in out 1k\n".to_owned();
-        apply_structural_command(
+        on_every_line(
             &mut source,
-            caret(4),
             EditorSyntax::Spice,
             Indentation::default(),
             StructuralCommand::ToggleComment,

@@ -1468,74 +1468,250 @@ fn a_document_opened_again_shows_its_owners_text() {
     );
 }
 
-/// A structural command read over the whole text: the reference the editor's
-/// reading of only the lines a command touches must match.
-fn structural_over_whole_text(
-    model: &TextDocumentModel,
-    syntax: EditorSyntax,
+/// `command` on the lines of `selection` in a SPICE deck: whether it changed
+/// them, and the selection after it.
+fn apply(
+    source: &mut String,
+    selection: TextSelection,
     command: StructuralCommand,
-) -> (String, Vec<TextSelection>) {
-    let mut source = model.to_source();
-    let mut groups = structural_line_groups(model);
-    if matches!(
+) -> (bool, TextSelection) {
+    let mut model = TextDocumentModel::from_source(source);
+    model.set_selections(vec![selection]);
+    let changed = apply_model_structural(
+        &mut model,
+        EditorSyntax::Spice,
+        Indentation::default(),
         command,
-        StructuralCommand::MoveLineUp | StructuralCommand::MoveLineDown
-    ) && groups.len() > 1
-    {
-        let combined = groups[0].start..groups.last().unwrap().end;
-        groups = vec![combined];
-    }
-    let line_start = |line: usize| {
-        if line < model.line_count() {
-            model.char_at_line_column(line, 0)
-        } else {
-            model.len_chars()
-        }
-    };
-    let mut mapped_byte_selections = Vec::new();
-    for group in groups.into_iter().rev() {
-        let selection = ByteSelection {
-            anchor: model.char_to_byte(line_start(group.start)),
-            cursor: model.char_to_byte(line_start(group.end)),
-        };
-        let before_len = source.len();
-        let result = apply_structural_command(
-            &mut source,
-            selection,
-            syntax,
-            Indentation::default(),
-            command,
-        );
-        let delta = source.len() as isize - before_len as isize;
-        let changed_from = selection
-            .anchor
-            .min(selection.cursor)
-            .min(result.selection.anchor.min(result.selection.cursor));
-        if delta != 0 {
-            for mapped in &mut mapped_byte_selections {
-                let mapped: &mut ByteSelection = mapped;
-                mapped.anchor = shift_byte_after(mapped.anchor, changed_from, delta);
-                mapped.cursor = shift_byte_after(mapped.cursor, changed_from, delta);
-            }
-        }
-        mapped_byte_selections.push(result.selection);
-    }
-    mapped_byte_selections.reverse();
-    let mapped = if matches!(
+    );
+    *source = model.to_source();
+    (changed, model.selections()[0])
+}
+
+fn select(anchor: usize, cursor: usize) -> TextSelection {
+    TextSelection { anchor, cursor }
+}
+
+#[test]
+fn duplicate_delete_and_move_operate_on_complete_lines() {
+    let mut source = "one\ntwo\nthree\n".to_owned();
+    let duplicated = apply(
+        &mut source,
+        TextSelection::caret(5),
+        StructuralCommand::DuplicateLine,
+    );
+    assert_eq!(source, "one\ntwo\ntwo\nthree\n");
+    let moved = apply(&mut source, duplicated.1, StructuralCommand::MoveLineDown);
+    assert_eq!(source, "one\ntwo\nthree\ntwo\n");
+    apply(&mut source, moved.1, StructuralCommand::DeleteLine);
+    assert_eq!(source, "one\ntwo\nthree\n");
+}
+
+#[test]
+fn duplicate_final_line_without_trailing_newline_preserves_two_lines() {
+    let mut source = "one\ntwo".to_owned();
+    let duplicated = apply(
+        &mut source,
+        TextSelection::caret(5),
+        StructuralCommand::DuplicateLine,
+    );
+    assert_eq!(source, "one\ntwo\ntwo");
+    assert_eq!(duplicated.1, TextSelection::caret(9));
+}
+
+#[test]
+fn moving_the_unterminated_last_line_up_keeps_both_lines_whole() {
+    let mut source = "one\ntwo\nthree".to_owned();
+    let up = apply(
+        &mut source,
+        TextSelection::caret(10),
+        StructuralCommand::MoveLineUp,
+    );
+    assert_eq!(source, "one\nthree\ntwo");
+    assert_eq!(
+        up.1,
+        TextSelection::caret(6),
+        "the caret stays on the same character"
+    );
+
+    let down = apply(&mut source, up.1, StructuralCommand::MoveLineDown);
+    assert_eq!(source, "one\ntwo\nthree");
+    assert_eq!(down.1, TextSelection::caret(10));
+}
+
+#[test]
+fn moving_a_line_down_past_the_unterminated_last_line_keeps_both_lines_whole() {
+    let mut source = "R1 in out 1k\n.end".to_owned();
+    let down = apply(
+        &mut source,
+        TextSelection::caret(3),
+        StructuralCommand::MoveLineDown,
+    );
+    assert_eq!(source, ".end\nR1 in out 1k");
+    assert_eq!(down.1, TextSelection::caret(8));
+
+    let up = apply(&mut source, down.1, StructuralCommand::MoveLineUp);
+    assert_eq!(source, "R1 in out 1k\n.end");
+    assert_eq!(up.1, TextSelection::caret(3));
+}
+
+#[test]
+fn moving_lines_in_a_file_with_a_final_newline_keeps_it() {
+    let mut source = "one\ntwo\nthree\n".to_owned();
+    let up = apply(
+        &mut source,
+        TextSelection::caret(9),
+        StructuralCommand::MoveLineUp,
+    );
+    assert_eq!(source, "one\nthree\ntwo\n");
+    assert_eq!(up.1, TextSelection::caret(5));
+    let down = apply(&mut source, up.1, StructuralCommand::MoveLineDown);
+    assert_eq!(source, "one\ntwo\nthree\n");
+    assert_eq!(down.1, TextSelection::caret(9));
+    let last = apply(
+        &mut source,
+        TextSelection::caret(9),
+        StructuralCommand::MoveLineDown,
+    );
+    assert!(!last.0);
+    assert_eq!(source, "one\ntwo\nthree\n");
+}
+
+#[test]
+fn the_empty_line_after_a_final_newline_does_not_move() {
+    let mut source = "one\ntwo\n".to_owned();
+    let up = apply(
+        &mut source,
+        TextSelection::caret(8),
+        StructuralCommand::MoveLineUp,
+    );
+    assert!(!up.0);
+    assert_eq!(source, "one\ntwo\n");
+    assert_eq!(up.1, TextSelection::caret(8));
+}
+
+#[test]
+fn moving_lines_keeps_crlf_endings_whole() {
+    let mut source = "one\r\ntwo\r\nthree".to_owned();
+    let up = apply(
+        &mut source,
+        TextSelection::caret(10),
+        StructuralCommand::MoveLineUp,
+    );
+    assert_eq!(source, "one\r\nthree\r\ntwo");
+    assert_eq!(up.1, TextSelection::caret(5));
+
+    let down = apply(
+        &mut source,
+        TextSelection::caret(0),
+        StructuralCommand::MoveLineDown,
+    );
+    assert_eq!(source, "three\r\none\r\ntwo");
+    assert_eq!(down.1, TextSelection::caret(7));
+
+    let down = apply(&mut source, down.1, StructuralCommand::MoveLineDown);
+    assert_eq!(source, "three\r\ntwo\r\none");
+    assert_eq!(down.1, TextSelection::caret(12));
+}
+
+#[test]
+fn a_multi_line_selection_moves_whole_and_stays_selected() {
+    let mut source = "a\nb\nc\nd".to_owned();
+    let down = apply(&mut source, select(2, 5), StructuralCommand::MoveLineDown);
+    assert_eq!(source, "a\nd\nb\nc");
+    assert_eq!(&source[4..7], "b\nc");
+    assert_eq!(down.1, select(4, 7));
+
+    let up = apply(&mut source, down.1, StructuralCommand::MoveLineUp);
+    assert_eq!(source, "a\nb\nc\nd");
+    assert_eq!(up.1, select(2, 5));
+
+    // Whole lines selected through their ending: the block becomes the
+    // last line and the selection ends where its text ends.
+    let mut source = "one\ntwo\nthree".to_owned();
+    let down = apply(&mut source, select(0, 8), StructuralCommand::MoveLineDown);
+    assert_eq!(source, "three\none\ntwo");
+    assert_eq!(down.1, select(6, 13));
+}
+
+/// What `command` makes of a deck, with each caret written `|` before it and
+/// after it.
+fn with_carets(deck: &str, command: StructuralCommand) -> String {
+    let mut model = TextDocumentModel::from_source(&deck.replace('|', ""));
+    let carets = deck
+        .chars()
+        .enumerate()
+        .filter(|(_, character)| *character == '|')
+        .enumerate()
+        .map(|(before, (at, _))| TextSelection::caret(at - before))
+        .collect();
+    model.set_selections(carets);
+    apply_model_structural(
+        &mut model,
+        EditorSyntax::Spice,
+        Indentation::default(),
         command,
-        StructuralCommand::Indent | StructuralCommand::Outdent
-    ) {
-        selections_after_reindent(model, 0, 0, &source)
-    } else {
-        mapped_byte_selections
-            .into_iter()
-            .map(|selection| TextSelection {
-                anchor: byte_to_char_index(&source, selection.anchor),
-                cursor: byte_to_char_index(&source, selection.cursor),
-            })
-            .collect()
-    };
-    (source, mapped)
+    );
+    let mut shown = model.to_source();
+    for selection in model.selections().iter().rev() {
+        assert_eq!(selection.anchor, selection.cursor, "{command:?} selects");
+        shown.insert(selection.cursor, '|');
+    }
+    shown
+}
+
+/// A line command leaves each caret in its line before the text it stood
+/// before, with nothing selected, so typing goes on there.
+#[test]
+fn a_caret_keeps_its_place_in_its_line_through_a_line_command() {
+    let deck = "R1 a 0 1k\n  C1 b| 0 1p\nL1 c 0 1u\n";
+    for (command, after) in [
+        (
+            StructuralCommand::ToggleComment,
+            "R1 a 0 1k\n  * C1 b| 0 1p\nL1 c 0 1u\n",
+        ),
+        (
+            StructuralCommand::DuplicateLine,
+            "R1 a 0 1k\n  C1 b 0 1p\n  C1 b| 0 1p\nL1 c 0 1u\n",
+        ),
+        (
+            StructuralCommand::MoveLineUp,
+            "  C1 b| 0 1p\nR1 a 0 1k\nL1 c 0 1u\n",
+        ),
+        (
+            StructuralCommand::MoveLineDown,
+            "R1 a 0 1k\nL1 c 0 1u\n  C1 b| 0 1p\n",
+        ),
+        (StructuralCommand::DeleteLine, "R1 a 0 1k\nL1 c 0| 1u\n"),
+    ] {
+        assert_eq!(with_carets(deck, command), after, "{command:?}");
+    }
+}
+
+/// Carets in lines apart move those lines and not the ones between them.
+#[test]
+fn carets_in_lines_apart_move_only_their_own_lines() {
+    let deck = "one\nt|wo\nthree\nfour\nfi|ve\nsix\n";
+    assert_eq!(
+        with_carets(deck, StructuralCommand::MoveLineDown),
+        "one\nthree\nt|wo\nfour\nsix\nfi|ve\n"
+    );
+    assert_eq!(
+        with_carets(deck, StructuralCommand::MoveLineUp),
+        "t|wo\none\nthree\nfi|ve\nfour\nsix\n"
+    );
+}
+
+/// Several lines are indented without the blank ones among them; a blank
+/// line indented by itself takes the indentation.
+#[test]
+fn indenting_several_lines_leaves_the_blank_ones_empty() {
+    let mut source = "one\n\ntwo\n".to_owned();
+    apply(&mut source, select(0, 8), StructuralCommand::Indent);
+    assert_eq!(source, "    one\n\n    two\n");
+    assert_eq!(
+        with_carets("one\n|\ntwo\n", StructuralCommand::Indent),
+        "one\n    |\ntwo\n"
+    );
 }
 
 /// Every structural command, rewriting only the lines it touches, leaves the
@@ -1589,8 +1765,20 @@ fn structural_commands_on_the_lines_they_touch_match_the_whole_text() {
             })
             .collect();
         model.set_selections(selections);
-        let (expected_text, expected_selections) =
-            structural_over_whole_text(&model, syntax, command);
+        // The command read over the whole text: what reading only the lines
+        // it touches must match.
+        let RewrittenLines {
+            source: expected_text,
+            selections: expected_selections,
+            ..
+        } = rewrite_lines(
+            &model,
+            syntax,
+            Indentation::default(),
+            command,
+            &structural_line_groups(&model),
+            0..model.line_count(),
+        );
         let changed = apply_model_structural(&mut model, syntax, Indentation::default(), command);
         let context = format!("case {case}: {command:?} in {syntax:?} over {text:?}");
         assert_eq!(model.to_source(), expected_text, "{context}");
