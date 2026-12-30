@@ -1022,15 +1022,7 @@ fn icon_action(ui: &mut Ui, icon: WorkbenchIcon, label: &str, large_target: bool
 /// in: the button then shows a generic person, not letters that name no one.
 pub fn account_initials(app: &impl WorkbenchHost) -> Option<String> {
     let name = app.account_holder()?;
-    let words = name
-        .split_whitespace()
-        .filter_map(|word| word.chars().next())
-        .collect::<Vec<_>>();
-    match words.as_slice() {
-        [] => None,
-        [first] => Some(first.to_uppercase().collect()),
-        [first, .., last] => Some(format!("{}{}", first.to_uppercase(), last.to_uppercase())),
-    }
+    Some(crate::ui::people::initials(&name)).filter(|initials| !initials.is_empty())
 }
 
 pub fn account_action(ui: &mut Ui, initials: Option<&str>, large_target: bool) -> bool {

@@ -9,6 +9,7 @@ pub mod icons;
 pub mod input;
 pub mod palette;
 pub mod panels;
+pub mod people;
 #[cfg(feature = "plot")]
 pub mod plot;
 #[cfg(any(test, feature = "test-support"))]
