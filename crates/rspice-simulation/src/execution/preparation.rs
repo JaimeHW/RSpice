@@ -1596,7 +1596,16 @@ pub(crate) fn reject_unresolved_deck_models_in(
     parsed: &rspice_core::Netlist,
     flattened: &rspice_core::netlist::FlattenedNetlist,
 ) -> Result<(), PreparationError> {
-    reject_unresolved_models_in(parsed, flattened).map_err(|refusal| {
+    let remedy = |parts: usize| {
+        if parts == 1 {
+            "Add a .model or .subckt line that defines it to the deck, or a .include line for the \
+             file that does."
+        } else {
+            "Add .model or .subckt lines that define them to the deck, or .include lines for the \
+             files that do."
+        }
+    };
+    reject_models_in(parsed, flattened, remedy).map_err(|refusal| {
         let words = refusal.message().to_owned();
         let part = words.split(' ').next().unwrap_or_default();
         let Some(place) = parsed.place_of_part(part) else {
@@ -1620,6 +1629,24 @@ pub(crate) fn reject_unresolved_models_in(
     parsed: &rspice_core::Netlist,
     flattened: &rspice_core::netlist::FlattenedNetlist,
 ) -> Result<(), PreparationError> {
+    reject_models_in(parsed, flattened, |parts| {
+        if parts == 1 {
+            "Add a model file that defines it, or define it in the design with a .model or \
+             .subckt line."
+        } else {
+            "Add a model file that defines them, or define them in the design with .model or \
+             .subckt lines."
+        }
+    })
+}
+
+/// The refusal of the parts whose model nothing defines, each named, and
+/// after them what `remedy` says to do about that many.
+fn reject_models_in(
+    parsed: &rspice_core::Netlist,
+    flattened: &rspice_core::netlist::FlattenedNetlist,
+    remedy: impl FnOnce(usize) -> &'static str,
+) -> Result<(), PreparationError> {
     let unresolved =
         rspice_core::netlist::unresolved_flattened_device_model_references(parsed, flattened);
     if unresolved.is_empty() {
@@ -1635,13 +1662,7 @@ pub(crate) fn reject_unresolved_models_in(
         })
         .collect::<Vec<_>>()
         .join("; ");
-    let remedy = if unresolved.len() == 1 {
-        "Add a model file that defines it, or define it in the design with a .model or \
-         .subckt line."
-    } else {
-        "Add a model file that defines them, or define them in the design with .model or \
-         .subckt lines."
-    };
+    let remedy = remedy(unresolved.len());
     Err(PreparationError::new(
         PreparationStage::ModelBindings,
         format!("{listed}. {remedy}"),

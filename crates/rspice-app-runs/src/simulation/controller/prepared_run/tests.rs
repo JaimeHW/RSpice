@@ -1373,9 +1373,10 @@ fn an_unresolved_device_model_is_named_at_prepare_rather_than_at_dispatch() {
     assert!(named.contains("m1"), "{error}");
     assert!(named.contains("mosfet"), "{error}");
     assert!(
-        error
-            .message()
-            .ends_with("define it in the design with a .model or .subckt line."),
+        error.message().ends_with(
+            "Add a .model or .subckt line that defines it to the deck, or a .include line for \
+             the file that does."
+        ),
         "{error}"
     );
 }
