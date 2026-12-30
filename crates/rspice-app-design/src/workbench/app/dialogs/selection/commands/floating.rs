@@ -156,8 +156,7 @@ pub(super) fn float_schematic_objects(
         model.schematic.cancel_tool();
     }
     let grid = model.schematic.document().grid_size;
-    let count = objects.count();
-    *design.floating_paste = Some(FloatingPaste {
+    let floating = FloatingPaste {
         copied: objects.clone(),
         objects,
         start: on_grid(anchor, grid),
@@ -171,12 +170,23 @@ pub(super) fn float_schematic_objects(
         preview: None,
         pace: PreviewPace::default(),
         bringing,
-    });
-    wb.prompt(format!(
-        "Click to place {}. R rotates, M mirrors, Esc cancels.",
-        object_count(count)
-    ));
+    };
+    wb.prompt(placing_hint(&floating));
+    *design.floating_paste = Some(floating);
     Ok(())
+}
+
+/// What the floating copy takes next, for as long as it floats: "Paste 3
+/// objects: click to place, R rotate, M mirror, Esc to cancel".
+pub(crate) fn placing_hint(floating: &FloatingPaste) -> String {
+    let doing = match floating.origin {
+        FloatingPasteOrigin::Paste => "Paste",
+        FloatingPasteOrigin::Duplicate { .. } => "Duplicate",
+    };
+    format!(
+        "{doing} {}: click to place, R rotate, M mirror, Esc to cancel",
+        object_count(floating.objects.count())
+    )
 }
 
 /// Land the floating copy where it sits now, with the stimuli its sources

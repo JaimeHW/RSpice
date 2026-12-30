@@ -6,7 +6,7 @@ use std::borrow::Cow;
 
 use crate::state::{ComponentType, DocumentationShapeKind, SchematicArrayKind, Tool};
 use crate::workbench::app::actions::workspace::symbol_document::SymbolUiState;
-use crate::workbench::app::dialogs::selection::commands::floating::FloatingPasteOrigin;
+use crate::workbench::app::dialogs::selection::commands::floating::placing_hint;
 use crate::workbench::app::in_place_session;
 use crate::workbench::app_state::{Model, PlatformState};
 use crate::workbench::slots::DesignState;
@@ -239,14 +239,7 @@ fn tool_hint(
         return Some(Cow::Borrowed(ZOOM_BOX_HINT));
     }
     if let Some(floating) = &design.floating_paste {
-        return Some(Cow::Borrowed(match floating.origin {
-            FloatingPasteOrigin::Paste => {
-                "Paste: click to place, R rotate, M mirror, Esc to cancel"
-            }
-            FloatingPasteOrigin::Duplicate { .. } => {
-                "Duplicate: click to place, R rotate, M mirror, Esc to cancel"
-            }
-        }));
+        return Some(Cow::Owned(placing_hint(floating)));
     }
     if read_only && editor.tool != Tool::Probe {
         return None;
@@ -418,7 +411,10 @@ pub fn in_running_text(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::workbench::app::dialogs::selection::commands::floating::FloatingPaste;
+    use crate::workbench::app::dialogs::selection::commands::floating::{
+        FloatingPaste, FloatingPasteOrigin,
+    };
+    use rspice_design::schematic::clipboard::ClipboardData;
     use rspice_design::schematic::net_label::NetLabelKind;
     use rspice_design_model::Point;
     use rspice_schematic_editor::session::documentation_shape::PendingDocumentationShapePlacement;
@@ -641,7 +637,10 @@ mod tests {
         editor.arm_tool(Tool::Wire);
         let mut design = DesignState::default();
         let floating = |origin| FloatingPaste {
-            objects: Default::default(),
+            objects: ClipboardData {
+                junctions: vec![Point::origin()],
+                ..Default::default()
+            },
             copied: Default::default(),
             start: Point::origin(),
             grab: None,
@@ -656,7 +655,7 @@ mod tests {
         design.floating_paste = Some(floating(FloatingPasteOrigin::Paste));
         assert_eq!(
             tool_hint(&editor, &design, false).as_deref(),
-            Some("Paste: click to place, R rotate, M mirror, Esc to cancel")
+            Some("Paste 1 object: click to place, R rotate, M mirror, Esc to cancel")
         );
         design.floating_paste = Some(floating(FloatingPasteOrigin::Duplicate {
             count: 1,
@@ -665,7 +664,7 @@ mod tests {
         }));
         assert_eq!(
             tool_hint(&editor, &design, false).as_deref(),
-            Some("Duplicate: click to place, R rotate, M mirror, Esc to cancel")
+            Some("Duplicate 1 object: click to place, R rotate, M mirror, Esc to cancel")
         );
     }
 
