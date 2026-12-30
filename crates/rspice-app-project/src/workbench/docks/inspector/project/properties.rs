@@ -148,14 +148,7 @@ fn deck(ui: &mut Ui, inspector: &ProjectInspector<'_>) {
     if !summary.includes.is_empty() {
         row.on_hover_text(summary.includes.join("\n"));
     }
-    // A line breaks between the cards, never inside one.
-    let runs = summary
-        .runs()
-        .split(" \u{b7} ")
-        .map(|part| part.replace(' ', "\u{a0}"))
-        .collect::<Vec<_>>()
-        .join(" \u{b7} ");
-    property_row_wrapped(ui, "Runs", &runs);
+    property_row_wrapped(ui, "Runs", &summary.runs());
 }
 
 /// Which configuration runs use, chosen as the Configuration page chooses it.

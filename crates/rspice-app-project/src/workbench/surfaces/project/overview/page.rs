@@ -30,7 +30,7 @@ use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::Button;
 use crate::ui::widgets::table::{
-    Cell, Column, DataTable, TABLE_EDGE_INSET, TableResponse, TableState, Tone as Ink,
+    CELL_PAD, Cell, Column, DataTable, TABLE_EDGE_INSET, TableResponse, TableState, Tone as Ink,
     fitted_standard_width,
 };
 
@@ -83,10 +83,16 @@ pub(super) fn page(
                 fitted_standard_width(&child, head, cells.iter().map(|row| &row[index]))
             };
             let output = Column::name("Output", fitted(0, "Output")).unsortable();
-            let figures = heads
-                .iter()
-                .enumerate()
-                .map(|(index, head)| Column::number(*head, fitted(index + 1, head)).unsortable());
+            let figures = heads.iter().enumerate().map(|(index, head)| {
+                // The last column's figures end at the page's inset, which
+                // is wider than the room between two columns.
+                let edge = if index + 1 == heads.len() {
+                    TABLE_EDGE_INSET - CELL_PAD
+                } else {
+                    0.0
+                };
+                Column::number(*head, fitted(index + 1, head) + edge).unsortable()
+            });
             let columns = std::iter::once(output).chain(figures).collect::<Vec<_>>();
             let height = child.available_height().max(1.0);
             let response = DataTable::new(TABLE, &columns, rows.len())

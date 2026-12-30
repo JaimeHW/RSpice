@@ -2129,7 +2129,7 @@ fn hinted_field_margin(ui: &Ui, field: Rect, horizontal: i8, hint_shown: bool) -
 /// and nothing else on the surface finishes it. This row keeps the same label
 /// column and lets the value column take the lines it needs. Sans rather than
 /// the mono a value gets — the distinction is the point: a mono cell holds a
-/// value, this one holds a sentence.
+/// value, this one holds a sentence. Its lines start where a value does.
 pub fn property_row_wrapped(ui: &mut Ui, label: &str, text: &str) -> Response {
     let t = Tokens::get(ui.ctx());
     let label_font = theme::sans(tokens::FS_0, FontWeight::Regular);
@@ -2141,9 +2141,10 @@ pub fn property_row_wrapped(ui: &mut Ui, label: &str, text: &str) -> Response {
         label_font,
         t.color.text_dim,
     );
-    let value_galley =
-        ui.painter()
-            .layout(text.to_owned(), value_font, t.color.text, columns.value);
+    let value_width = (columns.value - tokens::FIELD_TEXT_INSET).max(1.0);
+    let value_galley = ui
+        .painter()
+        .layout(text.to_owned(), value_font, t.color.text, value_width);
     // The label and the value's first line each sit where a one-line row's
     // text sits, centred on the row by their own line height (the value is a
     // size above the label); further lines grow the row downwards.
@@ -2158,7 +2159,10 @@ pub fn property_row_wrapped(ui: &mut Ui, label: &str, text: &str) -> Response {
         t.color.text_dim,
     );
     ui.painter().galley(
-        Pos2::new(slot.value.left(), slot.rect.top() + value_pad),
+        Pos2::new(
+            slot.value.left() + tokens::FIELD_TEXT_INSET,
+            slot.rect.top() + value_pad,
+        ),
         value_galley,
         t.color.text,
     );
@@ -2178,7 +2182,7 @@ pub fn property_row_whole(ui: &mut Ui, label: &str, value: &str) -> Response {
         .layout_no_wrap(value.to_owned(), value_face(value), Color32::PLACEHOLDER)
         .size()
         .x;
-    if width <= columns.value {
+    if width <= columns.value - tokens::FIELD_TEXT_INSET {
         property_row(ui, label, value)
     } else {
         property_row_wrapped(ui, label, value)
