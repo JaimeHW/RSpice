@@ -16,6 +16,7 @@ use super::format::{fmt_reading, fmt_si_signed, fmt_signed_reading, tick_with_un
 use super::scale::{LabelColumn, XScale, even_labels};
 use super::spec::{Axis, MarkerShape, PlotSpec, Trace};
 use crate::palette::TRACE_HUES;
+use rspice_results::number_format::typed::FieldUnit;
 
 /// Interaction contract selected by the owning result surface.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -105,10 +106,10 @@ pub struct PlotResponse {
     /// geometric centre.
     pub scales: (XScale, XScale),
     /// The unit each axis states its interval in, X then Y, for a field that
-    /// writes the drawn interval as the ticks read it: empty where the axis
-    /// states none, or where its ticks label a transformed value rather than
-    /// the data-space one `axes` holds.
-    pub units: (String, String),
+    /// writes the drawn interval as the ticks read it: without a symbol where
+    /// the axis states none, or where its ticks count from another zero than
+    /// the values `axes` holds.
+    pub units: (FieldUnit, FieldUnit),
     /// Where the X axis' own label was painted, so a surface can let the
     /// reader click it to change what the axis is drawn against.
     pub x_label_rect: Option<Rect>,
@@ -163,13 +164,13 @@ fn framed_rect(rect: Rect, spec: &PlotSpec<'_>, left: f32, caption_below: bool) 
     inner
 }
 
-/// The unit `axis` states a data-space value in: its own, unless its ticks
-/// label a transformed value.
-fn data_space_unit(axis: &Axis) -> String {
-    if axis.display_scale == 1.0 && axis.display_offset == 0.0 {
-        axis.unit.clone()
+/// The unit `axis` reads a data-space value in, which no factor gives where
+/// its ticks count from another zero.
+fn read_unit(axis: &Axis) -> FieldUnit {
+    if axis.display_offset == 0.0 {
+        FieldUnit::scaled(&*axis.unit, axis.display_scale)
     } else {
-        String::new()
+        FieldUnit::new("")
     }
 }
 
@@ -1349,7 +1350,7 @@ pub fn show(
         axes: ((spec.x.min, spec.x.max), (spec.y.min, spec.y.max)),
         scales: (spec.x_scale, spec.y_scale),
         x_bounds: spec.x_bounds,
-        units: (data_space_unit(&spec.x), data_space_unit(&spec.y)),
+        units: (read_unit(&spec.x), read_unit(&spec.y)),
         x_label_rect: None,
         y_caption: None,
         label_margin: labels,

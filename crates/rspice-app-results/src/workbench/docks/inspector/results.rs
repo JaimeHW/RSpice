@@ -22,6 +22,7 @@ use super::super::super::design_system::{
 };
 use super::{result_authority, run_details};
 use rspice_results::number_format::fmt_column_reading;
+use rspice_results::number_format::typed::FieldUnit;
 use rspice_schematic_editor::view::cross_probe::probed_device;
 
 pub(in crate::workbench) fn results(
@@ -515,33 +516,37 @@ fn axis_limit_row(
     };
 
     let viewer = state.results.session.viewer;
-    let current = active_axis_range(state.results_reads(), facts, axis);
     let pinned = active_axis_is_pinned(state.results_reads(), axis);
     // The unit the field writes after its numbers, and strips before reading
-    // them back: the active pane's on the waveform stack, and on any other
-    // sheet the unit its plot's ticks state, `100 Hz … 100 MHz`,
-    // `−154 … −35.2 dBc/Hz`.
-    let drawn_units = state.results.session.drawn_units.get(&viewer);
-    let unit = if crate::workbench::documents::result_document::viewer_uses_wave_stack(viewer) {
+    // them back: the one the axis reads in, `100 Hz … 100 MHz`,
+    // `−154 … −35.2 dBc/Hz`. The active pane says it on the waveform stack,
+    // and on any other sheet the plot that was drawn.
+    let field = if crate::workbench::documents::result_document::viewer_uses_wave_stack(viewer) {
+        let quantities = state.model.preferences.quantity_presentation_policy();
         match axis {
-            PaneAxis::X => facts.x_unit.clone(),
-            PaneAxis::Y => facts.unit.clone(),
+            PaneAxis::X => (facts.x_unit.as_deref()).map(|unit| FieldUnit::shown(unit, quantities)),
+            PaneAxis::Y => {
+                (facts.unit.as_deref()).map(|unit| FieldUnit::shown_level(unit, quantities))
+            }
         }
     } else {
-        drawn_units.map(|(x, y)| match axis {
+        let drawn = state.results.session.drawn_units.get(&viewer);
+        drawn.map(|(x, y)| match axis {
             PaneAxis::X => x.clone(),
             PaneAxis::Y => y.clone(),
         })
     }
-    .unwrap_or_default();
-    let unit = unit.as_str();
+    .unwrap_or_else(|| FieldUnit::new(""));
+    let unit = field.symbol();
+    let current = active_axis_range(state.results_reads(), facts, axis)
+        .map(|(low, high)| (field.of_stored(low), field.of_stored(high)));
     let committed = current
         .map(|range| format_axis_range(range, unit))
         .unwrap_or_default();
     let key = (viewer, axis);
     let draft = state.results.session.axis_range_drafts.get(&key);
     let invalid = draft.is_some_and(|draft| {
-        !draft.text.trim().is_empty() && parse_axis_range(&draft.text, unit).is_err()
+        !draft.text.trim().is_empty() && parse_axis_range(&draft.text, &field).is_err()
     });
     let mut text = draft.map_or_else(|| committed.clone(), |draft| draft.text.clone());
     // A field too narrow for the interval shows it to fewer digits at rest,
@@ -584,7 +589,7 @@ fn axis_limit_row(
         let typed = if text.trim().is_empty() {
             Ok(None)
         } else {
-            parse_axis_range(&text, unit).map(Some)
+            parse_axis_range(&text, &field).map(Some)
         };
         match typed {
             Err(reason) if !dropped => {

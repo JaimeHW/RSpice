@@ -195,7 +195,8 @@ pub(crate) fn typed_span(
     if text.trim().is_empty() {
         return Ok(None);
     }
-    let (start, stop) = super::super::axis_range::parse_axis_range(text, unit)?;
+    let read_in = rspice_results::number_format::typed::FieldUnit::new(unit);
+    let (start, stop) = super::super::axis_range::parse_axis_range(text, &read_in)?;
     let (start, stop) = (start.max(domain.0), stop.min(domain.1));
     if start < stop {
         Ok(((start, stop) != domain).then_some((start, stop)))

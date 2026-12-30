@@ -223,12 +223,12 @@ fn shared_decade_range(
 ///
 /// # Errors
 /// Why the text is not such an interval, in a sentence for the reader.
-pub(crate) fn parse_axis_range(text: &str, unit: &str) -> Result<(f64, f64), String> {
+pub(crate) fn parse_axis_range(text: &str, unit: &FieldUnit) -> Result<(f64, f64), String> {
     let apart = text
         .replace('\u{2026}', ";")
         .replace("...", ";")
         .replace("..", ";");
-    match FieldUnit::new(unit).read_list(&apart)?[..] {
+    match unit.read_list(&apart)?[..] {
         [minimum, maximum] if minimum < maximum => Ok((minimum, maximum)),
         [_, _] => Err("The range has to start below its end.".to_owned()),
         _ => Err("Type the two ends of the range, with a space between them.".to_owned()),
@@ -349,7 +349,7 @@ mod tests {
     use super::{format_axis_range, shorter_axis_ranges};
 
     fn parse_axis_range(text: &str, unit: &str) -> Option<(f64, f64)> {
-        super::parse_axis_range(text, unit).ok()
+        super::parse_axis_range(text, &FieldUnit::new(unit)).ok()
     }
 
     /// A pole-zero plane's range read `−1.763 ……763Meg` in a field a few

@@ -42,8 +42,32 @@ impl FieldUnit {
         }
     }
 
+    /// The unit a plot's level stored in `symbol` is shown in: an angle in
+    /// the one Angle display chose, any other quantity in its own.
+    pub fn shown_level(symbol: &str, policy: QuantityPresentationPolicy) -> Self {
+        let (per_degree, _, shown) = policy.degree_axis_transform();
+        match symbol {
+            "\u{b0}" => Self::scaled(shown, per_degree),
+            "rad" => Self::scaled(shown, per_degree * 180.0 / std::f64::consts::PI),
+            _ => Self::new(symbol),
+        }
+    }
+
+    /// The unit `symbol`, `per_stored` of which are one of the stored unit.
+    pub fn scaled(symbol: impl Into<String>, per_stored: f64) -> Self {
+        Self {
+            symbol: symbol.into(),
+            per_stored,
+        }
+    }
+
     pub fn symbol(&self) -> &str {
         &self.symbol
+    }
+
+    /// The stored `value` in this unit.
+    pub fn of_stored(&self, value: f64) -> f64 {
+        value * self.per_stored
     }
 
     /// The stored `value` as a field shows it: a value that was typed with
@@ -396,6 +420,22 @@ mod tests {
         close("7k", hertz);
         close("7 kHz", 7.0e3);
         assert_eq!(FieldUnit::shown("V", policy), FieldUnit::new("V"));
+        // An angle is shown in the one chosen, however it is stored.
+        let radians = QuantityPresentationPolicy {
+            angle_display: rspice_vocabulary::quantity::AngleDisplay::Radians,
+            ..QuantityPresentationPolicy::default()
+        };
+        let quarter = std::f64::consts::FRAC_PI_2;
+        for (stored, policy, value, shown, symbol) in [
+            ("\u{b0}", policy, 90.0, 90.0, "\u{b0}"),
+            ("rad", policy, quarter, 90.0, "\u{b0}"),
+            ("\u{b0}", radians, 90.0, quarter, "rad"),
+            ("rad", radians, quarter, quarter, "rad"),
+        ] {
+            let field = FieldUnit::shown_level(stored, policy);
+            assert_eq!(field.symbol(), symbol);
+            assert!((field.of_stored(value) - shown).abs() < 1.0e-12, "{stored}");
+        }
     }
 
     #[test]

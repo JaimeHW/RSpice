@@ -8,6 +8,7 @@ use crate::{
     presentation::PlotView,
     selection::{ResultBrowserSelectionKey, SelectedResultTrace},
 };
+use rspice_results::number_format::typed::FieldUnit;
 use rspice_results::{
     events::projection::BusRadix,
     family_projection::SourceSampleSelection,
@@ -1310,7 +1311,7 @@ pub struct ResultViewerState {
     /// The unit each of those axes states its interval in, X then Y, as
     /// the plot's ticks read it: what the axis-limit editor writes after its
     /// numbers. Empty where the plot states none. Transient.
-    pub drawn_units: std::collections::HashMap<ResultViewer, (String, String)>,
+    pub drawn_units: std::collections::HashMap<ResultViewer, (FieldUnit, FieldUnit)>,
     /// What each plot of a single-canvas sheet drew last, under the key its
     /// viewport is kept under: the window the sheet bar's Zoom in and Zoom
     /// out scale about its centre. Transient.

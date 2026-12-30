@@ -6,6 +6,7 @@ use crate::{
     strip::{self, LegendChip},
 };
 use egui::Ui;
+use rspice_results::number_format::typed::FieldUnit;
 use rspice_results::pole_zero::{
     data::{ComplexRoot, PoleZeroData},
     metrics::{pole_stability, summarize_roots},
@@ -567,7 +568,7 @@ pub fn show(
     // The ordinate is in rad/s as the abscissa is; its caption says so
     // rather than its ticks, so the plot reports the unit for the range
     // field to write.
-    response.units.1 = "rad/s".to_owned();
+    response.units.1 = FieldUnit::new("rad/s");
     if response.view.any() {
         let change = crate::presentation::equal_scale_view_change(
             ranges.0,
