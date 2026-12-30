@@ -196,17 +196,20 @@ fn load_breaks_an_instantiation_cycle_and_names_both_ends() {
     );
 }
 
+/// A project whose compact models changed since it was saved opens with the
+/// models of this version, and says which parts run a changed one. A part that
+/// sets a parameter the model has no more is kept as it was, and is named with
+/// that parameter each time the project is opened.
 #[test]
 #[cfg(feature = "generated-veriloga-catalog")]
-fn unresolved_generated_veriloga_bindings_survive_project_save_and_reload() {
+fn a_project_opens_with_the_compact_models_of_this_version() {
     use crate::state::{generated_veriloga_library_binding, validate_generated_veriloga_binding};
     use rspice_core::device::veriloga_builtins::generated_veriloga_model_descriptor;
 
     let descriptor = generated_veriloga_model_descriptor("vbic13").unwrap();
     let mut binding = generated_veriloga_library_binding(descriptor).unwrap();
     let contract = binding.generated_veriloga.as_mut().unwrap();
-    // The model changed after this placement was saved: same format,
-    // different identities.
+    // The model changed after the parts were saved.
     contract.source_identity = "0".repeat(64);
     contract.accepted_state_shape_identity = "0".repeat(64);
     contract.checkpoint_identity = "0".repeat(64);
@@ -217,37 +220,46 @@ fn unresolved_generated_veriloga_bindings_survive_project_save_and_reload() {
     let top = workspace.content.active_view.key();
     let mut stored_schematic = workspace.schematic_editor_mut(&top).unwrap();
     let schematic = &mut stored_schematic.editor;
-    schematic.add_library_cell_component(Point::new(10, 20), binding);
-    let before = serde_json::to_value(&schematic.document().components[0]).unwrap();
+    schematic.add_library_cell_component(Point::new(10, 20), binding.clone());
+    schematic.add_library_cell_component(Point::new(200, 20), binding);
+    let parts = &mut schematic.document_mut_for_test().components;
+    parts[1].params = "no_such=1".to_owned();
+    let names = [parts[0].name.clone(), parts[1].name.clone()];
+    let before = parts[1].clone();
     drop(stored_schematic);
     let json = serde_json::to_string(&ProjectSnapshot::new(workspace, libraries)).unwrap();
 
-    let loaded =
-        load_project_text(&json, None).expect("an unresolved model must not cost the project");
+    let current = |part: &crate::state::Component| {
+        validate_generated_veriloga_binding(part.library_cell.as_ref().unwrap()).is_ok()
+    };
+    let loaded = load_project_text(&json, None).expect("a changed model must not cost the project");
     let restored = &loaded.file.workspace.schematic_buffers[&top]
         .document()
-        .components[0];
-    assert_eq!(serde_json::to_value(restored).unwrap(), before);
-    assert!(validate_generated_veriloga_binding(restored.library_cell.as_ref().unwrap()).is_err());
+        .components;
+    assert!(current(&restored[0]), "it runs this version's model");
+    assert_eq!(restored[1], before, "its value would be lost");
+    let said = loaded.file.load_repairs.join("\n");
     assert!(
-        loaded
-            .file
-            .load_repairs
-            .iter()
-            .any(|said| said.contains("Preserved 1 generated Verilog-A binding(s) as unresolved"))
+        said.contains(&format!("{} runs the new one", names[0])),
+        "{said}"
+    );
+    let lacks = format!("{} was placed with", names[1]);
+    assert!(
+        said.contains(&lacks) && said.contains("no parameter no_such"),
+        "{said}"
     );
 
-    let saved = serialize_project_file(&loaded).expect("unresolved evidence remains saveable");
-    let reloaded = load_project_text(&saved, None).expect("unresolved evidence remains loadable");
-    assert_eq!(
-        serde_json::to_value(
-            &reloaded.file.workspace.schematic_buffers[&top]
-                .document()
-                .components[0]
-        )
-        .unwrap(),
-        before,
-        "saving must preserve the stale contract exactly"
+    let saved = serialize_project_file(&loaded).expect("it saves");
+    let reloaded = load_project_text(&saved, None).expect("it opens again");
+    let restored = &reloaded.file.workspace.schematic_buffers[&top]
+        .document()
+        .components;
+    assert!(current(&restored[0]));
+    assert_eq!(restored[1], before);
+    let said = reloaded.file.load_repairs.join("\n");
+    assert!(
+        !said.contains("the new one") && said.contains(&lacks),
+        "{said}"
     );
 }
 

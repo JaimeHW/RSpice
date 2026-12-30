@@ -105,6 +105,22 @@ impl<'a> NetlistGenerator<'a> {
         }
     }
 
+    /// State each compact model that this version of RSpice has otherwise
+    /// than the parts placed with it as one error, on the first of them.
+    pub(super) fn state_older_models(&mut self) {
+        let older = std::mem::take(&mut self.older_models);
+        if older.is_empty() {
+            return;
+        }
+        let mut said = rspice_design::schematic::generated_veriloga_catalog::older_model_refusals(
+            self.schematic,
+        );
+        for (model, (first, refusal)) in older {
+            let error = GenerationError::from(said.remove(&model).unwrap_or(refusal));
+            self.errors.push(error.at(ErrorPlace::Part(first)));
+        }
+    }
+
     /// Get a current-controlled switch model (CSW) and add to models.
     pub(super) fn get_iswitch_model(
         &mut self,

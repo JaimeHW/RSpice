@@ -172,6 +172,7 @@ impl<'a> NetlistGenerator<'a> {
             }
         }
         self.state_unmodelled_placements();
+        self.state_older_models();
 
         for (component, lines, nets) in self.collect_transformer_lines() {
             let origin = self.component_origin(&component, nets);
@@ -845,10 +846,10 @@ impl<'a> NetlistGenerator<'a> {
                         match rspice_design::schematic::generated_veriloga_catalog::validate_generated_veriloga_binding(&binding) {
                             Ok(descriptor) => descriptor,
                             Err(error) => {
-                                self.refuse(component, format!(
-                                    "Generated Verilog-A instance '{}' is not executable: {error}",
-                                    component.name
-                                ));
+                                let model = binding.generated_veriloga.as_ref()?;
+                                let part = DrawnPart::new(self.cell_view.clone(), component);
+                                (self.older_models.entry(model.model_name.clone()))
+                                    .or_insert((part, error));
                                 return None;
                             }
                         };

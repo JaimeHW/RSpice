@@ -11,6 +11,7 @@
 use super::component::{Component, LibraryCellInstance};
 use super::component_type::ComponentType;
 use super::document::SchematicDocument;
+use super::generated_veriloga_catalog::{model_update, validate_generated_veriloga_binding};
 use super::moved_pins::MovedPins;
 use super::owned::moved_to_keep_nets;
 use super::redrawn_pins::pins_by_name;
@@ -29,6 +30,8 @@ pub struct ReboundInstance {
     pub moved: MovedPins,
     /// The wired pins of `placed` the master no longer names.
     pub disconnected: Vec<String>,
+    /// The parameters `placed` set that its compact model has no more.
+    pub lost_parameters: Vec<String>,
 }
 
 /// The instance `component_id` of `document` bound to `master_ports`. `pins`
@@ -44,19 +47,28 @@ pub fn rebind(
         .iter()
         .find(|component| component.id == component_id)
         .ok_or(SchematicReplacementError::SourceInstanceMissing { component_id })?;
-    if placed.kind != ComponentType::CellInstance || master_ports.is_empty() {
+    let model = model_update(placed);
+    if placed.kind != ComponentType::CellInstance || (master_ports.is_empty() && model.is_none()) {
         return Err(SchematicReplacementError::SelectExactlyOneInstance);
     }
-    let mut instance = placed.clone();
-    let binding = instance.library_cell.as_mut().ok_or_else(|| {
-        SchematicReplacementError::InvalidSourceContract {
-            reason: "the selected instance carries no library binding".to_owned(),
+    let refused = |reason| SchematicReplacementError::InvalidSourceContract { reason };
+    let (instance, lost_parameters) = match model {
+        Some(update) => {
+            let update = update.map_err(refused)?;
+            (update.part, update.lost_parameters)
         }
-    })?;
-    if !interface_is_stale(binding, master_ports) {
-        return Err(SchematicReplacementError::NoChanges);
-    }
-    binding.bind_interface(master_ports);
+        None => {
+            let mut instance = placed.clone();
+            let binding = instance.library_cell.as_mut().ok_or_else(|| {
+                refused("the selected instance carries no library binding".to_owned())
+            })?;
+            if !interface_is_stale(binding, master_ports) {
+                return Err(SchematicReplacementError::NoChanges);
+            }
+            binding.bind_interface(master_ports);
+            (instance, Vec::new())
+        }
+    };
     let others = other_parts(document, component_id)?;
     validate_replacement_geometry(&others, placed, &instance)?;
 
@@ -76,6 +88,7 @@ pub fn rebind(
         pins: now,
         moved,
         disconnected,
+        lost_parameters,
     })
 }
 
@@ -98,6 +111,7 @@ pub struct RepairedInterface {
     master: String,
     interface: Vec<String>,
     disconnected: Vec<String>,
+    lost_parameters: Vec<String>,
     /// Whether it was set down elsewhere to keep its nets.
     gave_way: bool,
 }
@@ -108,10 +122,14 @@ impl RepairedInterface {
         Self {
             instance: rebound.placed.name.clone(),
             master: binding.map_or_else(String::new, |binding| {
-                format!("{}/{}", binding.library, binding.cell)
+                (binding.part_name()).map_or_else(
+                    || format!("{}/{}", binding.library, binding.cell),
+                    str::to_owned,
+                )
             }),
             interface: binding.map_or_else(Vec::new, |binding| binding.terminal_order.clone()),
             disconnected: rebound.disconnected.clone(),
+            lost_parameters: rebound.lost_parameters.clone(),
             gave_way,
         }
     }
@@ -123,6 +141,7 @@ impl RepairedInterface {
             master,
             interface,
             disconnected,
+            lost_parameters,
             gave_way,
         } = self;
         let mut summary = format!(
@@ -133,6 +152,12 @@ impl RepairedInterface {
             summary.push_str(&format!(
                 "; the master no longer names {}, so that wiring was left disconnected",
                 disconnected.join(", ")
+            ));
+        }
+        if !lost_parameters.is_empty() {
+            summary.push_str(&format!(
+                "; the model no longer has {}, so what {instance} set there was taken off",
+                lost_parameters.join(", ")
             ));
         }
         if *gave_way {
@@ -177,6 +202,13 @@ impl InterfaceRepairs {
                     "; {}'s master no longer names {}, so that wiring was left disconnected",
                     repaired.instance,
                     repaired.disconnected.join(", ")
+                ));
+            }
+            if !repaired.lost_parameters.is_empty() {
+                summary.push_str(&format!(
+                    "; {}'s model no longer has {}, so what it set there was taken off",
+                    repaired.instance,
+                    repaired.lost_parameters.join(", ")
                 ));
             }
         }
@@ -240,6 +272,20 @@ where
          instance interface, or run Update all instances.",
         changes.join(", and ")
     )
+}
+
+/// Whether `part` has to be brought up to date before it can run: a cell
+/// whose pins are no longer `master_ports`, or a compact model that changed.
+pub fn part_is_stale(part: &Component, master_ports: &[PortSpec]) -> bool {
+    let Some(binding) = &part.library_cell else {
+        return false;
+    };
+    if binding.is_generated_veriloga() {
+        validate_generated_veriloga_binding(binding).is_err()
+            && matches!(model_update(part), Some(Ok(_)))
+    } else {
+        interface_is_stale(binding, master_ports)
+    }
 }
 
 /// The one stale-interface rule, in netlist generation's spelling: a

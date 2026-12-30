@@ -387,6 +387,10 @@ pub struct NetlistGenerator<'a> {
     /// by kind: each kind is stated as one error once the instances are
     /// written, however many placements it counts.
     unmodelled: BTreeMap<rspice_design::schematic::component::ModelRequirement, Vec<DrawnPart>>,
+    /// The first placement of each compact model that this version has
+    /// otherwise, with why it does not run: stated as one error for each
+    /// model, as the ones without a model are.
+    older_models: BTreeMap<String, (DrawnPart, String)>,
     /// Which master each occurrence was emitted against.
     emission_map: EmissionMap,
     /// Each emitted master's net geometry, published by the definition pass.
@@ -427,6 +431,7 @@ impl<'a> NetlistGenerator<'a> {
             masters: None,
             defects: Vec::new(),
             unmodelled: BTreeMap::new(),
+            older_models: BTreeMap::new(),
             emission_map: EmissionMap::default(),
             master_geometry: Vec::new(),
             placed_masters: Vec::new(),
@@ -544,6 +549,7 @@ impl<'a> NetlistGenerator<'a> {
         self.errors.clear();
         self.defects.clear();
         self.unmodelled.clear();
+        self.older_models.clear();
         self.emission_map = EmissionMap::default();
         self.master_geometry.clear();
         self.masters = None;

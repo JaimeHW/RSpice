@@ -1,7 +1,10 @@
 //! Specific changes to the persisted identities carried by placed instances.
 
+use std::collections::BTreeMap;
+
 use super::super::component_type::ComponentType;
 use super::super::functional_catalog::placement_value;
+use super::super::generated_veriloga_catalog::take_current_models;
 use super::super::{
     component::{Component, LibraryCellInstance},
     identity::DocumentRepair,
@@ -131,17 +134,15 @@ impl Schematic {
         }
     }
 
-    /// How many generated Verilog-A placements no longer match the compiled
-    /// catalog. They stay in the document untouched.
-    pub fn unresolved_generated_binding_count(&self) -> usize {
-        use super::super::generated_veriloga_catalog::validate_generated_veriloga_binding;
-        self.document
-            .components
-            .iter()
-            .filter_map(|component| component.library_cell.as_ref())
-            .filter(|binding| binding.generated_veriloga.is_some())
-            .filter(|binding| validate_generated_veriloga_binding(binding).is_err())
-            .count()
+    /// Give every part placed with a compact model of another version of
+    /// RSpice this version's, where that has all the part uses. Returns the
+    /// names of the parts that took one, by model.
+    pub fn take_current_models(&mut self) -> BTreeMap<String, Vec<String>> {
+        let taken = take_current_models(&mut self.document);
+        if !taken.is_empty() {
+            self.invalidate_topology();
+        }
+        taken
     }
 }
 

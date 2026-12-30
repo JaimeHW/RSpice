@@ -17,7 +17,8 @@ use crate::state::{CellViewRef, LibraryManager, SheetMembership, ViewType};
 use rspice_design::library::metadata::metadata_ports;
 use rspice_design::resolved_symbol::ResolvedSymbolSource;
 use rspice_design::schematic::document::SchematicDocument;
-use rspice_design::schematic::interface_repair::{RepairedInterface, interface_is_stale, rebind};
+use rspice_design::schematic::generated_veriloga_catalog::generated_veriloga_ports;
+use rspice_design::schematic::interface_repair::{RepairedInterface, part_is_stale, rebind};
 use rspice_design::schematic::kept_nets::NetChange;
 use rspice_design::schematic::moved_pins::MovedPins;
 use rspice_design::schematic::owned::SheetRoom;
@@ -54,8 +55,7 @@ impl SchematicState {
             .components
             .iter()
             .find(|component| component.id == component_id)
-            .and_then(|component| component.library_cell.as_ref())
-            .is_some_and(|binding| interface_is_stale(binding, &master_ports))
+            .is_some_and(|component| part_is_stale(component, &master_ports))
     }
 
     /// Every placed instance whose master's interface moved on since it was
@@ -187,7 +187,7 @@ fn stale_instances<'a, S: AsRef<SchematicDocument>>(
         .filter_map(move |component| {
             let binding = component.library_cell.as_ref()?;
             let ports = master_interface(binding, libraries, masters)?;
-            interface_is_stale(binding, &ports).then_some((component, ports))
+            part_is_stale(component, &ports).then_some((component, ports))
         })
 }
 
@@ -221,6 +221,10 @@ fn master_interface<S: AsRef<SchematicDocument>>(
     libraries: &LibraryManager,
     masters: &HashMap<String, S>,
 ) -> Option<Vec<PortSpec>> {
+    // The master of a compact model is the model this version of RSpice has.
+    if let Some(model) = &binding.generated_veriloga {
+        return generated_veriloga_ports(&model.model_name);
+    }
     master_interface_of(
         &CellViewRef::new(&binding.library, &binding.cell, &binding.view),
         libraries,

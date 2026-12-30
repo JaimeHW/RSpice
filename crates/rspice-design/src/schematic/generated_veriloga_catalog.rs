@@ -2,7 +2,7 @@
 //!
 //! The compiled engine registry is the only catalog authority. Projects keep
 //! a frozen identity/signature so a generator or source update cannot silently
-//! reinterpret old terminals or parameters.
+//! reinterpret old terminals or parameters: `model_update` says what changed.
 
 pub use rspice_core_devices::device::veriloga_builtins::GeneratedVerilogAModelDescriptor;
 use rspice_core_devices::device::veriloga_builtins::{
@@ -10,7 +10,8 @@ use rspice_core_devices::device::veriloga_builtins::{
     NatureTolerances, generated_veriloga_model_descriptor, generated_veriloga_model_descriptors,
 };
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::LazyLock;
 
 use super::{
     component::{GeneratedVerilogAInstance, LibraryCellInstance},
@@ -18,9 +19,13 @@ use super::{
 };
 
 mod device_glyph;
+mod model_update;
 mod models;
 
 pub use device_glyph::{DeviceGlyph, GlyphName, compact_model_glyph};
+pub use model_update::{
+    ModelUpdate, model_update, older_model_refusals, take_current_models, taken_line,
+};
 pub use models::{
     BUILTIN_VERILOGA_MODELS, BuiltinVerilogAClass, BuiltinVerilogAModel, builtin_veriloga_model,
 };
@@ -49,14 +54,7 @@ pub fn generated_veriloga_library_binding(
     }
     validate_generated_veriloga_descriptor(descriptor)?;
 
-    let ports = descriptor
-        .terminals
-        .iter()
-        .map(|terminal| PortSpec {
-            name: terminal.name.to_owned(),
-            direction: terminal_direction(terminal.direction),
-        })
-        .collect::<Vec<_>>();
+    let ports = ports_of(descriptor);
     let mut binding =
         LibraryCellInstance::new("rspice", descriptor.model_name, "veriloga-generated");
     binding.module_name = Some(descriptor.model_name.to_owned());
@@ -80,6 +78,20 @@ pub fn generated_veriloga_library_binding(
         descriptor_signature: generated_veriloga_descriptor_signature(descriptor),
     });
     Ok(binding)
+}
+
+/// The pins of this version's model `name`; None when it has no such model.
+pub fn generated_veriloga_ports(name: &str) -> Option<Vec<PortSpec>> {
+    generated_veriloga_model_descriptor(name).map(ports_of)
+}
+
+fn ports_of(descriptor: &GeneratedVerilogAModelDescriptor) -> Vec<PortSpec> {
+    (descriptor.terminals.iter())
+        .map(|terminal| PortSpec {
+            name: terminal.name.to_owned(),
+            direction: terminal_direction(terminal.direction),
+        })
+        .collect()
 }
 
 fn validate_generated_veriloga_descriptor(
@@ -225,6 +237,18 @@ fn validate_generated_veriloga_descriptor(
     Ok(())
 }
 
+/// This version's binding of the model `name`, made once for each model.
+fn current_binding(name: &str) -> Option<&'static Result<LibraryCellInstance, String>> {
+    static CURRENT: LazyLock<HashMap<&str, Result<LibraryCellInstance, String>>> =
+        LazyLock::new(|| {
+            (generated_veriloga_devices().iter())
+                .map(|model| (model.model_name, generated_veriloga_library_binding(model)))
+                .collect()
+        });
+    CURRENT.get(generated_veriloga_model_descriptor(name)?.model_name)
+}
+
+/// The model `binding` places, when it is this version's in every respect.
 pub fn validate_generated_veriloga_binding(
     binding: &LibraryCellInstance,
 ) -> Result<&'static GeneratedVerilogAModelDescriptor, String> {
@@ -232,25 +256,14 @@ pub fn validate_generated_veriloga_binding(
         .generated_veriloga
         .as_ref()
         .ok_or_else(|| "binding is not a build-time generated Verilog-A device".to_owned())?;
-    let descriptor =
-        generated_veriloga_model_descriptor(&contract.model_name).ok_or_else(|| {
-            format!(
-                "generated Verilog-A model '{}' is unavailable in this build",
-                contract.model_name
-            )
-        })?;
-    let expected = generated_veriloga_library_binding(descriptor)?;
-    let expected_contract = expected
-        .generated_veriloga
+    let descriptor = generated_veriloga_model_descriptor(&contract.model_name)
+        .ok_or_else(|| model_update::gone(&contract.model_name))?;
+    let expected = current_binding(&contract.model_name)
+        .expect("a model with a descriptor has a binding")
         .as_ref()
-        .expect("generated catalog builder always installs its contract");
-    if contract != expected_contract {
-        return Err(format!(
-            "generated Verilog-A device '{}' has a stale or modified executable contract",
-            contract.stable_id
-        ));
-    }
-    if !binding.library.eq_ignore_ascii_case(&expected.library)
+        .map_err(Clone::clone)?;
+    if binding.generated_veriloga != expected.generated_veriloga
+        || !binding.library.eq_ignore_ascii_case(&expected.library)
         || !binding.cell.eq_ignore_ascii_case(&expected.cell)
         || !binding.view.eq_ignore_ascii_case(&expected.view)
         || binding.source_path.is_some()
@@ -263,8 +276,9 @@ pub fn validate_generated_veriloga_binding(
         || binding.interface_bound != expected.interface_bound
     {
         return Err(format!(
-            "generated Verilog-A device '{}' has modified binding metadata",
-            contract.stable_id
+            "The part was placed with the {} model of another version of RSpice. Select it and \
+             run Update instance interface.",
+            model_update::shown(&contract.model_name)
         ));
     }
     Ok(descriptor)

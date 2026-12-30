@@ -2,6 +2,7 @@
 
 use crate::results::*;
 use crate::{ProjectExecutionContext, ProjectLibraries, ProjectWorkspace};
+use rspice_design::schematic::generated_veriloga_catalog::{older_model_refusals, taken_line};
 use rspice_design::{
     configuration_set::ConfigurationSet,
     library::ViewType,
@@ -16,7 +17,7 @@ use rspice_vocabulary::product::{
     AnalysisInstanceId, DerivedAnalysisIdentity, ObjectRevision, RunId, SimulationPlanId,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug)]
@@ -1706,17 +1707,19 @@ pub(crate) fn finish_decoding(
         };
         schematic.stand_flags_off_wires(|one, other| sheet(one) == sheet(other));
     }
-    let unresolved_generated_bindings: usize = project
-        .workspace
-        .schematic_buffers
-        .values()
-        .map(|schematic| schematic.unresolved_generated_binding_count())
-        .sum();
-    if unresolved_generated_bindings > 0 {
-        load_repairs.push(format!(
-            "Preserved {unresolved_generated_bindings} generated Verilog-A binding(s) as unresolved because their persisted identity was not an exact catalog match."
-        ));
+    // A compact model that changed since the project was saved is taken where
+    // it has all a part uses. Other parts keep the one they were placed with,
+    // which no run takes, until they are updated by hand.
+    let mut taken = BTreeMap::<String, Vec<String>>::new();
+    let mut kept = BTreeSet::new();
+    for schematic in project.workspace.schematic_buffers.values_mut() {
+        for (model, parts) in schematic.take_current_models() {
+            taken.entry(model).or_default().extend(parts);
+        }
+        kept.extend(older_model_refusals(schematic.document()).into_values());
     }
+    load_repairs.extend((taken.iter_mut()).map(|(model, parts)| taken_line(model, parts)));
+    load_repairs.extend(kept);
     if let Some(context) = &mut project.execution_context {
         let lost = context.prepare_after_restore().map_err(|error| {
             ProjectIoError::InvalidData(format!("execution context restore failed: {error}"))
