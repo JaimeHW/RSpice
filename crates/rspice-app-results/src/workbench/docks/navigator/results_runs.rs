@@ -8,6 +8,7 @@
 //! resume also offers them to another project.
 
 use egui::Ui;
+use rspice_ui_kit::widgets::MENU_FIELD_GAP;
 
 use crate::io::file_exchange::{self, FileKind};
 use crate::product::DatasetId;
@@ -224,10 +225,6 @@ fn item(ui: &mut Ui, label: &str, refusal: Option<&str>) -> bool {
     }
 }
 
-/// The room above and under a field on a menu. A menu's rows stand without
-/// any, and two fields would touch.
-pub(super) const MENU_FIELD_GAP: f32 = 3.0;
-
 /// A one-line field on the menu that commits on Enter, its draft kept while
 /// the menu stays open.
 fn committed_field(
@@ -273,33 +270,7 @@ pub(super) fn refusable_menu_field(
 ) -> egui::Response {
     let refused_id = id.with("refused");
     let refused = ui.ctx().data(|data| data.get_temp::<String>(refused_id));
-    let t = crate::ui::tokens::Tokens::get(ui.ctx());
-    let response = ui
-        .scope(|ui| {
-            if refused.is_some() {
-                let stroke = egui::Stroke::new(1.0, t.color.err);
-                let widgets = &mut ui.visuals_mut().widgets;
-                widgets.inactive.bg_stroke = stroke;
-                widgets.hovered.bg_stroke = stroke;
-                widgets.active.bg_stroke = stroke;
-                ui.visuals_mut().selection.stroke = stroke;
-            }
-            field(ui)
-        })
-        .inner;
-    if let Some(reason) = &refused {
-        ui.add(
-            egui::Label::new(
-                egui::RichText::new(reason)
-                    .font(theme::sans(
-                        crate::ui::tokens::FS_0,
-                        theme::FontWeight::Regular,
-                    ))
-                    .color(t.color.err),
-            )
-            .wrap(),
-        );
-    }
+    let response = rspice_ui_kit::widgets::menu_field(ui, refused.as_deref(), field);
     if response.changed() {
         ui.ctx().data_mut(|data| data.remove::<String>(refused_id));
     }
