@@ -289,6 +289,16 @@ impl Walk<'_> {
 
         for component in &drawing.document().components {
             let part = self.circuit.parts.len();
+            // They were found net by net, and a voltage across a part has its
+            // sign from the order of the pins.
+            if let Some(met) = at_pin.get_mut(&component.id) {
+                let pins = component.named_terminal_positions(None);
+                met.sort_by_key(|(met, _)| {
+                    let mut pins = pins.iter();
+                    pins.position(|(pin, _)| pin.eq_ignore_ascii_case(met))
+                        .unwrap_or(usize::MAX)
+                });
+            }
             self.circuit.parts.push(Part {
                 name: format!("{}{}", place.prefix, component.name),
                 value: component_value_label(component).trim().to_owned(),

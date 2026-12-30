@@ -297,17 +297,15 @@ fn an_operating_point_is_a_table_of_parts_with_the_solved_values() {
             .position(|column| column.name == name)
             .unwrap_or_else(|| panic!("a column {name}: {:?}", table.columns))
     };
-    // 5 V over two resistors of 10 k: 2.5 V over each, and 250 uA and
-    // 1.25 mW from the supply.
+    // 5 V over two resistors of 10 k: 2.5 V over each, and 250 uA out of the
+    // supply's plus pin, which SPICE counts as negative.
     let value = |part: &str, name: &str| -> Option<f64> {
         let mut rows = rows.iter();
         let row = rows
             .find(|row| row.part == part)
             .unwrap_or_else(|| panic!("{part} is in the table"));
         match &row.cells[column(name)] {
-            Cell::Number(value) | Cell::WithUnit(value, _) | Cell::Sorted(_, value) => {
-                Some(value.abs())
-            }
+            Cell::Number(value) | Cell::WithUnit(value, _) | Cell::Sorted(_, value) => Some(*value),
             Cell::Text(_) | Cell::None(()) => None,
         }
     };
@@ -316,7 +314,20 @@ fn an_operating_point_is_a_table_of_parts_with_the_solved_values() {
         assert!((shown - volts).abs() < 1e-6, "{part}: {shown} V");
     }
     let shown = value("VCC", "Current").expect("a current");
-    assert!((shown - 250e-6).abs() < 1e-9, "{shown} A");
+    assert!((shown + 250e-6).abs() < 1e-9, "{shown} A");
+    // Each part's nets are in the order that its line of the netlist has.
+    let netlist = text(&built.packed, "Netlist").expect("the netlist");
+    for row in rows {
+        let line = netlist
+            .lines()
+            .find(|line| line.split_whitespace().next() == Some(row.part.as_str()))
+            .unwrap_or_else(|| panic!("{} is in {netlist}", row.part));
+        let nets: Vec<&str> = line.split_whitespace().skip(1).take(2).collect();
+        let Cell::Text(shown) = &row.cells[column("Connected to")] else {
+            panic!("{} is connected", row.part);
+        };
+        assert_eq!(*shown, nets.join(", "), "{line}");
+    }
     let written = &figure.on_circuit.notes;
     assert!(
         written.iter().any(|note| note.text.contains("2.5")),
