@@ -125,17 +125,25 @@ fn a_folder_this_machine_lacks_is_marked_missing() {
         .preferences
         .set_folders(KEY, vec![std::env::temp_dir(), gone])
         .expect("full paths");
-    frame(&ctx, &mut state, Vec::new());
-    let output = ctx.run_headless(egui::RawInput::default(), |ctx| {
-        egui::CentralPanel::default()
-            .show(ctx, |ui| section(ui, &mut preferences_dialogs(&mut state)));
+    // The folders are looked for on threads of their own.
+    let missing = (0..500).find_map(|_| {
+        let output = ctx.run_headless(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default()
+                .show(ctx, |ui| section(ui, &mut preferences_dialogs(&mut state)));
+        });
+        let missing = output
+            .shapes
+            .iter()
+            .filter(|clipped| {
+                matches!(&clipped.shape, egui::Shape::Text(text) if text.galley.text() == "missing")
+            })
+            .count();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        (missing > 0).then_some(missing)
     });
-    let missing = output
-        .shapes
-        .iter()
-        .filter(|clipped| {
-            matches!(&clipped.shape, egui::Shape::Text(text) if text.galley.text() == "missing")
-        })
-        .count();
-    assert_eq!(missing, 1, "only the folder that is not there is marked");
+    assert_eq!(
+        missing,
+        Some(1),
+        "only the folder that is not there is marked"
+    );
 }

@@ -13,12 +13,12 @@ use std::path::{Path, PathBuf};
 use rspice_core::abort_signal::AbortSignal;
 use rspice_core::netlist::{IncludeProcessor, NetlistParseOptions, ParseWithAbortError};
 
-/// One persisted entry, resolved against the project and checked.
+/// One persisted entry, resolved against the project.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IncludeSearchEntry {
     authored: PathBuf,
     resolved: PathBuf,
-    exists: bool,
+    placed: bool,
 }
 
 impl IncludeSearchEntry {
@@ -32,9 +32,16 @@ impl IncludeSearchEntry {
         &self.resolved
     }
 
-    /// Whether that directory is present on this host.
-    pub const fn exists(&self) -> bool {
-        self.exists
+    /// Whether the entry names one directory of this host, there or not. A
+    /// relative one does so only beside a saved project.
+    pub const fn is_placed(&self) -> bool {
+        self.placed
+    }
+
+    /// Whether that directory is present on this host. The disk is asked, and
+    /// a share out of reach can take long to answer.
+    pub fn exists(&self) -> bool {
+        self.placed && directory_exists(&self.resolved)
     }
 }
 
@@ -75,11 +82,10 @@ impl IncludeSearchChain {
                         Some(root) if !entry.is_absolute() => root.join(entry),
                         _ => entry.clone(),
                     };
-                    let exists = placed && directory_exists(&resolved);
                     IncludeSearchEntry {
                         authored: entry.clone(),
                         resolved,
-                        exists,
+                        placed,
                     }
                 })
                 .collect(),
@@ -112,7 +118,7 @@ impl IncludeSearchChain {
             chain.entries.push(IncludeSearchEntry {
                 authored: folder.clone(),
                 resolved: folder.clone(),
-                exists: directory_exists(folder),
+                placed: true,
             });
         }
         chain
@@ -230,7 +236,7 @@ mod tests {
 
         assert_eq!(chain.entries()[0].resolved(), Path::new("models"));
         assert!(
-            !chain.entries()[0].exists(),
+            !chain.entries()[0].is_placed(),
             "an unsaved project must not resolve a relative entry against the process directory"
         );
     }

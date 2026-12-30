@@ -28,6 +28,9 @@ use crate::workbench::documents::netlist_document::NetlistDocumentState;
 use crate::workbench::documents::source_editing::{self, SourceEditingParts, SourceEditingState};
 use crate::workbench::state::{WorkbenchSession, Workspace};
 use crate::workbench::{MessageCatalog, MessageId};
+use rspice_app_workbench::workbench::framework::folder_presence::{
+    FolderPresence, folder_presence,
+};
 
 /// The gap between the add row's field and its buttons, and between a
 /// folder row's state and its actions.
@@ -270,7 +273,7 @@ enum FolderAction {
 /// of two files of the same relative name a deck gets is decided here. Every
 /// row states whether its directory is present, in place, because a chain
 /// entry that silently does not exist is the failure this list exists to make
-/// visible.
+/// visible. The directories are looked for off the window's thread.
 fn include_search_paths(
     ui: &mut Ui,
     code: &mut SourceEditingState,
@@ -292,13 +295,26 @@ fn include_search_paths(
         .include_search_selected
         .filter(|index| *index < authored.len());
     let mut action = None;
+    let placed = chain
+        .entries()
+        .iter()
+        .filter(|entry| entry.is_placed())
+        .map(|entry| entry.resolved().to_path_buf())
+        .collect::<Vec<_>>();
+    let mut presence = folder_presence(
+        ui.ctx(),
+        egui::Id::new("netlist.include-folders.presence"),
+        &placed,
+    )
+    .into_iter();
     // The rows run edge to edge; their words keep the dialog's inset.
     for (index, entry) in chain.entries().iter().enumerate() {
+        let presence = entry.is_placed().then(|| presence.next()).flatten();
         let Some(pressed) = include_folder_row(
             ui,
             index,
             authored.len(),
-            entry,
+            (entry, presence.unwrap_or(FolderPresence::NotFound)),
             selected == Some(index),
             messages,
         ) else {
@@ -354,13 +370,16 @@ fn include_search_paths(
 }
 
 /// One folder of the chain, flush to the dialog's edges: its place and its
-/// path, whether it is missing, and, while the row is hovered or selected,
+/// path, whether it is missing or still looked for, and, while the row is hovered or selected,
 /// the three things that act on it alone.
 fn include_folder_row(
     ui: &mut Ui,
     index: usize,
     count: usize,
-    entry: &rspice_simulation::netlist_preparation::IncludeSearchEntry,
+    (entry, presence): (
+        &rspice_simulation::netlist_preparation::IncludeSearchEntry,
+        FolderPresence,
+    ),
     selected: bool,
     messages: MessageCatalog,
 ) -> Option<FolderAction> {
@@ -437,25 +456,34 @@ fn include_folder_row(
         }
         // A path that resolves is every path's normal state, so only one
         // that does not is marked and named.
-        let missing = rspice_simulation::netlist_preparation::IncludeSearchChain::states_presence()
-            && !entry.exists();
-        if missing {
+        let state = match presence {
+            _ if !rspice_simulation::netlist_preparation::IncludeSearchChain::states_presence() => {
+                None
+            }
+            FolderPresence::Found => None,
+            FolderPresence::Checking => Some(MessageId::NetlistIncludeSearchPathChecking),
+            FolderPresence::NotFound => Some(MessageId::NetlistIncludeSearchPathMissing),
+        };
+        if let Some(state) = state {
             let state = ui.painter().text(
                 egui::pos2(right, rect.center().y),
                 egui::Align2::RIGHT_CENTER,
-                messages.text(MessageId::NetlistIncludeSearchPathMissing),
+                messages.text(state),
                 font.clone(),
                 t.color.text_dim,
             );
-            right = state.left() - PROBLEM_MARK_ADVANCE;
-            paint_problem_mark(
-                ui.painter(),
-                egui::Rect::from_min_size(
-                    egui::pos2(right, rect.center().y - PROBLEM_MARK_SIDE * 0.5),
-                    egui::Vec2::splat(PROBLEM_MARK_SIDE),
-                ),
-                Problem::Warning,
-            );
+            right = state.left();
+            if presence == FolderPresence::NotFound {
+                right -= PROBLEM_MARK_ADVANCE;
+                paint_problem_mark(
+                    ui.painter(),
+                    egui::Rect::from_min_size(
+                        egui::pos2(right, rect.center().y - PROBLEM_MARK_SIDE * 0.5),
+                        egui::Vec2::splat(PROBLEM_MARK_SIDE),
+                    ),
+                    Problem::Warning,
+                );
+            }
             right -= CONTROL_GAP;
         }
         let left = rect.left() + DIALOG_BODY_INSET;

@@ -27,24 +27,16 @@ fn a_project_places_its_relative_entries_against_its_own_folder() {
 
 #[test]
 fn relative_entries_resolve_against_the_project_data_root() {
-    let root = crate::fixture_root::canonical_temp_dir().join(format!(
-        "rspice-include-chain-relative-{}",
-        std::process::id()
-    ));
-    let models = root.join("models");
-    std::fs::create_dir_all(&models).expect("create chain fixture");
-
+    let root = crate::fixture_root::canonical_temp_dir();
     let chain = IncludeSearchChain::resolve(
-        &[PathBuf::from("models"), PathBuf::from("absent")],
+        &[PathBuf::from("models"), root.join("absolute")],
         Some(root.as_path()),
     );
 
     assert_eq!(chain.entries().len(), 2);
-    assert_eq!(chain.entries()[0].resolved(), models.as_path());
-    assert!(chain.entries()[0].exists());
-    assert_eq!(chain.entries()[1].resolved(), root.join("absent"));
-    assert!(!chain.entries()[1].exists());
-    std::fs::remove_dir_all(&root).ok();
+    assert_eq!(chain.entries()[0].resolved(), root.join("models"));
+    assert_eq!(chain.entries()[1].resolved(), root.join("absolute"));
+    assert!(chain.entries().iter().all(|entry| entry.is_placed()));
 }
 
 /// The choice of engine entry point lives here and nowhere else, so it is

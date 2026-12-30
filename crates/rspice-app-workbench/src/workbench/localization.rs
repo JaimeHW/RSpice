@@ -301,6 +301,7 @@ define_messages! {
     NetlistIncludeSearchPathMoveUp => "Move up",
     NetlistIncludeSearchPathMoveDown => "Move down",
     NetlistIncludeSearchPathMissing => "missing",
+    NetlistIncludeSearchPathChecking => "checking",
     NetlistIncludeSearchPathHint => "Folder, absolute or relative to the project folder",
     NetlistIncludeSearchPathField => "Include folder to add",
     NetlistIncludeSearchPathUnsaved => "Save the project before adding a relative include folder.",

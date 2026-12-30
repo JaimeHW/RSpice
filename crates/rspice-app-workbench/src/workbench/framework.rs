@@ -4,6 +4,7 @@
 pub mod command_registry;
 pub mod dialogs;
 pub mod feature;
+pub mod folder_presence;
 pub mod host;
 pub mod ports;
 pub mod requests;

@@ -14,6 +14,9 @@ use crate::ui::widgets::{
     Button, PROBLEM_MARK_ADVANCE, PROBLEM_MARK_SIDE, Problem, paint_problem_mark,
 };
 use crate::workbench::FolderListPreference;
+use rspice_app_workbench::workbench::framework::folder_presence::{
+    FolderPresence, folder_presence,
+};
 
 use super::super::preferences_shell::{searchable_row, section_heading, value_column};
 use super::PreferencesDialogs;
@@ -107,7 +110,7 @@ fn folder_list(ui: &mut Ui, folders: &[PathBuf]) -> Option<Edit> {
         .flatten()
         .filter(|index| *index < folders.len());
     if !folders.is_empty() {
-        let present = presence(ui, folders);
+        let presence = folder_presence(ui.ctx(), selection_id().with("presence"), folders);
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             let width = ui.available_width();
@@ -116,7 +119,7 @@ fn folder_list(ui: &mut Ui, folders: &[PathBuf]) -> Option<Edit> {
                 let row = Row {
                     index,
                     folder,
-                    present: present[index],
+                    presence: presence[index],
                     selected: selected == Some(index),
                 };
                 if folder_row(ui, &row, width) {
@@ -190,37 +193,17 @@ fn folder_list(ui: &mut Ui, folders: &[PathBuf]) -> Option<Edit> {
     edit
 }
 
-/// Whether each folder is one this machine has, looked at no more than once
-/// a second. The page is drawn every frame, and a folder on a share that is
-/// out of reach can take seconds to answer.
-fn presence(ui: &Ui, folders: &[PathBuf]) -> Vec<bool> {
-    type Looked = (Vec<PathBuf>, f64, Vec<bool>);
-    let id = selection_id().with("presence");
-    let now = ui.input(|input| input.time);
-    if let Some((looked_at, when, present)) = ui.data(|data| data.get_temp::<Looked>(id))
-        && looked_at == folders
-        && now - when < 1.0
-    {
-        return present;
-    }
-    let present = folders
-        .iter()
-        .map(|folder| folder.is_absolute() && folder.is_dir())
-        .collect::<Vec<_>>();
-    ui.data_mut(|data| data.insert_temp::<Looked>(id, (folders.to_vec(), now, present.clone())));
-    present
-}
-
 /// What one row of the list shows.
 struct Row<'a> {
     index: usize,
     folder: &'a std::path::Path,
-    present: bool,
+    presence: FolderPresence,
     selected: bool,
 }
 
 /// One folder: its place in the search order and its path, marked when it
-/// is not a folder this machine has. Returns whether it was clicked.
+/// is not a folder this machine has, and named while it is looked for.
+/// Returns whether it was clicked.
 fn folder_row(ui: &mut Ui, row: &Row<'_>, width: f32) -> bool {
     let t = Tokens::get(ui.ctx());
     let label = format!("{}. {}", row.index + 1, row.folder.display());
@@ -247,31 +230,38 @@ fn folder_row(ui: &mut Ui, row: &Row<'_>, width: f32) -> bool {
         // Present is every folder's normal state, so only an absent one is
         // marked and named.
         let mut state_width = 0.0;
-        if !row.present {
+        let state = match row.presence {
+            FolderPresence::Found => None,
+            FolderPresence::Checking => Some("checking"),
+            FolderPresence::NotFound => Some("missing"),
+        };
+        if let Some(state) = state {
             let font = theme::sans(tokens::FS_0, FontWeight::Regular);
             state_width = ui
                 .painter()
                 .text(
                     egui::pos2(rect.right() - inset, rect.center().y),
                     egui::Align2::RIGHT_CENTER,
-                    "missing",
+                    state,
                     font,
                     t.color.text_dim,
                 )
-                .width();
+                .width()
+                + inset;
+        }
+        if row.presence == FolderPresence::NotFound {
             paint_problem_mark(
                 ui.painter(),
                 egui::Rect::from_center_size(
                     egui::pos2(
-                        rect.right() - inset - state_width - PROBLEM_MARK_ADVANCE
-                            + PROBLEM_MARK_SIDE * 0.5,
+                        rect.right() - state_width - PROBLEM_MARK_ADVANCE + PROBLEM_MARK_SIDE * 0.5,
                         rect.center().y,
                     ),
                     egui::Vec2::splat(PROBLEM_MARK_SIDE),
                 ),
                 Problem::Warning,
             );
-            state_width += PROBLEM_MARK_ADVANCE + inset;
+            state_width += PROBLEM_MARK_ADVANCE;
         }
         // A path too long for the row ends in an ellipsis; the whole of it
         // is the row's tooltip.
