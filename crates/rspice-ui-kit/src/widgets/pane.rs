@@ -115,14 +115,28 @@ pub const PANE_INSET: f32 = 10.0;
 /// (right-aligned sub-layouts land on the padded edge, not the pane border),
 /// hairline rule underneath.
 pub fn pane_header(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
-    pane_header_inset(ui, PANE_INSET, add_contents);
+    header_strip(ui, PANE_INSET, pane_header_height(ui.ctx()), add_contents);
 }
 
-/// [`pane_header`] with `inset` side padding, for panes laid edge to edge in
-/// a dialog, whose contents stand on the dialog's own left edge.
-pub fn pane_header_inset(ui: &mut Ui, inset: f32, add_contents: impl FnOnce(&mut Ui)) {
+/// How tall [`dialog_pane_header`] is: its controls, and [`DIALOG_PANE_AIR`]
+/// over and under them.
+pub fn dialog_pane_header_height(ctx: &egui::Context) -> f32 {
+    DIALOG_PANE_AIR.mul_add(2.0, Tokens::get(ctx).metrics.ctl_h)
+}
+
+/// The air over and under the controls at the head of a dialog's pane.
+const DIALOG_PANE_AIR: f32 = 8.0;
+
+/// [`pane_header`] for panes laid edge to edge in a dialog: its contents
+/// stand on the dialog's own left edge, `inset` in, and clear of the table
+/// under them.
+pub fn dialog_pane_header(ui: &mut Ui, inset: f32, add_contents: impl FnOnce(&mut Ui)) {
+    let height = dialog_pane_header_height(ui.ctx());
+    header_strip(ui, inset, height, add_contents);
+}
+
+fn header_strip(ui: &mut Ui, inset: f32, height: f32, add_contents: impl FnOnce(&mut Ui)) {
     let t = Tokens::get(ui.ctx());
-    let height = pane_header_height(ui.ctx());
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     let mut header_ui = ui.new_child(
         UiBuilder::new()

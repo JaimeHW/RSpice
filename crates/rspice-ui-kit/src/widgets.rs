@@ -143,8 +143,9 @@ pub use page_bar::{
     bar_menu, compact_page_bar_height, focus_page_bar_filter, page_bar_height, page_bar_kind,
 };
 pub use pane::{
-    PANE_FOOTER_H, PANE_HEADER_H, PANE_INSET, PANE_RAIL_W, PaneSide, pane_footer,
-    pane_footer_inset, pane_header, pane_header_height, pane_header_inset, two_pane,
+    PANE_FOOTER_H, PANE_HEADER_H, PANE_INSET, PANE_RAIL_W, PaneSide, dialog_pane_header,
+    dialog_pane_header_height, pane_footer, pane_footer_inset, pane_header, pane_header_height,
+    two_pane,
 };
 pub use pointer_note::{PointerNoteTone, PointerRefusal, paint_pointer_note, pointer_note_font};
 pub use searchable_select::{SelectGroup, searchable_select};

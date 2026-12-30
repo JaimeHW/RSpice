@@ -33,8 +33,8 @@ use rspice_ui_kit::tokens;
 use rspice_ui_kit::widgets::table::{Cell, Column, DataTable, LineHeights, fitted_standard_width};
 use rspice_ui_kit::widgets::{
     Button, CheckState, DIALOG_BODY_INSET, Dialog, DialogChoice, DialogHintTone, DialogSize,
-    DialogTransactionTone, PAGE_BAR_GAP, dialog_band, mono_input_with_unit, pane_header_height,
-    pane_header_inset, search_field, select, select_width,
+    DialogTransactionTone, PAGE_BAR_GAP, dialog_band, dialog_pane_header,
+    dialog_pane_header_height, mono_input_with_unit, search_field, select, select_width,
 };
 use std::sync::Arc;
 #[cfg(not(target_arch = "wasm32"))]
@@ -1675,7 +1675,7 @@ fn result_import_panes(ui: &mut egui::Ui, draft: &mut ResultImportDialogState, d
     let pane_least = lines
         .row
         .mul_add(RESULT_IMPORT_LEAST_PREVIEW_ROWS, lines.head)
-        + pane_header_height(ui.ctx());
+        + dialog_pane_header_height(ui.ctx());
     let across = ui.available_width() >= RESULT_IMPORT_ACROSS;
     let least = if across { pane_least } else { 2.0 * pane_least };
     let room = Dialog::body_fill_floor(ui).map_or(least, |floor| {
@@ -1703,7 +1703,7 @@ fn result_import_panes(ui: &mut egui::Ui, draft: &mut ResultImportDialogState, d
     let rule = egui::Stroke::new(1.0, t.color.border);
     if across {
         // Between the tables alone: their strips read as one line.
-        let tables = rect.top() + pane_header_height(ui.ctx())..=rect.bottom();
+        let tables = rect.top() + dialog_pane_header_height(ui.ctx())..=rect.bottom();
         ui.painter().vline(signals.right() - 0.5, tables, rule);
     } else {
         ui.painter()
@@ -1715,7 +1715,7 @@ fn result_import_panes(ui: &mut egui::Ui, draft: &mut ResultImportDialogState, d
 /// that narrows them by name. The box at their head ticks or clears those
 /// the field leaves.
 fn result_import_signals(ui: &mut egui::Ui, draft: &mut ResultImportDialogState) {
-    pane_header_inset(ui, DIALOG_BODY_INSET, |ui| {
+    dialog_pane_header(ui, DIALOG_BODY_INSET, |ui| {
         let width = ui.available_width();
         search_field(
             ui,
@@ -1888,7 +1888,7 @@ fn result_import_preview(ui: &mut egui::Ui, draft: &ResultImportDialogState, dig
             grouped_count(selected)
         ));
     }
-    pane_header_inset(ui, DIALOG_BODY_INSET, |ui| {
+    dialog_pane_header(ui, DIALOG_BODY_INSET, |ui| {
         ui.add(egui::Label::new(result_import_caption(ui, &shown)).truncate());
     });
     let table = DataTable::new("rspice.result-import.preview", &columns, rows)
