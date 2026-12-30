@@ -374,6 +374,27 @@ fn a_block_used_twice_is_one_sheet_with_two_copies() {
     keep(&built, "blocks");
 }
 
+/// The project file cannot leave out a drawing, so the author hears of one
+/// that is not on the page.
+#[test]
+fn a_drawing_that_the_circuit_does_not_use_is_named() {
+    let mut reference = crate::workbench::examples::hierarchy_reference::build();
+    let state_of_file = |state: &AppState| {
+        let contents = contents(state);
+        let outline = contents.outline(&contents.choices());
+        entry(&outline, "Project file").state.clone()
+    };
+    assert_eq!(state_of_file(&reference.state), EntryState::Ready);
+    let schematic = &mut reference.state.model.schematic;
+    let filter = &reference.user_filter;
+    schematic.remove_master_placements(&filter.library, &filter.cell, None);
+    reference.state.sync_active_schematic_to_workspace();
+    assert_eq!(
+        state_of_file(&reference.state),
+        EntryState::Warning("Also holds filter, which the circuit does not use".to_owned())
+    );
+}
+
 const STEPS: usize = 200;
 
 /// Two hundred steps are two hundred curves, each with its name and its own

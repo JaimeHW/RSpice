@@ -1,7 +1,7 @@
 //! Turns the open project into a published page.
 //!
 //! The page itself, its format and the program that shows it are
-//! `rspice-publication` and `rspice-viewer`. This crate reads the project the
+//! `rspice-publication`. This crate reads the project the
 //! way the application's own windows read it and writes that format: the
 //! sheets as the canvas and the printer draw them, each result as its result
 //! window shows it, the texts the circuit is made of, and a project file with
@@ -78,6 +78,15 @@ fn most_of_it(largest: &Option<(String, u64)>) -> String {
     largest.as_ref().map_or_else(String::new, |(name, bytes)| {
         format!(" {name} is {} of it.", megabytes(*bytes))
     })
+}
+
+/// "a, b and c".
+pub(crate) fn joined(words: &[String]) -> String {
+    match words {
+        [] => String::new(),
+        [only] => only.clone(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    }
 }
 
 /// The paragraphs of a note: an empty line starts one.

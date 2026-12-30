@@ -178,8 +178,7 @@ impl Picture {
         }
     }
 
-    /// The lines scaled to one frame: across all of them, and up and down
-    /// each strip's own, as a strip is.
+    /// The lines, scaled to one frame.
     pub fn draw(self) -> Vec<PictureLine> {
         let all = || self.lines.iter().flat_map(|line| &line.1);
         let Some(frame) = Frame::around(all()) else {

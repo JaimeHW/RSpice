@@ -14,6 +14,7 @@ use rspice_simulation_contract::plan_model::AnalysisInstance;
 use rspice_simulation_contract::small_signal_sweep::VariableSweep;
 use rspice_simulation_contract::spice_value::parse_spice_value_checked;
 
+use crate::joined;
 use crate::results::listed::Listed;
 
 /// The digits of a setting: every digit someone types.
@@ -727,15 +728,6 @@ fn values_in(list: &str) -> impl Iterator<Item = &str> {
     })
     .map(str::trim)
     .filter(|value| !value.is_empty())
-}
-
-/// "a, b and c".
-fn joined(words: &[String]) -> String {
-    match words {
-        [] => String::new(),
-        [only] => only.clone(),
-        [first @ .., last] => format!("{} and {last}", first.join(", ")),
-    }
 }
 
 #[cfg(test)]

@@ -1,11 +1,14 @@
 //! The open project, read for its page.
 
+use std::collections::HashSet;
+
 use rspice_app_runs::simulation::controller::prepared_run::DesignDeckRequest;
 use rspice_app_services::workbench::lifecycle::project_lifecycle::{self, LifecycleSource};
 use rspice_app_state::state::{ProjectDescriptor, SimulationRun};
 use rspice_app_state::workbench::app_state::model::Model;
 use rspice_app_workbench::workbench::framework::ports::ResultsPort;
 use rspice_design::schematic::component_display::SchematicParameterLabelVisibility;
+use rspice_design_model::cell_view::CellViewRef;
 use rspice_project::ProjectFile;
 use rspice_project::publication::PageChoices;
 use rspice_results_ui::sheet_view::OpenSheets;
@@ -20,7 +23,7 @@ use crate::outline::{
 use crate::results::listed::{Listed, list};
 use crate::results::{Progress, values};
 use crate::texts::{Origin, Text, Texts, gather};
-use crate::{BuildError, paragraphs};
+use crate::{BuildError, joined, paragraphs};
 
 pub(crate) const SCHEMATIC: &str = "schematic";
 pub(crate) const NOTES: &str = "notes";
@@ -299,10 +302,17 @@ impl Contents {
     }
 
     fn project(&self, choices: &PageChoices) -> Entry {
-        // The file is the circuit, so it cannot leave out a drawing.
-        let state = match self.has_drawing && !choices.ticked.contains(SCHEMATIC) {
-            true => EntryState::LeftOut("It holds the schematic, which is not ticked".to_owned()),
-            false => EntryState::Ready,
+        // The file is the project, so it cannot leave out a drawing.
+        let unused = self.unused_drawings();
+        let state = if self.has_drawing && !choices.ticked.contains(SCHEMATIC) {
+            EntryState::LeftOut("It holds the schematic, which is not ticked".to_owned())
+        } else if unused.is_empty() {
+            EntryState::Ready
+        } else {
+            EntryState::Warning(format!(
+                "Also holds {}, which the circuit does not use",
+                joined(&unused)
+            ))
         };
         Entry {
             id: PROJECT.to_owned(),
@@ -313,6 +323,25 @@ impl Contents {
             is_new: false,
             parts: Vec::new(),
         }
+    }
+
+    /// The drawings of the project that no sheet of the page shows, by name.
+    fn unused_drawings(&self) -> Vec<String> {
+        let shown: HashSet<String> = (self.circuit.masters.iter())
+            .map(|master| master.reference.key().to_ascii_lowercase())
+            .collect();
+        let drawings = self.file.workspace.schematic_buffers.iter();
+        let mut unused: Vec<String> = drawings
+            .filter(|(key, drawing)| {
+                !shown.contains(&key.to_ascii_lowercase()) && !drawing::is_empty(drawing.document())
+            })
+            .map(|(key, _)| match CellViewRef::from_key(key) {
+                Some(reference) => reference.cell,
+                None => key.clone(),
+            })
+            .collect();
+        unused.sort_unstable();
+        unused
     }
 
     /// The results on the page, each with its views on it.
