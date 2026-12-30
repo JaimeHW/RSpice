@@ -124,6 +124,7 @@ fn draw_and_tessellate(state: &mut ResultsTestHost, sheet: fn(&mut Ui, &mut Resu
 /// compute and format from the samples themselves, so a degenerate run has
 /// to survive being read as well as being drawn.
 fn arm_cursors(state: &mut ResultsTestHost) {
+    vouch_for_runs(state);
     if !state.results.results.session.cursor_tool.is_armed() {
         state.results.results.session.toggle_cursor_tool();
     }

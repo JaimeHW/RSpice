@@ -521,6 +521,7 @@ impl ResultsState {
         });
         self.retained_evidence_validity
             .retain(|analysis, _| live(*analysis));
+        self.evidence_checks.retain(live);
         self.dataset_digests
             .retain(|dataset, _| retained.contains(dataset));
         self.noise_spectrum_shapes

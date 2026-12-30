@@ -12,7 +12,10 @@ use rspice_results_ui::operational::{
     RunAgainControl, StatusWording,
 };
 
-use super::{AnalysisPresentationKey, ResultViewer, ResultsParts, ResultsReads, ResultsState};
+use super::{
+    AnalysisPresentationKey, EvidenceReading, ResultViewer, ResultsParts, ResultsReads,
+    ResultsState,
+};
 use crate::state::{
     AnalysisResult, AnalysisResultSourceDomain, AnalysisType, RunChanges, SimulationRun,
     SimulationRunLifecycle,
@@ -443,6 +446,52 @@ pub(crate) fn stopped_short_detail(analysis: &AnalysisResult) -> Option<String> 
     (!left_out.is_empty()).then(|| left_out.to_owned())
 }
 
+/// What the check of the shown analysis's saved results makes of its sheet:
+/// nothing while they are sound. A damaged analysis is never drawn, and costs
+/// its own sheets only: the wave stack leaves its strips and curves out of
+/// another analysis's sheet. With no analysis chosen, the first one that is
+/// not sound speaks for the run.
+fn evidence_status(
+    state: ResultsReads<'_>,
+    run: &SimulationRun,
+) -> Option<ResultOperationalStatus> {
+    let shown = state
+        .model
+        .simulation
+        .view
+        .active_analysis_idx
+        .and_then(|index| run.analyses.get(index));
+    let asked = match shown {
+        Some(analysis) => std::slice::from_ref(analysis),
+        None => &run.analyses[..],
+    };
+    let mut checking = false;
+    for analysis in asked {
+        let key = AnalysisPresentationKey::new(run.dataset_id, analysis);
+        match super::evidence_reading(state, key) {
+            EvidenceReading::Sound => {}
+            EvidenceReading::BeingChecked => checking = true,
+            EvidenceReading::Damaged(cause) => {
+                return Some(ResultOperationalStatus {
+                    detail: Some(format!(
+                        "{} failed its check when it was read, so none of its values are shown: {cause}.",
+                        analysis.label
+                    )),
+                    ..ResultOperationalStatus::canonical(ResultOperationalState::Corrupted, true)
+                });
+            }
+        }
+    }
+    checking.then(|| ResultOperationalStatus {
+        wording: Some(StatusWording {
+            label: "Checking results".to_owned(),
+            category: ResultOperationalCategory::Loading,
+            message: "The saved samples are being read before they are shown.",
+        }),
+        ..ResultOperationalStatus::canonical(ResultOperationalState::Loading, true)
+    })
+}
+
 pub(crate) fn classify_viewer(
     state: &mut ResultsParts<'_>,
     viewer: ResultViewer,
@@ -461,24 +510,11 @@ pub(crate) fn classify_viewer(
         return ResultOperationalStatus::canonical(ResultOperationalState::NoDataset, true);
     };
 
-    let (run_has_data, analysis_keys) = {
-        let run = &state.model.simulation.retained.runs[run_index];
-        (
-            !run.analyses.is_empty(),
-            run.analyses
-                .iter()
-                .map(|analysis| AnalysisPresentationKey::new(run.dataset_id, analysis))
-                .collect::<Vec<_>>(),
-        )
-    };
-    if analysis_keys
-        .into_iter()
-        .any(|key| !super::retained_evidence_is_valid(state.results_reads(), key))
-    {
-        return ResultOperationalStatus::canonical(ResultOperationalState::Corrupted, true);
-    }
-
     let run = &state.model.simulation.retained.runs[run_index];
+    let run_has_data = !run.analyses.is_empty();
+    if let Some(status) = evidence_status(state.results_reads(), run) {
+        return status;
+    }
 
     if let Some(condition) = state.results.operational_condition.clone()
         && condition.data_version == state.model.simulation.view.data_version
@@ -913,6 +949,89 @@ mod tests {
         assert_eq!(run_state_words(run), "Failed");
         assert_eq!(mark.status.label(), "Failed");
         assert_eq!(mark.status.category(), ResultOperationalCategory::Error);
+    }
+
+    /// A run's transient that is sound is drawn whatever its AC analysis is:
+    /// a damaged analysis costs its own sheets, which say which one it is and
+    /// what its check found, and draws nothing on the others.
+    #[test]
+    fn a_damaged_analysis_costs_its_own_sheets_only() {
+        let mut state = ResultsTestHost::default();
+        state.platform.project_lifecycle.authority.open_session();
+        let run = state.model.simulation.start_run();
+        let trace = |y: Vec<f64>| RetainedTrace::new("V(out)", vec![0.0, 1.0], y, "#00aaff");
+        run.add_analysis(
+            AnalysisResult::new(1, AnalysisType::Transient, "TRAN")
+                .with_waveforms(vec![trace(vec![0.0, 1.0])]),
+        );
+        run.add_analysis(
+            AnalysisResult::new(2, AnalysisType::Transient, "TRAN 2")
+                .with_waveforms(vec![trace(vec![0.0, f64::NAN])]),
+        );
+        run.mark_running().expect("the run starts");
+        run.finish_lifecycle(SimulationRunLifecycle::Completed)
+            .expect("the run ends");
+        let strips = |state: &mut ResultsTestHost| {
+            let t = crate::ui::tokens::Tokens::default();
+            let parts = state.results_parts();
+            crate::workbench::documents::result_document::waves::cached_models(
+                &parts.model.simulation,
+                parts.results,
+                Default::default(),
+                &t,
+            )
+            .iter()
+            .map(|model| model.analysis_index)
+            .collect::<Vec<_>>()
+        };
+
+        state.model.simulation.view.active_analysis_idx = Some(0);
+        let sound = classify_viewer(&mut state.results_parts(), ResultViewer::Waves);
+        assert_eq!(sound.state, ResultOperationalState::Complete);
+        assert_eq!(strips(&mut state), [0], "the damaged one draws no strip");
+
+        state.model.simulation.view.active_analysis_idx = Some(1);
+        let damaged = classify_viewer(&mut state.results_parts(), ResultViewer::Waves);
+        assert_eq!(damaged.state, ResultOperationalState::Corrupted);
+        assert!(damaged.blocks_visuals);
+        let why = damaged.detail.expect("the card says what the check found");
+        assert!(why.starts_with("TRAN 2 failed its check"), "{why}");
+        assert!(why.contains("V(out)"), "{why}");
+    }
+
+    /// A result too large to check within a frame reads as being checked, on
+    /// the sheet the reader left it on, until its check ends; and one found
+    /// sound stays drawn while a change of the run history has it checked
+    /// again.
+    #[test]
+    fn a_result_being_checked_is_not_a_damaged_one() {
+        let mut state = ResultsTestHost::default();
+        state.platform.project_lifecycle.authority.open_session();
+        let run = state.model.simulation.start_run();
+        let x: Vec<f64> = (0..1_100_000).map(|n| n as f64).collect();
+        run.add_analysis(
+            AnalysisResult::new(1, AnalysisType::Transient, "TRAN")
+                .with_waveforms(vec![RetainedTrace::new("V(out)", x.clone(), x, "#00aaff")]),
+        );
+        run.mark_running().expect("the run starts");
+        run.finish_lifecycle(SimulationRunLifecycle::Completed)
+            .expect("the run ends");
+        state.model.simulation.view.active_analysis_idx = Some(0);
+
+        let checking = classify_viewer(&mut state.results_parts(), ResultViewer::Waves);
+        assert_eq!(checking.state, ResultOperationalState::Loading);
+        assert_eq!(checking.label(), "Checking results");
+        assert!(checking.blocks_visuals, "nothing is known of it yet");
+
+        while state.results.results.validating_off_frame() {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let sound = classify_viewer(&mut state.results_parts(), ResultViewer::Waves);
+        assert_eq!(sound.state, ResultOperationalState::Complete);
+
+        state.model.simulation.retained.runs[0].label = "Renamed".to_owned();
+        let again = classify_viewer(&mut state.results_parts(), ResultViewer::Waves);
+        assert_eq!(again.state, ResultOperationalState::Complete);
     }
 
     /// A stopped run whose waveforms end before the last point it solved says

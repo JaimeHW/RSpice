@@ -7,7 +7,8 @@
 //! thread, is validated where it is asked. A gesture that reads what is shown, an export or a
 //! copy, waits for the verdicts it needs ([`EvidenceChecks::wait_here`]).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -24,6 +25,17 @@ const FRAME_VALIDATION: usize = if cfg!(target_arch = "wasm32") {
 
 type Verdict = Result<(), Arc<str>>;
 
+/// What the check of an analysis's saved results says of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum EvidenceReading {
+    /// It passed, or passed before and is only being looked over again.
+    Sound,
+    /// Its samples are being read; nothing is known of it yet.
+    BeingChecked,
+    /// It failed, for this reason.
+    Damaged(Arc<str>),
+}
+
 /// The validations under way away from the frame, each of an analysis as the retained runs
 /// stood when it started.
 #[derive(Default)]
@@ -33,6 +45,11 @@ pub(crate) struct EvidenceChecks {
     waker: RefCell<Option<egui::Context>>,
     /// How many gestures under way wait for their verdicts ([`Self::wait_here`]).
     waits: Arc<AtomicUsize>,
+    /// The analyses a check found sound. A change of the run history checks a large one again;
+    /// it stays drawn meanwhile.
+    sound: RefCell<HashSet<AnalysisPresentationKey>>,
+    /// Moves as a check of any analysis ends.
+    ended: Cell<u64>,
 }
 
 /// While held, verdicts are waited for where they are asked.
@@ -55,6 +72,65 @@ impl EvidenceChecks {
     /// a frame can afford it, else away from the frame, the verdict reading as still being read
     /// ([`rspice_results::waveform::is_pending_read`]) until it is in.
     pub(super) fn verdict(
+        &self,
+        simulation: &SimulationState,
+        key: AnalysisPresentationKey,
+        analysis: &AnalysisResult,
+    ) -> Verdict {
+        let verdict = self.taken(simulation, key, analysis);
+        self.note(key, &verdict);
+        verdict
+    }
+
+    /// Remember what a check found of the analysis `key` names.
+    pub(super) fn note(&self, key: AnalysisPresentationKey, verdict: &Verdict) {
+        match verdict {
+            Ok(()) => {
+                self.sound.borrow_mut().insert(key);
+            }
+            Err(cause) if rspice_results::waveform::is_pending_read(cause) => return,
+            Err(_) => {
+                self.sound.borrow_mut().remove(&key);
+            }
+        }
+        self.ended.set(self.ended.get().wrapping_add(1));
+    }
+
+    /// What `verdict`, the memo's on the analysis `key` names, says of it.
+    pub(super) fn reading(
+        &self,
+        key: AnalysisPresentationKey,
+        verdict: Verdict,
+    ) -> EvidenceReading {
+        match verdict {
+            Ok(()) => EvidenceReading::Sound,
+            Err(cause) if rspice_results::waveform::is_pending_read(&cause) => {
+                if self.sound.borrow().contains(&key) {
+                    EvidenceReading::Sound
+                } else {
+                    EvidenceReading::BeingChecked
+                }
+            }
+            Err(cause) => EvidenceReading::Damaged(cause),
+        }
+    }
+
+    /// Moves as a check of any analysis ends.
+    pub(super) fn ended(&self) -> u64 {
+        self.ended.get()
+    }
+
+    /// Whether the verdict of a validation away from the frame is still to be taken.
+    pub(super) fn under_way(&self) -> bool {
+        !self.running.borrow().is_empty()
+    }
+
+    /// Forget the analyses `live` says are no longer kept.
+    pub(super) fn retain(&mut self, live: impl Fn(AnalysisPresentationKey) -> bool) {
+        self.sound.get_mut().retain(|analysis| live(*analysis));
+    }
+
+    fn taken(
         &self,
         simulation: &SimulationState,
         key: AnalysisPresentationKey,
@@ -139,9 +215,14 @@ impl EvidenceChecks {
 }
 
 impl Clone for EvidenceChecks {
-    /// A copy validates what it needs itself.
+    /// A copy knows what was found sound, and takes the validations under way itself, waiting
+    /// for them while a gesture does.
     fn clone(&self) -> Self {
-        Self::default()
+        Self {
+            waits: Arc::clone(&self.waits),
+            sound: self.sound.clone(),
+            ..Self::default()
+        }
     }
 }
 

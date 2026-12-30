@@ -16,7 +16,7 @@ use super::results::{ResultAnalysis, analysis_label, analysis_names};
 use crate::product::DatasetId;
 use crate::state::{AnalysisResult, RunHistoryRevision, SimulationRun};
 use crate::workbench::documents::result_document::{
-    AnalysisPresentationKey, ResultsParts, retained_evidence_is_valid,
+    AnalysisPresentationKey, EvidenceReading, ResultsParts, evidence_reading,
 };
 
 /// What the browser reads of the retained runs once, until they change.
@@ -111,25 +111,24 @@ pub(super) fn families_sound(
     }
     // Each is asked, so that all those to be looked over away from the frame
     // are under way at once.
-    let sound = runs
-        .iter()
-        .zip(&folds.runs)
-        .flat_map(|(run, folds)| {
-            folds
-                .families
-                .iter()
-                .flat_map(|family| family.members.iter().flatten())
-                .map(|&analysis| {
-                    AnalysisPresentationKey::new(run.dataset_id, &run.analyses[analysis])
-                })
-        })
-        .fold(true, |sound, analysis| {
-            sound & retained_evidence_is_valid(state.results_reads(), analysis)
-        });
-    if sound {
+    let (mut damaged, mut checking) = (false, false);
+    for analysis in runs.iter().zip(&folds.runs).flat_map(|(run, folds)| {
+        folds
+            .families
+            .iter()
+            .flat_map(|family| family.members.iter().flatten())
+            .map(|&analysis| AnalysisPresentationKey::new(run.dataset_id, &run.analyses[analysis]))
+    }) {
+        match evidence_reading(state.results_reads(), analysis) {
+            EvidenceReading::Sound => {}
+            EvidenceReading::BeingChecked => checking = true,
+            EvidenceReading::Damaged(_) => damaged = true,
+        }
+    }
+    if !damaged && !checking {
         ctx.data_mut(|data| data.insert_temp(id, revision));
     }
-    sound
+    !damaged
 }
 
 /// An analysis the browser reads this frame.

@@ -1,5 +1,7 @@
 //! Retained-history invalidation and source selection for waveform projections.
 use super::{ComplexNumberDisplay, ResultsState, SimulationState, StripModel, Tokens};
+use crate::product::DatasetId;
+use crate::workbench::documents::result_document::{EvidenceReading, evidence_reading_over};
 use rspice_results::result_presentation::SourceWaveformPresentationKey;
 use rspice_results_ui::derived::DerivedSeries;
 use rspice_results_ui::waves::ProjectionOptions;
@@ -66,6 +68,7 @@ fn built_models(
 ) -> Arc<Vec<StripModel>> {
     results.synchronize_wave_caches(simulation);
     results.reconcile_expression_projection(simulation);
+    withhold_unsound(simulation, results);
     let failed = |analysis: super::AnalysisPresentationKey, text: &str| {
         results
             .analysis_expr_cache
@@ -141,7 +144,9 @@ fn built_models(
                     visibility: &rspice_results_ui::session::VisibilityOverrides| {
             // Whether each analysis is complete, from the memo of its
             // evidence: the validator reads every column of the run.
-            let display_runs = simulation.display_runs();
+            let runs = sound_runs(simulation, &results.withheld.analyses);
+            let display_runs: Vec<&crate::state::SimulationRun> =
+                runs.iter().map(AsRef::as_ref).collect();
             let validity = &results.retained_evidence_validity;
             let checks = &results.evidence_checks;
             let mut built = rspice_results_ui::waves::build_models(
@@ -239,6 +244,76 @@ fn built_models(
             },
         },
     )
+}
+
+/// The analyses of the runs the stack draws whose saved results it may not
+/// draw: those that failed their check, and those still being checked that
+/// were never found sound.
+#[derive(Debug, Clone, Default)]
+pub(in crate::workbench::documents::result_document) struct Withheld {
+    analyses: Vec<super::AnalysisPresentationKey>,
+    /// What they were worked out from: the retained runs, the checks that had
+    /// ended and the runs drawn.
+    from: Option<(crate::state::RunHistoryRevision, u64, Vec<DatasetId>)>,
+}
+
+/// Bring [`Withheld`] in step with the checks, and have the strips built anew
+/// when it changed. Asked once per change, and on each frame a check runs.
+fn withhold_unsound(simulation: &SimulationState, results: &mut ResultsState) {
+    let runs = simulation.display_runs();
+    let from = |results: &ResultsState| {
+        Some((
+            simulation.retained.runs.revision(),
+            results.evidence_checks.ended(),
+            runs.iter().map(|run| run.dataset_id).collect(),
+        ))
+    };
+    if results.withheld.from == from(results) && !results.evidence_checks.under_way() {
+        return;
+    }
+    let analyses: Vec<_> = runs
+        .iter()
+        .flat_map(|run| {
+            run.analyses
+                .iter()
+                .map(|analysis| super::AnalysisPresentationKey::new(run.dataset_id, analysis))
+        })
+        .filter(|key| evidence_reading_over(results, simulation, *key) != EvidenceReading::Sound)
+        .collect();
+    if results.withheld.analyses != analyses {
+        results.models.invalidate();
+    }
+    let from = from(results);
+    results.withheld = Withheld { analyses, from };
+}
+
+/// The runs the stack draws, each analysis named by `withheld` without its
+/// waveforms, as one that failed keeps none: its strip, its curve among its
+/// family's and its curves over another run are left out.
+fn sound_runs<'a>(
+    simulation: &'a SimulationState,
+    withheld: &[super::AnalysisPresentationKey],
+) -> Vec<std::borrow::Cow<'a, crate::state::SimulationRun>> {
+    simulation
+        .display_runs()
+        .into_iter()
+        .map(|run| {
+            let named = |analysis: &crate::state::AnalysisResult| {
+                withheld.contains(&super::AnalysisPresentationKey::new(
+                    run.dataset_id,
+                    analysis,
+                ))
+            };
+            if !run.analyses.iter().any(named) {
+                return std::borrow::Cow::Borrowed(run);
+            }
+            let mut sound = run.clone();
+            for analysis in sound.analyses.iter_mut().filter(|analysis| named(analysis)) {
+                analysis.waveforms.clear();
+            }
+            std::borrow::Cow::Owned(sound)
+        })
+        .collect()
 }
 
 /// The `digital()` expressions of every strip, with their visibility.

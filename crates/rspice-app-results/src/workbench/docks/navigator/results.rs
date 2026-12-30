@@ -15,7 +15,7 @@ use crate::workbench::documents::result_document::browser_plot::{
 };
 use crate::workbench::documents::result_document::operational_state::RunMark;
 use crate::workbench::documents::result_document::{
-    AnalysisPresentationKey, ResultsParts, ResultsReads, retained_evidence_is_valid,
+    AnalysisPresentationKey, ResultsParts, ResultsReads, analysis_is_damaged,
 };
 use crate::workbench::framework::requests::{ExportResultQuantities, FocusNavigatorSearch};
 use crate::workbench::results::commands::ResultsCommand;
@@ -182,7 +182,7 @@ pub(in crate::workbench) fn results(
     let analysis_integrity = read_analyses(state, &read)
         .map(|(run, analysis, _)| {
             let key = AnalysisPresentationKey::new(run.dataset_id, analysis);
-            let valid = retained_evidence_is_valid(state.results_reads(), key);
+            let valid = !analysis_is_damaged(state.results_reads(), key);
             (key, valid)
         })
         .collect::<std::collections::HashMap<_, _>>();
@@ -224,7 +224,7 @@ pub(in crate::workbench) fn results(
                 analysis_integrity
                     .get(&key)
                     .copied()
-                    .unwrap_or_else(|| retained_evidence_is_valid(state.results_reads(), key))
+                    .unwrap_or_else(|| !analysis_is_damaged(state.results_reads(), key))
             };
             let analyses = read
                 .analyses
@@ -1527,7 +1527,7 @@ pub(crate) fn shown_run_reads_as(state: ResultsReads<'_>) -> Option<ResultOperat
             state,
             run,
             |analysis| {
-                retained_evidence_is_valid(
+                !analysis_is_damaged(
                     state,
                     AnalysisPresentationKey::new(run.dataset_id, analysis),
                 )

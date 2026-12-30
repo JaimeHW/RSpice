@@ -137,6 +137,7 @@ fn historical_saved_outputs_recover_known_units_and_keep_unknown_axes_separate()
             },
         });
     }
+    vouch_for_runs(&mut state);
     let (labels, _) = draw(&mut state);
     assert_eq!(
         panes(&mut state),

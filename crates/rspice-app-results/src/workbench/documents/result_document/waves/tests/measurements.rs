@@ -225,6 +225,7 @@ fn measurement_readout_identifies_each_sweep_branch() {
 fn measurement_readout_skips_a_gap_and_says_why_when_nothing_is_defined() {
     let readings = |y: Vec<f64>| {
         let mut state = transient(vec![0.0, 1.0, 2.0, 3.0, 4.0], y);
+        vouch_for_runs(&mut state);
         let models = cached_models(
             &state.model.simulation,
             &mut state.results.results,

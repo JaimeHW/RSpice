@@ -71,6 +71,7 @@ fn swept(source: &str, unit: Option<&str>) -> ResultsTestHost {
 }
 
 fn model_axis(state: &mut ResultsTestHost) -> (String, String) {
+    vouch_for_runs(state);
     let presentation = state.model.preferences.result_presentation_policy();
     let models = cached_models(
         &state.model.simulation,

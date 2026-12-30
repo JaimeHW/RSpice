@@ -69,6 +69,7 @@ pub(crate) struct ResultSheetCsv {
 // The application retains the Events source-order cache; viewer selections
 // belong to the lower-owned session.
 pub(crate) use events::EventOrderCache;
+pub(crate) use evidence_checks::EvidenceReading;
 pub(crate) use eye::folded_signal as folded_eye_signal;
 pub(crate) use network_matrix::exact_values as network_matrix_exact_values;
 pub(crate) use noise_contrib::{
@@ -1693,7 +1694,44 @@ pub(crate) fn retained_evidence_is_valid_over(
     model: &Model,
     analysis: AnalysisPresentationKey,
 ) -> bool {
-    retained_evidence_verdict_over(results, model, analysis).is_ok()
+    evidence_reading_over(results, &model.simulation, analysis) == EvidenceReading::Sound
+}
+
+/// What the check of `analysis`'s saved results says of it: sound, being
+/// checked, or damaged and why. One that was found sound before stays sound
+/// while a change of the run history has it checked again.
+pub(crate) fn evidence_reading(
+    state: ResultsReads<'_>,
+    analysis: AnalysisPresentationKey,
+) -> EvidenceReading {
+    evidence_reading_over(state.results, &state.model.simulation, analysis)
+}
+
+/// Whether the check of `analysis`'s saved results failed; one still being
+/// checked has not.
+pub(crate) fn analysis_is_damaged(
+    state: ResultsReads<'_>,
+    analysis: AnalysisPresentationKey,
+) -> bool {
+    matches!(
+        evidence_reading(state, analysis),
+        EvidenceReading::Damaged(_)
+    )
+}
+
+fn evidence_reading_over(
+    results: &ResultsState,
+    simulation: &crate::state::SimulationState,
+    analysis: AnalysisPresentationKey,
+) -> EvidenceReading {
+    let checks = &results.evidence_checks;
+    let verdict = retained_evidence_verdict_in(
+        &results.retained_evidence_validity,
+        checks,
+        simulation,
+        analysis,
+    );
+    checks.reading(analysis, verdict)
 }
 
 /// The validator's verdict on `analysis`, with its reason, from the
@@ -1724,15 +1762,10 @@ fn remembered_incomplete_reason(
     if !analysis.success {
         return failed_run_caution(analysis);
     }
-    // A stored trace still being read has not failed.
-    retained_evidence_verdict_in(
-        validity,
-        checks,
-        simulation,
-        AnalysisPresentationKey::new(dataset_id, analysis),
-    )
-    .is_err_and(|cause| !rspice_results::waveform::is_pending_read(&cause))
-    .then_some("the saved results failed validation")
+    let key = AnalysisPresentationKey::new(dataset_id, analysis);
+    let verdict = retained_evidence_verdict_in(validity, checks, simulation, key);
+    matches!(checks.reading(key, verdict), EvidenceReading::Damaged(_))
+        .then_some("the saved results failed validation")
 }
 
 /// The validator's verdict on `analysis`, with its reason, from `validity`,
@@ -1788,6 +1821,7 @@ impl ResultsState {
         let source = simulation.retained.runs.revision();
         self.session.signal_indices.adopt(&source, analysis, index);
         if let Some(verdict) = verdict {
+            self.evidence_checks.note(analysis, &verdict);
             self.retained_evidence_validity
                 .insert(simulation, &source, analysis, verdict);
         }
@@ -1942,26 +1976,17 @@ pub fn active_histogram_display(
     hist::active_histogram_display(state)
 }
 
-/// Why one analysis' retained evidence is invalid, when it is.
-///
-/// The verdict comes from the memo, so a sound dataset costs a map lookup; the
-/// validator's own reason is produced only on the rare frame there is one to
-/// state. Readers that show the reason go through here rather than calling the
-/// validator and discarding the answer on every good frame.
+/// Why one analysis' retained evidence is invalid, when it is: the reason
+/// its check gave, from the memo. One still being checked has no reason yet.
 pub(crate) fn analysis_evidence_failure(
     state: ResultsReads<'_>,
     dataset_id: DatasetId,
     analysis: &AnalysisResult,
-) -> Option<String> {
-    if analysis_evidence_is_valid(state, dataset_id, analysis) {
-        return None;
+) -> Option<std::sync::Arc<str>> {
+    match evidence_reading(state, AnalysisPresentationKey::new(dataset_id, analysis)) {
+        EvidenceReading::Damaged(cause) => Some(cause),
+        EvidenceReading::Sound | EvidenceReading::BeingChecked => None,
     }
-    Some(
-        analysis
-            .validate_retained_evidence()
-            .err()
-            .unwrap_or_else(|| "the saved results failed validation".to_owned()),
-    )
 }
 
 impl ResultsState {
@@ -2118,6 +2143,8 @@ pub struct ResultsState {
     /// The verdicts of analyses held in memory too large for a frame, being
     /// taken away from it. Transient.
     evidence_checks: evidence_checks::EvidenceChecks,
+    /// The analyses the wave stack leaves out for what their check says.
+    withheld: waves::Withheld,
     /// Source-aware content digest per dataset; see
     /// [`retained_dataset_digest`].
     dataset_digests: RetainedMemo<DatasetId, crate::product::ContentDigest>,
@@ -3266,8 +3293,8 @@ fn memoized_incomplete_evidence_reason(
     if !analysis.success {
         return failed_run_caution(analysis);
     }
-    (!analysis_evidence_is_valid(state, dataset_id, analysis))
-        .then_some("the saved results failed validation")
+    analysis_evidence_failure(state, dataset_id, analysis)
+        .map(|_| "the saved results failed validation")
 }
 
 /// The same question for whichever analysis the active sheet is speaking for.
@@ -3278,6 +3305,9 @@ pub fn active_incomplete_evidence_reason(state: ResultsReads<'_>) -> Option<&'st
         // speaks for the run: one failed strip makes the sheet's evidence
         // incomplete even when the strip beside it converged.
         return run.analyses.iter().find_map(|analysis| {
+            if analysis_evidence_failure(state, run.dataset_id, analysis).is_some() {
+                return Some("an analysis of this run failed its check and is not drawn");
+            }
             memoized_incomplete_evidence_reason(state, run.dataset_id, analysis)
         });
     }
@@ -3390,6 +3420,16 @@ fn reconcile_active_viewer(state: &mut ResultsParts<'_>) {
     let Some(run) = state.model.simulation.active_run() else {
         return;
     };
+    // An analysis whose samples are still being checked fills no sheet yet, and keeps the
+    // reader's: what it can fill is known once the check ends.
+    if let Some(analysis) = state.model.simulation.active_analysis()
+        && evidence_reading(
+            state.results_reads(),
+            AnalysisPresentationKey::new(run.dataset_id, analysis),
+        ) == EvidenceReading::BeingChecked
+    {
+        return;
+    }
     // A run that has written nothing yet keeps the reader's sheet: its first results arrive
     // there, and until they do the sheet says what is coming.
     if run.analyses.is_empty()

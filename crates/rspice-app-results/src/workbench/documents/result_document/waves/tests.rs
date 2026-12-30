@@ -30,6 +30,25 @@ mod strip_chrome;
 mod strips;
 mod xy;
 
+/// Have the page take the retained runs as sound, as it takes one read from a
+/// file: the check of a run held in memory refuses samples the plots have to
+/// stand.
+fn vouch_for_runs(state: &mut ResultsTestHost) {
+    let simulation = &state.model.simulation;
+    let source = simulation.retained.runs.revision();
+    for run in simulation.retained.runs.iter() {
+        for analysis in &run.analyses {
+            let key = AnalysisPresentationKey::new(run.dataset_id, analysis);
+            state.results.results.retained_evidence_validity.insert(
+                simulation,
+                &source,
+                key,
+                Ok(()),
+            );
+        }
+    }
+}
+
 #[test]
 fn the_cursors_section_reads_nothing_until_a_cursor_stands_on_a_strip() {
     let mut state = ResultsTestHost::default();
