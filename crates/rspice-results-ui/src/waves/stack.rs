@@ -1019,12 +1019,48 @@ fn nothing_plotted(ui: &mut Ui, host: &impl StackHost) {
 }
 
 /// What stands in the place of a strip that has nothing of `model` to draw.
-fn nothing_to_draw(ui: &mut Ui, host: &impl StackHost, model: &StripModel) {
+fn nothing_to_draw(ui: &mut Ui, host: &mut impl StackHost, model: &StripModel) {
     if model.reading {
         well_hint(ui, SAMPLES_BEING_READ);
-    } else if !says_unread(ui, model) {
+    } else if !says_unread(ui, model) && !says_not_calculated(ui, host, model) {
         nothing_plotted(ui, host);
     }
+}
+
+/// The plot of `model`, which draws nothing, says why the first expression
+/// plotted on it has no curve. Whether it did.
+fn says_not_calculated(ui: &mut Ui, host: &mut impl StackHost, model: &StripModel) -> bool {
+    let analysis = model.analysis_key;
+    let listed = host.session().analysis_exprs.get(&analysis);
+    let shown = listed.into_iter().flatten().filter(|expr| expr.visible);
+    let texts: Vec<String> = shown.map(|expr| expr.text.clone()).collect();
+    if texts.is_empty() {
+        return false;
+    }
+    // It is calculated again once what it reads has changed.
+    host.resolve_expressions(model, &Tokens::get(ui.ctx()));
+    for text in &texts {
+        if host.expression_pending(analysis, text) {
+            well_hint(ui, &format!("Evaluating {}\u{2026}", elide(text, 40)));
+            return true;
+        }
+        let Some(reason) = host.expression_failure(analysis, text) else {
+            continue;
+        };
+        let title = format!("{} could not be calculated", elide(text, 40));
+        if ui.available_height() < UNREAD_REASON_HEIGHT {
+            well_hint(ui, &title);
+        } else {
+            rspice_ui_kit::panels::empty_state(
+                ui,
+                rspice_ui_kit::panels::WorkbenchIcon::Warning,
+                &title,
+                &format!("{}.", crate::chrome::instrument::capitalized(&reason)),
+            );
+        }
+        return true;
+    }
+    false
 }
 
 /// A complex expression is drawn as its magnitude, and says so.
@@ -1490,8 +1526,9 @@ pub fn log_x_refusal(model: &StripModel) -> Option<String> {
     (maximum <= 0.0).then(|| format!("{name} has no positive value"))
 }
 
-/// The least and greatest finite X the strip's visible traces hold; `None`
-/// when they hold none. Each axis the traces share is read once. A stored
+/// The least and greatest finite X the strip's visible traces and
+/// expressions hold; `None` when they hold none. Each axis they share is
+/// read once. A stored
 /// run's time axis ascends, so its ends bound it and only they are read, as
 /// are the ends of any axis its curves' shape finds monotone; any other axis
 /// is held in memory, or read off the frame by the reader service and taken
@@ -1536,6 +1573,19 @@ pub(crate) fn visible_x_bounds(
             _ => {}
         }
         if let Some(x) = derived.whole(x) {
+            x.iter().copied().for_each(&mut take);
+        }
+    }
+    for x in model.expression_axes() {
+        if !seen.insert(x.sharing_key()) {
+            continue;
+        }
+        if x.is_ascending_axis()
+            && let Some((first, last)) = x.ends()
+        {
+            take(first);
+            take(last);
+        } else if let Some(x) = derived.whole(x) {
             x.iter().copied().for_each(&mut take);
         }
     }

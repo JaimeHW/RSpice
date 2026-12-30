@@ -1213,6 +1213,16 @@ pub fn build_models_over<A: AsRef<AnalysisResult<RetainedTrace>>, R: AsRef<Simul
             dataset_ranks,
             dataset_plotted: dataset_rank,
             signal_columns: analysis.waveforms.len(),
+            own_axes: match sample_selection.and_then(SourceSampleSelection::family_render_plan) {
+                Some(plan) => {
+                    let groups = plan.groups().iter();
+                    groups.map(|group| group.x_values.clone().into()).collect()
+                }
+                None => {
+                    let own = analysis.waveforms.first();
+                    own.map(|held| held.x.clone()).into_iter().collect()
+                }
+            },
             complex_sources: strip_projection::complex_sources(analysis),
             x_range: None,
             x_bounds: None,

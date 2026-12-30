@@ -462,6 +462,9 @@ pub struct StripModel {
     /// some and none plotted waits for the Data browser, while one with none
     /// has nothing to plot.
     pub signal_columns: usize,
+    /// The X axis of the analysis' own samples, or that of each group of a
+    /// selection of them: what an expression is drawn over.
+    pub own_axes: Vec<SharedWaveformValues>,
     /// The analysis' complex signals, which a strip may show in any
     /// projection.
     pub complex_sources: Vec<ComplexSource>,
@@ -471,7 +474,7 @@ pub struct StripModel {
     /// The members of the family the strip hosts, named once as the strip is
     /// built; none for a strip of one analysis.
     pub family: Option<Arc<FamilyMembers>>,
-    /// The strip's shared X extent over its visible traces.
+    /// The strip's shared X extent over its visible traces and expressions.
     ///
     /// Resolved while the model is built rather than on demand: the axis,
     /// the overview lane, the viewport gestures and the fit control all ask
@@ -481,9 +484,9 @@ pub struct StripModel {
     /// the host's X-range resolution once the reader's visibility overrides have
     /// been applied — which traces are visible is not known until then.
     pub x_range: Option<(f64, f64)>,
-    /// The least and greatest finite X the visible traces hold, read once as
-    /// the model is built. Whether the X axis can be logarithmic is decided
-    /// from it on every frame.
+    /// The least and greatest finite X the visible traces and expressions
+    /// hold, read once as the model is built. Whether the X axis can be
+    /// logarithmic is decided from it on every frame.
     pub x_bounds: Option<(f64, f64)>,
     /// The span of time a running transient fills, from where its result starts to its stop
     /// time, while it runs. An unzoomed strip of it frames this span, so the trace grows across
@@ -1216,6 +1219,16 @@ impl StripModel {
             }
         }
         (panes, drawn)
+    }
+
+    /// The axes the expressions on the strip are drawn over: none when it
+    /// draws no expression.
+    pub(crate) fn expression_axes(&self) -> &[SharedWaveformValues] {
+        if self.expression_panes.iter().any(|held| held.visible) {
+            &self.own_axes
+        } else {
+            &[]
+        }
     }
 
     /// What a strip lists `index` by: its signal's name and the form drawn.

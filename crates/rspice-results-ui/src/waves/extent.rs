@@ -89,8 +89,8 @@ fn x_range(model: &StripModel, derived: &mut DerivedSeries) -> Option<(f64, f64)
     note_extent(0);
     let mut x0 = f64::INFINITY;
     let mut x1 = f64::NEG_INFINITY;
-    // An event lane is drawn over its column's grid, so a strip showing only
-    // lanes still has the extent of its run.
+    // An event lane is drawn over its column's grid, and an expression over
+    // the run's own, so a strip showing only those still has an extent.
     let mut take = |x: f64| {
         if x.is_finite() && !(model.x_scale == XScale::Log10 && x <= 0.0) {
             x0 = x0.min(x);
@@ -108,7 +108,8 @@ fn x_range(model: &StripModel, derived: &mut DerivedSeries) -> Option<(f64, f64)
                 .iter()
                 .filter(|lane| lane.visible)
                 .map(|lane| &lane.x),
-        );
+        )
+        .chain(model.expression_axes());
     for x in each_axis_once(axes) {
         // A stored run's time axis ascends, so its ends are its extent, read
         // without reading the axis; on a decade scale its least positive

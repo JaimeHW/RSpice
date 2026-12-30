@@ -95,7 +95,7 @@ fn step(
     whole_frame(ctx, &mut state.results_parts(), Vec::new())
 }
 
-fn texts(shapes: &[ClippedShape]) -> Vec<String> {
+pub(super) fn texts(shapes: &[ClippedShape]) -> Vec<String> {
     fn walk(shape: &egui::Shape, out: &mut Vec<String>) {
         match shape {
             egui::Shape::Text(text) => out.push(text.galley.text().to_owned()),
