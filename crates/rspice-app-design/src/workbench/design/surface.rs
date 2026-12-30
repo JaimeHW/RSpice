@@ -747,12 +747,10 @@ fn read_only_banner(
         {
             vec![(
                 "Copy to project library\u{2026}",
-                (!model
-                    .library_manager
-                    .libraries_sorted()
-                    .iter()
-                    .any(|library| !library.read_only))
-                .then_some("No writable destination library is available."),
+                model
+                    .own_writable_library()
+                    .is_none()
+                    .then_some("The project has no library of its own to copy into."),
             )]
         }
         _ => Vec::new(),
@@ -769,10 +767,8 @@ fn read_only_banner(
     match cause {
         // The project's copy-cell dialog opens once the surface has drawn.
         ReadOnlyCause::ReadOnlyLibrary | ReadOnlyCause::FileNotWritable => {
-            wb.outbox.push(DesignSurfaceRequest::CopyToEditableLibrary {
-                library: view.library,
-                cell: view.cell,
-            });
+            wb.outbox
+                .push(DesignSurfaceRequest::CopyToProjectLibrary(view));
         }
         ReadOnlyCause::ChangedOnDisk => {
             let Some((library, file)) = model.editable_cellview_file(&view) else {

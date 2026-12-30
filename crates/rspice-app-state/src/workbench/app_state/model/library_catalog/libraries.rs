@@ -8,6 +8,26 @@ use super::{LibraryRemoval, Model, WorkspacePruned};
 use crate::state::CellViewRef;
 
 impl Model {
+    /// The library of the project's own that what is copied into the project
+    /// goes to: the top cell's where it can be written, else the first that
+    /// can. A library attached from a folder is not the project's own.
+    pub fn own_writable_library(&self) -> Option<&str> {
+        let own = |library: &&crate::state::Library| {
+            !library.read_only && self.library_manager.reference(&library.name).is_none()
+        };
+        let root = &self.workspace.content.project.root_library;
+        self.library_manager
+            .get_library(root)
+            .filter(own)
+            .or_else(|| {
+                self.library_manager
+                    .libraries_sorted()
+                    .into_iter()
+                    .find(own)
+            })
+            .map(|library| library.name.as_str())
+    }
+
     /// Create one empty writable library as a project transaction.
     pub fn create_library(&mut self, name: &str) -> Result<(), String> {
         if let Some(conflict) = conflicting_library_name(&self.library_manager, name, None) {

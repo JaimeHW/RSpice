@@ -37,10 +37,10 @@ pub(in crate::workbench) fn answer_surface_request(
             .workbench
             .outbox
             .push(rspice_app_code::workbench::code::commands::SourceRequest::ShowInNetlist),
-        DesignSurfaceRequest::CopyToEditableLibrary { library, cell } => {
+        DesignSurfaceRequest::CopyToProjectLibrary(view) => {
             if let Err(error) = state
                 .project
-                .open_copy_cell_dialog(&state.model, &library, &cell)
+                .open_copy_to_project_dialog(&state.model, &view)
             {
                 state.prompt_warning(error);
             }

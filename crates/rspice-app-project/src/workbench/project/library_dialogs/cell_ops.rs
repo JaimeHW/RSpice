@@ -16,6 +16,7 @@ use crate::workbench::app::dialogs::library::{LIBRARY_CATALOG_STALE_MESSAGE, val
 use crate::workbench::app_state::Model;
 use crate::workbench::app_state::model::{HierarchyCopy, WorkspacePruned, free_copy_name};
 use crate::workbench::framework::feature::Cx;
+use crate::workbench::framework::requests::OpenInDesign;
 use crate::workbench::project::ProjectFeature;
 use crate::workbench::project::commands::ProjectRequest;
 use crate::workbench::slots::ProjectState;
@@ -33,13 +34,6 @@ impl ProjectState {
         library: &str,
         cell: &str,
     ) -> Result<(), String> {
-        let source = model
-            .library_manager
-            .get_library(library)
-            .ok_or_else(|| format!("Library '{library}' no longer exists."))?;
-        if source.get_cell(cell).is_none() {
-            return Err(format!("Cell '{library}/{cell}' no longer exists."));
-        }
         let writable: Vec<String> = model
             .library_manager
             .libraries_sorted()
@@ -55,7 +49,42 @@ impl ProjectState {
                 .cloned()
                 .ok_or_else(|| "No writable destination library is available.".to_owned())?
         };
+        self.open_copy_cell_dialog_into(model, library, cell, target)
+    }
 
+    /// Open Copy Cell on the cell of `view`, a sheet or a symbol that takes
+    /// no edit, into the project's own library, and open the copy's view
+    /// once it is made: that is the one to go on with.
+    pub fn open_copy_to_project_dialog(
+        &mut self,
+        model: &Model,
+        view: &CellViewRef,
+    ) -> Result<(), String> {
+        let target = model
+            .own_writable_library()
+            .ok_or_else(|| "The project has no library of its own to copy into.".to_owned())?
+            .to_owned();
+        self.open_copy_cell_dialog_into(model, &view.library, &view.cell, target)?;
+        self.copy_cell_opens = Some(view.view.clone());
+        Ok(())
+    }
+
+    fn open_copy_cell_dialog_into(
+        &mut self,
+        model: &Model,
+        library: &str,
+        cell: &str,
+        target: String,
+    ) -> Result<(), String> {
+        let source = model
+            .library_manager
+            .get_library(library)
+            .ok_or_else(|| format!("Library '{library}' no longer exists."))?;
+        if source.get_cell(cell).is_none() {
+            return Err(format!("Cell '{library}/{cell}' no longer exists."));
+        }
+
+        self.copy_cell_opens = None;
         self.copy_cell_builtin_model = None;
         self.copy_cell_source_library = library.to_owned();
         self.copy_cell_source_cell = cell.to_owned();
@@ -101,6 +130,7 @@ impl ProjectState {
         } else {
             builtin.module.to_owned()
         };
+        self.copy_cell_opens = None;
         self.copy_cell_builtin_model = Some(builtin.registry_name);
         self.copy_cell_source_library = BUILTIN_VERILOGA_LIBRARY.to_owned();
         self.copy_cell_source_cell = builtin.name.to_owned();
@@ -445,6 +475,10 @@ impl ProjectFeature {
                                 format!("Copied '{source_cell}' to '{target}/{name}' ({views} views).")
                             },
                         );
+                        if let Some(view) = &cx.state.copy_cell_opens {
+                            let copy = CellViewRef::new(&target, &name, view);
+                            cx.wb.outbox.push(OpenInDesign(copy));
+                        }
                         true
                     }
                     Err(error) => {

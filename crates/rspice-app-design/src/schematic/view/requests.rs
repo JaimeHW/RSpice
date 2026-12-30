@@ -1,6 +1,7 @@
 //! Validate editor request targets and route cross-feature effects through app owners.
 
 use super::parts::CanvasParts;
+use crate::state::CellViewRef;
 use crate::workbench::{
     app::delete_schematic_selection,
     framework::requests::{Drain, Request},
@@ -68,9 +69,9 @@ pub enum DesignSurfaceRequest {
     /// canvas menu's Show in netlist. The canvas has opened the Netlist
     /// workspace already.
     ShowInNetlist,
-    /// Open the project's copy-cell dialog on `cell` of `library`, for the
-    /// read-only library's banner.
-    CopyToEditableLibrary { library: String, cell: String },
+    /// Open the project's copy-cell dialog on the cell of this view, for the
+    /// banner of a view that takes no edit.
+    CopyToProjectLibrary(CellViewRef),
     /// Load the version on disk of a library file another writer saved, for
     /// the banner of the cellview it holds.
     RefreshLibraryFile { library: String, file: LibraryFile },
@@ -83,7 +84,7 @@ impl DesignSurfaceRequest {
     pub(crate) const fn opens_dialog(&self) -> bool {
         matches!(
             self,
-            Self::NewVerilogADevice | Self::CopyToEditableLibrary { .. }
+            Self::NewVerilogADevice | Self::CopyToProjectLibrary(_)
         )
     }
 }

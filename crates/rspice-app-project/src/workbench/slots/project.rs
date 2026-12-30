@@ -97,6 +97,9 @@ pub struct ProjectState {
     /// What the copies of those cells take after their names, where the
     /// target library holds one of the names already.
     pub copy_cell_child_suffix: Option<String>,
+    /// The view of the copy that Copy Cell opens in Design, where a sheet
+    /// that takes no edit asked for the copy.
+    pub copy_cell_opens: Option<String>,
     /// Exact library catalog revision captured when Copy Cell opened.
     pub(crate) copy_cell_library_revision: u64,
     /// Rename Cell dialog
