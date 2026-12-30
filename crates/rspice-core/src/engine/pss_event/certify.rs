@@ -26,8 +26,9 @@
 //!
 //! A failed check refuses the orbit by name; it is never returned.
 
-use super::basis::CoordinateUnit;
+use super::basis::{CoordinateUnit, ShootingBasis};
 use super::boundary::ObservedEvent;
+use super::instances::{Instances, StepTolerances};
 use super::newton::{Accepted, FD_STEP, Orbit, Traversal, signature};
 use super::pac::Linearizer;
 use super::{MeshFailure, Refusal};
@@ -130,15 +131,38 @@ impl MeshConvergence {
 
 /// Which MNA unknowns hold a circuit's state: the rows its charges and fluxes
 /// reach at `image` (`C` is not zero there), every node a capacitor or a
-/// device charge touches and every inductor's current.
+/// device charge touches and every inductor's current. `interval` is about one
+/// step.
+///
+/// A small-signal pass takes a `zi_*` filter at rest, where one that
+/// integrates has no output. Where one runs, the modules' charges are read
+/// with every filter's output held instead.
 pub(super) fn reactive_rows(
     engine: &Engine,
     image: &CapturedTransientState,
+    basis: &ShootingBasis,
+    interval: Value,
 ) -> Result<Vec<usize>, SimulationError> {
     let structure = engine.build_matrix(&image.circuit)?;
-    let operator = Linearizer::new(engine, &image.circuit, &structure, None)?.operator(
+    let charged = if basis.samples() {
+        let tolerances = StepTolerances::of(engine);
+        Instances::charged_rows(image, basis, interval, tolerances).ok()
+    } else {
+        None
+    };
+    let without_modules = charged.is_some().then(|| {
+        let mut circuit = image.circuit.clone();
+        #[cfg(feature = "veriloga")]
+        {
+            *circuit.veriloga_devices_mut() = Default::default();
+            circuit.mixed_signal_hosts.clear();
+        }
+        circuit
+    });
+    let circuit = without_modules.as_ref().unwrap_or(&image.circuit);
+    let operator = Linearizer::new(engine, circuit, &structure, None)?.operator(
         image.time,
-        &image.circuit,
+        circuit,
         &image.solution,
         1.0,
         false,
@@ -148,6 +172,7 @@ pub(super) fn reactive_rows(
         .zip(&operator.c)
         .filter(|(_, charge)| **charge != 0.0)
         .map(|((row, _), _)| row)
+        .chain(charged.into_iter().flatten())
         .collect();
     rows.sort_unstable();
     rows.dedup();

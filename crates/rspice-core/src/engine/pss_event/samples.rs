@@ -18,6 +18,14 @@ use std::borrow::Cow;
 /// above the rounding of a time.
 const BEFORE: Value = 1.0e-9;
 
+/// Whether a step of `length` that ends at a jump, over a `period`, lies in
+/// the sliver before it. What changes at its start changed with the jump: the
+/// search for a switch's crossing finds the output on its new side at the
+/// jump and on its old one anywhere before.
+pub(super) fn is_sliver(length: Value, period: Value) -> bool {
+    length <= 2.0 * BEFORE * period
+}
+
 /// An instant a run lands on, and whether an output jumps there.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Landing {

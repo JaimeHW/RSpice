@@ -128,6 +128,12 @@ impl Orbit {
 
     /// The density of V(c)'s noise at each of `frequencies`.
     fn noise(&self, frequencies: &[f64]) -> Vec<f64> {
+        self.noise_or_refusal(frequencies)
+            .unwrap_or_else(|error| panic!("{error}\n{}", self.deck))
+    }
+
+    /// [`Orbit::noise`], or why there is none.
+    fn noise_or_refusal(&self, frequencies: &[f64]) -> Result<Vec<f64>, String> {
         let request = PeriodicNoiseRequest {
             sampling: None,
             offsets: frequencies,
@@ -142,8 +148,8 @@ impl Orbit {
         };
         self.engine
             .run_pnoise_from_pss_request_with_abort(&self.netlist, &request, &self.point, &NoAbort)
-            .unwrap_or_else(|error| panic!("{error}\n{}", self.deck))
-            .output_noise
+            .map(|result| result.output_noise)
+            .map_err(|error| error.to_string())
     }
 
     /// The loop gain `probe` breaks at each of `frequencies`.
@@ -625,36 +631,169 @@ const SAMPLERS: [(&str, Sampler<'static>); 8] = [
 #[test]
 fn a_sampled_filter_holds_its_transfer_of_the_samples() {
     for (label, sampler) in SAMPLERS {
-        let orbit = Orbit::of("X1 a c shape", &sampler.module());
-        let peak = (0..=1).map(|k| sampler.harmonic(k).norm()).sum::<f64>();
-        // A waveform within `ε` of the exact one, as in `assert_orbit`.
-        let within = RELTOL * peak + VNTOL;
-        for (k, got) in orbit.harmonics(9).into_iter().enumerate() {
-            let want = sampler.harmonic(k as i32);
-            let allowed = if k == 0 { within } else { 2.0 * within };
-            assert!(
-                (got - want).norm() <= allowed,
-                "{label}, harmonic {k}: {got} against {want}, beyond {allowed:e}\n{}",
-                orbit.deck
-            );
-        }
-        let frequencies = [100.0, 1.2e3, 2.3e3];
-        for (frequency, answers) in frequencies.into_iter().zip(orbit.transfers(&frequencies)) {
-            for (sideband, got) in (-1..=1).zip(answers) {
-                let input = TAU * frequency;
-                let want = if sideband % sampler.samples as i32 == 0 {
-                    sampler.transfer(input, input + TAU * F0 * f64::from(sideband))
-                } else {
-                    Complex64::new(0.0, 0.0)
-                };
-                assert_answer(
-                    &format!("{label} at {frequency} Hz, sideband {sideband}"),
-                    got,
-                    want,
-                );
-            }
+        assert_sampled(
+            label,
+            &Orbit::of("X1 a c shape", &sampler.module()),
+            &sampler,
+        );
+    }
+}
+
+/// A sampled filter that integrates has no output at rest, and a loop around
+/// it settles all the same: `y` that gains a fifth of `V(a) − y` at each sample
+/// is a filter with one pole. An output that jumps closes the loop at the
+/// sample, `y_n = y_(n−1) + (u_n − y_n)/5`. One that ramps is still where it was
+/// when the sample is taken, `y_n = y_(n−1) + (u_n − y_(n−1))/5`.
+#[test]
+fn a_loop_holds_a_sampled_filter_that_integrates() {
+    for (transition, den) in [(0.0, [1.2, -1.0]), (1.0e-6, [1.0, -0.8])] {
+        let source = module(&format!(
+            "y = zi_nd(V(a)-V(c), {{0.2}}, {{1, -1}}, 1e-4, {transition:e});\nV(c) <+ y;"
+        ));
+        let closed = Sampler {
+            num: &[0.2],
+            den: &den,
+            samples: 10,
+            first: 0.0,
+            transition,
+        };
+        let label = format!("integrator, {transition:e} s to its next output");
+        assert_sampled(&label, &Orbit::of("X1 a c shape", &source), &closed);
+    }
+}
+
+/// A module with digital processes carries its filters through the period as
+/// one without does: a sampled filter of the drive, which a clock of the
+/// drive's period gates.
+#[test]
+fn a_mixed_signal_module_carries_a_sampled_filter() {
+    let source = "`timescale 1us/1us\n\
+         module shape(a, c);\n\
+         inout a, c;\n\
+         electrical a, c;\n\
+         reg open;\n\
+         real y;\n\
+         initial open = 0;\n\
+         always #500 open = ~open;\n\
+         analog begin\n\
+         y = zi_nd((open ? 1.0 : 0.0)*V(a), {0.5}, {1, -0.5}, 1e-4, 0, 3e-5);\n\
+         V(c) <+ y;\n\
+         end\n\
+         endmodule\n";
+    let orbit = Orbit::of("X1 a c shape", source);
+    let instants: Vec<f64> = (0..10).map(|n| 3.0e-5 + 1.0e-4 * f64::from(n)).collect();
+    let mut levels = vec![0.0; 10];
+    // Half of what a level was is lost at each sample: none is left in 60.
+    let mut level = 0.0;
+    for _ in 0..6 {
+        for (held, &time) in levels.iter_mut().zip(&instants) {
+            let input = if time > 5.0e-4 {
+                MEAN + SINE * (TAU * F0 * time).sin()
+            } else {
+                0.0
+            };
+            level = 0.5 * (input + level);
+            *held = level;
         }
     }
+    let within = RELTOL * levels.iter().fold(0.0_f64, |most, level| most.max(*level)) + VNTOL;
+    for (k, got) in orbit.harmonics(5).into_iter().enumerate() {
+        let w = TAU * F0 * k as f64;
+        let want: Complex64 = levels
+            .iter()
+            .zip(&instants)
+            .map(|(level, time)| {
+                let held = if k == 0 {
+                    Complex64::new(1.0e-4, 0.0)
+                } else {
+                    (1.0 - Complex64::from_polar(1.0, -w * 1.0e-4)) / Complex64::new(0.0, w)
+                };
+                level * F0 * held * Complex64::from_polar(1.0, -w * time)
+            })
+            .sum();
+        let scale = if k == 0 { 1.0 } else { 2.0 };
+        assert!(
+            (got - scale * want).norm() <= scale * within,
+            "harmonic {k}: {got} against {}, beyond {:e}",
+            scale * want,
+            scale * within
+        );
+    }
+}
+
+/// The orbit's V(c) is the drive through `sampler`, and so are its answers to
+/// a small sine beside the drive.
+fn assert_sampled(label: &str, orbit: &Orbit, sampler: &Sampler<'_>) {
+    let peak = (0..=1).map(|k| sampler.harmonic(k).norm()).sum::<f64>();
+    // A waveform within `ε` of the exact one, as in `assert_orbit`.
+    let within = RELTOL * peak + VNTOL;
+    for (k, got) in orbit.harmonics(9).into_iter().enumerate() {
+        let want = sampler.harmonic(k as i32);
+        let allowed = if k == 0 { within } else { 2.0 * within };
+        assert!(
+            (got - want).norm() <= allowed,
+            "{label}, harmonic {k}: {got} against {want}, beyond {allowed:e}\n{}",
+            orbit.deck
+        );
+    }
+    let frequencies = [100.0, 1.2e3, 2.3e3];
+    for (frequency, answers) in frequencies.into_iter().zip(orbit.transfers(&frequencies)) {
+        for (sideband, got) in (-1..=1).zip(answers) {
+            let input = TAU * frequency;
+            let want = if sideband % sampler.samples as i32 == 0 {
+                sampler.transfer(input, input + TAU * F0 * f64::from(sideband))
+            } else {
+                Complex64::new(0.0, 0.0)
+            };
+            assert_answer(
+                &format!("{label} at {frequency} Hz, sideband {sideband}"),
+                got,
+                want,
+            );
+        }
+    }
+}
+
+/// A sampled filter folds all of the noise that reaches it into the band of
+/// its samples. A resistor's noise on a capacitor `C` has the variance `kT/C`
+/// and forgets a share `1 − ρ`, `ρ = exp(−T/RC)`, of itself from one sample to
+/// the next, so its samples have the density
+/// `2T·kT/C·(1 − ρ²)/(1 − 2ρ·cos ωT + ρ²)`, which the filter shapes and holds.
+/// Without the capacitor each sample's variance has no bound, and the noise
+/// is refused.
+#[test]
+fn a_sampled_filter_folds_the_noise_a_capacitor_holds() {
+    const KT: f64 = 1.380_649e-23 * 300.15;
+    const HELD: f64 = 10.0e-9;
+    let frequencies = [100.0, 1.2e3, 2.3e3];
+    for (label, sampler) in SAMPLERS.iter().take(4) {
+        let orbit = Orbit::of("Ca a 0 10n\nX1 a c shape", &sampler.module());
+        let kept = (-sampler.interval() / (10.0e3 * HELD)).exp();
+        for (frequency, noise) in frequencies.into_iter().zip(orbit.noise(&frequencies)) {
+            let w = TAU * frequency;
+            let turned = (w * sampler.interval()).cos();
+            let samples = 2.0 * sampler.interval() * KT / HELD * (1.0 - kept * kept)
+                / (1.0 - 2.0 * kept * turned + kept * kept);
+            let want = samples * sampler.transfer(w, w).norm_sqr();
+            assert!(
+                (noise - want).abs() <= 2.0 * RELTOL * want,
+                "{label} at {frequency} Hz: noise {noise} against {want}"
+            );
+        }
+    }
+    let (_, sampler) = &SAMPLERS[0];
+    let refusal = Orbit::of("X1 a c shape", &sampler.module())
+        .noise_or_refusal(&frequencies)
+        .expect_err("each sample holds white noise");
+    assert!(
+        refusal.contains("PNOISE cannot follow `zi_nd`")
+            && refusal.contains(
+                "through node A, which holds no charge, so each of its samples holds white \
+                 noise, which has no finite value. Add capacitance at that node, or filter its \
+                 input, to run this PNOISE."
+            ),
+        "{refusal}"
+    );
 }
 
 /// A period that holds no whole number of samples is no period of the filter.

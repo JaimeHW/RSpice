@@ -35,12 +35,12 @@
 
 use super::basis::ShootingBasis;
 #[cfg(feature = "veriloga")]
-use crate::engine::SimulationError;
-#[cfg(feature = "veriloga")]
 use crate::engine::transient::device_noise::processes::{
     CollectedNoiseProcess, collect_runtime_orbit_noise,
 };
 use crate::engine::transient::state_capture::{AcceptedStep, CapturedTransientState};
+#[cfg(feature = "veriloga")]
+use crate::engine::{Engine, SimulationError};
 use crate::{CircuitData, Value};
 
 #[cfg(feature = "veriloga")]
@@ -141,6 +141,18 @@ pub(super) struct StepTolerances {
     pub(super) voltage: Value,
 }
 
+impl StepTolerances {
+    /// The tolerances of the traversals `engine` runs.
+    pub(super) fn of(engine: &Engine) -> Self {
+        let newton = &engine.config.convergence_config;
+        Self {
+            relative: newton.voltage_reltol,
+            current: newton.current_abstol,
+            voltage: newton.voltage_abstol,
+        }
+    }
+}
+
 /// A build without Verilog-A carries none.
 #[cfg(not(feature = "veriloga"))]
 enum Instance {}
@@ -235,6 +247,35 @@ impl Instances {
         Ok(Self {
             list: Instance::all(start, basis, interval, tolerances)?,
         })
+    }
+
+    /// The circuit's rows that hold a charge of an instance where `start`
+    /// stands, with the output of every filter held there.
+    pub(super) fn charged_rows(
+        start: &CapturedTransientState,
+        basis: &ShootingBasis,
+        interval: Value,
+        tolerances: StepTolerances,
+    ) -> Result<Vec<usize>, Declined> {
+        let mut instances = Self {
+            list: Instance::all(start, basis, interval, tolerances)?,
+        };
+        let stamped = instances.stamp(start.time, &start.circuit, &start.solution, None)?;
+        // The part of an equation that holds no charge is listed twice, and
+        // cancels to the rounding of the two.
+        let mut sums = std::collections::BTreeMap::<(usize, usize), (Value, Value)>::new();
+        for &(row, col, value) in &stamped.charges {
+            let (sum, size) = sums.entry((row, col)).or_default();
+            *sum += value;
+            *size += value.abs();
+        }
+        Ok(sums
+            .into_iter()
+            .filter(|&((row, _), (sum, size))| {
+                row < start.solution.len() && sum.abs() > 16.0 * Value::EPSILON * size
+            })
+            .map(|((row, _), _)| row)
+            .collect())
     }
 
     /// The absolute tolerances of each filter's input and output, in `z`'s

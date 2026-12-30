@@ -958,16 +958,11 @@ impl Orbit<'_> {
         start: &CapturedTransientState,
         steps: usize,
     ) -> Result<Instances, Declined> {
-        let newton = &self.engine.config.convergence_config;
         Instances::of(
             start,
             self.basis,
             self.config.period() / steps.max(1) as Value,
-            StepTolerances {
-                relative: newton.voltage_reltol,
-                current: newton.current_abstol,
-                voltage: newton.voltage_abstol,
-            },
+            StepTolerances::of(self.engine),
         )
     }
 
@@ -1171,6 +1166,7 @@ impl Orbit<'_> {
         let mut landings: Vec<usize> = Vec::new();
         let mut sources: Vec<(usize, usize)> = Vec::new();
         let mut instants = 0;
+        let period = times[times.len() - 1] - times[0];
         for index in 0..points.len() - 1 {
             let (earlier, later) = points.split_at_mut(index + 1);
             let (before, after) = (&earlier[index], &mut later[0]);
@@ -1216,8 +1212,9 @@ impl Orbit<'_> {
             // Where an output jumps at a sample, whatever it changes changes at
             // that instant, which nothing moves. A change at a sample that no
             // output jumps at met it by chance.
+            let jumps = |point: &Point| point.held.iter().any(|held| held.jumps);
             let sampled = before.held.iter().any(|held| held.takes.is_some());
-            let fixed = sampled && before.held.iter().any(|held| held.jumps);
+            let fixed = jumps(before) || jumps(after) && super::samples::is_sliver(h, period);
             if sampled && !fixed && !gradient.is_empty() {
                 return Ok(None);
             }

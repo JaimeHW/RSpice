@@ -1378,7 +1378,12 @@ impl Engine {
                 )
             },
             abstol: (resolved.voltage_abstol(), resolved.current_abstol()),
-            states: certify::reactive_rows(&traversals, &image)?,
+            states: certify::reactive_rows(
+                &traversals,
+                &image,
+                &basis,
+                period / mesh.len().max(1) as Value,
+            )?,
             traversals,
             period,
             max_step,

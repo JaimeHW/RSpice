@@ -159,13 +159,27 @@ fn assert_meets_along(
     name: &str,
     orbit: &super::super::newton::Orbit<'_>,
     image: &crate::engine::transient::state_capture::CapturedTransientState,
-    (z, mesh): (&[Value], &[Value]),
+    period: (&[Value], &[Value]),
     crossings: usize,
+    directions: &[(String, Vec<Value>)],
+) {
+    assert_meets_within(name, orbit, image, period, (crossings, 0.0), directions);
+}
+
+/// [`assert_meets_along`], where a period's end may lie `landed` off in a
+/// coordinate's own unit for where its landings were found, beside `ρ`.
+fn assert_meets_within(
+    name: &str,
+    orbit: &super::super::newton::Orbit<'_>,
+    image: &crate::engine::transient::state_capture::CapturedTransientState,
+    (z, mesh): (&[Value], &[Value]),
+    (crossings, landed): (usize, Value),
     directions: &[(String, Vec<Value>)],
 ) {
     const STEP: Value = 1.0e-4;
     let base = orbit.traverse(image, z, mesh).expect("one period");
-    assert_eq!(base.events.len(), crossings, "{name}: {:?}", base.events);
+    let crossed = base.events.iter().filter(|event| event.state_dependent);
+    assert_eq!(crossed.count(), crossings, "{name}: {:?}", base.events);
     let recurrence = orbit
         .linearize(image, z, mesh)
         .expect("the recurrence runs")
@@ -211,7 +225,8 @@ fn assert_meets_along(
         .fold(0.0_f64, |m, v| m.max(v.abs()));
     let truncation = worst_relative(&wide, &central).0 / 3.0;
     let rounding = (0.1 * worst_relative(&fine, &central).0)
-        .max(traversal_rounding(recurrence.len()) / STEP / largest);
+        .max(traversal_rounding(recurrence.len()) / STEP / largest)
+        + landed / STEP / largest;
     let allowed = truncation + rounding;
     let (miss, (row, col)) = worst_relative(&exact, &central);
     let at = format!("{} along {}", orbit.basis.name(row), directions[col].0);

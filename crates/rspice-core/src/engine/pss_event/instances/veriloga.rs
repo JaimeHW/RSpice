@@ -7,7 +7,7 @@ use crate::device::veriloga::framed::{
 };
 use crate::engine::SimulationError;
 use crate::engine::pss_event::basis::{
-    InstanceCoordinates, ShootingBasis, retained_slots, sampled_output,
+    InstanceCoordinates, ShootingBasis, models, retained_slots, sampled_output,
 };
 use crate::engine::pss_event::instant;
 use crate::engine::pss_event::pac::instance_refusal;
@@ -171,8 +171,7 @@ impl Instance {
         basis
             .instance_coordinates()
             .map(|coordinates| {
-                let devices = start.circuit.veriloga_devices();
-                let Some(live) = devices.iter().nth(coordinates.device) else {
+                let Some(live) = models(&start.circuit).nth(coordinates.device) else {
                     return Err(Declined(None));
                 };
                 let instance = Self::of(
@@ -436,7 +435,7 @@ impl Instance {
         step: Option<&AcceptedStep>,
         stamped: &mut Stamped,
     ) -> Result<(), Declined> {
-        let Some(live) = circuit.veriloga_devices().iter().nth(self.device) else {
+        let Some(live) = models(circuit).nth(self.device) else {
             return Err(Declined(None));
         };
         if let Some(step) = step
@@ -696,7 +695,7 @@ impl Instance {
             Declined(Some(obstacle)) => instance_refusal(AnalysisKind::PNoise, &obstacle),
             Declined(None) => SimulationError::Circuit("PNOISE cannot read this noise".into()),
         };
-        let live = circuit.veriloga_devices().iter().nth(self.device);
+        let live = models(circuit).nth(self.device);
         let (Some(live), Some(latest)) = (live, &self.latest) else {
             return Err(refused("was not read at this point".to_owned()));
         };
@@ -829,7 +828,7 @@ impl Instance {
         if self.filters.is_empty() {
             return Ok(());
         }
-        let Some(live) = circuit.veriloga_devices().iter().nth(self.device) else {
+        let Some(live) = models(circuit).nth(self.device) else {
             return Err(Declined(None));
         };
         let accepted = live
