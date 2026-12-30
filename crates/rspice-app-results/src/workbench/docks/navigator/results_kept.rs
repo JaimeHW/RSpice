@@ -2,7 +2,8 @@
 //!
 //! Keep on the calculator's bar gives an expression a name; it stands here
 //! under that name, beside the expressions the strips draw. A press puts it
-//! in the calculator, and its menu plots it, copies it or removes it.
+//! in the calculator, and its menu plots it, copies it, renames it or removes
+//! it.
 
 use egui::Ui;
 
@@ -84,6 +85,15 @@ pub(super) fn show(ui: &mut Ui, state: &mut ResultsParts<'_>, kept: &[KeptExpres
     );
 }
 
+/// Give the expression kept as `name` the name `typed`, and read it by that
+/// name in the calculator.
+pub(super) fn rename(state: &mut ResultsParts<'_>, name: &str, typed: &str) -> Result<(), String> {
+    let given = state.results.rename_kept_expression(name, typed)?;
+    let simulation = &state.model.simulation;
+    state.calculator.rename_kept(name, &given, simulation);
+    Ok(())
+}
+
 /// What a kept expression's menu does with it.
 fn row_menu(ui: &mut Ui, state: &mut ResultsParts<'_>, kept: &KeptExpression) {
     let refusal = expression_plot_refusal(state.results_reads());
@@ -104,6 +114,18 @@ fn row_menu(ui: &mut Ui, state: &mut ResultsParts<'_>, kept: &KeptExpression) {
         ui.close();
     }
     ui.separator();
+    let renamed = super::results_runs::menu_entry(
+        ui,
+        egui::Id::new(("rspice.results.kept-name", &kept.name)),
+        ("Name", "The name another expression reads it by"),
+        &kept.name,
+        160.0,
+        |typed| rename(state, &kept.name, typed),
+    );
+    if renamed.is_some() {
+        ui.close();
+        return;
+    }
     if ui.button("Remove").clicked() {
         state
             .results

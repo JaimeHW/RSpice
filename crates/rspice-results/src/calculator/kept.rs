@@ -40,6 +40,32 @@ pub fn expand(
     kept: &[KeptExpression],
     is_signal: impl Fn(&str) -> bool,
 ) -> Result<String, ParseError> {
+    rewritten(text, is_signal, |name| {
+        let held = kept
+            .iter()
+            .find(|held| held.name.eq_ignore_ascii_case(name))?;
+        Some(format!("({})", held.text))
+    })
+}
+
+/// `text` with the kept name `from` spelled `to` wherever it reads it. A name
+/// `is_signal` knows is the signal's, and a text that does not parse stays as
+/// typed.
+#[must_use]
+pub fn renamed(text: &str, from: &str, to: &str, is_signal: impl Fn(&str) -> bool) -> String {
+    rewritten(text, is_signal, |name| {
+        name.eq_ignore_ascii_case(from).then(|| to.to_owned())
+    })
+    .unwrap_or_else(|_| text.to_owned())
+}
+
+/// `text` with each name that stands alone, and is no signal's, as `write`
+/// writes it, where it does.
+fn rewritten(
+    text: &str,
+    is_signal: impl Fn(&str) -> bool,
+    write: impl Fn(&str) -> Option<String>,
+) -> Result<String, ParseError> {
     let names = Parser::new(text, parse_typed_literal).try_parse_bare_names()?;
     let mut written = String::with_capacity(text.len());
     let mut from = 0;
@@ -48,16 +74,11 @@ pub fn expand(
         if text.get(bare.span.clone()) != Some(bare.name.as_str()) || is_signal(&bare.name) {
             continue;
         }
-        let Some(held) = kept
-            .iter()
-            .find(|held| held.name.eq_ignore_ascii_case(&bare.name))
-        else {
+        let Some(name) = write(&bare.name) else {
             continue;
         };
         written.push_str(&text[from..bare.span.start]);
-        written.push('(');
-        written.push_str(&held.text);
-        written.push(')');
+        written.push_str(&name);
         from = bare.span.end;
     }
     written.push_str(&text[from..]);
@@ -108,6 +129,22 @@ mod tests {
         assert_eq!(read("E1x+E10"), "E1x+E10");
         assert_eq!(expand("gain", &held, |_| true).unwrap(), "gain");
         assert!(expand("gain +", &held, |_| false).is_err());
+    }
+
+    /// A new name is written where the old one was read, and nowhere else.
+    #[test]
+    fn a_new_name_is_written_where_the_old_one_was_read() {
+        let read = |text: &str| renamed(text, "gain", "loop_gain", |name| name == "GAIN");
+        assert_eq!(read("db(gain) - Gain*2"), "db(loop_gain) - loop_gain*2");
+        for kept in [
+            "V(gain)+\"gain\"",
+            "gain@baseline",
+            "GAIN",
+            "gains",
+            "gain +",
+        ] {
+            assert_eq!(read(kept), kept);
+        }
     }
 
     #[test]

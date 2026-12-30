@@ -483,12 +483,15 @@ pub(in crate::workbench) fn written_out(
     if kept.is_empty() {
         return text.to_owned();
     }
-    let is_signal = |name: &str| {
-        analysis.is_some_and(|analysis| {
-            rspice_results::calculator::retained::find_waveform(&analysis.waveforms, name).is_some()
-        })
-    };
-    kept::expand(text, kept, is_signal).unwrap_or_else(|_| text.to_owned())
+    kept::expand(text, kept, |name| holds_signal(analysis, name))
+        .unwrap_or_else(|_| text.to_owned())
+}
+
+/// Whether `analysis` holds a signal named `name`.
+fn holds_signal(analysis: Option<&crate::state::AnalysisResult>, name: &str) -> bool {
+    analysis.is_some_and(|analysis| {
+        rspice_results::calculator::retained::find_waveform(&analysis.waveforms, name).is_some()
+    })
 }
 
 /// Why the strips cannot draw `text` over the analysis shown, as far as the
@@ -693,6 +696,21 @@ impl CalculatorPanel {
             .is_some_and(|under_way| under_way.of.through_kept)
         {
             self.stop();
+        }
+    }
+
+    /// Read the expression kept as `from` by its new name, `to`, in what the
+    /// reader typed: the field and the recent expressions.
+    pub(in crate::workbench) fn rename_kept(
+        &mut self,
+        from: &str,
+        to: &str,
+        simulation: &SimulationState,
+    ) {
+        let analysis = simulation.active_analysis();
+        let typed = [&mut self.expression, &mut self.stash];
+        for text in typed.into_iter().chain(&mut self.history) {
+            *text = kept::renamed(text, from, to, |name| holds_signal(analysis, name));
         }
     }
 

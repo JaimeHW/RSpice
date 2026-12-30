@@ -153,8 +153,9 @@ fn a_project_file_s_sets_are_repaired_when_it_opens() {
     assert_eq!(sets[0].members, [member("V(out)")]);
 }
 
-/// An expression is kept once, under a name of its own; it goes with the
-/// project as the signal sets do.
+/// An expression is kept once, under a name of its own, which the reader can
+/// change to one an expression can read; it goes with the project as the
+/// signal sets do.
 #[test]
 fn a_kept_expression_is_named_and_saved_with_the_project() {
     let mut host = hierarchical_run();
@@ -176,11 +177,30 @@ fn a_kept_expression_is_named_and_saved_with_the_project() {
         kept(results),
         named([("E2", "V(out)"), ("E3", "V(x1.a)"), ("E4", "V(in)")])
     );
-    let saved = results.kept_in_results();
+    results.rename_kept_expression("E2", " output ").unwrap();
+    assert!(results.rename_kept_expression("E3", "OUTPUT").is_err());
+    assert!(results.rename_kept_expression("E3", "a b").is_err());
+
+    // One kept from an expression that read another stands by itself. What
+    // the calculator holds follows the new name.
+    let mut parts = host.results_parts();
+    parts.calculator.recall("output - V(x1.a)".to_owned());
+    parts.calculator.expression = "output*2".to_owned();
+    parts.calculator.read_kept(&parts.results.kept_expressions);
+    let twice = parts.calculator.written_out(&parts.model.simulation);
+    parts.results.keep_expression(&twice);
+    super::super::results_kept::rename(&mut parts, "output", "vout").unwrap();
+    parts.calculator.read_kept(&parts.results.kept_expressions);
+    assert_eq!(parts.results.kept_expressions.pop().unwrap().text, twice);
+    assert_eq!(parts.calculator.expression, "vout*2");
+    assert_eq!(parts.calculator.history, ["vout - V(x1.a)"]);
+    assert_eq!(parts.calculator.written_out(&parts.model.simulation), twice);
+
+    let saved = host.results.results.kept_in_results();
     let mut reopened = hierarchical_run();
     restore_kept_in_results(&mut reopened.results_parts(), saved);
     assert_eq!(
         kept(&reopened.results.results),
-        named([("E2", "V(out)"), ("E3", "V(x1.a)"), ("E4", "V(in)")])
+        named([("vout", "V(out)"), ("E3", "V(x1.a)"), ("E4", "V(in)")])
     );
 }

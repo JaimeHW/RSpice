@@ -529,6 +529,29 @@ impl ResultsState {
         self.kept_expressions.iter().any(|kept| kept.text == text)
     }
 
+    /// Give the expression kept as `name` the name `typed`, one an expression
+    /// can read and no other has, and return it. No other kept expression
+    /// reads it: each is kept with the names it read written out.
+    pub(crate) fn rename_kept_expression(
+        &mut self,
+        name: &str,
+        typed: &str,
+    ) -> Result<String, String> {
+        let others = self
+            .kept_expressions
+            .iter()
+            .map(|kept| kept.name.as_str())
+            .filter(|other| *other != name);
+        let typed = rspice_results::calculator::kept::kept_name(typed, others)?;
+        let kept = self
+            .kept_expressions
+            .iter_mut()
+            .find(|kept| kept.name == name)
+            .ok_or_else(|| format!("{name} is no longer kept."))?;
+        kept.name.clone_from(&typed);
+        Ok(typed)
+    }
+
     /// Release discarded local state and source-derived caches together.
     pub(crate) fn retain_datasets(&mut self, retained: &HashSet<DatasetId>) {
         self.retained_history_revision = None;
