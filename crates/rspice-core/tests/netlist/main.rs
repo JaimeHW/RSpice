@@ -46,6 +46,7 @@ mod parameter_expression_cancellation;
 mod parent_temperature_options;
 mod parenthesized_subckt_actual_nodes;
 mod parser_robustness;
+mod part_cards;
 mod pdk_subcircuit_grammar;
 mod pending_temperature_recovery;
 mod provisional_conditional_temperature;

@@ -20,7 +20,7 @@ use super::super::{
     ensure_parse_not_aborted, poll_parse_abort,
 };
 use super::{
-    NumericParameterBinding, prepare_runtime_parameter_expression,
+    NumericParameterBinding, ResolvedParams, prepare_runtime_parameter_expression,
     resolve_numeric_expression_binding, resolve_numeric_parameter_binding,
     resolve_subcircuit_instance_params,
 };
@@ -34,6 +34,9 @@ pub(super) struct InstanceLine<'a> {
     /// The name with those of the instances that hold it.
     pub(super) path: &'a str,
     pub(super) params: &'a [(String, ParametricValue)],
+    /// What the `.model` card the line names gives the subcircuit in place of
+    /// its own defaults, if it names one.
+    pub(super) card: Option<&'a ResolvedParams>,
 }
 
 /// The scope of one instance, over the cards added so far.
@@ -137,7 +140,14 @@ impl<'a, 'b> InstanceScope<'a, 'b> {
         scope.adopt_random(random);
 
         let upper = |name: &str| name.to_ascii_uppercase();
-        let on_line = line.params.iter().map(|(name, _)| upper(name)).collect();
+        let on_line = (line.params.iter().map(|(name, _)| upper(name))).collect::<FxHashSet<_>>();
+        let nothing = ResolvedParams::default();
+        let (card_numbers, card_strings, card_expressions) = line.card.unwrap_or(&nothing);
+        let on_card = (card_numbers.iter().map(|(name, _)| name))
+            .chain(card_strings.iter().map(|(name, _)| name))
+            .chain(card_expressions.iter().map(|(name, _)| name))
+            .map(|name| upper(name))
+            .collect::<FxHashSet<_>>();
         let defaults = subckt.params.iter().map(|(name, _)| name);
         let defaults = defaults
             .chain(subckt.expr_params.iter().map(|(name, _)| name))
@@ -162,6 +172,12 @@ impl<'a, 'b> InstanceScope<'a, 'b> {
         for (name, value) in &subckt.string_params {
             scope.set_string(name, value.clone());
         }
+        for (name, binding) in card_numbers {
+            binding.bind(name, &mut scope);
+        }
+        for (name, value) in card_strings {
+            scope.set_string(name, value.clone());
+        }
         for (name, value) in cards.params.iter().filter(|(name, _)| body_counts(name)) {
             scope.set(name, *value);
         }
@@ -180,7 +196,9 @@ impl<'a, 'b> InstanceScope<'a, 'b> {
         for (name, binding) in numbers {
             binding.bind(&name, &mut scope);
         }
-        for (name, expression) in expressions {
+        let on_card_alone = (card_expressions.iter())
+            .filter(|(name, _)| default_counts(name) && !on_line.contains(&upper(name)));
+        for (name, expression) in on_card_alone.cloned().chain(expressions) {
             if scope.expression_references_spectre_statistics(&expression) {
                 scope.mark_spectre_statistical_parameter(&name);
             }
@@ -203,7 +221,7 @@ impl<'a, 'b> InstanceScope<'a, 'b> {
         let definitions = subckt
             .expr_params
             .iter()
-            .filter(|(name, _)| default_counts(name))
+            .filter(|(name, _)| default_counts(name) && !on_card.contains(&upper(name)))
             .map(|definition| Definition::of(definition, true));
         let mut definitions = definitions.collect::<Vec<_>>();
         let body = cards

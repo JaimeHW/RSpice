@@ -363,11 +363,13 @@ impl Engine {
         drop(recording);
         let elements = flattened.elements;
         let scoped = flattened.scoped_models;
+        let part_cards = flattened.part_cards;
         let mut found = WrittenSpreads {
-            tolerances: used_model_tolerances(deck, &scoped, &elements),
+            tolerances: used_model_tolerances(deck, &scoped, &elements, &part_cards),
             models: elements
                 .iter()
                 .filter_map(|element| element_card(&element.kind))
+                .chain(part_cards.iter().map(String::as_str))
                 .map(str::to_ascii_uppercase)
                 .collect(),
             ..WrittenSpreads::default()

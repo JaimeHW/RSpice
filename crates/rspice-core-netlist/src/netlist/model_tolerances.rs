@@ -6,8 +6,14 @@
 //! were not there. The rules are those of the PSpice A/D Reference Guide,
 //! product version 16.5, pages 41, 61, 62 and 73.
 
-use super::ParametricValue;
+use std::collections::HashSet;
+
+use rspice_core_base::statistical_draws::{
+    self, Draw, DrawDistribution, DrawKind, DrawOwner, DrawSpread, VariedQuantity,
+};
+
 use super::spectre_statistics::{inverse_standard_normal_cdf, standard_normal_cdf};
+use super::{ModelDef, ParametricValue, SimulationOptions};
 use crate::Value;
 
 /// How many sigmas from its nominal a `GAUSS` spread is cut off at.
@@ -229,6 +235,175 @@ impl ToleranceTrial {
         } else {
             law.quantile(fraction)
         }
+    }
+
+    /// Move `card`'s parameters by the numbers this trial draws for `device`,
+    /// and take the spreads off the card. `recorded` holds the numbers a trial
+    /// that keeps what it draws has recorded.
+    #[doc(hidden)]
+    pub fn draw_into(
+        &self,
+        card: &mut ModelDef,
+        options: &SimulationOptions,
+        device: &str,
+        recorded: &mut HashSet<(String, String)>,
+    ) -> Result<(), String> {
+        // Both spreads of a parameter are taken from its nominal and added.
+        let mut shifts = Vec::<(String, Value, Value)>::new();
+        for tolerance in std::mem::take(&mut card.tolerances) {
+            let drawn = match tolerance.scope {
+                ModelToleranceScope::Device => self.device,
+                ModelToleranceScope::Lot => self.lot,
+            };
+            let ParametricValue::Resolved(width) = tolerance.value else {
+                return Err(format!(
+                    "The {} spread of {} in model {} has no value yet",
+                    tolerance.scope.keyword(),
+                    tolerance.parameter,
+                    super::name_without_branches(&tolerance.card)
+                ));
+            };
+            if !drawn || width == 0.0 {
+                continue;
+            }
+            let law = options.tolerance_law(&tolerance)?;
+            let deviation = self.deviation(&law, &tolerance, device);
+            let (relative, absolute) = if tolerance.percent {
+                (deviation * width / 100.0, 0.0)
+            } else {
+                (0.0, deviation * width)
+            };
+            self.record(
+                card, &tolerance, &law, width, relative, absolute, device, recorded,
+            );
+            match shifts
+                .iter_mut()
+                .find(|(parameter, _, _)| *parameter == tolerance.parameter)
+            {
+                Some((_, r, a)) => {
+                    *r += relative;
+                    *a += absolute;
+                }
+                None => shifts.push((tolerance.parameter, relative, absolute)),
+            }
+        }
+        for (parameter, relative, absolute) in shifts {
+            for (_, value) in card
+                .params
+                .iter_mut()
+                .filter(|(name, _)| name.eq_ignore_ascii_case(&parameter))
+            {
+                *value += *value * relative + absolute;
+            }
+            // A value that waits for the temperature is moved when it is known.
+            for (_, expression) in card
+                .expr_params
+                .iter_mut()
+                .filter(|(name, _)| name.eq_ignore_ascii_case(&parameter))
+            {
+                *expression = format!("(({expression})*{:e}+({absolute:e}))", 1.0 + relative);
+            }
+        }
+        Ok(())
+    }
+
+    /// Record one number of a trial that keeps what it draws: a lot's under
+    /// its card, a device's under the device.
+    #[allow(clippy::too_many_arguments)]
+    fn record(
+        &self,
+        card: &ModelDef,
+        tolerance: &ModelTolerance,
+        law: &ToleranceLaw,
+        width: Value,
+        relative: Value,
+        absolute: Value,
+        device: &str,
+        recorded: &mut HashSet<(String, String)>,
+    ) {
+        if !statistical_draws::is_recording() {
+            return;
+        }
+        let card_name = super::name_without_branches(&tolerance.card).into_owned();
+        let (owner, kind, key) = match tolerance.scope {
+            ModelToleranceScope::Lot => (
+                DrawOwner::Model(card_name.clone()),
+                DrawKind::Process,
+                card_name,
+            ),
+            ModelToleranceScope::Device => (
+                DrawOwner::Instance(device.to_owned()),
+                DrawKind::Mismatch,
+                device.to_owned(),
+            ),
+        };
+        // A parameter with both spreads varies by two numbers, each of its own.
+        let parameter = format!("{} {}", tolerance.parameter, tolerance.scope.keyword());
+        if !recorded.insert((key, parameter.clone())) {
+            return;
+        }
+        let nominal = card
+            .params
+            .iter()
+            .rev()
+            .find(|(name, _)| name.eq_ignore_ascii_case(&tolerance.parameter))
+            .map(|&(_, value)| value);
+        // A value still to be computed is recorded as the factor it moves by.
+        let is_factor = nominal.is_none() && tolerance.percent;
+        let base = if is_factor {
+            1.0
+        } else {
+            nominal.unwrap_or(0.0)
+        };
+        let half = if tolerance.percent {
+            base.abs() * width / 100.0
+        } else {
+            width
+        };
+        let distribution = match law {
+            _ if self.ends => DrawDistribution::TwoPoint,
+            ToleranceLaw::Uniform => DrawDistribution::Uniform,
+            ToleranceLaw::Gaussian => DrawDistribution::Gaussian,
+            ToleranceLaw::Listed(_) => DrawDistribution::Listed,
+        };
+        statistical_draws::record(|| Draw {
+            quantity: VariedQuantity {
+                parameter,
+                owner,
+                kind,
+                distribution,
+                spread: if distribution == DrawDistribution::Gaussian {
+                    DrawSpread::StandardDeviation(half)
+                } else {
+                    DrawSpread::HalfRange(half)
+                },
+                percent: tolerance.percent.then_some(width),
+                relative: is_factor,
+                nominal: base,
+            },
+            value: base + base * relative + absolute,
+        });
+    }
+}
+
+impl super::Netlist {
+    /// The trial an elaboration draws the deck's spreads for: the one its
+    /// caller set, or the trial the deck names, whose process part is the lot
+    /// and whose mismatch part is each device's own.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn drawn_tolerance_trial(&self) -> Option<ToleranceTrial> {
+        self.tolerance_trial.or_else(|| {
+            let trial = self.spectre_statistics.trial?;
+            Some(ToleranceTrial {
+                seed: trial.seed,
+                run: trial.run,
+                sampling: trial.sampling,
+                device: trial.mismatch,
+                lot: trial.process,
+                ends: false,
+            })
+        })
     }
 }
 

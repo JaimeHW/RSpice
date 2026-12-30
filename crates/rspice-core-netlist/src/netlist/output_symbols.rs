@@ -2755,6 +2755,7 @@ fn collect_interface_node_aliases_impl_with_limits(
         .subcircuits
         .iter()
         .map(|definition| (definition.name.to_ascii_uppercase(), definition))
+        .chain(netlist.part_card_circuits())
         .collect();
     let globals = netlist
         .global_nodes

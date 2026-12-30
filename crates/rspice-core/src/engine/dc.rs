@@ -1044,7 +1044,10 @@ impl Engine {
             .any(|name| name.eq_ignore_ascii_case(parameter));
         // A parameter the card leaves out is swept from its default: the
         // sweep writes it onto the card at each point.
-        if !stated && !model_parameter_has_default(model, parameter) {
+        if !stated
+            && !model_parameter_has_default(model, parameter)
+            && !netlist.is_functional_part_setting(model, parameter)
+        {
             return Err(SimulationError::Circuit(format!(
                 "Model {} has no parameter {} to sweep: its card does not state it, and the \
                  engine gives {} cards no default for it; state {} on the card to sweep it",

@@ -20,6 +20,7 @@ fn is_spice_model_type(model_type: &str) -> bool {
     TYPES
         .iter()
         .any(|known| known.eq_ignore_ascii_case(model_type))
+        || crate::netlist::is_functional_part_type(model_type)
 }
 
 /// The spread the token at the front of `stream` starts, when the parameter

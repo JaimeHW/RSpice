@@ -1,7 +1,9 @@
 //! The named devices a deck uses and leaves to the RSpice library.
 //!
 //! A deck may write `M1 d g s 2N7002` and define no 2N7002: the library's
-//! card of that name is then read as if it stood at the deck's end. Anything
+//! card of that name is then read as if it stood at the deck's end. A device
+//! that runs on one of RSpice's functional parts is placed as a subcircuit
+//! is, `X1 in adj out LM317`, and its card is found the same way. Anything
 //! the deck, or a file it reads, defines under the name wins, whether that is
 //! a card, the cards of a bin family, a subcircuit or a Verilog-A module, so
 //! the library is asked last.
@@ -15,6 +17,7 @@ use super::{ParseWithAbortError, poll_parse_abort};
 use crate::abort_signal::AbortSignal;
 use crate::builtin_lib::parts::{NamedPart, named_part};
 use crate::netlist::model_bin::bin_family_names;
+use crate::netlist::part_cards::is_functional_part_type;
 use crate::netlist::{ElementKind, NetlistSourceLocation};
 
 /// A model the deck uses and took from the RSpice library.
@@ -62,11 +65,12 @@ fn left_to_the_library(
         .chain((state.subcircuits.iter()).flat_map(|subcircuit| subcircuit.elements()));
     for (index, element) in elements.enumerate() {
         poll_parse_abort(abort, index)?;
-        let Some(model) = device_model(&element.kind) else {
+        let Some((model, is_subcircuit)) = named_model(&element.kind) else {
             continue;
         };
-        if seen.insert(model)
+        if seen.insert((model, is_subcircuit))
             && let Some(part) = named_part(model)
+            && is_functional_part_type(part.model_type()) == is_subcircuit
             && wanted.iter().all(|(held, _)| held != &part)
         {
             wanted.push((part, false));
@@ -88,15 +92,17 @@ fn left_to_the_library(
     Ok(wanted)
 }
 
-/// The model a semiconductor device names. A name one of its subcircuits
-/// defines is already that subcircuit's own by the time the deck is read.
-fn device_model(kind: &ElementKind) -> Option<&str> {
+/// The model a semiconductor device or an `X` line names, and whether it is
+/// the `X` line that does. A name a subcircuit defines for its own elements is
+/// already that subcircuit's own by the time the deck is read.
+fn named_model(kind: &ElementKind) -> Option<(&str, bool)> {
     match kind {
         ElementKind::Diode { model, .. }
         | ElementKind::Bjt { model, .. }
         | ElementKind::Mosfet { model, .. }
         | ElementKind::Jfet { model, .. }
-        | ElementKind::Mesfet { model, .. } => Some(model),
+        | ElementKind::Mesfet { model, .. } => Some((model, false)),
+        ElementKind::Subcircuit { subckt_name, .. } => Some((subckt_name, true)),
         _ => None,
     }
 }
@@ -151,6 +157,7 @@ mod tests {
             "jfets" => format!("J1 d g 0 {model}"),
             "mesfets" => format!("Z1 d g 0 {model}"),
             "mosfets" => format!("M1 a g 0 {model}"),
+            "regulators" => format!("X1 in a out {model}"),
             group => panic!("no line is written here for the group {group}"),
         }
     }

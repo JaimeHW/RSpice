@@ -15,6 +15,10 @@ use super::local_names::{LocalReference, PossibleNames, name_without_branches};
 use super::mutual_inductor::{
     MutualInductorSemanticRecord, validate_mutual_inductor_semantic_records_with_abort,
 };
+use super::part_cards::{
+    is_card_annotation, is_functional_part_type, part_cards, part_circuit, unknown_part,
+    unusable_setting,
+};
 use super::remove_unused::{
     designator_type as removeunused_designator_type,
     filter_elements_with_abort as filter_removeunused_elements_with_abort,
@@ -254,6 +258,7 @@ pub(super) use source_specs::{
 use state::*;
 use tlines::*;
 pub(in crate::netlist) use urc::{diode_model_name, realize_urc_line};
+pub(in crate::netlist) use values::param_is_part_annotation;
 use values::*;
 
 /// Parse one Verilog-A source directive without mutating parser state.
@@ -1268,12 +1273,13 @@ fn parse_netlist_impl(
     let drawn_by_lines = state.params.statistical_draw_count();
     let completion = (|| -> Result<(), ParseWithAbortError> {
         named_parts::read(&mut state, abort)?;
-        let refusals = resolve_pending_ako_models(
+        let mut refusals = resolve_pending_ako_models(
             &state.params,
             &mut state.models,
             std::mem::take(&mut state.pending_ako_models),
             &mut state.pending_xyce_diode_model_warnings,
         );
+        refusals.extend(refuse_unusable_part_cards(&mut state));
         leave_late_refusals(&mut state.subcircuits, refusals)?;
         instance_choice::refuse_models_read_before_the_choice(&state)?;
         urc::expand_held_lines(&mut state, abort)?;
@@ -4468,18 +4474,28 @@ fn load_pspice_generated_hdl(state: &mut ParseState) -> Result<(), ParseError> {
     Ok(())
 }
 
-/// Load each Verilog-A module of the shipped library the deck instantiates
-/// and neither defines as a subcircuit nor names a source for.
+/// Load each Verilog-A module of the shipped library the deck instantiates,
+/// by its own name or by that of a card of it, and neither defines as a
+/// subcircuit nor names a source for.
 fn load_library_modules(state: &mut ParseState) {
+    let cards = part_cards(&state.models);
+    let names = PossibleNames::of(&state.subcircuits);
     let mut named: Vec<&'static crate::builtin_lib::LibraryModule> = Vec::new();
     let mut defined = HashSet::new();
     let mut name = |elements: &mut dyn Iterator<Item = &Element>| {
         for element in elements {
-            if let ElementKind::Subcircuit { subckt_name, .. } = &element.kind
-                && let Some(module) = crate::builtin_lib::library_module(subckt_name)
-                && !named.contains(&module)
-            {
-                named.push(module);
+            let ElementKind::Subcircuit { subckt_name, .. } = &element.kind else {
+                continue;
+            };
+            let master = |name: &str| {
+                let part = (cards.get(&name.to_ascii_uppercase()))
+                    .map_or(name, |&card| state.models[card].model_type.as_str());
+                crate::builtin_lib::library_module(part)
+            };
+            for module in names.masters(subckt_name).into_iter().filter_map(master) {
+                if !named.contains(&module) {
+                    named.push(module);
+                }
             }
         }
     };

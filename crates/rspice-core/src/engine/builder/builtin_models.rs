@@ -58,15 +58,47 @@ pub(in crate::engine::builder) fn note_generic_model(model: &str) {
     }
 }
 
+/// Refuse a circuit whose instances were placed from the RSpice library's
+/// device of a name that a Verilog-A module of the deck turns out to have.
+/// The deck's module goes first, but unless the line that reads its file
+/// names it, only the file does, once the hierarchy is laid out.
+#[cfg(feature = "veriloga")]
+pub(in crate::engine::builder) fn refuse_device_of_a_module(
+    netlist: &Netlist,
+    part_cards: &[String],
+    include: &crate::netlist::VerilogAInclude,
+    entry: &veriloga_cache::CachedVerilogAModel,
+) -> Result<(), SimulationError> {
+    let module = entry.model.name.as_str();
+    let is_it = |name: &str| name.eq_ignore_ascii_case(module);
+    if part_cards.iter().any(|name| is_it(name))
+        && (netlist.library_models().iter()).any(|model| is_it(&model.name))
+    {
+        return Err(SimulationError::Circuit(format!(
+            "{} defines a module {module}, and the RSpice library has a device of that name. To \
+             run the module, add module={module} to the line that reads the file.",
+            include.file_path.display()
+        )));
+    }
+    Ok(())
+}
+
 /// Say, once per run and once per name, which models the circuit's devices run
 /// from the RSpice library because the deck defines none of those names.
-pub(in crate::engine::builder) fn note_library_models(netlist: &Netlist, elements: &[Element]) {
+/// `part_cards` names the cards of functional parts its instances were placed
+/// from.
+pub(in crate::engine::builder) fn note_library_models(
+    netlist: &Netlist,
+    elements: &[Element],
+    part_cards: &[String],
+) {
     for model in netlist.library_models() {
+        let is_it = |name: &str| name.eq_ignore_ascii_case(&model.name);
         let runs = model.starts_a_card
-            || elements.iter().any(|element| {
-                element_model_name(&element.kind)
-                    .is_some_and(|name| name.eq_ignore_ascii_case(&model.name))
-            });
+            || part_cards.iter().any(|name| is_it(name))
+            || elements
+                .iter()
+                .any(|element| element_model_name(&element.kind).is_some_and(is_it));
         let line = format!("Model {} comes from the RSpice library.", model.name);
         if runs && crate::log_scope::first_saying(&line) {
             log::info!("{line}");

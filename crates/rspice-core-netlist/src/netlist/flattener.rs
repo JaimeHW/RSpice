@@ -30,6 +30,7 @@ use super::local_names::{TakenNames, bind_taken_names};
 use super::model_bin::bin_family_names;
 use super::param_scope::ParamResolver;
 use super::parser::grouped_source_expression;
+use super::part_cards::{part_cards, unknown_instance_setting, unusable_setting};
 use super::remove_unused::filter_elements_with_abort as filter_removeunused_elements_with_abort;
 use super::startup::{
     StartupTarget, UnownedEntries, applied_entries, keep_last_writers, unowned_scoped_entries,
@@ -42,9 +43,10 @@ use super::{
     DeviceInitialConditionDirective, DeviceInitialConditionError, DeviceInitialConditionSource,
     DuplicateSubcircuitPortBindingError, Element, ElementKind, GlobalSubcircuitPortBindingError,
     InitialCondition, ModelDef, Netlist, NodeSet, ParamContext, ParametricValue, ParseError,
-    ParseWithAbortError, RandomState, SourceMultiplicity, SourceSpec, StartupDirectiveDisposition,
-    StartupDirectiveEntry, StartupDirectiveRecord, StartupDirectiveScope, StateMachine,
-    SubcircuitDef, UndefinedInstanceValueError, UndefinedSubcircuitError, ensure_parse_not_aborted,
+    ParseWithAbortError, RandomState, SimulationOptions, SourceMultiplicity, SourceSpec,
+    StartupDirectiveDisposition, StartupDirectiveEntry, StartupDirectiveRecord,
+    StartupDirectiveScope, StateMachine, SubcircuitDef, ToleranceTrial,
+    UndefinedInstanceValueError, UndefinedSubcircuitError, ensure_parse_not_aborted,
     finish_non_aborting_parse, poll_parse_abort, validate_mutual_inductor_references,
 };
 use crate::Value;
@@ -199,6 +201,10 @@ pub struct FlattenedNetlist {
     /// A sweep of the authored card drives every copy of that card.
     #[doc(hidden)]
     pub parallel_sources: HashMap<String, String>,
+    /// The `.model` cards of functional parts the instances were placed from,
+    /// each once: those of the deck by their own names, and those read in an
+    /// instance's scope by the names they have in `scoped_models`.
+    pub part_cards: Vec<String>,
     /// Where each instance hierarchy expansion leaves to the builder (a
     /// Verilog-A module, a generated or shipped compact model) was written,
     /// keyed by its flattened name in upper case, so a refusal raised while
@@ -433,6 +439,16 @@ pub struct Flattener<'a> {
     /// Original model definitions, used to clone parameterized local models
     /// when subcircuits are expanded with instance-specific parameter scopes.
     models: &'a [ModelDef],
+    /// Where the cards of functional parts are in `models`, by name in upper
+    /// case.
+    part_cards: rustc_hash::FxHashMap<String, usize>,
+    /// Those an instance was placed from, by the names they were read under.
+    placed_part_cards: Vec<String>,
+    /// The Monte Carlo trial those cards take their spreads from, with the
+    /// deck's options, which name its distributions; none where no card
+    /// states a spread. Then the spreads it has recorded a number for.
+    part_card_trial: Option<(ToleranceTrial, Box<SimulationOptions>)>,
+    recorded_spreads: HashSet<(String, String)>,
     /// Where a subcircuit or model card the deck does not define comes from.
     library: FlattenerLibrary,
     /// Configuration options
@@ -599,6 +615,10 @@ impl<'a> Flattener<'a> {
         Self {
             subcircuits: by_name,
             models,
+            part_cards: part_cards(models),
+            placed_part_cards: Vec::new(),
+            part_card_trial: None,
+            recorded_spreads: HashSet::new(),
             library,
             config,
             param_resolver: ParamResolver::new(),
@@ -822,6 +842,13 @@ impl<'a> Flattener<'a> {
         self.xspice_auto_bridge_node_hints.clear();
         self.functional_drive_hints.clear();
         self.parallel_sources.clear();
+        self.placed_part_cards.clear();
+        let states_a_spread = |&card: &usize| !self.models[card].tolerances.is_empty();
+        self.part_card_trial = netlist
+            .drawn_tolerance_trial()
+            .filter(|_| self.part_cards.values().any(states_a_spread))
+            .map(|trial| (trial, Box::new(netlist.options.clone())));
+        self.recorded_spreads.clear();
         self.external_instance_origins.clear();
         self.flattened_element_names.clear();
         self.flattened_element_names.reserve(netlist.elements.len());
@@ -1183,11 +1210,24 @@ impl<'a> Flattener<'a> {
             } => {
                 let local = self.deferred_readings.enter(holder, &element.name, scope);
                 let scope = local.as_ref().map_or(scope, |(params, _)| params.as_ref());
-                if self.find_subcircuit(subckt_name).is_some() {
+                let part_card = self.part_card(subckt_name);
+                let master = match part_card {
+                    Some(card) => self.find_subcircuit(&self.models[card].model_type),
+                    None => self.find_subcircuit(subckt_name),
+                };
+                if let Some(subckt) = master {
+                    let card = match part_card {
+                        Some(card) => Some(
+                            self.part_card_values(card, subckt, element, scope, prefix, abort)?,
+                        ),
+                        None => None,
+                    };
                     self.expand_subcircuit(
                         element,
                         subckt_name,
+                        subckt,
                         params,
+                        card.as_ref(),
                         FlattenScope {
                             metadata,
                             prefix,
@@ -1797,12 +1837,121 @@ impl<'a> Flattener<'a> {
             .or_else(|| self.library.subcircuit(&name))
     }
 
-    /// Expand a subcircuit instance into its constituent elements
+    /// Where the card of a functional part is that an `X` line naming `name`
+    /// places, unless a subcircuit of the deck has the name.
+    fn part_card(&self, name: &str) -> Option<usize> {
+        if self.part_cards.is_empty() {
+            return None;
+        }
+        let name = name.to_ascii_uppercase();
+        (self.part_cards.get(&name).copied()).filter(|_| !self.subcircuits.contains_key(&name))
+    }
+
+    /// What the card at `card` among the deck's gives `part` in the place of
+    /// its defaults, for the instance `instance` stands for. An expression is
+    /// read where the instance stands, as any other card's is, and a Monte
+    /// Carlo trial moves each value by the spread the card states for it.
+    fn part_card_values(
+        &mut self,
+        card: usize,
+        part: &SubcircuitDef,
+        instance: &Element,
+        scope: &ParamContext,
+        prefix: &str,
+        abort: &dyn AbortSignal,
+    ) -> Result<ResolvedParams, ParseWithAbortError> {
+        let models = self.models;
+        let source = &models[card];
+        let path = self.qualify_hierarchy_name(prefix, &instance.name);
+        // The parser has looked at the cards; a sweep may have changed one.
+        if let Some(message) = unusable_setting(source, part) {
+            return Err(ParseError::Syntax { line: 0, message }.into());
+        }
+        let has_expressions = !source.expr_params.is_empty()
+            || (source.tolerances.iter())
+                .any(|tolerance| matches!(tolerance.value, ParametricValue::Expression(_)));
+        let mut read = source.clone();
+        if has_expressions {
+            let scoped_name = self.scoped_name(&source.name, prefix);
+            let held = self
+                .scoped_model_names
+                .get(&scoped_name.to_ascii_uppercase());
+            read = match held {
+                Some(&held) => self.scoped_models[held].clone(),
+                None => {
+                    let read = self.scoped_model_card(
+                        source,
+                        &source.name,
+                        scoped_name,
+                        scope,
+                        &path,
+                        ScopedModelKind::Native,
+                        abort,
+                    )?;
+                    self.push_scoped_model(read.clone(), Some(card));
+                    read
+                }
+            };
+        }
+        if !self.placed_part_cards.contains(&read.name) {
+            self.placed_part_cards.push(read.name.clone());
+        }
+        // The values reach the part's elements through its expressions, whose
+        // derivatives are not kept.
+        if let Some(capture) = &mut self.parameter_direction {
+            capture.has_uncaptured_dependencies = true;
+        }
+        if let Some((trial, options)) = &self.part_card_trial {
+            trial
+                .draw_into(&mut read, options, &path, &mut self.recorded_spreads)
+                .map_err(ParseError::InvalidValue)?;
+        }
+        let mut values = ResolvedParams::default();
+        values.0.reserve(read.params.len());
+        for (name, value) in read.params {
+            let value = NumericParameterBinding {
+                value: value.into(),
+                direction: None,
+            };
+            upsert_numeric_param_value(&mut values.0, name, value);
+        }
+        for (name, text) in read.string_params {
+            if (part.string_params.iter()).any(|(declared, _)| declared.eq_ignore_ascii_case(&name))
+            {
+                upsert_string_param_value(&mut values.1, name, text);
+            }
+        }
+        // What follows the temperature is read at the instance's own, and what
+        // a Spectre statistics block varies stays the expression that says so.
+        // No value of the card reads another.
+        for (name, expression) in read.expr_params {
+            let value = [(name, ParametricValue::Expression(expression))];
+            let (numbers, strings, expressions) = resolve_subcircuit_instance_params(
+                part,
+                &path,
+                scope,
+                &value,
+                &self.random,
+                abort,
+            )?;
+            values.0.extend(numbers);
+            values.1.extend(strings);
+            values.2.extend(expressions);
+        }
+        Ok(values)
+    }
+
+    /// Expand an instance of `subckt` into its constituent elements. The
+    /// instance names it `subckt_name`; where that is the card of a functional
+    /// part, `card` is what the card sets.
+    #[allow(clippy::too_many_arguments)]
     fn expand_subcircuit(
         &mut self,
         instance: &Element,
         subckt_name: &str,
+        subckt: &'a SubcircuitDef,
         instance_params: &[(String, ParametricValue)],
+        card: Option<&ResolvedParams>,
         scope: FlattenScope<'_>,
         output: &mut Vec<Element>,
         abort: &dyn AbortSignal,
@@ -1820,16 +1969,6 @@ impl<'a> Flattener<'a> {
             holder: _,
         } = scope;
         ensure_parse_not_aborted(abort)?;
-        // Look up subcircuit definition
-        let subckt = self.find_subcircuit(subckt_name).ok_or_else(|| {
-            ParseError::UndefinedSubcircuit(Box::new(UndefinedSubcircuitError {
-                subcircuit_name: subckt_name.to_string(),
-                canonical_subcircuit_name: subckt_name.to_ascii_uppercase(),
-                instance_name: instance.name.clone(),
-                canonical_instance_name: instance.name.to_ascii_uppercase(),
-                qualified_instance_name: self.qualify_hierarchy_name(prefix, &instance.name),
-            }))
-        })?;
 
         // Build new prefix for this instance
         let new_prefix = self.qualify_hierarchy_name(prefix, &instance.name);
@@ -1858,21 +1997,23 @@ impl<'a> Flattener<'a> {
             abort,
         )?;
 
+        // The definitions being expanded are kept by their own names.
+        let definition = card.map_or(subckt_name, |_| subckt.name.as_str());
         if self
             .expansion_stack
             .iter()
-            .any(|name| name.eq_ignore_ascii_case(subckt_name))
+            .any(|name| name.eq_ignore_ascii_case(definition))
         {
             let start = self
                 .expansion_stack
                 .iter()
-                .position(|name| name.eq_ignore_ascii_case(subckt_name))
+                .position(|name| name.eq_ignore_ascii_case(definition))
                 .unwrap_or(0);
             let mut chain: Vec<&str> = self.expansion_stack[start..]
                 .iter()
                 .map(String::as_str)
                 .collect();
-            chain.push(subckt_name);
+            chain.push(definition);
             return Err(ParseError::Syntax {
                 line: 0,
                 message: format!(
@@ -1918,7 +2059,13 @@ impl<'a> Flattener<'a> {
         // never declares ("Subcircuit instance parameters do not have to be
         // prototyped on the .subckt line", N_IO_CircuitContext.C). ngspice
         // stops on one its subcircuit has no formal for.
-        if self.refuse_undeclared_instance_params {
+        if card.is_some() {
+            let refusal =
+                unknown_instance_setting(&instance.name, subckt_name, subckt, instance_params);
+            if let Some(message) = refusal {
+                return Err(ParseError::Syntax { line: 0, message }.into());
+            }
+        } else if self.refuse_undeclared_instance_params {
             refuse_undeclared_subcircuit_instance_params(subckt, &instance.name, instance_params)?;
         }
         let mut multiplicity = 1.0;
@@ -1989,6 +2136,7 @@ impl<'a> Flattener<'a> {
             name: &instance.name,
             path: &new_prefix,
             params: &scoped_instance_params,
+            card,
         };
         let scope = InstanceScope::new(subckt, first, line, caller_scope, &self.random, abort);
         let _numbers = subckt
@@ -7027,8 +7175,8 @@ pub fn flattenings_on_this_thread() -> usize {
 
 /// Convenience function to flatten a netlist
 pub fn flatten_netlist(netlist: &Netlist) -> Result<Vec<Element>, ParseError> {
-    let mut flattener = Flattener::new(&netlist.subcircuits);
-    flattener.flatten(netlist)
+    let config = FlattenerConfig::default();
+    Flattener::with_models_config(&netlist.subcircuits, &netlist.models, config).flatten(netlist)
 }
 
 /// Convenience function to flatten a netlist and return instance-scoped model
@@ -7083,6 +7231,7 @@ pub fn flatten_netlist_with_parameter_direction(
             xspice_auto_bridge_node_hints: flattener.xspice_auto_bridge_node_hints,
             functional_drive_hints: flattener.functional_drive_hints,
             parallel_sources: flattener.parallel_sources,
+            part_cards: flattener.placed_part_cards,
             external_instance_origins: flattener.external_instance_origins,
             instance_choices: flattener.instance_choices,
         },
@@ -7887,6 +8036,7 @@ E1 3 0 1 2 5
                         ("number".into(), ParametricValue::String("old".into())),
                         ("number".into(), ParametricValue::Resolved(7.0)),
                     ],
+                    card: None,
                 },
                 &caller,
                 caller.random(),
@@ -8582,6 +8732,7 @@ E1 3 0 1 2 5
                 name: "X1",
                 path: "X1",
                 params: &[],
+                card: None,
             },
             &netlist.params,
             &RandomState::default(),

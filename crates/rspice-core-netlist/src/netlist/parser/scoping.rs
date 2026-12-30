@@ -228,14 +228,7 @@ pub(super) fn resolve_pending_ako_models(
         origin: Some(card.origin.clone()),
         error,
     };
-    let located = |card: &PendingAkoModel, message: String| ParseError::Syntax {
-        line: card.origin.line,
-        message: if card.origin.path.is_some() {
-            format!("{}: {message}", card.origin)
-        } else {
-            message
-        },
-    };
+    let located = |card: &PendingAkoModel, message: String| at_card(&card.origin, message);
     let queued_warnings = pending_xyce_diode_model_warnings.len();
     let mut unresolved = pending;
     while !unresolved.is_empty() {
@@ -331,6 +324,76 @@ pub(super) fn resolve_pending_ako_models(
         pending_xyce_diode_model_warnings.sort_by_key(|warning| warning.model_index);
     }
     refusals
+}
+
+/// Refuse each card of a functional part that an instance names and that
+/// cannot be used as it is written: RSpice has no such part, or the part has
+/// no such setting. A card nothing names may wait for the version that has it.
+pub(super) fn refuse_unusable_part_cards(state: &mut ParseState) -> Vec<LateRefusal> {
+    let is_part_card = |card: &PendingXyceDiodeModelWarning| {
+        is_functional_part_type(&state.models[card.model_index].model_type)
+    };
+    let (cards, others) = std::mem::take(&mut state.pending_xyce_diode_model_warnings)
+        .into_iter()
+        .partition::<Vec<_>, _>(is_part_card);
+    state.pending_xyce_diode_model_warnings = others;
+    if cards.is_empty() {
+        return Vec::new();
+    }
+    let names = PossibleNames::of(&state.subcircuits);
+    let placed = (state.elements.iter())
+        .chain((state.subcircuits.iter()).flat_map(SubcircuitDef::elements))
+        .filter_map(|element| match &element.kind {
+            ElementKind::Subcircuit { subckt_name, .. } => Some(names.masters(subckt_name)),
+            _ => None,
+        })
+        .flatten()
+        .map(str::to_ascii_uppercase)
+        .collect::<HashSet<_>>();
+    let refusal = |card: PendingXyceDiodeModelWarning| {
+        let model = &state.models[card.model_index];
+        if !placed.contains(&model.name.to_ascii_uppercase()) {
+            return None;
+        }
+        let part = part_circuit(&state.subcircuits, &model.model_type);
+        let is_module = |include: &VerilogAInclude| {
+            include.selected_module.is_none()
+                || (include.declared_model_names())
+                    .any(|name| name.eq_ignore_ascii_case(&model.model_type))
+        };
+        let message = match part {
+            Some(part) => unusable_setting(model, part)?,
+            // What a module's card may set is its module's to say.
+            None if crate::builtin_lib::library_module(&model.model_type).is_some()
+                || state.veriloga_includes.iter().any(is_module) =>
+            {
+                return None;
+            }
+            None => unknown_part(model),
+        };
+        Some(LateRefusal {
+            scope: model
+                .name
+                .rsplit_once("::")
+                .map(|(scope, _)| scope.to_owned()),
+            element: None,
+            error: at_card(&card.origin, message),
+            origin: Some(card.origin),
+        })
+    };
+    cards.into_iter().filter_map(refusal).collect()
+}
+
+/// `message` about the card at `origin`.
+fn at_card(origin: &NetlistSourceLocation, message: String) -> ParseError {
+    ParseError::Syntax {
+        line: origin.line,
+        message: if origin.path.is_some() {
+            format!("{origin}: {message}")
+        } else {
+            message
+        },
+    }
 }
 
 pub(super) fn parse_model_definition(
@@ -522,6 +585,7 @@ fn queue_unknown_xyce_diode_model_parameter_warnings(
     pending: &mut Vec<PendingXyceDiodeModelWarning>,
 ) {
     if !(is_jfet_model(model)
+        || is_functional_part_type(&model.model_type)
         || (params.expression_dialect() == ExpressionDialect::Xyce
             && (is_xyce_diode_model(model) || is_xyce_resistor_model(model))))
     {
@@ -531,6 +595,8 @@ fn queue_unknown_xyce_diode_model_parameter_warnings(
     // Delay every Xyce diode namespace decision until global expressions have
     // resolved. This keeps diagnostics in authored model-card order and lets a
     // subcircuit-local LEVEL be decided against each concrete caller scope.
+    // A functional part's card waits for a subcircuit of the deck, which may
+    // define the part.
     pending.push(PendingXyceDiodeModelWarning {
         model_index,
         model_name: model.name.clone(),

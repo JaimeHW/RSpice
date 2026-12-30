@@ -60,6 +60,7 @@ mod output_symbols;
 mod output_wildcards;
 pub mod param_scope;
 mod parser;
+mod part_cards;
 mod pat;
 mod prbs;
 mod pwl;
@@ -178,6 +179,7 @@ pub use param_scope::ParamResolver;
 pub(crate) use parser::read_subckt_optional_ports;
 pub(crate) use parser::strip_semicolon_comment;
 pub use parser::*;
+pub use part_cards::is_functional_part_type;
 pub use pat::PatData;
 pub use prbs::{
     Jitter as PrbsJitter, JitterShape as PrbsJitterShape, JitterTone as PrbsJitterTone,
@@ -2179,14 +2181,25 @@ impl Netlist {
         if self.subcircuits.iter().any(gives_voltages) {
             return true;
         }
-        let mut pending = self.elements.iter().collect::<Vec<_>>();
-        pending.extend(self.subcircuits.iter().flat_map(bodies));
+        fn master(element: &Element) -> Option<String> {
+            match &element.kind {
+                ElementKind::Subcircuit { subckt_name, .. } => {
+                    Some(subckt_name.to_ascii_uppercase())
+                }
+                _ => None,
+            }
+        }
+
+        let own = self.subcircuits.iter().flat_map(bodies);
+        let mut pending = (self.elements.iter().chain(own))
+            .filter_map(master)
+            .collect::<Vec<_>>();
+        // An instance that names a card of a part places the part.
+        let cards = part_cards::part_cards(&self.models);
+        let parts = cards.values().map(|&card| &self.models[card].model_type);
+        pending.extend(parts.map(|part| part.to_ascii_uppercase()));
         let mut reached = HashSet::new();
-        while let Some(element) = pending.pop() {
-            let ElementKind::Subcircuit { subckt_name, .. } = &element.kind else {
-                continue;
-            };
-            let name = subckt_name.to_ascii_uppercase();
+        while let Some(name) = pending.pop() {
             let Some(part) = builtin_subcircuit(&name) else {
                 continue;
             };
@@ -2194,10 +2207,36 @@ impl Netlist {
                 return true;
             }
             if reached.insert(name) {
-                pending.extend(bodies(part));
+                pending.extend(bodies(part).into_iter().filter_map(master));
             }
         }
         false
+    }
+
+    /// Each card of a functional part an `X` line may name, by its name in
+    /// upper case, with the circuit it places. A subcircuit of the deck takes
+    /// such a name first.
+    pub(crate) fn part_card_circuits(&self) -> HashMap<String, &SubcircuitDef> {
+        let is_defined = |name: &str| {
+            (self.subcircuits.iter()).any(|circuit| circuit.name.eq_ignore_ascii_case(name))
+        };
+        part_cards::part_cards(&self.models)
+            .into_iter()
+            .filter(|(name, _)| !is_defined(name))
+            .filter_map(|(name, card)| {
+                let part = &self.models[card].model_type;
+                Some((name, part_cards::part_circuit(&self.subcircuits, part)?))
+            })
+            .collect()
+    }
+
+    /// Whether `card` is one of a functional part with a setting called
+    /// `name`, which then has a value whether the card states one or not.
+    #[doc(hidden)]
+    pub fn is_functional_part_setting(&self, card: &ModelDef, name: &str) -> bool {
+        is_functional_part_type(&card.model_type)
+            && part_cards::part_circuit(&self.subcircuits, &card.model_type)
+                .is_some_and(|part| part_cards::has_setting(part, name))
     }
 
     fn retain_included_source_paths(

@@ -35,6 +35,17 @@ impl NamedPart {
         }
         card
     }
+
+    /// The type the device's model is a card of: a kind of semiconductor, or
+    /// the functional part the device runs on.
+    #[must_use]
+    pub fn model_type(&self) -> &'static str {
+        self.text
+            .lines()
+            .find(|line| !line.starts_with('*'))
+            .and_then(|card| card.split([' ', '(']).nth(2))
+            .unwrap_or_default()
+    }
 }
 
 /// Compile in the two files of each device of the list.
@@ -119,6 +130,8 @@ mod tests {
             let card = part.card();
             let words = card.split_whitespace().collect::<Vec<_>>();
             assert_eq!(&words[..2], [".model", part.name], "{card}");
+            assert_eq!(words[2].split('(').next(), Some(part.model_type()));
+            assert!(!part.model_type().is_empty(), "{card}");
             let begun = part
                 .text
                 .lines()

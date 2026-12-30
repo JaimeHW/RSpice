@@ -7748,7 +7748,7 @@ impl Engine {
         }
         let requires_statistical_materialization =
             !netlist.spectre_statistics.variations.is_empty();
-        let tolerance_trial = model_tolerances::tolerance_trial(netlist).filter(|_| {
+        let tolerance_trial = netlist.drawn_tolerance_trial().filter(|_| {
             netlist
                 .models
                 .iter()
@@ -8129,6 +8129,7 @@ impl Engine {
                 self.record_compiler_diagnostics(&entry.diagnostics);
                 let library = include.is_library_module();
                 if !library {
+                    refuse_device_of_a_module(netlist, &flattened.part_cards, include, &entry)?;
                     bind_veriloga_model(
                         &mut veriloga_models,
                         entry.model.name.as_str(),
@@ -8375,7 +8376,7 @@ impl Engine {
             &flattened.functional_drive_hints,
         );
 
-        note_library_models(netlist, &flat_elements);
+        note_library_models(netlist, &flat_elements, &flattened.part_cards);
 
         // LTspice and QSPICE quiet every device built from a model card
         // flagged `noiseless`, and QSPICE a device whose own card is.

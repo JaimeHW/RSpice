@@ -46,8 +46,8 @@ use crate::circuit::DeviceOpReport;
 use crate::netlist::expr::{BinOpKind, Expr, UnaryOpKind};
 use crate::netlist::{
     AssertAnalysis, AssertCheck, AssertLevel, AssertSample, AssertStatement, AssertTarget, Element,
-    ElementKind, Flattener, Netlist, NetlistSourceLocation, ParamContext, canonical_symbol,
-    name_without_branches,
+    ElementKind, Flattener, FlattenerConfig, Netlist, NetlistSourceLocation, ParamContext,
+    canonical_symbol, name_without_branches,
 };
 use crate::solver::SimulationResult;
 
@@ -2098,7 +2098,11 @@ fn root(
 
 /// The instances a device-form target names, in elaboration order.
 fn instances(netlist: &Netlist, target: &AssertTarget) -> Result<Vec<String>, String> {
-    let mut flattener = Flattener::new(&netlist.subcircuits);
+    let mut flattener = Flattener::with_models_config(
+        &netlist.subcircuits,
+        &netlist.models,
+        FlattenerConfig::default(),
+    );
     let elements = flattener
         .flatten(netlist)
         .map_err(|error| format!("the deck's hierarchy could not be expanded: {error}"))?;

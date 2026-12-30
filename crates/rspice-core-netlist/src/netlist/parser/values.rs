@@ -537,7 +537,11 @@ pub(super) fn parse_model_params(
                             try_signed_model_value(stream, params, line_num, &name)?
                         {
                             numeric_params.push((name, value));
-                        } else if param_is_part_annotation(&name) {
+                        } else if param_is_part_annotation(&name)
+                            && !model_type.is_some_and(|part| {
+                                is_functional_part_type(part) && !is_card_annotation(&name)
+                            })
+                        {
                             let value = parse_model_bare_string_value(stream, line_num, &name)?;
                             push_model_string_value(
                                 &mut string_params,
@@ -1111,7 +1115,7 @@ fn model_param_is_manufacturer_annotation(name: &str) -> bool {
 /// part number and kind (LTspice's diode catalog writes `type=silicon`,
 /// `type=schottky`, its capacitor catalog `type=X5R`). They carry no electrical
 /// meaning, so a bare word on one is read as text and never reaches a device.
-pub(super) fn param_is_part_annotation(name: &str) -> bool {
+pub(in crate::netlist) fn param_is_part_annotation(name: &str) -> bool {
     ["MFG", "VENDOR", "PN", "TYPE"]
         .iter()
         .any(|annotation| name.eq_ignore_ascii_case(annotation))
