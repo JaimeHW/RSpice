@@ -16,6 +16,7 @@ use crate::simulation::kept_trials;
 use crate::state::{RunRetention, SimulationRun, SimulationState};
 use crate::workbench::documents::result_document::ResultsParts;
 use crate::workbench::framework::requests::{StateFile, StateFileAction};
+use crate::workbench::results::clear_history::ClearHistoryDialog;
 
 /// The reason Delete and Restore give while a run owns the history.
 const RUNNING: &str = "A run is in progress; the history can change when it ends.";
@@ -187,6 +188,22 @@ pub fn delete_run(state: &mut ResultsParts<'_>, dataset: DatasetId) -> Result<St
     Ok(format!(
         "Deleted {label}. Restore deleted runs brings it back until the project closes."
     ))
+}
+
+/// Delete the run, or ask first when a saved result document reads it.
+/// Returns what the status bar says of a run deleted at once.
+pub fn ask_or_delete_run(
+    state: &mut ResultsParts<'_>,
+    dataset: DatasetId,
+) -> Option<Result<String, String>> {
+    if state.model.documents_reading(dataset).is_empty() {
+        return Some(delete_run(state, dataset));
+    }
+    *state.clear_history = Some(ClearHistoryDialog {
+        run: Some(dataset),
+        ..ClearHistoryDialog::default()
+    });
+    None
 }
 
 /// Why the deleted runs cannot be restored, if they cannot, as a menu row
@@ -458,8 +475,14 @@ pub fn run_menu(ui: &mut Ui, state: &mut ResultsParts<'_>, dataset: DatasetId) {
     }
     ui.separator();
     let refusal = delete_refusal(state, dataset);
-    if item(ui, "Delete run", refusal.as_deref()) {
-        said = Some(delete_run(state, dataset));
+    let read = !state.model.documents_reading(dataset).is_empty();
+    let delete = if read {
+        "Delete run\u{2026}"
+    } else {
+        "Delete run"
+    };
+    if item(ui, delete, refusal.as_deref()) {
+        said = ask_or_delete_run(state, dataset);
         ui.close();
     }
     let held = state.model.simulation.retained.deleted_runs.len();

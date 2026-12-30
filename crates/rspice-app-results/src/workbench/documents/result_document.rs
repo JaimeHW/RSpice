@@ -856,6 +856,9 @@ pub struct ResultsParts<'a> {
     pub(crate) result_document_dialog: &'a mut Option<ResultDocumentDialog>,
     pub(crate) create_result_document: &'a mut CreateResultDocumentDialogState,
     pub(crate) result_import: &'a mut import::ResultImportDialogState,
+    /// What is asked before runs are deleted.
+    pub(crate) clear_history:
+        &'a mut Option<crate::workbench::results::clear_history::ClearHistoryDialog>,
     /// The calculator, whose kept expressions the data browser lists.
     pub(crate) calculator:
         &'a mut crate::workbench::app_state::session::calculator::CalculatorPanel,

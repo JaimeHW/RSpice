@@ -437,3 +437,95 @@ fn a_run_deleted_from_its_row_leaves_the_view_saying_it_can_be_restored() {
         "the restored run is the one the view was made from"
     );
 }
+
+/// A run a saved document reads is asked about, with the documents named,
+/// before it goes; a run none reads goes at once.
+#[test]
+fn a_run_a_saved_document_reads_is_asked_about_before_it_goes() {
+    use crate::workbench::docks::navigator::results_runs::ask_or_delete_run;
+    let read = run(1, 2, 32, 0.0);
+    let other = run(2, 2, 32, 1.0);
+    let mut state = host(&[&read, &other]);
+    let document_id = save_view(&mut state);
+    let title = document(&state, document_id).title().to_owned();
+
+    assert_eq!(
+        ask_or_delete_run(&mut state.results_parts(), read.dataset_id),
+        None
+    );
+    assert_eq!(state.model.simulation.retained.runs.len(), 2);
+    assert_eq!(state.model.documents_reading(read.dataset_id), [title]);
+    let question = state.results.clear_history.take().expect("the question");
+    assert_eq!(question.run, Some(read.dataset_id));
+
+    assert!(state.model.documents_reading(other.dataset_id).is_empty());
+    ask_or_delete_run(&mut state.results_parts(), other.dataset_id)
+        .expect("nothing to ask")
+        .expect("deleted");
+    assert_eq!(state.results.clear_history, None);
+    assert_eq!(state.model.simulation.retained.runs.len(), 1);
+}
+
+/// Add pane offers what New result document does: the runs that finished, by
+/// the name the data browser gives them, their sheets, the eye among them
+/// without a fold of the record, and their signals. The pane plots the ones
+/// ticked.
+#[test]
+fn a_pane_is_added_from_the_choices_a_new_document_has() {
+    let kept = run(1, 3, 8, 0.0);
+    let mut state = host(&[&kept]);
+    let document_id = save_view(&mut state);
+    let mut going = SimulationRun::new(2);
+    going.keep_analysis(AnalysisResult::new(1, AnalysisType::Transient, "Transient"));
+    going.lifecycle = SimulationRunLifecycle::Running;
+    state.model.simulation.retained.runs.push(going);
+    state.workbench.activate(Workspace::Results);
+    state
+        .workbench
+        .documents
+        .activate(WorkspaceDocumentId::VisualizationDocument(document_id));
+
+    create_document::open(&mut state.results_parts());
+    let form = std::mem::take(&mut state.results.create_result_document);
+    document_edit::open_add_pane(&mut state.results_parts());
+    let Some(ResultDocumentDialog::AddPane(mut draft)) =
+        state.results.result_document_dialog.take()
+    else {
+        panic!("Add pane opens its form");
+    };
+    {
+        let offered = create_document::choices(state.results_reads(), &form);
+        let choices = document_edit::add_pane_choices(state.results_reads(), &mut draft);
+        assert_eq!(
+            choices.datasets,
+            [(kept.dataset_id, kept.name().to_owned())]
+        );
+        assert_eq!(choices.datasets, offered.runs);
+        let titles: Vec<&String> = choices.viewers.iter().map(|(_, title)| title).collect();
+        let theirs: Vec<&String> = offered.viewers.iter().map(|(_, title)| title).collect();
+        assert_eq!(titles, theirs);
+        assert!(
+            choices
+                .viewers
+                .iter()
+                .any(|(sheet, _)| *sheet == crate::workbench::ResultViewer::Eye)
+        );
+        assert!(draft.viewer.is_some());
+        assert_eq!(choices.signals, ["V(n0)", "V(n1)", "V(n2)"]);
+        assert_eq!(choices.signals, offered.signals);
+        assert_eq!(choices.refusal, None);
+    }
+    draft.signals = vec!["V(n1)".to_owned()];
+    state.results.result_document_dialog = Some(ResultDocumentDialog::AddPane(draft));
+    document_edit::commit_open_dialog(&mut state.results_parts());
+
+    let document = document(&state, document_id);
+    let pane = document.panes().last().expect("the pane is added").id;
+    let plotted: Vec<&str> = document
+        .traces()
+        .iter()
+        .filter(|trace| trace.pane_id == pane)
+        .map(|trace| trace.label.as_str())
+        .collect();
+    assert_eq!(plotted, ["V(n1)"]);
+}

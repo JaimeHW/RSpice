@@ -6,6 +6,9 @@
 //! reference runs and the runs a saved result document reads stay unless the
 //! reader turns on deleting them as well. What it deletes waits in a holding
 //! area until the project closes, and the dialog offers to restore it.
+//!
+//! One run deleted from its row is asked about here too when a saved result
+//! document reads it, with the documents named.
 
 use std::collections::HashSet;
 
@@ -17,6 +20,7 @@ use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::{Dialog, DialogChoice, DialogSize, kv_row, switch_row};
 use crate::workbench::app_state::Model;
+use crate::workbench::docks::navigator::results_runs::delete_run;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::results::ResultsFeature;
 
@@ -29,6 +33,9 @@ pub struct ClearHistoryDialog {
     /// Delete pinned runs, reference runs and the runs saved result documents
     /// read, as well as the rest of the history.
     pub delete_protected: bool,
+    /// The one run to delete, which saved result documents read, in place of
+    /// the history.
+    pub run: Option<DatasetId>,
 }
 
 /// The retained runs, by what clearing does with each. A run that is both
@@ -95,6 +102,9 @@ pub(super) fn show(cx: &mut Cx<'_, ResultsFeature>, ctx: &Context) {
     let Some(mut dialog) = cx.state.clear_history else {
         return;
     };
+    if let Some(run) = dialog.run {
+        return ask_for_one_run(cx, ctx, run);
+    }
     let counts = ClearHistoryCounts::of(cx.model);
     let executing = cx.model.simulation.execution.has_active_execution();
     let deleted = counts.deleted(dialog.delete_protected);
@@ -137,6 +147,59 @@ pub(super) fn show(cx: &mut Cx<'_, ResultsFeature>, ctx: &Context) {
     }
 }
 
+/// Ask before the run `dataset` goes, naming the documents that read it.
+fn ask_for_one_run(cx: &mut Cx<'_, ResultsFeature>, ctx: &Context, dataset: DatasetId) {
+    let runs = &cx.model.simulation.retained.runs;
+    let Some(run) = runs.iter().find(|run| run.dataset_id == dataset) else {
+        cx.state.clear_history = None;
+        return;
+    };
+    let executing = cx.model.simulation.execution.has_active_execution();
+    let documents = cx.model.documents_reading(dataset);
+    let loss = if documents.len() == 1 {
+        "This result document shows the run and will lose it:"
+    } else {
+        "These result documents show the run and will lose it:"
+    };
+    let choice = Dialog::new(format!("Delete {}", run.name()), "Delete run")
+        .description(
+            "Delete one run of this project's result history, and with it what the documents \
+             listed show of it.",
+        )
+        .size(DialogSize::Confirmation)
+        .ghost("Cancel")
+        .destructive()
+        .primary_enabled(!executing)
+        .show(ctx, |ui| {
+            let t = Tokens::get(ui.ctx());
+            ui.label(
+                RichText::new(loss)
+                    .font(theme::sans(tokens::FS_1, FontWeight::Regular))
+                    .color(t.color.text),
+            );
+            ui.add_space(4.0);
+            for title in &documents {
+                ui.label(
+                    RichText::new(*title)
+                        .font(theme::sans(tokens::FS_1, FontWeight::Medium))
+                        .color(t.color.text),
+                );
+            }
+            ui.add_space(8.0);
+            fate_note(ui, executing);
+        });
+    match choice {
+        DialogChoice::Primary => {
+            cx.state.clear_history = None;
+            let mut parts = super::results_parts(cx);
+            let deleted = delete_run(&mut parts, dataset);
+            let _ = parts.workbench.report(deleted);
+        }
+        DialogChoice::Ghost | DialogChoice::Cancelled => cx.state.clear_history = None,
+        DialogChoice::Secondary | DialogChoice::None => {}
+    }
+}
+
 fn body(ui: &mut Ui, counts: ClearHistoryCounts, executing: bool, dialog: &mut ClearHistoryDialog) {
     let delete_protected = dialog.delete_protected;
     let fate = |count: usize| {
@@ -169,6 +232,11 @@ fn body(ui: &mut Ui, counts: ClearHistoryCounts, executing: bool, dialog: &mut C
         );
     }
     ui.add_space(8.0);
+    fate_note(ui, executing);
+}
+
+/// Whether a deleted run comes back, or why none can be deleted now.
+fn fate_note(ui: &mut Ui, executing: bool) {
     let t = Tokens::get(ui.ctx());
     let note = if executing {
         "A run is in progress; the history can be cleared when it ends."

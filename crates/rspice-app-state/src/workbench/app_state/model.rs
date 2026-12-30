@@ -449,6 +449,24 @@ impl Model {
     /// runs. A document that embeds its samples reads no run.
     #[must_use]
     pub fn document_read_datasets(&self) -> std::collections::HashSet<crate::product::DatasetId> {
+        self.document_reads().map(|(_, dataset)| dataset).collect()
+    }
+
+    /// The titles of the saved result documents that read the run `dataset`,
+    /// in the project's order.
+    #[must_use]
+    pub fn documents_reading(&self, dataset: crate::product::DatasetId) -> Vec<&str> {
+        let mut titles: Vec<&str> = Vec::new();
+        for (title, read) in self.document_reads() {
+            if read == dataset && titles.last() != Some(&title) {
+                titles.push(title);
+            }
+        }
+        titles
+    }
+
+    /// Each saved result document's title with each retained run it reads.
+    fn document_reads(&self) -> impl Iterator<Item = (&str, crate::product::DatasetId)> {
         self.workspace
             .content
             .visualization_documents
@@ -456,10 +474,12 @@ impl Model {
             // A working view follows the reader's runs; it is no saved document
             // and keeps no run from being cleared or pruned.
             .filter(|document| document.working_view().is_none())
-            .flat_map(|document| document.datasets())
-            .filter(|dataset| dataset.run_source().is_some())
-            .map(|dataset| dataset.binding().dataset_id)
-            .collect()
+            .flat_map(|document| {
+                let datasets = document.datasets().iter();
+                datasets
+                    .filter(|dataset| dataset.run_source().is_some())
+                    .map(move |dataset| (document.title(), dataset.binding().dataset_id))
+            })
     }
 
     /// What the project keeps of its runs: the figures it sets in the Save
