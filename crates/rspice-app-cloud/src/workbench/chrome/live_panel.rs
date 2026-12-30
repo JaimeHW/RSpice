@@ -247,6 +247,8 @@ fn panel(ctx: &egui::Context, parts: &mut LivePanelParts<'_>, corner: egui::Pos2
     let t = Tokens::get(ctx);
     let area = egui::Area::new(panel_id())
         .order(egui::Order::Middle)
+        // accessibility-pointer-shim: this keeps a click beside the panel's
+        // controls from what is behind it, and is no control.
         .sense(Sense::click())
         .fixed_pos(pos2(left, corner.y));
     ctx.move_to_top(area.layer());
@@ -730,6 +732,7 @@ fn menu_row(ui: &mut Ui, label: &str, ticked: Option<bool>) -> bool {
             Rect::from_center_size(pos2(rect.right() - 13.0, rect.center().y), vec2(13.0, 13.0));
         Icon::Check.paint(ui.painter(), mark, c.accent);
     }
+    theme::paint_focus_ring(ui, &response, rect);
     let pressed = response.clicked();
     if pressed {
         ui.close();
