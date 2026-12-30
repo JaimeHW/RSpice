@@ -21,6 +21,7 @@
 //! copy it came from ([`pasted_label_sides`]), so a copy that lands clear
 //! reads as it did.
 
+use std::cell::LazyCell;
 use std::collections::{HashMap, HashSet};
 
 use super::{
@@ -36,7 +37,7 @@ use super::{
     label_room::{SheetInk, name_reach, sides_from},
     net_label::{Junction, NetLabel, NetLabelKind, NetLabelSide, SupplyDirection, SupplyGlyph},
     probe::SchematicProbe,
-    wire::Wire,
+    wire::{Wire, WiresThrough},
 };
 use crate::fast_hash::{FastMap, FastSet};
 use crate::resolved_symbol::ResolvedCellSymbol;
@@ -286,7 +287,7 @@ pub(super) fn side_on<'s, S>(
 where
     S: Fn(&Component) -> Option<&'s ResolvedCellSymbol>,
 {
-    let rule = side_among(ground.parts(), ground, label.pos, symbol);
+    let rule = reading_in(ground, label.pos, symbol);
     sheet.clear_side(
         label,
         rule.map_or(label.side, |rule| rule.side),
@@ -314,6 +315,8 @@ pub fn followed_label_sides<'s>(
     symbol: impl Fn(&Component) -> Option<&'s ResolvedCellSymbol>,
 ) -> Vec<(u64, NetLabelSide)> {
     let changed = ChangedGround::between(before, after, &symbol);
+    let conductors = WiresThrough::new(&changed.conductors);
+    let is_changed = |at| changed.pins.contains(&at) || !conductors.indices(at).is_empty();
     let stood: HashMap<u64, Point> = before.labels().map(|label| (label.id, label.pos)).collect();
     // Only a label that moved, or one on ground the edit changed, can read
     // another way now.
@@ -321,25 +324,24 @@ pub fn followed_label_sides<'s>(
         .labels()
         .filter(|label| label.kind.supply_glyph().is_none())
         .map(|label| (label, stood.get(&label.id).copied()))
-        .filter(|(label, was)| *was != Some(label.pos) || changed.reaches(label.pos))
+        .filter(|(label, was)| *was != Some(label.pos) || is_changed(label.pos))
         .collect();
     let mut turned: FastMap<u64, Reading> = FastMap::default();
     let carriage = Carriage::between(before, after);
     let mut reach = carriage.reach(after, &symbol);
-    if !touched.is_empty() {
-        // Each state's pins are found once, not once for every label: a Move
-        // of a whole sheet carries every label on it.
-        let (pins_then, pins_now) = (PinIndex::of(before, &symbol), PinIndex::of(after, &symbol));
-        for (label, was) in touched {
-            let Some(now) = side_among(pins_now.at(label.pos), after, label.pos, &symbol) else {
-                continue;
-            };
-            let then = was.and_then(|was| side_among(pins_then.at(was), before, was, &symbol));
-            if then.map(|then| then.side) != Some(now.side) {
-                turned.insert(label.id, now);
-                let own = name_reach(label);
-                reach = Some(reach.map_or(own, |reach| ink::joined(reach, own)));
-            }
+    // What each state holds is filed by place once, not walked for every
+    // label: a Move of a whole sheet carries every label on it.
+    let then = LazyCell::new(|| Standing::of(before, &symbol));
+    let now = LazyCell::new(|| Standing::of(after, &symbol));
+    for (label, was) in touched {
+        let Some(reads) = now.reading_at(label.pos, &symbol) else {
+            continue;
+        };
+        let read = was.and_then(|was| then.reading_at(was, &symbol));
+        if read.map(|read| read.side) != Some(reads.side) {
+            turned.insert(label.id, reads);
+            let own = name_reach(label);
+            reach = Some(reach.map_or(own, |reach| ink::joined(reach, own)));
         }
     }
     let Some(reach) = reach else {
@@ -355,7 +357,7 @@ pub fn followed_label_sides<'s>(
             let side = if let Some(rule) = turned.get(&label.id) {
                 sheet.clear_side(label, rule.side, Some(rule.away))
             } else if covered.contains(&label.id) && !sheet.is_clear(label, label.side) {
-                let rule = side_among(after.parts(), after, label.pos, &symbol);
+                let rule = now.reading_at(label.pos, &symbol);
                 sheet.clear_side(label, label.side, rule.map(|rule| rule.away))
             } else {
                 return None;
@@ -406,15 +408,15 @@ pub fn pasted_label_sides<'s>(
         return Vec::new();
     };
     let sheet = SheetInk::of(landed, &symbol, reach);
-    let (pins_then, pins_now) = (PinIndex::of(source, &symbol), PinIndex::of(landed, &symbol));
+    let (copy, sheet_now) = (Standing::of(source, &symbol), Standing::of(landed, &symbol));
     (sheet.names().iter())
         .filter_map(|name| {
             let (was, now) = (copies.get(copy_of.get(&name.label.id)?)?, name.label);
             if now.kind.supply_glyph().is_some() {
                 return None;
             }
-            let then = side_among(pins_then.at(was.pos), source, was.pos, &symbol);
-            let rule = side_among(pins_now.at(now.pos), landed, now.pos, &symbol);
+            let then = copy.reading_at(was.pos, &symbol);
+            let rule = sheet_now.reading_at(now.pos, &symbol);
             let read = |rule: Option<Reading>| rule.map(|rule| rule.side);
             let turned = rule.filter(|_| read(then) != read(rule));
             let side = if turned.is_none() && sheet.is_clear(now, was.side) {
@@ -488,7 +490,7 @@ pub(super) fn stand_flags_off_wires(
             if is_free(&label.side.along_wire()) {
                 return None;
             }
-            let rule = side_among(ground.parts(), ground, label.pos, &|_| None);
+            let rule = reading_in(ground, label.pos, &|_| None);
             let first = rule.map_or(label.side, |rule| rule.side);
             let side = sides_from(label, first, None).find(is_free)?;
             Some((label.id, side))
@@ -550,36 +552,56 @@ pub(super) fn supply_standing_at(
     }
 }
 
-/// The parts of one state of a drawing by the points their pins end at.
-struct PinIndex<'d>(HashMap<Point, Vec<&'d Component>>);
+/// What a label can stand on in one state of a drawing, found by place: an
+/// edit asks it for many labels at once.
+struct Standing<'d> {
+    ground: LabelGround<'d>,
+    /// The parts by the points their pins end at.
+    pins: HashMap<Point, Vec<&'d Component>>,
+    wires: WiresThrough<'d>,
+}
 
-impl<'d> PinIndex<'d> {
+impl<'d> Standing<'d> {
     fn of<'s>(
         ground: LabelGround<'d>,
         symbol: &impl Fn(&Component) -> Option<&'s ResolvedCellSymbol>,
     ) -> Self {
-        let mut index: HashMap<Point, Vec<&'d Component>> = HashMap::new();
+        let mut pins: HashMap<Point, Vec<&'d Component>> = HashMap::new();
         for part in ground.parts() {
             for (_, tip) in part.terminal_positions_resolved(symbol(part)) {
-                index.entry(tip).or_default().push(part);
+                pins.entry(tip).or_default().push(part);
             }
         }
-        Self(index)
+        Self {
+            ground,
+            pins,
+            wires: WiresThrough::new(ground.wires),
+        }
     }
 
-    /// The parts with a pin that ends at `at`.
-    fn at(&self, at: Point) -> impl Iterator<Item = &'d Component> + '_ {
-        self.0.get(&at).into_iter().flatten().copied()
+    /// How a net label at `at` reads there, as [`reading_in`] tells it.
+    fn reading_at<'s>(
+        &self,
+        at: Point,
+        symbol: &impl Fn(&Component) -> Option<&'s ResolvedCellSymbol>,
+    ) -> Option<Reading> {
+        let parts = self.pins.get(&at).into_iter().flatten().copied();
+        let wires = (self.wires.indices(at).into_iter())
+            .map(|index| &self.ground.wires[index])
+            .filter(|wire| !(self.ground.hidden)(wire.id))
+            .map(|wire| wire.points.as_slice());
+        let buses = self.ground.buses().map(|(_, points)| points);
+        reading_from(parts, runs_at(wires.chain(buses), at), at, symbol)
     }
 }
 
 /// Where an edit changed what a label can stand on: the pin ends of each
 /// part it placed, moved, turned or took away, where they stood and where
-/// they stand, and each run of a wire or bus it drew, changed or took away.
+/// they stand, and each wire or bus it drew, changed or took away.
 #[derive(Default)]
 struct ChangedGround {
-    points: HashSet<Point>,
-    runs: Vec<(Point, Point)>,
+    pins: HashSet<Point>,
+    conductors: Vec<Wire>,
 }
 
 impl ChangedGround {
@@ -593,7 +615,7 @@ impl ChangedGround {
         let now: HashMap<u64, &Component> = after.parts().map(|part| (part.id, part)).collect();
         for part in before.parts().chain(after.parts()) {
             if then.get(&part.id) != now.get(&part.id) {
-                changed.points.extend(
+                changed.pins.extend(
                     part.terminal_positions_resolved(symbol(part))
                         .into_iter()
                         .map(|(_, tip)| tip),
@@ -605,8 +627,8 @@ impl ChangedGround {
         changed
     }
 
-    /// Every point and run of each conductor that differs between `before`
-    /// and `after`, as it was and as it is.
+    /// Each conductor that differs between `before` and `after`, as it was
+    /// and as it is.
     fn note_conductors<'d>(
         &mut self,
         before: impl Iterator<Item = (u64, &'d [Point])>,
@@ -616,15 +638,9 @@ impl ChangedGround {
         let now: HashMap<u64, &[Point]> = after.collect();
         for (id, points) in then.iter().chain(now.iter()) {
             if then.get(id) != now.get(id) {
-                self.points.extend(points.iter().copied());
-                self.runs
-                    .extend(points.windows(2).map(|pair| (pair[0], pair[1])));
+                self.conductors.push(Wire::new(*id, points.to_vec()));
             }
         }
-    }
-
-    fn reaches(&self, at: Point) -> bool {
-        self.points.contains(&at) || self.runs.iter().any(|&(a, b)| strictly_between(a, b, at))
     }
 }
 
@@ -637,12 +653,21 @@ struct Reading {
 }
 
 /// How a net label at `at` reads away from the pin or wire end it stands on
-/// in `ground`, of whose parts only `parts` can have a pin that ends there.
-/// `None` where nothing settles it: the middle of a wire, a point things
-/// reach from more than one side, or open sheet.
-fn side_among<'d, 's>(
-    parts: impl Iterator<Item = &'d Component>,
+/// in `ground`. `None` where nothing settles it: the middle of a wire, a
+/// point things reach from more than one side, or open sheet.
+fn reading_in<'s>(
     ground: LabelGround<'_>,
+    at: Point,
+    symbol: &impl Fn(&Component) -> Option<&'s ResolvedCellSymbol>,
+) -> Option<Reading> {
+    reading_from(ground.parts(), conductor_runs_at(ground, at), at, symbol)
+}
+
+/// How a net label at `at` reads away from the pins of `parts` that end
+/// there and the conductors that run from it by `runs`.
+fn reading_from<'d, 's>(
+    parts: impl Iterator<Item = &'d Component>,
+    runs: Vec<Point>,
     at: Point,
     symbol: &impl Fn(&Component) -> Option<&'s ResolvedCellSymbol>,
 ) -> Option<Reading> {
@@ -655,7 +680,6 @@ fn side_among<'d, 's>(
     let leads: Vec<Point> = parts
         .filter_map(|component| pin_lead_at(component, symbol(component), at))
         .collect();
-    let runs = conductor_runs_at(ground, at);
     if let Some((&inward, others)) = leads.split_first() {
         // Pins that meet from different sides leave no side clear of them.
         if others.iter().any(|lead| *lead != inward) {
@@ -768,8 +792,14 @@ pub(super) fn lead_from(
 /// step: one for an end, both ways along one that `at` stands in the middle
 /// of.
 fn conductor_runs_at(ground: LabelGround<'_>, at: Point) -> Vec<Point> {
+    let conductors = ground.wires().chain(ground.buses());
+    runs_at(conductors.map(|(_, points)| points), at)
+}
+
+/// The ways those of `conductors` that meet `at` run from it.
+fn runs_at<'p>(conductors: impl Iterator<Item = &'p [Point]>, at: Point) -> Vec<Point> {
     let mut runs = Vec::new();
-    for (_, points) in ground.wires().chain(ground.buses()) {
+    for points in conductors {
         for pair in points.windows(2) {
             let (a, b) = (pair[0], pair[1]);
             if a == b {
@@ -850,7 +880,7 @@ mod tests {
     /// How a label at `at` reads away from what it stands on.
     fn side(document: &SchematicDocument, at: Point) -> Option<NetLabelSide> {
         let ground = LabelGround::of(document, &|_| false);
-        side_among(ground.parts(), ground, at, &|_| None).map(|rule| rule.side)
+        reading_in(ground, at, &|_| None).map(|rule| rule.side)
     }
 
     /// The pin ends of `part` at the far left, far right, top and bottom of
@@ -1001,6 +1031,45 @@ mod tests {
             LabelGround::of(after, &hidden),
             |_| None,
         )
+    }
+
+    /// What is filed by place answers for every point as a walk over the
+    /// whole sheet does: on pins, on a wire's ends, middle and corners, on a
+    /// slanted wire, on a bus, and with an object of another sheet there.
+    #[test]
+    fn a_reading_found_by_place_is_the_one_a_walk_over_the_sheet_gives() {
+        let (across, down) = (Point::new(40, 0), Point::new(0, 40));
+        let mut document = SchematicDocument::default();
+        for id in 0..12 {
+            let at = Point::new(100 + 120 * (id as i32 % 4), 100 + 120 * (id as i32 / 4));
+            let mut part = Component::new(id + 1, ComponentType::Resistor, at);
+            part.rotation = [Rotation::R0, Rotation::R90, Rotation::R180][id as usize % 3];
+            let [first, last] = ends(&part);
+            document.components.push(part);
+            let points = match id % 4 {
+                0 => vec![last, last + across],
+                1 => vec![first - down, first, first + across],
+                2 => vec![last, last + across, last + across + down],
+                _ => vec![first, first + across + down],
+            };
+            document.wires.push(Wire::new(id + 101, points));
+        }
+        let corner = Point::new(60, 460);
+        let along = vec![corner, corner + across, corner + across + down];
+        (document.buses).push(Bus::new(201, along, None).expect("a bus"));
+        for hidden in [u64::MAX, 3, 102] {
+            let hidden = move |id: u64| id == hidden;
+            let ground = LabelGround::of(&document, &hidden);
+            let standing = Standing::of(ground, &|_| None);
+            let mut read = 0;
+            for step in 0..3600 {
+                let at = Point::new(step % 60 * 10, step / 60 * 10);
+                let walked = reading_in(ground, at, &|_| None);
+                assert_eq!(standing.reading_at(at, &|_| None), walked, "{at:?}");
+                read += usize::from(walked.is_some());
+            }
+            assert!(read > 20, "{read} points read some way");
+        }
     }
 
     /// A part carried with its labels leaves their sides alone, a side
