@@ -373,17 +373,35 @@ impl Review {
         let mut pairs = vec![(deck.root.path.clone(), target.clone())];
         let mut seen = HashSet::from([old.clone()]);
         let same_folder = file_identity(new_dir) == source_dir;
-        for edge in &edges {
-            let from = file_identity(edge.resolved_path());
+        let included = edges
+            .iter()
+            .map(|edge| file_identity(edge.resolved_path()))
+            .collect::<Vec<_>>();
+        // A file from outside the deck's folder is copied into this one, and
+        // takes a number where a file there has its name.
+        let outside = "dependencies";
+        let mut taken = included
+            .iter()
+            .filter_map(|from| from.strip_prefix(source_dir).ok())
+            .filter(|inside| {
+                inside
+                    .parent()
+                    .is_some_and(|folder| same_name(&folder.to_string_lossy(), outside))
+            })
+            .map(file_name)
+            .collect::<Vec<_>>();
+        for from in included {
             if !seen.insert(from.clone()) {
                 continue;
             }
-            let relative = from
-                .strip_prefix(source_dir)
-                .map(Path::to_owned)
-                .unwrap_or_else(|_| {
-                    PathBuf::from("dependencies").join(from.file_name().unwrap_or_default())
-                });
+            let relative = if let Ok(inside) = from.strip_prefix(source_dir) {
+                inside.to_owned()
+            } else {
+                let name = unused_name(&file_name(&from), taken.iter());
+                let relative = Path::new(outside).join(&name);
+                taken.push(name);
+                relative
+            };
             let copy_folder = if same_folder {
                 let mut name = target
                     .file_stem()

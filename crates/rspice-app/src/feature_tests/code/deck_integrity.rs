@@ -532,6 +532,37 @@ fn undo_goes_on_in_the_copies_save_as_made() {
     }
 }
 
+/// Two included files of one name from different folders are both copied: the
+/// second under a name of its own, which its include line then gives.
+#[test]
+fn save_as_copies_two_includes_of_one_name() {
+    let source = "* corners\n.include ../tt/models.lib\n.include \"../ss/Models.lib\"\n\
+                  .include dependencies/models_2.lib\nR1 a 0 1k\n.end\n";
+    let folder = Folder::new();
+    let path = folder.write("A/main.cir", source);
+    folder.write("tt/models.lib", ".param tt=1\n");
+    folder.write("ss/Models.lib", ".param ss=1\n");
+    folder.write("A/dependencies/models_2.lib", ".param own=1\n");
+    let mut app = app_with_deck(&path);
+    app.state.workbench.activate(Workspace::Netlist);
+
+    save_with_copies(&mut app, &folder.0.join("C/main.cir"));
+
+    let copied = |name: &str| {
+        fs::read_to_string(folder.0.join("C/dependencies").join(name))
+            .unwrap_or_else(|error| panic!("{name}: {error}"))
+    };
+    assert_eq!(copied("models.lib"), ".param tt=1\n");
+    assert_eq!(copied("Models_3.lib"), ".param ss=1\n");
+    assert_eq!(copied("models_2.lib"), ".param own=1\n");
+    assert_eq!(
+        fs::read_to_string(folder.0.join("C/main.cir")).expect("the deck"),
+        source
+            .replace("../tt/models.lib", "dependencies/models.lib")
+            .replace("../ss/Models.lib", "dependencies/Models_3.lib")
+    );
+}
+
 #[test]
 fn standalone_picker_activates_design_and_recent_waits_for_permission_to_replace_it() {
     use rspice_app_services::services::recent_files::{RecentFile, RecentKind};
