@@ -684,8 +684,10 @@ pub struct Found {
 
 impl Catalog {
     /// The parts of `scope` that `query` finds among those `keep` keeps,
-    /// best first, and in lookup order within a rank; with nothing typed,
-    /// every one, in lookup order.
+    /// best first; with nothing typed, every one, in lookup order. Within a
+    /// rank they come in lookup order too, the library's named devices after
+    /// the rest: `ldo` means the regulator before any one device that runs
+    /// on it.
     pub fn find(
         &self,
         scope: &SourceKey,
@@ -705,7 +707,7 @@ impl Catalog {
             if place == DRAFT {
                 let rank = (self.draft.as_ref().filter(|_| keep(part)))
                     .and_then(|draft| draft.part.search.asked(query).rank(0, part));
-                found.extend(rank.map(|rank| Found { rank, place }));
+                found.extend(rank.map(|rank| (Found { rank, place }, false)));
                 continue;
             }
             // The parts come in order of place, as the lists do.
@@ -715,11 +717,12 @@ impl Catalog {
             if keep(part)
                 && let Some(rank) = asked.rank(place - first, part)
             {
-                found.push(Found { rank, place });
+                let device = !query.is_empty() && part.is_library_device();
+                found.push((Found { rank, place }, device));
             }
         }
-        found.sort_by_key(|found| found.rank);
-        found
+        found.sort_by_key(|&(found, device)| (found.rank, device));
+        found.into_iter().map(|(found, _)| found).collect()
     }
 }
 
