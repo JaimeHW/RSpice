@@ -417,6 +417,49 @@ fn replace_across_the_hierarchy_is_one_undo_step() {
     );
 }
 
+/// A Replace that changes only a drawing behind the one in front is the last
+/// step of the project: Undo takes it back, and the older edit of the drawing
+/// in front stays.
+#[test]
+fn undo_after_a_replace_behind_the_drawing_in_front_takes_that_replace_back() {
+    use rspice_app_design::workbench::design::navigator::tests::{add_master, placed};
+    let mut app = RSpiceApp::test_instance();
+    app.state.open_project_session();
+    let mut inside = SchematicState::default();
+    inside.document_mut_for_test().components = vec![part(31, "R7", "50")];
+    let document = app.state.model.schematic.document_mut_for_test();
+    document.components = vec![placed(3, "X1", "work", "amp"), part(4, "R1", "1k")];
+    document.wires.clear();
+    add_master(&mut app.state.model, "work", "amp", inside);
+    app.state.model.schematic.init_undo_history();
+    app.state.sync_active_schematic_to_workspace();
+    let child = CellViewRef::new("work", "amp", "schematic");
+    let read = |app: &RSpiceApp| {
+        let value = |document: &rspice_design::schematic::document::SchematicDocument, name| {
+            let part = document.components.iter().find(|part| part.name == name);
+            part.expect("the part").value.clone()
+        };
+        let behind = &app.state.model.workspace.content.schematic_buffers[&child.key()];
+        [
+            value(app.state.model.schematic.document(), "R1"),
+            value(behind.document(), "R7"),
+        ]
+    };
+
+    ask(&mut app.state, "1k", "2k");
+    assert_eq!(replace_all(&mut app.state), Ok((1, 1)));
+    ask(&mut app.state, "50", "75");
+    assert_eq!(replace_all(&mut app.state), Ok((1, 1)));
+    assert_eq!(read(&app), ["2k", "75"]);
+    app.execute_command_key(ids::UNDO);
+    assert_eq!(read(&app), ["2k", "50"], "the last step goes first");
+    app.execute_command_key(ids::UNDO);
+    assert_eq!(read(&app), ["1k", "50"]);
+    app.execute_command_key(ids::REDO);
+    app.execute_command_key(ids::REDO);
+    assert_eq!(read(&app), ["2k", "75"]);
+}
+
 /// A block placed by its symbol stands for the schematic behind the symbol,
 /// so a search finds what that schematic draws, and shows it there.
 #[test]

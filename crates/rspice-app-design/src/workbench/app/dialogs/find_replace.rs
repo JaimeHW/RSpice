@@ -760,7 +760,8 @@ fn prepare_replacements(
         .collect()
 }
 
-/// Replace the ticked hits of `find`: one undo step, wherever they are.
+/// Replace the ticked hits of `find`: one undo step, wherever they are, that
+/// Undo takes back whichever drawing is in front.
 /// Every cell view is checked before anything changes. Returns how many
 /// texts changed and in how many cell views.
 pub fn replace_ticked(
@@ -778,13 +779,16 @@ pub fn replace_ticked(
         locale: workbench.number_locale,
     };
     let edits = prepare_replacements(form, &found, edit_in_progress, model, reader)?;
+    let front = model.workspace.content.active_schematic_reference().key();
     let changed = match edits.as_slice() {
-        // Text alone in one cell view is that cell view's own step.
-        [(reference, replacement)] if replacement.renames().is_empty() => {
-            model.replace_text(&reference.key(), replacement)?
+        // Values alone in the drawing in front are that drawing's own step.
+        [(reference, replacement)]
+            if !replacement.changes_names() && reference.key().eq_ignore_ascii_case(&front) =>
+        {
+            model.replace_text(replacement)?
         }
-        // Renames carry the references that name the instance; several
-        // cell views change as one project step.
+        // A new name goes to what reads it, and a drawing behind the one in
+        // front, or several, change as one step of the project.
         _ => model.replace_text_across_cell_views(&edits)?,
     };
     // The hits left are the ones the reader unticked, and they stay

@@ -7,7 +7,6 @@ use super::super::{
     component::{Component, LibraryCellInstance},
     component_references::follow_replaced_parts,
     deletion::{DeletionSelection, ObjectDeletion},
-    find_replace::Replacement,
     replacement::{
         SchematicReplacementAuthority, SchematicReplacementError, SchematicReplacementImpact,
         SchematicReplacementTargetSpec,
@@ -60,16 +59,6 @@ impl Schematic {
             value: pasted,
             committed,
         }))
-    }
-
-    /// Change the net names a prepared replacement changes. Returns how many
-    /// it changed.
-    pub fn replace_net_names(&mut self, replacement: &Replacement) -> usize {
-        let changed = replacement.rename_nets(&mut self.document);
-        if changed > 0 {
-            self.invalidate_topology();
-        }
-        changed
     }
 
     pub fn delete_objects(

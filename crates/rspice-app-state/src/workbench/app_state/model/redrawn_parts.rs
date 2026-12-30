@@ -131,53 +131,30 @@ impl Model {
         Ok(changed)
     }
 
-    /// Make a prepared replacement of values and net names in the drawing
-    /// `key` names, as that drawing's own undo step. One that renames
-    /// instances goes through [`Self::replace_text_across_cell_views`].
-    /// Returns how many texts changed.
-    pub fn replace_text(&mut self, key: &str, replacement: &Replacement) -> Result<usize, String> {
-        let in_front = self.workspace.content.active_schematic_reference().key() == key;
-        let document = if in_front {
-            self.schematic.document()
-        } else {
-            let stored = self.workspace.content.schematic_buffers.get(key);
-            stored.ok_or("The drawing is no longer open.")?.document()
-        };
-        let (components, values) = replacement.with_values(&document.components);
-        let replaced = self.component_replacement(key, document, components);
-        let applied = {
-            let mut stored;
-            let drawing = if in_front {
-                &mut self.schematic
-            } else {
-                stored = self.workspace.schematic_editor_mut(key);
-                let stored = stored.as_mut().ok_or("The drawing is no longer open.")?;
-                &mut stored.editor
-            };
-            if drawing.session.read_only {
-                return Err("The schematic is read-only.".to_owned());
-            }
-            drawing.begin_operation("replace");
-            match replaced.apply(drawing) {
-                Ok(moved) => {
-                    let nets = drawing.replace_net_names(replacement);
-                    drawing.end_operation();
-                    drawing.session.is_dirty = true;
-                    Ok((values + nets, moved))
-                }
-                Err(change) => {
-                    drawing.cancel_operation();
-                    Err(change)
-                }
-            }
-        };
-        match applied {
-            Ok((changed, moved)) => {
+    /// Make a prepared replacement of values in the drawing in front, as that
+    /// drawing's own undo step. One that changes names, or another drawing,
+    /// goes through [`Self::replace_text_across_cell_views`]. Returns how
+    /// many texts changed.
+    pub fn replace_text(&mut self, replacement: &Replacement) -> Result<usize, String> {
+        if self.schematic.session.read_only {
+            return Err("The schematic is read-only.".to_owned());
+        }
+        let document = self.schematic.document();
+        let (components, changed) = replacement.with_values(&document.components);
+        let front = self.workspace.content.active_schematic_reference().key();
+        let replaced = self.component_replacement(&front, document, components);
+        self.schematic.begin_operation("replace");
+        match replaced.apply(&mut self.schematic) {
+            Ok(moved) => {
+                self.schematic.end_operation();
+                self.schematic.session.is_dirty = true;
                 self.remark_moved_parts(&moved);
                 Ok(changed)
             }
-            Err(change) if in_front => Err(self.redraw_refusal(change)),
-            Err(change) => Err(Self::redraw_refusal_in(key, change)),
+            Err(change) => {
+                self.schematic.cancel_operation();
+                Err(self.redraw_refusal(change))
+            }
         }
     }
 
@@ -390,8 +367,10 @@ mod tests {
             found(1, bits, "8", "4"),
             found(900, FindField::NetLabel, "OLD", "NEW"),
         ];
-        let replacement = Replacement::prepare(&document, &matches, &|_, _| Ok(now.clone()))
-            .expect("it is legal");
+        let replacement = |matches: &[FindMatch]| {
+            Replacement::prepare(&document, matches, &|_, _| Ok(now.clone())).expect("it is legal")
+        };
+        let (value, both) = (replacement(&matches[..1]), replacement(&matches));
         let wired_to = |document: &SchematicDocument| {
             let found = extract(document, |_| None, |_| None);
             let mut nets = found.terminals.iter().map(|pin| {
@@ -405,7 +384,7 @@ mod tests {
 
         let mut model = model_of(document.clone());
         let front = model.workspace.content.active_schematic_reference();
-        assert_eq!(model.replace_text(&front.key(), &replacement), Ok(2));
+        assert_eq!(model.replace_text(&value), Ok(1));
         assert!(wired_to(model.schematic.document()));
         assert_eq!(
             model.schematic.document().components,
@@ -415,13 +394,11 @@ mod tests {
             let labels = &model.schematic.document().net_labels;
             labels.iter().filter(|label| label.name == "NEW").count()
         };
-        assert_eq!(names(&model), 1);
         assert!(model.schematic.undo());
         assert_eq!(model.schematic.document().components, document.components);
-        assert_eq!(model.schematic.document().net_labels, document.net_labels);
 
-        let mut model = model_of(document);
-        let edits = [(front, replacement)];
+        let mut model = model_of(document.clone());
+        let edits = [(front, both)];
         assert_eq!(model.replace_text_across_cell_views(&edits), Ok(2));
         assert!(wired_to(model.schematic.document()));
         assert_eq!(names(&model), 1);
