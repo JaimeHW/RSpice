@@ -555,14 +555,9 @@ fn every_analysis_a_deck_runs_is_a_result_on_the_page() {
             assert_eq!(reference, Some(50.0));
         }
         keep(&built, name);
-        // RSpice keeps no run of a netlist over temperatures in a project
-        // file, and the page says so.
-        assert_eq!(built.not_in_project.is_empty(), name != "temperatures");
+        assert_eq!(built.not_in_project, [], "{name}");
         let (again, project) = reopened(&built, name);
         assert_names_no_folder(&project);
-        if name == "temperatures" {
-            continue;
-        }
         let again = &again.state.model.simulation.retained.runs[0];
         assert_eq!(again.analyses.len(), run.analyses.len(), "{name}");
     }
@@ -667,6 +662,9 @@ fn a_capture_from_a_file_is_a_result() {
           #0\n0!\nbxxxx #\n#1\n1!\nb0001 #\n#2\n0!\nbzz10 #\n#4\n1!\n",
     )
     .expect("the capture is read");
+    // An imported file plots nothing until its reader ticks a signal.
+    let runs = &mut app.state.model.simulation.retained.runs;
+    *runs = vec![plot_every_signal(runs[0].clone())].into();
     let built = publish(contents(&app.state), |_| {});
     assert_eq!(built.left_out, []);
     let strips = strips(&built, 0);
