@@ -1004,7 +1004,10 @@ fn icon_action(ui: &mut Ui, icon: WorkbenchIcon, label: &str, large_target: bool
     }
     icon.paint(
         ui.painter(),
-        rect.shrink(6.0),
+        egui::Rect::from_center_size(
+            rect.center(),
+            Vec2::splat(if large_target { 32.0 } else { 16.0 }),
+        ),
         if active {
             t.color.text
         } else {

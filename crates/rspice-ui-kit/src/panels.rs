@@ -36,6 +36,7 @@ pub use section::{
     section_header_explained, section_header_folding, section_header_words, subsection_header,
 };
 
+use egui::emath::GuiRounding as _;
 use egui::{Align2, Color32, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, Vec2};
 use std::hash::Hash;
 use unicode_segmentation::UnicodeSegmentation;
@@ -380,19 +381,23 @@ impl WorkbenchIcon {
                 line(&[(14.0, 14.0), (20.0, 20.0)]);
             }
             Self::Settings => {
-                painter.circle_stroke(p(12.0, 12.0), 3.0 * scale, stroke);
-                painter.circle_stroke(p(12.0, 12.0), 8.0 * scale, stroke);
-                for (from, to) in [
-                    ((12.0, 2.8), (12.0, 5.0)),
-                    ((12.0, 19.0), (12.0, 21.2)),
-                    ((2.8, 12.0), (5.0, 12.0)),
-                    ((19.0, 12.0), (21.2, 12.0)),
-                    ((5.5, 5.5), (7.0, 7.0)),
-                    ((17.0, 17.0), (18.5, 18.5)),
-                    ((18.5, 5.5), (17.0, 7.0)),
-                    ((7.0, 17.0), (5.5, 18.5)),
-                ] {
-                    line(&[from, to]);
+                // A filled gear: at the size of a button's icon the outline
+                // of a tooth is thinner than a pixel and reads as fuzz. Its
+                // middle stands on the pixel grid, so that opposite teeth
+                // come out alike.
+                let middle = p(12.0, 12.0).round_to_pixels(painter.pixels_per_point());
+                painter.circle_stroke(middle, 5.5 * scale, Stroke::new(3.0 * scale, color));
+                for tooth in 0..8 {
+                    let turn =
+                        egui::emath::Rot2::from_angle(std::f32::consts::FRAC_PI_4 * tooth as f32);
+                    let corners = [(-2.2, -5.5), (-1.9, -11.8), (1.9, -11.8), (2.2, -5.5)];
+                    painter.add(Shape::convex_polygon(
+                        corners
+                            .map(|(x, y)| middle + turn * (Vec2::new(x, y) * scale))
+                            .to_vec(),
+                        color,
+                        Stroke::NONE,
+                    ));
                 }
             }
             Self::Sliders => {
