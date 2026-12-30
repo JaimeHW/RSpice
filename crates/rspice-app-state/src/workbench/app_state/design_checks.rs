@@ -1058,11 +1058,11 @@ fn design_rule_records(
             canonical.suppression = violation.waiver.as_ref().map(waivers::suppression_of);
             let (drawn_in, object) = rspice_design::drc::waiver_site(&violation.location);
             let drawn_in = drawn_in.unwrap_or(subject);
-            // A finding about a whole cellview is stated in that cellview, not
-            // in the one whose check found it.
-            let cell_view = match &violation.location {
-                DrcLocation::CellView { reference } => reference.clone(),
-                _ => subject.clone(),
+            // A finding is listed under the cellview it is in, which need not
+            // be the one whose check found it.
+            let cell_view = match drawn_place(subject, &violation.location) {
+                (_, DrcLocation::CellView { reference }) => reference.clone(),
+                (place, _) => place.clone(),
             };
             let record = DiagnosticRecord::new(
                 canonical,

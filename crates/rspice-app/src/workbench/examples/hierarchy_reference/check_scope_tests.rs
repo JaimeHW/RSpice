@@ -107,15 +107,32 @@ fn check_cellview_states_the_open_cellview_alone() {
 }
 
 #[test]
-fn check_design_states_every_occurrence_and_every_unused_project_schematic() {
+fn check_design_states_a_placed_cells_findings_once_and_every_unused_project_schematic() {
     let mut fixture = fixture();
 
     fixture.state.check_design().expect("the design checks");
 
     let rows = rows(&fixture.state);
-    assert!(
-        occurrence_rows(&fixture.state) >= hierarchy_reference::AMP_INSTANCES.len(),
-        "the resistor is reported at each occurrence of amp: {rows:?}"
+    let below = rows_in(&fixture.state, &fixture.amp);
+    let once = below.iter().collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(once.len(), below.len(), "each finding once: {rows:?}");
+    assert!(below.len() >= 2, "both legs of the resistor: {rows:?}");
+    assert_eq!(occurrence_rows(&fixture.state), below.len());
+    let path = hierarchy_reference::HierarchyReference::instance_path;
+    let copies = hierarchy_reference::AMP_INSTANCES.map(path);
+    let named = listing::listing(&fixture.state);
+    let copies = format!(
+        "(in {} placed copies: {})",
+        copies.len(),
+        copies.map(|path| path.to_string()).join(", ")
+    );
+    assert_eq!(
+        (0..named.len())
+            .filter_map(|index| named.row(index))
+            .filter(|row| row.message.ends_with(&copies))
+            .count(),
+        below.len(),
+        "{copies}"
     );
     let unused = rows
         .iter()
@@ -174,8 +191,9 @@ fn the_newest_check_of_a_cellview_states_its_findings_once() {
         .check_design()
         .expect("the design checks again");
     assert_eq!(occurrence_rows(&fixture.state), below);
-    assert!(
-        rows_in(&fixture.state, &fixture.amp).is_empty(),
+    assert_eq!(
+        rows_in(&fixture.state, &fixture.amp).len(),
+        below,
         "the cellview check's own rows are taken back"
     );
 }

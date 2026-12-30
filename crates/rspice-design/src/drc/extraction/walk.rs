@@ -97,14 +97,8 @@ impl Occurrences {
     }
 }
 
-/// How many occurrence paths one cellview's findings are repeated over.
-///
-/// A cellview placed a few times is worth reporting at each place: the defect
-/// may be acceptable at one occurrence and not at another, and the terminal in
-/// `X1` is not the terminal in `X2`. Past that the repetition would bury every
-/// other finding in the report, so the finding is stated once with its exact
-/// occurrence count — which is a count the reader can act on, and not an
-/// occurrence quietly dropped.
+/// How many occurrence paths of one cellview a finding names. Past that the
+/// list would bury the finding, so it gives their number and the first.
 pub(super) const MAX_REPORTED_OCCURRENCE_PATHS: usize = 8;
 
 /// The instantiated hierarchy below one checked cellview.

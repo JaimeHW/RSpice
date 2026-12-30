@@ -92,11 +92,10 @@ fn placed(result: &DrcResult, violation_type: DrcViolationType) -> Vec<(String, 
     placed
 }
 
-/// The walk checks the cellviews a design instantiates, and says which
-/// occurrence each finding belongs to. Before it did, a hierarchical design
-/// passed with every defect below the subject invisible.
+/// The walk checks the cellviews a design instantiates, and states what it
+/// finds in one once, at the first copy placed, with every copy named.
 #[test]
-fn a_sub_cellviews_findings_are_stated_at_every_occurrence() {
+fn a_sub_cellviews_findings_are_stated_once_with_every_occurrence() {
     let mut top = SchematicDocument::default();
     top.components.push(instance(1, "X1", "amp"));
     top.components.push(instance(2, "X2", "amp"));
@@ -108,7 +107,7 @@ fn a_sub_cellviews_findings_are_stated_at_every_occurrence() {
     let result = run_check_with_hierarchy(&top, &hierarchy, connectivity_only());
 
     let open = of_type(&result, DrcViolationType::UnconnectedPin);
-    assert_eq!(open.len(), 4, "two legs at each of two occurrences");
+    assert_eq!(open.len(), 2, "each of two legs");
     let mut paths = open
         .iter()
         .map(|finding| match &finding.location {
@@ -125,7 +124,14 @@ fn a_sub_cellviews_findings_are_stated_at_every_occurrence() {
         .collect::<Vec<_>>();
     paths.sort();
     paths.dedup();
-    assert_eq!(paths, vec!["/X1".to_owned(), "/X2".to_owned()]);
+    assert_eq!(paths, vec!["/X1".to_owned()]);
+    for finding in &open {
+        assert!(
+            finding.message.ends_with("(in 2 placed copies: /X1, /X2)"),
+            "{}",
+            finding.message
+        );
+    }
     // The report names the terminal inside the occurrence, which is the whole
     // point of carrying the path.
     assert!(
@@ -138,13 +144,12 @@ fn a_sub_cellviews_findings_are_stated_at_every_occurrence() {
     );
 }
 
-/// A cellview placed more times than the report lists is stated once, with the
-/// exact count. Repeating it would bury every other finding, and dropping the
-/// occurrences silently would understate the design.
+/// Of a cellview placed more times than a finding names, the exact count is
+/// given and the first.
 #[test]
 fn a_flood_of_occurrences_is_counted_rather_than_repeated() {
     let mut top = SchematicDocument::default();
-    for id in 1..=12u64 {
+    for id in 1..=32u64 {
         top.components.push(instance(id, &format!("X{id}"), "amp"));
     }
     let mut amp = SchematicDocument::default();
@@ -163,7 +168,7 @@ fn a_flood_of_occurrences_is_counted_rather_than_repeated() {
     assert!(
         open.iter().all(|finding| finding
             .message
-            .contains("(12 occurrences; reported once, at /X1)")),
+            .ends_with("(in 32 placed copies, the first at /X1)")),
         "{:?}",
         open.iter()
             .map(|finding| &finding.message)
@@ -197,7 +202,7 @@ fn an_occurrence_count_multiplies_down_the_levels() {
         assert!(
             finding
                 .message
-                .contains("(12 occurrences; reported once, at /X1/Y1)"),
+                .ends_with("(in 12 placed copies, the first at /X1/Y1)"),
             "{}",
             finding.message
         );
@@ -232,7 +237,7 @@ fn an_occurrence_count_past_its_ceiling_is_stated_as_a_floor() {
     for finding in open {
         assert!(
             finding.message.contains(&format!(
-                "(at least {} occurrences; reported once, at /X0/XA",
+                "(in at least {} placed copies, the first at /X0/XA",
                 u64::MAX
             )),
             "{}",
@@ -242,8 +247,7 @@ fn an_occurrence_count_past_its_ceiling_is_stated_as_a_floor() {
 }
 
 /// An occurrence whose path runs past the hierarchy's length limit has no
-/// path to be stated at. It is still counted, and the report says how many
-/// occurrences it could not list.
+/// path to be named by. It is still counted.
 #[test]
 fn an_occurrence_without_a_path_is_counted_rather_than_dropped() {
     let long = "M".repeat(1022);
@@ -270,17 +274,17 @@ fn an_occurrence_without_a_path_is_counted_rather_than_dropped() {
         assert!(
             finding
                 .message
-                .ends_with("(2 occurrences; 1 has no instance path within the hierarchy limits)"),
+                .ends_with("(in 2 placed copies, the first at /M/L)"),
             "{}",
             finding.message
         );
     }
 }
 
-/// A cellview reached through two parents is checked once and stated at both
-/// occurrences.
+/// A cellview reached through two parents is checked once and stated once,
+/// with both of its paths.
 #[test]
-fn a_diamond_is_stated_at_both_of_its_paths() {
+fn a_diamond_is_stated_once_with_both_of_its_paths() {
     let mut top = SchematicDocument::default();
     top.components.push(instance(1, "XA", "a"));
     top.components.push(instance(2, "XB", "b"));
@@ -300,11 +304,13 @@ fn a_diamond_is_stated_at_both_of_its_paths() {
         placed(&result, DrcViolationType::UnconnectedPin),
         vec![
             ("/XA/XL".to_owned(), leaf_key.clone()),
-            ("/XA/XL".to_owned(), leaf_key.clone()),
-            ("/XB/XL".to_owned(), leaf_key.clone()),
-            ("/XB/XL".to_owned(), leaf_key),
+            ("/XA/XL".to_owned(), leaf_key),
         ]
     );
+    for leg in of_type(&result, DrcViolationType::UnconnectedPin) {
+        let copies = "(in 2 placed copies: /XA/XL, /XB/XL)";
+        assert!(leg.message.ends_with(copies), "{}", leg.message);
+    }
 }
 
 /// A cellview that reaches itself has no finite expansion. The walk states it
@@ -340,7 +346,7 @@ fn a_subtree_is_walked_whichever_occurrence_is_visited_first() {
         assert!(
             legs.iter().all(|finding| finding
                 .message
-                .contains("2 occurrences; 1 has no instance path within the hierarchy limits")),
+                .ends_with("(in 2 placed copies, the first at /M/L)")),
             "{legs:?}"
         );
     }

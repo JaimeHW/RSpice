@@ -639,21 +639,16 @@ fn check_subject(
                 .reference
                 .as_ref()
                 .expect("a reached cellview is named by the binding that reached it");
-            let (paths, note) = statement(&occurrences[index]);
-            for path in paths {
-                for finding in reports[index]
-                    .violations()
-                    .iter()
-                    .filter(|finding| !said(index, finding))
-                {
-                    result.add_violation(restated(
-                        finding,
-                        next_id,
-                        Some((path, reference)),
-                        note.as_deref(),
-                    ));
-                    next_id += 1;
-                }
+            let (path, note) = statement(&occurrences[index]);
+            for finding in reports[index]
+                .violations()
+                .iter()
+                .filter(|finding| !said(index, finding))
+            {
+                // One choice of model serves every copy of a part.
+                let note = note.as_deref().filter(|_| finding.model_required.is_none());
+                result.add_violation(restated(finding, next_id, Some((path, reference)), note));
+                next_id += 1;
             }
         }
         for mut finding in drives.findings(&occurrences, &graph.views) {
@@ -695,36 +690,32 @@ fn check_subject(
     result
 }
 
-/// The occurrence paths a cellview's findings are stated at, and what the
-/// reader is told about the occurrences that are not listed.
+/// The occurrence a cellview's findings are stated at, and what the reader is
+/// told about the others.
 ///
-/// Past [`MAX_REPORTED_OCCURRENCE_PATHS`] a finding is stated once, with the
-/// exact count. Below it, an occurrence whose path exceeds the hierarchy's
-/// limits has no path to be stated at; it is counted rather than dropped, so a
-/// report never lists fewer places than the design has without saying so.
-fn statement(occurrence: &Occurrences) -> (&[InstancePath], Option<String>) {
-    let count = occurrence.count_label();
-    if occurrence.saturated || occurrence.count > MAX_REPORTED_OCCURRENCE_PATHS as u64 {
-        let first = &occurrence.paths[..1];
-        let note = format!("{count} occurrences; reported once, at {}", first[0]);
-        return (first, Some(note));
+/// A finding is about the drawing it is in, and every placed copy of that
+/// has it: it is one row, mended once, however often the cell is placed. The
+/// copies are counted, and named while they are few.
+fn statement(occurrence: &Occurrences) -> (&InstancePath, Option<String>) {
+    let first = &occurrence.paths[0];
+    if occurrence.count == 1 && !occurrence.saturated {
+        return (first, None);
     }
-    let listed = occurrence.paths.len() as u64;
-    let note = (listed < occurrence.count).then(|| {
-        let unlisted = occurrence.count - listed;
-        format!(
-            "{count} occurrences; {unlisted} {} no instance path within the hierarchy limits",
-            if unlisted == 1 { "has" } else { "have" }
-        )
-    });
-    (&occurrence.paths, note)
+    let count = occurrence.count_label();
+    let note = if !occurrence.saturated && occurrence.paths.len() as u64 == occurrence.count {
+        let paths = occurrence.paths.iter().map(ToString::to_string);
+        let paths = paths.collect::<Vec<_>>().join(", ");
+        format!("in {count} placed copies: {paths}")
+    } else {
+        format!("in {count} placed copies, the first at {first}")
+    };
+    (first, Some(note))
 }
 
 /// Restate one cellview's finding in the merged report.
 ///
 /// `occurrence` is `None` for the subject and names the path and cellview
-/// otherwise. `note` is set only where the finding stands for occurrences the
-/// report does not list.
+/// otherwise. `note` is set where the finding stands for further occurrences.
 fn restated(
     finding: &DrcViolation,
     id: usize,
@@ -781,9 +772,9 @@ fn restated(
 /// Fold every Missing model finding about one kind of part into the first
 /// of them, and number the findings again in their order.
 ///
-/// A check states each cellview's findings at every occurrence of it, beside
-/// the subject's own, so a kind of part that needs a model would be a
-/// finding in every cellview and at every occurrence of each. It is one
+/// A check states each cellview's findings beside the subject's own, so a
+/// kind of part that needs a model would be a finding in every cellview. It
+/// is one
 /// condition, and one choice of model mends it, so it is one finding: the
 /// subject's own parts first, then each instance's in the order they were
 /// stated. A part drawn in a cellview that is placed many times is one part,
