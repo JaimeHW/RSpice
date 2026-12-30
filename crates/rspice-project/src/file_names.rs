@@ -43,12 +43,7 @@ fn cut(text: &str, stays: impl Fn(&str) -> bool) -> Cow<'_, str> {
                 Some(quote @ ('"' | '\'')) => rest[..line].find(quote),
                 _ => None,
             }
-            .unwrap_or_else(|| {
-                rest.find(|letter: char| {
-                    letter.is_whitespace() || matches!(letter, '"' | '\'' | ')' | ',' | ';' | '>')
-                })
-                .unwrap_or(rest.len())
-            });
+            .unwrap_or_else(|| bare_path(&rest[..line]));
             skip_to = at + end;
             if let Some(name) = named(&rest[..end]).filter(|_| !stays(&rest[..end])) {
                 written.push_str(&text[kept..at]);
@@ -63,6 +58,35 @@ fn cut(text: &str, stays: impl Fn(&str) -> bool) -> Cow<'_, str> {
     }
     written.push_str(&text[kept..]);
     Cow::Owned(written)
+}
+
+/// Where the path that starts `line` ends when no quotation marks say so. A
+/// space ends it, except within the name of a folder.
+fn bare_path(line: &str) -> usize {
+    let ends = |letter: char| {
+        letter.is_whitespace() || matches!(letter, '"' | '\'' | ')' | ',' | ';' | '>')
+    };
+    let word = |from: usize| line[from..].find(ends).map_or(line.len(), |at| from + at);
+    let mut end = word(0);
+    // A slash alone may lead a net's path or divide.
+    if line.starts_with('/') && !in_a_persons_folder(line) {
+        return end;
+    }
+    while let Some(slash) = line[..end].rfind(['/', '\\'])
+        && !line[slash..end].contains('.')
+        && let Some(next) = line[end..].find(&line[slash..=slash])
+        && !line[end..end + next].contains(['"', '\'', '=', '(', ')', ',', ';', '<', '>', ':'])
+        && !line[..end + next].ends_with(char::is_whitespace)
+    {
+        end = word(end + next);
+    }
+    end
+}
+
+fn in_a_persons_folder(path: &str) -> bool {
+    ["/home/", "/Users/", "/root/"]
+        .iter()
+        .any(|home| path.starts_with(home))
 }
 
 /// Puts every text of `value` through [`without_other_folders`], and every
@@ -116,9 +140,7 @@ fn named(path: &str) -> Option<&str> {
     // a file has an extension, or lies in a person's folder.
     let is_file = !slashed
         || (folder.matches('/').count() > 1 && name.contains('.'))
-        || ["/home/", "/Users/", "/root/"]
-            .iter()
-            .any(|home| path.starts_with(home));
+        || in_a_persons_folder(path);
     (is_file && !name.is_empty() && !name.ends_with(':')).then_some(name)
 }
 
@@ -143,6 +165,13 @@ mod tests {
             ),
             (r"C:\Users\Ann Lee\pad 2.s2p", "pad 2.s2p"),
             ("file=~/models/x.lib, next", "file=x.lib, next"),
+            (
+                r"file=C:\Users\Ann van Lee\kit\r.csv tc=1",
+                "file=r.csv tc=1",
+            ),
+            (".include /home/ann lee/a.inc", ".include a.inc"),
+            (r".lib C:\kit\a.lib D:\kit\b.lib", ".lib a.lib b.lib"),
+            (r"* from D:\work with a/b = 2", "* from work with a/b = 2"),
             (
                 "`include \"D:/va/disciplines.h\"",
                 "`include \"disciplines.h\"",
