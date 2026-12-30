@@ -170,7 +170,9 @@ impl Model {
             format!("remove the model file {library}"),
         )?;
         Ok(match used {
-            0 => format!("Removed the model file '{library}'. No component used it."),
+            0 => format!(
+                "Removed the model file '{library}'. No component used it; Undo puts it back."
+            ),
             1 => format!(
                 "Removed the model file '{library}'. One component used it; Undo puts it back."
             ),

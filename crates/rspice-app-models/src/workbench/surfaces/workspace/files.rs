@@ -15,7 +15,7 @@ use crate::workbench::framework::feature::Cx;
 use crate::workbench::models::ModelsFeature;
 
 use super::Switch;
-use super::catalog::{Catalog, PartRow, SourceKey};
+use super::catalog::{Catalog, Kept, PartRow, SourceKey};
 
 /// What the New model dialog keeps while it is up.
 #[derive(Debug, Clone)]
@@ -217,12 +217,28 @@ fn remove_file(ctx: &Context, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog)
             .map(|other| other.source_name.clone())
     };
     let title = format!("Remove {}?", source.name);
+    let consequence = match source.kept {
+        Kept::Project => {
+            "The model is deleted from the project with its datasheet points, and the project \
+             has the only copy of it. Undo brings it back until the project is closed."
+        }
+        Kept::Copied => {
+            "The project's copy of the file is deleted with the datasheet points of its parts. \
+             The file it was copied from stays where it is. Undo brings the copy back until \
+             the project is closed."
+        }
+        Kept::Linked | Kept::Library | Kept::Folder => {
+            "The project stops reading the file. The file itself stays where it is."
+        }
+    };
     let choice = Dialog::new(title, "Remove")
-        .description("The project stops reading the file; the file itself stays where it is.")
+        .description(consequence)
         .size(DialogSize::Confirmation)
         .destructive()
         .secondary("Cancel")
         .show(ctx, |ui| {
+            words(ui, consequence);
+            ui.add_space(6.0);
             if used.is_empty() {
                 let leave = match source.parts {
                     0 => "It holds no parts.".to_owned(),
