@@ -90,16 +90,14 @@ pub fn get_primary_property_name(kind: ComponentType) -> &'static str {
     }
 }
 
+/// The field of a part that names its model beside its value.
+const MODEL: &str = "model";
+
 /// Give the new `part` the model `name`. A part whose value is its model's
 /// name holds it there. Any other holds it in its Model field, and the model
 /// then gives a resistor, a capacitor or an inductor its value.
 pub fn place_model(part: &mut Component, name: &str) {
-    const MODEL: &str = "model";
-    let has_a_model_field = get_primary_property_name(part.kind) != MODEL
-        && PropertyCatalog::shared()
-            .get(part.kind)
-            .is_some_and(|sheet| sheet.get(MODEL).is_some());
-    if has_a_model_field
+    if has_a_model_field(part.kind)
         && let Ok(params) = crate::parameters::set_parameter_value(&part.params, MODEL, name)
     {
         part.params = params;
@@ -114,6 +112,31 @@ pub fn place_model(part: &mut Component, name: &str) {
     }
 }
 
+/// Whether a part of `kind` names its model in a field beside its value.
+fn has_a_model_field(kind: ComponentType) -> bool {
+    get_primary_property_name(kind) != MODEL
+        && PropertyCatalog::shared()
+            .get(kind)
+            .is_some_and(|sheet| sheet.get(MODEL).is_some())
+}
+
+/// Move the name of its model out of the value of `part` into its Model
+/// field, in a part that has one: another tool's drawing gives a switch its
+/// model as its value. Settings written in the name's place stay.
+pub fn settle_model_name(part: &mut Component) {
+    let name = part.value.trim();
+    let is_a_name = !name.is_empty() && !name.contains(|c: char| c.is_whitespace() || c == '=');
+    if is_a_name
+        && has_a_model_field(part.kind)
+        && !parse_params_string(&part.params).contains_key(MODEL)
+        && explicit_component_model(part).as_deref() == Some(name)
+        && let Ok(params) = set_parameter_value(&part.params, MODEL, name)
+    {
+        part.params = params;
+        part.value.clear();
+    }
+}
+
 /// Whether the value of a part of `kind` is a field of its sheet. The value
 /// of any other part, a line's or a switch's, is what an older drawing left.
 pub fn value_is_a_field(kind: ComponentType) -> bool {
@@ -124,9 +147,10 @@ pub fn value_is_a_field(kind: ComponentType) -> bool {
 
 /// Take the value an older drawing left in `part` out of a part that has no
 /// value. The voltage of an RF port, which its line states, moves into its DC
-/// voltage field. A value nothing reads goes, and one that names the part's
-/// model stays.
+/// voltage field, and the name of the part's model into its Model field. A
+/// value nothing reads goes.
 pub fn settle_leftover_value(part: &mut Component) {
+    settle_model_name(part);
     let value = part.value.trim();
     // The value of these is a name: of a net, of a pin, of a cell.
     let is_a_name = matches!(

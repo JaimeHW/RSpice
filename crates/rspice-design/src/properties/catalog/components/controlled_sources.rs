@@ -46,7 +46,9 @@ fn initial_state_property() -> PropertyDefinition {
 fn switch_model_property() -> PropertyDefinition {
     PropertyDefinition::new("model")
         .with_display_name("Model")
-        .with_description("The switch's model card; left empty, the values above are its model")
+        .with_description(
+            "The switch's model card. Left empty, the switch takes the values set here.",
+        )
         .with_type(PropertyType::String)
         .with_default(PropertyValue::string(""))
         .with_order(30)

@@ -59,7 +59,7 @@ use crate::schematic::net_label::{
 };
 use crate::schematic::rotation::Rotation;
 use crate::schematic::terminal_connection::rebuild_connections_from_terminals;
-use crate::schematic::value_label::{value_and_parameters, value_pieces};
+use crate::schematic::value_label::{own_value, value_and_parameters, value_pieces};
 use crate::schematic::wire::{Wire, WireBridge};
 use crate::symbol::{PinNamePlacement, SymbolCurve, SymbolDocument, SymbolPin, SymbolShape};
 
@@ -1018,7 +1018,7 @@ impl<'a> Builder<'a> {
         let spelled = pieces
             .iter()
             .flat_map(|(text, ..)| text.split_whitespace())
-            .eq(component.value.split_whitespace());
+            .eq(own_value(component).split_whitespace());
         // A lone text that is the part's value letters as the value.
         let letters_the_value = spelled && pieces.len() == 1 && !source;
         if letters_the_value {
@@ -1286,6 +1286,7 @@ impl<'a> Builder<'a> {
                 component.params
             ));
         }
+        crate::properties::component::settle_model_name(&mut component);
         let offsets = |candidate: &Component| -> Vec<Point> {
             let placed = candidate.terminal_positions();
             mapping

@@ -4463,6 +4463,12 @@ fn a_functional_part_draws_its_sources_own_symbol() {
     let imported = import_foreign_schematic(&drawing, "work", &library);
     let switch = &imported.document.components[0];
     assert_eq!(switch.kind, ComponentType::VSwitch);
+    // The model is in the Model field, and the drawing still letters it.
+    assert_eq!(
+        (switch.value.as_str(), switch.params.as_str()),
+        ("", "model=MYSW")
+    );
+    assert_eq!(crate::schematic::value_label::own_value(switch), "MYSW");
     assert!(switch.source_symbol().is_some(), "the source's symbol");
     let terminals = switch
         .terminal_positions()

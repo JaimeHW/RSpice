@@ -280,7 +280,8 @@ fn sheets_carry_tolerance_and_parasitic_rows_where_they_apply() {
 
 /// A drawing saved while every part had a value field opens without the values
 /// that no field shows. The voltage a port ran with is in its DC voltage
-/// field, and a value that names a model, a net or a cell stays.
+/// field, and a switch's model in its Model field. A value that names a net
+/// or a cell stays.
 #[test]
 fn a_loaded_drawing_keeps_no_value_without_a_field() {
     use crate::schematic::document::SchematicDocument;
@@ -291,9 +292,11 @@ fn a_loaded_drawing_keeps_no_value_without_a_field() {
         (Kind::RfPort, "2", "port=1", "", "port=1 dc=2"),
         (Kind::RfPort, "{vb + 1}", "", "", "dc={vb + 1}"),
         (Kind::RfPort, "2", "dc=3", "", "dc=3"),
-        (Kind::VSwitch, "SMOD", "", "SMOD", ""),
+        (Kind::VSwitch, "SMOD", "", "", "model=SMOD"),
+        (Kind::VSwitch, "Ron=1 Vt=2", "", "Ron=1 Vt=2", ""),
         (Kind::VSwitch, "7", "model=SMOD", "", "model=SMOD"),
         (Kind::Resistor, "1k", "", "1k", ""),
+        (Kind::Diode, "D1N4148", "", "D1N4148", ""),
         (Kind::Ground, "vss", "", "vss", ""),
         (Kind::CellInstance, "amp", "", "amp", ""),
     ];

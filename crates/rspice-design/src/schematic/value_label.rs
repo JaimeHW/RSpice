@@ -22,10 +22,15 @@ pub fn component_value_label(component: &Component) -> Cow<'_, str> {
         return Cow::Owned(label);
     }
     if !component.kind.is_source() {
-        return placed_model(component).map_or(Cow::Borrowed(&component.value), Cow::Owned);
+        return own_value(component);
     }
 
     Cow::Owned(format_source_label(component))
+}
+
+/// The value a part holds, or the model it names in place of one.
+pub fn own_value(component: &Component) -> Cow<'_, str> {
+    placed_model(component).map_or(Cow::Borrowed(&component.value), Cow::Owned)
 }
 
 /// The model of a part that holds no value beside it: what tells such a part
@@ -126,7 +131,7 @@ pub fn value_pieces(component: &Component) -> Option<&[ValuePiece]> {
         pieces
             .iter()
             .flat_map(|piece| piece.text.split_whitespace())
-            .eq(component.value.split_whitespace())
+            .eq(own_value(component).split_whitespace())
     };
     (!pieces.is_empty() && current).then_some(pieces)
 }
