@@ -52,12 +52,13 @@ pub const NET_LABEL_GLYPH_WIDTH_WORLD: f32 = 6.7;
 pub const NET_LABEL_DIAMOND_HALF_WORLD: f32 = 2.25;
 /// What a net label with a blank name reads.
 pub const UNNAMED_NET_LABEL: &str = "<unnamed>";
-/// The type size, in world units, of an off-sheet connector's name: a part's
-/// value's, so its flag weighs no more than the parts' own texts beside it.
-pub const CONNECTOR_NAME_WORLD: f32 = INSTANCE_VALUE_WORLD;
+/// The type size, in world units, of an off-sheet connector's name: under a
+/// part's value's, so that with its flag it weighs no more than the parts'
+/// own texts beside it.
+pub const CONNECTOR_NAME_WORLD: f32 = 8.0;
 /// The type size, in world units, of where a connector's partners stand,
 /// beside a name of [`CONNECTOR_NAME_WORLD`].
-pub const PARTNER_REFERENCE_WORLD: f32 = 8.0;
+pub const PARTNER_REFERENCE_WORLD: f32 = 7.0;
 
 pub(super) const NET_LABEL_OFFSET: LayoutPoint = LayoutPoint::new(7.0, -5.0);
 /// Air between a wire's end and a name lettered beyond it: the name all but
@@ -1025,12 +1026,13 @@ pub fn supply_glyph_marks(label: &NetLabel) -> Vec<[LayoutPoint; 2]> {
 /// How far KiCad's outline reaches past a global label's name on each side,
 /// as a share of the name's height.
 const KICAD_FLAG_MARGIN_EM: f32 = 0.375;
-/// How far an off-sheet connector's flag reaches past its name so: flags on
-/// pins two grid steps apart stand clear of each other.
-const FLAG_MARGIN_EM: f32 = 0.25;
+/// How far an off-sheet connector's flag reaches over and under its name so,
+/// close round its capitals, and how far past the name's ends.
+const FLAG_ACROSS_EM: f32 = 0.15;
+const FLAG_ALONG_EM: f32 = 0.25;
 /// How far past an arrow at the point the name starts, as a share of the
 /// name's height.
-const FLAG_ARROW_EM: f32 = 0.75;
+const FLAG_ARROW_EM: f32 = 0.6;
 
 /// A name inside an outline on the end of its wire: what an off-sheet
 /// connector and a drawing's global label draw.
@@ -1079,7 +1081,7 @@ impl FlagShape {
     /// signal goes, or the one a drawing gives its global label. Any other
     /// label draws none.
     fn of(label: &NetLabel) -> Option<Self> {
-        let (outline, margin) = match (label.kind.off_sheet_direction(), &label.drawing) {
+        let (outline, across, along) = match (label.kind.off_sheet_direction(), &label.drawing) {
             (Some(direction), _) => {
                 let outline = match direction {
                     CrossSheetPortDirection::Input => LabelOutline::Input,
@@ -1087,9 +1089,11 @@ impl FlagShape {
                     CrossSheetPortDirection::InOut => LabelOutline::Bidirectional,
                     CrossSheetPortDirection::Supply => LabelOutline::Passive,
                 };
-                (outline, FLAG_MARGIN_EM)
+                (outline, FLAG_ACROSS_EM, FLAG_ALONG_EM)
             }
-            (None, NetLabelDrawing::Outlined { outline, .. }) => (*outline, KICAD_FLAG_MARGIN_EM),
+            (None, NetLabelDrawing::Outlined { outline, .. }) => {
+                (*outline, KICAD_FLAG_MARGIN_EM, KICAD_FLAG_MARGIN_EM)
+            }
             (None, _) => return None,
         };
         let size = net_label_font_world(label);
@@ -1097,8 +1101,8 @@ impl FlagShape {
             * NET_LABEL_GLYPH_WIDTH_WORLD
             / NET_LABEL_FONT_WORLD
             * size;
-        let margin = size * margin;
-        let half = size * 0.5 + margin;
+        let margin = size * along;
+        let half = size * (0.5 + across);
         let (near, far) = match outline {
             LabelOutline::Input => (half, 0.0),
             LabelOutline::Output => (0.0, half),
