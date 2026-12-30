@@ -15,6 +15,7 @@
 //! [`crate::workbench::project::health`], the dependency ledger, the
 //! checks' receipt and Verify's sheet: nothing here judges anything again.
 
+use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher as _};
 use std::sync::Arc;
@@ -280,7 +281,7 @@ impl OverviewSnapshot {
         if !netlist_first {
             runs.push(checks(cx));
         }
-        let (note, outputs) = outputs(cx, netlist_first.then_some(deck.as_deref()));
+        let (note, outputs) = outputs(ctx, cx, netlist_first.then_some(deck.as_deref()));
         Self {
             netlist_first,
             design,
@@ -594,12 +595,58 @@ fn worst_head(run: Option<&SimulationRun>) -> &'static str {
 /// What `run` measured, a name once however many points or trials measured
 /// it: then its least and greatest value. As the console spells them, each
 /// taking `action`.
-fn measured(run: &SimulationRun, action: &Action) -> Vec<MeasurementLine> {
-    let mut named: Vec<(&str, Vec<_>)> = Vec::new();
-    for measurement in run.analyses.iter().flat_map(|run| &run.measurements) {
-        match named.iter_mut().find(|(name, _)| *name == measurement.name) {
-            Some((_, points)) => points.push(measurement),
-            None => named.push((&measurement.name, vec![measurement])),
+fn measured(ctx: &egui::Context, run: &SimulationRun, action: &Action) -> Vec<MeasurementLine> {
+    // A run gains analyses until it ends, and nothing it measured changes.
+    let key = (run.dataset_id, run.lifecycle, run.analyses.len());
+    let spreads: Arc<[_]> = derived(ctx, "overview.measured", key, || {
+        measured_spreads(run).into()
+    });
+    spreads
+        .iter()
+        .map(
+            |(output, value, max): &(String, String, Option<String>)| MeasurementLine {
+                output: output.clone(),
+                value: value.clone(),
+                max: max.clone(),
+                action: action.clone(),
+            },
+        )
+        .collect()
+}
+
+/// Each name `run` measured, its least value and, measured more than once,
+/// its greatest: one pass over what may be thousands of trials.
+fn measured_spreads(run: &SimulationRun) -> Vec<(String, String, Option<String>)> {
+    struct Spread<'a, M> {
+        name: &'a str,
+        least: &'a M,
+        most: &'a M,
+        points: usize,
+    }
+    let mut spreads: Vec<Spread<'_, _>> = Vec::new();
+    let mut rows = HashMap::new();
+    for point in run.analyses.iter().flat_map(|run| &run.measurements) {
+        let row = *rows.entry(point.name.as_str()).or_insert(spreads.len());
+        let Some(spread) = spreads.get_mut(row) else {
+            spreads.push(Spread {
+                name: &point.name,
+                least: point,
+                most: point,
+                points: 1,
+            });
+            continue;
+        };
+        spread.points += 1;
+        // A point that measured nothing has no place in the spread, unless
+        // no point of the name measured anything.
+        let Some(value) = point.value else {
+            continue;
+        };
+        if (spread.least.value).is_none_or(|least| value.total_cmp(&least).is_lt()) {
+            spread.least = point;
+        }
+        if (spread.most.value).is_none_or(|most| value.total_cmp(&most).is_ge()) {
+            spread.most = point;
         }
     }
     let spelled = |measurement| {
@@ -610,21 +657,14 @@ fn measured(run: &SimulationRun, action: &Action) -> Vec<MeasurementLine> {
         )
         .value
     };
-    named
+    spreads
         .into_iter()
-        .map(|(name, mut points)| {
-            // A point that measured nothing has no place in the spread.
-            points.sort_by(|left, right| match (left.value, right.value) {
-                (Some(left), Some(right)) => left.total_cmp(&right),
-                (left, right) => right.is_some().cmp(&left.is_some()),
-            });
-            let read = points.iter().filter(|point| point.value.is_some()).count();
-            MeasurementLine {
-                output: name.to_owned(),
-                value: spelled(points[0]),
-                max: (points.len() > 1).then(|| spelled(points[read.saturating_sub(1)])),
-                action: action.clone(),
-            }
+        .map(|spread| {
+            (
+                spread.name.to_owned(),
+                spelled(spread.least),
+                (spread.points > 1).then(|| spelled(spread.most)),
+            )
         })
         .collect()
 }
@@ -634,6 +674,7 @@ fn measured(run: &SimulationRun, action: &Action) -> Vec<MeasurementLine> {
 /// and what the reader has to know first.
 /// `deck` is the deck a deck-driven project runs, where its text is at hand.
 fn outputs(
+    ctx: &egui::Context,
     cx: &Cx<'_, ProjectFeature>,
     deck: Option<Option<&DeckSummary>>,
 ) -> (Option<String>, Outputs) {
@@ -718,7 +759,7 @@ fn outputs(
     };
     // A plan that sets no limit: the run's measurements, as the console
     // spells them, each opening Verify, where a limit is added.
-    let measured = measured(run, &open_verify);
+    let measured = measured(ctx, run, &open_verify);
     if measured.is_empty() {
         let run = earlier_run.map_or_else(|| "The latest run".to_owned(), |run| format!("{run},"));
         let said =
