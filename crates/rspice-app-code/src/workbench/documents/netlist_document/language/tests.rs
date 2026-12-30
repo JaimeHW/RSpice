@@ -973,12 +973,7 @@ fn value_hover_reads_a_parameter_an_include_defines() {
     let mut values = CachedValueIndex::of(0, true, Arc::new(ValueMap::build(&buffer, None)));
     let messages = harness().wb.messages();
     for (at, token, value, detail) in [
-        (
-            "w=1u",
-            "w",
-            Some("2u"),
-            "w is defined in corner.inc, line 1",
-        ),
+        ("w=1u", "w", Some("2u"), "corner.inc, line 1"),
         (
             "area}",
             "area",

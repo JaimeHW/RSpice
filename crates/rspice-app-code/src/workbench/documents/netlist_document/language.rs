@@ -1981,13 +1981,20 @@ impl CachedValueIndex {
         let elsewhere = project.deck.symbol(found.elsewhere)?;
         // An instance may give the names around it values of its own.
         let value = found.value.filter(|_| map.instance_branches.is_empty());
+        let name = elsewhere.name();
+        // Under a name's own value only the place is news.
+        let place = if value.is_some() && token.eq_ignore_ascii_case(&name) {
+            MessageId::NetlistDetailsPlace
+        } else {
+            MessageId::NetlistHoverDefinedInFile
+        };
         Some(NetlistValueHover {
             token,
             value: value.map(format_hover_value),
             detail: Some(messages.format(
-                MessageId::NetlistHoverDefinedInFile,
+                place,
                 &[
-                    ("name", &elsewhere.name()),
+                    ("name", &name),
                     ("file", &project.file_name(elsewhere.file(), messages)),
                     ("line", &elsewhere.line().to_string()),
                 ],
