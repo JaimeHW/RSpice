@@ -523,6 +523,19 @@ impl NetlistProjectIndex {
                     place,
                 ));
             }
+        } else if "dqjmzso".contains(letter.to_ascii_lowercase())
+            && let Some(named) = written.items.iter().find_map(|item| match item {
+                Item::Word(range) if range.start == after_pins => Some(range.clone()),
+                _ => None,
+            })
+        {
+            // Nothing in reach defines the model of a part that always has
+            // one: the word where its name is written is still that name.
+            value_from = named.end;
+            rows.push(CardRow::code(
+                messages.text(MessageId::NetlistDetailsModel),
+                written.text(named),
+            ));
         }
         let value = written.value_from(value_from);
         if !value.is_empty() {

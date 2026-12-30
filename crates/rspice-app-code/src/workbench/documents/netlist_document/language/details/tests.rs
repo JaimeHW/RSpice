@@ -126,6 +126,24 @@ fn a_device_lists_its_pins_its_model_where_that_is_defined_and_what_the_model_wr
     );
 }
 
+/// A part that always has a model shows the name of one nothing defines as
+/// its model, and what follows it as its value.
+#[test]
+fn a_model_nothing_defines_is_still_the_parts_model() {
+    let index = Arc::new(NetlistProjectIndex::of_generated_texts(
+        "deck\nQ1 out base e nosuch 2\nM1 d g s b nmosx W=1u\nR1 a b 1k\n.end\n",
+        &[],
+    ));
+    for (line, last) in [
+        (2, &[("Model", "nosuch"), ("Value", "2")][..]),
+        (3, &[("Model", "nmosx"), ("W", "1u")]),
+        (4, &[("n-", "b"), ("Value", "1k")]),
+    ] {
+        let device = details(&index, None, line).expect("a device").remove(0).1;
+        assert_eq!(device[device.len() - 2..], rows(last));
+    }
+}
+
 /// The end of an A-device's port list and a port it leaves open come before
 /// its model's name, and are no value of it.
 #[test]
