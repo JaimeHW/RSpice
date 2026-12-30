@@ -417,6 +417,42 @@ fn replace_across_the_hierarchy_is_one_undo_step() {
     );
 }
 
+/// A block placed by its symbol stands for the schematic behind the symbol,
+/// so a search finds what that schematic draws, and shows it there.
+#[test]
+fn find_reaches_into_a_block_placed_by_its_symbol() {
+    use rspice_app_design::workbench::design::commands::DesignCommand;
+    use rspice_app_design::workbench::design::navigator::tests::{add_master, placed};
+
+    let mut app = RSpiceApp::test_instance();
+    app.state.open_project_session();
+    let mut inside = SchematicState::default();
+    inside.document_mut_for_test().components = vec![part(31, "ROUT2", "50")];
+    let mut block = placed(3, "X1", "work", "amp");
+    block.library_cell = Some(LibraryCellInstance::new("work", "amp", "symbol"));
+    let document = app.state.model.schematic.document_mut_for_test();
+    document.components = vec![block];
+    document.wires.clear();
+    add_master(&mut app.state.model, "work", "amp", inside);
+    app.state.sync_active_schematic_to_workspace();
+    app.state.workbench.activate(Workspace::Design);
+
+    ask(&mut app.state, "ROUT2", "");
+    let found = hits_of(&app.state).expect("query");
+    assert_eq!(
+        found
+            .iter()
+            .map(|found| found.path.as_str())
+            .collect::<Vec<_>>(),
+        [CellViewRef::new("work", "amp", "schematic").display_path()]
+    );
+    app.execute_command_key(DesignCommand::FindNext.key());
+    let content = &app.state.model.workspace.content;
+    assert_eq!(content.occurrence_path().to_string(), "/X1");
+    let selection = &app.state.model.schematic.session.editor.selection;
+    assert!(selection.has_component(31));
+}
+
 /// Find works where nothing can change: a hit in a read-only view is
 /// listed and shown, and Replace says why it passes it by.
 #[test]

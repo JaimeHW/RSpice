@@ -524,7 +524,7 @@ pub(super) fn master_name<'a>(library: &str, cell: &'a str) -> &'a str {
 
 /// The cell view one placed binding asks for, with the resolver's own symbol
 /// substitution applied: placing a symbol requests the schematic behind it.
-fn requested_reference(binding: &LibraryCellInstance) -> CellViewRef {
+pub(in crate::workbench) fn requested_reference(binding: &LibraryCellInstance) -> CellViewRef {
     let view = if binding.view.eq_ignore_ascii_case("symbol") {
         DEFAULT_SCHEMATIC_VIEW
     } else {

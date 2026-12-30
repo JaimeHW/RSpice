@@ -30,7 +30,9 @@ use crate::state::{CellViewRef, InstancePath, Point, SheetId};
 use crate::workbench::app::actions::property_edit::FieldReader;
 use crate::workbench::app::actions::workspace::sync_active_schematic;
 use crate::workbench::app_state::Model;
-use crate::workbench::design::navigator::hierarchy_tree::{open_occurrence, sheets_stamp};
+use crate::workbench::design::navigator::hierarchy_tree::{
+    open_occurrence, requested_reference, sheets_stamp,
+};
 use crate::workbench::design::navigator::select_net;
 use crate::workbench::framework::requests::{SheetRequest, ShowOnSchematic};
 use crate::workbench::slots::{DesignState, RunsState};
@@ -425,7 +427,7 @@ fn documents_in_design(model: &Model) -> Vec<(CellViewRef, InstancePath)> {
             let Some(binding) = component.library_cell.as_ref() else {
                 continue;
             };
-            let child = CellViewRef::new(&binding.library, &binding.cell, &binding.view);
+            let child = requested_reference(binding);
             if document_for(model, &child).is_none() || seen.contains(&child.key()) {
                 continue;
             }
