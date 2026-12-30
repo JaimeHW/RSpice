@@ -45,7 +45,7 @@ fn compare(
         side(baseline),
         &signals,
         options,
-        &mut |_, _| true,
+        &mut |_, _, _| true,
     )
 }
 
@@ -70,7 +70,7 @@ fn runs_compared_from_their_waveforms_answer_as_their_analyses_do() {
         run(&baseline),
         &signals,
         options(),
-        &mut |_, _| true,
+        &mut |_, _, _| true,
     )
     .unwrap();
     assert_eq!(waveforms, whole);
@@ -706,7 +706,7 @@ fn a_comparison_names_what_it_cannot_compare() {
         side(&same),
         &["V(out)".to_owned()],
         options(ComparisonAlignmentDraft::AbsoluteXAxis),
-        &mut |done, total| {
+        &mut |_, done, total| {
             stopped = done;
             assert_eq!(total, 1);
             false

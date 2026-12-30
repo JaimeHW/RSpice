@@ -596,7 +596,10 @@ fn a_comparison_runs_as_a_job_and_its_frames_read_no_sample() {
     };
     let before = read(&columns);
     for _ in 0..10 {
-        assert_eq!(poll(&mut host.results_parts()), Some((0, 2)));
+        assert_eq!(
+            poll(&mut host.results_parts()).as_deref(),
+            Some("Compared 0 of 2 signals\u{2026}")
+        );
     }
     assert_eq!(
         read(&columns),

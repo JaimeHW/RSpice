@@ -498,10 +498,14 @@ fn correlation_score(baseline: &[f64], candidate: &[f64], lag: i64) -> Result<f6
         .ok_or_else(|| "Cross-correlation produced a non-finite coefficient.".to_owned())
 }
 
+/// The lag, in samples, that lines `candidate` up best with `baseline`, and
+/// the coefficient there. `progress` hears how many lags are tried of how
+/// many, and stops the search by answering `false`.
 fn cross_correlation_lag(
     baseline: &[f64],
     candidate: &[f64],
     maximum_lag_samples: u32,
+    progress: &mut dyn FnMut(usize, usize) -> bool,
 ) -> Result<(i64, f64), String> {
     if baseline.len() != candidate.len() || baseline.len() < 3 || maximum_lag_samples == 0 {
         return Err("Max lag must be at least one sample.".to_owned());
@@ -512,18 +516,14 @@ fn cross_correlation_lag(
             "Max lag {maximum_lag_samples} leaves fewer than three overlapping samples; reduce it."
         ));
     }
-    let work = baseline
-        .len()
-        .checked_mul(maximum_lag.saturating_mul(2).saturating_add(1))
-        .ok_or_else(|| "Cross-correlation work estimate overflowed.".to_owned())?;
-    const MAX_CORRELATION_WORK: usize = 32_000_000;
-    if work > MAX_CORRELATION_WORK {
-        return Err(format!(
-            "Cross-correlation would evaluate {work} sample pairs; reduce maximum lag below the {MAX_CORRELATION_WORK}-pair execution bound."
-        ));
-    }
+    let lags = 2 * maximum_lag + 1;
     let mut best: Option<(i64, f64)> = None;
-    for lag in -(i64::from(maximum_lag_samples))..=i64::from(maximum_lag_samples) {
+    for (tried, lag) in
+        (-(i64::from(maximum_lag_samples))..=i64::from(maximum_lag_samples)).enumerate()
+    {
+        if !progress(tried, lags) {
+            return Err(STOPPED.to_owned());
+        }
         let score = correlation_score(baseline, candidate, lag)?;
         let replace = best.is_none_or(|(best_lag, best_score)| {
             score > best_score + 1.0e-15
@@ -536,6 +536,21 @@ fn cross_correlation_lag(
     }
     best.ok_or_else(|| "No valid cross-correlation lag was evaluated.".to_owned())
 }
+
+/// Why a comparison its caller stopped has no outcome.
+const STOPPED: &str = "The comparison was stopped.";
+
+/// What a running comparison is doing, of which it says how much is done.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ComparisonStep {
+    /// Trying how far to move the baseline: lags tried, of how many.
+    Aligning,
+    /// Reading the signals: signals compared, of how many.
+    Comparing,
+}
+
+/// Hears how far a comparison is, and stops it by answering `false`.
+pub type ComparisonProgress<'a> = &'a mut dyn FnMut(ComparisonStep, usize, usize) -> bool;
 
 /// How the two runs were lined up: how far the baseline moves along X, and
 /// the contract that states it.
@@ -673,6 +688,7 @@ fn align(
     alignment_signal: Option<AlignmentSamples<'_>>,
     options: &ComparisonOptions<'_>,
     alignment_key: String,
+    progress: ComparisonProgress<'_>,
 ) -> Result<Alignment, String> {
     let moved = |alignment, baseline_shift| Alignment {
         baseline_shift,
@@ -737,6 +753,7 @@ fn align(
                 &baseline_alignment,
                 &candidate_alignment,
                 maximum_lag_samples,
+                &mut |tried, lags| progress(ComparisonStep::Aligning, tried, lags),
             )?;
             let baseline_shift = selected_lag_samples as f64 * sample_interval;
             Ok(moved(
@@ -756,14 +773,14 @@ fn align(
 
 /// Compare `signals` of the candidate with the baseline, reading each run's
 /// columns as the comparison reaches them and keeping none. `progress` hears
-/// how many signals are done of how many after each one, and stops the
+/// each lag tried to line the runs up, and each signal done, and stops the
 /// comparison by answering `false`.
 pub fn execute_comparison<W: AsRef<RetainedWaveform>>(
     candidate: ComparisonSide<'_, W>,
     baseline: ComparisonSide<'_, W>,
     signals: &[String],
     options: ComparisonOptions<'_>,
-    progress: &mut dyn FnMut(usize, usize) -> bool,
+    progress: ComparisonProgress<'_>,
 ) -> Result<ComparisonOutcome, String> {
     compare_runs(
         candidate.into(),
@@ -780,7 +797,7 @@ pub fn compare_runs<W: AsRef<RetainedWaveform>>(
     baseline: ComparedRun<'_, W>,
     signals: &[String],
     options: ComparisonOptions<'_>,
-    progress: &mut dyn FnMut(usize, usize) -> bool,
+    progress: ComparisonProgress<'_>,
 ) -> Result<ComparisonOutcome, String> {
     if signals.is_empty() {
         return Err("Choose at least one signal to compare.".to_owned());
@@ -840,6 +857,7 @@ pub fn compare_runs<W: AsRef<RetainedWaveform>>(
                 }),
             &options,
             alignment_key,
+            progress,
         )?
     };
     alignment
@@ -903,8 +921,8 @@ pub fn compare_runs<W: AsRef<RetainedWaveform>>(
         rows = tally.rows;
         coverage = Some(covered);
         tallies.push(tally.into_signal(format!("signal:{index}")));
-        if !progress(index + 1, compared.len()) {
-            return Err("The comparison was stopped.".to_owned());
+        if !progress(ComparisonStep::Comparing, index + 1, compared.len()) {
+            return Err(STOPPED.to_owned());
         }
     }
     let coverage = coverage.ok_or("Choose at least one signal to compare.")?;

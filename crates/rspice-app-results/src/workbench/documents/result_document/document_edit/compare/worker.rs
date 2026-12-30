@@ -13,7 +13,9 @@ use rspice_results::analysis_result::AnalysisResult;
 use rspice_results::waveform::RetainedWaveform;
 use rspice_results::waveform_comparison::{ComparisonAlignmentDraft, ComparisonOutcome};
 #[cfg(not(target_arch = "wasm32"))]
-use rspice_results::waveform_comparison::{ComparisonOptions, ComparisonSide, execute_comparison};
+use rspice_results::waveform_comparison::{
+    ComparisonOptions, ComparisonProgress, ComparisonSide, ComparisonStep, execute_comparison,
+};
 
 use crate::product::DatasetBinding;
 #[cfg(not(target_arch = "wasm32"))]
@@ -52,10 +54,7 @@ impl Side {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Job {
-    fn run(
-        &self,
-        progress: &mut dyn FnMut(usize, usize) -> bool,
-    ) -> Result<ComparisonOutcome, String> {
+    fn run(&self, progress: ComparisonProgress<'_>) -> Result<ComparisonOutcome, String> {
         execute_comparison(
             self.candidate.compared(),
             self.baseline.compared(),
@@ -79,10 +78,16 @@ pub(crate) type Answer = Result<Box<ComparisonOutcome>, String>;
 
 /// Where a running comparison has got.
 pub(crate) enum Poll {
-    /// Signals compared, of how many.
-    Running(usize, usize),
+    /// How far it is, in a sentence.
+    Running(String),
     Done(Answer),
 }
+
+/// What a comparison's job says it is doing while it looks for where the runs
+/// line up; at any other time it reads signals.
+const ALIGNING: &str = "Aligning the runs";
+#[cfg(not(target_arch = "wasm32"))]
+const COMPARING: &str = "Comparing signals";
 
 /// A comparison running as a Results job, or answered and not yet collected.
 /// Dropping it stops the comparison.
@@ -121,12 +126,17 @@ impl Worker {
         let signals = job.signals.len();
         let total = signals as u64;
         let job = ResultsJob::start("results-comparison", move |context| {
-            context.step("Comparing signals", total);
-            let mut known = total;
-            let mut progress = |done: usize, total: usize| {
-                if total as u64 != known {
-                    known = total as u64;
-                    context.step("Comparing signals", known);
+            context.step(COMPARING, total);
+            let mut stated = (ComparisonStep::Comparing, total);
+            let mut progress = |step: ComparisonStep, done: usize, total: usize| {
+                let now = (step, total as u64);
+                if now != stated {
+                    stated = now;
+                    let doing = match step {
+                        ComparisonStep::Aligning => ALIGNING,
+                        ComparisonStep::Comparing => COMPARING,
+                    };
+                    context.step(doing, stated.1);
                 }
                 context.done(done as u64);
                 !context.cancelled()
@@ -141,8 +151,17 @@ impl Worker {
     /// Where the comparison has got, or its answer once it has one.
     pub(crate) fn poll(&self) -> Poll {
         match self.job.state() {
-            JobState::Running { done, total: 0, .. } => Poll::Running(done as usize, self.signals),
-            JobState::Running { done, total, .. } => Poll::Running(done as usize, total as usize),
+            JobState::Running { step, done, total } if step == ALIGNING => Poll::Running(format!(
+                "Aligning the runs: tried {done} of {total} lags\u{2026}"
+            )),
+            JobState::Running { done, total, .. } => {
+                let of = if total == 0 {
+                    self.signals as u64
+                } else {
+                    total
+                };
+                Poll::Running(format!("Compared {done} of {of} signals\u{2026}"))
+            }
             JobState::Finished | JobState::Taken => Poll::Done(self.answer()),
         }
     }
@@ -170,7 +189,8 @@ impl Worker {
         self.job.release();
     }
 
-    /// Ask the comparison to stop after the signal it is comparing.
+    /// Ask the comparison to stop after the lag it is trying or the signal it
+    /// is comparing.
     pub(crate) fn stop(&self) {
         self.job.cancel();
     }

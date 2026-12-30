@@ -70,9 +70,9 @@ pub struct CompareChoices {
     pub failure: Option<String>,
     /// Why the outcome's Plot difference is refused, when it is.
     pub plot_refusal: Option<String>,
-    /// How many of its signals a running comparison has compared, of how
-    /// many; `None` when none is running.
-    pub running: Option<(usize, usize)>,
+    /// How far a running comparison is, in a sentence; `None` when none is
+    /// running.
+    pub running: Option<String>,
 }
 
 /// Whether a signal keeps to the tolerance everywhere it was compared.
@@ -170,10 +170,7 @@ pub fn show(ctx: &Context, draft: &mut CompareDraft, choices: &CompareChoices) -
         return show_outcome(ctx, outcome, &mut draft.table, choices);
     }
     let refusal = choices.refusal.as_deref();
-    let progress = choices
-        .running
-        .map(|(done, total)| format!("Compared {done} of {total} signals\u{2026}"));
-    let running = progress.is_some();
+    let running = choices.running.is_some();
     CommandForm::new("Compare datasets", "Compare")
         .describe(
             "Compare the result with a baseline dataset, signal by signal, within a tolerance.",
@@ -183,7 +180,7 @@ pub fn show(ctx: &Context, draft: &mut CompareDraft, choices: &CompareChoices) -
         .primary_enabled(refusal.is_none() && !running)
         .fields_enabled(!running)
         .cancel_label(if running { "Stop" } else { "Cancel" })
-        .status(match (&progress, refusal) {
+        .status(match (&choices.running, refusal) {
             (Some(progress), _) => Ok(Some(progress.as_str())),
             (None, refusal) => refusal.or(choices.failure.as_deref()).map_or(Ok(None), Err),
         })

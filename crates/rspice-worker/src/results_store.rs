@@ -795,7 +795,7 @@ async fn compare(
             absolute_tolerance: comparison.absolute_tolerance.get(),
             relative_tolerance: comparison.relative_tolerance.get(),
         },
-        &mut |_, _| true,
+        &mut |_, _, _| true,
     );
     Ok(match compared {
         Ok(outcome) => ResultsStoreResponse::Compared {

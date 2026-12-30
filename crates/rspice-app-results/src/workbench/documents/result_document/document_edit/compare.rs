@@ -480,7 +480,7 @@ pub(super) fn commit(
 
 /// Collect a running comparison's answer into the open form, and say how far
 /// one still running has got. A comparison whose form has closed is stopped.
-pub(super) fn poll(state: &mut ResultsParts<'_>) -> Option<(usize, usize)> {
+pub(super) fn poll(state: &mut ResultsParts<'_>) -> Option<String> {
     let running = state.results.compare_run.clone()?;
     if !matches!(
         state.result_document_dialog,
@@ -490,7 +490,7 @@ pub(super) fn poll(state: &mut ResultsParts<'_>) -> Option<(usize, usize)> {
         return None;
     }
     match running.worker.poll() {
-        worker::Poll::Running(done, total) => Some((done, total)),
+        worker::Poll::Running(progress) => Some(progress),
         worker::Poll::Done(answer) => {
             state.results.compare_run = None;
             answered(state, &running.request, answer);
