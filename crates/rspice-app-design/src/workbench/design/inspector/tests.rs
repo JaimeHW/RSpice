@@ -416,6 +416,37 @@ fn a_conductor_with_no_resolved_net_never_claims_one() {
     assert_eq!(subject(&state.model, &[]), DesignSubject::Multi);
 }
 
+/// A net counts the other names drawn on it: none for a supply symbol, whose
+/// net the netlist writes with a mark, nor for a label of the same name, and
+/// one for a label that says something else.
+#[test]
+fn a_supply_symbols_net_has_no_second_name() {
+    use rspice_design::schematic::net_label::SupplyGlyph;
+    let (from, to) = (Point::new(0, 100), Point::new(80, 100));
+    let supply = || NetLabel::supply(4, from, "VDD", SupplyGlyph::Bar);
+    let names = |labels: [NetLabel; 2]| {
+        let mut state = DesignTestHost::default();
+        let document = state.model.schematic.document_mut_for_test();
+        document.wires.push(Wire::segment(3, from, to));
+        document.net_labels.extend(labels);
+        state.sync_active_schematic_to_workspace();
+        let sheet = sheet_connectivity(&state.model, &[]);
+        let net = sheet.nets.iter().find(|net| net.wire_ids.contains(&3));
+        let net = net.expect("the wire's net");
+        super::inline_instance::net_name_collision_count(&state.model, net)
+    };
+    let label = |name: &str| NetLabel::new(5, to, name);
+    let again = NetLabel::supply(5, to, "vdd", SupplyGlyph::Bar);
+    assert_eq!(names([supply(), again]), 0, "two symbols of one supply");
+    assert_eq!(names([supply(), label("VDD")]), 0, "a label says the same");
+    assert_eq!(
+        names([supply(), label("VOUT")]),
+        1,
+        "a label says otherwise"
+    );
+    assert_eq!(names([NetLabel::new(4, from, "A"), label("B")]), 1);
+}
+
 /// The panel shows one part, so one part's pins are resolved, however many
 /// the sheet holds. A selected label and the check of its net's names trace
 /// the drawing once between them, and again only when it has changed.

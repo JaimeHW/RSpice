@@ -1369,7 +1369,9 @@ pub(super) fn net_name_collision_count(model: &Model, net: &DesignNet) -> usize 
         .iter()
         .filter(|label| {
             if wire_ids.is_empty() {
-                return label.name.eq_ignore_ascii_case(&net.name);
+                let declared = label.global_declaration();
+                let name = declared.as_deref().unwrap_or(&label.name);
+                return name.eq_ignore_ascii_case(&net.name);
             }
             connectivity
                 .net_at(label.pos)
@@ -1393,11 +1395,12 @@ pub(super) fn net_name_collision_count(model: &Model, net: &DesignNet) -> usize 
     names.len().saturating_sub(1)
 }
 
-/// The spelling two names share when they are one net. Connectivity folds
-/// case under both naming policies (the policy only limits which characters
-/// a name may use), so this does too.
+/// The spelling two names share when they are one name for the reader.
+/// Connectivity folds case under both naming policies (the policy only limits
+/// which characters a name may use), so this does too. The `!` a supply
+/// symbol adds to its net is no part of the name the drawing shows.
 pub(super) fn normalized_net_name(name: &str) -> String {
-    name.to_ascii_lowercase()
+    name.trim().trim_end_matches('!').to_ascii_lowercase()
 }
 
 pub(super) fn select_component(cx: &mut Cx<'_, DesignFeature>, id: u64) {
