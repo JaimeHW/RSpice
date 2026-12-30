@@ -467,8 +467,9 @@ fn rotate_and_mirror_turn_the_part_being_placed() {
         app.execute_command_key(command.key());
     }
 
+    // Turned to the right and then mirrored, it stands turned to the left.
     let editor = &app.state.model.schematic.session.editor;
-    assert_eq!(editor.preview_rotation, Rotation::R90);
+    assert_eq!(editor.preview_rotation, Rotation::R270);
     assert!(editor.preview_mirror_h);
     assert_eq!(editor.tool, Tool::Place(ComponentType::Resistor));
     assert!(app.state.model.schematic.document().components.is_empty());

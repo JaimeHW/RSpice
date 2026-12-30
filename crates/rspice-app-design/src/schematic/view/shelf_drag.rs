@@ -13,7 +13,7 @@ use crate::state::part_placement::PartPlacement;
 use crate::state::{
     ComponentType, LibraryCellInstance, NetLabel, NetLabelKind, PendingStimulusPlacement, Point,
 };
-use rspice_design::schematic::component_edit::ComponentModelOverride;
+use rspice_design::schematic::component_edit::{ComponentModelOverride, Orientation};
 
 use super::selection_transform::SelectionTransform;
 
@@ -315,8 +315,6 @@ pub(super) enum PlacementTransform {
     RotateClockwise,
     RotateCounterClockwise,
     ToggleHorizontalMirror,
-    /// Top to bottom. A ghost has only a left-to-right mirror, and a
-    /// half turn with it is the same flip.
     ToggleVerticalMirror,
 }
 
@@ -330,28 +328,22 @@ fn consume_placement_transform(input: &mut InputState) -> Option<PlacementTransf
     }
 }
 
+/// Turn or flip the part on the pointer, as the same command turns a placed
+/// one.
 fn apply_placement_transform(
     schematic: &mut crate::state::SchematicState,
     transform: PlacementTransform,
 ) {
-    match transform {
-        PlacementTransform::RotateClockwise => {
-            schematic.session.editor.preview_rotation =
-                schematic.session.editor.preview_rotation.rotate_cw();
-        }
-        PlacementTransform::RotateCounterClockwise => {
-            schematic.session.editor.preview_rotation =
-                schematic.session.editor.preview_rotation.rotate_ccw();
-        }
-        PlacementTransform::ToggleHorizontalMirror => {
-            schematic.session.editor.preview_mirror_h = !schematic.session.editor.preview_mirror_h;
-        }
-        PlacementTransform::ToggleVerticalMirror => {
-            let editor = &mut schematic.session.editor;
-            editor.preview_rotation = editor.preview_rotation.rotate_cw().rotate_cw();
-            editor.preview_mirror_h = !editor.preview_mirror_h;
-        }
-    }
+    let editor = &mut schematic.session.editor;
+    let stands = selection_transform(transform)
+        .turned(Orientation {
+            rotation: editor.preview_rotation,
+            mirror_h: editor.preview_mirror_h,
+            mirror_v: false,
+        })
+        .without_mirror_v();
+    editor.preview_rotation = stands.rotation;
+    editor.preview_mirror_h = stands.mirror_h;
 }
 
 /// Whether something floats under the pointer for R and M to turn: a
@@ -926,6 +918,45 @@ mod tests {
         assert!(handled);
         assert!(!m_still_available);
         assert!(state.model.schematic.session.editor.preview_mirror_h);
+    }
+
+    /// Turned any way and mirrored or not, the part on the pointer turns and
+    /// flips on the sheet as the command says, and as a placed one does.
+    #[test]
+    fn a_turned_part_on_the_pointer_flips_as_the_sheet_does() {
+        let mut state = DesignTestHost::default();
+        let origin = Point::new(0, 0);
+        let held = |editor: &rspice_schematic_editor::session::EditorSession| {
+            Component::new(0, ComponentType::Pmos, origin)
+                .with_rotation(editor.preview_rotation)
+                .with_mirror_h(editor.preview_mirror_h)
+        };
+        for rotation in [Rotation::R0, Rotation::R90, Rotation::R180, Rotation::R270] {
+            for mirrored in [false, true] {
+                for transform in [
+                    PlacementTransform::RotateClockwise,
+                    PlacementTransform::RotateCounterClockwise,
+                    PlacementTransform::ToggleHorizontalMirror,
+                    PlacementTransform::ToggleVerticalMirror,
+                ] {
+                    let editor = &mut state.model.schematic.session.editor;
+                    editor.preview_rotation = rotation;
+                    editor.preview_mirror_h = mirrored;
+                    let turn = selection_transform(transform);
+                    let wanted = held(editor)
+                        .terminal_positions()
+                        .into_iter()
+                        .map(|(pin, at)| (pin, turn.apply(at, origin)))
+                        .collect::<Vec<_>>();
+                    apply_placement_transform(&mut state.model.schematic, transform);
+                    assert_eq!(
+                        held(&state.model.schematic.session.editor).terminal_positions(),
+                        wanted,
+                        "{transform:?} of {rotation:?}, mirrored {mirrored}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

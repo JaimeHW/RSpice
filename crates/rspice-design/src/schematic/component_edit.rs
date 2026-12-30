@@ -134,6 +134,30 @@ pub fn add_library_cell_component(
     id
 }
 
+/// How a part stands: turned, after its own mirrors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Orientation {
+    pub rotation: Rotation,
+    pub mirror_h: bool,
+    pub mirror_v: bool,
+}
+
+impl Orientation {
+    /// The same stand without the top-to-bottom mirror, as the part on the
+    /// pointer keeps it: that mirror is a half turn with the other one.
+    #[must_use]
+    pub fn without_mirror_v(self) -> Self {
+        if !self.mirror_v {
+            return self;
+        }
+        Self {
+            rotation: self.rotation.combine(Rotation::R180),
+            mirror_h: !self.mirror_h,
+            mirror_v: false,
+        }
+    }
+}
+
 impl SelectionTransform {
     /// The undo-history name of this edit.
     pub const fn description(self) -> &'static str {
@@ -159,27 +183,49 @@ impl SelectionTransform {
         Point::new(pivot.x + x, pivot.y + y)
     }
 
-    /// Turn or flip a part's orientation the same way in world terms. A
+    /// How a part that stands `from` stands once it is turned or flipped the
+    /// same way in world terms, on the sheet and on the pointer alike. A
     /// part's orientation is a rotation applied after its local mirror, and
     /// a world flip reverses the sense of that rotation.
-    pub(super) fn orient(self, component: &mut Component) {
+    #[must_use]
+    pub fn turned(self, from: Orientation) -> Orientation {
         let negated = |rotation: Rotation| match rotation {
             Rotation::R90 => Rotation::R270,
             Rotation::R270 => Rotation::R90,
             other => other,
         };
         match self {
-            Self::RotateClockwise => component.rotation = component.rotation.rotate_cw(),
-            Self::RotateCounterClockwise => component.rotation = component.rotation.rotate_ccw(),
-            Self::MirrorHorizontal => {
-                component.rotation = negated(component.rotation);
-                component.toggle_mirror_h();
-            }
-            Self::MirrorVertical => {
-                component.rotation = negated(component.rotation);
-                component.toggle_mirror_v();
-            }
+            Self::RotateClockwise => Orientation {
+                rotation: from.rotation.rotate_cw(),
+                ..from
+            },
+            Self::RotateCounterClockwise => Orientation {
+                rotation: from.rotation.rotate_ccw(),
+                ..from
+            },
+            Self::MirrorHorizontal => Orientation {
+                rotation: negated(from.rotation),
+                mirror_h: !from.mirror_h,
+                ..from
+            },
+            Self::MirrorVertical => Orientation {
+                rotation: negated(from.rotation),
+                mirror_v: !from.mirror_v,
+                ..from
+            },
         }
+    }
+
+    /// Turn or flip a placed part, with what is lettered beside it.
+    pub(super) fn orient(self, component: &mut Component) {
+        let stands = self.turned(Orientation {
+            rotation: component.rotation,
+            mirror_h: component.mirror_h,
+            mirror_v: component.mirror_v,
+        });
+        component.rotation = stands.rotation;
+        component.mirror_h = stands.mirror_h;
+        component.mirror_v = stands.mirror_v;
         // A name or value placed by hand turns with its part, about the
         // part's position, and stays beside the side of the body it was on.
         let turn = |offset: Point| self.apply(offset, Point::origin());
