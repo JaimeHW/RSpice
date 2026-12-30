@@ -34,11 +34,16 @@ fn rows(state: &AppState) -> Vec<(uuid::Uuid, String, String, bool, bool)> {
         .collect()
 }
 
-/// The rows about what is called `name`: a wire, or a part's pins.
+/// The rows about what is called `name`: a wire, or a part's pins, each by
+/// itself or the part where one row states several.
 fn rows_about(state: &AppState, name: &str) -> Vec<(uuid::Uuid, String, String, bool, bool)> {
     rows(state)
         .into_iter()
-        .filter(|(_, _, object, _, _)| object == name || object.contains(&format!(" {name}.")))
+        .filter(|(_, _, object, _, _)| {
+            object == name
+                || *object == format!("Component {name}")
+                || object.contains(&format!(" {name}."))
+        })
         .collect()
 }
 

@@ -66,6 +66,39 @@ impl DrcViolation {
         let own = self.open_pin().map(|(_, pin)| pin);
         own.into_iter().chain(beside).collect()
     }
+
+    /// What the finding is about, as the list names it: its place, or the
+    /// part, where it states several open pins of one.
+    pub fn subject(&self) -> String {
+        if self.open_pins().len() > 1 {
+            of_part(&self.location).display()
+        } else {
+            self.location.display()
+        }
+    }
+}
+
+/// The part a pin's place is on.
+fn of_part(location: &DrcLocation) -> DrcLocation {
+    match location {
+        DrcLocation::Terminal {
+            component_id,
+            component_name,
+            ..
+        } => DrcLocation::Component {
+            id: *component_id,
+            name: match component_name.trim() {
+                "" => format!("#{component_id}"),
+                name => name.to_owned(),
+            },
+        },
+        DrcLocation::InsideInstance { path, view, inner } => DrcLocation::InsideInstance {
+            path: path.clone(),
+            view: view.clone(),
+            inner: Box::new(of_part(inner)),
+        },
+        other => other.clone(),
+    }
 }
 
 impl DrcResult {
@@ -230,6 +263,11 @@ mod tests {
         );
         assert_eq!(rows[0].finding.severity, DrcSeverity::Error);
         assert_eq!(rows[0].finding.open_pins(), ["IN+", "OUT", "IN-"]);
+        assert_eq!(rows[0].finding.subject(), "Component X1");
+        assert_eq!(
+            rows[1].finding.subject(),
+            rows[1].finding.location.display()
+        );
         let summary = result.summary();
         assert_eq!((summary.errors, summary.warnings), (1, 1));
     }

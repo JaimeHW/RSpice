@@ -1099,8 +1099,7 @@ fn design_rule_records(
             let record = DiagnosticRecord::new(
                 canonical,
                 violation.severity.into(),
-                DiagnosticSubject::new(project, violation.location.display())
-                    .in_cell_view(cell_view),
+                DiagnosticSubject::new(project, violation.subject()).in_cell_view(cell_view),
                 violation.message.clone(),
             )
             .keyed(key)
