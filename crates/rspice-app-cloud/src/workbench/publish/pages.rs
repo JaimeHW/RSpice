@@ -16,12 +16,12 @@ use crate::ui::widgets::table::{
     fitted_standard_width,
 };
 use crate::ui::widgets::{
-    DIALOG_BODY_INSET, Dialog, DialogChoice, DialogHintTone, DialogSize, FormRows, menu_popup_at, menu_radio_rows,
+    DIALOG_BODY_INSET, Dialog, DialogChoice, DialogHintTone, DialogSize, FormRows, MenuRow, menu_popup_at, menu_radio_rows,
 };
 use crate::workbench::cloud::CloudFeature;
 use crate::workbench::framework::feature::Cx;
 
-const WIDE: f32 = 760.0;
+const WIDE: f32 = 640.0;
 /// The most rows that show at once where nothing says how tall the window may
 /// be.
 const MOST_ROWS: f32 = 16.0;
@@ -466,14 +466,15 @@ fn choose_readers(ui: &Ui, pages: &mut Pages, list: Id) -> Option<(String, bool)
     }
     let listed = pages.page(&slug)?.listed;
     let anchor = egui::PopupAnchor::Position(cell.left_bottom());
+    let width = WHO_CAN_FIND
+        .iter()
+        .map(|option| MenuRow::radio(option, false).width(ui))
+        .fold(cell.width(), f32::max);
     let picked = menu_popup_at(list, ui.ctx().clone(), anchor, ui.layer_id())
         .open_memory(None)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
-        .show(|ui| {
-            let sides = egui::Frame::popup(ui.style()).total_margin().sum().x;
-            ui.set_width(cell.width() - sides);
-            menu_radio_rows(ui, &WHO_CAN_FIND, usize::from(listed), false)
-        })
+        .width(width)
+        .show(|ui| menu_radio_rows(ui, &WHO_CAN_FIND, usize::from(listed), false))
         .and_then(|shown| shown.inner)?;
     pages.choosing = None;
     let picked = picked == 1;
@@ -511,10 +512,17 @@ fn cells(pages: &Pages, row: Row) -> Vec<Cell> {
             .editable(),
     };
     let newest = page.newest();
+    let version =
+        Cell::text(newest.map_or_else(String::new, |newest| format!("Version {}", newest.number)));
+    // Nobody can open a removed page.
+    let (title, version) = match page.removal {
+        Some(_) => (title.secondary(), version.secondary()),
+        None => (title, version),
+    };
     vec![
         title,
         who,
-        Cell::text(newest.map_or_else(String::new, |newest| format!("Version {}", newest.number))),
+        version,
         Cell::text(newest.map_or_else(String::new, |newest| {
             words::short_date(&newest.published_at)
         }))
