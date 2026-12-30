@@ -645,9 +645,16 @@ impl Request for ReadClipboard {
     const DRAIN: Drain = Drain::AfterLiveSession;
 }
 
-/// Put this picture on the platform clipboard.
+/// Put this picture on the platform clipboard, and leave in `taken` whether
+/// it went there, or why it did not.
 #[derive(Clone, Debug)]
-pub struct ClipboardImage(pub egui::ColorImage);
+pub struct ClipboardImage {
+    pub image: egui::ColorImage,
+    pub taken: ClipboardTaken,
+}
+
+/// What the platform clipboard did with a picture, once it has answered.
+pub type ClipboardTaken = std::sync::Arc<std::sync::OnceLock<Result<(), String>>>;
 
 impl Request for ClipboardImage {
     const DRAIN: Drain = Drain::AfterLiveSession;

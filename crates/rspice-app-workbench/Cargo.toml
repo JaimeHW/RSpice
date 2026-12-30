@@ -51,10 +51,15 @@ rspice-core = { path = "../rspice-core", version = "0.1.0", default-features = f
 [target.'cfg(all(not(target_arch = "wasm32"), not(all(any(target_arch = "x86_64", target_arch = "aarch64"), any(target_os = "macos", target_os = "linux", windows)))))'.dependencies]
 rspice-core = { path = "../rspice-core", version = "0.1.0", default-features = false, features = ["veriloga"] }
 
+# The clipboard egui's window uses, for a picture put there off its thread.
+[target.'cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))'.dependencies]
+arboard = { version = "3.6", default-features = false, features = ["image-data"] }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.101", features = ["Win32_UI_Input_KeyboardAndMouse"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+png = "0.18"
 rspice-core = { path = "../rspice-core", version = "0.1.0", default-features = false, features = ["veriloga"] }
 wasm-bindgen = "0.2"
 serde-wasm-bindgen = "0.6"

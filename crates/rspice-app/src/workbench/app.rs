@@ -1052,8 +1052,10 @@ impl eframe::App for RSpiceApp {
         rspice_app_workbench::workbench::framework::requests::drain(
             self,
             |app| &mut app.state.workbench.outbox,
-            |_, rspice_app_workbench::workbench::framework::requests::ClipboardImage(image)| {
-                ctx.copy_image(image)
+            |_, picture: rspice_app_workbench::workbench::framework::requests::ClipboardImage| {
+                rspice_app_workbench::workbench::framework::system_clipboard::put_picture(
+                    &ctx, picture,
+                );
             },
         );
         rspice_app_workbench::workbench::framework::requests::drain(

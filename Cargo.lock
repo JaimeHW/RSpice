@@ -5445,7 +5445,9 @@ dependencies = [
 name = "rspice-app-workbench"
 version = "0.1.0"
 dependencies = [
+ "arboard",
  "egui",
+ "png",
  "ron",
  "ropey",
  "rspice-app-runs",

@@ -7,4 +7,6 @@ pub struct HardcopyState {
     /// controls and preview state are runtime-only; committed setups live in
     /// `ProjectWorkspace::hardcopy_setups`.
     pub hardcopy: crate::workbench::app::HardcopyDialogState,
+    /// The picture Copy as image has on its way to the clipboard.
+    pub picture: crate::workbench::app::dialogs::hardcopy::clipboard::PictureCopy,
 }

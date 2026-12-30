@@ -6,6 +6,7 @@
 //! answers after the frame that asked: the desktop as a paste of its own, a
 //! browser when it has let the page read, or has refused.
 
+use super::requests::ClipboardImage;
 use egui::{Context, Event, Id, Key, Modifiers};
 
 /// What the platform's clipboard holds, as Paste reads it.
@@ -56,6 +57,100 @@ pub fn brought_with(events: &[Event], keys: &[(Key, Modifiers)]) -> Option<Clipb
                 })
                 .unwrap_or(ClipboardAnswer::NoText)
         })
+}
+
+/// Put a picture there. A large one takes the platform a while to turn into
+/// its own formats, so that is done off the window's thread.
+#[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+pub fn put_picture(ctx: &Context, picture: ClipboardImage) {
+    let ClipboardImage { image, taken } = picture;
+    let (ctx, answer) = (ctx.clone(), taken.clone());
+    let started = std::thread::Builder::new()
+        .name("rspice-clipboard-picture".to_owned())
+        .spawn(move || {
+            let _ = answer.set(write_picture(&image));
+            ctx.request_repaint();
+        });
+    if let Err(error) = started {
+        let _ = taken.set(Err(error.to_string()));
+    }
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+fn write_picture(image: &egui::ColorImage) -> Result<(), String> {
+    let [width, height] = image.size;
+    arboard::Clipboard::new()
+        .and_then(|mut clipboard| {
+            clipboard.set_image(arboard::ImageData {
+                width,
+                height,
+                bytes: rgba(image).into(),
+            })
+        })
+        .map_err(|error| match error {
+            arboard::Error::ClipboardOccupied => {
+                "another program is using it. Try again in a moment".to_owned()
+            }
+            arboard::Error::ClipboardNotSupported => "it takes no pictures here".to_owned(),
+            error => error.to_string(),
+        })
+}
+
+/// Put a picture there. A browser takes one only for a while after a key or a
+/// click, and may ask the reader or refuse.
+#[cfg(target_arch = "wasm32")]
+pub fn put_picture(ctx: &Context, picture: ClipboardImage) {
+    let ClipboardImage { image, taken } = picture;
+    let png = match png_of(&image) {
+        Ok(png) => png,
+        Err(error) => {
+            let _ = taken.set(Err(error.to_string()));
+            return;
+        }
+    };
+    let ctx = ctx.clone();
+    rspice_app_services::workbench::browser::clipboard::write_png(&png, move |put| {
+        let _ = taken.set(if put {
+            Ok(())
+        } else {
+            Err(
+                "the browser refused it, as it does when the picture took long to draw. Try again, or export the drawing to a file"
+                    .to_owned(),
+            )
+        });
+        ctx.request_repaint();
+    });
+}
+
+#[cfg(target_arch = "wasm32")]
+fn png_of(image: &egui::ColorImage) -> Result<Vec<u8>, png::EncodingError> {
+    let mut bytes = Vec::new();
+    let (width, height) = (image.size[0] as u32, image.size[1] as u32);
+    let mut encoder = png::Encoder::new(&mut bytes, width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header()?;
+    writer.write_image_data(&rgba(image))?;
+    writer.finish()?;
+    Ok(bytes)
+}
+
+/// A picture is drawn on an opaque page, so its pixels are the same with the
+/// alpha multiplied in or not.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn rgba(image: &egui::ColorImage) -> Vec<u8> {
+    image
+        .pixels
+        .iter()
+        .flat_map(egui::Color32::to_array)
+        .collect()
+}
+
+/// Put a picture there.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub fn put_picture(ctx: &Context, picture: ClipboardImage) {
+    ctx.copy_image(picture.image);
+    let _ = picture.taken.set(Ok(()));
 }
 
 /// Ask the clipboard for its text. [`answer`] gives it in a later frame.

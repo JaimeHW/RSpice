@@ -415,7 +415,7 @@ macro_rules! features {
 
         /// Draw the feature dialog step `key` names for this frame, then
         /// answer what it raised for straight after.
-        pub(super) fn render_dialog(app: &mut RSpiceApp, ctx: &egui::Context, key: DialogKey) {
+        pub(crate) fn render_dialog(app: &mut RSpiceApp, ctx: &egui::Context, key: DialogKey) {
             $(
                 if let Some(dialog) = <$feature as Registered>::registry().dialog(key) {
                     (dialog.render)(&mut cx::<$feature>(app), ctx);

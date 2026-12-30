@@ -18,7 +18,7 @@ pub(super) fn register_repaint_context(context: &egui::Context) {
     REPAINT_CONTEXT.with(|slot| *slot.borrow_mut() = Some(context.clone()));
 }
 
-fn repaint_context() -> egui::Context {
+pub(super) fn repaint_context() -> egui::Context {
     REPAINT_CONTEXT
         .with(|slot| slot.borrow().clone())
         .unwrap_or_default()

@@ -12,6 +12,7 @@ use rspice_app_state::state::{
     ComponentType, DesignNote, DesignNoteKind, DocumentationShape, DocumentationShapeGeometry,
     Point, Selection,
 };
+use rspice_app_workbench::workbench::framework::dialogs::DialogKey;
 use rspice_app_workbench::workbench::framework::requests::ClipboardImage;
 
 /// A sheet holding objects of every kind Edit ▸ Select ▸ names, each kind's
@@ -413,8 +414,9 @@ fn highlight_net_lights_the_net_the_selection_is_on() {
 
 /// Copy as image draws the selection, or with nothing selected the whole
 /// sheet in view, through the hardcopy renderer and leaves the picture for
-/// the clipboard: ink on a white border, the selection's picture the smaller,
-/// the status bar saying what was copied.
+/// the clipboard: ink on a white border, the selection's picture the smaller.
+/// It is drawn while the window goes on, and the status bar says that it was
+/// copied, or that it was not, only once the clipboard has answered.
 #[test]
 fn copy_as_image_draws_the_selection_or_else_the_view() {
     let mut app = title_test_app();
@@ -432,23 +434,39 @@ fn copy_as_image_draws_the_selection_or_else_the_view() {
     );
     let key = HardcopyCommand::CopyAsImage.key();
     assert_eq!(app.availability(key), CommandAvailability::Available);
+    let ctx = title_test_ctx();
+    let frame = |app: &mut RSpiceApp| {
+        crate::workbench::features::render_dialog(app, &ctx, DialogKey("hardcopy.hardcopy"));
+    };
     let copy = |app: &mut RSpiceApp| {
         app.execute(key);
-        let ClipboardImage(image) = app
-            .state
-            .workbench
-            .outbox
-            .take::<ClipboardImage>()
-            .unwrap_or_else(|| {
-                panic!(
-                    "no picture: {:?}",
-                    app.state.workbench.prompt.as_ref().map(|p| &p.text)
-                )
-            });
-        image
+        for _ in 0..1_000 {
+            frame(app);
+            if let Some(picture) = app.state.workbench.outbox.take::<ClipboardImage>() {
+                return picture;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        panic!(
+            "no picture: {:?}",
+            app.state.workbench.prompt.as_ref().map(|p| &p.text)
+        )
+    };
+    let said = |app: &RSpiceApp| {
+        let prompt = app.state.workbench.prompt.as_ref();
+        prompt.map(|prompt| prompt.text.to_string())
     };
 
     let view = copy(&mut app);
+    frame(&mut app);
+    assert!(
+        !said(&app).is_some_and(|said| said.starts_with("Copied")),
+        "copied before the clipboard took it"
+    );
+    view.taken.set(Err("it is in use".to_owned())).unwrap();
+    frame(&mut app);
+    assert!(!said(&app).is_some_and(|said| said.starts_with("Copied")));
+    let view = view.image;
     app.state
         .model
         .schematic
@@ -457,6 +475,9 @@ fn copy_as_image_draws_the_selection_or_else_the_view() {
         .selection
         .select_component(resistor);
     let selection = copy(&mut app);
+    selection.taken.set(Ok(())).unwrap();
+    frame(&mut app);
+    let selection = selection.image;
     for image in [&view, &selection] {
         let [width, height] = image.size;
         assert_eq!(image.pixels[0], egui::Color32::WHITE);
@@ -476,12 +497,8 @@ fn copy_as_image_draws_the_selection_or_else_the_view() {
         view.size
     );
     assert_eq!(
-        app.state
-            .workbench
-            .prompt
-            .as_ref()
-            .map(|prompt| &*prompt.text),
-        Some(&*format!(
+        said(&app),
+        Some(format!(
             "Copied the selection as a {} \u{00d7} {} picture.",
             selection.size[0], selection.size[1]
         ))

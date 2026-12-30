@@ -7,21 +7,29 @@
 //! band a printed page carries. A schematic with a selection copies the
 //! selection; otherwise the view's active extent is copied (the sheet in
 //! view, the symbol, the plot).
+//!
+//! What the picture is drawn from is taken from the window at once, and the
+//! desktop draws it on a thread of its own, as the dialog's preview is. It
+//! counts as copied once the clipboard has taken it.
 
 use super::{HardcopyDialogState, HardcopyParts, HardcopyWorkflow, publish};
 use crate::workbench::SurfaceId;
+use crate::workbench::framework::requests::{ClipboardImage, ClipboardTaken};
+use crate::workbench::hardcopy_adapters::print::HardcopyCancellationToken;
 use crate::workbench::hardcopy_adapters::sources::{
-    enumerate_retained_hardcopy_sources, prepare_retained_hardcopy_resolution,
+    PreparedRetainedHardcopyResolution, enumerate_retained_hardcopy_sources,
+    prepare_retained_hardcopy_resolution,
 };
 use rspice_hardcopy::render::{
     HardcopyPublicationTimestamp, HardcopyRenderer, HardcopySceneMetadata,
 };
 use rspice_hardcopy_contract::{
     BackgroundMode, ContentExtent, CustomPaper, DecorationSetup, FontPolicy, HardcopyError,
-    HardcopyPlan, HardcopyScope, HardcopySetup, Length, LengthUnit, MIN_RASTER_DPI, Orientation,
-    OutputFormat, OutsideSheetContentPolicy, PageMargins, PaperSize, PhysicalPageSetup,
-    RenderSetup, RenderTarget, ScaleMode,
+    HardcopyPlan, HardcopyScope, HardcopySetup, HardcopySetupStore, Length, LengthUnit,
+    MIN_RASTER_DPI, Orientation, OutputFormat, OutsideSheetContentPolicy, PageMargins, PaperSize,
+    PhysicalPageSetup, RenderSetup, RenderTarget, ScaleMode,
 };
+use std::sync::{Arc, Mutex, mpsc};
 
 /// The resolution a picture is drawn at: twice a 96 dpi screen's, so it
 /// stays sharp pasted into a document or shown on a high-density display.
@@ -35,109 +43,258 @@ const BORDER_UM: u64 = 3_175;
 const MIN_PAGE_UM: u64 = 10_000;
 const MICROMETRES_PER_INCH: u64 = 25_400;
 
+/// How long a picture is drawn, in seconds, before the reader is told that
+/// there is none to paste yet.
+const TOLD_AFTER: f64 = 0.5;
+
+/// The picture on its way to the clipboard: one at a time, the last one asked
+/// for.
+#[derive(Debug, Clone, Default)]
+pub struct PictureCopy(Option<Stage>);
+
+#[derive(Debug, Clone)]
+enum Stage {
+    Drawing {
+        stop: HardcopyCancellationToken,
+        drawn: Arc<Mutex<mpsc::Receiver<Result<CopiedImage, String>>>>,
+        /// When the window first waited for it, until the reader is told.
+        since: Option<f64>,
+        told: bool,
+    },
+    /// The clipboard has it and has yet to answer; what to say when it does.
+    Handed {
+        taken: ClipboardTaken,
+        summary: String,
+    },
+}
+
+/// What a frame has to do for the picture on its way.
+pub enum PictureStep {
+    /// Tell the reader that it is still being drawn.
+    StillDrawing,
+    HandOver(ClipboardImage),
+    Copied(String),
+    NotDrawn(String),
+    NotTaken(String),
+}
+
+impl PictureCopy {
+    /// Draw what `work` holds, in place of a picture still on its way.
+    pub(crate) fn start(&mut self, work: PictureWork) -> Result<(), String> {
+        if let Some(Stage::Drawing { stop, .. }) = &self.0 {
+            stop.cancel();
+        }
+        self.0 = None;
+        let stop = HardcopyCancellationToken::default();
+        let (sender, drawn) = mpsc::sync_channel(1);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let (stop, context) = (stop.clone(), publish::repaint_context());
+            std::thread::Builder::new()
+                .name("rspice-copy-image".to_owned())
+                .spawn(move || {
+                    let picture = work.draw(&|| stop.is_cancelled());
+                    // Another picture was asked for: nobody waits for this one.
+                    let _ = sender.send(picture);
+                    context.request_repaint();
+                })
+                .map_err(|error| error.to_string())?;
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = sender.send(work.draw(&|| false));
+        self.0 = Some(Stage::Drawing {
+            stop,
+            drawn: Arc::new(Mutex::new(drawn)),
+            since: None,
+            told: false,
+        });
+        Ok(())
+    }
+
+    /// Take the picture as far as it has come.
+    pub(crate) fn step(&mut self, ctx: &egui::Context) -> Option<PictureStep> {
+        match self.0.as_mut()? {
+            Stage::Drawing {
+                drawn, since, told, ..
+            } => {
+                let answer = drawn
+                    .lock()
+                    .map_or(Err(mpsc::TryRecvError::Disconnected), |drawn| {
+                        drawn.try_recv()
+                    });
+                let picture = match answer {
+                    Ok(picture) => picture,
+                    Err(mpsc::TryRecvError::Empty) => {
+                        let now = ctx.input(|input| input.time);
+                        let waited = now - *since.get_or_insert(now);
+                        if *told {
+                            return None;
+                        }
+                        if waited < TOLD_AFTER {
+                            ctx.request_repaint_after_secs((TOLD_AFTER - waited) as f32);
+                            return None;
+                        }
+                        *told = true;
+                        return Some(PictureStep::StillDrawing);
+                    }
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        Err("the drawing stopped before it was finished".to_owned())
+                    }
+                };
+                match picture {
+                    Ok(copied) => {
+                        let taken = ClipboardTaken::default();
+                        self.0 = Some(Stage::Handed {
+                            taken: Arc::clone(&taken),
+                            summary: copied.summary(),
+                        });
+                        Some(PictureStep::HandOver(ClipboardImage {
+                            image: copied.image,
+                            taken,
+                        }))
+                    }
+                    Err(error) => {
+                        self.0 = None;
+                        Some(PictureStep::NotDrawn(error))
+                    }
+                }
+            }
+            Stage::Handed { taken, summary } => {
+                let step = match taken.get()? {
+                    Ok(()) => PictureStep::Copied(std::mem::take(summary)),
+                    Err(error) => PictureStep::NotTaken(error.clone()),
+                };
+                self.0 = None;
+                Some(step)
+            }
+        }
+    }
+}
+
 /// A picture Copy as image drew, and what it is of.
-pub struct CopiedImage {
-    pub image: egui::ColorImage,
+#[derive(Debug)]
+struct CopiedImage {
+    image: egui::ColorImage,
     /// Whether it is of the selection rather than the whole view.
-    pub selection: bool,
+    selection: bool,
 }
 
 impl CopiedImage {
     /// What the status bar says once the picture is on the clipboard.
-    #[must_use]
-    pub fn summary(&self) -> String {
+    fn summary(&self) -> String {
         let [width, height] = self.image.size;
         let what = if self.selection { "selection" } else { "view" };
         format!("Copied the {what} as a {width} \u{00d7} {height} picture.")
     }
 }
 
-/// Draw the schematic's selection, or the active view, as a picture.
-pub fn copy_as_image(parts: &HardcopyParts<'_>) -> Result<CopiedImage, String> {
-    let (source_key, active_extent) = publish::active_retained_source_selection(parts)?;
-    let selection = parts.workbench.current_route().surface_id() == SurfaceId::Design
-        && !parts.model.schematic.session.editor.selection.is_empty()
-        && enumerate_retained_hardcopy_sources(parts.source_reads())
-            .iter()
-            .any(|candidate| {
-                candidate.source_key == source_key
-                    && candidate.supports_scope(&HardcopyScope::Selection)
-            });
-    let scope = if selection {
-        HardcopyScope::Selection
-    } else {
-        active_extent
-    };
-    let document = prepare_retained_hardcopy_resolution(parts.source_reads(), &source_key, scope)
-        .map_err(|error| error.to_string())?
-        .resolve_owned()
-        .map_err(|error| error.to_string())?;
-    let saved = parts
-        .model
-        .workspace
-        .content
-        .hardcopy_setups
-        .setup_for(document.authority())
-        .map_err(|error| error.to_string())?
-        .map(|saved| saved.setup().clone());
-    // The setup the Export dialog would open with says what the drawing
-    // shows and in which inks; the picture takes those and its own page.
-    let mut draft = HardcopyDialogState::default();
-    draft
-        .open_resolved(
-            HardcopyWorkflow::Export,
-            document,
-            saved.as_ref(),
-            super::publish::project_length_unit(parts.model),
+/// What a picture is drawn from, taken out of the window.
+pub(crate) struct PictureWork {
+    source: PreparedRetainedHardcopyResolution,
+    setups: HardcopySetupStore,
+    unit: LengthUnit,
+    selection: bool,
+}
+
+impl PictureWork {
+    /// The schematic's selection, or the active view.
+    pub(crate) fn of(parts: &HardcopyParts<'_>) -> Result<Self, String> {
+        let (source_key, active_extent) = publish::active_retained_source_selection(parts)?;
+        let selection = parts.workbench.current_route().surface_id() == SurfaceId::Design
+            && !parts.model.schematic.session.editor.selection.is_empty()
+            && enumerate_retained_hardcopy_sources(parts.source_reads())
+                .iter()
+                .any(|candidate| {
+                    candidate.source_key == source_key
+                        && candidate.supports_scope(&HardcopyScope::Selection)
+                });
+        let scope = if selection {
+            HardcopyScope::Selection
+        } else {
+            active_extent
+        };
+        Ok(Self {
+            source: prepare_retained_hardcopy_resolution(parts.source_reads(), &source_key, scope)
+                .map_err(|error| error.to_string())?,
+            setups: parts.model.workspace.content.hardcopy_setups.clone(),
+            unit: publish::project_length_unit(parts.model),
+            selection,
+        })
+    }
+
+    fn draw(self, cancelled: &dyn Fn() -> bool) -> Result<CopiedImage, String> {
+        let document = self
+            .source
+            .resolve_owned()
+            .map_err(|error| error.to_string())?;
+        let saved = self
+            .setups
+            .setup_for(document.authority())
+            .map_err(|error| error.to_string())?
+            .map(|saved| saved.setup().clone());
+        // The setup the Export dialog would open with says what the drawing
+        // shows and in which inks; the picture takes those and its own page.
+        let mut draft = HardcopyDialogState::default();
+        draft
+            .open_resolved(
+                HardcopyWorkflow::Export,
+                document,
+                saved.as_ref(),
+                self.unit,
+            )
+            .map_err(|error| error.to_string())?;
+        // A picture of the view holds everything drawn on it, on the sheet or
+        // off it: there is no paper to keep it to.
+        if draft.outside_sheet_content == OutsideSheetContentPolicy::Ask {
+            draft.outside_sheet_content = OutsideSheetContentPolicy::ExtendOutput;
+        }
+        // It letters the solved values as the canvas does now, faded ones too.
+        draft.solved_values = draft.printable_values().map(|solved| solved.on_canvas);
+        let drawing = draft.build_setup().map_err(|error| error.to_string())?;
+        let document = draft
+            .resolved_document
+            .take()
+            .ok_or_else(|| "the view did not resolve".to_owned())?;
+        let content = document
+            .content_extent_for_setup(drawing.schematic())
+            .map_err(|error| error.to_string())?;
+        if !document
+            .hardcopy_sections_for_setup(drawing.schematic())
+            .map_err(|error| error.to_string())?
+            .is_empty()
+        {
+            return Err("the view prints as several pages; export it instead".to_owned());
+        }
+        let (width, height) = picture_page(content);
+        let dpi = picture_dpi(width, height);
+        let setup =
+            picture_setup(&drawing, width, height, dpi).map_err(|error| error.to_string())?;
+        let plan = HardcopyPlan::compile(document.authority().clone(), setup, content)
+            .map_err(|error| error.to_string())?;
+        if plan.pagination().pages().len() != 1 {
+            return Err("the view prints as several pages; export it instead".to_owned());
+        }
+        let metadata =
+            metadata(document.authority().display_name()).map_err(|error| error.to_string())?;
+        let page = HardcopyRenderer::render_preview_pages_resolved(
+            &plan,
+            &document,
+            metadata,
+            &[0],
+            dpi,
+            super::job_limits(),
+            cancelled,
         )
-        .map_err(|error| error.to_string())?;
-    // A picture of the view holds everything drawn on it, on the sheet or
-    // off it: there is no paper to keep it to.
-    if draft.outside_sheet_content == OutsideSheetContentPolicy::Ask {
-        draft.outside_sheet_content = OutsideSheetContentPolicy::ExtendOutput;
-    }
-    // It letters the solved values as the canvas does now, faded ones too.
-    draft.solved_values = draft.printable_values().map(|solved| solved.on_canvas);
-    let drawing = draft.build_setup().map_err(|error| error.to_string())?;
-    let document = draft
-        .resolved_document
-        .take()
-        .ok_or_else(|| "the view did not resolve".to_owned())?;
-    let content = document
-        .content_extent_for_setup(drawing.schematic())
-        .map_err(|error| error.to_string())?;
-    if !document
-        .hardcopy_sections_for_setup(drawing.schematic())
         .map_err(|error| error.to_string())?
-        .is_empty()
-    {
-        return Err("the view prints as several pages; export it instead".to_owned());
+        .pop()
+        .ok_or_else(|| "nothing was drawn".to_owned())?;
+        let image = cropped(page.width(), page.height(), page.rgba(), u32::from(dpi) / 8)
+            .ok_or_else(|| "there is nothing to draw".to_owned())?;
+        Ok(CopiedImage {
+            image,
+            selection: self.selection,
+        })
     }
-    let (width, height) = picture_page(content);
-    let dpi = picture_dpi(width, height);
-    let setup = picture_setup(&drawing, width, height, dpi).map_err(|error| error.to_string())?;
-    let plan = HardcopyPlan::compile(document.authority().clone(), setup, content)
-        .map_err(|error| error.to_string())?;
-    if plan.pagination().pages().len() != 1 {
-        return Err("the view prints as several pages; export it instead".to_owned());
-    }
-    let metadata =
-        metadata(document.authority().display_name()).map_err(|error| error.to_string())?;
-    let page = HardcopyRenderer::render_preview_pages_resolved(
-        &plan,
-        &document,
-        metadata,
-        &[0],
-        dpi,
-        super::job_limits(),
-        || false,
-    )
-    .map_err(|error| error.to_string())?
-    .pop()
-    .ok_or_else(|| "nothing was drawn".to_owned())?;
-    let image = cropped(page.width(), page.height(), page.rgba(), u32::from(dpi) / 8)
-        .ok_or_else(|| "there is nothing to draw".to_owned())?;
-    Ok(CopiedImage { image, selection })
 }
 
 /// The page a picture of `content` is drawn on: the content at 1:1 with a

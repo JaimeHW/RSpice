@@ -7,7 +7,8 @@
 //! the export IO the context lends.
 //!
 //! The hardcopy dialog is the feature's dialog step, drawn in the same
-//! context. The shell opens its workflow, in the same context, for the
+//! context; the same step takes a copied picture to the clipboard. The shell
+//! opens its workflow, in the same context, for the
 //! requests other parts raise: a result document's figure export, and the
 //! print another feature offers as its dialog's next step.
 
@@ -15,6 +16,7 @@ pub mod commands;
 
 use crate::state::ViewType;
 use crate::workbench::SurfaceId;
+use crate::workbench::app::dialogs::hardcopy::clipboard::{PictureStep, PictureWork};
 use crate::workbench::app::{
     HardcopyParts, HardcopyWorkflow, open_hardcopy_workflow, render_hardcopy_dialog,
 };
@@ -23,7 +25,6 @@ use crate::workbench::framework::dialogs::DialogKey;
 use crate::workbench::framework::feature::{
     CommandSet, Cx, Feature, FeatureDialog, FeatureRegistry, Reads,
 };
-use crate::workbench::framework::requests::ClipboardImage;
 use crate::workbench::hardcopy_adapters::sources::active_app_hardcopy_source_available;
 use crate::workbench::slots::HardcopyState;
 use crate::workbench::state::{WorkbenchSession, Workspace, WorkspaceDocumentId};
@@ -47,11 +48,15 @@ impl Feature for HardcopyFeature {
 
 /// The dialog step the feature draws, under the key the shell's dialog order
 /// lists it by: Page Setup, Print and Export. It runs every frame, open or
-/// not: closed, it lets go of the work the dialog started.
+/// not: closed, it lets go of the work the dialog started. A picture on its
+/// way to the clipboard is taken on in it too.
 const DIALOGS: &[FeatureDialog<HardcopyFeature>] = &[FeatureDialog {
     key: DialogKey("hardcopy.hardcopy"),
     is_open: |hardcopy| hardcopy.hardcopy.open,
-    render: |cx, ctx| render_hardcopy_dialog(&mut workflow_parts(cx), ctx),
+    render: |cx, ctx| {
+        render_hardcopy_dialog(&mut workflow_parts(cx), ctx);
+        take_picture_on(cx, ctx);
+    },
 }];
 
 /// What the hardcopy workflow reads and writes, borrowed from the feature's
@@ -76,28 +81,40 @@ pub fn open_workflow(cx: &mut Cx<'_, HardcopyFeature>, workflow: HardcopyWorkflo
     open_hardcopy_workflow(&mut workflow_parts(cx), workflow);
 }
 
-/// Copy as image: draw the selection, or the view, and hand the picture to
-/// the platform clipboard, the status bar saying what was copied or why it
-/// could not be.
+/// Copy as image: have the selection, or the view, drawn as a picture.
+/// [`take_picture_on`] hands it to the platform clipboard.
 fn copy_as_image(cx: &mut Cx<'_, HardcopyFeature>) {
-    let copied =
-        crate::workbench::app::dialogs::hardcopy::clipboard::copy_as_image(&workflow_parts(cx));
-    match copied {
-        Ok(copied) => {
-            cx.wb.prompt(copied.summary());
-            cx.wb.outbox.push(ClipboardImage(copied.image));
-        }
-        // What is known before the press, an empty view or a clipboard that
-        // takes no picture, greys the command; a drawing that fails after it
-        // is raised where the reader is looking.
-        Err(error) => cx.model.report_failure(
-            "Image not copied",
-            format!(
-                "Copy as image is unavailable: {}.",
-                error.trim_end_matches('.')
-            ),
-        ),
+    let work = PictureWork::of(&workflow_parts(cx));
+    if let Err(error) = work.and_then(|work| cx.state.picture.start(work)) {
+        report_no_picture(cx, "The picture could not be drawn", &error);
     }
+}
+
+/// Take a picture Copy as image had drawn on to the platform clipboard, the
+/// status bar saying what was copied once it is there.
+fn take_picture_on(cx: &mut Cx<'_, HardcopyFeature>, ctx: &egui::Context) {
+    match cx.state.picture.step(ctx) {
+        None => {}
+        Some(PictureStep::StillDrawing) => cx.wb.prompt("Drawing the picture to copy\u{2026}"),
+        Some(PictureStep::HandOver(picture)) => cx.wb.outbox.push(picture),
+        Some(PictureStep::Copied(summary)) => cx.wb.prompt(summary),
+        Some(PictureStep::NotDrawn(error)) => {
+            report_no_picture(cx, "The picture could not be drawn", &error);
+        }
+        Some(PictureStep::NotTaken(error)) => {
+            report_no_picture(cx, "The clipboard did not take the picture", &error);
+        }
+    }
+}
+
+/// What is known before the press, an empty view or a clipboard that takes no
+/// picture, greys the command; what fails after it is raised where the reader
+/// is looking.
+fn report_no_picture(cx: &mut Cx<'_, HardcopyFeature>, what: &str, error: &str) {
+    cx.model.report_failure(
+        "Image not copied",
+        format!("{what}: {}.", error.trim_end_matches('.')),
+    );
 }
 
 /// Whether the platform clipboard takes a picture. A browser hands its
