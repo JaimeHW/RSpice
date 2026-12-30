@@ -2,7 +2,7 @@
 //!
 //! Pan offset, zoom factor, and the visible world rectangle they imply.
 
-use egui::{Pos2, Rect};
+use egui::{Pos2, Rect, Vec2};
 
 use rspice_design_model::Point;
 
@@ -20,6 +20,14 @@ impl Viewport {
             self.bounds.min.x + self.offset.x + (point.x as f32) * self.zoom,
             self.bounds.min.y + self.offset.y + (point.y as f32) * self.zoom,
         )
+    }
+
+    /// The view in which what stands on the sheet is seen `by` further on.
+    pub fn carried(&self, by: Point) -> Self {
+        Self {
+            offset: self.offset + Vec2::new(by.x as f32, by.y as f32) * self.zoom,
+            ..*self
+        }
     }
 
     /// The visible region in schematic coordinates, expanded by `margin`

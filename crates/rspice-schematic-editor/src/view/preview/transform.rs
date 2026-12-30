@@ -22,15 +22,16 @@ use rspice_design::schematic::{
     document::SchematicDocument,
     documentation_shape::DocumentationShape,
     net_label::{Junction, NetLabel},
+    selection::Selection,
     wire::Wire,
 };
-use rspice_design_model::design_management::SheetTextVariables;
+use rspice_design_model::{Point, design_management::SheetTextVariables};
 use rspice_ui_kit::{
     palette::Palette,
     tokens::Tokens,
     widgets::{PointerNoteTone, paint_pointer_note},
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub struct TransformPreviewStyle<'a> {
     pub symbol_library: Option<&'a SymbolLibrary>,
@@ -57,6 +58,14 @@ pub struct TransformCandidateDiff {
     documentation_shapes: Vec<DocumentationShape>,
 }
 
+/// Those of `objects` that `selected` holds, by id.
+fn held<T: Clone>(objects: &[T], selected: &HashSet<u64>, id: impl Fn(&T) -> u64) -> Vec<T> {
+    let objects = objects
+        .iter()
+        .filter(|object| selected.contains(&id(object)));
+    objects.cloned().collect()
+}
+
 /// The objects of `candidate` that `source` does not hold as they are. The
 /// first source object under an id is the one compared, as a search would
 /// find it.
@@ -73,6 +82,29 @@ fn changed<T: PartialEq + Clone>(source: &[T], candidate: &[T], id: impl Fn(&T) 
 }
 
 impl TransformCandidateDiff {
+    /// What `selection` holds of `document`, as it stands there: what a move
+    /// carries, joined to nothing.
+    pub fn of_selection(document: &SchematicDocument, selection: &Selection) -> Self {
+        let dots: HashSet<Point> = selection.junctions.iter().map(|dot| dot.pos).collect();
+        let junctions = document.junctions.iter();
+        Self {
+            wires: held(&document.wires, &selection.wires, |wire| wire.id),
+            buses: held(&document.buses, &selection.buses, |bus| bus.id),
+            bus_taps: held(&document.bus_taps, &selection.bus_taps, |tap| tap.id),
+            components: held(&document.components, &selection.components, |c| c.id),
+            junctions: (junctions.filter(|junction| dots.contains(&junction.pos)))
+                .cloned()
+                .collect(),
+            net_labels: held(&document.net_labels, &selection.net_labels, |l| l.id),
+            design_notes: held(&document.design_notes, &selection.design_notes, |n| n.id),
+            documentation_shapes: held(
+                &document.documentation_shapes,
+                &selection.documentation_shapes,
+                |shape| shape.id,
+            ),
+        }
+    }
+
     pub fn between(source: &SchematicDocument, candidate: &SchematicDocument) -> Self {
         Self {
             wires: changed(&source.wires, &candidate.wires, |wire| wire.id),

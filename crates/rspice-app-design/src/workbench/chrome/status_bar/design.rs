@@ -650,6 +650,7 @@ mod tests {
             sheet: None,
             origin,
             preview: None,
+            pace: Default::default(),
             bringing: Vec::new(),
         };
         design.floating_paste = Some(floating(FloatingPasteOrigin::Paste));

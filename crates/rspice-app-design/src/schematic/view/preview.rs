@@ -12,6 +12,7 @@ use super::{
 use crate::state::transform_preview_memo::{TransformPreviewKey, TransformPreviewOutcome};
 use crate::state::{Point, SchematicArrayKind, SchematicArrayPlacement, SymbolResolver, Tool};
 use egui::{Painter, Response};
+use rspice_app_state::time_compat::Instant;
 use rspice_design::schematic::movement::MoveSelectionError;
 use rspice_schematic_editor::view::preview::{self, PreviewView, TransformPreviewStyle};
 use rspice_schematic_editor::view::transform_input::{distance_label, typed_distance_readout};
@@ -154,7 +155,22 @@ fn draw_move_selection_preview(
         return;
     }
     let mode = state.design.move_selection.mode;
-    let outcome = move_preview_diff(state, symbol_context, delta, mode);
+    let now = painter.ctx().input(|input| input.time);
+    let pace = &mut state.model.schematic.session.transform_preview.pace;
+    // Where working the Move out takes longer than a frame, what it carries
+    // follows the pointer by itself. Turned parts are drawn turned.
+    let waits = pace.waits(delta, now);
+    let waits = waits.filter(|_| state.design.move_selection.turns.is_empty());
+    let (by, outcome) = if let Some(left) = waits {
+        painter.ctx().request_repaint_after(left);
+        let schematic = &state.model.schematic;
+        let selection = &schematic.session.editor.selection;
+        let alone = preview::TransformCandidateDiff::of_selection(schematic.document(), selection);
+        (delta, Ok(Some(Arc::new(alone))))
+    } else {
+        let outcome = move_preview_diff(state, symbol_context, delta, mode);
+        (Point::origin(), outcome)
+    };
     let valid = match &outcome {
         Ok(Some(_)) => {
             state.design.move_selection.canvas.preview_error = None;
@@ -170,7 +186,7 @@ fn draw_move_selection_preview(
     if let Ok(Some(diff)) = &outcome {
         preview::draw_move_diff(
             painter,
-            viewport,
+            &viewport.carried(by),
             &preview_view(state.model),
             diff,
             &transform_preview_style(state.design, symbol_context, symbol_library),
@@ -332,13 +348,11 @@ fn held_transform_preview(
     {
         return outcome;
     }
+    let begun = Instant::now();
     let outcome = compute(&state.facts());
-    state
-        .model
-        .schematic
-        .session
-        .transform_preview
-        .store(key, outcome.clone());
+    let memo = &mut state.model.schematic.session.transform_preview;
+    memo.store(key, outcome.clone());
+    memo.pace.note(begun.elapsed());
     outcome
 }
 
@@ -877,6 +891,83 @@ mod tests {
             ));
             assert!(!Arc::ptr_eq(&before, &after), "{input}");
         }
+    }
+
+    /// Where working a Move out takes longer than a frame, the parts go with
+    /// the pointer at every step, and what the Move would leave is worked out
+    /// where the pointer rests.
+    #[test]
+    fn a_move_slow_to_work_out_is_worked_out_where_the_pointer_rests() {
+        use rspice_ui_kit::raster::HeadlessContext as _;
+        use std::time::Duration;
+
+        let mut state = movable_state();
+        state.model.schematic.document_mut_for_test().components[0].name = "R1".to_owned();
+        state.model.schematic.session.editor.tool = Tool::MoveSelection;
+        state.design.move_selection.armed = true;
+        let ctx = egui::Context::default();
+        rspice_ui_kit::theme::Theme::default().apply(&ctx);
+        for _ in 0..2 {
+            let _ = ctx.run_headless(egui::RawInput::default(), |_| {});
+        }
+        let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 400.0));
+        let frame = |state: &mut DesignTestHost, across: i32, time: f64| {
+            state.design.move_selection.canvas.preview_delta = Point::new(across, 0);
+            let symbols = schematic_symbol_context(state);
+            let input = egui::RawInput {
+                screen_rect: Some(bounds),
+                time: Some(time),
+                ..egui::RawInput::default()
+            };
+            let output = ctx.run_headless(input, |ui| {
+                let response = ui.allocate_response(ui.available_size(), egui::Sense::hover());
+                let viewport = Viewport {
+                    offset: egui::pos2(100.0, 100.0),
+                    zoom: 1.0,
+                    bounds,
+                };
+                let parts = &mut canvas_parts(state);
+                draw_move_selection_preview(
+                    ui.painter(),
+                    &response,
+                    parts,
+                    &viewport,
+                    &symbols,
+                    None,
+                );
+            });
+            let name = output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == "R1" => Some(text.pos),
+                _ => None,
+            });
+            name.expect("the part is lettered")
+        };
+        let is_worked_out = |state: &mut DesignTestHost, across: i32| {
+            let symbols = schematic_symbol_context(state);
+            let key = TransformPreviewKey::Move {
+                delta: Point::new(across, 0),
+                mode: state.design.move_selection.mode,
+                turns: Vec::new(),
+                selection: Box::new(state.model.schematic.session.editor.selection.clone()),
+                drawing: state.model.drawing_inputs(&symbols),
+            };
+            let memo = &state.model.schematic.session.transform_preview;
+            memo.current(&key).is_some()
+        };
+
+        let _ = frame(&mut state, 20, 0.9);
+        let first = frame(&mut state, 20, 1.0);
+        assert!(is_worked_out(&mut state, 20));
+        let memo = &mut state.model.schematic.session.transform_preview;
+        memo.pace.note(Duration::from_secs(1));
+        for (across, time) in [(40, 1.02), (60, 1.04), (60, 1.1)] {
+            let name = frame(&mut state, across, time);
+            assert_eq!(name, first + egui::vec2(across as f32 - 20.0, 0.0));
+            assert!(!is_worked_out(&mut state, across), "it is on its way");
+        }
+        let name = frame(&mut state, 60, 1.15);
+        assert_eq!(name, first + egui::vec2(40.0, 0.0));
+        assert!(is_worked_out(&mut state, 60));
     }
 
     /// The held stretch preview follows its delta and drawing too, and what it

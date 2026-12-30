@@ -11,6 +11,7 @@ use rspice_design::schematic::component_edit::{SelectionTransform, transform_cli
 use rspice_design::stimulus_library::exchange::{Arrival, ClashChoice};
 
 use super::{bound_to_active_cell, named_net_connections, object_count};
+use crate::state::transform_preview_memo::PreviewPace;
 use crate::state::{DuplicateExternalNets, Point, Tool};
 use crate::workbench::app::dialogs::selection::array::{
     ArraySelectionDialogState, cancel_armed_array_selection_in,
@@ -51,6 +52,7 @@ pub struct FloatingPaste {
     /// The drawing the placement would leave, for the position, content and
     /// orientation it was worked out for.
     pub preview: Option<FloatingPastePreview>,
+    pub pace: PreviewPace,
     /// The stimuli the copy's sources follow that this project does not
     /// hold, and what each does: they come in when the copy lands, and not
     /// before, so a paste let go brings nothing.
@@ -72,6 +74,8 @@ pub struct FloatingPastePreview {
     /// worked out rather than searched for on every repaint.
     pub(crate) diff: rspice_schematic_editor::view::preview::TransformCandidateDiff,
     pub(crate) result: Result<bool, String>,
+    /// The copy as it was laid down there, joined to nothing.
+    pub(crate) alone: rspice_schematic_editor::view::preview::TransformCandidateDiff,
 }
 
 /// What floated, for the line the placement answers with.
@@ -165,6 +169,7 @@ pub(super) fn float_schematic_objects(
         sheet: active_sheet(model),
         origin,
         preview: None,
+        pace: PreviewPace::default(),
         bringing,
     });
     wb.prompt(format!(
@@ -355,18 +360,15 @@ impl FloatingPaste {
             .filter(|preview| preview.at == self.at() && preview.content_version == content_version)
     }
 
-    pub(crate) fn remember_preview(
-        &mut self,
-        content_version: u64,
-        diff: rspice_schematic_editor::view::preview::TransformCandidateDiff,
-        result: Result<bool, String>,
-    ) {
-        self.preview = Some(FloatingPastePreview {
-            at: self.at(),
-            content_version,
-            diff,
-            result,
-        });
+    /// The drawing a placement elsewhere would have left, which holds the copy
+    /// as it is laid down here too, if one was worked out for the copy as it
+    /// is turned and the drawing as it now stands.
+    pub(crate) fn preview_elsewhere(&self, content_version: u64) -> Option<&FloatingPastePreview> {
+        let preview = self.preview.as_ref()?;
+        (preview.at != self.at()
+            && preview.content_version == content_version
+            && preview.result == Ok(true))
+        .then_some(preview)
     }
 }
 

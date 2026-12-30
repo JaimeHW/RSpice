@@ -513,6 +513,7 @@ const OUTSIDE_THE_DIALOG_GATE: &[DialogRow] = &[
             sheet: None,
             origin: FloatingPasteOrigin::Paste,
             preview: None,
+            pace: Default::default(),
             bringing: Vec::new(),
         });
     }),
