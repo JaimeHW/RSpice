@@ -29,7 +29,7 @@ pub use import::with_rspice_symbol;
 pub use import::{
     ForeignDirective, ForeignImport, ForeignImportNotice, ForeignLibrary, ForeignModelFile,
     ForeignModelSource, ForeignNoticeSeverity, ForeignSymbolCell, ForeignSymbolSource,
-    bind_instances_to_sources, import_foreign_schematic, ltspice_symbol,
+    bind_instances_to_sources, import_foreign_schematic, looks_like_file, ltspice_symbol,
 };
 pub use installed::{InstalledForeignLibrary, is_encrypted};
 pub use kicad::{KicadDesign, parse_kicad_sch};

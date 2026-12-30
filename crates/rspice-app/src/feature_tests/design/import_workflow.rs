@@ -260,6 +260,25 @@ fn the_model_file_beside_a_symbol_is_added_with_it_in_one_step() {
     assert_eq!(held(&replay), (false, false), "one step takes both back");
 }
 
+/// A symbol that names its library file in `SpiceModel` names the subcircuit
+/// in `Value2`, and `Value` is only what its drawing shows.
+#[test]
+fn a_symbol_that_names_its_library_finds_its_subcircuit_there() {
+    let vendor = Vendor::new();
+    let source = testamp_asy().replace(
+        "SYMATTR SpiceModel TESTAMP\nSYMATTR ModelFile lib/sub/testamp.lib\n",
+        "SYMATTR Value Amp\nSYMATTR SpiceModel testamp.lib\nSYMATTR Value2 TESTAMP\n",
+    );
+    assert!(source.contains("Value2"), "{source}");
+    let mut replay = importing_with(None);
+    let draft = &mut replay.app.state.design.symbol_import;
+    draft.accept_file(&vendor.0.join("testamp.asy"), source);
+    once_the_model_file_is_read(&mut replay);
+    let state = &replay.app.state;
+    let preview = import_candidate(&state.design.symbol_import, &state.model);
+    assert_eq!(preview.err(), None);
+}
+
 /// Where no such file lies beside the symbol the form says so and asks for
 /// it; one that does not define the subcircuit is refused by name.
 #[test]

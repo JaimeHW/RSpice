@@ -3420,7 +3420,8 @@ fn library_cell_line(attributes: &[ForeignAttribute]) -> Option<&str> {
         .filter(|line| subcircuit && from_file && !line.trim().is_empty())
 }
 
-fn looks_like_file(name: &str) -> bool {
+/// Whether a symbol's `SpiceModel` names a library file rather than a model.
+pub fn looks_like_file(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     [
         ".lib", ".sub", ".mod", ".cir", ".txt", ".inc", ".bjt", ".dio", ".mos", ".jft", ".sp",

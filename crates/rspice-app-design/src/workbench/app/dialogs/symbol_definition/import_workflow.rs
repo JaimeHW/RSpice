@@ -5,7 +5,9 @@
 //! added with the symbol.
 
 use egui::Context;
-use rspice_design::foreign_schematic::{ForeignSymbolDefinition, ltspice_symbol, parse_asy};
+use rspice_design::foreign_schematic::{
+    ForeignSymbolDefinition, looks_like_file, ltspice_symbol, parse_asy,
+};
 
 use super::source_picker;
 use super::{SymbolImportDialogState, SymbolModelFile};
@@ -277,9 +279,10 @@ fn valid_cell_name(name: &str) -> bool {
 
 /// The subcircuit an LTspice symbol names by its own attributes.
 pub(super) struct NamedSubcircuit {
-    /// `SpiceModel`, or `Value`, which LTspice falls back to.
+    /// `SpiceModel`, or `Value`, which LTspice falls back to. Where
+    /// `SpiceModel` is a library file, `Value2` is the subcircuit in it.
     pub(super) name: String,
-    /// The model file `ModelFile` names, without its folder.
+    /// The model file `ModelFile` or `SpiceModel` names, without its folder.
     pub(super) file: Option<String>,
 }
 
@@ -294,7 +297,14 @@ impl NamedSubcircuit {
                 .map(|value| value.trim().trim_matches('"'))
                 .filter(|value| !value.is_empty())
         };
-        let name = attribute("SpiceModel")
+        let spice_model = attribute("SpiceModel");
+        let library = spice_model.filter(|model| looks_like_file(model));
+        let model = match library {
+            // The subcircuit's own parameters may follow its name.
+            Some(_) => attribute("Value2").and_then(|line| line.split_whitespace().next()),
+            None => spice_model,
+        };
+        let name = model
             .or_else(|| attribute("Value"))
             .ok_or_else(|| format!("{source_name} names no subcircuit to bind."))?;
         if let Some(prefix) = attribute("Prefix").filter(|prefix| !prefix.eq_ignore_ascii_case("X"))
@@ -304,6 +314,7 @@ impl NamedSubcircuit {
             ));
         }
         let file = attribute("ModelFile")
+            .or(library)
             .map(|file| file.rsplit(['/', '\\']).next().unwrap_or(file).to_owned())
             .filter(|file| !file.is_empty());
         Ok(Self {
