@@ -43,6 +43,8 @@ pub struct ResultImportDialogState {
     /// them; these are committed beside it, as written, in the same run.
     pub plots: Option<std::sync::Arc<ResultImportPlots>>,
     pub selected_signals: Vec<bool>,
+    /// What the reader narrows the list of signals to.
+    pub signal_filter: String,
     pub validation_error: Option<String>,
     /// The work running for the draft, which the dialog shows with its
     /// progress and Cancel over its footer.
@@ -197,6 +199,7 @@ impl Default for ResultImportDialogState {
             event_dump: None,
             plots: None,
             selected_signals: Vec::new(),
+            signal_filter: String::new(),
             validation_error: None,
             job: None,
             sample_facts: std::sync::Arc::default(),

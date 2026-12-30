@@ -28,10 +28,13 @@ use rspice_results::number_format::fmt_column_reading;
 use rspice_results::number_format::grouped_count;
 use rspice_results::provenance::AnalysisResultFamilyMember;
 use rspice_ui_kit::panels::{Fact, PANEL_INSET, fact_rows, panel_body};
-use rspice_ui_kit::widgets::table::{Cell, Column, DataTable, LineHeights, fitted_width};
+use rspice_ui_kit::theme::{self, FontWeight};
+use rspice_ui_kit::tokens;
+use rspice_ui_kit::widgets::table::{Cell, Column, DataTable, LineHeights, fitted_standard_width};
 use rspice_ui_kit::widgets::{
-    Button, DIALOG_BODY_INSET, Dialog, DialogChoice, DialogHintTone, DialogSize,
-    DialogTransactionTone, FormRows, Problem, band_header, problem_line,
+    Button, CheckState, DIALOG_BODY_INSET, Dialog, DialogChoice, DialogHintTone, DialogSize,
+    DialogTransactionTone, PAGE_BAR_GAP, Problem, dialog_band, mono_input_with_unit,
+    pane_header_height, pane_header_inset, problem_line, search_field, select, select_width,
 };
 use std::sync::Arc;
 #[cfg(not(target_arch = "wasm32"))]
@@ -242,13 +245,18 @@ const RESULT_IMPORT_TITLE: &str = "Import result dataset";
 /// What the dialog is for, said to assistive technology.
 const RESULT_IMPORT_PURPOSE: &str =
     "Check how RSpice read this file before it adds the run to the project.";
-/// The dialog's height: the file's facts, the two fields, the notes, up to
-/// [`RESULT_IMPORT_SIGNAL_ROWS`] signals and the preview, which takes the
-/// room they leave it. A screen too short for it holds it to the screen less
-/// the kit's margin, the preview showing fewer rows at a time.
-const RESULT_IMPORT_HEIGHT: f32 = 720.0;
-/// How many signals are listed before their list scrolls.
-const RESULT_IMPORT_SIGNAL_ROWS: f32 = 5.0;
+/// The dialog's height: the band of the file and how it is read, the notes,
+/// then the signals beside the preview, which take the room they leave. A
+/// screen too short for it holds it to the screen less the kit's margin, the
+/// two lists showing fewer rows at a time.
+const RESULT_IMPORT_HEIGHT: f32 = 640.0;
+/// The width of the list of signals beside the preview.
+const RESULT_IMPORT_SIGNALS_WIDTH: f32 = 300.0;
+/// Narrower than this, the file and how it is read take a band each, and
+/// the signals stand over the preview.
+const RESULT_IMPORT_ACROSS: f32 = 720.0;
+/// The width of the X axis' name.
+const RESULT_IMPORT_AXIS_WIDTH: f32 = 150.0;
 /// The fewest rows the preview shows at a time, however little room is left.
 const RESULT_IMPORT_LEAST_PREVIEW_ROWS: f32 = 3.0;
 /// How many of a source's further analyses are named before the rest are
@@ -741,6 +749,7 @@ fn open_review_draft(state: &mut ResultsParts<'_>, staged: StagedResultImport) {
         event_dump: parsed.event_dump,
         plots: parsed.plots,
         selected_signals: vec![true; signal_count],
+        signal_filter: String::new(),
         validation_error: None,
         job: None,
         sample_facts: Arc::new(facts),
@@ -1211,7 +1220,7 @@ pub(crate) fn show_result_import_dialog(ctx: &egui::Context, state: &mut Results
     let refusal = refused.or_else(|| draft.validation_error.clone());
     let mut dialog = Dialog::new(RESULT_IMPORT_TITLE, "Import")
         .description(RESULT_IMPORT_PURPOSE)
-        .size(DialogSize::Transaction)
+        .size(DialogSize::WideWorkflow)
         .fixed_height(RESULT_IMPORT_HEIGHT)
         .flush_body()
         .overlay_scrollbar()
@@ -1237,8 +1246,8 @@ pub(crate) fn show_result_import_dialog(ctx: &egui::Context, state: &mut Results
         if staged {
             choose_log = result_import_page(ui, &mut draft, digits);
         } else {
-            result_import_block(ui, |ui| {
-                fact_rows(ui, &[Fact::new("File", &draft.source_name)]);
+            dialog_band(ui, |ui| {
+                result_import_file(ui, &draft.source_name, "", ui.available_width())
             });
         }
     });
@@ -1365,18 +1374,6 @@ pub fn discard_result_import_draft(state: &mut ResultsParts<'_>) {
     *state.result_import = ResultImportDialogState::default();
 }
 
-/// `add` on the dialog's inset, where its title and its footer start.
-fn result_import_inset<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    egui::Frame::NONE
-        .inner_margin(egui::Margin::same(DIALOG_BODY_INSET as i8))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 0.0;
-            add(ui)
-        })
-        .inner
-}
-
 /// `add` on the kit's panel rhythm, across the body: fact rows on one label
 /// column, problem lines behind their marks, and words, every one starting
 /// where the dialog's title starts.
@@ -1387,7 +1384,7 @@ fn result_import_block<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> 
             left: side,
             right: side,
             top: 6,
-            bottom: 0,
+            bottom: 6,
         })
         .show(ui, |ui| panel_body(ui, add))
         .inner
@@ -1427,45 +1424,95 @@ fn result_import_coordinate_unit(draft: &ResultImportDialogState) -> Option<(&st
     }
 }
 
-/// The X axis' unit as its row states it: the one the file gives, or that it
-/// gives none. `None` where the note under the fields says how an axis
-/// without a unit is read, which is all there is to say of it.
-fn result_import_coordinate_unit_fact(draft: &ResultImportDialogState) -> Option<String> {
-    match result_import_coordinate_unit(draft) {
-        Some((unit, false)) => Some(unit.to_owned()),
-        Some((_, true)) => None,
-        None => result_import_coordinate_note(draft)
-            .is_none()
-            .then(|| "None".to_owned()),
-    }
-}
-
-/// The dialog's one page: what the file is, how it is read, what is to know
-/// of that, which of its signals are imported, and its first rows. True when
-/// the button that asks for a stepped rawfile's log was pressed.
+/// The dialog's one page: what the file is and how it is read, what is to
+/// know of that, then which of its signals are imported beside its first
+/// rows. True when the button that asks for a stepped rawfile's log was
+/// pressed.
 fn result_import_page(
     ui: &mut egui::Ui,
     draft: &mut ResultImportDialogState,
     digits: usize,
 ) -> bool {
-    let mut facts = vec![
-        ("File", draft.source_name.clone()),
-        ("Format", result_import_format_name(draft)),
-        ("Samples per signal", grouped_count(draft.sample_count)),
-    ];
-    result_import_plot_facts(&mut facts, draft);
-    result_import_block(ui, |ui| {
-        let facts = facts
-            .iter()
-            .map(|(label, value)| Fact::new(label, value))
-            .collect::<Vec<_>>();
-        fact_rows(ui, &facts);
-    });
-    result_import_inset(ui, |ui| result_import_fields(ui, draft));
-    let choose_log = result_import_block(ui, |ui| result_import_notes(ui, draft));
-    result_import_signals(ui, draft);
-    result_import_preview(ui, draft, digits);
+    result_import_bands(ui, draft);
+    let facts = result_import_plot_facts(draft);
+    let mut choose_log = false;
+    if !facts.is_empty() || !result_import_draft_notes(draft).is_empty() {
+        choose_log = result_import_block(ui, |ui| {
+            let facts = facts
+                .iter()
+                .map(|(label, value)| Fact::new(label, value))
+                .collect::<Vec<_>>();
+            fact_rows(ui, &facts);
+            result_import_notes(ui, draft)
+        });
+        let t = Tokens::get(ui.ctx());
+        let (rule, _) =
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
+        ui.painter().rect_filled(rule, 0.0, t.color.border);
+    }
+    result_import_panes(ui, draft, digits);
     choose_log
+}
+
+/// The file and what it holds, then how it is read, on one line where the
+/// dialog has the width for both and on two where it has not.
+fn result_import_bands(ui: &mut egui::Ui, draft: &mut ResultImportDialogState) {
+    let holds = format!(
+        "{} \u{00b7} {} samples per signal",
+        result_import_format_name(draft),
+        grouped_count(draft.sample_count)
+    );
+    let across = ui.available_width() >= RESULT_IMPORT_ACROSS;
+    dialog_band(ui, |ui| {
+        let fields = if across {
+            result_import_fields_width(ui, draft) + 3.0 * PAGE_BAR_GAP
+        } else {
+            0.0
+        };
+        let room = ui.available_width() - fields;
+        result_import_file(ui, &draft.source_name, &holds, room);
+        if across {
+            ui.add_space(2.0 * PAGE_BAR_GAP);
+            result_import_fields(ui, draft);
+        }
+    });
+    if !across {
+        dialog_band(ui, |ui| result_import_fields(ui, draft));
+    }
+}
+
+/// The file's name and what it `holds`, `room` wide. The name gives way to
+/// what the file holds, and says itself whole under the pointer.
+fn result_import_file(ui: &mut egui::Ui, name: &str, holds: &str, room: f32) {
+    let t = Tokens::get(ui.ctx());
+    let holds = egui::RichText::new(holds)
+        .font(theme::sans(tokens::FS_0, FontWeight::Regular))
+        .color(t.color.text_dim);
+    let held = egui::WidgetText::from(holds.clone())
+        .into_galley(
+            ui,
+            Some(egui::TextWrapMode::Extend),
+            f32::INFINITY,
+            egui::FontSelection::Default,
+        )
+        .size()
+        .x;
+    let name = egui::RichText::new(name)
+        .font(theme::sans(tokens::FS_1, FontWeight::SemiBold))
+        .color(t.color.text);
+    ui.allocate_ui_with_layout(
+        egui::vec2(room.max(0.0), ui.available_height()),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.set_width(room.max(0.0));
+            let named = (room - held - PAGE_BAR_GAP).max(room * 0.4);
+            ui.scope(|ui| {
+                ui.set_max_width(named);
+                ui.add(egui::Label::new(name).truncate());
+            });
+            ui.add(egui::Label::new(holds).truncate());
+        },
+    );
 }
 
 /// What the reader should know of how the source was read, each behind the
@@ -1542,98 +1589,208 @@ fn result_import_domain_name(analysis_type: AnalysisType) -> &'static str {
         .map_or_else(|| analysis_domain_label(analysis_type), |(_, label)| label)
 }
 
-/// How the file is read: the analysis type, and the X axis' name and unit.
-fn result_import_fields(ui: &mut egui::Ui, draft: &mut ResultImportDialogState) {
-    let mut rows = FormRows::in_ui(ui);
-    if matches!(
+/// Whether the file is read as one analysis type alone: a Touchstone file is
+/// a network's parameters over frequency.
+fn result_import_domain_is_stated(draft: &ResultImportDialogState) -> bool {
+    matches!(
         draft.source_format_id.as_str(),
         "touchstone-v1" | "touchstone-v2"
-    ) {
-        // A Touchstone file is a network's parameters over frequency, and is
-        // read as nothing else.
-        rows.value(
-            "Analysis type",
-            result_import_domain_name(draft.analysis_type),
-        );
+    )
+}
+
+/// The analysis types offered, as their list says them.
+fn result_import_domain_options() -> Vec<String> {
+    RESULT_IMPORT_DOMAINS
+        .iter()
+        .map(|(_, label)| (*label).to_owned())
+        .collect()
+}
+
+/// The captions of the two fields that say how the file is read.
+const RESULT_IMPORT_FIELD_CAPTIONS: [&str; 2] = ["Read as", "X axis"];
+
+fn result_import_caption(ui: &egui::Ui, words: &str) -> egui::RichText {
+    egui::RichText::new(words)
+        .font(theme::sans(tokens::FS_0, FontWeight::Regular))
+        .color(Tokens::get(ui.ctx()).color.text_dim)
+}
+
+/// The width [`result_import_fields`] takes.
+fn result_import_fields_width(ui: &egui::Ui, draft: &ResultImportDialogState) -> f32 {
+    let words = |text: &str| {
+        let font = theme::sans(tokens::FS_0, FontWeight::Regular);
+        ui.painter()
+            .layout_no_wrap(text.to_owned(), font, egui::Color32::PLACEHOLDER)
+            .size()
+            .x
+    };
+    let domain = if result_import_domain_is_stated(draft) {
+        words(result_import_domain_name(draft.analysis_type))
     } else {
-        let options = RESULT_IMPORT_DOMAINS
-            .iter()
-            .map(|(_, label)| (*label).to_owned())
-            .collect::<Vec<_>>();
-        if let Some(index) = rows.select(
-            "Analysis type",
+        select_width(ui, &result_import_domain_options())
+    };
+    RESULT_IMPORT_FIELD_CAPTIONS.map(words).iter().sum::<f32>()
+        + domain
+        + RESULT_IMPORT_AXIS_WIDTH
+        + 4.0 * PAGE_BAR_GAP
+}
+
+/// How the file is read: the analysis type, and the X axis' name with its
+/// unit inside the well.
+fn result_import_fields(ui: &mut egui::Ui, draft: &mut ResultImportDialogState) {
+    let [read_as, x_axis] = RESULT_IMPORT_FIELD_CAPTIONS;
+    ui.label(result_import_caption(ui, read_as));
+    let domain = result_import_domain_name(draft.analysis_type);
+    if result_import_domain_is_stated(draft) {
+        ui.label(domain);
+    } else {
+        let options = result_import_domain_options();
+        let width = select_width(ui, &options);
+        let picked = select(
+            ui,
             "rspice.result-import.domain",
-            result_import_domain_name(draft.analysis_type),
+            "Analysis type",
+            domain,
             &options,
-        ) {
+            width,
+        );
+        if let Some(index) = picked {
             draft.analysis_type = RESULT_IMPORT_DOMAINS[index].0;
         }
     }
-    rows.text_sans(
-        "X axis",
-        egui::Id::new("rspice.result-import.coordinate"),
+    ui.add_space(PAGE_BAR_GAP);
+    ui.label(result_import_caption(ui, x_axis));
+    let unit = result_import_coordinate_unit(draft).map(|(unit, _)| unit.to_owned());
+    mono_input_with_unit(
+        ui,
+        x_axis,
         &mut draft.coordinate_name,
-        "",
+        RESULT_IMPORT_AXIS_WIDTH,
+        unit.as_deref(),
     );
-    if let Some(unit) = result_import_coordinate_unit_fact(draft) {
-        rows.value("X axis unit", &unit);
+}
+
+/// The source's signals beside their first rows, in the room between the
+/// page above them and the dialog's end, each list scrolling inside its own
+/// pane, so the body itself does not scroll. The dialog's height is fixed
+/// and the page above is laid out by now, on this frame, so nothing is taken
+/// from a frame before.
+fn result_import_panes(ui: &mut egui::Ui, draft: &mut ResultImportDialogState, digits: usize) {
+    let t = Tokens::get(ui.ctx());
+    let lines = LineHeights::standard(&t);
+    let pane_least = lines
+        .row
+        .mul_add(RESULT_IMPORT_LEAST_PREVIEW_ROWS, lines.head)
+        + pane_header_height(ui.ctx());
+    let across = ui.available_width() >= RESULT_IMPORT_ACROSS;
+    let least = if across { pane_least } else { 2.0 * pane_least };
+    let room = Dialog::body_fill_floor(ui).map_or(least, |floor| {
+        (floor - ui.cursor().top()).floor().max(least)
+    });
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), room), egui::Sense::hover());
+    let (signals, preview) = if across {
+        rect.split_left_right_at_x(rect.left() + RESULT_IMPORT_SIGNALS_WIDTH)
+    } else {
+        rect.split_top_bottom_at_y(rect.top() + (room * 0.5).floor())
+    };
+    let pane = |ui: &mut egui::Ui, rect: egui::Rect| {
+        let mut pane = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(rect)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        pane.set_clip_rect(rect.intersect(ui.clip_rect()));
+        pane.spacing_mut().item_spacing.y = 0.0;
+        pane
+    };
+    result_import_signals(&mut pane(ui, signals), draft);
+    result_import_preview(&mut pane(ui, preview), draft, digits);
+    let rule = egui::Stroke::new(1.0, t.color.border);
+    if across {
+        ui.painter()
+            .vline(signals.right() - 0.5, rect.y_range(), rule);
+    } else {
+        ui.painter()
+            .hline(rect.x_range(), signals.bottom() - 0.5, rule);
     }
 }
 
-/// The source's signals, each ticked while it is imported.
+/// The source's signals, each ticked while it is imported, under a field
+/// that narrows them by name. The box at their head ticks or clears those
+/// the field leaves.
 fn result_import_signals(ui: &mut egui::Ui, draft: &mut ResultImportDialogState) {
-    let selected = draft
-        .selected_signals
-        .iter()
-        .filter(|selected| **selected)
-        .count();
-    ui.add_space(6.0);
-    band_header(
-        ui,
-        "Signals",
-        Some(&format!(
-            "{selected} of {} selected",
-            draft.selected_signals.len()
-        )),
+    pane_header_inset(ui, DIALOG_BODY_INSET, |ui| {
+        let width = ui.available_width();
+        search_field(
+            ui,
+            egui::Id::new("rspice.result-import.filter"),
+            "Filter signals",
+            "Filter signals\u{2026}",
+            width,
+            &mut draft.signal_filter,
+        );
+    });
+    let wanted = draft.signal_filter.trim().to_lowercase();
+    let listed = (0..draft.waveforms.len())
+        .filter(|row| {
+            wanted.is_empty() || draft.waveforms[*row].name.to_lowercase().contains(&wanted)
+        })
+        .collect::<Vec<_>>();
+    let ticked = |rows: &mut dyn Iterator<Item = usize>| {
+        rows.filter(|row| draft.selected_signals[*row]).count()
+    };
+    let held = CheckState::of(ticked(&mut listed.iter().copied()), listed.len());
+    let count = format!(
+        "{} of {}",
+        grouped_count(ticked(&mut (0..draft.selected_signals.len()))),
+        grouped_count(draft.selected_signals.len())
     );
-    egui::Frame::NONE
-        .inner_margin(egui::Margin::symmetric(DIALOG_BODY_INSET as i8, 8))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                if Button::new("Select all").show(ui).clicked() {
-                    draft.selected_signals.fill(true);
-                }
-                if Button::new("Select none").show(ui).clicked() {
-                    draft.selected_signals.fill(false);
-                }
-            });
-        });
-    let labels = draft
+    let has_units = draft
         .waveforms
         .iter()
-        .map(result_import_signal_label)
-        .collect::<Vec<_>>();
-    let columns = [Column::name("Signal", 120.0).unsortable()];
-    let row_h = LineHeights::list(&Tokens::get(ui.ctx())).row;
-    let response = DataTable::new("rspice.result-import.signals", &columns, labels.len())
-        .list()
-        .max_height(row_h * RESULT_IMPORT_SIGNAL_ROWS)
+        .any(|waveform| result_import_signal_unit(waveform).is_some());
+    let mut columns = vec![
+        Column::name("Signal", 120.0)
+            .checks(held)
+            .end_number(count)
+            .unsortable(),
+    ];
+    if has_units {
+        columns.push(Column::words("Unit", 52.0).unsortable());
+    }
+    let response = DataTable::new("rspice.result-import.signals", &columns, listed.len())
+        .standard_rows()
+        .edge_inset(DIALOG_BODY_INSET)
+        .max_height(ui.available_height())
         .show(ui, |row| {
-            vec![Cell::text(labels[row].as_str()).check(draft.selected_signals[row])]
+            let waveform = &draft.waveforms[listed[row]];
+            let mut cells =
+                vec![Cell::text(waveform.name.as_str()).check(draft.selected_signals[listed[row]])];
+            if has_units {
+                cells.push(
+                    result_import_signal_unit(waveform).map_or_else(Cell::empty, Cell::faint),
+                );
+            }
+            cells
         });
     if let Some((row, on)) = response.checked {
-        draft.selected_signals[row] = on;
+        draft.selected_signals[listed[row]] = on;
+    }
+    if let Some((_, on)) = response.checked_all {
+        for row in listed {
+            draft.selected_signals[row] = on;
+        }
     }
 }
 
 /// The source's analyses, when it holds several: the one the fields are for,
 /// and those that come with it.
-fn result_import_plot_facts(facts: &mut Vec<(&str, String)>, draft: &ResultImportDialogState) {
+fn result_import_plot_facts(draft: &ResultImportDialogState) -> Vec<(&'static str, String)> {
     let Some(plots) = draft.plots.as_deref() else {
-        return;
+        return Vec::new();
     };
-    facts.push(("Analysis", plots.reviewed.clone()));
+    let mut facts = vec![("Analysis", plots.reviewed.clone())];
     for plot in plots.further.iter().take(RESULT_IMPORT_NAMED_PLOTS) {
         facts.push((
             "Also imported",
@@ -1655,25 +1812,18 @@ fn result_import_plot_facts(facts: &mut Vec<(&str, String)>, draft: &ResultImpor
             format!("and {} more, as written", grouped_count(further)),
         ));
     }
+    facts
 }
 
-fn result_import_signal_label(waveform: &RetainedTrace) -> String {
-    match waveform.unit.as_deref() {
-        // A bare number has no unit to name.
-        None | Some("1") => waveform.name.clone(),
-        Some(unit) => format!("{}  [{}]", waveform.name, unit),
-    }
+/// The unit a signal is listed with; none for a bare number.
+fn result_import_signal_unit(waveform: &RetainedTrace) -> Option<&str> {
+    waveform.unit.as_deref().filter(|unit| *unit != "1")
 }
 
-/// The first rows of the X axis and the included signals under their band,
-/// each value a reading at the reader's significant digits with its unit's
-/// prefix, as every other results table reads them. The band says how much
-/// of the source the rows are.
-///
-/// The preview takes the room between the page above it and the body's end,
-/// its rows scrolling inside it, so the body itself does not scroll. The
-/// dialog's height is fixed and the page above is laid out by now, on this
-/// frame, so nothing is taken from a frame before.
+/// The first rows of the X axis and the included signals, each value a
+/// reading at the reader's significant digits with its unit's prefix, as
+/// every other results table reads them. The line over them says how much of
+/// the source they are.
 fn result_import_preview(ui: &mut egui::Ui, draft: &ResultImportDialogState, digits: usize) {
     const MAX_PREVIEW_SIGNALS: usize = 8;
 
@@ -1711,7 +1861,7 @@ fn result_import_preview(ui: &mut egui::Ui, draft: &ResultImportDialogState, dig
     // of a long one are told apart.
     let heads = std::iter::once(draft.coordinate_name.as_str())
         .chain(included.iter().map(|(waveform, _)| waveform.name.as_str()))
-        .map(|head| (head, fitted_width(ui, head, []).clamp(96.0, 220.0)))
+        .map(|head| (head, fitted_standard_width(ui, head, []).clamp(96.0, 220.0)))
         .collect::<Vec<_>>();
     let columns = heads
         .iter()
@@ -1727,31 +1877,29 @@ fn result_import_preview(ui: &mut egui::Ui, draft: &ResultImportDialogState, dig
         .iter()
         .filter(|selected| **selected)
         .count();
-    let mut shown = Vec::new();
-    if rows < draft.sample_count {
-        shown.push(format!(
-            "first {} of {} rows",
+    let mut shown = if rows < draft.sample_count {
+        format!(
+            "First {} of {} rows",
             grouped_count(rows),
             grouped_count(draft.sample_count)
-        ));
-    }
+        )
+    } else {
+        format!("All {} rows", grouped_count(rows))
+    };
     if included.len() < selected {
-        shown.push(format!(
-            "first {} of {} signals",
+        shown.push_str(&format!(
+            ", first {} of {} signals",
             grouped_count(included.len()),
             grouped_count(selected)
         ));
     }
-    let shown = shown.join(" \u{00b7} ");
-    band_header(ui, "Preview", (!shown.is_empty()).then_some(shown.as_str()));
-    let lines = LineHeights::grid(&Tokens::get(ui.ctx()));
-    let least = lines
-        .row
-        .mul_add(RESULT_IMPORT_LEAST_PREVIEW_ROWS, lines.head);
-    let room = Dialog::body_fill_floor(ui).map_or(least, |floor| {
-        (floor - ui.cursor().top()).floor().max(least)
+    pane_header_inset(ui, DIALOG_BODY_INSET, |ui| {
+        ui.add(egui::Label::new(result_import_caption(ui, &shown)).truncate());
     });
-    let table = DataTable::new("rspice.result-import.preview", &columns, rows).max_height(room);
+    let table = DataTable::new("rspice.result-import.preview", &columns, rows)
+        .standard_rows()
+        .edge_inset(DIALOG_BODY_INSET)
+        .max_height(ui.available_height());
     table.show(ui, |row| {
         std::iter::once(Cell::quantity(fmt_column_reading(
             axis[row].0,
@@ -2287,7 +2435,7 @@ mod tests {
             state.results_parts().result_import.selected_signals,
             [true; 2]
         );
-        assert!(says(&nodes, "Preview, first 36 of 400 rows"));
+        assert!(says(&nodes, "First 36 of 400 rows"));
 
         let none = "Select at least one signal to import.";
         state
@@ -2362,7 +2510,7 @@ mod tests {
     }
 
     /// In a window of 1000 by 700 points the whole page stands over the
-    /// footer: the signals and the preview scroll inside their lists, and the
+    /// footer: the signals and the preview scroll inside their panes, and the
     /// body does not, from the first frame on.
     #[test]
     fn a_small_window_holds_the_whole_page() {
@@ -2400,14 +2548,14 @@ mod tests {
                 .find(|node| {
                     node.label()
                         .or(node.value())
-                        .is_some_and(|said| said.starts_with("Preview, first 36 of 400 rows"))
+                        .is_some_and(|said| said.starts_with("First 36 of 400 rows"))
                 })
                 .and_then(node_rect)
-                .expect("the preview's band");
-            let row = LineHeights::grid(&Tokens::get(&ctx)).row;
+                .expect("the line over the preview");
+            let row = LineHeights::standard(&Tokens::get(&ctx)).row;
             assert!(
                 band.bottom() + row * (RESULT_IMPORT_LEAST_PREVIEW_ROWS + 1.0) < footer.top(),
-                "the preview has room under its band: {band:?} over {footer:?}"
+                "the preview has room under its line: {band:?} over {footer:?}"
             );
             bands.push(band);
         }
@@ -2690,12 +2838,11 @@ mod tests {
             if let Ok(committed) = parsed_result_from_draft(draft) {
                 assert_eq!(committed.notes.first(), note.as_ref(), "{domain:?}");
             }
-            (result_import_coordinate_unit_fact(draft), note)
+            note
         };
 
         let mut scope = staged("scope.csv", b"time,V(out)\n1,1\n2,2\n");
-        let (fact, note) = reading(&mut scope, AnalysisType::Transient);
-        assert_eq!(fact, None, "the note says it");
+        let note = reading(&mut scope, AnalysisType::Transient);
         assert_eq!(
             note.as_deref(),
             Some("The X axis 'time' states no unit, so it is read as time in seconds.")
@@ -2706,32 +2853,29 @@ mod tests {
                 .notes,
             [note.expect("a note")]
         );
-        let (fact, note) = reading(&mut scope, AnalysisType::Ac);
-        assert_eq!(fact, None);
+        let note = reading(&mut scope, AnalysisType::Ac);
         assert!(
             note.expect("a note")
                 .ends_with("read as frequency in hertz.")
         );
         assert_eq!(
             reading(&mut scope, AnalysisType::DcSweep),
-            (Some("None".to_owned()), None),
+            None,
             "a DC sweep the user chose needs no explaining"
         );
 
         let mut sweep = staged("sweep.csv", b"x,V(out)\n1,1\n2,2\n");
-        let (fact, note) = reading(&mut sweep, AnalysisType::DcSweep);
-        assert_eq!(fact, None);
+        let note = reading(&mut sweep, AnalysisType::DcSweep);
         assert!(
             note.expect("a note")
                 .ends_with("read as a DC sweep over it.")
         );
-        let (fact, note) = reading(&mut sweep, AnalysisType::Transient);
-        assert_eq!(fact, None, "the note says it");
+        let note = reading(&mut sweep, AnalysisType::Transient);
         assert!(note.expect("a note").ends_with("read as time in seconds."));
 
         let mut stated = staged("stated.csv", b"time (s),V(out)\n1,1\n2,2\n");
         for domain in [AnalysisType::Transient, AnalysisType::Ac] {
-            assert_eq!(reading(&mut stated, domain), (Some("s".to_owned()), None));
+            assert_eq!(reading(&mut stated, domain), None);
         }
     }
 
