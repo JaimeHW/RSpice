@@ -14,7 +14,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::fast_hash::{FastMap, FastSet};
-use crate::hierarchy::HierarchySource;
+use crate::hierarchy::{HierarchySource, is_global_by_spelling};
 use crate::resolved_symbol::ResolvedCellSymbol;
 use crate::schematic::bus::{BusNotation, VectorConnectivity, vector_connectivity};
 use crate::schematic::component::{Component, LibraryCellInstance};
@@ -53,6 +53,14 @@ pub fn extract_with_hierarchy(
         |binding| hierarchy?.resolved_symbol_for(binding),
         |name| hierarchy?.canonical_global_label(name),
     )
+}
+
+/// Connectivity of one drawing by itself: its parts as they are placed, and a
+/// name global where its own spelling says so. A supply symbol's node is then
+/// apart from a local net of the same name, as it is in the deck.
+pub fn extract_drawing(schematic: &SchematicDocument) -> ExtractedConnectivity {
+    let promote = |name: &str| is_global_by_spelling(name).then(|| name.to_owned());
+    extract(schematic, |_| None, promote)
 }
 
 /// Resolve terminal geometry against the shared hierarchy authority.

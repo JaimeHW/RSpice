@@ -2,7 +2,7 @@
 use crate::state::SchematicState;
 use rspice_design::schematic::owned::named_net;
 pub use rspice_design::schematic::owned::named_net::{
-    NamedNetTarget, NetMembership, net_name_eq, port_terminal,
+    NamedNetTarget, NetMembership, label_names_net, net_name_eq, port_terminal,
 };
 pub fn validate_named_net_rename(
     schematic: &SchematicState,

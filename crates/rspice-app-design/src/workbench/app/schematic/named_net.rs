@@ -9,7 +9,7 @@
 pub use crate::state::named_net::{
     NamedNetTarget, apply_named_net_rename, validate_named_net_rename,
 };
-use crate::state::named_net::{NetMembership, net_name_eq, port_terminal};
+use crate::state::named_net::{NetMembership, label_names_net, net_name_eq, port_terminal};
 use crate::state::{
     Bus, BusDeclaration, Component, ComponentType, NetLabel, Point, SchematicState,
 };
@@ -208,7 +208,7 @@ fn capture_target(
         .iter()
         .filter(|label| {
             membership.contains(label.pos)
-                || (wire_ids.is_empty() && net_name_eq(&label.name, &net.name))
+                || (wire_ids.is_empty() && label_names_net(label, &net.name))
         })
         .cloned()
         .collect::<Vec<_>>();
@@ -325,6 +325,27 @@ mod tests {
             !state.model.schematic.undo(),
             "rename must be exactly one undo step"
         );
+    }
+
+    /// A supply symbol and a plain label of one name are two nets, so a new
+    /// name for the label's leaves the symbol as it is.
+    #[test]
+    fn a_local_net_is_renamed_without_the_supply_symbol_of_its_name() {
+        use rspice_design::schematic::net_label::SupplyGlyph;
+        let mut state = named_wire_state("VDD");
+        let document = state.model.schematic.document_mut_for_test();
+        let ends = [Point::new(0, 80), Point::new(40, 80)];
+        document.wires.push(Wire::new(12, ends.to_vec()));
+        let supply = NetLabel::supply(22, ends[0], "VDD", SupplyGlyph::Bar);
+        document.net_labels.push(supply);
+
+        let target = selected_named_net_target(&state.model).expect("the label's net");
+        let named = target.labels.iter().map(|label| label.id);
+        assert_eq!(named.collect::<Vec<_>>(), [21]);
+        let schematic = &mut state.model.schematic;
+        assert!(apply_named_net_rename(schematic, target, "sense".to_owned()).unwrap());
+        let labels = &schematic.document().net_labels;
+        assert_eq!([&labels[0].name, &labels[1].name], ["sense", "VDD"]);
     }
 
     /// The form says what else takes the net's new name, and says nothing

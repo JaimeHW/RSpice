@@ -57,6 +57,7 @@ pub use materialize::{
 pub use occurrences::{HierarchyOccurrences, OccurrenceBinding, PlanBindings, RowOccurrences};
 use occurrences::{OccurrenceEdge, OccurrenceNode, fold};
 pub use source::HierarchySource;
+pub(crate) use source::is_global_by_spelling;
 
 #[cfg(test)]
 mod binding_target_tests;

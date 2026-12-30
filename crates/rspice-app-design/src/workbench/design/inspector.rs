@@ -54,7 +54,7 @@ use crate::workbench::framework::requests::{
 use crate::workbench::slots::DesignState;
 use crate::workbench::state::{InlineEditField, WorkbenchSession, Workspace};
 use rspice_design::connectivity::summary::{DesignNet, NetClass};
-use rspice_design::connectivity::{ExtractedConnectivity, extract_with_hierarchy as extract};
+use rspice_design::connectivity::{ExtractedConnectivity, extract_drawing};
 use rspice_design::drc::{DrcLocation, DrcViolation};
 use rspice_design::hierarchy::HierarchySource;
 
@@ -302,7 +302,7 @@ pub(super) fn drawn_nets(model: &Model) -> Rc<ExtractedConnectivity> {
         }
         #[cfg(test)]
         NET_TRACES.with(|traces| traces.set(traces.get() + 1));
-        let nets = Rc::new(extract(&model.schematic, None));
+        let nets = Rc::new(extract_drawing(model.schematic.document()));
         *held = Some((stamp, Rc::clone(&nets)));
         nets
     })

@@ -447,6 +447,31 @@ fn a_supply_symbols_net_has_no_second_name() {
     assert_eq!(names([NetLabel::new(4, from, "A"), label("B")]), 1);
 }
 
+/// A supply symbol and a plain label of one name are two nets, and a click on
+/// either shows its own.
+#[test]
+fn a_label_and_a_supply_symbol_of_one_name_each_show_their_net() {
+    use rspice_design::schematic::net_label::SupplyGlyph;
+    let mut state = DesignTestHost::default();
+    let document = state.model.schematic.document_mut_for_test();
+    for (id, y) in [(1, 0), (2, 100)] {
+        let ends = (Point::new(0, y), Point::new(80, y));
+        document.wires.push(Wire::segment(id, ends.0, ends.1));
+    }
+    let supply = NetLabel::supply(4, Point::new(0, 0), "VDD", SupplyGlyph::Bar);
+    let label = NetLabel::new(5, Point::new(0, 100), "VDD");
+    document.net_labels.extend([supply, label]);
+    state.sync_active_schematic_to_workspace();
+    for (id, name) in [(4, "VDD!"), (5, "VDD")] {
+        let selection = &mut state.model.schematic.session.editor.selection;
+        selection.clear();
+        selection.select_net_label(id);
+        let sheet = sheet_connectivity(&state.model, &[]);
+        let shown = subject(&state.model, &sheet.nets);
+        assert_eq!(shown, DesignSubject::Net(name.to_owned()));
+    }
+}
+
 /// The panel shows one part, so one part's pins are resolved, however many
 /// the sheet holds. A selected label and the check of its net's names trace
 /// the drawing once between them, and again only when it has changed.

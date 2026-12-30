@@ -75,6 +75,12 @@ fn is_shared_by_spelling(name: &str) -> bool {
         .is_some_and(|start| start.eq_ignore_ascii_case("$G"))
 }
 
+/// Whether `name` alone says that it is one node across the whole design: by
+/// a trailing `!`, or by a spelling SPICE shares.
+pub(crate) fn is_global_by_spelling(name: &str) -> bool {
+    name.ends_with('!') || is_shared_by_spelling(name)
+}
+
 impl<'a> HierarchySource<'a> {
     /// Index workspace schematic buffers (keys `"library/cell/view"`).
     pub fn from_buffers<S: AsRef<SchematicDocument>>(buffers: &'a HashMap<String, S>) -> Self {
@@ -156,8 +162,7 @@ impl<'a> HierarchySource<'a> {
     /// one), when SPICE shares its spelling (`$G_VDD`), and when a `.global`
     /// card on a sheet of the design names it.
     pub fn canonical_global_label(&self, name: &str) -> Option<String> {
-        (name.ends_with('!')
-            || is_shared_by_spelling(name)
+        (is_global_by_spelling(name)
             || self.shared_names().contains_key(&name.to_ascii_lowercase()))
         .then(|| name.to_owned())
     }

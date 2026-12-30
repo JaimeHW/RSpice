@@ -24,7 +24,7 @@ impl NetMembership {
     /// Resolve the net that owns `wire_ids`, falling back to `seeds` for a net
     /// whose only geometry is a terminal an interface port stands on.
     pub fn resolve(schematic: &SchematicDocument, wire_ids: &[u64], seeds: &[Point]) -> Self {
-        let connectivity = crate::connectivity::extract(schematic, |_| None, |_| None);
+        let connectivity = crate::connectivity::extract_drawing(schematic);
         let net_id = wire_ids
             .iter()
             .find_map(|wire_id| connectivity.net_of_wire(*wire_id))
@@ -72,6 +72,14 @@ impl NamedNetTarget {
 /// characters a rename may contain, never which conductor is being renamed.
 pub fn net_name_eq(left: &str, right: &str) -> bool {
     left.eq_ignore_ascii_case(right)
+}
+
+/// Whether `label` puts the net it stands on at the node `name`: a supply
+/// symbol's is the global one, its name with a `!`, and not the local net a
+/// plain label of that name makes.
+pub fn label_names_net(label: &NetLabel, name: &str) -> bool {
+    let global = label.global_declaration();
+    net_name_eq(global.as_deref().unwrap_or(&label.name), name)
 }
 
 /// Validate a captured target and candidate name without changing the design.
@@ -150,7 +158,7 @@ fn validate_target_is_current(
     let membership = NetMembership::resolve(schematic, &target.wire_ids, &seeds);
     if schematic.net_labels.iter().any(|label| {
         !label_ids.contains(&label.id)
-            && (net_name_eq(&label.name, &target.name) || membership.contains(label.pos))
+            && (label_names_net(label, &target.name) || membership.contains(label.pos))
     }) {
         return Err("The naming-label set for the selected net changed while editing.".to_owned());
     }
