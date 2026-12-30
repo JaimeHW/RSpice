@@ -336,6 +336,12 @@ fn step_request_id(editor_id: Id) -> Id {
     editor_id.with("find-bar-step")
 }
 
+/// Close the find bar, and with it the lines the search was kept to.
+pub(super) fn close(session: &mut VirtualEditorSession) {
+    session.find.open = false;
+    session.find.scope = None;
+}
+
 /// Open the find bar of the editor `editor_id` the next time it draws, with
 /// its replace row when `replace`.
 pub fn queue_open(context: &egui::Context, editor_id: Id, replace: bool) {
@@ -458,8 +464,7 @@ pub(super) fn show(
     );
     match step {
         Some(Step::Close) => {
-            session.find.open = false;
-            session.find.scope = None;
+            close(session);
             ui.memory_mut(|memory| memory.request_focus(editor_id));
             false
         }

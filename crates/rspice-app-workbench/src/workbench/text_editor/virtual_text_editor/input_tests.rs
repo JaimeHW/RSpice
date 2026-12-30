@@ -236,9 +236,31 @@ fn arrows_tab_and_escape_stay_in_the_editor_and_act_on_the_text() {
 
     let _ = bench.key(Key::Escape, Modifiers::NONE);
     assert!(
-        !bench.focused(),
-        "Escape with nothing to collapse hands the keyboard back"
+        bench.focused(),
+        "Escape with nothing to collapse leaves the keyboard in the editor"
     );
+}
+
+/// Escape pressed in the text closes the find bar before it lets go of what
+/// is selected, and what is typed next still goes into the text.
+#[test]
+fn escape_in_the_text_closes_the_find_bar_and_keeps_the_keyboard() {
+    let mut bench = Bench::new("alpha beta\n", true);
+    bench.focus();
+    open_find(&mut bench, false);
+    bench.focus();
+    bench.move_caret_to(1, 1);
+    let selected = bench.key(Key::ArrowRight, Modifiers::SHIFT);
+    assert!(selected.selected.is_some());
+
+    let closed = bench.key(Key::Escape, Modifiers::NONE);
+    assert!(!bench.session().find.open, "Escape closes the bar");
+    assert_eq!(closed.selected, selected.selected, "the selection stays");
+    let collapsed = bench.key(Key::Escape, Modifiers::NONE);
+    assert_eq!(collapsed.selected, None);
+    let _ = bench.key(Key::Escape, Modifiers::NONE);
+    let _ = bench.frame(vec![egui::Event::Text("x".to_owned())]);
+    assert_eq!(bench.source, "axlpha beta\n");
 }
 
 #[test]

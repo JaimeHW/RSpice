@@ -1445,7 +1445,7 @@ fn the_netlist_editor_draws_at_the_preferred_text_size() {
 /// The netlist editor is the shared source editor: arrows move its caret
 /// instead of focus, the caret stays in view however far it goes, text input
 /// is asked for on every focused frame, and Escape with nothing to collapse
-/// hands the keyboard back.
+/// leaves the keyboard where it is.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn the_netlist_editor_keeps_its_keys_and_its_caret_in_view() {
@@ -1519,7 +1519,7 @@ fn the_netlist_editor_keeps_its_keys_and_its_caret_in_view() {
     let [escape, up] = key(egui::Key::Escape);
     let _ = frame(&mut harness, vec![escape]);
     let _ = frame(&mut harness, vec![up]);
-    assert_eq!(context.memory(|memory| memory.focused()), None);
+    assert_eq!(context.memory(|memory| memory.focused()), Some(editor_id));
 }
 
 /// A deck drawn in the editor as its own file `path`, editable, after `frames`

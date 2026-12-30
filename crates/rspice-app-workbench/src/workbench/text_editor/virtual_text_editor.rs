@@ -157,9 +157,8 @@ struct InputOutcome {
     caret_moved: bool,
     /// Rows the view scrolls by with the caret, for PageUp and PageDown.
     page_rows: isize,
-    release_focus: bool,
-    /// Escape took back carets or a selection: the key is used up, and what
-    /// holds the page leaves it alone.
+    /// Escape closed the find bar, or took back carets or a selection: the
+    /// key is used up, and what holds the page leaves it alone.
     escape_used: bool,
     toggle_tab_moves_focus: bool,
     /// Text was typed or pasted into a document that cannot be edited.
@@ -743,9 +742,6 @@ pub fn show_virtual_text_editor(
     }
     if reveal.is_some() || input.page_rows != 0 {
         session.caret_moved_at = ui.input(|input| input.time);
-    }
-    if input.release_focus {
-        ui.memory_mut(|memory| memory.surrender_focus(editor_id));
     }
     if input.escape_used {
         ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
@@ -2282,11 +2278,15 @@ fn apply_key_action(
             outcome.caret_moved = true;
         }
         KeyAction::Escape => {
-            // Escape takes back the last thing a press added: extra carets,
-            // then the selection. With nothing left to collapse it hands
-            // the keyboard back, as it does everywhere else.
+            // Escape closes the find bar, then takes back what a press
+            // added: extra carets, then the selection. With nothing left it
+            // does nothing: the keyboard stays with the text, as in every
+            // code editor, and F6, or Tab once it moves focus, leaves it.
             let selections = session.model.selections();
-            if selections.len() > 1 {
+            if session.find.open {
+                find_bar::close(session);
+                outcome.escape_used = true;
+            } else if selections.len() > 1 {
                 let primary = selections
                     .last()
                     .copied()
@@ -2300,8 +2300,6 @@ fn apply_key_action(
                     .model
                     .set_selections(vec![TextSelection::caret(primary.cursor)]);
                 outcome.escape_used = true;
-            } else {
-                outcome.release_focus = true;
             }
         }
         KeyAction::ToggleTabMovesFocus => {

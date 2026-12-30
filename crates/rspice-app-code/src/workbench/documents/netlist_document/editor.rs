@@ -214,8 +214,8 @@ pub fn show(
         netlist.close_completion();
         completion::CompletionKeys::default()
     };
-    // An open signature hint answers Escape too, before the editor would
-    // take the key to let go of focus.
+    // An open signature hint answers Escape too, before the editor takes
+    // the key.
     if netlist.signature_help.open
         && !menu_open
         && ui
