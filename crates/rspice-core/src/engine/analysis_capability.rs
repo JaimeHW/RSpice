@@ -1736,6 +1736,7 @@ fn bit_sequence_refusal(
 }
 
 /// The token of [`simprobe_refusal`].
+#[cfg(feature = "veriloga")]
 const PERIODIC_SIMPROBE: &str = "analysis.periodic.simprobe";
 
 /// A periodic or envelope analysis refuses a module that reads another
