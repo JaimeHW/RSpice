@@ -22,11 +22,17 @@ use std::f64::consts::PI;
 mod adjoint;
 mod neutral_phase;
 mod noise_correlation;
+mod product;
+#[cfg(test)]
+mod wide_tests;
+mod wide_window;
 pub(crate) use adjoint::{PeriodicAdjoints, PeriodicCurrentTransfer, PeriodicObservation};
 use neutral_phase::{
     NeutralPhaseOperator, NoiseAdjointOperator, NoisePreconditioner, refine_krylov_candidate,
 };
 pub(crate) use noise_correlation::{PeriodicNoiseOutput, PeriodicNoiseProjection};
+use product::{AffineEntry, SampledEntry};
+use wide_window::WideWindow;
 
 type PeriodicSpectrum = (usize, usize, Vec<Complex64>);
 
@@ -609,6 +615,22 @@ impl PeriodicConversionOperator<'_> {
         2.0 * PI * (k as Value).mul_add(self.fundamental_hz, self.offset_hz)
     }
 
+    /// Whether `coefficient` times every sideband's angular frequency is
+    /// representable. The frequencies rise from the lowest sideband to the
+    /// highest, so the largest and the least nonzero magnitude sit at the
+    /// window's ends or beside zero.
+    fn every_omega_times_is_representable(&self, coefficient: Complex64) -> bool {
+        let last = self.num_sidebands - 1;
+        let nearest = -(self.offset_hz / self.fundamental_hz) - Value::from(self.sideband_min);
+        let nearest = nearest.floor().clamp(0.0, last as Value) as usize;
+        let around = nearest.saturating_sub(1)..=(nearest + 2).min(last);
+        [0, last].into_iter().chain(around).all(|sideband| {
+            let omega = self.omega(sideband);
+            finite_product_is_representable(omega, coefficient.re)
+                && finite_product_is_representable(omega, coefficient.im)
+        })
+    }
+
     fn validate(&self, context: &str) -> Result<(), HbError> {
         let declared_span = self.num_sidebands.checked_sub(1).ok_or_else(|| {
             HbError::InvalidCircuit(format!("{context} operator has no sidebands"))
@@ -828,7 +850,9 @@ impl PeriodicConversionOperator<'_> {
                             "{context} periodic {kind} entry #{entry} ({row}, {column}) harmonic {harmonic} is non-finite"
                         )));
                     }
-                    if kind == "capacitance" {
+                    if kind == "capacitance"
+                        && !self.every_omega_times_is_representable(coefficient)
+                    {
                         for sideband_index in 0..self.num_sidebands {
                             let omega = self.omega(sideband_index);
                             if !finite_product_is_representable(omega, coefficient.re)
@@ -865,6 +889,13 @@ impl PeriodicConversionOperator<'_> {
     }
 
     fn visit_entries(&self, mut visitor: impl FnMut(usize, usize, Complex64)) {
+        self.visit_fixed_entries(&mut visitor);
+        self.visit_pumped_entries(visitor);
+    }
+
+    /// The entries of the elements that do not vary over the period, each on
+    /// one sideband's diagonal.
+    fn visit_fixed_entries(&self, mut visitor: impl FnMut(usize, usize, Complex64)) {
         let n = self.num_nodes;
         let s = self.num_sidebands;
         for k_idx in 0..s {
@@ -983,40 +1014,165 @@ impl PeriodicConversionOperator<'_> {
                     .expect("validated periodic distributed network remains representable");
             }
         }
+    }
 
-        for &(i, j, ref spectrum) in self.g_spectra {
-            for k_idx in 0..s {
-                for m_idx in 0..s {
-                    let d = k_idx as i32 - m_idx as i32;
-                    let Some(&coefficient) = spectrum.get(d.unsigned_abs() as usize) else {
-                        continue;
-                    };
-                    let coefficient = if d >= 0 {
-                        coefficient
-                    } else {
-                        coefficient.conj()
-                    };
-                    visitor(i * s + k_idx, j * s + m_idx, coefficient);
-                }
+    /// The entries of the pumped elements: every pair of sidebands of each.
+    fn visit_pumped_entries(&self, mut visitor: impl FnMut(usize, usize, Complex64)) {
+        for block in self.pumped_blocks() {
+            for k_idx in 0..self.num_sidebands {
+                self.visit_pumped_equation(block, k_idx, &mut visitor);
             }
         }
-        for &(i, j, ref spectrum) in self.c_spectra {
-            for k_idx in 0..s {
-                let jw = Complex64::new(0.0, self.omega(k_idx));
-                for m_idx in 0..s {
-                    let d = k_idx as i32 - m_idx as i32;
-                    let Some(&coefficient) = spectrum.get(d.unsigned_abs() as usize) else {
-                        continue;
-                    };
-                    let coefficient = if d >= 0 {
-                        coefficient
-                    } else {
-                        coefficient.conj()
-                    };
-                    visitor(i * s + k_idx, j * s + m_idx, jw * coefficient);
-                }
+    }
+
+    /// Every pumped element, and whether it is a charge's.
+    fn pumped_blocks(&self) -> impl Iterator<Item = (&PeriodicSpectrum, bool)> {
+        self.g_spectra
+            .iter()
+            .map(|entry| (entry, false))
+            .chain(self.c_spectra.iter().map(|entry| (entry, true)))
+    }
+
+    /// One pumped element's entries in its equation at one sideband.
+    fn visit_pumped_equation(
+        &self,
+        (&(i, j, ref spectrum), charge): (&PeriodicSpectrum, bool),
+        k_idx: usize,
+        mut visitor: impl FnMut(usize, usize, Complex64),
+    ) {
+        let s = self.num_sidebands;
+        let jw = Complex64::new(0.0, self.omega(k_idx));
+        for m_idx in 0..s {
+            let d = k_idx as i32 - m_idx as i32;
+            let Some(&coefficient) = spectrum.get(d.unsigned_abs() as usize) else {
+                continue;
+            };
+            let coefficient = if d >= 0 {
+                coefficient
+            } else {
+                coefficient.conj()
+            };
+            let coefficient = if charge {
+                jw * coefficient
+            } else {
+                coefficient
+            };
+            visitor(i * s + k_idx, j * s + m_idx, coefficient);
+        }
+    }
+
+    /// One entry for every pair of unknowns an element couples, which is all
+    /// that [`SidebandReach`] reads.
+    fn visit_couplings(&self, visitor: &mut dyn FnMut(usize, usize, Complex64)) {
+        let s = self.num_sidebands;
+        self.visit_fixed_entries(&mut *visitor);
+        for ((row, column, spectrum), _) in self.pumped_blocks() {
+            if let Some(&coefficient) = spectrum
+                .iter()
+                .take(s)
+                .find(|&&coefficient| coefficient != Complex64::ZERO)
+            {
+                visitor(row * s, column * s, coefficient);
             }
         }
+    }
+
+    /// The entries that do not vary over the period, one per pair of
+    /// unknowns: those that are affine in the frequency, and the others by
+    /// their value at every sideband.
+    fn diagonal_entries(&self) -> (Vec<AffineEntry>, Vec<SampledEntry>) {
+        let n = self.num_nodes;
+        let mut affine = BTreeMap::<(usize, usize), (Value, Value)>::new();
+        let mut add = |row: usize, column: usize, constant: Value, slope: Value| {
+            let sum = affine.entry((row, column)).or_default();
+            sum.0 += constant;
+            sum.1 += slope;
+        };
+        for &(i, j, g) in self.g_matrix {
+            if i < n && j < n {
+                add(i, j, g, 0.0);
+            }
+        }
+        for &(i, j, c) in self.c_matrix {
+            if i < n && j < n {
+                add(i, j, 0.0, c);
+            }
+        }
+        for (branch_index, branch) in self.mna_branches.iter().enumerate() {
+            let unknown = n + branch_index;
+            let (_, node_pos, node_neg) = branch.ordinal_and_terminals();
+            let reciprocal = !matches!(
+                branch,
+                ExactMnaBranch::ConstitutivePort { .. } | ExactMnaBranch::AuxiliaryState { .. }
+            );
+            for (node, sign) in [(node_pos, 1.0), (node_neg, -1.0)] {
+                if node > 0 {
+                    add(node - 1, unknown, sign, 0.0);
+                    if reciprocal {
+                        add(unknown, node - 1, sign, 0.0);
+                    }
+                }
+            }
+            match branch {
+                ExactMnaBranch::Inductor { inductance, .. } => {
+                    add(unknown, unknown, 0.0, -*inductance);
+                }
+                ExactMnaBranch::Resistor {
+                    small_signal_resistance,
+                    ..
+                } => add(unknown, unknown, -*small_signal_resistance, 0.0),
+                _ => {}
+            }
+        }
+        for &(row, column, value) in self.mna_static_entries {
+            add(row, column, value, 0.0);
+        }
+        for &(row, column, inductance) in self.mna_inductance_entries {
+            add(row, column, 0.0, -inductance);
+        }
+        let mut sampled = BTreeMap::<(usize, usize), Vec<Complex64>>::new();
+        for k_idx in 0..self.num_sidebands {
+            let omega = self.omega(k_idx);
+            let mut add = |row: usize, column: usize, value: Complex64| {
+                sampled
+                    .entry((row, column))
+                    .or_insert_with(|| vec![Complex64::ZERO; self.num_sidebands])[k_idx] += value;
+            };
+            for &(i, j, l) in self.l_matrix {
+                if i < n && j < n {
+                    let admittance = if omega == 0.0 {
+                        Complex64::new(inductor_dc_short_admittance(l), 0.0)
+                    } else {
+                        Complex64::new(0.0, -1.0 / (omega * l))
+                    };
+                    add(i, j, admittance);
+                }
+            }
+            for network in self.periodic_networks {
+                network
+                    .try_visit_direct_entries(omega, n + self.mna_branches.len(), &mut add)
+                    .expect("validated periodic distributed network remains representable");
+            }
+        }
+        (
+            affine
+                .into_iter()
+                .map(|((row, column), (constant, slope))| AffineEntry {
+                    row,
+                    column,
+                    constant,
+                    slope,
+                })
+                .collect(),
+            sampled
+                .into_iter()
+                .map(|((row, column), values)| SampledEntry {
+                    row,
+                    column,
+                    values,
+                })
+                .collect(),
+        )
     }
 
     fn apply_impl(&self, input: &[Complex64], transpose: bool) -> Vec<Complex64> {
@@ -2079,12 +2235,17 @@ impl HbSolver {
             c_spectra: &spectra.capacitance,
         };
         operator.validate("PAC")?;
-        let preconditioner = if try_krylov {
+        let restart = super::krylov::bounded_gmres_restart(self.config.gmres_restart, size);
+        let wide = try_krylov
+            .then(|| WideWindow::new(&operator, None, false, restart))
+            .flatten();
+        let pairwise = try_krylov && wide.is_none();
+        let preconditioner = if pairwise {
             Some(PeriodicPreconditioner::build(&operator, false)?)
         } else {
             None
         };
-        let reach = try_krylov
+        let reach = pairwise
             .then(|| SidebandReach::new(size, s, false, |visitor| operator.visit_entries(visitor)));
         let mut direct = None;
 
@@ -2154,8 +2315,12 @@ impl HbSolver {
                 )));
             }
 
-            let solution = if let Some(preconditioner) = &preconditioner {
-                let restart = super::krylov::bounded_gmres_restart(self.config.gmres_restart, size);
+            let solution = if let Some(wide) = &wide {
+                match wide.solve(&rhs, &crate::abort_signal::NoAbort)? {
+                    Some(solution) => solution,
+                    None => Self::solve_periodic_ac_directly(&operator, &rhs, &mut direct)?,
+                }
+            } else if let Some(preconditioner) = &preconditioner {
                 let outcome = super::krylov::gmres(
                     &|input| operator.apply(input),
                     preconditioner,
@@ -2297,11 +2462,17 @@ impl HbSolver {
         };
         operator.validate("PAC row")?;
         let mut entries = std::collections::BTreeMap::<usize, Complex64>::new();
-        operator.visit_entries(|entry_row, column, value| {
+        let mut add = |entry_row: usize, column: usize, value: Complex64| {
             if entry_row == row {
                 *entries.entry(column).or_default() += value;
             }
-        });
+        };
+        operator.visit_fixed_entries(&mut add);
+        for block in operator.pumped_blocks() {
+            if block.0.0 == row / s {
+                operator.visit_pumped_equation(block, row % s, &mut add);
+            }
+        }
         Ok(entries.into_iter().collect())
     }
 
@@ -2518,19 +2689,7 @@ impl HbSolver {
                     outcome.relative_residual,
                     error
                 );
-                let matrix = match direct {
-                    Some(matrix) => matrix,
-                    None => direct.insert(Self::assemble_complex_entry_system(
-                        size,
-                        false,
-                        |visitor| {
-                            operator.visit_entries(|row, column, value| {
-                                visitor(row, column, value);
-                            })
-                        },
-                    )?),
-                };
-                Self::solve_complex_entry_system(matrix, rhs)
+                Self::solve_periodic_ac_directly(operator, rhs, direct)
             }
             Err(error) => Err(HbError::InvalidCircuit(format!(
                 "PAC forward {size}x{size} iterative linear solve is uncertified after {} \
@@ -2538,6 +2697,45 @@ impl HbSolver {
                 outcome.iterations, outcome.relative_residual
             ))),
         }
+    }
+
+    /// Solve the system assembled sparse from the operator's entries, which
+    /// `direct` keeps, factored, for the next excitation.
+    fn solve_periodic_ac_directly(
+        operator: &PeriodicConversionOperator<'_>,
+        rhs: &[Complex64],
+        direct: &mut Option<crate::solver::ComplexMatrix>,
+    ) -> Result<Vec<Complex64>, HbError> {
+        let matrix = match direct {
+            Some(matrix) => matrix,
+            None => direct.insert(Self::assemble_complex_entry_system(
+                rhs.len(),
+                false,
+                |visitor| {
+                    operator.visit_entries(|row, column, value| {
+                        visitor(row, column, value);
+                    })
+                },
+            )?),
+        };
+        Self::solve_complex_entry_system(matrix, rhs)
+    }
+
+    /// [`Self::solve_periodic_ac_directly`] for the adjoint.
+    fn solve_periodic_adjoint_directly(
+        operator: &dyn NoiseAdjointOperator,
+        rhs: &[Complex64],
+        direct: &mut Option<crate::solver::ComplexMatrix>,
+    ) -> Result<Vec<Complex64>, HbError> {
+        let matrix = match direct {
+            Some(matrix) => matrix,
+            None => direct.insert(Self::assemble_complex_entry_system(
+                rhs.len(),
+                true,
+                |visitor| operator.visit_noise_entries(visitor),
+            )?),
+        };
+        Self::solve_complex_entry_system(matrix, rhs)
     }
 
     /// Accept a matrix-free periodic adjoint only after an independent
@@ -2599,15 +2797,7 @@ impl HbSolver {
                     outcome.relative_residual,
                     error
                 );
-                let matrix = match direct {
-                    Some(matrix) => matrix,
-                    None => direct.insert(Self::assemble_complex_entry_system(
-                        size,
-                        true,
-                        |visitor| operator.visit_noise_entries(visitor),
-                    )?),
-                };
-                Self::solve_complex_entry_system(matrix, rhs)
+                Self::solve_periodic_adjoint_directly(operator, rhs, direct)
             }
             Err(error) => Err(HbError::InvalidCircuit(format!(
                 "Periodic adjoint {size}x{size} iterative linear solve is uncertified after {} \

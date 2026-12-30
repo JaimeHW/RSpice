@@ -1,0 +1,202 @@
+//! The solve of a wide sideband window.
+//!
+//! GMRES takes the matrix's product through the period's time points and is
+//! steered by the time-averaged sideband blocks. Its answer is then refined
+//! against the residual summed over every pair of sidebands until each equation at
+//! each sideband holds.
+
+use super::neutral_phase::NeutralPhaseOperator;
+use super::product::ConversionProduct;
+use super::*;
+use crate::numerics::krylov::{GMRES_REL_TOL, GmresError, KrylovPreconditioner};
+use rspice_matrix::{ComplexTransposeBackwardErrorReport, SolverError};
+use std::cell::OnceCell;
+
+/// GMRES cycles of one solve.
+const CYCLES: usize = 6;
+/// Corrections of one candidate. Each must bring the worst equation ten times
+/// closer to its bound, so the count is reached only from far away.
+const CORRECTIONS: usize = 12;
+
+pub(super) struct WideWindow<'a, 's> {
+    operator: &'a PeriodicConversionOperator<'s>,
+    border: Option<&'a NeutralPhaseOperator<'a, 's>>,
+    transpose: bool,
+    product: ConversionProduct,
+    reach: SidebandReach,
+    blocks: OnceCell<PeriodicPreconditioner>,
+    restart: usize,
+}
+
+/// The preconditioner of a bordered system: the border's own equation is
+/// left as it is.
+struct Bordered<'a> {
+    base: &'a dyn KrylovPreconditioner,
+    size: usize,
+}
+
+impl KrylovPreconditioner for Bordered<'_> {
+    fn apply(&self, residual: &[Complex64]) -> Vec<Complex64> {
+        let mut result = self.base.apply(&residual[..self.size]);
+        result.extend_from_slice(&residual[self.size..]);
+        result
+    }
+}
+
+impl<'a, 's> WideWindow<'a, 's> {
+    /// `None` for a window narrow enough to be solved pair by pair.
+    pub(super) fn new(
+        operator: &'a PeriodicConversionOperator<'s>,
+        border: Option<&'a NeutralPhaseOperator<'a, 's>>,
+        transpose: bool,
+        restart: usize,
+    ) -> Option<Self> {
+        let product = ConversionProduct::new(operator)?;
+        let size = operator.dimension() + usize::from(border.is_some());
+        let reach = SidebandReach::new(size, operator.num_sidebands, transpose, |visitor| {
+            operator.visit_couplings(visitor);
+            if let Some(border) = border {
+                border.visit_border_entries(visitor);
+            }
+        });
+        Some(Self {
+            operator,
+            border,
+            transpose,
+            product,
+            reach,
+            blocks: OnceCell::new(),
+            restart,
+        })
+    }
+
+    /// The certified solution, or `None` when the blocks led to none and
+    /// the system has to be factored.
+    pub(super) fn solve(
+        &self,
+        rhs: &[Complex64],
+        abort: &dyn AbortSignal,
+    ) -> Result<Option<Vec<Complex64>>, HbError> {
+        self.converge(self.blocks()?, rhs, CYCLES, abort)
+    }
+
+    fn blocks(&self) -> Result<&PeriodicPreconditioner, HbError> {
+        if let Some(blocks) = self.blocks.get() {
+            return Ok(blocks);
+        }
+        let blocks = PeriodicPreconditioner::build(self.operator, self.transpose)?;
+        Ok(self.blocks.get_or_init(|| blocks))
+    }
+
+    fn apply(&self, input: &[Complex64]) -> Vec<Complex64> {
+        let size = self.operator.dimension();
+        let mut output = self.product.apply(&input[..size], self.transpose);
+        if let Some(border) = self.border {
+            output.push(Complex64::ZERO);
+            border.visit_border_entries(&mut |row, column, value| {
+                let (equation, unknown) = self.oriented(row, column);
+                output[equation] += value * input[unknown];
+            });
+        }
+        output
+    }
+
+    /// The backward error of `solution` in every equation.
+    fn judge(
+        &self,
+        solution: &[Complex64],
+        rhs: &[Complex64],
+    ) -> Result<ComplexTransposeBackwardErrorReport, SolverError> {
+        rspice_matrix::analyze_complex_transpose_solution_by_entry_visitor(
+            rhs.len(),
+            rhs.len(),
+            solution,
+            rhs,
+            |visitor| {
+                let mut visit = |row: usize, column: usize, value: Complex64| {
+                    let (equation, unknown) = self.oriented(row, column);
+                    visitor(unknown, equation, value);
+                };
+                self.operator.visit_entries(&mut visit);
+                if let Some(border) = self.border {
+                    border.visit_border_entries(&mut visit);
+                }
+            },
+        )
+    }
+
+    /// An entry's equation and unknown in the system being solved.
+    fn oriented(&self, row: usize, column: usize) -> (usize, usize) {
+        if self.transpose {
+            (column, row)
+        } else {
+            (row, column)
+        }
+    }
+
+    fn converge(
+        &self,
+        preconditioner: &dyn KrylovPreconditioner,
+        rhs: &[Complex64],
+        cycles: usize,
+        abort: &dyn AbortSignal,
+    ) -> Result<Option<Vec<Complex64>>, HbError> {
+        let bordered = Bordered {
+            base: preconditioner,
+            size: self.operator.dimension(),
+        };
+        let run = |rhs: &[Complex64], cycles: usize, tolerance: Value| {
+            crate::numerics::krylov::try_gmres_with_abort(
+                &mut |input| Ok::<_, std::convert::Infallible>(self.apply(input)),
+                &mut |input| Ok::<_, std::convert::Infallible>(bordered.apply(input)),
+                rhs,
+                self.restart,
+                cycles,
+                tolerance,
+                &|| abort.is_aborted(),
+            )
+        };
+        let mut candidate = match run(rhs, cycles, GMRES_REL_TOL) {
+            Ok(outcome) => outcome.solution,
+            Err(GmresError::Aborted) => return Err(HbError::Aborted),
+            Err(GmresError::Operator(never)) => match never {},
+            Err(GmresError::InvalidData(_)) => return Ok(None),
+        };
+        self.reach.zero_unreached(rhs, &mut candidate);
+        let mut last_ratio = Value::INFINITY;
+        for _ in 0..=CORRECTIONS {
+            if abort.is_aborted() {
+                return Err(HbError::Aborted);
+            }
+            let Ok(report) = self.judge(&candidate, rhs) else {
+                return Ok(None);
+            };
+            if report.is_accepted() {
+                return Ok(Some(candidate));
+            }
+            if report.acceptance_ratio() > 0.1 * last_ratio {
+                return Ok(None);
+            }
+            last_ratio = report.acceptance_ratio();
+            // As much of the residual's norm as its most demanding equation
+            // may keep, with a margin of four.
+            let norm = crate::numerics::krylov::complex_l2_norm(report.residual());
+            let tolerance = (0..rhs.len())
+                .filter(|&equation| report.residual()[equation] != Complex64::ZERO)
+                .map(|equation| 0.25 * report.allowed_residual(equation) / norm)
+                .fold(0.1, Value::min)
+                .max(GMRES_REL_TOL);
+            let correction = match run(report.residual(), cycles, tolerance) {
+                Ok(outcome) => outcome.solution,
+                Err(GmresError::Aborted) => return Err(HbError::Aborted),
+                Err(GmresError::Operator(never)) => match never {},
+                Err(GmresError::InvalidData(_)) => return Ok(None),
+            };
+            for (value, correction) in candidate.iter_mut().zip(correction) {
+                *value += correction;
+            }
+            self.reach.zero_unreached(rhs, &mut candidate);
+        }
+        Ok(None)
+    }
+}

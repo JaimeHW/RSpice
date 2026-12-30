@@ -266,7 +266,13 @@ impl HbSolver {
             HbError::InvalidCircuit("the periodic adjoints overflow this platform".into())
         })?;
         let mut adjoints = try_zeroed_complex_values(adjoint_len, "periodic adjoints")?;
-        let preconditioner = if try_krylov {
+        let restart =
+            super::super::krylov::bounded_gmres_restart(self.config.gmres_restart, solve_size);
+        let wide = try_krylov
+            .then(|| WideWindow::new(&operator, neutral.as_ref(), true, restart))
+            .flatten();
+        let pairwise = try_krylov && wide.is_none();
+        let preconditioner = if pairwise {
             Some(NoisePreconditioner {
                 base: PeriodicPreconditioner::build(&operator, true)?,
                 base_size: size,
@@ -280,7 +286,7 @@ impl HbSolver {
         } else {
             Some(adjoint_operator.noise_dense_transpose())
         };
-        let reach = try_krylov.then(|| {
+        let reach = pairwise.then(|| {
             SidebandReach::new(solve_size, s, true, |visitor| {
                 adjoint_operator.visit_noise_entries(visitor);
             })
@@ -308,11 +314,14 @@ impl HbSolver {
                     "a periodic adjoint right-hand side overflowed".into(),
                 ));
             }
-            let solution = if let Some(preconditioner) = &preconditioner {
-                let restart = super::super::krylov::bounded_gmres_restart(
-                    self.config.gmres_restart,
-                    solve_size,
-                );
+            let solution = if let Some(wide) = &wide {
+                match wide.solve(&rhs, abort)? {
+                    Some(solution) => solution,
+                    None => {
+                        Self::solve_periodic_adjoint_directly(adjoint_operator, &rhs, &mut direct)?
+                    }
+                }
+            } else if let Some(preconditioner) = &preconditioner {
                 let outcome = super::super::krylov::gmres(
                     &|input| adjoint_operator.apply_noise_transpose(input),
                     preconditioner,

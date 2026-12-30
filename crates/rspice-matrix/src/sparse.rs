@@ -9392,6 +9392,11 @@ impl ComplexTransposeBackwardErrorReport {
         self.accepted
     }
 
+    /// The largest residual `equation` is allowed.
+    pub fn allowed_residual(&self, equation: usize) -> Value {
+        self.denominator[equation] * backward_error_tolerance(self.row_nnz[equation])
+    }
+
     /// Power-of-two row scale that makes one unit of scaled residual
     /// comparable to the row's componentwise acceptance threshold.
     ///

@@ -207,6 +207,17 @@ impl<'a, 'stamps> NeutralPhaseOperator<'a, 'stamps> {
     }
 }
 
+impl NeutralPhaseOperator<'_, '_> {
+    /// The entries beside the conversion matrix's own.
+    pub(super) fn visit_border_entries(&self, visitor: &mut dyn FnMut(usize, usize, Complex64)) {
+        let border = self.phase_rate.len();
+        for (index, (&rate, &dual)) in self.phase_rate.iter().zip(&self.dual).enumerate() {
+            visitor(index, border, rate);
+            visitor(border, index, dual);
+        }
+    }
+}
+
 impl NoiseAdjointOperator for NeutralPhaseOperator<'_, '_> {
     fn dimension(&self) -> usize {
         self.phase_rate.len() + 1
@@ -214,11 +225,7 @@ impl NoiseAdjointOperator for NeutralPhaseOperator<'_, '_> {
 
     fn visit_noise_entries(&self, visitor: &mut dyn FnMut(usize, usize, Complex64)) {
         self.base.visit_entries(&mut *visitor);
-        let border = self.phase_rate.len();
-        for (index, (&rate, &dual)) in self.phase_rate.iter().zip(&self.dual).enumerate() {
-            visitor(index, border, rate);
-            visitor(border, index, dual);
-        }
+        self.visit_border_entries(visitor);
     }
 
     fn prepare_noise_rhs(
