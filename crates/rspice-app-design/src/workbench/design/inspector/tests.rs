@@ -14,7 +14,8 @@ use crate::schematic::view::scene::device_engine_name;
 use crate::state::Point;
 #[cfg(test)]
 use crate::state::{
-    Cell, Library, LibraryCellInstance, PortDirection, SchematicProbe, View, ViewType,
+    Cell, Library, LibraryCellInstance, NetLabel, PortDirection, SchematicProbe, View, ViewType,
+    Wire,
 };
 #[cfg(test)]
 use crate::workbench::design::test_host::DesignTestHost;
@@ -413,6 +414,47 @@ fn a_conductor_with_no_resolved_net_never_claims_one() {
     assert_eq!(subject(&state.model, &[]), DesignSubject::Multi);
 }
 
+/// The panel shows one part, so one part's pins are resolved, however many
+/// the sheet holds. A selected label and the check of its net's names trace
+/// the drawing once between them, and again only when it has changed.
+#[test]
+fn the_inspector_resolves_the_part_shown_and_traces_the_nets_once_a_change() {
+    let mut state = DesignTestHost::default();
+    let document = state.model.schematic.document_mut_for_test();
+    for (id, x) in [(1, 0), (2, 200)] {
+        let resistor = Component::new(id, ComponentType::Resistor, Point::new(x, 0));
+        document.components.push(resistor);
+    }
+    let (from, to) = (Point::new(0, 100), Point::new(80, 100));
+    document.wires.push(Wire::segment(3, from, to));
+    document.net_labels.push(NetLabel::new(4, from, "MID"));
+    state.sync_active_schematic_to_workspace();
+    let sheet = sheet_connectivity(&state.model, &[2]);
+    assert_eq!(sheet.terminals.keys().copied().collect::<Vec<_>>(), [2]);
+
+    let selection = &mut state.model.schematic.session.editor.selection;
+    selection.select_net_label(4);
+    let before = NET_TRACES.get();
+    let read = |model: &Model| {
+        let sheet = sheet_connectivity(model, &[]);
+        let named = subject(model, &sheet.nets);
+        assert_eq!(named, DesignSubject::Net("MID".to_owned()));
+        let net = sheet.nets.iter().find(|net| net.name == "MID");
+        super::inline_instance::net_name_collision_count(model, net.expect("the net"))
+    };
+    for _ in 0..3 {
+        read(&state.model);
+    }
+    assert_eq!(NET_TRACES.get() - before, 1);
+
+    let label = NetLabel::new(5, to, "OTHER");
+    let document = state.model.schematic.document_mut_for_test();
+    document.net_labels.push(label);
+    state.sync_active_schematic_to_workspace();
+    drawn_nets(&state.model);
+    assert_eq!(NET_TRACES.get() - before, 2, "a change is read once more");
+}
+
 #[test]
 fn isolated_instance_terminals_are_open_not_bound_to_synthetic_nodes() {
     let mut state = DesignTestHost::default();
@@ -423,7 +465,7 @@ fn isolated_instance_terminals_are_open_not_bound_to_synthetic_nodes() {
         .components
         .push(Component::new(42, ComponentType::Resistor, Point::origin()));
 
-    let sheet = sheet_connectivity(&state.model);
+    let sheet = sheet_connectivity(&state.model, &[42]);
     let terminals = sheet.terminals.get(&42).expect("resistor terminals");
 
     assert_eq!(terminals.len(), 2);
@@ -473,7 +515,9 @@ fn a_vector_terminal_shows_its_bus_once_and_a_rejected_join_stays_open() {
     document.components.extend([tx, narrow, rx]);
     document.buses.push(bus);
     state.sync_active_schematic_to_workspace();
-    let sheet = sheet_connectivity(&state.model);
+    let ids = state.model.schematic.document().components.iter();
+    let ids = ids.map(|component| component.id).collect::<Vec<_>>();
+    let sheet = sheet_connectivity(&state.model, &ids);
     assert!(!sheet.nets.is_empty(), "the fixture design resolves");
     assert_eq!(
         sheet.terminals[&1],
@@ -1265,13 +1309,15 @@ fn an_unresolved_configuration_has_no_connectivity_to_inspect() {
         ));
     state.sync_active_schematic_to_workspace();
     assert!(
-        !sheet_connectivity(&state.model).nets.is_empty(),
+        !sheet_connectivity(&state.model, &[]).nets.is_empty(),
         "the fixture sheet has connectivity while its configuration resolves"
     );
 
     unresolve_configuration(&mut state);
 
-    let sheet = sheet_connectivity(&state.model);
+    let ids = state.model.schematic.document().components.iter();
+    let ids = ids.map(|component| component.id).collect::<Vec<_>>();
+    let sheet = sheet_connectivity(&state.model, &ids);
     assert!(
         sheet.nets.is_empty() && sheet.terminals.is_empty(),
         "an unresolved configuration must not fall back to the editor buffer"
@@ -1348,7 +1394,7 @@ fn the_inspector_reads_the_projection_so_coincident_pages_stay_two_nets() {
         .assign_objects(catalog.revision(), second, [SECOND_WIRE])
         .expect("the second conductor belongs to the second page");
 
-    let sheet = sheet_connectivity(&state.model);
+    let sheet = sheet_connectivity(&state.model, &[]);
     assert!(!sheet.nets.is_empty(), "the fixture design resolves");
     assert_eq!(
         sheet.nets.len(),

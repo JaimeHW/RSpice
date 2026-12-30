@@ -1356,7 +1356,7 @@ pub(super) fn violation_targets_net(violation: &DrcViolation, net: &DesignNet) -
 pub(super) fn net_name_collision_count(model: &Model, net: &DesignNet) -> usize {
     // Which labels stand on this net is the one extraction's answer, so the
     // collision count describes the node the deck emits.
-    let connectivity = extract(&model.schematic, None);
+    let connectivity = drawn_nets(model);
     let wire_ids = net
         .wire_ids
         .iter()

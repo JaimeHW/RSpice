@@ -20,7 +20,9 @@ pub mod symbol;
 use component::*;
 use model_evidence::{ComponentModelEvidence, component_model_evidence};
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use egui::Ui;
 
@@ -50,8 +52,8 @@ use crate::workbench::framework::requests::{
 };
 use crate::workbench::slots::DesignState;
 use crate::workbench::state::{InlineEditField, WorkbenchSession, Workspace};
-use rspice_design::connectivity::extract_with_hierarchy as extract;
 use rspice_design::connectivity::summary::{DesignNet, NetClass};
+use rspice_design::connectivity::{ExtractedConnectivity, extract_with_hierarchy as extract};
 use rspice_design::drc::{DrcLocation, DrcViolation};
 use rspice_design::hierarchy::HierarchySource;
 
@@ -204,7 +206,7 @@ fn selected_net_name(model: &Model, nets: &[DesignNet]) -> Option<String> {
     // The one extraction says which net a drawn point is on, as the deck
     // emits it; traced once, and only when a label or a junction asks.
     let connectivity = (!selection.net_labels.is_empty() || !selection.junctions.is_empty())
-        .then(|| extract(&model.schematic, None));
+        .then(|| drawn_nets(model));
     // A selected label stands for the net its point joins, whatever its own
     // text: an OUT label on the ground net is on net 0, and a second label
     // on a net another name already leads is on that net. Only a label on
@@ -274,6 +276,37 @@ fn selected_net_name(model: &Model, nets: &[DesignNet]) -> Option<String> {
     resolved
 }
 
+thread_local! {
+    /// The nets of the drawing in front, by its content.
+    static DRAWN_NETS: RefCell<Option<(u64, Rc<ExtractedConnectivity>)>> =
+        const { RefCell::new(None) };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Times this thread traced a drawing's nets for the inspector.
+    pub(super) static NET_TRACES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The nets the open drawing's own conductors make, traced once for each
+/// state of it: a selected label, a junction and the check of a net's names
+/// read the same answer, on every frame until the drawing changes.
+pub(super) fn drawn_nets(model: &Model) -> Rc<ExtractedConnectivity> {
+    let stamp = model.schematic.editor_ref().design.content_stamp();
+    DRAWN_NETS.with_borrow_mut(|held| {
+        if let Some((standing, nets)) = held
+            && *standing == stamp
+        {
+            return Rc::clone(nets);
+        }
+        #[cfg(test)]
+        NET_TRACES.with(|traces| traces.set(traces.get() + 1));
+        let nets = Rc::new(extract(&model.schematic, None));
+        *held = Some((stamp, Rc::clone(&nets)));
+        nets
+    })
+}
+
 // =============================================================================
 // Entry point
 // =============================================================================
@@ -315,7 +348,7 @@ pub fn prepare(cx: &mut Cx<'_, DesignFeature>) {
             None => return,
         },
     };
-    let sheet = sheet_connectivity(cx.model);
+    let sheet = sheet_connectivity(cx.model, &[]);
     if subject(cx.model, &sheet.nets) == DesignSubject::Component(editing) {
         return;
     }
@@ -412,7 +445,11 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
         }
         return;
     }
-    let sheet = sheet_connectivity(cx.model);
+    let part = cx.state.inspector_holds_failed_edit.or_else(|| {
+        let editor = &cx.model.schematic.session.editor;
+        editor.selection.single_component()
+    });
+    let sheet = sheet_connectivity(cx.model, part.as_slice());
     let inspected = match cx.state.inspector_holds_failed_edit {
         Some(editing) => DesignSubject::Component(editing),
         None => subject(cx.model, &sheet.nets),
@@ -436,8 +473,8 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
 }
 
 /// Connectivity for the open sheet as the configured design resolves it: its
-/// nets, and every instance's declared terminals paired with the net each one
-/// binds.
+/// nets, and the declared terminals of the instances asked for, each paired
+/// with the net it binds.
 pub struct SheetConnectivity {
     pub nets: std::sync::Arc<Vec<DesignNet>>,
     /// Instance ID → declared terminals in symbol order, each with the net
@@ -445,8 +482,9 @@ pub struct SheetConnectivity {
     pub terminals: HashMap<u64, Vec<(String, Option<String>)>>,
 }
 
-/// Resolve the open sheet's connectivity from the design projection: none of
-/// it while the design does not resolve, which Problems says why.
+/// Resolve the open sheet's connectivity from the design projection, with the
+/// terminals of `parts` alone: none of it while the design does not resolve,
+/// which Problems says why.
 ///
 /// The projection is memoized on the content it derives from, so reading it
 /// per frame costs a digest rather than a hierarchy walk — and reading it is
@@ -454,16 +492,22 @@ pub struct SheetConnectivity {
 /// emits. A version-keyed cache here would be wrong anyway: net identity
 /// depends on instance values and port parameters, which do not advance the
 /// schematic topology version.
-pub fn sheet_connectivity(model: &Model) -> SheetConnectivity {
+pub fn sheet_connectivity(model: &Model, parts: &[u64]) -> SheetConnectivity {
     let Ok(projection) = model.design_projection_through_gesture() else {
         return SheetConnectivity {
             nets: std::sync::Arc::new(Vec::new()),
             terminals: HashMap::new(),
         };
     };
+    let nets = viewed_nets(model, &projection);
+    if parts.is_empty() {
+        return SheetConnectivity {
+            nets,
+            terminals: HashMap::new(),
+        };
+    }
     let hierarchy =
         HierarchySource::from_design_projection(model.library_manager.catalog(), &projection);
-    let nets = viewed_nets(model, &projection);
     let bus_pins = (!model.schematic.document().buses.is_empty()).then(|| {
         rspice_design::connectivity::summary::projection_bus_pins(
             model.library_manager.catalog(),
@@ -482,6 +526,9 @@ pub fn sheet_connectivity(model: &Model) -> SheetConnectivity {
             continue;
         }
         for terminal in &net.terminals {
+            if !parts.contains(&terminal.component_id) {
+                continue;
+            }
             bound.insert(
                 (terminal.component_id, terminal.pin.as_str()),
                 net.name.as_str(),
@@ -492,7 +539,7 @@ pub fn sheet_connectivity(model: &Model) -> SheetConnectivity {
     // Electrical nets list each bit separately. The component has one
     // terminal for the entire matched bus, even across sheet translations.
     if let Some(pins) = &bus_pins {
-        for pin in pins.iter() {
+        for pin in pins.iter().filter(|pin| parts.contains(&pin.component_id)) {
             bound.insert((pin.component_id, pin.pin.as_str()), pin.bus.as_str());
         }
     }
@@ -502,6 +549,7 @@ pub fn sheet_connectivity(model: &Model) -> SheetConnectivity {
         .document()
         .components
         .iter()
+        .filter(|component| parts.contains(&component.id))
         .map(|component| {
             let resolved = component
                 .library_cell

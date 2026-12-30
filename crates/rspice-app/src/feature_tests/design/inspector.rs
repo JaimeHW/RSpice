@@ -786,7 +786,7 @@ fn an_unbound_probe_states_its_missing_signal_as_a_problem() {
 #[test]
 fn the_component_title_states_the_occurrence_only_below_the_root() {
     let (mut app, id) = app_with_model_bound_instance();
-    let sheet = sheet_connectivity(&app.state.model);
+    let sheet = sheet_connectivity(&app.state.model, &[id]);
     let painted = painted_panel(|ui| component_panel(ui, &mut app.design_cx(), id, &sheet));
     let first = painted.lines().next().unwrap_or_default();
     assert!(

@@ -453,7 +453,7 @@ fn inspector_frame(
     id: u64,
     events: Vec<egui::Event>,
 ) -> egui::FullOutput {
-    let sheet = sheet_connectivity(&app.state.model);
+    let sheet = sheet_connectivity(&app.state.model, &[id]);
     ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
