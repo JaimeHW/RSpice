@@ -6,11 +6,11 @@ use std::ops::Range;
 
 use rspice_publication::check::{MAX_PAGE_BYTES, PageError};
 use rspice_publication::format::{Axis, Colour, Data, PictureLine};
-use rspice_publication::numbers;
+use rspice_publication::numbers::Curves;
 use rspice_results::plot_axis::XScale;
 use rspice_results::waveform::SharedWaveformValues;
 
-use super::Writer;
+use super::{Progress, Writer};
 use crate::BuildError;
 
 /// A curve that is drawn over `x`.
@@ -76,40 +76,63 @@ impl Sheaves {
     }
 
     pub fn write(&self, out: &mut Writer<'_>) -> Result<Vec<Data>, BuildError> {
-        self.sheaves
-            .iter()
-            .map(|sheaf| out.columns(&sheaf.x, &sheaf.columns))
-            .collect()
+        let sheaves = self.sheaves.iter();
+        out.curves(sheaves.map(|sheaf| (&sheaf.x, sheaf.columns.as_slice())))
     }
 }
 
 impl Writer<'_> {
     /// Writes columns that share an x.
     pub fn columns(&mut self, x: &Column, columns: &[Column]) -> Result<Data, BuildError> {
-        // A page that cannot fit is refused before its samples are read.
-        let bytes = (x.len() as u64) * 8 * (columns.len() as u64 + 1);
-        let size = self.packer.size() + bytes;
-        if size > MAX_PAGE_BYTES {
-            return Err(BuildError::Page(PageError::PageTooLarge { size }));
-        }
-        let mut failure = None;
-        let progress = &self.progress;
-        let mut read = |column: Option<usize>, range: Range<usize>| -> Result<Cow<'_, [f64]>, _> {
-            let values = column.map_or(x, |column| &columns[column]);
-            if progress.is_cancelled() {
-                failure = Some(BuildError::Cancelled);
-            } else {
-                progress.advance(range.len() as u64);
-                match values.read_range(range) {
-                    Ok(values) => return Ok(values),
-                    Err(error) => failure = Some(BuildError::Samples(error.to_string())),
-                }
-            }
-            Err(PageError::Unreadable(String::new()))
-        };
-        numbers::write_from(&mut self.packer, x.len(), columns.len(), &mut read)
-            .map_err(|error| failure.take().unwrap_or(BuildError::Page(error)))
+        let mut curves = Curves::new(&mut self.packer);
+        let data = add(&mut curves, &self.progress, x, columns)?;
+        curves.finish()?;
+        Ok(data)
     }
+
+    /// Writes the curves of one figure, each an x and the columns over it.
+    pub fn curves<'c>(
+        &mut self,
+        sheaves: impl Iterator<Item = (&'c Column, &'c [Column])>,
+    ) -> Result<Vec<Data>, BuildError> {
+        let mut curves = Curves::new(&mut self.packer);
+        let data = sheaves
+            .map(|(x, columns)| add(&mut curves, &self.progress, x, columns))
+            .collect::<Result<_, _>>()?;
+        curves.finish()?;
+        Ok(data)
+    }
+}
+
+fn add(
+    curves: &mut Curves<'_>,
+    progress: &Progress,
+    x: &Column,
+    columns: &[Column],
+) -> Result<Data, BuildError> {
+    // A page that cannot fit is refused before its samples are read.
+    let bytes = (x.len() as u64) * 8 * (columns.len() as u64 + 1);
+    let size = curves.size() + bytes;
+    if size > MAX_PAGE_BYTES {
+        return Err(BuildError::Page(PageError::PageTooLarge { size }));
+    }
+    let mut failure = None;
+    let read = |column: Option<usize>, range: Range<usize>| -> Result<Cow<'_, [f64]>, _> {
+        let values = column.map_or(x, |column| &columns[column]);
+        if progress.is_cancelled() {
+            failure = Some(BuildError::Cancelled);
+        } else {
+            progress.advance(range.len() as u64);
+            match values.read_range(range) {
+                Ok(values) => return Ok(values),
+                Err(error) => failure = Some(BuildError::Samples(error.to_string())),
+            }
+        }
+        Err(PageError::Unreadable(String::new()))
+    };
+    curves
+        .add(x.len(), columns.len(), read)
+        .map_err(|error| failure.take().unwrap_or(BuildError::Page(error)))
 }
 
 /// How many points across a small picture has.

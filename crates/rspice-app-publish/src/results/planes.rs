@@ -184,7 +184,7 @@ pub(super) fn loci(
     let smith = view.viewer == ResultViewer::Smith;
     let shown = view.session.plot_view(view.viewer, 0);
     let mut picture = Picture::default();
-    let (mut data, mut curves, mut marks) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut samples, mut curves, mut marks) = (Vec::new(), Vec::new(), Vec::new());
     for locus in loci {
         let column = |samples: &[f64]| Column::from(samples.to_vec());
         let (real, imaginary) = (column(&locus.real), column(&locus.imaginary));
@@ -192,7 +192,7 @@ pub(super) fn loci(
             continue;
         }
         picture.line(ink(locus.ink), &real, &imaginary, XScale::Linear);
-        data.push(out.columns(&column(&locus.frequencies), &[real, imaginary])?);
+        samples.push((column(&locus.frequencies), [real, imaginary]));
         curves.push(PlaneCurve {
             net: out.net_of(&locus.name),
             point: Some(axis("Frequency", "Hz", XScale::Log10, None)),
@@ -200,7 +200,7 @@ pub(super) fn loci(
                 &locus.name,
                 ink(locus.ink),
                 TraceStyle::Line,
-                (data.len() as u32 - 1, 0, 1),
+                (curves.len() as u32, 0, 1),
             )
         });
         marks.extend(locus.marked.iter().filter_map(|index| {
@@ -215,6 +215,7 @@ pub(super) fn loci(
     if curves.is_empty() {
         return Err(BuildError::nothing("No curve is shown."));
     }
+    let mut data = out.curves(samples.iter().map(|(x, columns)| (x, columns.as_slice())))?;
     let drawn: Vec<_> = (curves.iter())
         .map(|curve| (curve.name.clone(), curve.colour))
         .collect();
