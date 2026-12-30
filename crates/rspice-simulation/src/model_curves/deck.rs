@@ -32,7 +32,7 @@ pub(super) fn model_text(
         .filter(|library| !library.sources.is_empty())
         .ok_or_else(|| CurveRunError::Request("The model has no text to measure.".to_owned()))?;
     if model.libraries.len() == 1 && own.sources.len() == 1 && own.sections.is_empty() {
-        return Ok(without_end_cards(&own.sources[0].text));
+        return Ok(without_end_cards(own.sources[0].source.text()));
     }
     let mut read = Vec::new();
     for (index, library) in model.libraries.iter().enumerate() {
@@ -75,7 +75,7 @@ fn materialized(
         library
             .sources
             .iter()
-            .map(|file| (path(&file.name), file.text.clone())),
+            .map(|file| (path(&file.name), file.source.text().to_string())),
         library
             .includes
             .iter()

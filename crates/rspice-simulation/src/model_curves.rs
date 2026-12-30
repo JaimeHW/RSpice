@@ -16,6 +16,7 @@
 //! the model's text together with the fixture and the biases, which is what
 //! a cache of answers keys on.
 
+use rspice_model_library::SourceBytes;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
@@ -44,7 +45,7 @@ pub use job::{CurveJob, FitJob};
 
 /// The revision of the request and answer the browser worker exchanges.
 /// Bumped whenever either changes shape.
-pub const MODEL_CURVES_PROTOCOL_VERSION: u32 = 3;
+pub const MODEL_CURVES_PROTOCOL_VERSION: u32 = 4;
 
 /// Which way a device conducts: an n-type device, or its p-type mirror.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -189,7 +190,20 @@ pub enum CurveModelForm {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ModelSourceFile {
     pub name: String,
-    pub text: String,
+    /// What it holds: a file the project keeps is shared with the project,
+    /// not copied.
+    pub source: SourceBytes,
+}
+
+impl ModelSourceFile {
+    /// The file `name`, holding `text`.
+    #[must_use]
+    pub fn new(name: impl Into<String>, text: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            source: text.into().into_bytes().into(),
+        }
+    }
 }
 
 /// An include one of a library's files writes, and the file of the library
@@ -228,10 +242,7 @@ impl CurveLibrary {
     pub fn file(name: impl Into<String>, text: impl Into<String>) -> Self {
         let name = name.into();
         Self {
-            sources: vec![ModelSourceFile {
-                name: name.clone(),
-                text: text.into(),
-            }],
+            sources: vec![ModelSourceFile::new(name.clone(), text)],
             name,
             includes: Vec::new(),
             sections: Vec::new(),
@@ -295,8 +306,9 @@ impl CurveModel {
         self.libraries.get(self.own)
     }
 
-    /// The digest of everything the model's answer depends on: the text of
-    /// every library the deck reads and how the fixture instantiates it.
+    /// The digest of everything the model's answer depends on: every file
+    /// the deck reads, by its own digest, and how the fixture instantiates
+    /// the model.
     #[must_use]
     pub fn digest(&self) -> [u8; 32] {
         let mut hasher = Sha256::new();
@@ -312,7 +324,7 @@ impl CurveModel {
             field(&(library.sources.len() as u64).to_le_bytes());
             for file in &library.sources {
                 field(file.name.as_bytes());
-                field(file.text.as_bytes());
+                field(file.source.digest().as_bytes());
             }
             field(&(library.sections.len() as u64).to_le_bytes());
             for section in &library.sections {

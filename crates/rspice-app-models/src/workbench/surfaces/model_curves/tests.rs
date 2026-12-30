@@ -202,7 +202,7 @@ fn a_loaded_librarys_part_is_measured_from_the_librarys_own_text() {
     assert_eq!(diode.form, CurveModelForm::Card);
     let own = diode.own_library().expect("the diode's own library");
     assert_eq!(own.sources.len(), 1);
-    assert!(own.sources[0].text.contains("DVENDOR"));
+    assert!(own.sources[0].source.text().contains("DVENDOR"));
 
     // A power MOSFET's card states its channel as a flag.
     for (part, polarity) in [("MPOWER", Polarity::N), ("MPPOWER", Polarity::P)] {
@@ -367,7 +367,7 @@ fn text_being_edited_is_drawn_in_the_section_it_was_opened_from() {
         let model = drawn(section, first_line);
         let own = model.own_library().expect("its own library");
         assert_eq!(own.sections, [section]);
-        let text = &own.sources[0].text;
+        let text = own.sources[0].source.text();
         let corner = |name: &str| {
             let from = text.find(&format!(".lib {name}\n")).expect("the corner");
             &text[from..text.find(&format!(".endl {name}")).expect("its end")]
@@ -394,7 +394,10 @@ fn the_text_being_edited_names_the_device_its_curves_measure() {
     assert_eq!(model.name, "NEW");
     assert_eq!(model.device, CurveDevice::Bipolar(Polarity::P));
     let own = model.own_library().expect("its own library");
-    assert_eq!(own.sources[0].text, ".param b=20\n.model NEW PNP(BF={b})");
+    assert_eq!(
+        **own.sources[0].source.text(),
+        *".param b=20\n.model NEW PNP(BF={b})"
+    );
 
     // The file was read again and no longer holds the text it was opened
     // with: what is drawn is neither, and the page says so.

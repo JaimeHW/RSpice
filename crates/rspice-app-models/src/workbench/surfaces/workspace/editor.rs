@@ -886,12 +886,14 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalo
     // op-amp, gives its text and parameters the whole page.
     let part = TextPart {
         edited: drawn,
+        fitting: false,
         datasheet: &edit.points,
     };
     let problem = !read.problems.is_empty();
     let reads = RunReads::of(cx.model);
-    let bench = part.bench(&reads, &mut cx.state.model_curves);
-    let curves = problem || bench.is_some() || part.is_lost(&reads, &mut cx.state.model_curves);
+    let shown = &mut cx.state.model_curves;
+    let bench = part.bench(ui.ctx(), &reads, shown);
+    let curves = problem || bench.is_some() || part.is_lost(ui.ctx(), &reads, shown);
     let Some(edit) = cx.state.workspace.editing.as_mut() else {
         return;
     };
@@ -996,6 +998,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalo
         let make = |text: &str| {
             TextPart {
                 edited: EditedText { text, ..drawn },
+                fitting: true,
                 datasheet: &[],
             }
             .curve_model(&reads)
@@ -1005,10 +1008,8 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalo
     };
     // The curves, from the text as it stands, or as a fit under way last
     // left it.
-    let now = edit
-        .datasheet
-        .fit_shown()
-        .map_or_else(|| edit.text.to_string(), str::to_owned);
+    let fitted = edit.datasheet.fit_shown().map(str::to_owned);
+    let now = fitted.clone().unwrap_or_else(|| edit.text.to_string());
     if curves_width > 0.0 {
         let mut right_ui = ui.new_child(
             UiBuilder::new()
@@ -1029,12 +1030,13 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalo
                     text: &now,
                     ..drawn
                 },
+                fitting: fitted.is_some(),
                 datasheet: &edit.points,
             };
             let reads = RunReads::of(cx.model);
             let curves = &mut cx.state.model_curves;
             let pressed = part.show(&mut right_ui, &reads, curves, edit.datasheet.marked());
-            let shown = part.bench(&reads, curves);
+            let shown = part.bench(ui.ctx(), &reads, curves);
             // The tab reads the curves before they are drawn beside it.
             if edit.tab == EditTab::Datasheet
                 && shown.is_some_and(|shown| edit.datasheet.is_behind(&shown))

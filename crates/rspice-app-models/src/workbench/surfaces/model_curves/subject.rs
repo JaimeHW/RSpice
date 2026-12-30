@@ -389,10 +389,10 @@ fn sources_of(library: &ModelLibrary, part_id: &str) -> Result<Vec<ModelSourceFi
         return Ok(files);
     }
     if let Some(family) = rspice_core::library::GenericDeviceFamily::named(part_id) {
-        return Ok(vec![ModelSourceFile {
-            name: "generic.lib".to_owned(),
-            text: family.card_source(),
-        }]);
+        return Ok(vec![ModelSourceFile::new(
+            "generic.lib",
+            family.card_source(),
+        )]);
     }
     Err(NoBench::new(format!(
         "The text of {} is not held here, so its parts cannot be measured.",
@@ -413,7 +413,7 @@ fn library_files(library: &ModelLibrary) -> Option<Vec<ModelSourceFile>> {
         .iter()
         .map(|file| ModelSourceFile {
             name: name(&file.path),
-            text: file.text(),
+            source: file.bytes.clone(),
         })
         .collect::<Vec<_>>();
     if let Some(root) = library.root_path.as_deref().map(name)
@@ -535,7 +535,11 @@ pub fn curve_model_of_text(
     let own = match (held, stands) {
         (Some((library, mut sources)), Some(place)) => {
             let file = &mut sources[place.file];
-            file.text = spliced(&file.text, place.lines, edited.text);
+            let kept = file.source.text();
+            let stands = kept.lines().skip(place.lines.start).take(place.lines.len());
+            if !stands.eq(edited.text.lines()) {
+                file.source = spliced(kept, place.lines, edited.text).into_bytes().into();
+            }
             let run = reads.run_of(library);
             CurveLibrary {
                 name: library.name.clone(),
@@ -634,7 +638,7 @@ fn place_of(
     if let Some(site) = edited.site {
         let name = file_names(library)(&site.member.path);
         let file = files.iter().position(|file| file.name == name)?;
-        let lines = files[file].text.lines().collect::<Vec<_>>();
+        let lines = files[file].source.text().lines().collect::<Vec<_>>();
         // The place says where the text starts, or where its card does under
         // the comments above it.
         let start = [
@@ -651,7 +655,7 @@ fn place_of(
     }
     let mut found = None;
     for (file, held) in files.iter().enumerate() {
-        let lines = held.text.lines().collect::<Vec<_>>();
+        let lines = held.source.text().lines().collect::<Vec<_>>();
         for start in 0..lines.len() {
             if reads_at(&lines, start)
                 && found

@@ -100,6 +100,20 @@ type BenchOf = ([u8; 32], Fixture);
 /// part is edited.
 type PartBench = (u64, Fixture);
 
+/// How long the reader's typing rests, in seconds, before the curves are
+/// solved for what they typed: a solve begun at each key would be stopped
+/// at the next.
+const TYPING_PAUSE: f64 = 0.25;
+
+/// A part as the benches measure it, by the text it was read from and what
+/// stands beside that text: reading a part is done once, not every frame.
+#[derive(Debug, Clone)]
+struct ReadPart {
+    beside: u64,
+    text: u64,
+    subject: Result<CurveSubject, NoBench>,
+}
+
 /// What the Curves view keeps between frames.
 #[derive(Debug, Clone, Default)]
 pub struct ModelCurvesState {
@@ -126,17 +140,38 @@ pub struct ModelCurvesState {
     /// Each bench's defaults for a model, read off its card, shown in the
     /// strip before the first answer is in.
     defaults: HashMap<BenchOf, Option<Biases>>,
-    /// The part last shown, as the benches measure it, by the library text
-    /// and part it was built from: reading a library's text into a model is
-    /// done once, not every frame.
-    part: Option<(u64, Result<CurveSubject, NoBench>)>,
+    /// The part last shown, as its file or the text being edited writes it.
+    part: Option<ReadPart>,
+    /// The part as a fit under way last left it, drawn in place of the text
+    /// while the page still reads the text.
+    fitted: Option<ReadPart>,
+    /// The text the reader typed last, which `part` does not read yet, and
+    /// when they typed it.
+    typed: Option<(u64, f64)>,
 }
 
 impl ModelCurvesState {
-    /// Whether a request is solving now.
+    /// Whether a request is solving now, or will be once the reader's typing
+    /// rests.
     #[must_use]
     pub fn is_solving(&self) -> bool {
-        self.solving.is_some() || self.solving_original.is_some()
+        self.solving.is_some() || self.solving_original.is_some() || self.typed.is_some()
+    }
+
+    /// Whether the reader typed `text` so lately that they may still be
+    /// typing; a frame is asked for when they no longer can be.
+    fn is_typing(&mut self, ctx: &egui::Context, text: u64) -> bool {
+        let now = ctx.input(|input| input.time);
+        let since = match self.typed {
+            Some((typed, since)) if typed == text => since,
+            _ => now,
+        };
+        let left = since + TYPING_PAUSE - now;
+        self.typed = (left > 0.0).then_some((text, since));
+        if left > 0.0 {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
+        }
+        left > 0.0
     }
 
     /// Choose `fixture` for `subject`, at `biases` where they are given and
@@ -159,7 +194,7 @@ impl ModelCurvesState {
     /// were taken, letting go biases the reader set there.
     pub fn show_at_points(&mut self, fixture: Fixture) {
         self.fixture = Some(fixture);
-        if let Some((_, Ok(subject))) = &self.part {
+        if let Some(Ok(subject)) = self.part.as_ref().map(|part| &part.subject) {
             self.chosen.remove(&(subject.part, fixture));
         }
     }
@@ -288,8 +323,8 @@ impl crate::workbench::slots::ModelsState {
     /// that part has no curves.
     #[must_use]
     pub fn curve_model_shown(&self) -> Option<Result<CurveModel, String>> {
-        self.model_curves.part.as_ref().map(|(_, subject)| {
-            subject
+        self.model_curves.part.as_ref().map(|part| {
+            part.subject
                 .as_ref()
                 .map(|subject| (*subject.model).clone())
                 .map_err(|none| none.why.clone())
@@ -319,12 +354,18 @@ pub fn show_part_curves(
         reads.hash_into(&mut hasher);
         hasher.finish()
     };
-    if state.part.as_ref().is_none_or(|(held, _)| *held != key) {
+    // Text no reader types reads as it stands.
+    state.typed = None;
+    if (state.part.as_ref()).is_none_or(|held| (held.beside, held.text) != (key, 0)) {
         let subject = curve_model_of_part(reads, library, part_id, kind)
             .map(|model| CurveSubject::new(part, model).with_datasheet(datasheet));
-        state.part = Some((key, subject));
+        state.part = Some(ReadPart {
+            beside: key,
+            text: 0,
+            subject,
+        });
     }
-    let subject = state.part.as_ref().map(|(_, subject)| subject.clone());
+    let subject = state.part.as_ref().map(|held| held.subject.clone());
     show_subject(ui, subject, state, None);
 }
 
@@ -361,6 +402,9 @@ fn part_identity(library: Option<&ModelLibrary>, part_id: &str, kind: LibraryPar
 /// A part as the text being edited writes it, with what stands beside it.
 pub struct TextPart<'a> {
     pub edited: EditedText<'a>,
+    /// Whether the text is what a fit under way last tried, not what the
+    /// reader wrote.
+    pub fitting: bool,
     /// The points read off the part's datasheet.
     pub datasheet: &'a [DatasheetCurve],
 }
@@ -374,8 +418,13 @@ impl TextPart<'_> {
 
     /// Whether the part's curves are missing because its file no longer
     /// holds it as it was opened, which the curves' room then says.
-    pub fn is_lost(&self, reads: &RunReads<'_>, state: &mut ModelCurvesState) -> bool {
-        matches!(self.subject(reads, state), Some(Err(none)) if none.lost)
+    pub fn is_lost(
+        &self,
+        ctx: &egui::Context,
+        reads: &RunReads<'_>,
+        state: &mut ModelCurvesState,
+    ) -> bool {
+        matches!(self.subject(ctx, reads, state), Some(Err(none)) if none.lost)
     }
 
     /// Draw the part's curves in all of `ui`'s room, its text read in place
@@ -389,15 +438,20 @@ impl TextPart<'_> {
         state: &mut ModelCurvesState,
         marked: &[PointPlace],
     ) -> Option<PointPlace> {
-        let subject = self.subject(reads, state);
+        let subject = self.subject(ui.ctx(), reads, state);
         show_subject(ui, subject, state, Some(marked))
     }
 
     /// The bench the part's curves are shown on. None where no bench draws
     /// any: a subcircuit whose pins name no op-amp has none, so its editor
     /// gives the curves no room.
-    pub fn bench(&self, reads: &RunReads<'_>, state: &mut ModelCurvesState) -> Option<BenchShown> {
-        let subject = self.subject(reads, state)?.ok()?;
+    pub fn bench(
+        &self,
+        ctx: &egui::Context,
+        reads: &RunReads<'_>,
+        state: &mut ModelCurvesState,
+    ) -> Option<BenchShown> {
+        let subject = self.subject(ctx, reads, state)?.ok()?;
         let device = subject.model.device;
         let fixture = bench_shown(device, state.fixture);
         Some(BenchShown {
@@ -409,9 +463,11 @@ impl TextPart<'_> {
     }
 
     /// What the bench reads of the part, read again only when its text, its
-    /// points or what the test reads changed.
+    /// points or what the test reads changed, and after a key once the
+    /// typing rests.
     fn subject(
         &self,
+        ctx: &egui::Context,
         reads: &RunReads<'_>,
         state: &mut ModelCurvesState,
     ) -> Option<Result<CurveSubject, NoBench>> {
@@ -424,17 +480,42 @@ impl TextPart<'_> {
             text,
         } = self.edited;
         let part = part_identity(library, part_id, kind);
-        let key = {
+        let beside = {
             let mut hasher = DefaultHasher::new();
             part.hash(&mut hasher);
             site.hash(&mut hasher);
-            text.hash(&mut hasher);
             saved.hash(&mut hasher);
             self.datasheet.hash(&mut hasher);
             reads.hash_into(&mut hasher);
             hasher.finish()
         };
-        if state.part.as_ref().is_none_or(|(held, _)| *held != key) {
+        let written = {
+            let mut hasher = DefaultHasher::new();
+            text.hash(&mut hasher);
+            hasher.finish()
+        };
+        let slot = |state: &mut ModelCurvesState| {
+            if self.fitting {
+                state.fitted.take()
+            } else {
+                state.part.take()
+            }
+        };
+        let held = slot(state).filter(|held| held.beside == beside);
+        let stands = match &held {
+            Some(held) if held.text == written => {
+                if !self.fitting {
+                    state.typed = None;
+                }
+                true
+            }
+            Some(_) => !self.fitting && state.is_typing(ctx, written),
+            None => {
+                state.typed = None;
+                false
+            }
+        };
+        let read = if stands { held } else { None }.unwrap_or_else(|| {
             let read = |text: &str| {
                 subject::curve_model_of_text(
                     reads,
@@ -452,9 +533,19 @@ impl TextPart<'_> {
                     _ => subject,
                 }
             });
-            state.part = Some((key, subject));
-        }
-        state.part.as_ref().map(|(_, subject)| subject.clone())
+            ReadPart {
+                beside,
+                text: written,
+                subject,
+            }
+        });
+        let subject = read.subject.clone();
+        *(if self.fitting {
+            &mut state.fitted
+        } else {
+            &mut state.part
+        }) = Some(read);
+        Some(subject)
     }
 }
 

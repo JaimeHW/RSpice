@@ -939,14 +939,11 @@ fn a_model_read_from_a_section_of_its_file_is_the_same_card() {
         libraries: vec![CurveLibrary {
             name: "vendor".to_owned(),
             sources: vec![
-                ModelSourceFile {
-                    name: "vendor.lib".to_owned(),
-                    text: ".lib typical\n.include \"cards/typical.mod\"\n.endl typical\n.lib fast\n.model D1N4148 D(IS=10n N=1.9)\n.endl fast\n".to_owned(),
-                },
-                ModelSourceFile {
-                    name: "cards/typical.mod".to_owned(),
-                    text: format!("{DIODE}\n.end\n"),
-                },
+                ModelSourceFile::new(
+                    "vendor.lib",
+                    ".lib typical\n.include \"cards/typical.mod\"\n.endl typical\n.lib fast\n.model D1N4148 D(IS=10n N=1.9)\n.endl fast\n",
+                ),
+                ModelSourceFile::new("cards/typical.mod", format!("{DIODE}\n.end\n")),
             ],
             includes: Vec::new(),
             sections: vec!["typical".to_owned()],
@@ -972,12 +969,12 @@ fn kit_diode(switches: &str) -> CurveModel {
         libraries: vec![
             CurveLibrary {
                 name: "kit".to_owned(),
-                sources: vec![ModelSourceFile {
-                    name: "kit.lib".to_owned(),
-                    text: format!(
+                sources: vec![ModelSourceFile::new(
+                    "kit.lib",
+                    format!(
                         ".lib typical\n.lib 'kit.lib' diode_t\n.param dscale=1\n.endl typical\n.lib ss\n.lib 'kit.lib' diode_t\n.param dscale=0.5\n.endl ss\n.lib diode_t\n{card}\n.endl diode_t\n"
                     ),
-                }],
+                )],
                 includes: Vec::new(),
                 sections: vec!["typical".to_owned()],
                 project_owned: false,
@@ -1049,14 +1046,8 @@ fn an_include_reads_the_file_the_project_recorded_for_it() {
     kit.libraries[1] = CurveLibrary {
         name: "switches".to_owned(),
         sources: vec![
-            ModelSourceFile {
-                name: "switches.lib".to_owned(),
-                text: ".include 'parts/set.inc'\n".to_owned(),
-            },
-            ModelSourceFile {
-                name: "set.inc".to_owned(),
-                text: ".param is_kit=4.352n\n".to_owned(),
-            },
+            ModelSourceFile::new("switches.lib", ".include 'parts/set.inc'\n"),
+            ModelSourceFile::new("set.inc", ".param is_kit=4.352n\n"),
         ],
         includes: vec![ModelSourceInclude {
             file: "switches.lib".to_owned(),

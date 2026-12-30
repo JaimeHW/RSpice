@@ -157,8 +157,14 @@ pub fn text_at(text: &str, parameters: &[FitParameter], values: &[f64]) -> Strin
 pub fn model_at(model: &CurveModel, parameters: &[FitParameter], values: &[f64]) -> CurveModel {
     let mut model = model.clone();
     for library in &mut model.libraries {
-        for source in &mut library.sources {
-            source.text = text_at(&source.text, parameters, values);
+        for file in &mut library.sources {
+            let text = file.source.text();
+            if parameters
+                .iter()
+                .any(|parameter| text.contains(&parameter.marker))
+            {
+                file.source = text_at(text, parameters, values).into_bytes().into();
+            }
         }
     }
     model.instance_parameters = text_at(&model.instance_parameters, parameters, values);
