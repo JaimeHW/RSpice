@@ -369,7 +369,7 @@ fn show_empty(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
 /// frame a delete lands on.
 pub fn resolve(cx: &mut Cx<'_, DesignFeature>) -> Option<Stage> {
     use crate::workbench::app::actions::stimulus;
-    use crate::workbench::app::actions::workspace::{HistoryDirection, stimulus_step_available};
+    use crate::workbench::app::actions::workspace::{HistoryDirection, next_history_step};
 
     let name = cx.state.selected_stimulus_definition.clone()?;
     let selected = cx
@@ -397,10 +397,12 @@ pub fn resolve(cx: &mut Cx<'_, DesignFeature>) -> Option<Stage> {
     let variables =
         crate::workbench::app::actions::property_edit::stimulus_preview_variables(cx.model);
     let read_only = cx.model.safe_mode.project_read_only();
-    let can_undo =
-        !read_only && stimulus_step_available(cx.model, &cx.state.symbol, HistoryDirection::Undo);
-    let can_redo =
-        !read_only && stimulus_step_available(cx.model, &cx.state.symbol, HistoryDirection::Redo);
+    let can_step = |direction| {
+        let symbol = &cx.state.symbol;
+        !read_only && next_history_step(cx.model, symbol, cx.wb.workspace, direction).is_taken()
+    };
+    let can_undo = can_step(HistoryDirection::Undo);
+    let can_redo = can_step(HistoryDirection::Redo);
     let reading = {
         let held = cx
             .model

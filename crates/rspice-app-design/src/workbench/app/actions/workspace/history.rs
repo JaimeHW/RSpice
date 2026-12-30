@@ -14,7 +14,7 @@
 //! library is gone and a Verilog-A compile of a source no longer there, it
 //! raises as requests, answered as the command that took the step returns.
 
-use crate::state::{CellViewRef, Component, SheetId, UndoSequence, ViewType};
+use crate::state::{CellViewRef, Component, SheetId, ViewType};
 use crate::workbench::app::actions::stimulus;
 use crate::workbench::app_state::Model;
 use crate::workbench::app_state::design_history::{HistoryEffects, StagedProjectStep};
@@ -27,6 +27,10 @@ use rspice_app_runs::simulation::SimulationController;
 use rspice_app_runs::workbench::slots::runs::RunsState;
 use rspice_design::schematic::document::SchematicDocument;
 
+use super::next_step::{
+    NextStep, document_changed_sentence, document_sequence, next_history_step, project_sequence,
+    setup_sequence,
+};
 use super::symbol_document::{
     SymbolUiState, redo_active_symbol_document, take_joined_symbol_steps,
     undo_active_symbol_document,
@@ -255,6 +259,14 @@ impl HistoryDirection {
         }
     }
 
+    /// What the command did, as the notice of a step taken begins.
+    const fn taken(self) -> &'static str {
+        match self {
+            Self::Undo => "Undo took back",
+            Self::Redo => "Redo put back",
+        }
+    }
+
     /// The title of the notice a step that failed while it was being taken
     /// raises.
     const fn not_taken(self) -> &'static str {
@@ -350,26 +362,17 @@ pub fn take_history_step<H>(
     }
 }
 
-/// The step itself. In the Stimulus Library, the project history's step
-/// when it is a change to the stimuli and nothing else: a step there never
-/// changes a sheet that is not on screen. Elsewhere the netlist page's, where
-/// the shell hands that step; then the history holding the newer step, which
-/// in Design weighs the setup's steps, edited on its Setup tab, against the
-/// drawing's. With nothing to step the command is silent: the Edit menu
-/// already shows it disabled.
+/// The step itself: the netlist page's own, where the shell hands that step,
+/// and otherwise the one [`next_history_step`] answers. With nothing to step
+/// the command is silent: the Edit menu already shows it disabled. A step of
+/// the project or the setup taken where the page it edited may be off screen
+/// says what it took back.
 fn take_step<H>(
     host: &mut H,
     lend: fn(&mut H) -> HistoryStepParts<'_>,
     netlist: Option<NetlistHistoryStep<H>>,
     direction: HistoryDirection,
 ) {
-    {
-        let mut parts = lend(host);
-        if parts.wb.workspace == Workspace::Stimulus {
-            take_stimulus_step(&mut parts, direction);
-            return;
-        }
-    }
     if let Some(netlist) = netlist {
         match netlist(host, direction) {
             Ok(Some(_)) => return,
@@ -383,111 +386,70 @@ fn take_step<H>(
         }
     }
     let mut parts = lend(host);
-    // The Verify views' specification and acceptance edits are plan changes,
-    // steps of the setup's history as the Simulate pages' are.
-    if matches!(parts.wb.workspace, Workspace::Simulate | Workspace::Verify) {
-        if tolerance_step_comes_first(
-            parts.model,
-            parts.design.restore.symbol,
-            parts.wb.workspace,
-            direction,
-        ) {
-            if direction == HistoryDirection::Redo {
-                parts.model.retire_replaced_redo_steps();
-            }
-            take_project_history_step(&mut parts, direction);
-        } else {
-            take_setup_history_step(&mut parts, direction);
-        }
-        return;
-    }
-    if direction == HistoryDirection::Redo {
-        // A step committed in either history since an undo replaces what
-        // the other can redo, so only the steps no newer edit replaced are
-        // left to arbitrate.
-        parts.model.retire_replaced_redo_steps();
-    }
-    if take_joined_steps(&mut parts, direction) {
-        return;
-    }
-    if setup_step_comes_first(
+    let workspace = parts.wb.workspace;
+    let step = next_history_step(
         parts.model,
         parts.design.restore.symbol,
-        parts.wb.workspace,
+        workspace,
         direction,
-    ) {
-        take_setup_history_step(&mut parts, direction);
-        return;
+    );
+    if direction == HistoryDirection::Redo && step.is_taken() && step != NextStep::Setup {
+        // A step committed in either history since an undo replaces what
+        // the other can redo.
+        parts.model.retire_replaced_redo_steps();
     }
-    let document = document_sequence(parts.model, parts.design.restore.symbol, direction);
-    let project_first = project_step_is_newer(project_sequence(parts.model, direction), document);
-    if project_first && take_project_history_step(&mut parts, direction) {
-        return;
-    }
-    // An edit of the symbol in front carries the sheets with it as it goes.
-    if parts.model.workspace.content.active_view_type() != Some(ViewType::Symbol)
-        && let Some(refusal) = document.and_then(|sequence| {
-            let symbol = &*parts.design.restore.symbol;
-            half_a_step(parts.model, symbol, sequence, direction, false)
-        })
-    {
-        parts.wb.prompt_warning(refusal);
-        return;
-    }
-    if !take_document_history_step(&mut parts, direction) && !project_first {
-        take_project_history_step(&mut parts, direction);
-    }
-}
-
-/// The Monte Carlo table writes to the drawings. Expose exactly those
-/// project steps in Simulate, in sequence with the setup edits on the page.
-pub(crate) fn tolerance_step_comes_first(
-    model: &Model,
-    symbol: &SymbolUiState,
-    workspace: Workspace,
-    direction: HistoryDirection,
-) -> bool {
-    workspace == Workspace::Simulate
-        && model.next_project_step_is_tolerances(direction == HistoryDirection::Undo)
-        && project_step_comes_first(model, symbol, direction)
-        && !setup_step_comes_first(model, symbol, Workspace::Design, direction)
-}
-
-/// Whether Undo or Redo `direction` in the Stimulus Library has a step to
-/// take: the project history's next step is a change to the stimuli, it is
-/// the newest step that way across the project and the drawing in front, and
-/// it can be taken. One history orders the stimuli and the drawings, so a
-/// drawing step newer than the stimuli's leaves the library nothing to take
-/// rather than reaching past it. Nothing changes here.
-pub fn stimulus_step_available(
-    model: &Model,
-    symbol: &SymbolUiState,
-    direction: HistoryDirection,
-) -> bool {
-    let undo = direction == HistoryDirection::Undo;
-    // A paste that brought stimuli is taken where it was pasted.
-    let pasted_elsewhere = project_sequence(model, direction)
-        .is_some_and(|sequence| model.another_sheet_steps_with(sequence, undo));
-    model.next_project_step_is_stimulus_library(undo)
-        && !pasted_elsewhere
-        && project_step_comes_first(model, symbol, direction)
-        && if undo {
-            model.can_undo_project_design()
-        } else {
-            model.can_redo_project_design()
+    match step {
+        NextStep::None => {}
+        NextStep::Refused(refusal) => parts.wb.prompt_warning(refusal),
+        NextStep::Setup => {
+            let page = match direction {
+                HistoryDirection::Undo => parts.model.simulation_setup_undo_description(),
+                HistoryDirection::Redo => parts.model.simulation_setup_redo_description(),
+            }
+            .map(str::to_owned);
+            if take_setup_history_step(&mut parts, direction)
+                && workspace == Workspace::Design
+                && let Some(page) = page
+            {
+                let taken = direction.taken();
+                parts.wb.prompt(format!("{taken} the {page} edit."));
+            }
         }
+        NextStep::Project if workspace == Workspace::Stimulus => {
+            take_stimulus_step(&mut parts, direction);
+        }
+        NextStep::Project if workspace == Workspace::Simulate => {
+            take_project_history_step(&mut parts, direction);
+        }
+        NextStep::Project => take_project_step_and_say_so(&mut parts, direction),
+        NextStep::Document => {
+            take_document_history_step(&mut parts, direction);
+        }
+        NextStep::Joined => take_joined_steps(&mut parts, direction),
+    }
+}
+
+/// Take the project history's step `direction` and say what it took back,
+/// unless it brought another document or sheet forward, which says it too.
+fn take_project_step_and_say_so(parts: &mut HistoryStepParts<'_>, direction: HistoryDirection) {
+    parts.wb.prompt = None;
+    let step = parts
+        .model
+        .project_step_description(direction == HistoryDirection::Undo)
+        .map(str::to_owned);
+    if take_project_history_step(parts, direction)
+        && parts.wb.prompt.is_none()
+        && let Some(step) = step
+    {
+        let taken = direction.taken();
+        parts.wb.prompt(format!("{taken} \u{201c}{step}\u{201d}."));
+    }
 }
 
 /// Take the Stimulus Library's step `direction`, and select the stimulus it
 /// changed: the one it put back, renamed or edited. A step that took a
 /// stimulus away leaves the selection to fall to the first one left.
 fn take_stimulus_step(parts: &mut HistoryStepParts<'_>, direction: HistoryDirection) {
-    if direction == HistoryDirection::Redo {
-        parts.model.retire_replaced_redo_steps();
-    }
-    if !stimulus_step_available(parts.model, parts.design.restore.symbol, direction) {
-        return;
-    }
     let before = parts.model.workspace.content.stimulus_library.clone();
     if !take_project_history_step(parts, direction) {
         return;
@@ -510,92 +472,29 @@ fn take_stimulus_step(parts: &mut HistoryStepParts<'_>, direction: HistoryDirect
 /// the drawing, as the one step the reader made: a probe's saved output and
 /// its flag, or the stimuli a paste brought and the paste. They share a
 /// place in the global order ([`crate::state::one_undo_step`]), and they
-/// are taken back, or put back, together and keep sharing one. False when
-/// neither the setup's next step nor the project's is one gesture with the
-/// drawing's.
-fn take_joined_steps(parts: &mut HistoryStepParts<'_>, direction: HistoryDirection) -> bool {
-    let setup = |model: &Model| match direction {
-        HistoryDirection::Undo => model.simulation_setup_undo_sequence(),
-        HistoryDirection::Redo => model.simulation_setup_redo_sequence(),
+/// are taken back, or put back, together and keep sharing one.
+fn take_joined_steps(parts: &mut HistoryStepParts<'_>, direction: HistoryDirection) {
+    let setup = |model: &Model| setup_sequence(model, direction);
+    let drawing = |parts: &HistoryStepParts<'_>| {
+        document_sequence(parts.model, parts.design.restore.symbol, direction)
     };
-    let project = |model: &Model| match direction {
-        HistoryDirection::Undo => model.project_undo_sequence(),
-        HistoryDirection::Redo => model.live_project_redo_sequence(),
-    };
-    let drawing = |model: &Model| match direction {
-        HistoryDirection::Undo => model.schematic.history().undo_sequence(),
-        HistoryDirection::Redo => model.live_schematic_redo_sequence(),
-    };
-    let Some(gesture) = drawing(parts.model) else {
-        return false;
-    };
-    // Only Design weighs the setup's steps against the drawing's.
-    let in_design = parts.wb.workspace == Workspace::Design;
-    let with_setup = in_design && setup(parts.model) == Some(gesture);
-    let with_project = project(parts.model) == Some(gesture);
-    // A newer setup step is the one to take, on its own.
-    let setup_is_newer = in_design && setup(parts.model) > Some(gesture);
-    if !(with_setup || with_project)
-        || setup_is_newer
-        || parts.model.workspace.content.active_view_type() == Some(ViewType::Symbol)
-    {
-        return false;
+    let gesture = drawing(parts);
+    if gesture.is_none() {
+        return;
     }
-    if let Some(refusal) = half_a_step(
-        parts.model,
-        parts.design.restore.symbol,
-        gesture,
-        direction,
-        with_project,
-    ) {
-        parts.wb.prompt_warning(refusal);
-        return true;
-    }
+    let with_project = project_sequence(parts.model, direction) == gesture;
     crate::state::one_undo_step(|| {
-        while setup(parts.model) == Some(gesture) && take_setup_history_step(parts, direction) {}
+        while setup(parts.model) == gesture && take_setup_history_step(parts, direction) {}
         // The project's step brought what the drawing's places: Redo puts it
         // back first, and Undo takes it back once nothing placed uses it.
         if with_project && direction == HistoryDirection::Redo {
             take_project_history_step(parts, direction);
         }
-        while drawing(parts.model) == Some(gesture) && take_document_history_step(parts, direction)
-        {
-        }
+        while drawing(parts) == gesture && take_document_history_step(parts, direction) {}
         if with_project && direction == HistoryDirection::Undo {
             take_project_history_step(parts, direction);
         }
     });
-    true
-}
-
-/// Where the project history's next step `direction` sits in the global
-/// order.
-fn project_sequence(model: &Model, direction: HistoryDirection) -> Option<UndoSequence> {
-    match direction {
-        HistoryDirection::Undo => model.project_undo_sequence(),
-        HistoryDirection::Redo => model.project_redo_sequence(),
-    }
-}
-
-/// Where the active document's next step `direction` sits in the global
-/// order: the symbol editor's own history for a symbol, the schematic's for
-/// a schematic.
-fn document_sequence(
-    model: &Model,
-    symbol: &SymbolUiState,
-    direction: HistoryDirection,
-) -> Option<UndoSequence> {
-    if model.workspace.content.active_view_type() == Some(ViewType::Symbol) {
-        let key = model.workspace.content.active_key();
-        return match direction {
-            HistoryDirection::Undo => symbol.history.undo_sequence(&key),
-            HistoryDirection::Redo => symbol.history.redo_sequence(&key),
-        };
-    }
-    match direction {
-        HistoryDirection::Undo => model.schematic.history().undo_sequence(),
-        HistoryDirection::Redo => model.schematic.history().redo_sequence(),
-    }
 }
 
 /// Take the Simulate setup's step `direction`. Its pages' edits are a
@@ -625,7 +524,8 @@ fn take_setup_history_step(parts: &mut HistoryStepParts<'_>, direction: HistoryD
 }
 
 /// Take the project history's step `direction`, with what the same edit did
-/// on the drawings not in front; false when it holds none to take.
+/// on the drawings not in front, or say why it cannot be taken. Whether it
+/// was.
 fn take_project_history_step(
     parts: &mut HistoryStepParts<'_>,
     direction: HistoryDirection,
@@ -633,38 +533,30 @@ fn take_project_history_step(
     let Some(sequence) = project_sequence(parts.model, direction) else {
         return false;
     };
-    if let Some(refusal) = half_a_step(
-        parts.model,
-        parts.design.restore.symbol,
-        sequence,
-        direction,
-        true,
-    ) {
-        parts.wb.prompt_warning(refusal);
-        return true;
-    }
     let undo = direction == HistoryDirection::Undo;
-    if !parts.model.another_sheet_steps_with(sequence, undo) {
-        step_the_project(parts, direction);
-        return true;
+    if parts.model.another_sheet_in_step(sequence, undo).is_none() {
+        return step_the_project(parts, direction);
     }
     // The drawings go back before the cell they place and come again after
     // it. Whether the project's part can be taken is asked first, so nothing
     // is left half taken.
     if undo && !matches!(parts.model.stage_project_undo(), Ok(Some(_))) {
-        step_the_project(parts, direction);
-        return true;
+        return step_the_project(parts, direction);
     }
-    crate::state::one_undo_step(|| {
+    let taken = crate::state::one_undo_step(|| {
         if undo {
             parts.model.take_joined_sheet_steps(sequence, true);
-            step_the_project(parts, direction);
-        } else if step_the_project(parts, direction) {
-            parts.model.take_joined_sheet_steps(sequence, false);
+            step_the_project(parts, direction)
+        } else {
+            let taken = step_the_project(parts, direction);
+            if taken {
+                parts.model.take_joined_sheet_steps(sequence, false);
+            }
+            taken
         }
     });
     parts.model.sheets_in_step.clear();
-    true
+    taken
 }
 
 /// Take the project history's step `direction` alone, or say why it cannot
@@ -701,107 +593,6 @@ fn step_the_project(parts: &mut HistoryStepParts<'_>, direction: HistoryDirectio
         Err(error) => parts.model.report_failure(direction.not_taken(), error),
     }
     false
-}
-
-/// Why the step carrying `sequence` cannot be taken whole `direction`: a
-/// symbol or a drawing it also changed holds a newer step over its part,
-/// which is the one to take first. `with_project` says the project holds a
-/// part of it. A drawing whose own ports the step changed is followed by the
-/// sheets that place its cell whatever they hold, so only a symbol holds
-/// that one back.
-fn half_a_step(
-    model: &Model,
-    symbol: &SymbolUiState,
-    sequence: UndoSequence,
-    direction: HistoryDirection,
-    with_project: bool,
-) -> Option<String> {
-    let undo = direction == HistoryDirection::Undo;
-    let follows = with_project || model.schematic.history().next_step_follows_a_cell(undo);
-    let (key, step, drawn_as) = symbol
-        .history
-        .step_over(sequence, undo)
-        .map(|(key, step)| (key, step, "symbol"))
-        .or_else(|| {
-            let (key, step) = follows
-                .then(|| model.another_sheets_step_over(sequence, undo))
-                .flatten()?;
-            Some((key, step, "drawing"))
-        })?;
-    let cell = CellViewRef::from_key(key).map_or_else(|| key.to_owned(), |view| view.cell);
-    let first = match (step.is_empty(), undo) {
-        (true, true) => "undo its last edit".to_owned(),
-        (true, false) => "redo its next edit".to_owned(),
-        (false, true) => format!("undo \u{201c}{step}\u{201d}"),
-        (false, false) => format!("redo \u{201c}{step}\u{201d}"),
-    };
-    Some(match direction {
-        HistoryDirection::Undo => format!(
-            "This step also changed the {drawn_as} of {cell}, which was edited since. Open that \
-             {drawn_as} and {first} first."
-        ),
-        HistoryDirection::Redo => format!(
-            "This step also changes the {drawn_as} of {cell}, where a later step was undone too. \
-             Open that {drawn_as} and {first} first."
-        ),
-    })
-}
-
-/// Why Undo or Redo `direction` refuses where the step it would take is
-/// the project history's and something that step changed — a drawing, a
-/// library, a setting — no longer stands as the step left it: an edit made
-/// since, in another drawing or outside the history, changed it again.
-fn document_changed_sentence(direction: HistoryDirection) -> String {
-    match direction {
-        HistoryDirection::Undo => {
-            "Undo is unavailable because something the last project-wide edit changed has been \
-             changed since."
-        }
-        HistoryDirection::Redo => {
-            "Redo is unavailable because something the undone project-wide edit changed has been \
-             changed since it was undone."
-        }
-    }
-    .to_owned()
-}
-
-/// Why Undo or Redo `direction` in `workspace` would refuse: the step it
-/// would take is the project history's, and that step's document or
-/// references changed since it was recorded, so it stays and the command
-/// cannot reach past it; or a symbol or a drawing the step also changed was
-/// edited since. `None` wherever the command takes a step or has none to
-/// take, and where one gesture's steps are taken together. Nothing changes
-/// here: the Edit menu, the toolbar and the palette grey the command with
-/// it.
-pub fn history_step_refusal(
-    model: &Model,
-    symbol: &SymbolUiState,
-    workspace: Workspace,
-    direction: HistoryDirection,
-) -> Option<String> {
-    let steps_the_design = !matches!(
-        workspace,
-        Workspace::Simulate | Workspace::Verify | Workspace::Stimulus | Workspace::Results
-    );
-    if !steps_the_design || setup_step_comes_first(model, symbol, workspace, direction) {
-        return None;
-    }
-    let project = project_sequence(model, direction);
-    let document = document_sequence(model, symbol, direction);
-    let joined = project.is_some() && document == project;
-    let project_first = project_step_comes_first(model, symbol, direction);
-    if !joined
-        && project_first
-        && model.project_step_document_changed(direction == HistoryDirection::Undo)
-    {
-        return Some(document_changed_sentence(direction));
-    }
-    // An edit of the symbol in front carries the sheets with it as it goes.
-    if !project_first && model.workspace.content.active_view_type() == Some(ViewType::Symbol) {
-        return None;
-    }
-    let sequence = if project_first { project } else { document }?;
-    half_a_step(model, symbol, sequence, direction, joined || project_first)
 }
 
 /// Take the active document's step `direction`, the symbol editor's own or
@@ -887,82 +678,6 @@ fn says_what_stays(drawing: &SchematicDocument, kept: &[u64]) -> Option<String> 
     })
 }
 
-/// Which stack Undo and Redo act on.
-///
-/// The project history and the active document's history are one timeline as
-/// far as the operator is concerned, so the step that moved most recently
-/// wins — that is what the global sequence records. A document history with
-/// no step that way gives way to a project step, and nothing takes
-/// precedence over a document history when the project has no step at all.
-fn project_step_is_newer(project: Option<UndoSequence>, document: Option<UndoSequence>) -> bool {
-    match (project, document) {
-        (Some(project), Some(document)) => project > document,
-        (Some(_), None) => true,
-        (None, _) => false,
-    }
-}
-
-/// Whether Undo or Redo `direction` reaches for the project history's step
-/// before the active document's, as [`take_step`] arbitrates once the redo
-/// steps a newer edit replaced are retired. Nothing changes here: the Edit
-/// menu asks it to name the step the command will take.
-pub fn project_step_comes_first(
-    model: &Model,
-    symbol: &SymbolUiState,
-    direction: HistoryDirection,
-) -> bool {
-    let (project, document) = match direction {
-        HistoryDirection::Undo => (
-            model.project_undo_sequence(),
-            document_sequence(model, symbol, direction),
-        ),
-        HistoryDirection::Redo => (
-            model.live_project_redo_sequence(),
-            if model.workspace.content.active_view_type() == Some(ViewType::Symbol) {
-                document_sequence(model, symbol, direction)
-            } else {
-                model.live_schematic_redo_sequence()
-            },
-        ),
-    };
-    project_step_is_newer(project, document)
-}
-
-/// Whether Undo or Redo `direction` in `workspace` reaches for the setup's
-/// step before the drawing's. Design's Setup tab edits the setup, so there
-/// the newest step across the drawing and the setup is taken: Ctrl+Z right
-/// after a setup edit takes it back, and the next reaches the drawing step
-/// before it. The two are separate stores, so a step in one never retires
-/// what the other can redo: Redo takes the step undone last across both.
-/// Nothing changes here: the Edit menu asks it to name the step.
-pub fn setup_step_comes_first(
-    model: &Model,
-    symbol: &SymbolUiState,
-    workspace: Workspace,
-    direction: HistoryDirection,
-) -> bool {
-    if workspace != Workspace::Design {
-        return false;
-    }
-    let (setup, drawing) = match direction {
-        HistoryDirection::Undo => (
-            model.simulation_setup_undo_sequence(),
-            project_sequence(model, direction).max(document_sequence(model, symbol, direction)),
-        ),
-        HistoryDirection::Redo => (
-            model.simulation_setup_redo_sequence(),
-            model.live_project_redo_sequence().max(
-                if model.workspace.content.active_view_type() == Some(ViewType::Symbol) {
-                    document_sequence(model, symbol, direction)
-                } else {
-                    model.live_schematic_redo_sequence()
-                },
-            ),
-        ),
-    };
-    project_step_is_newer(setup, drawing)
-}
-
 /// Undo the newest project design step, if one can be taken; `None` when
 /// there is none to take.
 // Application half of a model operation; it becomes a request.
@@ -976,7 +691,8 @@ pub fn undo_project_design(
     let Some(staged) = model.stage_project_undo()? else {
         return Ok(None);
     };
-    take_project_step(design, model, wb, runs, selected_model, staged, "Undo").map(Some)
+    let undo = HistoryDirection::Undo;
+    take_project_step(design, model, wb, runs, selected_model, staged, undo).map(Some)
 }
 
 /// Redo the newest project design step undone, if one can be taken; `None`
@@ -992,7 +708,8 @@ pub fn redo_project_design(
     let Some(staged) = model.stage_project_redo()? else {
         return Ok(None);
     };
-    take_project_step(design, model, wb, runs, selected_model, staged, "Redo").map(Some)
+    let redo = HistoryDirection::Redo;
+    take_project_step(design, model, wb, runs, selected_model, staged, redo).map(Some)
 }
 
 /// Take the staged step: its document to the front, its record applied, the
@@ -1006,8 +723,14 @@ fn take_project_step(
     runs: &RunsState,
     selected_model: Option<&str>,
     staged: StagedProjectStep,
-    operation: &str,
+    direction: HistoryDirection,
 ) -> Result<String, String> {
+    let step = model.project_step_description(direction == HistoryDirection::Undo);
+    let operation = &format!(
+        "{} of \u{201c}{}\u{201d}",
+        direction.label(),
+        step.unwrap_or_default()
+    );
     if let Some(destination) = staged.destination().cloned() {
         activate_history_document(&mut *design.symbol, model, wb, &destination, operation);
     }

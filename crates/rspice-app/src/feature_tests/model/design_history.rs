@@ -369,11 +369,12 @@ fn undo_activates_the_document_its_compensation_names_and_says_so() {
     assert!(state.undo_project_design().expect("undo").is_some());
 
     assert_eq!(state.model.workspace.content.active_view, parent);
-    let announcement = format!("Undo switched to {}", parent.display_path());
+    let announcement = format!(
+        "Undo of \u{201c}create hierarchical cell\u{201d} switched to {} to restore it.",
+        parent.display_path()
+    );
     assert!(
-        state
-            .prompt_text()
-            .is_some_and(|text| text.contains(&announcement)),
+        state.prompt_text().is_some_and(|text| text == announcement),
         "an undo that moves the operator has to say where it went"
     );
 }

@@ -7,7 +7,7 @@ use crate::workbench::app_state::services_access::{
 use crate::workbench::session::project_transactions::go_on_leaving;
 use rspice_app_code::workbench::code::commands::CodeHandOff;
 use rspice_app_design::workbench::app::actions::workspace::{
-    HistoryStepParts, project_step_comes_first, setup_step_comes_first, take_history_step,
+    HistoryStepParts, NextStep, next_history_step, take_history_step,
 };
 use rspice_app_design::workbench::design::commands::DesignCommand;
 use rspice_app_models::workbench::models::ModelsFeature;
@@ -59,93 +59,60 @@ pub(crate) fn repeat_menu_label(app: &RSpiceApp) -> std::borrow::Cow<'static, st
 }
 
 /// The label a menu row shows for the routed `command` right now: Undo and
-/// Redo name the step they take where the setup's or the drawing's history
-/// names it, and every other row reads the label the command declares.
+/// Redo name the step they take where its history names it, and every other
+/// row reads the label the command declares.
 pub(crate) fn workbench_menu_label(
     command: WorkbenchCommand,
     app: &RSpiceApp,
 ) -> std::borrow::Cow<'static, str> {
     let label = command.declared_spec().label;
-    let named = match command {
+    let step = match command {
         WorkbenchCommand::Undo | WorkbenchCommand::Redo
             if app.workbench_command_enabled(command) =>
         {
-            let undo = command == WorkbenchCommand::Undo;
-            setup_step_name(app, undo)
-                .map(|page| format!("{label} {page} edit"))
-                .or_else(|| {
-                    drawing_step_name(app, undo)
-                        .map(|step| format!("{label} {}", lower_first_word(step)))
-                })
+            next_step_name(app, command == WorkbenchCommand::Undo)
         }
         _ => None,
     };
-    named.map_or(label.into(), Into::into)
+    step.map_or(label.into(), |step| format!("{label} {step}").into())
 }
 
-/// The name of the step Undo (`undo`) or Redo would take, where that step
-/// is the schematic or symbol editor's own: their histories name each step.
-/// The netlist page's and the project's histories do not, so a step either
-/// of them takes first leaves the row unnamed. A project step older than the
-/// drawing's does not: the command takes the drawing's step, and says so. A
-/// setup step taken first is [`setup_step_name`]'s to name.
-fn drawing_step_name(app: &RSpiceApp, undo: bool) -> Option<&str> {
-    let state = &app.state;
-    if page_step_comes_first(app, undo)
-        || project_step_comes_first(&state.model, &state.design.symbol, direction(undo))
-        || setup_step_comes_first(
-            &state.model,
-            &state.design.symbol,
-            state.workbench.workspace,
-            direction(undo),
-        )
-    {
+/// The name of the step Undo (`undo`) or Redo would take, to follow the
+/// command's own: a step of the drawing or the project as its history names
+/// it, a step of the setup by the page it edited. The netlist page's history
+/// names no step.
+fn next_step_name(app: &RSpiceApp, undo: bool) -> Option<String> {
+    if page_step_comes_first(app, undo) {
         return None;
     }
-    if active_symbol_editor(app) {
-        let key = state.model.workspace.content.active_key();
-        let history = &state.design.symbol.history;
-        return if undo {
-            history.undo_step(&key)
-        } else {
-            history.redo_step(&key)
-        };
-    }
-    if !active_schematic_editor(app) {
-        return None;
-    }
-    let history = state.model.schematic.history();
-    let step = if undo {
-        history.undo_description()
-    } else {
-        history.redo_description()
-    };
-    step.map(str::trim).filter(|step| !step.is_empty())
-}
-
-/// The setup page whose edit Undo (`undo`) or Redo would take back in
-/// Design, where the newest step across the drawing and the setup is taken
-/// and the setup's is the newer. Its history names each step by the page it
-/// edited.
-fn setup_step_name(app: &RSpiceApp, undo: bool) -> Option<&str> {
     let state = &app.state;
     let model = &state.model;
-    if page_step_comes_first(app, undo)
-        || !setup_step_comes_first(
-            model,
-            &state.design.symbol,
-            state.workbench.workspace,
-            direction(undo),
-        )
-    {
-        return None;
-    }
-    let page = if undo {
-        model.simulation_setup_undo_description()
-    } else {
-        model.simulation_setup_redo_description()
+    let symbol = &state.design.symbol;
+    let step = next_history_step(model, symbol, state.workbench.workspace, direction(undo));
+    let name = match step {
+        NextStep::None | NextStep::Refused(_) => None,
+        NextStep::Setup if undo => model.simulation_setup_undo_description(),
+        NextStep::Setup => model.simulation_setup_redo_description(),
+        NextStep::Project => model.project_step_description(undo),
+        NextStep::Document if active_symbol_editor(app) => {
+            let key = model.workspace.content.active_key();
+            if undo {
+                symbol.history.undo_step(&key)
+            } else {
+                symbol.history.redo_step(&key)
+            }
+        }
+        NextStep::Document | NextStep::Joined if undo => {
+            model.schematic.history().undo_description()
+        }
+        NextStep::Document | NextStep::Joined => model.schematic.history().redo_description(),
     };
-    page.map(str::trim).filter(|page| !page.is_empty())
+    let name = name.map(str::trim).filter(|name| !name.is_empty())?;
+    Some(if step == NextStep::Setup {
+        format!("{name} edit")
+    } else {
+        lower_first_word(name)
+    })
 }
 
 /// Whether Undo (`undo`) or Redo takes a step of the page in front ahead of

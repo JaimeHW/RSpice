@@ -21,12 +21,12 @@ pub(super) struct Standings {
 }
 
 /// Where one step stands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Standing {
     /// The project is as the step left it.
     pub(super) stands: bool,
-    /// It is, and nothing else refuses the step.
-    pub(super) available: bool,
+    /// It is, and this is what else refuses the step.
+    pub(super) refusal: Option<String>,
 }
 
 impl Standing {
@@ -38,8 +38,14 @@ impl Standing {
         };
         Self {
             stands,
-            available: stands && record.validate_mutation(model, operation).is_ok(),
+            refusal: stands
+                .then(|| record.validate_mutation(model, operation).err())
+                .flatten(),
         }
+    }
+
+    pub(super) const fn available(&self) -> bool {
+        self.stands && self.refusal.is_none()
     }
 }
 
@@ -115,14 +121,14 @@ impl Model {
                 "something \"{}\" reads changed without a new stamp",
                 record.body.description()
             );
-            return Some(*standing);
+            return Some(standing.clone());
         }
         #[cfg(any(test, feature = "test-support"))]
         rspice_simulation_contract::cost_probe::record(
             rspice_simulation_contract::cost_probe::Derivation::ProjectStepStanding,
         );
         let standing = Standing::of(self, record, undo);
-        *kept.borrow_mut() = Some((key, standing));
+        *kept.borrow_mut() = Some((key, standing.clone()));
         Some(standing)
     }
 }

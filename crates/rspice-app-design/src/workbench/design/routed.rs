@@ -31,14 +31,12 @@ use crate::state::ViewType;
 use crate::state::stimulus_library::definition::StimulusId;
 use crate::workbench::app::actions::pasting::{PasteInto, offer_copy, start_paste};
 use crate::workbench::app::actions::stimulus;
-use crate::workbench::app::actions::workspace::history::tolerance_step_comes_first;
 use crate::workbench::app::actions::workspace::symbol_in_place::{
     SymbolInPlaceExit, in_place_bounds, in_place_placement, in_place_session, in_place_session_mut,
     symbol_in_place_canvas_idle,
 };
 use crate::workbench::app::actions::workspace::{
-    HistoryDirection, HistoryStepParts, history_step_refusal, stimulus_step_available,
-    take_history_step,
+    HistoryDirection, HistoryStepParts, NextStep, next_history_step, take_history_step,
 };
 use crate::workbench::app::actions::{
     cancel_symbol_gesture, copy_selected_symbol_shape, delete_selected_symbol_item,
@@ -749,104 +747,43 @@ fn routing(reads: &Reads<'_, DesignFeature>) -> bool {
     in_schematic(reads) && (editor.wire_drawing.active || editor.bus_drawing.active)
 }
 
-/// Whether Undo would take a step: on a Simulate page or a Verify view, where
-/// the setup's own history holds one; while a route is being drawn, its last
-/// point; elsewhere never while the project is read-only or a schematic edit
-/// is under way; in the Stimulus Library where the newest step is a change
-/// to the stimuli; and otherwise where the project's history, the setup's in
-/// Design (whose Setup tab edits it), the symbol editor's or an editable
-/// schematic's holds one.
+/// Whether Undo would take a step: the last point of a route being drawn, or
+/// the step [`next_step`] answers.
 fn can_undo(reads: &Reads<'_, DesignFeature>) -> bool {
-    let model = reads.model;
-    if tolerance_step_comes_first(
-        model,
-        &reads.state.symbol,
-        reads.wb.workspace,
-        HistoryDirection::Undo,
-    ) {
-        !reads.state.schematic_edit_in_progress(model) && model.can_undo_project_design()
-    } else if steps_the_setup(reads.wb.workspace) {
-        model.can_undo_simulation_setup()
-    } else if routing(reads) {
-        true
-    } else if model.project_keeps_read_only(&model.workspace.content.active_view)
-        || reads.state.schematic_edit_in_progress(model)
-    {
-        false
-    } else if in_stimulus_library(reads) {
-        stimulus_step_available(model, &reads.state.symbol, HistoryDirection::Undo)
-    } else if history_refusal(reads, HistoryDirection::Undo).is_some() {
-        false
-    } else if model.can_undo_project_design()
-        || (reads.wb.workspace == Workspace::Design && model.can_undo_simulation_setup())
-    {
-        true
-    } else if symbol_editor(reads.wb.workspace, model) {
-        reads
-            .state
-            .symbol
-            .history
-            .can_undo(&model.workspace.content.active_key())
-    } else {
-        in_schematic(reads) && !model.drawing_in_front_read_only() && model.schematic.can_undo()
-    }
+    routing(reads) || next_step(reads, HistoryDirection::Undo).is_taken()
 }
 
-/// Whether Redo would take a step, as [`can_undo`] answers for Undo. A route
-/// being drawn holds the document still until it ends.
+/// Whether Redo would take a step, as [`can_undo`] answers for Undo.
 fn can_redo(reads: &Reads<'_, DesignFeature>) -> bool {
+    next_step(reads, HistoryDirection::Redo).is_taken()
+}
+
+/// The step Undo or Redo `direction` would take here. None while a route is
+/// being drawn or an edit of the schematic is under way, nor while the
+/// project is read-only, where only the setup's own pages keep theirs: the
+/// shell has its own sentences for those.
+fn next_step(reads: &Reads<'_, DesignFeature>, direction: HistoryDirection) -> NextStep {
     let model = reads.model;
-    if tolerance_step_comes_first(
-        model,
-        &reads.state.symbol,
-        reads.wb.workspace,
-        HistoryDirection::Redo,
-    ) {
-        !reads.state.schematic_edit_in_progress(model) && model.can_redo_project_design()
-    } else if steps_the_setup(reads.wb.workspace) {
-        model.can_redo_simulation_setup()
-    } else if routing(reads)
-        || model.project_keeps_read_only(&model.workspace.content.active_view)
-        || reads.state.schematic_edit_in_progress(model)
-    {
-        false
-    } else if in_stimulus_library(reads) {
-        stimulus_step_available(model, &reads.state.symbol, HistoryDirection::Redo)
-    } else if history_refusal(reads, HistoryDirection::Redo).is_some() {
-        false
-    } else if model.can_redo_project_design()
-        || (reads.wb.workspace == Workspace::Design && model.can_redo_simulation_setup())
-    {
-        true
-    } else if symbol_editor(reads.wb.workspace, model) {
-        reads
-            .state
-            .symbol
-            .history
-            .can_redo(&model.workspace.content.active_key())
-    } else {
-        in_schematic(reads)
-            && !model.drawing_in_front_read_only()
-            && model.can_redo_active_schematic()
+    if routing(reads) || reads.state.schematic_edit_in_progress(model) {
+        return NextStep::None;
+    }
+    let workspace = reads.wb.workspace;
+    match next_history_step(model, &reads.state.symbol, workspace, direction) {
+        NextStep::Setup if steps_the_setup(workspace) => NextStep::Setup,
+        _ if model.project_keeps_read_only(&model.workspace.content.active_view) => NextStep::None,
+        step => step,
     }
 }
 
-/// Why Undo or Redo `direction` refuses here: the project step it would
-/// take is held back because its document or references changed. A route
-/// being drawn, a read-only project and an edit in progress keep the
-/// shell's own sentences.
+/// Why Undo or Redo `direction` takes no step here although there is one.
 fn history_refusal(
     reads: &Reads<'_, DesignFeature>,
     direction: HistoryDirection,
 ) -> Option<String> {
-    let model = reads.model;
-    if routing(reads)
-        || model.project_keeps_read_only(&model.workspace.content.active_view)
-        || reads.state.schematic_edit_in_progress(model)
-    {
-        return None;
+    match next_step(reads, direction) {
+        NextStep::Refused(refusal) => Some(refusal),
+        _ => None,
     }
-    history_step_refusal(model, &reads.state.symbol, reads.wb.workspace, direction)
 }
 
 fn undo(cx: &mut Cx<'_, DesignFeature>) {

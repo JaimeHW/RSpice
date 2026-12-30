@@ -826,7 +826,7 @@ impl Model {
 
     pub fn can_undo_project_design(&self) -> bool {
         self.project_step_standing(true)
-            .is_some_and(|step| step.available)
+            .is_some_and(|step| step.available())
     }
 
     /// Whether the project history's next step that way (Undo when `undo`,
@@ -845,7 +845,22 @@ impl Model {
         !self.project_redo_is_replaced()
             && self
                 .project_step_standing(false)
-                .is_some_and(|step| step.available)
+                .is_some_and(|step| step.available())
+    }
+
+    /// Why the project history's next step that way cannot be taken although
+    /// its document is as it left it: the project or the drawing is
+    /// read-only, say.
+    pub fn project_step_refusal(&self, undo: bool) -> Option<String> {
+        self.project_step_standing(undo)?.refusal
+    }
+
+    /// What the project history's next step that way did, as the edit that
+    /// recorded it named it: "create configuration Sign-off".
+    pub fn project_step_description(&self, undo: bool) -> Option<&str> {
+        let history = &self.project_design_history;
+        let steps = if undo { &history.undo } else { &history.redo };
+        steps.last().map(|record| record.body.description())
     }
 
     /// Whether the active schematic has a step to redo that no newer step
@@ -886,16 +901,16 @@ impl Model {
             .filter(|_| !self.project_redo_is_replaced())
     }
 
-    /// Whether the next step that way of an open drawing other than the one
-    /// in front carries `sequence`.
-    pub fn another_sheet_steps_with(&self, sequence: UndoSequence, undo: bool) -> bool {
-        self.other_sheets().any(|(_, history)| {
+    /// The open drawing other than the one in front, by its key, whose next
+    /// step that way carries `sequence`.
+    pub fn another_sheet_in_step(&self, sequence: UndoSequence, undo: bool) -> Option<&str> {
+        self.other_sheets().find_map(|(key, history)| {
             let next = if undo {
                 history.undo_sequence()
             } else {
                 history.redo_sequence()
             };
-            next == Some(sequence)
+            (next == Some(sequence)).then_some(key)
         })
     }
 

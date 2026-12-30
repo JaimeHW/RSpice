@@ -56,6 +56,7 @@ mod starts;
 mod steps;
 mod subject_status;
 mod surface;
+mod undo_off_the_sheet;
 #[cfg(not(target_arch = "wasm32"))]
 mod unsaved_work;
 
