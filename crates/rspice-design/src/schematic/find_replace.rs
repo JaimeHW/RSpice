@@ -17,8 +17,10 @@
 //! the undo step.
 
 use super::component::{Component, instance_model_name};
+use super::component_type::ComponentType;
 use super::document::SchematicDocument;
 use super::net_label::NetLabel;
+use super::port::validate_pin_name;
 use super::select_same::PartCell;
 use crate::parameters::decode_parameter_value;
 use crate::properties::component::{get_primary_property_name, parameter_field};
@@ -107,6 +109,8 @@ impl FieldWord {
 pub enum FindField {
     InstanceName,
     NetLabel,
+    /// The name of one of the cell's pins, which its net has too.
+    Pin,
     Value,
     /// The value of the named instance parameter.
     Parameter(String),
@@ -125,6 +129,7 @@ impl FindField {
         match self {
             Self::InstanceName => "name".to_owned(),
             Self::NetLabel => "label".to_owned(),
+            Self::Pin => "pin".to_owned(),
             Self::Value => "value".to_owned(),
             Self::Parameter(name) => name.clone(),
             Self::Master => "cell or model".to_owned(),
@@ -308,7 +313,7 @@ pub fn find_in_document(
             push(FindField::InstanceName, &component.name);
         }
         if targets.values {
-            push(FindField::Value, &component.value);
+            push(value_field(component), &component.value);
             for (name, value) in parameters(&component.params) {
                 push(FindField::Parameter(name.to_owned()), &value);
             }
@@ -414,7 +419,7 @@ fn find_fields(
         .map(|component| match last {
             FieldWord::Value => found(
                 component.id,
-                FindField::Value,
+                value_field(component),
                 component.reader_name(),
                 &component.value,
             ),
@@ -426,6 +431,15 @@ fn find_fields(
             ),
         })
         .collect()
+}
+
+/// What the text a part keeps as its value is: a pin keeps its name there.
+fn value_field(component: &Component) -> FindField {
+    if component.kind == ComponentType::Port {
+        FindField::Pin
+    } else {
+        FindField::Value
+    }
 }
 
 /// What a part's cell is called: `library/cell` and the cell alone, or a
@@ -464,8 +478,9 @@ fn masters(component: &Component) -> Vec<String> {
 /// The changes a replacement makes to one drawing, every one proved legal.
 #[derive(Debug, Clone, Default)]
 pub struct Replacement {
-    /// The nets and the parts that take a new name.
+    /// The labels, the pins and the parts that take a new name.
     nets: Vec<FindMatch>,
+    pins: Vec<FindMatch>,
     instances: Vec<FindMatch>,
     /// Each part whose values change, as it stands and with them changed.
     parts: Vec<(Component, Component)>,
@@ -476,8 +491,8 @@ pub struct Replacement {
 impl Replacement {
     /// What `matches` makes of `document`, each new value typed into its
     /// part's field by `edit`; or why it cannot: a new name that is not a
-    /// legal designator or net name, two instances that would share a name,
-    /// or a value its field refuses. A match whose text has changed since it
+    /// legal designator, net name or pin name, two instances or two pins that
+    /// would share a name, or a value its field refuses. A match whose text has changed since it
     /// was found is left alone.
     pub fn prepare(
         document: &SchematicDocument,
@@ -492,6 +507,12 @@ impl Replacement {
                     NetLabel::validate_name(&found.after, document.document_policy.net_naming)
                         .map_err(|reason| format!("Net label {}: {reason}.", found.after))?;
                     prepared.nets.push(found.clone());
+                }
+                FindField::Pin => {
+                    validate_pin_name(&found.after, document.document_policy.net_naming).map_err(
+                        |reason| format!("Pin {} cannot be renamed: {reason}.", found.before),
+                    )?;
+                    prepared.pins.push(found.clone());
                 }
                 FindField::Master | FindField::Bus | FindField::Note => {
                     return Err(format!(
@@ -508,6 +529,7 @@ impl Replacement {
                 }
             }
         }
+        prepared.keep_pins_apart(document)?;
         let mut names: Vec<String> = Vec::with_capacity(document.components.len());
         for component in &document.components {
             let mut name = &component.name;
@@ -555,6 +577,35 @@ impl Replacement {
         }
     }
 
+    /// Refuse to give two pins one name. Two of one name, one on each of two
+    /// sheets, are one pin, and stay it.
+    fn keep_pins_apart(&self, document: &SchematicDocument) -> Result<(), String> {
+        if self.pins.is_empty() {
+            return Ok(());
+        }
+        let mut named: HashMap<String, &str> = HashMap::new();
+        for component in &document.components {
+            let Some(pin) = component.port_spec() else {
+                continue;
+            };
+            let renamed = self.pins.iter().find(|pin| pin.object_id == component.id);
+            let name = renamed.map_or(pin.name.as_str(), |pin| pin.after.trim());
+            let old = component.value.trim();
+            if (named.insert(name.to_ascii_lowercase(), old))
+                .is_some_and(|other| !other.eq_ignore_ascii_case(old))
+            {
+                return Err(format!("Two pins would both be named {name}."));
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether an instance or a net takes a new name, which what reads it
+    /// has to follow.
+    pub fn changes_names(&self) -> bool {
+        !(self.instances.is_empty() && self.nets.is_empty() && self.pins.is_empty())
+    }
+
     /// The instances that take a new name.
     pub fn renames(&self) -> &[FindMatch] {
         &self.instances
@@ -581,7 +632,7 @@ impl Replacement {
         (components, changed)
     }
 
-    /// Change the net names in `document`. Returns how many changed.
+    /// Change the net and pin names in `document`. Returns how many changed.
     pub fn rename_nets(&self, document: &mut SchematicDocument) -> usize {
         let mut changed = 0;
         for found in &self.nets {
@@ -589,6 +640,14 @@ impl Replacement {
                 .find(|label| label.id == found.object_id && label.name == found.before)
             {
                 label.name.clone_from(&found.after);
+                changed += 1;
+            }
+        }
+        for found in &self.pins {
+            if let Some(pin) = (document.components.iter_mut())
+                .find(|part| part.id == found.object_id && part.value == found.before)
+            {
+                found.after.trim().clone_into(&mut pin.value);
                 changed += 1;
             }
         }
@@ -606,7 +665,6 @@ fn parameters(params: &str) -> impl Iterator<Item = (&str, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::schematic::component_type::ComponentType;
     use rspice_design_model::Point;
 
     fn resistor(id: u64, name: &str, value: &str, params: &str) -> Component {
@@ -647,6 +705,48 @@ mod tests {
 
     fn query(find: &str, replace: &str, options: FindOptions) -> FindQuery {
         FindQuery::new(find, replace, options, FindTargets::default()).expect("query")
+    }
+
+    /// A pin's name is found as a pin, and replaced only by what the pin's
+    /// own form takes: a netlist reads a space in it as two pins, GND as the
+    /// ground, and the name of another pin joins the two.
+    #[test]
+    fn a_pin_is_renamed_as_a_pin_and_not_as_a_value() {
+        let pin = |id: u64, name: &str| {
+            let mut pin = Component::new(id, ComponentType::Port, Point::new(id as i32, 0));
+            pin.value = name.to_owned();
+            pin
+        };
+        let mut document = SchematicDocument {
+            components: vec![pin(1, "IN"), pin(2, "OUT"), pin(3, "IN")],
+            ..SchematicDocument::default()
+        };
+        let hits = |document: &SchematicDocument, find: &str, to: &str| {
+            find_in_document(document, &query(find, to, FindOptions::default()), |_| true)
+        };
+        for find in ["IN", "value:IN"] {
+            let found = hits(&document, find, "VIN");
+            let fields = found
+                .iter()
+                .map(|found| (found.object_id, found.field.clone()));
+            assert_eq!(
+                fields.collect::<Vec<_>>(),
+                [(1, FindField::Pin), (3, FindField::Pin)],
+                "{find}"
+            );
+        }
+        for (to, why) in [
+            ("GND", "ground"),
+            ("IN A", "space"),
+            ("OUT", "Two pins would both be named OUT."),
+        ] {
+            let refused = refusal(&document, &hits(&document, "IN", to)).expect(to);
+            assert!(refused.contains(why), "{to}: {refused}");
+        }
+        let renamed = hits(&document, "IN", "VIN");
+        assert_eq!(replace(&mut document, &renamed), Ok(2));
+        let names = document.components.iter().map(|pin| pin.value.as_str());
+        assert_eq!(names.collect::<Vec<_>>(), ["VIN", "OUT", "VIN"]);
     }
 
     #[test]

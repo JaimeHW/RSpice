@@ -518,7 +518,7 @@ fn field_name(
 fn icon(field: &FindField) -> WorkbenchIcon {
     match field {
         FindField::InstanceName => WorkbenchIcon::Component,
-        FindField::NetLabel => WorkbenchIcon::Label,
+        FindField::NetLabel | FindField::Pin => WorkbenchIcon::Label,
         FindField::Value | FindField::Parameter(_) => WorkbenchIcon::Sliders,
         FindField::Master => WorkbenchIcon::Models,
         FindField::Bus => WorkbenchIcon::Bus,

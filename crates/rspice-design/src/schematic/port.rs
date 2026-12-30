@@ -1,7 +1,12 @@
 //! Durable interface metadata encoded in component parameter text.
 
+use super::bus::{BusDeclaration, BusParseError};
 use super::component::Component;
 use super::component_type::ComponentType;
+use super::document::SchematicDocument;
+use super::document_policy::NetNamingPolicy;
+use super::ground_names::reserved_ground_name;
+use super::net_label::NetLabel;
 pub use rspice_design_model::port::{PinRole, PortDirection, PortSpec};
 use serde::{Deserialize, Serialize};
 
@@ -205,6 +210,137 @@ impl PortContract {
 fn parse_interface_order(raw: &str) -> Option<usize> {
     let value = raw.trim().parse::<f64>().ok()?;
     (value.is_finite() && value > 0.0 && value.fract() == 0.0).then_some(value as usize)
+}
+
+/// Why a drawing cannot take a pin.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PortPlacementError {
+    ReadOnly,
+    EmptyName,
+    NameTooLong,
+    InvalidName(&'static str),
+    /// The bus authority's own refusal of a range this name declares, carried
+    /// verbatim. A pin and a bus share one member space, so they share the
+    /// sentence that says a member is outside it.
+    DeclaredRange(BusParseError),
+    /// A name the engine reads as node `0`, or a global net. Neither can be a
+    /// pin of one cell.
+    ReservedGroundName {
+        name: String,
+        reason: &'static str,
+    },
+    DuplicateName(String),
+    InvalidContract(&'static str),
+    StaleTopology,
+    StaleOrder,
+}
+
+impl std::fmt::Display for PortPlacementError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ReadOnly => formatter.write_str("the active schematic is read-only"),
+            Self::EmptyName => formatter.write_str("enter a port name"),
+            Self::NameTooLong => formatter.write_str("port names are limited to 128 characters"),
+            Self::InvalidName(reason) => write!(formatter, "port name: {reason}"),
+            Self::DeclaredRange(error) => write!(formatter, "{error}"),
+            Self::ReservedGroundName { name, reason } => {
+                write!(formatter, "port name \u{201c}{name}\u{201d} is {reason}")
+            }
+            Self::DuplicateName(name) => {
+                write!(formatter, "an interface port named '{name}' already exists")
+            }
+            Self::InvalidContract(reason) => write!(formatter, "interface contract: {reason}"),
+            Self::StaleTopology => formatter.write_str(
+                "the schematic changed after this port contract was armed; reopen the dialog",
+            ),
+            Self::StaleOrder => formatter.write_str(
+                "the interface order changed after this port contract was armed; reopen the dialog",
+            ),
+        }
+    }
+}
+
+/// The one syntax rule for an interface pin's name.
+///
+/// A pin carries either one conductor or a declared vector, and the name says
+/// which: `DATA[7:0]` parses as a declaration through
+/// [`BusDeclaration::parse`] — the single authority for range syntax —
+/// and a name with no bus delimiters is one conductor. Nothing between the two
+/// is a pin. `DATA[3]` selects one member of a bus, and the bus is the pin
+/// rather than the bit; the deck does not carry that spelling either — a
+/// projected bit travels under its deck spelling, `DATA#3`.
+///
+/// Width is not bounded a second time here. Every conductor a pin declares
+/// becomes one formal of the `.SUBCKT` header and one node of every instance,
+/// so an unbounded range would be an unbounded deck — but the range is already
+/// held to [`MAX_BUS_MEMBER_INDEX`](super::bus::MAX_BUS_MEMBER_INDEX) by the declaration parser, and a pin
+/// declares the same member space a bus does: `DATA[4095:0]` is a legal bus and
+/// a legal pin, and `D[4096:0]` is neither. A range the parser refuses is
+/// reported in the parser's own words, so the author reads one sentence about
+/// the member space wherever the range was written.
+pub fn validate_port_name_syntax(
+    name: &str,
+    policy: NetNamingPolicy,
+) -> Result<(), PortPlacementError> {
+    if name.is_empty() {
+        return Err(PortPlacementError::EmptyName);
+    }
+    if name.chars().count() > 128 {
+        return Err(PortPlacementError::NameTooLong);
+    }
+    NetLabel::validate_name(name, policy).map_err(PortPlacementError::InvalidName)?;
+    if name.contains(['[', ']', '<', '>'])
+        && let Err(error) = BusDeclaration::parse(name)
+    {
+        return Err(match error {
+            BusParseError::IndexOutOfRange(_) => PortPlacementError::DeclaredRange(error),
+            _ => PortPlacementError::InvalidName(
+                "a pin carries one conductor or a declared range such as DATA[7:0]; \
+                 a single member such as DATA[3] is a bit of a bus, not a pin",
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// Whether a pin can be called `name`: its spelling, and that it is not a net
+/// every cell shares.
+pub fn validate_pin_name(name: &str, policy: NetNamingPolicy) -> Result<(), PortPlacementError> {
+    let name = name.trim();
+    validate_port_name_syntax(name, policy)?;
+    // A net label may name the ground net; a pin may not. The port list is
+    // the cell's contract, and a formal named `0` is illegal in every dialect
+    // while one named `GND` silently shorts to global ground under ngspice.
+    match reserved_ground_name(name) {
+        Some(reason) => Err(PortPlacementError::ReservedGroundName {
+            name: name.to_owned(),
+            reason,
+        }),
+        None => Ok(()),
+    }
+}
+
+impl SchematicDocument {
+    /// Whether the cell can have a pin called `name`, beside its pins other
+    /// than `renamed`, the one that takes the name.
+    pub fn validate_port_name(
+        &self,
+        name: &str,
+        renamed: Option<u64>,
+    ) -> Result<(), PortPlacementError> {
+        let name = name.trim();
+        validate_pin_name(name, self.document_policy.net_naming)?;
+        let taken = self.components.iter().any(|component| {
+            Some(component.id) != renamed
+                && component
+                    .port_spec()
+                    .is_some_and(|port| port.name.eq_ignore_ascii_case(name))
+        });
+        if taken {
+            return Err(PortPlacementError::DuplicateName(name.to_owned()));
+        }
+        Ok(())
+    }
 }
 
 impl Component {

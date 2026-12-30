@@ -15,7 +15,10 @@ use super::state::SchematicState;
 
 #[cfg(any(test, feature = "test-support"))]
 pub use rspice_design::schematic::port::PortDirectionType;
-pub use rspice_design::schematic::port::{PortContract, PortDiscipline, PortSignalType};
+use rspice_design::schematic::port::validate_port_name_syntax;
+pub use rspice_design::schematic::port::{
+    PortContract, PortDiscipline, PortPlacementError, PortSignalType,
+};
 
 /// `true` when an `interface_order=` entry expresses either a position or the
 /// explicit absence of one. Zero and empty both mean "follow document order".
@@ -28,53 +31,6 @@ fn interface_order_is_well_formed(raw: &str) -> bool {
 }
 
 pub use rspice_schematic_editor::session::port::{PendingPortPlacement, PendingPortSequence};
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PortPlacementError {
-    ReadOnly,
-    EmptyName,
-    NameTooLong,
-    InvalidName(&'static str),
-    /// The bus authority's own refusal of a range this name declares, carried
-    /// verbatim. A pin and a bus share one member space, so they share the
-    /// sentence that says a member is outside it.
-    DeclaredRange(super::BusParseError),
-    /// A name the engine reads as node `0`, or a global net. Neither can be a
-    /// pin of one cell.
-    ReservedGroundName {
-        name: String,
-        reason: &'static str,
-    },
-    DuplicateName(String),
-    InvalidContract(&'static str),
-    StaleTopology,
-    StaleOrder,
-}
-
-impl std::fmt::Display for PortPlacementError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::ReadOnly => formatter.write_str("the active schematic is read-only"),
-            Self::EmptyName => formatter.write_str("enter a port name"),
-            Self::NameTooLong => formatter.write_str("port names are limited to 128 characters"),
-            Self::InvalidName(reason) => write!(formatter, "port name: {reason}"),
-            Self::DeclaredRange(error) => write!(formatter, "{error}"),
-            Self::ReservedGroundName { name, reason } => {
-                write!(formatter, "port name \u{201c}{name}\u{201d} is {reason}")
-            }
-            Self::DuplicateName(name) => {
-                write!(formatter, "an interface port named '{name}' already exists")
-            }
-            Self::InvalidContract(reason) => write!(formatter, "interface contract: {reason}"),
-            Self::StaleTopology => formatter.write_str(
-                "the schematic changed after this port contract was armed; reopen the dialog",
-            ),
-            Self::StaleOrder => formatter.write_str(
-                "the interface order changed after this port contract was armed; reopen the dialog",
-            ),
-        }
-    }
-}
 
 impl SchematicState {
     /// The cell's interface: named ports in document order.
@@ -170,27 +126,9 @@ impl SchematicState {
         name: &str,
         excluded_component_id: Option<u64>,
     ) -> Result<(), PortPlacementError> {
-        let name = name.trim();
-        validate_port_name_syntax(name, self.design.document().document_policy.net_naming)?;
-        // A net LABEL may name the ground net; an interface port may not. The
-        // port list is the cell's contract, and a formal named `0` is illegal
-        // in every dialect while one named `GND` silently shorts to global
-        // ground under ngspice.
-        if let Some(reason) = super::ground_names::reserved_ground_name(name) {
-            return Err(PortPlacementError::ReservedGroundName {
-                name: name.to_owned(),
-                reason,
-            });
-        }
-        if self.design.document().components.iter().any(|component| {
-            Some(component.id) != excluded_component_id
-                && component
-                    .port_spec()
-                    .is_some_and(|port| port.name.eq_ignore_ascii_case(name))
-        }) {
-            return Err(PortPlacementError::DuplicateName(name.to_owned()));
-        }
-        Ok(())
+        self.design
+            .document()
+            .validate_port_name(name, excluded_component_id)
     }
 
     pub fn validate_pending_port(
@@ -437,49 +375,6 @@ fn port_contract_for_symbol_pin(pin: &crate::state::SymbolPin) -> PortContract {
             discipline.keyword()
         ),
     }
-}
-
-/// The one syntax rule for an interface pin's name.
-///
-/// A pin carries either one conductor or a declared vector, and the name says
-/// which: `DATA[7:0]` parses as a declaration through
-/// [`super::BusDeclaration::parse`] — the single authority for range syntax —
-/// and a name with no bus delimiters is one conductor. Nothing between the two
-/// is a pin. `DATA[3]` selects one member of a bus, and the bus is the pin
-/// rather than the bit; the deck does not carry that spelling either — a
-/// projected bit travels under its deck spelling, `DATA#3`.
-///
-/// Width is not bounded a second time here. Every conductor a pin declares
-/// becomes one formal of the `.SUBCKT` header and one node of every instance,
-/// so an unbounded range would be an unbounded deck — but the range is already
-/// held to [`super::MAX_BUS_MEMBER_INDEX`] by the declaration parser, and a pin
-/// declares the same member space a bus does: `DATA[4095:0]` is a legal bus and
-/// a legal pin, and `D[4096:0]` is neither. A range the parser refuses is
-/// reported in the parser's own words, so the author reads one sentence about
-/// the member space wherever the range was written.
-fn validate_port_name_syntax(
-    name: &str,
-    policy: super::NetNamingPolicy,
-) -> Result<(), PortPlacementError> {
-    if name.is_empty() {
-        return Err(PortPlacementError::EmptyName);
-    }
-    if name.chars().count() > 128 {
-        return Err(PortPlacementError::NameTooLong);
-    }
-    super::NetLabel::validate_name(name, policy).map_err(PortPlacementError::InvalidName)?;
-    if name.contains(['[', ']', '<', '>'])
-        && let Err(error) = super::BusDeclaration::parse(name)
-    {
-        return Err(match error {
-            super::BusParseError::IndexOutOfRange(_) => PortPlacementError::DeclaredRange(error),
-            _ => PortPlacementError::InvalidName(
-                "a pin carries one conductor or a declared range such as DATA[7:0]; \
-                 a single member such as DATA[3] is a bit of a bus, not a pin",
-            ),
-        });
-    }
-    Ok(())
 }
 
 /// The coherent direction/signal matrix.
