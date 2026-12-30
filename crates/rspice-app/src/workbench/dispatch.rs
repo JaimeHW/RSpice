@@ -73,11 +73,11 @@ use rspice_app_workbench::workbench::framework::feature::{Execute, held_back};
 use rspice_app_workbench::workbench::framework::host::{Host, InspectorScope};
 use rspice_app_workbench::workbench::framework::requests::{
     self, AddMeasurementToTest, AddToOutputs, ApplyPathVariables, ApplyWaveformDefaults,
-    ArmPartPlacement, CellHousekeeping, ClearSelectedModel, CloseForLiveMirror, CopyVerilogAModel,
-    EditCellParameters, EditModel, ExportDataset, FollowSchematicGrid, ImportVerilogAFiles,
-    LocateModelFile, MarkFailureSites, OpenInDesign, OpenInVerify, OpenPropertyEditor,
-    OpenPublishedPage, OpenRunSetup, OpenSharedProject, OpenStimulusDefinition, OpenTestAt,
-    OpenWebPage, PrintActiveView, ProjectFileAction, PromptAfterCommands, ReplaceModel,
+    ArmPartPlacement, CellHousekeeping, ClearSelectedModel, CloseForHostsProject,
+    CopyVerilogAModel, EditCellParameters, EditModel, ExportDataset, FollowSchematicGrid,
+    ImportVerilogAFiles, LocateModelFile, MarkFailureSites, OpenInDesign, OpenInVerify,
+    OpenPropertyEditor, OpenPublishedPage, OpenRunSetup, OpenSharedProject, OpenStimulusDefinition,
+    OpenTestAt, OpenWebPage, PrintActiveView, ProjectFileAction, PromptAfterCommands, ReplaceModel,
     RevealExecutedDeck, RevealModel, RevealUndefinedModel, RunPlanAnyway, SaveTraceAsStimulus,
     SetFamilyFilter, SheetRequest, ShowOnSchematic, ShowPlacedInstance, ShowProjectDeck,
     ShowSchematicAnnotations, ShowSweepOutput, ShowWaveforms, StateFile, VoidVerilogAEvidence,
@@ -808,7 +808,7 @@ impl RSpiceApp {
         requests::drain(
             self,
             |app| &mut app.state.workbench.outbox,
-            |app, CloseForLiveMirror| app.close_for_live_mirror(),
+            |app, CloseForHostsProject| app.close_for_hosts_project(),
         );
         requests::drain(
             self,

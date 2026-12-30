@@ -119,8 +119,8 @@ fn model_field_sizes() -> Vec<(&'static str, usize)> {
             size_of::<rspice_app_state::state::write_policy::LocalSafeModeState>(),
         ),
         (
-            "live_write_locks",
-            size_of::<rspice_app_state::state::write_policy::LiveWriteLocks>(),
+            "live",
+            size_of::<rspice_app_state::state::write_policy::LiveEditing>(),
         ),
     ]
 }

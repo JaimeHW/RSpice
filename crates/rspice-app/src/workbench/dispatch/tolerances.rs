@@ -149,12 +149,6 @@ fn writable(model: &Model, reference: &CellViewRef) -> Result<(), String> {
     if let Some(why) = model.drawing_edit_refusal(reference) {
         return Err(why);
     }
-    if let Some(holder) = model.live_write_locks.schematic_views.get(&reference.key()) {
-        return Err(format!(
-            "{} is being edited by {holder}.",
-            reference.display_path()
-        ));
-    }
     if let Some(view) = model
         .library_manager
         .get_library(&reference.library)

@@ -2,6 +2,7 @@
 //! references to these files and can never stand in for writing them.
 
 use super::*;
+use crate::workbench::RSpiceApp;
 use rspice_app_code::workbench::documents::deck_files;
 #[cfg(not(target_arch = "wasm32"))]
 use rspice_app_code::workbench::documents::deck_files::discard::DeckAnswer;

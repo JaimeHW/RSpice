@@ -217,13 +217,15 @@ pub(crate) fn analysis_currentness(
         // there. One stored before runs kept their setup is judged by the
         // test's edits since. Either way, outputs are read after a run, so
         // changes to them are left out.
-        let current = state
-            .model
-            .simulation
-            .retained
-            .kept_setups
-            .is_current(run.run_id)
-            .unwrap_or_else(|| plan.is_current_for(provenance.source_revision()));
+        // Of a result of the host of a live session, their app says it.
+        let judged = match state.model.live.hosts_results.get(&run.run_id) {
+            Some(of_the_host) => *of_the_host,
+            None => {
+                let kept = &state.model.simulation.retained.kept_setups;
+                kept.is_current(run.run_id)
+            }
+        };
+        let current = judged.unwrap_or_else(|| plan.is_current_for(provenance.source_revision()));
         if current {
             ResultCurrentness::Current
         } else {

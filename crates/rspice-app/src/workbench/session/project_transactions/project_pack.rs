@@ -90,7 +90,7 @@ impl AppState {
             Some(ProjectPackJob::Opening { job, .. }) => match job.take_outcome() {
                 Some(JobOutcome::Done(project)) => {
                     let kind = rspice_app_services::services::recent_files::RecentKind::Project;
-                    if crate::workbench::app::project_transactions::hold_for_configuration_edits(
+                    if crate::workbench::app::project_transactions::hold_before_leaving(
                         self,
                         ConfirmationAction::OpenRecent,
                         Some((project.clone(), kind)),

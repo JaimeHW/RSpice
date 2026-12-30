@@ -36,8 +36,8 @@ pub enum ProjectLoadOrigin<'a> {
     /// Unsaved work of a project with no file in its place, by its name.
     #[cfg(not(target_arch = "wasm32"))]
     Recovered(&'a str),
-    /// A live-session host's project snapshot; carries the host's display
-    /// name. Never touches recent files or persistence bindings.
+    /// The project of the host of a live session, by the host's name. It has
+    /// no file here and is no recent project.
     LiveSession(&'a str),
     /// The project of a published page, by the page's address.
     Shared(&'a str),
@@ -54,7 +54,7 @@ impl<'a> ProjectLoadOrigin<'a> {
             Self::PersistentPath(path) => path.display().to_string(),
             #[cfg(not(target_arch = "wasm32"))]
             Self::Recovered(name) => name.to_string(),
-            Self::LiveSession(host) => host.to_string(),
+            Self::LiveSession(host) => format!("live session of {host}"),
             Self::Shared(address) => address.to_string(),
             #[cfg(any(test, feature = "test-support", target_arch = "wasm32"))]
             Self::BrowserImport(name) | Self::BrowserCanonical(name) => name.to_string(),
@@ -79,8 +79,7 @@ impl<'a> ProjectLoadOrigin<'a> {
             Self::PersistentPath(_) => "Opened project",
             #[cfg(not(target_arch = "wasm32"))]
             Self::Recovered(_) => "Recovered project",
-            Self::LiveSession(_) => "Synchronized live session project",
-            Self::Shared(_) => "Opened project",
+            Self::LiveSession(_) | Self::Shared(_) => "Opened project",
             #[cfg(any(test, feature = "test-support", target_arch = "wasm32"))]
             Self::BrowserImport(_) => "Imported project",
             #[cfg(any(test, feature = "test-support", target_arch = "wasm32"))]
@@ -505,22 +504,6 @@ impl SaveRequestOutcome {
     }
 }
 
-/// A streamed mirror never acquires a canonical local binding implicitly.
-/// Policy may authorize an explicit independent copy through Save As; it
-/// never authorizes ordinary Save/Save All to retain or overwrite the mirror.
-pub fn live_mirror_save_block(model: &Model, project_copy: bool) -> Option<&'static str> {
-    let locks = &model.live_write_locks;
-    if !locks.mirror {
-        None
-    } else if !locks.mirror_save_copy_allowed {
-        Some("The live session's policy does not allow saving a copy of the host's project.")
-    } else if !project_copy {
-        Some("A live mirror cannot be saved in place. Use Save As to create an independent copy.")
-    } else {
-        None
-    }
-}
-
 /// What a project save reads and writes: the lifecycle's parts, the status
 /// bar it answers on, and the features' facts the design checks a save runs
 /// read, taken when the save starts. A save changes none of those facts.
@@ -554,17 +537,18 @@ impl LifecycleHost for SaveParts<'_> {
     }
 }
 
-/// Where a save writes on the desktop: refused for a live mirror, the open
-/// project's own file, or the file the reader picks.
+/// Where a save writes on the desktop: the open project's own file, or the
+/// file the reader picks. A guest in a live session does not save the host's
+/// project.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn native_save_destination(
     model: &mut Model,
     workbench: &mut WorkbenchSession,
     platform: &PlatformState,
 ) -> Result<(std::path::PathBuf, DestinationAuthority), SaveRequestOutcome> {
-    if let Some(message) = live_mirror_save_block(model, false) {
-        workbench.prompt_warning(message);
-        return Err(SaveRequestOutcome::Failed(message.to_owned()));
+    if let Some(message) = model.safe_mode.guest_save_refusal(false) {
+        workbench.prompt_warning(message.clone());
+        return Err(SaveRequestOutcome::Failed(message));
     }
     if let Some(path) =
         crate::workbench::lifecycle::project_lifecycle::canonical_native_path(platform)
@@ -697,12 +681,13 @@ pub fn saved_prompt(name_before: &str, name_after: &str) -> String {
     }
 }
 
-/// Save the project through the browser, refused for a live mirror.
+/// Save the project through the browser. A guest in a live session does not
+/// save the host's project.
 #[cfg(target_arch = "wasm32")]
 pub fn save_project_in_browser(parts: SaveParts<'_>) -> SaveRequestOutcome {
-    if let Some(message) = live_mirror_save_block(parts.lifecycle.model, false) {
-        parts.workbench.prompt_warning(message);
-        return SaveRequestOutcome::Failed(message.to_owned());
+    if let Some(message) = parts.lifecycle.model.safe_mode.guest_save_refusal(false) {
+        parts.workbench.prompt_warning(message.clone());
+        return SaveRequestOutcome::Failed(message);
     }
     start_browser_project_save(
         parts,
@@ -1598,15 +1583,6 @@ pub fn report_opened_project(
     if let Some(warning) = report.simulation_results_warning {
         model.report_warning("Some results did not open", warning);
     }
-}
-
-/// Outcome of applying a live-session host's project snapshot.
-pub enum LiveProjectApply {
-    Applied,
-    /// A local run or lifecycle transaction owns the project right now;
-    /// the caller re-applies once it clears.
-    RetryLater,
-    Rejected,
 }
 
 #[cfg(target_arch = "wasm32")]

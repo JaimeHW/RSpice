@@ -13,14 +13,14 @@ use std::path::Path;
 use crate::workbench::app::project_transactions::apply_loaded_project;
 use crate::workbench::app_state::AppState;
 use rspice_app_project::workbench::workflows::project_workflow::{
-    LiveProjectApply, NewProjectParams, ProjectLoadOrigin, SaveRequestOutcome,
-    live_mirror_save_block, project_save_dialog_default_name,
+    NewProjectParams, ProjectLoadOrigin, SaveRequestOutcome, project_save_dialog_default_name,
 };
 use rspice_app_services::io::{ProjectExecutionContext, ProjectSimulationResults, ProjectSnapshot};
 use rspice_app_services::workbench::lifecycle::project_lifecycle::{
     DestinationAuthority, ProjectCloseDestination, SaveScope,
 };
 use rspice_app_state::state::ActiveViewer;
+use rspice_app_state::state::write_policy::OpenedReadOnly;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod marker_history;
@@ -387,106 +387,40 @@ fn closing_a_project_as_an_edit_settles_checks_nothing() {
 }
 
 #[test]
-fn close_to_live_mirror_raises_the_one_shot_engine_entry_request() {
+fn closing_for_the_hosts_project_asks_for_it_once() {
     let mut state = AppState::default();
 
-    assert!(state.close_project_discard(ProjectCloseDestination::LiveMirror));
+    assert!(state.close_project_discard(ProjectCloseDestination::HostsProject));
     assert!(!state.platform.project_lifecycle.is_open());
     assert!(!state.project.project_launcher_open);
     assert_eq!(
         state.workbench.workspace,
         rspice_app_state::workbench::workspace::Workspace::Project
     );
-    use rspice_app_workbench::workbench::framework::requests::LiveMirrorEntry;
-    assert!(state.workbench.outbox.take::<LiveMirrorEntry>().is_some());
-    assert!(state.workbench.outbox.take::<LiveMirrorEntry>().is_none());
+    use rspice_app_workbench::workbench::framework::requests::OpenHostsProject;
+    assert!(state.workbench.outbox.take::<OpenHostsProject>().is_some());
+    assert!(state.workbench.outbox.take::<OpenHostsProject>().is_none());
 }
 
 #[test]
-fn live_project_snapshot_applies_wholesale_and_never_keeps_the_host_path() {
-    let mut host = AppState::default();
-    host.model
-        .workspace
-        .content
-        .project
-        .set_path(std::path::PathBuf::from("C:/host-only/design.rspiceproj"));
-    let snapshot = rspice_app_services::workbench::lifecycle::project_lifecycle::snapshot(&host)
-        .expect("host state snapshots");
-    let text = rspice_app_services::io::project_io::serialize_project_file(&snapshot)
-        .expect("snapshot serializes");
+fn a_guest_saves_nothing_but_the_copy_that_the_host_allows() {
+    for may_keep_copy in [true, false] {
+        let mut state = AppState::default();
+        state
+            .model
+            .set_opened_read_only(Some(OpenedReadOnly::LiveSession {
+                host: "Ada".to_owned(),
+                may_keep_copy,
+            }));
 
-    let mut guest = AppState::default();
-    assert!(matches!(
-        guest.apply_live_project_snapshot(text.as_bytes(), "Jaime"),
-        LiveProjectApply::Applied
-    ));
-    assert!(guest.platform.project_lifecycle.is_open());
-    assert_eq!(
-        guest.model.workspace.content.project.id(),
-        host.model.workspace.content.project.id()
-    );
-    // The host's on-disk location must never become a guest save target.
-    assert!(guest.model.workspace.content.project.path.is_none());
-    #[cfg(not(target_arch = "wasm32"))]
-    assert!(
-        rspice_app_services::workbench::lifecycle::project_lifecycle::canonical_native_path(
-            &guest.platform
-        )
-        .is_none()
-    );
-}
-
-#[test]
-fn live_project_snapshot_waits_out_a_local_run_and_rejects_garbage() {
-    let host = AppState::default();
-    let snapshot = rspice_app_services::workbench::lifecycle::project_lifecycle::snapshot(&host)
-        .expect("host state snapshots");
-    let text = rspice_app_services::io::project_io::serialize_project_file(&snapshot)
-        .expect("snapshot serializes");
-
-    let mut guest = AppState::default();
-    guest.model.simulation.execution.is_running = true;
-    assert!(matches!(
-        guest.apply_live_project_snapshot(text.as_bytes(), "Jaime"),
-        LiveProjectApply::RetryLater
-    ));
-
-    guest.model.simulation.execution.is_running = false;
-    assert!(matches!(
-        guest.apply_live_project_snapshot(b"not a project", "Jaime"),
-        LiveProjectApply::Rejected
-    ));
-}
-
-#[test]
-fn mirror_save_copy_policy_gates_every_project_persistence_path() {
-    let mut state = AppState::default();
-    state.model.live_write_locks.mirror = true;
-    state.model.live_write_locks.mirror_save_copy_allowed = false;
-
-    assert!(
-        !state
-            .save_project_scope(SaveScope::AllDocuments)
-            .request_started()
-    );
-    assert!(!state.save_project_as());
-    assert!(matches!(
-        state.save_project_scope(SaveScope::AllDocuments),
-        SaveRequestOutcome::Failed(_)
-    ));
-}
-
-#[test]
-fn save_copy_permission_never_turns_a_live_mirror_into_a_canonical_project() {
-    let mut state = AppState::default();
-    state.model.live_write_locks.mirror = true;
-    state.model.live_write_locks.mirror_save_copy_allowed = true;
-
-    assert_eq!(
-        live_mirror_save_block(&state.model, false),
-        Some("A live mirror cannot be saved in place. Use Save As to create an independent copy.")
-    );
-    assert_eq!(live_mirror_save_block(&state.model, true), None);
+        assert!(matches!(
+            state.save_project_scope(SaveScope::AllDocuments),
+            SaveRequestOutcome::Failed(_)
+        ));
+        assert!(!state.save_project_as());
+        let copy = state.model.safe_mode.guest_save_refusal(true);
+        assert_eq!(copy.is_none(), may_keep_copy);
+    }
 }
 
 fn project_named_with_results(path: &str) -> ProjectSnapshot {

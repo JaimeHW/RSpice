@@ -21,6 +21,9 @@ pub(crate) struct ShellState {
     /// up, so it goes through instead of asking again. Taken back when that
     /// close is called off; what it gave up goes once RSpice really closes.
     pub(crate) exit_answered: bool,
+    /// What the host of a live session asked for, which ends the session.
+    pub(crate) leaves_live_session:
+        Option<crate::workbench::app::project_transactions::LeavesLiveSession>,
     /// The exit was answered while a simulation ran: RSpice stops it and
     /// exits once it has ended and its results so far are kept.
     pub(crate) exit_once_run_stops: bool,

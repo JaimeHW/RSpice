@@ -53,7 +53,14 @@ impl ProjectFeature {
         if !cx.platform.project_lifecycle.is_open() {
             return false;
         }
-        let Some(reason) = cx.model.safe_mode.opened_read_only.as_ref() else {
+        // In a live session the line above each sheet says whose it is.
+        let Some(reason) = cx
+            .model
+            .safe_mode
+            .opened_read_only
+            .as_ref()
+            .filter(|_| !cx.model.safe_mode.hosts_project())
+        else {
             return false;
         };
         let sentence = reason.sentence();

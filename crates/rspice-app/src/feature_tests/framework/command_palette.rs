@@ -266,7 +266,7 @@ fn test_app() -> RSpiceApp {
         code: rspice_app_code::workbench::documents::source_editing::SourceHandles { project_id },
         cloud: rspice_app_cloud::workbench::live_session::CloudHandles {
             account: rspice_app_cloud::services::cloud_account::CloudAccountService::unconfigured(),
-            live_session: rspice_app_cloud::workbench::live_session::LiveSessionEngine::default(),
+            live: rspice_app_cloud::workbench::live_session::Live::default(),
             publishing: rspice_app_cloud::workbench::publish::Publishing::default(),
         },
         file_workflow_io: Box::new(rspice_app_services::io::NativeFileWorkflowIo),

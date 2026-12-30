@@ -3,7 +3,7 @@
 //! that were not applied.
 
 use crate::workbench::app::RSpiceApp;
-use crate::workbench::app::project_transactions::hold_for_configuration_edits;
+use crate::workbench::app::project_transactions::hold_before_leaving;
 use crate::workbench::examples::hierarchy_reference;
 use crate::workbench::session::project_transactions::go_on_leaving;
 use rspice_app_project::workbench::app::dialogs::project::configuration::delete_refusal;
@@ -259,14 +259,14 @@ fn dialog_frame(app: &mut RSpiceApp, ctx: &egui::Context, events: Vec<egui::Even
 fn leaving_the_project_asks_about_configuration_edits_first() {
     let (mut app, id) = reference_app();
     assert!(
-        !hold_for_configuration_edits(&mut app.state, ConfirmationAction::ProjectNew, None),
+        !hold_before_leaving(&mut app.state, ConfirmationAction::ProjectNew, None),
         "with nothing unapplied there is nothing to ask"
     );
     edit_views(&mut app, id, &["schematic", "spice"], &[]);
     let committed = app.state.model.workspace.content.configuration_sets.clone();
 
     // Cancel keeps the project and the edits.
-    assert!(hold_for_configuration_edits(
+    assert!(hold_before_leaving(
         &mut app.state,
         ConfirmationAction::ProjectNew,
         None
@@ -308,7 +308,7 @@ fn leaving_the_project_asks_about_configuration_edits_first() {
             &app.state
         )
     );
-    assert!(hold_for_configuration_edits(
+    assert!(hold_before_leaving(
         &mut app.state,
         ConfirmationAction::ProjectNew,
         None
@@ -338,7 +338,7 @@ fn applying_before_leaving_commits_the_edits_and_keeps_the_recent_project_asked_
     let (mut app, id) = reference_app();
     edit_views(&mut app, id, &["schematic", "spice"], &[]);
     let path = std::path::PathBuf::from("other.rspiceproj");
-    assert!(hold_for_configuration_edits(
+    assert!(hold_before_leaving(
         &mut app.state,
         ConfirmationAction::OpenRecent,
         Some((path.clone(), RecentKind::Project)),
@@ -376,7 +376,7 @@ fn a_refused_apply_before_leaving_stays_on_the_configuration_page() {
     edit_views(&mut app, id, &["schematic", "spice"], &[]);
     let committed = app.state.model.workspace.content.configuration_sets.clone();
     app.state.project.project_page = ProjectPage::Overview;
-    assert!(hold_for_configuration_edits(
+    assert!(hold_before_leaving(
         &mut app.state,
         ConfirmationAction::Exit,
         None

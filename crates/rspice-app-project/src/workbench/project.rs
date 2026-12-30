@@ -482,29 +482,27 @@ fn schematic_in_front(reads: &Reads<'_, ProjectFeature>) -> bool {
 
 /// Why a save to where the open project saves, its own file or the
 /// browser's, is refused before anything is written, or `None` when it is
-/// not: a live session's mirror is never saved in place, and a project open
-/// read-only is not written.
+/// not: a guest in a live session does not save the host's project, and a
+/// project open read-only is not written.
 fn in_place_save_refusal(model: &Model) -> Option<Cow<'static, str>> {
-    crate::workbench::workflows::project_workflow::live_mirror_save_block(model, false)
-        .map(Cow::Borrowed)
-        .or_else(|| model.safe_mode.read_only_summary().map(Cow::Owned))
+    (model.safe_mode.guest_save_refusal(false))
+        .or_else(|| model.safe_mode.read_only_summary())
+        .map(Cow::Owned)
 }
 
 /// Why a save to a file the reader picks is refused before the picker
-/// opens, or `None` when it is not: a mirror whose session allows no copy,
-/// or safe mode, which writes nothing. A project another window holds is
-/// kept by saving it somewhere else.
-fn copy_save_refusal(model: &Model) -> Option<Cow<'static, str>> {
-    crate::workbench::workflows::project_workflow::live_mirror_save_block(model, true)
-        .map(Cow::Borrowed)
+/// opens, or `None` when it is not: what a guest in a live session may not
+/// save, as the project itself or as a `copy` of it, or safe mode, which
+/// writes nothing. A project another window holds is kept by saving it
+/// somewhere else.
+fn picked_save_refusal(model: &Model, copy: bool) -> Option<Cow<'static, str>> {
+    (model.safe_mode.guest_save_refusal(copy))
         .or_else(|| {
-            model
-                .safe_mode
-                .safe_mode_read_only()
+            (model.safe_mode.safe_mode_read_only())
                 .then(|| model.safe_mode.read_only_summary())
                 .flatten()
-                .map(Cow::Owned)
         })
+        .map(Cow::Owned)
 }
 
 /// A command greyed for `reason`: a fixed clause as it is, and one that names
@@ -584,10 +582,12 @@ impl CommandSet for ProjectCommand {
             Self::SaveAs | Self::SaveCopy | Self::CloseProject if !open => {
                 (false, "no project is open")
             }
-            Self::SaveAs | Self::SaveCopy => match copy_save_refusal(reads.model) {
-                Some(reason) => return refused(reason),
-                None => (true, ""),
-            },
+            Self::SaveAs | Self::SaveCopy => {
+                match picked_save_refusal(reads.model, self == Self::SaveCopy) {
+                    Some(reason) => return refused(reason),
+                    None => (true, ""),
+                }
+            }
             Self::CloseProject => (true, ""),
             // A pack holds the project file and the results folder beside it, which only a
             // project saved to a file on this computer has.

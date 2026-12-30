@@ -916,12 +916,11 @@ fn mark_no_connect_refusal(
     if !drawn {
         return Some("That part is no longer in the drawing.".to_owned());
     }
-    let read_only = model.safe_mode.project_read_only()
-        || model
-            .library_manager
-            .get_library(&cell_view.library)
-            .is_some_and(|library| library.read_only);
-    read_only.then(|| format!("{} is read-only.", cell_view.display_path()))
+    model.live_session_refusal(cell_view).or_else(|| {
+        model
+            .drawing_read_only(cell_view)
+            .then(|| format!("{} is read-only.", cell_view.display_path()))
+    })
 }
 
 #[cfg(test)]

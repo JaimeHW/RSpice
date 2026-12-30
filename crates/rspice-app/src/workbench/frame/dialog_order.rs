@@ -505,6 +505,12 @@ pub(in crate::workbench) const DIALOG_ORDER: &[DialogSpec<RSpiceApp, AppState>] 
         render: crate::workbench::workflows::foreign_schematic_workflow::question::render,
     },
     DialogSpec {
+        key: DialogKey("shell.leave_live_session"),
+        modality: Modality::Dialog,
+        is_open: Some(|state| state.shell.leaves_live_session.is_some()),
+        render: |app, ctx| app.render_leave_live_session_dialog(ctx),
+    },
+    DialogSpec {
         key: DialogKey("shell.quit_while_saving"),
         modality: Modality::Dialog,
         is_open: Some(|state| {

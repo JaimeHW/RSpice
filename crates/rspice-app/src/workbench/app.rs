@@ -120,8 +120,7 @@ pub struct RSpiceApp {
     /// What the source feature keeps between frames: the project its workspace
     /// answers for.
     pub(crate) code: rspice_app_code::workbench::documents::source_editing::SourceHandles,
-    /// What the cloud feature runs: the account session boundary and the
-    /// live-session engine that drains it.
+    /// What the cloud feature runs: the account, and the live session.
     pub(crate) cloud: rspice_app_cloud::workbench::live_session::CloudHandles,
     /// File workflow IO backend (native in production, injectable in tests).
     pub(crate) file_workflow_io: Box<dyn rspice_app_services::io::FileWorkflowIo>,
@@ -237,8 +236,7 @@ impl RSpiceApp {
             cloud: rspice_app_cloud::workbench::live_session::CloudHandles {
                 account:
                     rspice_app_cloud::services::cloud_account::CloudAccountService::unconfigured(),
-                live_session: rspice_app_cloud::workbench::live_session::LiveSessionEngine::default(
-                ),
+                live: rspice_app_cloud::workbench::live_session::Live::default(),
                 publishing: rspice_app_cloud::workbench::publish::Publishing::default(),
             },
             file_workflow_io: Box::new(rspice_app_services::io::NativeFileWorkflowIo),
@@ -400,8 +398,7 @@ impl RSpiceApp {
                 account: rspice_app_cloud::services::cloud_account::CloudAccountService::new(Some(
                     cc.egui_ctx.clone(),
                 )),
-                live_session: rspice_app_cloud::workbench::live_session::LiveSessionEngine::default(
-                ),
+                live: rspice_app_cloud::workbench::live_session::Live::default(),
                 publishing,
             },
             file_workflow_io: Box::new(rspice_app_services::io::NativeFileWorkflowIo),
@@ -737,7 +734,7 @@ impl RSpiceApp {
         let should_warn_before_unload = should_warn_before_browser_unload(
             project_has_unsaved_changes,
             authoring_has_unsaved_changes,
-            self.state.model.live_write_locks.mirror,
+            self.state.model.safe_mode.hosts_project() || self.state.model.live.hosting,
         );
         // Leaving while results are still being written to the browser's storage, or while a
         // page is being published, asks too.
@@ -1083,6 +1080,9 @@ impl eframe::App for RSpiceApp {
 
     /// Called by eframe when the application is shutting down.
     fn on_exit(&mut self) {
+        // The others in a live session hear of it before the window is gone.
+        #[cfg(not(target_arch = "wasm32"))]
+        self.cloud.live.finish_now();
         // Unsaved work a closed window leaves becomes an autosave the next
         // start offers; work File > Exit saved or gave up leaves none.
         #[cfg(not(target_arch = "wasm32"))]
@@ -1379,13 +1379,14 @@ impl RSpiceApp {
 fn should_warn_before_browser_unload(
     schematic_dirty: bool,
     workspace_dirty: bool,
-    volatile_live_mirror: bool,
+    in_live_session: bool,
 ) -> bool {
-    schematic_dirty || workspace_dirty || volatile_live_mirror
+    schematic_dirty || workspace_dirty || in_live_session
 }
 
+/// The project of a live session's host is not kept with this window's own.
 fn should_persist_application_state(state: &AppState) -> bool {
-    !state.model.live_write_locks.mirror
+    !state.model.safe_mode.hosts_project()
 }
 
 /// Keep the open project's results store with it, and say each run a full store stopped: one
@@ -1469,6 +1470,7 @@ pub(crate) mod veriloga_flow_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rspice_app_state::state::write_policy::OpenedReadOnly;
     use rspice_app_state::state::{
         CellViewRef, ComponentType, ConfigurationBlackBoxPolicy, ConfigurationModelProfile,
         ConfigurationSetCatalog, ConfigurationSetDefinition, Point, SchematicState,
@@ -2094,16 +2096,19 @@ mod tests {
     }
 
     #[test]
-    fn live_mirror_never_enters_application_persistence() {
+    fn a_guest_never_keeps_the_hosts_project_with_the_session() {
         let mut state = AppState::default();
         assert!(should_persist_application_state(&state));
 
-        state.model.live_write_locks.mirror = true;
-        state.model.live_write_locks.mirror_save_copy_allowed = true;
-        assert!(!should_persist_application_state(&state));
-
-        state.model.live_write_locks.mirror_save_copy_allowed = false;
-        assert!(!should_persist_application_state(&state));
+        for may_keep_copy in [true, false] {
+            state
+                .model
+                .set_opened_read_only(Some(OpenedReadOnly::LiveSession {
+                    host: "Ada".to_owned(),
+                    may_keep_copy,
+                }));
+            assert!(!should_persist_application_state(&state));
+        }
     }
 
     #[test]

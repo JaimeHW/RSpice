@@ -1,6 +1,6 @@
 //! The project transactions over the whole application that the
 //! application root's own code calls: the File menu's New project opener
-//! and its hold for unapplied configuration edits, and the tests' project
+//! and the hold for a live session and for unapplied configuration edits, and the tests' project
 //! apply. They sit in the root's layer, below the workflows; the rest sit in
 //! `session::project_transactions`, above them.
 
@@ -15,6 +15,7 @@ use rspice_app_project::workbench::workflows::project_workflow::report_lifecycle
 use rspice_app_services::io::ProjectSnapshot;
 use rspice_app_services::services::recent_files::{RecentFile, RecentKind};
 use rspice_app_state::state::workspace::{DEFAULT_PROJECT_LIBRARY, DEFAULT_TOP_CELL};
+use rspice_app_state::workbench::examples::Example;
 use rspice_app_workbench::workbench::app::dialogs::confirmation_state::ConfirmationAction;
 
 /// Open the transaction with the default location, name, library and top
@@ -87,14 +88,39 @@ fn default_project_location(_recent_files: &[RecentFile]) -> String {
     String::new()
 }
 
-/// Hold `action`, which takes the open project away, while the Configuration
-/// page has edits that are not applied: the page asks to apply or discard
-/// them first, then goes on with it. Returns whether it held the action.
-pub(crate) fn hold_for_configuration_edits(
+/// What ends the live session that this window hosts, held while the host is
+/// asked about it.
+#[derive(Debug, Clone)]
+pub(crate) enum LeavesLiveSession {
+    To(Leaving),
+    Example(Example),
+}
+
+/// Ask first when this window hosts a live session of the open project.
+/// Returns whether it asks.
+pub(crate) fn hold_for_live_session(
+    state: &mut AppState,
+    leaves: impl FnOnce() -> LeavesLiveSession,
+) -> bool {
+    if state.model.live.hosting {
+        state.shell.leaves_live_session = Some(leaves());
+    }
+    state.model.live.hosting
+}
+
+/// Hold `action`, which takes the open project away, while something has to
+/// be answered first: this window hosts a live session of the project, which
+/// ends with it, or the Configuration page has edits that are not applied.
+/// The question goes on with the action. Returns whether it held the action.
+pub(crate) fn hold_before_leaving(
     state: &mut AppState,
     action: ConfirmationAction,
     recent: Option<(std::path::PathBuf, RecentKind)>,
 ) -> bool {
+    let leaving = Leaving { action, recent };
+    if hold_for_live_session(state, || LeavesLiveSession::To(leaving.clone())) {
+        return true;
+    }
     if !state
         .project
         .configuration
@@ -102,7 +128,7 @@ pub(crate) fn hold_for_configuration_edits(
     {
         return false;
     }
-    state.project.configuration_dialog.leaving = Some(Leaving { action, recent });
+    state.project.configuration_dialog.leaving = Some(leaving);
     true
 }
 

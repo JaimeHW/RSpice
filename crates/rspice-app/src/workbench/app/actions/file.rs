@@ -437,7 +437,7 @@ impl RSpiceApp {
         }
         self.take_fields();
         if recent.kind == rspice_app_services::services::recent_files::RecentKind::Project
-            && crate::workbench::app::project_transactions::hold_for_configuration_edits(
+            && crate::workbench::app::project_transactions::hold_before_leaving(
                 &mut self.state,
                 ConfirmationAction::OpenRecent,
                 Some((recent.path.clone(), recent.kind)),
@@ -698,8 +698,7 @@ mod tests {
             cloud: rspice_app_cloud::workbench::live_session::CloudHandles {
                 account:
                     rspice_app_cloud::services::cloud_account::CloudAccountService::unconfigured(),
-                live_session: rspice_app_cloud::workbench::live_session::LiveSessionEngine::default(
-                ),
+                live: rspice_app_cloud::workbench::live_session::Live::default(),
                 publishing: rspice_app_cloud::workbench::publish::Publishing::default(),
             },
             file_workflow_io: Box::new(file_io),

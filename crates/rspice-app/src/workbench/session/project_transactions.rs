@@ -7,12 +7,11 @@
 //! same frame and the same order as if the feature had run it, and tells the
 //! feature how it went.
 
-use crate::workbench::RSpiceApp;
+use crate::workbench::app::project_transactions::{
+    LeavesLiveSession, hold_before_leaving, hold_for_live_session,
+};
 use crate::workbench::app_state::AppState;
 use crate::workbench::app_state::services_access::{self, apply_workspace_pruned};
-use rspice_app_cloud::workbench::live_session::{
-    CloudHandles, DiscardMirror, LiveHost, MirrorApply,
-};
 use rspice_app_project::workbench::app::dialogs::project::new_project::NewProjectDialogState;
 #[cfg(target_arch = "wasm32")]
 use rspice_app_project::workbench::workflows::file_workflow::BrowserSchematic;
@@ -20,8 +19,8 @@ use rspice_app_project::workbench::workflows::file_workflow::{self, SchematicLoa
 #[cfg(target_arch = "wasm32")]
 use rspice_app_project::workbench::workflows::project_workflow::BrowserProjectOpen;
 use rspice_app_project::workbench::workflows::project_workflow::{
-    self, ClosedProject, LiveProjectApply, LoadedProject, NewProject, NewProjectParams,
-    OpenedProject, ProjectLoadOrigin, SaveParts, SaveRequestOutcome,
+    self, ClosedProject, LoadedProject, NewProject, NewProjectParams, OpenedProject,
+    ProjectLoadOrigin, SaveParts, SaveRequestOutcome,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use rspice_app_services::io::SchematicIoError;
@@ -730,7 +729,8 @@ impl AppState {
 /// drawing the editor opens on; the editor takes that drawing, the empty
 /// project takes the session's first plan and model catalog, the features
 /// let go of what they kept of the closed project, and the reader lands on
-/// the no-project screen, or in the live session's mirror.
+/// the no-project screen, where the project of a live session's host opens
+/// next if that is what the close made room for.
 ///
 /// The latest runs go into the project's file first, while the project is
 /// whole. When they cannot, the project stays open and what is lost is asked
@@ -765,14 +765,14 @@ fn close_project_discard(state: &mut AppState, destination: ProjectCloseDestinat
     services_access::mark_project_closed(state);
     state.project.project_launcher_open = false;
     state.workbench.activate(Workspace::Project);
-    if destination == ProjectCloseDestination::LiveMirror {
-        state.workbench.outbox.push(requests::LiveMirrorEntry);
+    if destination == ProjectCloseDestination::HostsProject {
+        state.workbench.outbox.push(requests::OpenHostsProject);
     }
     true
 }
 
-/// Opening a project read from a file, a browser import or binding, or a
-/// live session's host, in place of the open one: the project's phases over
+/// Opening a project read from a file, a browser import or binding, or the
+/// host of a live session, in place of the open one: the project's phases over
 /// its own parts, with the shell's steps between them, in the order the open
 /// has always run.
 impl AppState {
@@ -1148,49 +1148,6 @@ impl AppState {
             })
             .then_some("Open its latest checkpoint from the launcher's Recovery page.")
     }
-
-    /// Replace the whole workbench project with a live-session host's snapshot.
-    /// The join flow already confirmed closing local work and the session
-    /// arbitrates write authority, so no dialog or recent-file bookkeeping runs.
-    pub(crate) fn apply_live_project_snapshot(
-        &mut self,
-        bytes: &[u8],
-        host_label: &str,
-    ) -> LiveProjectApply {
-        let Ok(text) = std::str::from_utf8(bytes) else {
-            return LiveProjectApply::Rejected;
-        };
-        let project = match rspice_app_services::io::project_io::load_project_text(text, None) {
-            Ok(project) => project,
-            Err(error) => {
-                log::warn!("live session project snapshot rejected: {error}");
-                return LiveProjectApply::Rejected;
-            }
-        };
-        let transaction =
-            match rspice_app_services::workbench::lifecycle::project_lifecycle::begin_project_replacement(self) {
-                Ok(transaction) => transaction,
-                Err(
-                    ProjectLifecycleError::ActiveRun | ProjectLifecycleError::TransactionInProgress,
-                ) => {
-                    return LiveProjectApply::RetryLater;
-                }
-                Err(error) => {
-                    lifecycle_error(self, error, "Live session mirror blocked");
-                    return LiveProjectApply::Rejected;
-                }
-            };
-        if self.apply_loaded_project_authorized(
-            project,
-            ProjectLoadOrigin::LiveSession(host_label),
-            None,
-            transaction,
-        ) {
-            LiveProjectApply::Applied
-        } else {
-            LiveProjectApply::Rejected
-        }
-    }
 }
 
 /// Closing a document or the project, or reverting the active document:
@@ -1265,12 +1222,17 @@ impl AppState {
             );
             return false;
         }
-        let destination = ProjectCloseDestination::EmptyWorkbench;
-        if crate::workbench::app::project_transactions::hold_for_configuration_edits(
-            self,
-            ConfirmationAction::CloseProject(destination),
-            None,
-        ) {
+        self.request_close(ProjectCloseDestination::EmptyWorkbench)
+    }
+
+    /// Close what is open and leave the reader at `destination`, asking what
+    /// [`Self::request_close_project`] asks. Returns whether it closed or
+    /// asked.
+    pub(crate) fn request_close(&mut self, destination: ProjectCloseDestination) -> bool {
+        if self.wait_for_deck_save() {
+            return false;
+        }
+        if hold_before_leaving(self, ConfirmationAction::CloseProject(destination), None) {
             return true;
         }
         if self.closing_loses_nothing() {
@@ -1617,8 +1579,8 @@ impl AppState {
 }
 
 /// Saving the project at another file, or a copy of it: the inspector's
-/// pending edit committed, a live mirror refused, then the file the reader
-/// picks written.
+/// pending edit committed, a guest in a live session refused what they may
+/// not save, then the file the reader picks written.
 impl AppState {
     /// Save the open project at another file and carry on working in it: the
     /// same project, with its checkpoints and Undo. A browser without the file
@@ -1626,7 +1588,7 @@ impl AppState {
     /// browser, whether the save started.
     pub(crate) fn save_project_as(&mut self) -> bool {
         let _ = self.commit_inline_component_edit();
-        if let Some(message) = project_workflow::live_mirror_save_block(&self.model, true) {
+        if let Some(message) = self.model.safe_mode.guest_save_refusal(false) {
             self.prompt_warning(message);
             return false;
         }
@@ -1687,7 +1649,7 @@ impl AppState {
     /// whether it was written, or, in the browser, whether the save started.
     pub(crate) fn save_project_copy(&mut self) -> bool {
         let _ = self.commit_inline_component_edit();
-        if let Some(message) = project_workflow::live_mirror_save_block(&self.model, true) {
+        if let Some(message) = self.model.safe_mode.guest_save_refusal(true) {
             self.prompt_warning(message);
             return false;
         }
@@ -1762,7 +1724,7 @@ impl AppState {
 /// A guard that refused the command (no project, a run in progress, another
 /// operation pending) answers the gesture; a project that could not be read
 /// or written is a failure the session records and tells the user about.
-fn lifecycle_error(state: &mut AppState, error: ProjectLifecycleError, context: &str) {
+pub(super) fn lifecycle_error(state: &mut AppState, error: ProjectLifecycleError, context: &str) {
     project_workflow::report_lifecycle_error(
         &mut state.model,
         &mut state.workbench,
@@ -1871,27 +1833,6 @@ fn save_parts(state: &mut AppState) -> SaveParts<'_> {
     }
 }
 
-impl RSpiceApp {
-    /// Run the live session for this frame, with the project transactions
-    /// it asks for.
-    pub(crate) fn pump_live_session(&mut self) {
-        pump_live_session(&mut self.state, &mut self.cloud);
-    }
-
-    /// Close the open project to make room for the live session host's as
-    /// this install's mirror: through the close review when it holds unsaved
-    /// work, at once otherwise. The close lets the mirror in once it lands.
-    pub(crate) fn close_for_live_mirror(&mut self) {
-        let state = &mut self.state;
-        let destination = ProjectCloseDestination::LiveMirror;
-        if state.file_changes() {
-            state.review_close(destination);
-        } else {
-            close_project_discard(state, destination);
-        }
-    }
-}
-
 /// The library catalog's changes, run by the model, with what each leaves
 /// outside the model carried out in place, before anything else reads the
 /// project, in the order the change once did it itself.
@@ -1997,54 +1938,6 @@ impl AppState {
     }
 }
 
-/// Drive the live session for one frame: settle who this install is in the
-/// session, then its inbound half, then the host's snapshot replacing a
-/// guest's mirror, then its outbound half. Between the phases the shell
-/// closes a mirror whose session ended without a copy kept, at once or once
-/// the local run that held it has stopped, and applies the host's project
-/// snapshot.
-pub(crate) fn pump_live_session(state: &mut AppState, cloud: &mut CloudHandles) {
-    let CloudHandles {
-        account,
-        live_session,
-        ..
-    } = cloud;
-    if let Some(DiscardMirror) = live_session.reconcile_role(&mut live_host(state), account) {
-        let closed = close_project_discard(state, ProjectCloseDestination::EmptyWorkbench);
-        live_session.mirror_retired(closed);
-    }
-    if let Some(DiscardMirror) = live_session.mirror_discard_due(&live_host(state)) {
-        let closed = close_project_discard(state, ProjectCloseDestination::EmptyWorkbench);
-        live_session.mirror_discard_settled(closed);
-    }
-    if !live_session.pump_inbound(&mut live_host(state), account) {
-        return;
-    }
-    if let Some(snapshot) = live_session.take_mirror_snapshot() {
-        let outcome =
-            match state.apply_live_project_snapshot(snapshot.bytes(), snapshot.host_label()) {
-                LiveProjectApply::Applied => MirrorApply::Applied,
-                LiveProjectApply::RetryLater => MirrorApply::RetryLater,
-                LiveProjectApply::Rejected => MirrorApply::Rejected,
-            };
-        live_session.mirror_snapshot_applied(&mut live_host(state), snapshot, outcome);
-    }
-    live_session.pump_outbound(&mut live_host(state));
-}
-
-/// What the live session's engine reads and writes of `state` in one phase
-/// of the pump. A project snapshot reads the same four parts from it as from
-/// `state` itself.
-fn live_host(state: &mut AppState) -> LiveHost<'_> {
-    LiveHost {
-        model: &mut state.model,
-        workbench: &mut state.workbench,
-        platform: &state.platform,
-        presentation: &*state.results.results,
-        design: &*state.design,
-    }
-}
-
 /// Bring the Project > Configuration page forward.
 pub(in crate::workbench) fn show_configuration_page(state: &mut AppState) {
     show_configuration_page_in(
@@ -2126,6 +2019,9 @@ pub(crate) fn open_confirmed(state: &mut AppState) {
 /// Open `example` in place of the open project, asking first about any
 /// changes it has, as New project does.
 pub(crate) fn request_example(state: &mut AppState, example: Example) {
+    if hold_for_live_session(state, || LeavesLiveSession::Example(example)) {
+        return;
+    }
     if state
         .project
         .configuration
@@ -2168,14 +2064,10 @@ pub(crate) fn start_local_safe_mode(
     )?;
     if options.isolate_prior_documents
         && (state.platform.project_lifecycle.is_open() || state.external_work())
-        && !state.closing_loses_nothing()
+        && (state.model.live.hosting || !state.closing_loses_nothing())
     {
         let destination = ProjectCloseDestination::SafeMode(options);
-        if !crate::workbench::app::project_transactions::hold_for_configuration_edits(
-            state,
-            ConfirmationAction::CloseProject(destination),
-            None,
-        ) {
+        if !hold_before_leaving(state, ConfirmationAction::CloseProject(destination), None) {
             state.review_close(destination);
         }
         return Ok(SafeModeStart::AwaitingReview);
@@ -2223,39 +2115,6 @@ fn enter_safe_mode(state: &mut AppState, options: LocalSafeModeOptions) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rspice_app_cloud::services::cloud_account::CloudAccountService;
-    use rspice_app_cloud::workbench::live_session::LiveSessionEngine;
-    use rspice_app_workbench::workbench::framework::requests::LiveMirrorEntry;
-
-    /// A close-to-mirror transaction that outlives its session leaves the
-    /// reader where every project close does: on the no-project landing.
-    #[test]
-    fn a_mirror_entry_that_outlives_its_session_stays_on_the_no_project_landing() {
-        let mut state = AppState::default();
-        assert!(close_project_discard(
-            &mut state,
-            ProjectCloseDestination::LiveMirror,
-        ));
-
-        pump_live_session(
-            &mut state,
-            &mut CloudHandles {
-                account: CloudAccountService::unconfigured(),
-                live_session: LiveSessionEngine::default(),
-                publishing: Default::default(),
-            },
-        );
-
-        assert!(!state.project.project_launcher_open);
-        assert_eq!(
-            state.workbench.workspace,
-            rspice_app_state::workbench::workspace::Workspace::Project
-        );
-        assert!(
-            state.workbench.outbox.peek::<LiveMirrorEntry>().is_none(),
-            "the pump consumes the stale entry"
-        );
-    }
 
     #[test]
     fn replacing_the_active_document_reconciles_document_pitch_and_session_snap_preferences() {

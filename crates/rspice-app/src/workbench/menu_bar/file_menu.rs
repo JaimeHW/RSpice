@@ -135,7 +135,7 @@ fn require_save_confirmation_if_dirty(state: &mut AppState, action: Confirmation
     true
 }
 
-fn request_exit(state: &mut AppState) {
+pub(crate) fn request_exit(state: &mut AppState) {
     // An exit already answered is waiting for the simulation to stop.
     if state.shell.exit_once_run_stops || state.wait_for_deck_save() {
         return;
@@ -145,7 +145,7 @@ fn request_exit(state: &mut AppState) {
         state.shell.quit_while_saving = true;
         return;
     }
-    if crate::workbench::app::project_transactions::hold_for_configuration_edits(
+    if crate::workbench::app::project_transactions::hold_before_leaving(
         state,
         ConfirmationAction::Exit,
         None,
@@ -179,9 +179,7 @@ pub(crate) fn require_project_save_confirmation_if_dirty(
     if state.wait_for_deck_save() {
         return true;
     }
-    if crate::workbench::app::project_transactions::hold_for_configuration_edits(
-        state, action, None,
-    ) {
+    if crate::workbench::app::project_transactions::hold_before_leaving(state, action, None) {
         return true;
     }
     if !state.leaving_loses_work() && !ModelsPort::model_editor_has_unsaved_changes(&*state.models)
