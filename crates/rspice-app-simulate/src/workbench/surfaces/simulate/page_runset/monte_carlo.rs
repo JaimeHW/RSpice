@@ -13,6 +13,7 @@
 //! one run-set transaction, so it is one step of Undo.
 
 use egui::{Key, Ui};
+use rspice_results::specification::MonteCarloSpecificationGate;
 use rspice_simulation_contract::run_set::{
     MonteCarloEdit, RunSetAction, SamplingMethod, StatisticalDistribution, StatisticalParameter,
     Variation, VariesIn,
@@ -21,8 +22,8 @@ use rspice_ui_kit::arranged::Noted as _;
 use rspice_vocabulary::quantity::StatedUnit;
 
 use rspice_ui_kit::panels::{
-    panel_body, property_row_control, property_row_control_columns, property_row_number_input,
-    section_header,
+    panel_body, property_row_control, property_row_control_columns, property_row_links,
+    property_row_number_input, section_header,
 };
 
 use crate::ui::widgets::table::{
@@ -34,6 +35,8 @@ use crate::ui::widgets::{
 use crate::workbench::app_state::Model;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::{SimulateFeature, record_plan_refusal};
+use crate::workbench::state::Workspace;
+use crate::workbench::surfaces::verify::monte_carlo_gate;
 
 use super::super::page_kit::{Tone, note_line};
 use super::super::{page_kit, page_variables};
@@ -335,12 +338,10 @@ fn sampling(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         setup.first_trial.to_string(),
         "The trial the run starts at, to run again from one trial on.",
     );
-    if let Some(on) = switch_row(ui, "Run nominal first", setup.nominal_first) {
+    if let Some(on) = switch_row(ui, "Run nominal first", setup.nominal_first, None) {
         edit(cx, MonteCarloEdit::SetNominalFirst(on));
     }
-    if let Some(on) = switch_row(ui, "Stop when yield is known", setup.stop_when_known) {
-        edit(cx, MonteCarloEdit::SetStopWhenKnown(on));
-    }
+    stop_when_known(ui, cx, setup.stop_when_known);
     number_field(
         ui,
         cx,
@@ -348,10 +349,15 @@ fn sampling(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         format!("{} %", setup.confidence_pct),
         "How sure the run is of each yield before it stops.",
     );
-    if let Some(on) = switch_row(ui, "Save each trial's parameters", setup.save_parameters) {
+    if let Some(on) = switch_row(
+        ui,
+        "Save each trial's parameters",
+        setup.save_parameters,
+        None,
+    ) {
         edit(cx, MonteCarloEdit::SetSaveParameters(on));
     }
-    if let Some(on) = switch_row(ui, "Retain trials for resume", setup.retain_trials) {
+    if let Some(on) = switch_row(ui, "Retain trials for resume", setup.retain_trials, None) {
         edit(cx, MonteCarloEdit::SetRetainTrials(on));
     }
     if setup.retain_trials && setup.method != SamplingMethod::Random {
@@ -381,6 +387,43 @@ fn sampling(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         })
     {
         super::kept_trials::import_from_file(ui.ctx(), cx);
+    }
+}
+
+/// Whether the run stops once its yield is known, and the yield it is known
+/// against, which leads to where Verify sets it. A run with no yield target
+/// has nothing to stop at, so the switch waits for one: off, and grey, while
+/// it keeps what it was set to.
+fn stop_when_known(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, held: bool) {
+    let target = match monte_carlo_gate(cx.model) {
+        MonteCarloSpecificationGate::NotGated => None,
+        MonteCarloSpecificationGate::YieldAtLeast { percent } => Some(format!("{percent} %")),
+    };
+    let set = ui
+        .add_enabled_ui(target.is_some(), |ui| {
+            switch_row(
+                ui,
+                "Stop when yield is known",
+                held && target.is_some(),
+                target
+                    .is_none()
+                    .then_some("The run needs a yield target to stop at."),
+            )
+        })
+        .inner;
+    if let Some(on) = set {
+        edit(cx, MonteCarloEdit::SetStopWhenKnown(on));
+    }
+    let row = [(
+        target.unwrap_or_else(|| "Not set".to_owned()),
+        "The Monte Carlo gate sets it, among the test's acceptance settings in Verify.".to_owned(),
+    )];
+    if property_row_links(ui, "Yield target", &row).is_some() {
+        cx.state.verification_page = crate::state::VerificationPage::Specifications;
+        // The acceptance settings are what the inspector shows with no
+        // specification selected.
+        cx.state.selected_specification = None;
+        cx.wb.activate(Workspace::Verify);
     }
 }
 
@@ -482,7 +525,7 @@ fn number_field(
 
 /// A switch on the form, centred on its label's line; the value it was
 /// turned to.
-fn switch_row(ui: &mut Ui, label: &str, held: bool) -> Option<bool> {
+fn switch_row(ui: &mut Ui, label: &str, held: bool, grey: Option<&str>) -> Option<bool> {
     let mut on = held;
     let changed = property_row_control(ui, label, |ui| {
         let field = ui.max_rect();
@@ -495,7 +538,14 @@ fn switch_row(ui: &mut Ui, label: &str, held: bool) -> Option<bool> {
             egui::UiBuilder::new()
                 .max_rect(rect)
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
-            |ui| page_kit::switch_cell(ui, label, &mut on).changed(),
+            |ui| {
+                let switch = page_kit::switch_cell(ui, label, &mut on);
+                match grey {
+                    Some(why) => switch.on_disabled_hover_text(why),
+                    None => switch,
+                }
+                .changed()
+            },
         )
         .inner
     });
