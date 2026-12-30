@@ -112,6 +112,9 @@ pub struct DiagnosticRow<'a> {
     pub verbs: &'a [super::FindingVerb],
     /// What the reader may do about its waiver, where anything.
     pub waiver_action: Option<&'a super::super::waivers::WaiverAction>,
+    /// Whether the reader may take it off the list: what an import left out
+    /// is for the reader to settle, and nothing checks it again.
+    pub dismissible: bool,
 }
 
 impl DiagnosticRow<'_> {
@@ -497,6 +500,7 @@ pub fn segment_row<'a>(segment: &Segment<'a>, index: usize) -> Option<Diagnostic
                 // Likewise a waiver: one recorded against a stale finding
                 // would name an object the design may no longer have.
                 waiver_action: current.then_some(record.waiver_action.as_ref()).flatten(),
+                dismissible: matches!(batch.inputs, DiagnosticInputs::Import { .. }),
             })
         }
         Segment::Netlist {
@@ -529,6 +533,7 @@ pub fn segment_row<'a>(segment: &Segment<'a>, index: usize) -> Option<Diagnostic
                 // A netlist finding is about the source text, and is repaired
                 // there; it is not a design rule a team can accept.
                 waiver_action: None,
+                dismissible: false,
             })
         }
         Segment::Code {
@@ -567,6 +572,7 @@ pub fn segment_row<'a>(segment: &Segment<'a>, index: usize) -> Option<Diagnostic
                     }),
                 verbs: &[],
                 waiver_action: None,
+                dismissible: false,
             })
         }
     }

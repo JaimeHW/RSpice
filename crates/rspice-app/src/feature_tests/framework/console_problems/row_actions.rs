@@ -149,6 +149,39 @@ fn a_findings_menu_offers_copying_and_only_what_applies_besides() {
     );
 }
 
+/// What an import left out is the reader's to settle, so its menu takes it
+/// off the list; a finding a check states offers no such thing.
+#[test]
+fn a_thing_an_import_left_out_can_be_taken_off_the_list() {
+    use rspice_app_state::workbench::app_state::import_report::ImportRefusal;
+
+    let mut state = state_with_design_findings();
+    let drawing = state.model.workspace.content.active_schematic_reference();
+    let refusals =
+        ["The .foo card was not read", "The .bar card was not read"].map(|message| ImportRefusal {
+            message: message.to_owned(),
+            at: rspice_app_state::state::Point::new(0, 0),
+            object: None,
+            component: None,
+        });
+    let facts = state.slot_facts();
+    (state.model).publish_import_refusals(&drawing, "a.asc", &refusals, facts);
+    let harness = Harness::new();
+    harness.settle(&mut state);
+    let menu = harness.open_menu(&mut state, "R1 has no resistance");
+    assert!(menu.exact("Dismiss").is_none(), "{:?}", menu.texts);
+    harness.frame(&mut state, click_exact(&menu, "Copy"));
+    harness.settle(&mut state);
+    let before = listing(&state).len();
+    let menu = harness.open_menu(&mut state, "The .foo card was not read");
+    harness.frame(&mut state, click_exact(&menu, "Dismiss"));
+    harness.settle(&mut state);
+    let settled = harness.frame(&mut state, sized(egui::RawInput::default()));
+    assert_eq!(listing(&state).len(), before - 1);
+    assert!(!settled.has("The .foo card was not read"));
+    assert!(settled.has("The .bar card was not read"));
+}
+
 /// A fix is offered only where the producer populated one, labelled with the
 /// fix's own words, and choosing it applies its edit.
 #[test]

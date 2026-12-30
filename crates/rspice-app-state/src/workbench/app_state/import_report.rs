@@ -120,6 +120,18 @@ impl Model {
         }
     }
 
+    /// Take the row `finding` of what an import left out off the list, the
+    /// reader having dealt with it or decided it needs nothing.
+    pub fn dismiss_import_row(&mut self, finding: uuid::Uuid) {
+        let row = self.diagnostics.batches().find(|batch| {
+            matches!(batch.inputs, DiagnosticInputs::Import { .. })
+                && (batch.records.iter()).any(|record| record.canonical.diagnostic_id == finding)
+        });
+        if let Some(inputs) = row.map(|batch| batch.inputs.clone()) {
+            self.withdraw_diagnostics(&inputs);
+        }
+    }
+
     /// Where the part `component` of `drawing` stands now, where it is one an
     /// import could not bring across whole: its row outlives a move.
     pub fn imported_part_place(&self, drawing: &CellViewRef, component: u64) -> Option<Point> {

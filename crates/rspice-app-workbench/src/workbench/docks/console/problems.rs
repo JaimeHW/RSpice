@@ -125,6 +125,8 @@ struct PageIntent {
     clipboard: Option<String>,
     /// A waiver the reader asked to record, or to take away.
     waiver: Option<WaiverEdit>,
+    /// A finding the reader asked to take off the list.
+    dismiss: Option<uuid::Uuid>,
 }
 
 /// A change to a waiver stored with a cellview, as the page asks for it.
@@ -317,6 +319,9 @@ pub fn problems(ui: &mut Ui, state: &mut impl ConsoleHost) -> bool {
             Ok(text) => state.workbench_mut().prompt(text),
             Err(refused) => state.model_mut().report_failure("Fix not applied", refused),
         }
+    }
+    if let Some(finding) = intent.dismiss {
+        state.model_mut().dismiss_import_row(finding);
     }
     intent
         .waiver
@@ -652,6 +657,7 @@ fn finding_row(
     match (choice, row.waiver_action) {
         (Some(row_actions::RowChoice::Go(route)), _) => intent.route = Some(route),
         (Some(row_actions::RowChoice::Fix), _) => intent.fix = Some(row.id),
+        (Some(row_actions::RowChoice::Dismiss), _) => intent.dismiss = Some(row.id),
         (Some(row_actions::RowChoice::Copy), _) => intent.clipboard = Some(copy_of(&row)),
         (Some(row_actions::RowChoice::CopyListed), _) => {
             intent.clipboard = Some(copy_of_listed(table.listed, table.arrangement));

@@ -2081,6 +2081,7 @@ fn bare_row(
         route: None,
         verbs: &[],
         waiver_action: None,
+        dismissible: false,
     }
 }
 

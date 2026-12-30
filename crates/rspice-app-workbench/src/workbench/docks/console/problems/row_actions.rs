@@ -41,6 +41,8 @@ pub(super) enum RowChoice {
     /// Take the waiver covering the finding away, or delete a stored one that
     /// does nothing.
     RemoveWaiver,
+    /// Take the finding off the list.
+    Dismiss,
     /// Copy the row.
     Copy,
     /// Copy every listed finding.
@@ -150,6 +152,12 @@ pub(super) fn menu(
                 WaiverAction::Waive(_) => RowChoice::Waive,
                 WaiverAction::Remove(_) | WaiverAction::Delete(_) => RowChoice::RemoveWaiver,
             });
+        }
+    }
+    if row.dismissible {
+        above = true;
+        if ui.button("Dismiss").clicked() {
+            choice = Some(RowChoice::Dismiss);
         }
     }
     if above {
@@ -525,6 +533,7 @@ mod tests {
             route,
             verbs: &[],
             waiver_action: None,
+            dismissible: false,
         }
     }
 
