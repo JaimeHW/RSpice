@@ -174,9 +174,13 @@ fn library_of<'a>(texts: impl Iterator<Item = &'a str>) -> Result<ModelLibrary, 
     let name = catalog.import_external_library(&path, parsed, None, limits, |_| {
         Err("The RSpice library's devices read no Verilog-A.".to_owned())
     })?;
-    catalog
+    let mut library = catalog
         .remove_library(&name)
-        .ok_or_else(|| "The RSpice library was not read.".to_owned())
+        .ok_or_else(|| "The RSpice library was not read.".to_owned())?;
+    // No file a project adds may take the library's name, so the import gave
+    // these another.
+    RSPICE_LIBRARY.clone_into(&mut library.name);
+    Ok(library)
 }
 
 /// The library's devices as a project has them: this build's, and the texts
