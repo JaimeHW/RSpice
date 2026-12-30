@@ -1085,6 +1085,7 @@ pub fn save_native(
         state.platform.project_lifecycle.authority.begin_save()?;
         destination
     };
+    let page = leave_page(&mut state.lifecycle_parts(), path);
 
     let result = (|| {
         // The results' own write carries no design: no symbol is saved, no
@@ -1191,6 +1192,11 @@ pub fn save_native(
         crate::io::result_segments::release_unread_segments(&read, path);
         Ok(held)
     })();
+    if result.is_err()
+        && let Some(page) = page
+    {
+        state.lifecycle_parts().model.workspace.content.publication = page;
+    }
     state
         .lifecycle_parts()
         .platform
@@ -1198,6 +1204,24 @@ pub fn save_native(
         .authority
         .cancel_transaction();
     result
+}
+
+/// Have a project that is saved at another file than its own belong to no
+/// published page: the page stays with the file it was published from.
+/// Returns what the project kept of its page, for a save that fails.
+#[cfg(not(target_arch = "wasm32"))]
+fn leave_page(
+    state: &mut LifecycleParts<'_>,
+    path: &Path,
+) -> Option<rspice_project::publication::ProjectPublication> {
+    let own = state.platform.project_lifecycle.canonical_native_path()?;
+    if persistence::normalize_native_path(path).is_ok_and(|path| path == own) {
+        return None;
+    }
+    let publication = &mut state.model.workspace.content.publication;
+    let page = publication.clone();
+    publication.forget_page();
+    Some(page)
 }
 
 /// Write the changed files of each library `file` keeps in a folder of its own, its relative
@@ -1524,6 +1548,7 @@ pub fn save_project_copy_native(
     state.platform.project_lifecycle.authority.begin_save()?;
     let result = (|| {
         let mut copy = snapshot(state)?;
+        copy.file.workspace.publication.forget_page();
         rebase_copied_library_references(state.model, &mut copy.file, path)?;
         let folders = deck_folders(state.model, path);
         rebase_decks(&mut copy.file.workspace.decks, &folders);
@@ -1557,6 +1582,8 @@ pub struct BrowserPreparedSave {
     pub first_save: bool,
     /// The name a first save replaced with its file's, once it has.
     pub named_from: Option<String>,
+    /// The project belongs to no published page once it is saved here.
+    leaves_page: bool,
 }
 
 /// What a browser save writes.
@@ -1610,9 +1637,16 @@ pub fn prepare_browser_save(
         }
         kept_runs::keep_runs_of_file(state);
         let ProjectSnapshot {
-            file,
+            mut file,
             workspace_session,
         } = snapshot(state)?;
+        // The page stays with the file it was published from.
+        let leaves_page = project_copy
+            || (kind == BrowserSaveKind::SaveAs
+                && state.platform.project_lifecycle.binding().is_some());
+        if leaves_page {
+            file.workspace.publication.forget_page();
+        }
         let staged =
             StagedBrowserSave::new(transaction, context, file, project_copy, &suggested_name)?;
         let existing_binding = (kind == BrowserSaveKind::Save)
@@ -1669,6 +1703,7 @@ pub fn prepare_browser_save(
             handle_id,
             first_save: !project_copy && source_handle_id.is_none(),
             named_from: None,
+            leaves_page: leaves_page && !project_copy,
         })
     })();
     if result.is_err() {
@@ -1821,6 +1856,7 @@ pub fn complete_browser_save(
         save,
         workspace_session,
         named_from,
+        leaves_page,
         ..
     } = prepared;
     let completion = {
@@ -1846,6 +1882,10 @@ pub fn complete_browser_save(
             if project.name() == before {
                 let _ = project.rename(completion.candidate.workspace.project.name().to_owned());
             }
+        }
+        if leaves_page {
+            let content = &mut state.lifecycle_parts().model.workspace.content;
+            content.publication.forget_page();
         }
         let candidate = ProjectSnapshot {
             file: completion.candidate,

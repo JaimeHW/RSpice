@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rspice_publication::format::{BasedOn, Licence};
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 /// The page this project is published as: what its author chose for it, what
 /// the last version held, and the page the project itself came from.
@@ -13,6 +14,12 @@ pub struct ProjectPublication {
     /// What the author chose, which the next version starts from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub choices: Option<PageChoices>,
+    /// The page's address: the part after the host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slug: Option<String>,
+    /// A version that may have arrived at the server without its answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending: Option<PendingVersion>,
     /// The version published last.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<PublishedVersion>,
@@ -26,6 +33,35 @@ impl ProjectPublication {
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
     }
+
+    /// Belong to no page any more: the next version makes a new one. What the
+    /// author chose stays.
+    pub fn forget_page(&mut self) {
+        self.slug = None;
+        self.pending = None;
+        self.version = None;
+    }
+}
+
+/// The last request of a version on its way, which goes into the project
+/// before it goes to the server. When the answer is lost, the same request
+/// under the same key says whether the version was published, so it is never
+/// published twice.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PendingVersion {
+    pub key: String,
+    /// The newest version that the author knew, or nothing for a new page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<u32>,
+    pub listed: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub what_changed: String,
+    /// The uploaded files, as the server names them.
+    pub description: Uuid,
+    pub parts: Vec<Uuid>,
+    /// What the page's list holds once the version is published.
+    pub entries: BTreeMap<String, PublishedEntry>,
 }
 
 /// What the author chose for the page. An entry of the page's list is named
