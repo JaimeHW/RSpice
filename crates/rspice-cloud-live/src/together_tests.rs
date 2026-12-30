@@ -539,6 +539,32 @@ fn whoever_missed_changes_gets_those_and_not_the_document_again() {
 }
 
 #[test]
+fn a_change_that_comes_back_only_with_the_whole_document_is_answered_too() {
+    let mut chance = Chance(3);
+    let mut session = Session::open();
+    session.settle(&mut chance);
+    let line = format!("guest-0 1 {}", "x".repeat(2 * INLINE_BYTES));
+    let visiting = &mut session.visiting[0];
+    let content = line.clone().into_bytes().into();
+    assert!(visiting.guest.change(SHEETS[0], content));
+    visiting.open.insert(SHEETS[0].to_owned(), line.clone());
+    for _ in 0..2 {
+        session.host_sends(usize::MAX);
+        session.guest_hears(0, usize::MAX);
+        session.guest_sends(0, usize::MAX);
+        session.host_hears(usize::MAX);
+    }
+    session.host_app(true, &mut chance);
+    assert!(session.hosting.ever.contains(&line), "the host takes it");
+    // It is so large that the host gives the document whole, and lets go of the
+    // change with the next one, before the guest has fetched it.
+    session.host_app(true, &mut chance);
+    session.host_writes(SHEETS[0], &mut chance);
+    session.settle(&mut chance);
+    session.assert_alike();
+}
+
+#[test]
 fn nobody_who_only_looks_changes_a_document() {
     let mut chance = Chance(0);
     let mut session = Session::open();

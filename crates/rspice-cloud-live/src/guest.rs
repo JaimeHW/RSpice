@@ -646,8 +646,14 @@ impl Guest {
                 self.fetcher.not_there(&want);
                 if let Some(known) = self.documents.get_mut(&want.item.document)
                     && let Some(number) = want.item.change
-                    && known.ahead.remove(&number).is_some()
+                    && let Some(step) = known.ahead.remove(&number)
                 {
+                    // The document that comes instead has this app's change in.
+                    if step.taken
+                        && let Some(mine) = &mut known.mine
+                    {
+                        mine.taken = Some(number);
+                    }
                     // Without it the later changes lead nowhere.
                     known.have = None;
                     self.catch_up(&want.item.document);
