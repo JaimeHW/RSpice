@@ -557,7 +557,6 @@ pub enum RunStripPhase {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunStripProjection {
     pub run_id: u64,
-    pub revision: u64,
     pub phase: RunStripPhase,
     /// The names of the files the deck includes that changed since the run
     /// read them.
@@ -634,7 +633,8 @@ pub fn run_strip_projection(
             .and_then(|deck| deck.point(selection.point))
             .map(|point| point.label.clone())
     });
-    let receipt = model
+    // A run with nothing to state has no strip.
+    model
         .simulation
         .retained
         .run_by_sequence(run_id)?
@@ -663,7 +663,6 @@ pub fn run_strip_projection(
     let running = phase == RunStripPhase::Running;
     Some(RunStripProjection {
         run_id,
-        revision: receipt.project_revision().get(),
         phase,
         changed_files,
         deck_edited,
@@ -823,9 +822,8 @@ fn run_strip(
 }
 
 /// What the band says about the run, once: its name and how the text in
-/// front stands against it, then the point or the deck it ran and the
-/// revision it ran at, "Run 12 input · nominal · revision 3"; and the
-/// sentence its hover gives.
+/// front stands against it, then the point or the deck it ran, "Run 12
+/// input · nominal"; and the sentence its hover gives.
 fn run_strip_statement(
     projection: &RunStripProjection,
     messages: crate::workbench::MessageCatalog,
@@ -853,51 +851,32 @@ fn run_strip_statement(
             MessageId::NetlistRunStripCurrentTooltip,
         ),
     };
-    let revision = projection.revision.to_string();
-    // A run in flight is named by the deck it runs and the stage it has reached, "Run 4 ·
-    // amp.sp · DC operating point": what it is doing, not the bookkeeping it will be filed under.
-    let activity = (projection.phase == RunStripPhase::Running).then(|| {
-        projection
-            .activity
-            .clone()
-            .unwrap_or_else(|| messages.text(MessageId::NetlistRunStripRunning))
-    });
-    let detail = if let Some(activity) = activity {
-        match projection.deck.as_deref() {
-            Some(deck) => messages.format(
-                MessageId::NetlistRunStripRunningDeck,
-                &[("deck", deck), ("activity", &activity)],
-            ),
-            None => activity,
-        }
+    let mut said = vec![name];
+    if projection.phase == RunStripPhase::Running {
+        // A run in flight is named by the deck it runs and the stage it has reached, "Run 4 ·
+        // amp.sp · DC operating point": what it is doing.
+        said.extend(projection.deck.clone());
+        said.push(
+            projection
+                .activity
+                .clone()
+                .unwrap_or_else(|| messages.text(MessageId::NetlistRunStripRunning)),
+        );
     } else {
-        match projection.point.as_deref() {
-            Some(point) => messages.format(
-                MessageId::NetlistRunStripExecutedPoint,
-                &[("point", point), ("revision", &revision)],
-            ),
-            None => messages.format(
-                MessageId::NetlistRunStripIdentity,
-                &[("revision", &revision)],
-            ),
+        said.extend(projection.point.clone());
+    }
+    match projection.changed_files.as_slice() {
+        [] => {}
+        [file] => {
+            said.push(messages.format(MessageId::NetlistRunStripFileChanged, &[("file", file)]))
         }
-    };
-    let detail = match projection.changed_files.as_slice() {
-        [] => detail,
-        [file] => messages.format(
-            MessageId::NetlistRunStripFileChanged,
-            &[("detail", &detail), ("file", file)],
-        ),
-        files => messages.format(
+        files => said.push(messages.format(
             MessageId::NetlistRunStripFilesChanged,
-            &[("detail", &detail), ("count", &files.len().to_string())],
-        ),
-    };
+            &[("count", &files.len().to_string())],
+        )),
+    }
     (
-        messages.format(
-            MessageId::NetlistRunStripStatement,
-            &[("run", &name), ("detail", &detail)],
-        ),
+        said.join(" \u{b7} "),
         messages.format(
             hint,
             &[
@@ -1520,12 +1499,15 @@ mod tests {
                 .expect("a completed run owns the strip");
         assert_eq!(projection.phase, RunStripPhase::Current);
         assert_eq!(projection.run_id, 7);
-        assert_eq!(projection.revision, 4);
+        assert_eq!(
+            run_strip_statement(&projection, harness.wb.messages()).0,
+            "Run 7"
+        );
     }
 
     /// The strip says the deck moved past the run on an edit of the same
     /// length, and that it is current again once it is back to the text the
-    /// run read, at a revision of its own.
+    /// run read.
     #[test]
     fn run_strip_follows_the_working_deck_past_the_run_and_back() {
         let mut harness = ran_owned_deck("deck\nR1 out 0 1k\n.op\n.end\n");
@@ -1537,10 +1519,20 @@ mod tests {
             )
         );
 
-        assert_eq!(
+        let mut edited =
             run_strip_projection(&harness.model, &harness.state.netlist, &harness.runs)
-                .map(|projection| projection.phase),
-            Some(RunStripPhase::Edited)
+                .expect("the run still owns the strip");
+        assert_eq!(edited.phase, RunStripPhase::Edited);
+        let messages = harness.wb.messages();
+        assert_eq!(
+            run_strip_statement(&edited, messages).0,
+            "Run 7 \u{b7} edited"
+        );
+        edited.deck_edited = false;
+        edited.changed_files = vec!["models.inc".to_owned()];
+        assert_eq!(
+            run_strip_statement(&edited, messages).0,
+            "Run 7 \u{b7} models.inc changed since"
         );
 
         assert!(
@@ -1583,7 +1575,6 @@ mod tests {
                 .expect("an active run owns the strip");
         assert_eq!(projection.phase, RunStripPhase::Running);
         assert_eq!(projection.run_id, 8);
-        assert_eq!(projection.revision, 5);
     }
 
     #[test]
