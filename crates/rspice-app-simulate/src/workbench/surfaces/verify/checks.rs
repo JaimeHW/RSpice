@@ -14,13 +14,17 @@
 use rspice_core::ModelFinishPoint;
 use rspice_core::config::{HdlPoint, HdlSeverity};
 use rspice_core::netlist::AssertAnalysis;
+use rspice_results::soa_evidence::soa_coverage;
 use rspice_results::verification::{AssertionOutcome, Check, CheckRow, CheckStatus, Checks};
 use rspice_vocabulary::signal_name::find_signal;
 
 use super::toolbar::{PageToolbar, RunChoice, Summary, ToolbarAction, action_menu, empty_line};
 use super::verdict::{Verdict, VerdictCell};
 use super::*;
+use crate::ui::panels::panel_inset;
+use crate::ui::widgets::PROBLEM_MARK_ADVANCE;
 use crate::ui::widgets::table::{Cell, Column, ContextRequest, DataTable, RowKey, SortKey};
+use crate::workbench::design_system::elide_text;
 use crate::workbench::framework::command_registry::ids;
 use crate::workbench::framework::requests::{RevealExecutedDeck, SoaCheckRef};
 use crate::workbench::state::CheckRowOrder;
@@ -115,6 +119,7 @@ pub(super) fn checks_view(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         soa_limits::editor(ui, cx, request);
         return;
     }
+    soa_coverage_line(ui, checks);
     let session = &mut cx.state.verification;
 
     if total == 0 {
@@ -173,6 +178,35 @@ pub(super) fn checks_view(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
             Leave::Results(index) => open_in_results(cx, index),
         };
         record_action(&mut cx.state.verification, result);
+    }
+}
+
+/// The devices the plan's SOA limits leave out, on one line under the
+/// toolbar with the rest of it under the pointer: a warning where the limits
+/// apply to no device at all, so that the run checked none of them.
+fn soa_coverage_line(ui: &mut Ui, checks: &Checks) {
+    let Some(unchecked) = &checks.soa_unchecked else {
+        return;
+    };
+    let checked = checks
+        .rows
+        .iter()
+        .any(|row| matches!(row.check, Check::Soa(_)));
+    let Some(sentence) = soa_coverage(checked, unchecked) else {
+        return;
+    };
+    if checked {
+        ui.push_id("verify.checks.left_out", |ui| {
+            let _ = empty_line(ui, &sentence, None);
+        });
+        return;
+    }
+    let font = theme::sans(tokens::FS_0, FontWeight::Regular);
+    let room = ui.available_width() - 2.0 * panel_inset(ui) - PROBLEM_MARK_ADVANCE;
+    let shown = elide_text(ui, &sentence, &font, room);
+    let line = crate::ui::widgets::problem_line(ui, Problem::Warning, &shown);
+    if shown != sentence {
+        let _ = line.on_hover_text(sentence);
     }
 }
 

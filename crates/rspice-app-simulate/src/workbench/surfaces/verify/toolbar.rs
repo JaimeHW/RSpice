@@ -963,7 +963,8 @@ fn paint_summary(ui: &mut Ui, line: Rect, summary: &Summary) -> bool {
 
 /// A page's empty state: one neutral line saying what produces data, and the
 /// action that produces it when the toolbar does not already carry it.
-/// Returns whether the action was clicked.
+/// Text too long for the line is read whole under the pointer. Returns
+/// whether the action was clicked.
 pub(super) fn empty_line(ui: &mut Ui, text: &str, action: Option<&str>) -> bool {
     let t = Tokens::get(ui.ctx());
     let visible = ui.available_rect_before_wrap().intersect(ui.clip_rect());
@@ -979,6 +980,7 @@ pub(super) fn empty_line(ui: &mut Ui, text: &str, action: Option<&str>) -> bool 
         &font,
         (width - 2.0 * TABLE_EDGE_INSET - button_width).max(0.0),
     );
+    let cut = words != text;
     let galley = ui.painter().layout_no_wrap(words, font, t.color.text_dim);
     let text_rect = Rect::from_min_size(
         pos2(
@@ -992,6 +994,9 @@ pub(super) fn empty_line(ui: &mut Ui, text: &str, action: Option<&str>) -> bool 
     let response = ui.interact(text_rect, ui.id().with("verify.empty"), Sense::hover());
     response
         .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), text));
+    if cut {
+        let _ = response.on_hover_text(text);
+    }
     let text_right = text_rect.right();
     ui.painter().galley(text_rect.min, galley, t.color.text_dim);
     let Some(label) = action else {
