@@ -239,6 +239,7 @@ fn leaving_a_project_asks_about_a_refused_value_and_the_next_one_does_not_show_i
         opened_at_unix_ms: 0,
         pinned: false,
         missing: false,
+        project_name: String::new(),
     };
     type_into(&mut replay, "Trials", "many");
     replay.key(Key::Tab, Modifiers::NONE);

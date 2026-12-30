@@ -123,6 +123,16 @@ fn file_goes_by(file_name: &str, name: &str) -> bool {
     stem.is_some_and(|stem| stem == name || stem == project_file_stem(name))
 }
 
+/// A project as a window's title and the lists of projects name it: by its
+/// own name, with its file's after it where the file goes by another.
+#[must_use]
+pub fn project_title(name: &str, file_name: Option<&str>) -> String {
+    match file_name {
+        Some(file) if !file_goes_by(file, name) => format!("{name} ({file})"),
+        _ => name.to_owned(),
+    }
+}
+
 /// Metadata for the active RSpice project.
 #[derive(Debug, Clone, Serialize)]
 pub struct ProjectDescriptor {

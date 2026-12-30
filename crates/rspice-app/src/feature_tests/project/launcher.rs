@@ -375,6 +375,7 @@ fn the_launchers_list_is_worked_from_its_search_field_and_each_row_has_its_pin()
             opened_at_unix_ms: 1_760_000_000_000,
             pinned: false,
             missing: false,
+            project_name: String::new(),
         })
         .collect();
     rspice_app_project::workbench::project::open_project_launcher(
@@ -474,6 +475,7 @@ fn a_missing_recent_project_keeps_the_launcher_open_on_its_row() {
         opened_at_unix_ms: 1_760_000_000_000,
         pinned: false,
         missing: false,
+        project_name: String::new(),
     };
     let mut app = RSpiceApp::test_instance();
     app.state.platform.recent_files = vec![recent(&present), recent(&gone)];
@@ -544,6 +546,7 @@ fn the_launcher_lists_recent_projects_as_the_landing_does() {
         opened_at_unix_ms: 1_760_000_000_000,
         pinned,
         missing: false,
+        project_name: String::new(),
     };
     let recents = vec![
         recent("C:/Engineering/Analog/afe.rspiceproj", false),

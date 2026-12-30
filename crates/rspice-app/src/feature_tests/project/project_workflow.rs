@@ -1921,6 +1921,50 @@ fn save_as_keeps_the_project_its_revision_and_its_undo() {
     let _ = std::fs::remove_dir_all(directory);
 }
 
+/// The title and the lists of projects name a project alike: by its name,
+/// with its file's after it where the two differ, so two files of one
+/// project can be told apart.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_project_named_otherwise_than_its_file_shows_both() {
+    use rspice_app_services::services::recent_files::listed_name;
+
+    let directory =
+        rspice_app_services::workbench::lifecycle::recovery::unique_temp_dir("named-otherwise");
+    std::fs::create_dir_all(&directory).expect("fixture directory");
+    let mut state = AppState::default();
+    let mut properties = state.model.workspace.content.project.properties();
+    properties.name = "Precision reference".to_owned();
+    state
+        .model
+        .publish_project_properties(properties, "test")
+        .expect("the name changes");
+    let both = "Precision reference (trial.rspiceproj)";
+    for (file, shown) in [
+        ("trial", both),
+        ("Precision reference", "Precision reference"),
+    ] {
+        let path = directory.join(format!("{file}.rspiceproj"));
+        assert!(state.save_project_as_to_path(&path));
+        assert_eq!(
+            rspice_app_services::workbench::slots::platform::open_project_title(
+                &state.model,
+                &state.platform
+            ),
+            shown
+        );
+    }
+
+    let listed: Vec<_> = state
+        .platform
+        .recent_files
+        .iter()
+        .map(listed_name)
+        .collect();
+    assert_eq!(listed, ["Precision reference", both]);
+    let _ = std::fs::remove_dir_all(directory);
+}
+
 /// Save a copy writes a new project, with an identity and a history of its
 /// own, and leaves the reader in the project they had open, its file and its
 /// Undo as they were.

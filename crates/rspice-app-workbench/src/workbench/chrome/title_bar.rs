@@ -14,6 +14,7 @@ use super::super::layout::LayoutSpec;
 use crate::ui::panels::WorkbenchIcon;
 use crate::workbench::framework::command_registry::CommandAvailability;
 use crate::workbench::framework::command_registry::ids;
+use rspice_app_services::workbench::slots::platform::open_project_title;
 
 pub mod application_menus;
 mod keyboard;
@@ -705,17 +706,28 @@ pub fn paint_title_context(
         Id::new("workbench.title_context.status"),
         Sense::hover(),
     );
-    if dirty {
-        status
-            .clone()
-            .on_hover_text("You have unsaved changes. Save the project to keep them.");
+    if status.hovered() {
+        let project = &app.model().workspace.content.project;
+        let file = project.path.as_deref();
+        let file = file.filter(|_| app.platform().project_lifecycle.is_open());
+        let hover = file
+            .map(crate::diagnostics::display_source_path)
+            .into_iter()
+            .chain(
+                dirty
+                    .then(|| "You have unsaved changes. Save the project to keep them.".to_owned()),
+            )
+            .collect::<Vec<_>>();
+        if !hover.is_empty() {
+            status.clone().on_hover_text(hover.join("\n"));
+        }
     }
     ui.ctx().accesskit_node_builder(status.id, |node| {
         node.set_role(egui::accesskit::Role::Status);
         if app.platform().project_lifecycle.is_open() {
             node.set_label(format!(
                 "Active project: {}; {}; {}",
-                app.model().workspace.content.project.display_name(),
+                open_project_title(app.model(), app.platform()),
                 cell,
                 if dirty {
                     "unsaved changes"
@@ -768,12 +780,7 @@ pub fn title_context_text(app: &impl WorkbenchHost, compact: bool) -> String {
         // document tab and the local canvas breadcrumb. Keep the centered
         // title scoped to project identity so the shell does not repeat the
         // same context three times.
-        app.model()
-            .workspace
-            .content
-            .project
-            .display_name()
-            .to_owned()
+        open_project_title(app.model(), app.platform())
     }
 }
 

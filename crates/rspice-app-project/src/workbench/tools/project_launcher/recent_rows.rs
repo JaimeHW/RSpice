@@ -12,7 +12,7 @@ use egui::{
     WidgetType, pos2, vec2,
 };
 
-use crate::services::recent_files::{RecentFile, RecentKind};
+use crate::services::recent_files::{RecentFile, RecentKind, listed_name};
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::{Button, Problem, paint_problem_mark};
@@ -194,15 +194,6 @@ pub(crate) struct RecentProject {
     pub(crate) available: bool,
 }
 
-/// A recent project's name: its file's, without the extension.
-pub(crate) fn project_name(path: &Path) -> String {
-    path.file_stem()
-        .and_then(|name| name.to_str())
-        .filter(|name| !name.trim().is_empty())
-        .unwrap_or("Unnamed project")
-        .to_owned()
-}
-
 /// Whether a project pinned or not is listed under `filter`.
 pub(crate) const fn matches_filter(filter: ProjectLauncherFilter, pinned: bool) -> bool {
     match filter {
@@ -213,7 +204,7 @@ pub(crate) const fn matches_filter(filter: ProjectLauncherFilter, pinned: bool) 
 
 /// The recent projects `query` and `filter` leave, the pinned ones first,
 /// each group in `sort`'s order. The project open now, at `current`'s path,
-/// goes by its own name.
+/// goes by the name it has now, which may not be saved yet.
 pub(crate) fn recent_projects(
     recent_files: &[RecentFile],
     query: &str,
@@ -230,7 +221,7 @@ pub(crate) fn recent_projects(
             let current_name = current
                 .filter(|(path, _)| *path == recent.path)
                 .map(|(_, name)| name);
-            let name = current_name.map_or_else(|| project_name(&recent.path), str::to_owned);
+            let name = current_name.map_or_else(|| listed_name(recent), str::to_owned);
             let location = crate::services::recent_files::location(recent);
             let matches = query.is_empty()
                 || name.to_lowercase().contains(&query)

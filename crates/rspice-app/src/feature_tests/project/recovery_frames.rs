@@ -266,6 +266,7 @@ fn the_launcher_looks_for_autosaves_off_the_frame() {
         opened_at_unix_ms: 0,
         pinned: false,
         missing: false,
+        project_name: String::new(),
     }];
     open_project_launcher(
         &mut app.state.project,
@@ -300,6 +301,7 @@ fn the_launcher_builds_its_project_list_once_per_change() {
         opened_at_unix_ms: 0,
         pinned: false,
         missing: false,
+        project_name: String::new(),
     };
     app.state.platform.recent_files = vec![
         recent("C:/work/amplifier.rspiceproj"),

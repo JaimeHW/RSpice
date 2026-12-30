@@ -475,7 +475,7 @@ fn push_menu_rows(
                 rows.extend(app.recent_files().iter().map(|recent| {
                     MenuRow::Command(CommandRow {
                         command,
-                        label: recent_file_name(recent).into(),
+                        label: crate::services::recent_files::listed_name(recent).into(),
                         shortcut: String::new(),
                         availability,
                         checked: None,
@@ -491,20 +491,6 @@ fn push_menu_rows(
             }
         }
     }
-}
-
-/// How File ▸ Open recent names a recent file: a project by its name, any
-/// other file by its file name.
-fn recent_file_name(recent: &crate::services::recent_files::RecentFile) -> String {
-    let name = if recent.kind == crate::services::recent_files::RecentKind::Project {
-        recent.path.file_stem()
-    } else {
-        recent.path.file_name()
-    };
-    name.map_or_else(
-        || recent.path.display().to_string(),
-        |name| name.to_string_lossy().into_owned(),
-    )
 }
 
 /// The row a reader chose from a menu, carried out once the menu is drawn.

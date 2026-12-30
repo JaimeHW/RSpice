@@ -682,6 +682,7 @@ fn imported_settings_take_effect_as_they_do_on_their_pages() {
             opened_at_unix_ms: 0,
             pinned: false,
             missing: false,
+            project_name: String::new(),
         })
         .to_vec();
     let (_shortcuts, staged) =

@@ -1218,8 +1218,8 @@ fn window_opens_and_gathers_windows_only_on_the_desktop_and_reaches_every_worksp
 }
 
 /// File ▸ Open recent lists the recent-files list as it stands, newest
-/// first, projects by name and schematics by file name, and ends in the
-/// launcher holding every project.
+/// first, projects by name, with the file's where it differs, and schematics
+/// by file name, and ends in the launcher holding every project.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn open_recent_lists_the_recent_files_newest_first_then_all_projects() {
@@ -1230,12 +1230,16 @@ fn open_recent_lists_the_recent_files_newest_first_then_all_projects() {
         opened_at_unix_ms: 0,
         pinned: false,
         missing: false,
+        project_name: String::new(),
     };
     let mut app = title_test_app();
     app.state.platform.recent_files = vec![
         recent(RecentKind::Project, "C:/work/amplifier.rsproj"),
         recent(RecentKind::Schematic, "C:/work/bias.rsch"),
-        recent(RecentKind::Project, "C:/work/filter.rsproj"),
+        RecentFile {
+            project_name: "Precision reference".to_owned(),
+            ..recent(RecentKind::Project, "C:/work/filter.rsproj")
+        },
     ];
     let rows = menu_pin(application_menu_entries(ApplicationMenu::File), &app);
     let start = rows
@@ -1247,7 +1251,7 @@ fn open_recent_lists_the_recent_files_newest_first_then_all_projects() {
         [
             "  amplifier | open-project |  | on",
             "  bias.rsch | open-project |  | on",
-            "  filter | open-project |  | on",
+            "  Precision reference (filter.rsproj) | open-project |  | on",
             "  ---",
             "  All projects… | project-launcher | Ctrl+Shift+O | on",
         ]

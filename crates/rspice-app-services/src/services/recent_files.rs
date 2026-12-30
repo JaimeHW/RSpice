@@ -28,6 +28,28 @@ pub struct RecentFile {
     /// come back, and the next open that finds the file clears it.
     #[serde(skip)]
     pub missing: bool,
+    /// The project's own name when it was last opened or saved. Empty for a
+    /// schematic, and for a project not opened yet.
+    #[serde(default)]
+    pub project_name: String,
+}
+
+/// How the lists of recent files name `recent`: a project as the title of
+/// its window does, any other file by its file name.
+pub fn listed_name(recent: &RecentFile) -> String {
+    let file_name = recent.path.file_name();
+    let name = match recent.kind {
+        RecentKind::Project if recent.project_name.is_empty() => recent.path.file_stem(),
+        RecentKind::Project => {
+            let file_name = file_name.and_then(std::ffi::OsStr::to_str);
+            return rspice_project::project_title(&recent.project_name, file_name);
+        }
+        RecentKind::Schematic => file_name,
+    };
+    name.map_or_else(
+        || recent.path.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    )
 }
 
 /// Where a browser keeps a project it can open again.
@@ -158,6 +180,7 @@ mod tests {
             opened_at_unix_ms: 0,
             pinned: false,
             missing: false,
+            project_name: String::new(),
         }
     }
 

@@ -151,6 +151,18 @@ impl Default for PlatformState {
     }
 }
 
+/// The open project as its window's title names it.
+pub fn open_project_title(model: &Model, platform: &PlatformState) -> String {
+    let project = &model.workspace.content.project;
+    let file_name = project
+        .path
+        .as_deref()
+        .and_then(std::path::Path::file_name)
+        .and_then(std::ffi::OsStr::to_str)
+        .or(platform.browser_project_save_name.as_deref());
+    rspice_project::project_title(project.display_name(), file_name)
+}
+
 /// Record a file in the recent-files list (most recent first, deduped,
 /// capped at Projects and files ▸ Recent projects listed). A file already
 /// listed keeps its pin.
@@ -169,6 +181,10 @@ pub fn remember_recent_file(
             .unwrap_or(u64::MAX),
         pinned: false,
         missing: false,
+        project_name: match kind {
+            RecentKind::Project => model.workspace.content.project.display_name().to_owned(),
+            RecentKind::Schematic => String::new(),
+        },
     };
     let listed = model.preferences.recent_files_listed();
     platform.change_recent_files(move |recent_files| {

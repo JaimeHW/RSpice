@@ -45,6 +45,7 @@ fn listed_candidate(app: &mut RSpiceApp, schematic_path: &Path) -> RecoveryCandi
         opened_at_unix_ms: 0,
         pinned: false,
         missing: false,
+        project_name: String::new(),
     });
     app.state.platform.recovery_catalog.request_refresh();
     // The search runs on a background thread; the launcher lists what it

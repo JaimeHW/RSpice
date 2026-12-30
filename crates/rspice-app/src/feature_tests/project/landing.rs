@@ -24,6 +24,7 @@ fn landing_app() -> RSpiceApp {
         opened_at_unix_ms: 1_760_000_000_000,
         pinned,
         missing: false,
+        project_name: String::new(),
     };
     app.state.platform.recent_files = vec![
         recent("C:/Engineering/Analog/afe.rspiceproj", false),

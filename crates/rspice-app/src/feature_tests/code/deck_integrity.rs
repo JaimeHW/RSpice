@@ -462,6 +462,7 @@ fn standalone_picker_activates_design_and_recent_waits_for_permission_to_replace
         opened_at_unix_ms: 0,
         pinned: false,
         missing: false,
+        project_name: String::new(),
     };
     app.open_recent_file(recent.clone());
     assert!(app.state.workbench.confirmation_dialog.visible);

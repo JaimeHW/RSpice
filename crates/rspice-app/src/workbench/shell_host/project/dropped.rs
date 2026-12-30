@@ -351,5 +351,6 @@ fn recent(
         opened_at_unix_ms: 0,
         pinned: false,
         missing: false,
+        project_name: String::new(),
     }
 }

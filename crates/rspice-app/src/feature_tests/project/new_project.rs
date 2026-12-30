@@ -295,6 +295,7 @@ mod written_at_creation {
             opened_at_unix_ms,
             pinned: false,
             missing: false,
+            project_name: String::new(),
         };
         let mut app = RSpiceApp::test_instance();
         app.state.platform.recent_files = vec![

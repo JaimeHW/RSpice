@@ -141,6 +141,7 @@ pub(super) fn populated_session() -> AppState {
             opened_at_unix_ms: 1_760_000_000_000,
             pinned: true,
             missing: false,
+            project_name: String::new(),
         });
 
     populate_ui_session(&mut state);

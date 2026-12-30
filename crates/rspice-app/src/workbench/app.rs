@@ -27,6 +27,7 @@
 use egui::Context;
 
 use crate::workbench::app_state::AppState;
+use rspice_app_services::workbench::slots::platform::open_project_title;
 use rspice_app_workbench::workbench::framework::feature::{CodePort, ModelsPort};
 
 const CONTEXT_LONG_PRESS_DURATION_SECONDS: f64 = 0.56;
@@ -790,10 +791,8 @@ impl RSpiceApp {
                     || cell.clone(),
                     |session| format!("{cell} in place on {}", session.instance_name),
                 );
-            format!(
-                "{document} — {}{dirty} — RSpice",
-                self.state.model.workspace.content.project.display_name()
-            )
+            let project = open_project_title(&self.state.model, &self.state.platform);
+            format!("{document} — {project}{dirty} — RSpice")
         } else if let Some(file) = self
             .state
             .model
@@ -1394,6 +1393,7 @@ impl RSpiceApp {
             opened_at_unix_ms: 0,
             pinned: false,
             missing: false,
+            project_name: String::new(),
         });
     }
 

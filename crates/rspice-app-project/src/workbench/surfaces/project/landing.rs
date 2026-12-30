@@ -619,6 +619,7 @@ mod tests {
             opened_at_unix_ms: 1_000,
             pinned,
             missing: false,
+            project_name: String::new(),
         }
     }
 

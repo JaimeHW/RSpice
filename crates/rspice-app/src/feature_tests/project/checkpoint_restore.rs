@@ -186,6 +186,7 @@ fn save_from_recovery_page(ctx: &egui::Context, app: &mut RSpiceApp, file: &std:
         opened_at_unix_ms: 0,
         pinned: false,
         missing: false,
+        project_name: String::new(),
     }];
     open_project_launcher(
         &mut app.state.project,
@@ -299,6 +300,7 @@ fn a_damaged_file_names_the_page_of_its_checkpoints_only_when_it_has_one() {
         opened_at_unix_ms: 0,
         pinned: false,
         missing: false,
+        project_name: String::new(),
     }];
     assert_eq!(
         open_failure(&mut other, &file),

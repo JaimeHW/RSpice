@@ -28,6 +28,7 @@ use crate::ui::widgets::{
     Button, Dialog, DialogChoice, DialogSize, IconButton, Problem, focus_is_within_modal,
     paint_problem_mark, problem_line, select,
 };
+use rspice_app_services::workbench::slots::platform::open_project_title;
 
 use crate::workbench::app_state::PlatformState;
 use crate::workbench::design_system::WorkbenchIcon;
@@ -1101,12 +1102,11 @@ struct ProjectEntries {
 
 impl ProjectEntries {
     fn built_from(&self, cx: &Cx<'_, ProjectFeature>) -> bool {
-        let project = &cx.model.workspace.content.project;
         self.query == cx.state.project_launcher_query
             && self.filter == cx.state.project_launcher_filter
             && self.sort == cx.state.project_launcher_sort
             && self.current_path == current_project_path(cx)
-            && self.current_name == project.display_name()
+            && self.current_name == open_project_title(cx.model, cx.platform)
             && self.recent_files == cx.platform.recent_files
     }
 }
@@ -1120,14 +1120,13 @@ fn project_entries(ctx: &Context, cx: &Cx<'_, ProjectFeature>) -> Arc<[RecentPro
     {
         return Arc::clone(&kept.entries);
     }
-    let project = &cx.model.workspace.content.project;
     let built = ProjectEntries {
         recent_files: cx.platform.recent_files.clone(),
         query: cx.state.project_launcher_query.clone(),
         filter: cx.state.project_launcher_filter,
         sort: cx.state.project_launcher_sort,
         current_path: current_project_path(cx),
-        current_name: project.display_name().to_owned(),
+        current_name: open_project_title(cx.model, cx.platform),
         entries: build_project_entries(cx).into(),
     };
     let entries = Arc::clone(&built.entries);
@@ -1139,13 +1138,13 @@ fn build_project_entries(cx: &Cx<'_, ProjectFeature>) -> Vec<RecentProject> {
     #[cfg(any(test, feature = "test-support"))]
     PROJECT_LIST_BUILDS.with(|builds| builds.set(builds.get() + 1));
     let current_path = current_project_path(cx);
-    let current_name = cx.model.workspace.content.project.display_name();
+    let current_name = open_project_title(cx.model, cx.platform);
     recent_rows::recent_projects(
         &cx.platform.recent_files,
         &cx.state.project_launcher_query,
         cx.state.project_launcher_filter,
         cx.state.project_launcher_sort,
-        current_path.as_deref().map(|path| (path, current_name)),
+        current_path.as_deref().map(|path| (path, &*current_name)),
     )
 }
 
@@ -1428,24 +1427,6 @@ mod tests {
         assert_eq!(
             integrity_summary(&verified(false, Some("unavailable"), None)),
             "3 components · 1 wire · change count unavailable · saved version unavailable"
-        );
-    }
-
-    #[test]
-    fn project_names_come_from_the_file_name_without_extension() {
-        assert_eq!(
-            recent_rows::project_name(std::path::Path::new(
-                "C:/Engineering/Precision AFE.rspiceproj"
-            )),
-            "Precision AFE"
-        );
-    }
-
-    #[test]
-    fn project_names_have_a_nonempty_fallback() {
-        assert_eq!(
-            recent_rows::project_name(std::path::Path::new("/")),
-            "Unnamed project"
         );
     }
 

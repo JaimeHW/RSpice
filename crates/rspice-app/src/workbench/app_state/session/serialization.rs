@@ -1028,6 +1028,7 @@ mod tests {
                 opened_at_unix_ms: 1_760_000_000_000,
                 pinned: true,
                 missing: false,
+                project_name: String::new(),
             });
 
         let restored = relaunch(saved_session(&mut state));
