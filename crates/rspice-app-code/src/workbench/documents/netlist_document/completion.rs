@@ -12,7 +12,9 @@
 //! caret closes it.
 
 use egui::{Event, ImeEvent, Key, Modifiers, Ui};
-use rspice_core::netlist::{DeckIndex, DeckIndexSource, DeckNameAt, DeckSymbolKind, SourceKind};
+use rspice_core::netlist::{
+    DeckCardKind, DeckIndex, DeckIndexSource, DeckNameAt, DeckSymbolKind, SourceKind,
+};
 
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
@@ -501,20 +503,21 @@ pub fn show(
     let retyped = !was_open || before.as_ref() != Some(&wanted);
     let asked = wanted.asked;
     state.completion_wanted = Some(wanted);
+    let kind = language_at_caret(state, reading.kind);
     let pins = pin_help(
         state,
         &card,
         token_start,
         || card_after(buffer, caret),
-        reading.kind,
+        kind,
         messages,
     );
     let site = if pins.is_none() {
-        name_site(&card, token_start, reading.kind)
+        name_site(&card, token_start, kind)
     } else {
         None
     };
-    let parameters = parameter_site(state, &card, token_start);
+    let parameters = parameter_site(state, &card, token_start, kind);
     let unprompted = parameters
         .as_ref()
         .is_some_and(ParameterSite::offers_unprompted)
@@ -753,6 +756,88 @@ fn card_words(text: &str, kind: SourceKind) -> impl Iterator<Item = &str> {
     })
 }
 
+/// How the card at the caret is read in a source read as `kind`: as Spectre
+/// too after a `simulator lang=spectre` line.
+fn language_at_caret(state: &NetlistDocumentState, kind: SourceKind) -> SourceKind {
+    let spectre = state
+        .project_index
+        .last_built()
+        .is_some_and(|project| project.reads_spectre(state.front.include(), state.cursor_line + 1));
+    if spectre { SourceKind::Spectre } else { kind }
+}
+
+/// The help for port `written`, counted from zero, of the instance `head`,
+/// which may be of any of `masters`.
+fn port_help(
+    project: &super::language::NetlistProjectIndex,
+    head: &str,
+    masters: &[rspice_core::netlist::DeckSymbol<'_>],
+    written: usize,
+) -> Option<PinHelp> {
+    let ports = masters
+        .iter()
+        .filter_map(|master| {
+            let ports = project.ports_of(master);
+            let port = ports.get(written)?.to_string();
+            Some((master.name().into_owned(), port, ports.len()))
+        })
+        .collect::<Vec<_>>();
+    let (master, pin, _) = ports.first().cloned()?;
+    let order = masters
+        .iter()
+        .find(|candidate| *candidate.name() == *master)
+        .map(|master| {
+            project
+                .ports_of(master)
+                .into_iter()
+                .map(std::borrow::Cow::into_owned)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    Some(PinHelp {
+        order: format!("{head} → {master}: {}", order.join(" ")),
+        pin,
+        position: (written + 1, order.len()),
+        ports,
+    })
+}
+
+/// Which port a node in the parentheses of a Spectre instance is written
+/// for, when the instance is of a subcircuit the deck defines. The name of a
+/// Spectre instance says nothing about what it is.
+fn spectre_pin_help(
+    state: &NetlistDocumentState,
+    buffer: &str,
+    start: usize,
+    after: impl FnOnce() -> String,
+) -> Option<PinHelp> {
+    let card = card_before(buffer, start);
+    let (head, nodes) = card.split_once('(')?;
+    let mut head = card_words(head, SourceKind::Spectre);
+    let (head, None) = (head.next()?, head.next()) else {
+        return None;
+    };
+    if nodes.contains(['(', ')']) {
+        return None;
+    }
+    let line_end = buffer[start..]
+        .find('\n')
+        .map_or(buffer.len(), |at| start + at);
+    let rest = format!("{}{}", &buffer[start..line_end], after());
+    let master = card_words(rest.split_once(')')?.1, SourceKind::Spectre)
+        .next()?
+        .to_owned();
+    let project = state.project_index.last_built()?;
+    let scope = project.scope_at(state.front.include(), state.cursor_line + 1);
+    let masters = project
+        .defined_in_reach(scope, &[DeckSymbolKind::Subcircuit])
+        .into_iter()
+        .filter(|subcircuit| *subcircuit.name() == *master)
+        .collect::<Vec<_>>();
+    let written = card_words(nodes, SourceKind::Spectre).count();
+    port_help(&project, head, &masters, written)
+}
+
 /// Which pin of the element the token starting at byte `start` of `buffer`
 /// is written for, when it is one: a subcircuit's port, by the subcircuit
 /// the card names or, before it names one, each subcircuit in scope with a
@@ -768,6 +853,9 @@ fn pin_help(
     kind: SourceKind,
     messages: MessageCatalog,
 ) -> Option<PinHelp> {
+    if kind == SourceKind::Spectre {
+        return spectre_pin_help(state, buffer, start, after);
+    }
     let card = card_before(buffer, start);
     let head_at = start - card.len();
     if head_at == 0 && kind == SourceKind::DeckRoot {
@@ -800,32 +888,7 @@ fn pin_help(
             .copied()
             .collect::<Vec<_>>();
         let masters = if named.is_empty() { subcircuits } else { named };
-        let ports = masters
-            .iter()
-            .filter_map(|master| {
-                let ports = project.ports_of(master);
-                let port = ports.get(written)?.to_string();
-                Some((master.name().into_owned(), port, ports.len()))
-            })
-            .collect::<Vec<_>>();
-        let (master, pin, _) = ports.first().cloned()?;
-        let order = masters
-            .iter()
-            .find(|candidate| *candidate.name() == *master)
-            .map(|master| {
-                project
-                    .ports_of(master)
-                    .into_iter()
-                    .map(std::borrow::Cow::into_owned)
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        return Some(PinHelp {
-            order: format!("{head} → {master}: {}", order.join(" ")),
-            pin,
-            position: (written + 1, order.len()),
-            ports,
-        });
+        return port_help(&project, head, &masters, written);
     }
     let terminals = device_terminals(letter)
         .iter()
@@ -891,13 +954,28 @@ fn name_site(buffer: &str, start: usize, kind: SourceKind) -> Option<NameSite> {
         }
     }
     let closing = open.iter().rev().collect::<String>();
-    // `.ic out=0` gives a node a voltage: it is one by its value.
-    let list = ["", "=0"].into_iter().find_map(|value| {
-        let before = format!("{ASKED} 0 0\n{card}");
-        let text = format!("{before}{ASKED}{closing}{value}\n");
-        let deck = DeckIndex::build(&[DeckIndexSource::copied("", &text, SourceKind::Included)]);
+    let spectre = kind == SourceKind::Spectre;
+    // `.ic out=0` gives a node a voltage: it is one by its value. A Spectre
+    // statement is an instance only once its master follows its nodes.
+    let (device, endings, kind): (_, &[&str], _) = if spectre {
+        (format!("{ASKED} (0 0) x"), &[" x"], SourceKind::Spectre)
+    } else {
+        (format!("{ASKED} 0 0"), &["", "=0"], SourceKind::Included)
+    };
+    let before = format!("{device}\n{card}");
+    let list = endings.iter().find_map(|ending| {
+        let text = format!("{before}{ASKED}{closing}{ending}\n");
+        let deck = DeckIndex::build(&[DeckIndexSource::copied("", &text, kind)]);
         if deck.node_at(0, before.len()).is_some() {
-            return Some(NameList::Nodes);
+            // Without parentheses the word after a Spectre name may as well
+            // be an analysis or a master.
+            let names_nodes = !spectre
+                || in_call
+                || deck
+                    .cards()
+                    .nth(1)
+                    .is_some_and(|card| card.kind() == DeckCardKind::Output);
+            return names_nodes.then_some(NameList::Nodes);
         }
         match deck.name_at(0, before.len()) {
             Some(DeckNameAt::Reference(read)) => (deck.reference(read)?.kind()
@@ -907,7 +985,7 @@ fn name_site(buffer: &str, start: usize, kind: SourceKind) -> Option<NameSite> {
         }
     })?;
     let letters: &[char] = match head.chars().next() {
-        _ if in_call || list == NameList::Nodes => &[],
+        _ if in_call || spectre || list == NameList::Nodes => &[],
         Some('.') => &['v', 'i'],
         Some('f' | 'h' | 'w') => &['v'],
         Some('k') => &['l'],
@@ -1019,7 +1097,12 @@ fn parameter_site(
     state: &NetlistDocumentState,
     buffer: &str,
     start: usize,
+    kind: SourceKind,
 ) -> Option<ParameterSite> {
+    // An element is known by its letter in SPICE only.
+    if kind == SourceKind::Spectre {
+        return None;
+    }
     let before = buffer[..start].chars().next_back()?;
     if !(before.is_whitespace() || before == '(' || before == ',') {
         return None;
@@ -1823,20 +1906,14 @@ mod tests {
         caret: usize,
         token: &str,
     ) -> Vec<Candidate> {
-        let pins = pin_help(
-            state,
-            deck,
-            caret,
-            String::new,
-            SourceKind::DeckRoot,
-            english(),
-        );
+        let kind = language_at_caret(state, SourceKind::DeckRoot);
+        let pins = pin_help(state, deck, caret, String::new, kind, english());
         let site = if pins.is_none() {
-            name_site(deck, caret, SourceKind::DeckRoot)
+            name_site(deck, caret, kind)
         } else {
             None
         };
-        let parameters = parameter_site(state, deck, caret);
+        let parameters = parameter_site(state, deck, caret, kind);
         every_row(&collect_candidates(
             state,
             token,
@@ -2016,6 +2093,54 @@ mod tests {
         assert_eq!(rows[0].1, "out");
         assert_eq!(note, "Node out of this deck.");
         assert!(rows.iter().any(|(_, label, _)| label == "out_max"));
+    }
+
+    /// A Spectre statement is read by what it says, not by the letter its
+    /// name starts with: only the parentheses of an instance and what lists
+    /// signals take nodes, and an instance of a subcircuit names its ports.
+    #[test]
+    fn a_spectre_statement_offers_pins_only_in_an_instances_parentheses() {
+        const DECK: &str = "amp test\n.include \"models/resistor.inc\"\n\
+            simulator lang=spectre\nsubckt amp (in out vdd)\nr1 (in out) resistor r=1k\n\
+            ends amp\nv1 (sig 0) vsource dc=1\n";
+        let rows = |card: &str| {
+            let (rows, note) = offered(&format!("{DECK}{card}"), "");
+            let names = rows.into_iter().map(|(_, label, _)| label);
+            (names.collect::<Vec<_>>(), note)
+        };
+        for card in [
+            "tran1 ",
+            "model ",
+            "include ",
+            "m1 ",
+            "save1 ",
+            "c1 (sig 0) capacitor ",
+        ] {
+            assert_eq!(rows(card).0, [""; 0], "after {card:?}");
+        }
+        assert_eq!(rows("m1 (").0, ["0", "sig"]);
+        assert_eq!(rows("m1 (sig ").0, ["0", "sig"]);
+        assert_eq!(rows("save ").0, ["0", "sig"]);
+        // The master is on the line past the caret.
+        let state = deck_state_of(&format!("{DECK}x1 (sig 0 ) amp\n"));
+        let help = |line: &str, rest: &str| {
+            let buffer = format!("{DECK}{line}{rest}");
+            let start = DECK.len() + line.len();
+            pin_help(
+                &state,
+                &buffer,
+                start,
+                String::new,
+                SourceKind::Spectre,
+                english(),
+            )
+            .map(|help| (help.order, help.pin, help.position))
+        };
+        assert_eq!(
+            help("x1 (sig 0 ", ") amp"),
+            Some(("x1 → amp: in out vdd".to_owned(), "vdd".to_owned(), (3, 3)))
+        );
+        assert_eq!(help("m1 (sig ", ") nch"), None);
     }
 
     /// The nodes a pin offers, found by a search of the index's names, are
@@ -2321,7 +2446,7 @@ mod tests {
             SourceKind::DeckRoot,
             english(),
         );
-        let parameters = parameter_site(state, buffer, token_start);
+        let parameters = parameter_site(state, buffer, token_start, SourceKind::DeckRoot);
         every_row(&collect_candidates(
             state,
             &token,

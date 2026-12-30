@@ -1318,6 +1318,15 @@ impl NetlistProjectIndex {
             .map_or(0, |file| self.deck.scope_on_line(file, line))
     }
 
+    /// Whether one-based `line` of the source `dependency_identity` names is
+    /// read as Spectre.
+    pub(crate) fn reads_spectre(&self, dependency_identity: Option<&str>, line: usize) -> bool {
+        self.files
+            .iter()
+            .position(|file| file.dependency_identity.as_deref() == dependency_identity)
+            .is_some_and(|file| self.deck.reads_spectre(file, line))
+    }
+
     /// The definitions of `kinds` a reader in `scope` sees: those written in
     /// it and in each scope enclosing it.
     pub(crate) fn defined_in_reach(
