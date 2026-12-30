@@ -89,7 +89,7 @@ pub struct FieldEdit {
 /// One change to an instance or pattern binding, made in the inspector.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum BindingChange {
-    Views(crate::ui::widgets::OrderedChipsEdit),
+    Views(crate::ui::widgets::OrderedListEdit),
     Stop(Option<String>),
     OnlyOn(Vec<ConfigurationPlatform>),
     /// A pattern binding's pattern.
@@ -100,7 +100,7 @@ pub(crate) enum BindingChange {
     Remove,
 }
 
-/// The two tables under the global bindings.
+/// The two tables of the page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ConfigurationTab {
     #[default]
@@ -729,9 +729,6 @@ pub(crate) struct ConfigurationTables {
     pub(crate) dut_choices: Vec<String>,
     /// Whether the shown DUT is an instance of the design.
     pub(crate) dut_in_design: bool,
-    /// The views the view list can add, and the views the stop list can.
-    pub(crate) addable_views: Vec<String>,
-    pub(crate) addable_stops: Vec<String>,
     /// The view list a cell without a binding inherits, in the page's words.
     pub(crate) inherited: String,
     /// The views each exact path's own instance binding names, by the
@@ -1054,7 +1051,6 @@ impl ConfigurationResolution {
             hierarchy: hierarchy.as_ref().ok(),
             cells: &cells,
             top_cells,
-            view_names: &view_names,
             libraries,
             definition: shown,
             dirty,
@@ -1083,7 +1079,6 @@ struct TableInputs<'a> {
     hierarchy: Option<&'a HierarchyResolution>,
     cells: &'a [CellRow],
     top_cells: Vec<CellViewRef>,
-    view_names: &'a [String],
     libraries: &'a LibraryManager,
     definition: Option<&'a ConfigurationSetDefinition>,
     dirty: bool,
@@ -1096,7 +1091,6 @@ impl ConfigurationTables {
             hierarchy,
             cells,
             top_cells,
-            view_names,
             libraries,
             definition,
             dirty,
@@ -1117,8 +1111,6 @@ impl ConfigurationTables {
             .map(|row| row.path)
             .collect::<Vec<_>>();
         let mut dut_in_design = false;
-        let mut addable_views = Vec::new();
-        let mut addable_stops = Vec::new();
         if let Some(definition) = definition {
             if !top_cell_choices.contains(&definition.root) {
                 top_cell_choices.insert(0, definition.root.clone());
@@ -1132,21 +1124,6 @@ impl ConfigurationTables {
             dut_in_design = tree
                 .as_ref()
                 .is_some_and(|tree| tree.row_at(&definition.dut_path).is_some());
-            let listed = |list: &[String], name: &str| {
-                list.iter().any(|listed| listed.eq_ignore_ascii_case(name))
-            };
-            addable_views = view_names
-                .iter()
-                .filter(|name| !listed(&definition.executable_view_policy, name))
-                .cloned()
-                .collect();
-            // Only a view the list searches can stop it.
-            addable_stops = definition
-                .executable_view_policy
-                .iter()
-                .filter(|view| !listed(&definition.stop_views, view))
-                .cloned()
-                .collect();
         }
         let top_cell_labels = top_cell_choices
             .iter()
@@ -1280,8 +1257,6 @@ impl ConfigurationTables {
             top_cell_labels,
             dut_choices,
             dut_in_design,
-            addable_views,
-            addable_stops,
             inherited,
             instance_views,
             patterns,

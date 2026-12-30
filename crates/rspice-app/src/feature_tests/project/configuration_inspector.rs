@@ -66,53 +66,59 @@ fn context() -> egui::Context {
     ctx
 }
 
-/// With nothing selected the inspector states what the bar and the band do
-/// not: the name, whether runs use it, its bindings counted and the
-/// revision last applied. The top cell and the DUT are the band's.
+/// With nothing selected the inspector states the configuration: whether
+/// runs use it, its top cell, its DUT, what a cell without a view does, and
+/// its views with the ones it stops at.
 #[test]
 fn with_nothing_selected_it_states_the_configuration() {
     let mut app = reference_app();
     resolve(&mut app);
     let painted = frame(&context(), &mut app, Vec::new());
     for fact in [
-        "Reference hierarchy",
         "Used for runs",
         "Yes",
-        "Instance bindings",
-        "Cell bindings",
-        "Last applied",
+        "Top cell",
+        "DUT",
+        "Cell without a view",
+        "Views, first match wins",
+        "Stop",
+        "schematic",
+        "+ Add view",
     ] {
         assert!(
             painted.iter().any(|text| text == fact),
             "{fact:?} not in {painted:#?}"
         );
-    }
-    for retired in [
-        "Manage configuration sets\u{2026}",
-        "Validate configuration",
-        "Active binding",
-        "Overrides",
-        "Top cell",
-        "DUT instance",
-        "Use for runs",
-    ] {
-        assert!(!painted.iter().any(|text| text == retired), "{retired:?}");
     }
 }
 
-/// On Default the inspector names it, says runs use it, and that its
-/// bindings are built in; the band states them.
+/// On Default the inspector states the built-in facts in the same rows, the
+/// instance's own view first in the list, and offers nothing to change.
 #[test]
 fn on_default_it_states_the_built_in_facts() {
     let mut app = RSpiceApp::test_instance();
+    let project = &app.state.model.workspace.content.project;
+    let top = format!("{}/{}/schematic", project.root_library, project.top_cell);
     resolve(&mut app);
     let painted = frame(&context(), &mut app, Vec::new());
-    for fact in ["Default", "Used for runs", "Yes", "Built in"] {
+    for fact in [
+        "Used for runs",
+        "Yes",
+        top.as_str(),
+        "Not set",
+        "Stop netlisting",
+        "instance's own view",
+        "extracted",
+        "spice",
+        "The netlister goes no deeper at an instance's own view when that is a view of type \
+         spice, verilog, veriloga, verilogams, systemverilog or extracted.",
+    ] {
         assert!(
             painted.iter().any(|text| text == fact),
             "{fact:?} not in {painted:#?}"
         );
     }
+    assert!(!painted.iter().any(|text| text == "+ Add view"));
 }
 
 /// A pattern is typed into a buffer; only Enter commits it, so the design is

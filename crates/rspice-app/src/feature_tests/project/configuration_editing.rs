@@ -192,6 +192,38 @@ pub(super) fn pick(
     click(ctx, app, &open, Role::ListBoxOption, |name| name == option)
 }
 
+/// [`pick`] from a row of the inspector, whose list's entries are buttons.
+fn pick_in_row(
+    ctx: &Context,
+    app: &mut RSpiceApp,
+    output: &egui::FullOutput,
+    label: &str,
+    option: &str,
+) -> egui::FullOutput {
+    let open = click(ctx, app, output, Role::ComboBox, |name| name == label);
+    click(ctx, app, &open, Role::Button, |name| name == option)
+}
+
+/// Press `key` once, then let the page answer.
+fn press_key(
+    ctx: &Context,
+    app: &mut RSpiceApp,
+    key: egui::Key,
+    modifiers: Modifiers,
+) -> egui::FullOutput {
+    settle(
+        ctx,
+        app,
+        vec![egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }],
+    )
+}
+
 /// Whether the button `output` announced as `name` is drawn but not offered.
 pub(super) fn disabled(output: &egui::FullOutput, name: &str) -> bool {
     nodes(output)
@@ -301,12 +333,12 @@ fn an_inspector_edit_keeps_what_the_cell_binding_chose() {
     select_row(&mut app, ConfigurationRow::Instance("/X1".to_owned()));
     let output = settle(&ctx, &mut app, Vec::new());
     assert!(
-        says(&output, "View list 1: extracted"),
+        says(&output, "View 1: extracted"),
         "inherits the cell binding's list"
     );
-    assert!(says(&output, "View list 2: schematic"));
+    assert!(says(&output, "View 2: schematic"));
 
-    let output = pick(&ctx, &mut app, &output, "Only on", "Desktop");
+    let output = pick_in_row(&ctx, &mut app, &output, "Only on", "Desktop");
     let definition = shown(&app);
     let binding = instance_binding(&definition, "/X1").expect("a binding of its own");
     assert_eq!(binding.eligible_platforms, [ConfigurationPlatform::Desktop]);
@@ -334,6 +366,125 @@ fn an_inspector_edit_keeps_what_the_cell_binding_chose() {
     );
 }
 
+/// The configuration's views and the ones it stops at are one list: a tick
+/// stops at a view, the stops keep the list's order, and a view taken out is
+/// no stop either, in the one step Undo takes back.
+#[test]
+fn the_stops_follow_the_list_of_views() {
+    let ctx = offscreen();
+    let mut app = page_app();
+    edit(&mut app, |definition| {
+        definition.executable_view_policy = vec!["schematic".to_owned(), "spice".to_owned()];
+        definition.stop_views.clear();
+    });
+    let lists = |app: &RSpiceApp| {
+        let definition = shown(app);
+        (
+            definition.executable_view_policy.join(" "),
+            definition.stop_views.join(" "),
+        )
+    };
+    let output = settle(&ctx, &mut app, Vec::new());
+    let output = click(&ctx, &mut app, &output, Role::CheckBox, |name| {
+        name == "Stop at spice"
+    });
+    let output = click(&ctx, &mut app, &output, Role::CheckBox, |name| {
+        name == "Stop at schematic"
+    });
+    let both = ("schematic spice".to_owned(), "schematic spice".to_owned());
+    assert_eq!(lists(&app), both);
+
+    let row = nodes(&output)
+        .into_iter()
+        .find(|node| node.value == "View 1: schematic" || node.label == "View 1: schematic")
+        .and_then(|node| node.at)
+        .expect("the view has a row");
+    press_at(&ctx, &mut app, row);
+    let output = press_key(&ctx, &mut app, egui::Key::ArrowDown, Modifiers::ALT);
+    assert_eq!(
+        lists(&app),
+        ("spice schematic".to_owned(), "spice schematic".to_owned())
+    );
+
+    let output = click(&ctx, &mut app, &output, Role::Button, |name| {
+        name == "Remove schematic"
+    });
+    assert_eq!(lists(&app), ("spice".to_owned(), "spice".to_owned()));
+    assert!(
+        disabled(&output, "Remove spice"),
+        "a configuration keeps its last view"
+    );
+    app.execute_command_key(ids::UNDO);
+    assert_eq!(
+        lists(&app),
+        ("spice schematic".to_owned(), "spice schematic".to_owned())
+    );
+}
+
+/// A binding stops at one view at most: a tick takes the place of the one
+/// before it, and taking that away leaves none.
+#[test]
+fn a_binding_has_one_stop_at_most() {
+    let ctx = offscreen();
+    let mut app = page_app();
+    edit(&mut app, |definition| {
+        definition.cell_bindings.push(ConfigurationCellBinding {
+            library: "user".to_owned(),
+            cell: "amp".to_owned(),
+            executable_views: vec!["extracted".to_owned(), "schematic".to_owned()],
+            stop_view: Some("schematic".to_owned()),
+            target: None,
+        });
+    });
+    app.state.project.configuration.tab = ConfigurationTab::Cells;
+    select_row(
+        &mut app,
+        ConfigurationRow::Cell {
+            library: "user".to_owned(),
+            cell: "amp".to_owned(),
+        },
+    );
+    let mut output = settle(&ctx, &mut app, Vec::new());
+    for stop in [Some("extracted"), None] {
+        output = click(&ctx, &mut app, &output, Role::CheckBox, |name| {
+            name == "Stop at extracted"
+        });
+        let definition = shown(&app);
+        assert_eq!(definition.cell_bindings[0].stop_view.as_deref(), stop);
+    }
+}
+
+/// With a row selected the inspector is that row's; Escape, and a click on
+/// the page under the last row, go back to the configuration.
+#[test]
+fn escape_and_a_click_under_the_rows_go_back_to_the_configuration() {
+    let ctx = offscreen();
+    let mut app = page_app();
+    let back = |app: &RSpiceApp, output: &egui::FullOutput, by: &str| {
+        assert_eq!(app.state.project.configuration.row, None, "{by}");
+        assert!(
+            says(output, "Used for runs"),
+            "{by}: the configuration is stated"
+        );
+    };
+    let output = settle(&ctx, &mut app, Vec::new());
+    let row = super::configuration_tables::row_at(&output, "Instance: X2,");
+    let output = press_at(&ctx, &mut app, row);
+    assert_eq!(
+        app.state.project.configuration.row,
+        Some(ConfigurationRow::Instance("/X2".to_owned()))
+    );
+    assert!(!says(&output, "Used for runs"));
+    let output = press_key(&ctx, &mut app, egui::Key::Escape, Modifiers::NONE);
+    back(&app, &output, "Escape");
+
+    // Another press on the row now would be the second of a double-click.
+    select_row(&mut app, ConfigurationRow::Instance("/X2".to_owned()));
+    settle(&ctx, &mut app, Vec::new());
+    let output = press_at(&ctx, &mut app, row + egui::vec2(0.0, 200.0));
+    back(&app, &output, "a click under the rows");
+}
+
 /// Setting a row's view to Inherited from its menu keeps the binding's
 /// platform restriction: the three properties are independent.
 #[test]
@@ -342,7 +493,7 @@ fn inheriting_the_view_list_keeps_the_rest_of_the_binding() {
     let mut app = page_app();
     select_row(&mut app, ConfigurationRow::Instance("/X2".to_owned()));
     let output = settle(&ctx, &mut app, Vec::new());
-    let output = pick(&ctx, &mut app, &output, "Only on", "Desktop");
+    let output = pick_in_row(&ctx, &mut app, &output, "Only on", "Desktop");
     let at = super::configuration_tables::row_at(&output, "Instance: X2,");
     super::configuration_tables::take_from_menu(
         &ctx,
@@ -358,20 +509,12 @@ fn inheriting_the_view_list_keeps_the_rest_of_the_binding() {
 }
 
 /// A pattern the configuration cannot store is refused in its field, which
-/// keeps what was typed and says why; the draft and the tables stay. The
-/// global view list offers no Remove on its last view.
+/// keeps what was typed and says why; the draft and the tables stay.
 #[test]
 fn an_invalid_entry_is_refused_at_its_field_and_the_tables_stay() {
     let ctx = offscreen();
     let mut app = page_app();
-    let output = settle(&ctx, &mut app, Vec::new());
-    assert!(says(&output, "View list 1: schematic"));
-    assert!(
-        !nodes(&output)
-            .iter()
-            .any(|node| node.label == "Remove schematic from View list"),
-        "the global view list's only view cannot be removed"
-    );
+    settle(&ctx, &mut app, Vec::new());
     edit(&mut app, |definition| {
         definition.overrides.push(ConfigurationSetOverride {
             instance_path: "/*".to_owned(),
@@ -645,11 +788,11 @@ fn the_dut_picker_offers_the_top_cell_and_its_instances() {
     let mut app = page_app();
     let output = settle(&ctx, &mut app, Vec::new());
     let open = click(&ctx, &mut app, &output, Role::ComboBox, |name| {
-        name == "DUT instance"
+        name == "DUT"
     });
     let offered = nodes(&open)
         .into_iter()
-        .filter(|node| node.role == Role::ListBoxOption)
+        .filter(|node| node.role == Role::Button && node.label.starts_with('/'))
         .map(|node| node.label)
         .collect::<Vec<_>>();
     assert!(offered.iter().any(|path| path == "/"), "{offered:?}");
@@ -659,9 +802,7 @@ fn the_dut_picker_offers_the_top_cell_and_its_instances() {
         "only the top cell's own instances: {offered:?}"
     );
 
-    click(&ctx, &mut app, &open, Role::ListBoxOption, |name| {
-        name == "/"
-    });
+    click(&ctx, &mut app, &open, Role::Button, |name| name == "/");
     assert_eq!(shown(&app).dut_path, "/");
 }
 

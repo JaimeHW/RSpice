@@ -1,16 +1,27 @@
 //! The Configuration page's inspector: the selected row's binding in full,
-//! or, with no row selected, what the page's bar and band do not state of
-//! the configuration itself. On Default it states the built-in facts and
-//! edits nothing. Nothing here is an action: the bar, the row menu and the
-//! keys act.
+//! or, with no row selected, the configuration itself: whether runs use it,
+//! its top cell and DUT, what a cell without a view does, and the views a
+//! cell is looked for in, with the ones the netlister stops at. On Default
+//! it states the same built-in facts and edits nothing. Nothing here is a
+//! command: the bar, the row menu and the keys act.
 
 use egui::{Key, TextEdit, Ui};
-use rspice_ui_kit::panels::{section_header, section_header_words};
+use rspice_ui_kit::panels::inspector::muted_inspector_copy;
+use rspice_ui_kit::panels::{
+    fitted_label_column, property_row_choice, property_row_combo_showing, section_header,
+    section_header_words,
+};
 
-use crate::state::{ConfigurationPlatform, ConfigurationSetDefinition};
+use crate::state::{
+    CellViewRef, ConfigurationPlatform, ConfigurationSetDefinition, DEFAULT_STOP_VIEW_TYPES,
+    UnresolvedBindingPolicy, default_view_search_order,
+};
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
-use crate::ui::widgets::{Problem, name_control, ordered_chips, problem_line, select, text_field};
+use crate::ui::widgets::{
+    CheckState, OrderedList, OrderedListAction, OrderedListLead, OrderedListTick, Problem,
+    name_control, problem_line, text_field,
+};
 use crate::workbench::app_state::Model;
 use crate::workbench::design_system::{property_row, property_row_wrapped};
 use crate::workbench::project::configuration_state::{
@@ -20,7 +31,41 @@ use crate::workbench::project::configuration_state::{
     used_for_runs,
 };
 
-const NO_STOP: &str = "None";
+/// What an unset DUT reads as.
+const NOT_SET: &str = "Not set";
+/// What the Default configuration tries first, in words: it is no one view.
+const OWN_VIEW: &str = "instance's own view";
+const VIEWS_TITLE: &str = "Views, first match wins";
+const UNRESOLVED_LABEL: &str = "Cell without a view";
+
+/// What a cell that has none of the views does.
+struct UnresolvedChoice {
+    policy: UnresolvedBindingPolicy,
+    words: &'static str,
+    /// The words the closed field has the room for.
+    short: &'static str,
+}
+
+const UNRESOLVED_CHOICES: [UnresolvedChoice; 2] = [
+    UnresolvedChoice {
+        policy: UnresolvedBindingPolicy::BlockNetlist,
+        words: "Stop netlisting",
+        short: "Stop netlisting",
+    },
+    UnresolvedChoice {
+        policy: UnresolvedBindingPolicy::ExplicitFallbackWithReview,
+        words: "Use Default's view list and flag it",
+        short: "Use Default's view list",
+    },
+];
+
+/// One change to the configuration itself.
+enum DefinitionEdit {
+    TopCell(CellViewRef),
+    Dut(String),
+    Unresolved(UnresolvedBindingPolicy),
+    Views(OrderedListAction),
+}
 
 /// The text fields' state for one frame: what is being typed, the text a
 /// field committed this frame, by field, so a refused commit can be put back
@@ -32,6 +77,7 @@ struct Fields {
 
 /// What the inspector asked for this frame.
 enum InspectorAction {
+    Definition(DefinitionEdit),
     Binding {
         path: String,
         inherited: Vec<String>,
@@ -89,17 +135,25 @@ pub fn project_configuration(ui: &mut Ui, page: &mut ConfigurationPageState, mod
                 &mut fields,
             )
         }),
-        None => {
-            let catalog = &model.workspace.content.configuration_sets;
-            match (selection, definition) {
-                (ConfigurationSelection::Configuration(id), Some(definition)) => {
-                    let revision = catalog.find(id).map_or(0, |applied| applied.revision());
-                    configuration(ui, selection, catalog, revision, definition);
+        None => fitted_label_column(ui, "configuration", |ui| {
+            property_row(
+                ui,
+                "Used for runs",
+                if used_for_runs(catalog, selection) {
+                    "Yes"
+                } else {
+                    "No"
+                },
+            );
+            match definition {
+                Some(definition) => configuration(ui, definition, resolution.as_deref(), editable),
+                None => {
+                    default_facts(ui, model);
+                    None
                 }
-                _ => default_facts(ui, catalog),
             }
-            None
-        }
+        })
+        .map(InspectorAction::Definition),
     };
     page.field_edit = fields.buffer;
     let Some(action) = action else {
@@ -110,6 +164,9 @@ pub fn project_configuration(ui: &mut Ui, page: &mut ConfigurationPageState, mod
             page.row = None;
             true
         }
+        InspectorAction::Definition(asked) => edit(page, model, selection, |definition| {
+            apply_definition_edit(definition, asked);
+        }),
         InspectorAction::CellBinding {
             library,
             cell,
@@ -166,55 +223,223 @@ fn edit(
     }
 }
 
-/// The built-in Default: its name, and whether runs use it. Its bindings
-/// are the band's to state.
-fn default_facts(ui: &mut Ui, catalog: &crate::state::ConfigurationSetCatalog) {
-    property_row(ui, "Name", "Default");
-    used_for_runs_row(ui, ConfigurationSelection::Default, catalog);
-    property_row(ui, "Bindings", "Built in");
+fn apply_definition_edit(definition: &mut ConfigurationSetDefinition, edit: DefinitionEdit) {
+    match edit {
+        DefinitionEdit::TopCell(root) => definition.root = root,
+        DefinitionEdit::Dut(path) => definition.dut_path = path,
+        DefinitionEdit::Unresolved(policy) => definition.unresolved_policy = policy,
+        DefinitionEdit::Views(action) => {
+            match action {
+                OrderedListAction::Edit(edit) => {
+                    edit.apply(&mut definition.executable_view_policy);
+                }
+                OrderedListAction::Tick { index, on } => {
+                    let Some(view) = definition.executable_view_policy.get(index).cloned() else {
+                        return;
+                    };
+                    definition
+                        .stop_views
+                        .retain(|stop| !stop.eq_ignore_ascii_case(&view));
+                    if on {
+                        definition.stop_views.push(view);
+                    }
+                }
+            }
+            // The stops are views of the list, kept in its order: a view
+            // taken out of it is no stop either.
+            let stops = std::mem::take(&mut definition.stop_views);
+            definition.stop_views = definition
+                .executable_view_policy
+                .iter()
+                .filter(|view| stops.iter().any(|stop| stop.eq_ignore_ascii_case(view)))
+                .cloned()
+                .collect();
+        }
+    }
 }
 
-/// Whether runs use the configuration; More > Use for runs makes it so.
-fn used_for_runs_row(
-    ui: &mut Ui,
-    selection: ConfigurationSelection,
-    catalog: &crate::state::ConfigurationSetCatalog,
-) {
-    property_row(
-        ui,
-        "Used for runs",
-        if used_for_runs(catalog, selection) {
-            "Yes"
-        } else {
-            "No"
-        },
+/// The built-in Default, stated row for row as a configuration is.
+fn default_facts(ui: &mut Ui, model: &Model) {
+    let top = model.workspace.content.project.top_reference().key();
+    property_row(ui, "Top cell", &top);
+    property_row(ui, "DUT", NOT_SET);
+    property_row(ui, UNRESOLVED_LABEL, UNRESOLVED_CHOICES[0].words);
+    // The built-in order tries the view the instance names, then these.
+    let views = default_view_search_order("schematic", false)
+        .into_iter()
+        .skip(1)
+        .collect::<Vec<_>>();
+    let stops = DEFAULT_STOP_VIEW_TYPES.map(|view_type| view_type.display_name().to_owned());
+    let own_view = format!(
+        "The netlister goes no deeper at an instance's own view when that is a view of type {}.",
+        one_of(&stops)
     );
+    ui.add_space(tokens::SP_4);
+    view_list(
+        ui,
+        "default-views",
+        ViewList {
+            lead: Some(OrderedListLead {
+                words: OWN_VIEW,
+                tick: CheckState::Mixed,
+                tip: &own_view,
+            }),
+            views: &views,
+            stops: &stops,
+            stop_tip: STOPS_TIP,
+            addable: &[],
+            all_added: "",
+            keeps_one: None,
+        },
+        false,
+    );
+    ui.add_space(tokens::SP_4);
+    muted_inspector_copy(ui, &own_view);
 }
 
-/// The configuration itself, with no row selected: what the bar and the band
-/// do not state. Its name is a fact here: More > Rename… is the one way to
-/// rename it. The bindings are counted as the edits stand; the revision is
-/// the one last applied.
+/// `names` as a sentence lists alternatives: "a, b or c".
+fn one_of(names: &[String]) -> String {
+    match names {
+        [first @ .., last] if !first.is_empty() => format!("{} or {last}", first.join(", ")),
+        _ => names.concat(),
+    }
+}
+
+/// The configuration itself, with no row selected, each value edited in its
+/// place. The bar names it, and More > Rename… is the one way to rename it.
 fn configuration(
     ui: &mut Ui,
-    selection: ConfigurationSelection,
-    catalog: &crate::state::ConfigurationSetCatalog,
-    revision: u64,
     definition: &ConfigurationSetDefinition,
-) {
-    property_row(ui, "Name", &definition.name);
-    used_for_runs_row(ui, selection, catalog);
-    property_row(
+    resolution: Option<&ConfigurationResolution>,
+    editable: bool,
+) -> Option<DefinitionEdit> {
+    let mut edit = None;
+    let top = definition.root.display_path();
+    let dut = |path: &str| {
+        if path.is_empty() {
+            NOT_SET.to_owned()
+        } else {
+            path.to_owned()
+        }
+    };
+    let unresolved = UNRESOLVED_CHOICES
+        .iter()
+        .find(|choice| choice.policy == definition.unresolved_policy)
+        .unwrap_or(&UNRESOLVED_CHOICES[0]);
+    if editable {
+        let picked =
+            property_row_choice(ui, "Top cell", "configuration-top-cell", &top, true, || {
+                resolution.map_or_else(Vec::new, |resolution| {
+                    let tables = &resolution.tables;
+                    let labels = tables.top_cell_labels.iter().cloned();
+                    tables
+                        .top_cell_choices
+                        .iter()
+                        .cloned()
+                        .zip(labels)
+                        .collect()
+                })
+            });
+        edit = edit.or(picked
+            .filter(|root| *root != definition.root)
+            .map(DefinitionEdit::TopCell));
+        let picked = property_row_choice(
+            ui,
+            "DUT",
+            "configuration-dut-instance",
+            &dut(&definition.dut_path),
+            true,
+            || {
+                resolution.map_or_else(Vec::new, |resolution| {
+                    let choices = resolution.tables.dut_choices.iter();
+                    choices.map(|path| (path.clone(), dut(path))).collect()
+                })
+            },
+        );
+        edit = edit.or(picked
+            .filter(|path| *path != definition.dut_path)
+            .map(DefinitionEdit::Dut));
+        let mut words = unresolved.words.to_owned();
+        let options = UNRESOLVED_CHOICES
+            .each_ref()
+            .map(|choice| (choice.words.to_owned(), choice.words.to_owned()));
+        if property_row_combo_showing(
+            ui,
+            UNRESOLVED_LABEL,
+            "configuration-unresolved-cells",
+            &mut words,
+            &options,
+            unresolved.short,
+            true,
+        ) {
+            edit = UNRESOLVED_CHOICES
+                .iter()
+                .find(|choice| choice.words == words)
+                .map(|choice| DefinitionEdit::Unresolved(choice.policy));
+        }
+    } else {
+        property_row(ui, "Top cell", &top);
+        property_row(ui, "DUT", &dut(&definition.dut_path));
+        property_row(ui, UNRESOLVED_LABEL, unresolved.words);
+    }
+    ui.add_space(tokens::SP_4);
+    let views = view_list(
         ui,
-        "Instance bindings",
-        &definition.overrides.len().to_string(),
+        "configuration-views",
+        ViewList {
+            lead: None,
+            views: &definition.executable_view_policy,
+            stops: &definition.stop_views,
+            stop_tip: STOPS_TIP,
+            addable: resolution.map_or(&[][..], |resolution| &resolution.view_names),
+            all_added: "Every view in the project's libraries is in the list.",
+            keeps_one: Some("A configuration needs at least one view."),
+        },
+        editable,
     );
-    property_row(
-        ui,
-        "Cell bindings",
-        &definition.cell_bindings.len().to_string(),
-    );
-    property_row(ui, "Last applied", &format!("Revision {revision}"));
+    edit.or(views.map(DefinitionEdit::Views))
+}
+
+const STOPS_TIP: &str = "The netlister goes no deeper at a view that is ticked.";
+
+/// The views one configuration or one binding looks a cell for, in order.
+struct ViewList<'a> {
+    lead: Option<OrderedListLead<'a>>,
+    views: &'a [String],
+    stops: &'a [String],
+    stop_tip: &'a str,
+    /// The views there are to add; the ones in the list are left out.
+    addable: &'a [String],
+    all_added: &'a str,
+    /// Why the last view cannot be taken out, where the list needs one.
+    keeps_one: Option<&'a str>,
+}
+
+fn view_list(
+    ui: &mut Ui,
+    id: &str,
+    list: ViewList<'_>,
+    editable: bool,
+) -> Option<OrderedListAction> {
+    OrderedList {
+        id,
+        title: VIEWS_TITLE,
+        entry: "View",
+        lead: list.lead,
+        names: list.views,
+        tick: OrderedListTick {
+            head: "Stop",
+            verb: "Stop at",
+            tip: list.stop_tip,
+        },
+        ticked: list.stops,
+        addable: list.addable,
+        add: "Add view",
+        all_added: list.all_added,
+        keeps_one: list.keeps_one,
+        editable,
+    }
+    .show(ui)
 }
 
 /// One instance: what it resolved to, and its own binding. While the shown
@@ -321,7 +546,7 @@ fn instance(
         &format!("instance-{path}"),
         BindingFields {
             views: &views,
-            stop: stop.as_deref(),
+            stops: stop.as_slice(),
             platforms: Some(&platforms),
             addable: &addable,
         },
@@ -409,7 +634,7 @@ fn cell_facts(
         &format!("cell-{library}-{cell}"),
         BindingFields {
             views: &views,
-            stop: stop.as_deref(),
+            stops: stop.as_slice(),
             platforms: None,
             addable: &addable,
         },
@@ -456,7 +681,7 @@ fn pattern_binding(
         &format!("pattern-binding-{pattern}"),
         BindingFields {
             views: &binding.executable_views,
-            stop: binding.stop_view.as_deref(),
+            stops: binding.stop_view.as_slice(),
             platforms: Some(&binding.eligible_platforms),
             addable: resolution.map_or(&[][..], |resolution| &resolution.view_names),
         },
@@ -473,7 +698,8 @@ fn pattern_binding(
 /// A binding's editable properties, shared by instances and patterns.
 struct BindingFields<'a> {
     views: &'a [String],
-    stop: Option<&'a str>,
+    /// The view the netlister stops at: one at most.
+    stops: &'a [String],
     /// Instance and pattern bindings only: a cell binding binds on every
     /// platform its instances do.
     platforms: Option<&'a [ConfigurationPlatform]>,
@@ -482,7 +708,7 @@ struct BindingFields<'a> {
     addable: &'a [String],
 }
 
-/// The view list, stop view and platforms of one binding.
+/// The views of one binding, the one it stops at, and its platforms.
 fn binding_fields(
     ui: &mut Ui,
     key: &str,
@@ -490,74 +716,56 @@ fn binding_fields(
     editable: bool,
 ) -> Option<BindingChange> {
     let mut change = None;
-    let t = Tokens::get(ui.ctx());
-    field_label(ui, "View list", &t);
-    let addable = fields
-        .addable
-        .iter()
-        .filter(|name| {
-            !fields
-                .views
-                .iter()
-                .any(|view| view.eq_ignore_ascii_case(name))
-        })
-        .cloned()
-        .collect::<Vec<_>>();
-    ui.horizontal_wrapped(|ui| {
-        if let Some(edit) = ordered_chips(
-            ui,
-            &format!("{key}-views"),
-            "View list",
-            "View",
-            fields.views,
-            &addable,
-            editable,
-        ) {
-            change = Some(BindingChange::Views(edit));
+    if let Some(platforms) = fields.platforms {
+        // A restriction, not a placement: a binding set to one platform binds
+        // nothing on the other, so the instance does not resolve there.
+        let only_on = only_on_label(platforms);
+        if editable {
+            let picked = property_row_choice(
+                ui,
+                "Only on",
+                format!("{key}-only-on"),
+                only_on,
+                true,
+                || {
+                    vec![
+                        (ConfigurationPlatform::ALL.to_vec(), ONLY_ON[0].to_owned()),
+                        (vec![ConfigurationPlatform::Desktop], ONLY_ON[1].to_owned()),
+                        (vec![ConfigurationPlatform::Browser], ONLY_ON[2].to_owned()),
+                    ]
+                },
+            );
+            change = picked
+                .filter(|picked| only_on_label(picked) != only_on)
+                .map(BindingChange::OnlyOn);
+        } else {
+            property_row(ui, "Only on", only_on);
         }
-    });
-    ui.add_space(4.0);
-
-    let mut stops = vec![NO_STOP.to_owned()];
-    stops.extend(fields.views.iter().cloned());
-    let current_stop = fields.stop.unwrap_or(NO_STOP);
-    if let Some(index) = choice_row(
-        ui,
-        &format!("{key}-stop"),
-        "Stop view",
-        current_stop,
-        &stops,
-        editable,
-    ) && stops[index] != current_stop
-    {
-        change = Some(BindingChange::Stop(
-            (index > 0).then(|| stops[index].clone()),
-        ));
     }
-
-    let Some(platforms) = fields.platforms else {
-        return change;
-    };
-    // A restriction, not a placement: a binding set to one platform binds
-    // nothing on the other, so the instance does not resolve there.
-    let only_on = only_on_label(platforms);
-    let options = ONLY_ON.map(str::to_owned);
-    if let Some(index) = choice_row(
+    ui.add_space(tokens::SP_4);
+    let views = view_list(
         ui,
-        &format!("{key}-only-on"),
-        "Only on",
-        only_on,
-        &options,
+        &format!("{key}-views"),
+        ViewList {
+            lead: None,
+            views: fields.views,
+            stops: fields.stops,
+            stop_tip: "The netlister goes no deeper at the view that is ticked. A binding has \
+                       one at most; with none, the configuration's own stops apply.",
+            addable: fields.addable,
+            all_added: "Every view there is to bind is in the list.",
+            // With its last view taken out a binding inherits its views.
+            keeps_one: None,
+        },
         editable,
-    ) && ONLY_ON[index] != only_on
-    {
-        change = Some(BindingChange::OnlyOn(match index {
-            1 => vec![ConfigurationPlatform::Desktop],
-            2 => vec![ConfigurationPlatform::Browser],
-            _ => ConfigurationPlatform::ALL.to_vec(),
-        }));
-    }
-    change
+    );
+    change.or(views.map(|action| match action {
+        OrderedListAction::Edit(edit) => BindingChange::Views(edit),
+        // One stop at most: a tick takes the place of the one before it.
+        OrderedListAction::Tick { index, on } => {
+            BindingChange::Stop(fields.views.get(index).filter(|_| on).cloned())
+        }
+    }))
 }
 
 fn field_label(ui: &mut Ui, label: &str, t: &Tokens) {
@@ -568,30 +776,6 @@ fn field_label(ui: &mut Ui, label: &str, t: &Tokens) {
                 .color(t.color.text_dim),
         );
     });
-}
-
-/// A labelled dropdown, or the value alone when nothing may change.
-fn choice_row(
-    ui: &mut Ui,
-    id: &str,
-    label: &str,
-    current: &str,
-    options: &[String],
-    editable: bool,
-) -> Option<usize> {
-    if !editable {
-        property_row(ui, label, current);
-        return None;
-    }
-    let t = Tokens::get(ui.ctx());
-    field_label(ui, label, &t);
-    let mut picked = None;
-    ui.horizontal(|ui| {
-        let width = ui.available_width().max(80.0);
-        picked = select(ui, id, label, current, options, width);
-    });
-    ui.add_space(4.0);
-    picked
 }
 
 /// A text field that commits on Enter or when it loses focus, and puts its

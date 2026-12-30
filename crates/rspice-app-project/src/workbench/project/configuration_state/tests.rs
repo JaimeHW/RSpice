@@ -412,7 +412,7 @@ fn view_to_use_on_a_cell_writes_a_cell_binding_and_inherited_removes_it() {
         "vendor",
         "filter",
         &[],
-        BindingChange::Views(crate::ui::widgets::OrderedChipsEdit::Add(
+        BindingChange::Views(crate::ui::widgets::OrderedListEdit::Add(
             "schematic".to_owned(),
         )),
     );
@@ -446,7 +446,7 @@ fn view_to_use_on_a_cell_writes_a_cell_binding_and_inherited_removes_it() {
         "user",
         "amp",
         &["schematic".to_owned(), "spice".to_owned()],
-        BindingChange::Views(crate::ui::widgets::OrderedChipsEdit::Remove(1)),
+        BindingChange::Views(crate::ui::widgets::OrderedListEdit::Remove(1)),
     );
     assert_eq!(
         cell_binding(&definition, "user", "amp")
@@ -492,7 +492,7 @@ fn a_cell_bound_to_another_keeps_it_through_view_edits() {
         "user",
         "filter",
         &inherited,
-        BindingChange::Views(crate::ui::widgets::OrderedChipsEdit::Remove(0)),
+        BindingChange::Views(crate::ui::widgets::OrderedListEdit::Remove(0)),
     );
     let binding = cell_binding(&definition, "user", "filter").unwrap();
     assert_eq!(binding.executable_views, ["spice"]);

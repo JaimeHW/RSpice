@@ -71,7 +71,7 @@ pub(super) fn cells_table(
 
 /// One library/cell. The list it inherits is stated only where it has a
 /// binding of its own, since that list is what removing the binding goes
-/// back to; a cell that inherits has a dash there, and the band above
+/// back to; a cell that inherits has a dash there, and the inspector
 /// states the list.
 fn cell_cells(row: &CellTableRow, inherited: &str) -> Vec<Cell> {
     let own = row.to_use != INHERITED;

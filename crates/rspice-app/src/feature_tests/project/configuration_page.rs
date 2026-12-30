@@ -189,28 +189,11 @@ impl Frame {
 }
 
 #[test]
-fn the_default_states_the_built_in_lists() {
+fn the_default_is_read_only() {
     let mut app = RSpiceApp::test_instance();
-    let project = &app.state.model.workspace.content.project;
-    let top = format!("{}/{}/schematic", project.root_library, project.top_cell);
     let shown = frame(&mut app, 1440.0);
     assert!(shown.reports("used for runs"));
-    for fact in [
-        "Configuration: Default",
-        "More configuration actions",
-        top.as_str(),
-        "Not set",
-        "View list 1: instance's own view",
-        "View list 2: extracted",
-        "View list 3: spice",
-        "Stop list 1: spice",
-        "Stop list 2: verilog",
-        "Stop list 3: veriloga",
-        "Stop list 4: verilogams",
-        "Stop list 5: systemverilog",
-        "Stop list 6: extracted",
-        "Stop netlisting",
-    ] {
+    for fact in ["Configuration: Default", "More configuration actions"] {
         assert!(shown.says(fact), "Default must state {fact:?}");
     }
     assert!(
@@ -306,7 +289,6 @@ fn a_dirty_configuration_offers_apply_and_revert() {
             definition.executable_view_policy.push("spice".to_owned());
         });
     let shown = frame(&mut app, 1440.0);
-    assert!(shown.says("View list 2: spice"));
     assert!(shown.says("Apply") && shown.says("Revert"));
 }
 

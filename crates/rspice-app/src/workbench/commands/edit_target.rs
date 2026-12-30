@@ -17,6 +17,7 @@ use rspice_app_code::workbench::code::commands::SourceCommand;
 use rspice_app_design::workbench::app::actions::workspace::HistoryDirection;
 use rspice_app_design::workbench::design::DesignFeature;
 use rspice_app_models::workbench::models::ModelsFeature;
+use rspice_app_project::workbench::project::ProjectFeature;
 use rspice_app_results::workbench::results::ResultsFeature;
 use rspice_app_workbench::workbench::framework::command_registry::{
     CommandAvailability, WorkbenchCommand,
@@ -251,6 +252,7 @@ impl RSpiceApp {
             WorkbenchCommand::Cancel => {
                 if !self.route_command_key_to::<DesignFeature>(key)
                     && !self.route_command_key_to::<ResultsFeature>(key)
+                    && !self.route_command_key_to::<ProjectFeature>(key)
                 {
                     self.state.model.schematic.cancel_interaction_step();
                 }

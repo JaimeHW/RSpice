@@ -1,4 +1,4 @@
-//! The tables under the global bindings, on the kit's row list. Instances
+//! The tables of the page, on the kit's row list. Instances
 //! lists the pattern bindings, since one names many instances, then the
 //! expanded design as a tree that opens an instance at a time: what the shown
 //! configuration resolved each instance to, which list chose that, and the
@@ -83,6 +83,11 @@ pub(super) fn tables(
         ConfigurationTab::Instances => instance_table(ui, page, resolution, visible, &unread),
         ConfigurationTab::Cells => super::cells::cells_table(ui, page, &resolution.tables),
     });
+    // A click under the last row lets go of the selected one, and the
+    // inspector goes back to the configuration.
+    if page.row.is_some() && clicked_below(ui) {
+        actions.push(TableAction::Lead(None));
+    }
     let mut menu_at = None;
     for action in actions {
         match action {
@@ -296,7 +301,16 @@ fn instance_table(
     actions
 }
 
-/// How tall a table may be: what the page leaves under the band, and never
+/// Whether the page was clicked under what `ui` has drawn, where no row is. A
+/// click that closes a menu open over the page does that alone.
+fn clicked_below(ui: &Ui) -> bool {
+    let empty = ui.available_rect_before_wrap();
+    // A click and no more: the empty page is no stop for the Tab key.
+    let response = ui.interact(empty, ui.id().with("under the rows"), egui::Sense::CLICK);
+    response.clicked() && !crate::ui::widgets::menu_was_open(ui.ctx())
+}
+
+/// How tall a table may be: what the page leaves under the bar, and never
 /// less than a few rows.
 pub(super) fn table_height(ui: &Ui) -> f32 {
     let row = Tokens::get(ui.ctx()).metrics.row_h;

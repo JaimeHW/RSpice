@@ -1,23 +1,24 @@
 //! Project > Configuration: RSpice's hierarchy editor.
 //!
 //! The page shows one configuration at a time, or the built-in Default a
-//! project netlists with when none is used for runs: its global bindings
-//! (top cell, DUT instance, view list, stop list, unresolved cells) and what
-//! every instance of the design resolves to under them. Edits stay on the
-//! page until Apply commits them to the project, and the tables always show
-//! what the edited configuration resolves to, never a demonstration.
+//! project netlists with when none is used for runs, as what every instance
+//! of the design resolves to under it. Edits stay on the page until Apply
+//! commits them to the project, and the tables always show what the edited
+//! configuration resolves to, never a demonstration.
 //!
-//! One bar picks the configuration and acts on it and on the table, the
-//! global bindings stand in one band under it, and the table takes the rest.
+//! One bar picks the configuration and acts on it and on the table, what
+//! stops it from binding the design stands under the bar, and the table
+//! takes the rest. The configuration's own settings, its top cell, DUT and
+//! views, are the inspector's.
 
 mod bar;
 mod cells;
-mod grid;
 mod instances;
 mod menu;
 
 use super::*;
 
+use crate::state::ConfigurationSetDefinition;
 use crate::workbench::app::dialogs::project::configuration::ConfigurationTransaction;
 use crate::workbench::app::dialogs::project::configuration_dialogs::{
     ConfigurationDialogRequest, open_configuration_dialog,
@@ -29,7 +30,7 @@ use crate::workbench::project::configuration_state::{
 use bar::BarIntent;
 
 pub fn configuration(ui: &mut Ui, cx: &mut Cx<'_, ProjectFeature>) {
-    // The page is one screen tall and its table takes what the bands leave
+    // The page is one screen tall and its table takes what the bar leaves
     // of it; where that is less than the table's least, as on a phone, the
     // page scrolls rather than running the table under the dock. The screen
     // is measured once, outside the scroll, so the table's height never
@@ -58,7 +59,7 @@ fn page(ui: &mut Ui, cx: &mut Cx<'_, ProjectFeature>) {
         .state
         .configuration
         .selection(&cx.model.workspace.content.configuration_sets);
-    // The bar, the band and the table meet on their rules, with no gap.
+    // The bar and the table meet on their rules, with no gap.
     ui.spacing_mut().item_spacing.y = 0.0;
     let mut table = None;
     match bar::configuration_bar(ui, cx, selection, &resolution) {
@@ -90,8 +91,41 @@ fn page(ui: &mut Ui, cx: &mut Cx<'_, ProjectFeature>) {
     if let Some(refusal) = cx.state.configuration.refusal.as_deref() {
         refusal_strip(ui, refusal);
     }
-    grid::global_bindings(ui, cx, selection, &resolution);
+    let definition = match selection {
+        ConfigurationSelection::Configuration(id) => cx
+            .state
+            .configuration
+            .definition(&cx.model.workspace.content.configuration_sets, id),
+        ConfigurationSelection::Default => None,
+    };
+    problems(ui, &resolution, definition);
     instances::tables(ui, cx, selection, &resolution, table);
+}
+
+/// What stops the shown configuration from binding the design, a line to
+/// each, with what to do about it.
+fn problems(
+    ui: &mut Ui,
+    resolution: &ConfigurationResolution,
+    definition: Option<&ConfigurationSetDefinition>,
+) {
+    let line = match &resolution.hierarchy {
+        Err(error) => format!("The design does not resolve: {error}"),
+        Ok(_) => match definition {
+            Some(definition) if !resolution.tables.dut_in_design => format!(
+                "DUT instance {} is not in {}. Pick one of its instances.",
+                definition.dut_path,
+                definition.root.display_path()
+            ),
+            _ => return,
+        },
+    };
+    egui::Frame::new()
+        .inner_margin(Margin::symmetric(10, 7))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            problem_mark_line(ui, Problem::Failure, &line);
+        });
 }
 
 /// The name the bar and the prompts give `selection`.

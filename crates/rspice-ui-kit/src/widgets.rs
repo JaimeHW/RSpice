@@ -73,7 +73,6 @@ mod menu_button;
 mod menu_field;
 mod menu_row;
 pub mod notice;
-mod ordered_chips;
 mod ordered_list;
 mod overflow_button;
 mod page_bar;
@@ -134,10 +133,6 @@ pub use menu::{
 pub use menu_button::menu_button;
 pub use menu_field::{MENU_FIELD_GAP, menu_field};
 pub use menu_row::{MenuMark, MenuRow, figure_end, menu_radio_rows};
-pub use ordered_chips::{
-    OrderedChipsEdit, ordered_chips, ordered_chips_width, required_ordered_chips,
-    search_order_chips, search_order_chips_width,
-};
 pub use ordered_list::{
     OrderedList, OrderedListAction, OrderedListEdit, OrderedListLead, OrderedListTick,
 };

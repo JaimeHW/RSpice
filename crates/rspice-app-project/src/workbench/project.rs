@@ -80,7 +80,9 @@ impl Feature for ProjectFeature {
 }
 
 /// Undo and Redo on the Configuration page while it has edits not applied:
-/// they step those edits one at a time, and never the project past them.
+/// they step those edits one at a time, and never the project past them. And
+/// Escape there while a row is selected, which goes back to the
+/// configuration.
 const ROUTED: &[RoutedCommand<ProjectFeature>] = &[
     RoutedCommand {
         key: ids::UNDO,
@@ -94,11 +96,21 @@ const ROUTED: &[RoutedCommand<ProjectFeature>] = &[
         enabled: |reads| can_step_configuration_edits(reads, false),
         execute: |cx| step_configuration_edits(cx, false),
     },
+    RoutedCommand {
+        key: ids::CANCEL,
+        takes: |reads| on_configuration_page(reads) && reads.state.configuration.row.is_some(),
+        enabled: |_| true,
+        execute: |cx| cx.state.configuration.row = None,
+    },
 ];
 
-fn steps_configuration_edits(reads: &Reads<'_, ProjectFeature>, undo: bool) -> bool {
+fn on_configuration_page(reads: &Reads<'_, ProjectFeature>) -> bool {
     reads.wb.workspace == Workspace::Project
         && reads.state.project_page == ProjectPage::Configuration
+}
+
+fn steps_configuration_edits(reads: &Reads<'_, ProjectFeature>, undo: bool) -> bool {
+    on_configuration_page(reads)
         && reads
             .state
             .configuration
