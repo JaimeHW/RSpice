@@ -318,6 +318,7 @@ pub(super) fn save_ticked_as_set(
         && signal_set_name(&draft)
             .ok()
             .is_none_or(|name| signal_set_index(&state.results.signal_sets, &name).is_none());
+    ui.add_space(super::results_runs::MENU_FIELD_GAP);
     ui.horizontal(|ui| {
         let field = super::results_runs::refusable_menu_field(ui, new_id, |ui| {
             ui.add(
@@ -343,6 +344,7 @@ pub(super) fn save_ticked_as_set(
         };
         save |= button.clicked();
     });
+    ui.add_space(super::results_runs::MENU_FIELD_GAP);
     if save {
         let ordered = ticked.ordered(state);
         match save_signal_set(state, &draft, ordered) {
@@ -430,6 +432,7 @@ fn signal_set_submenu(
     ui.separator();
     let rename_id = draft_id(("rename", index));
     let mut draft = take_draft(ui, rename_id, name);
+    ui.add_space(super::results_runs::MENU_FIELD_GAP);
     let field = super::results_runs::refusable_menu_field(ui, rename_id, |ui| {
         ui.add(
             egui::TextEdit::singleline(&mut draft)
@@ -438,6 +441,7 @@ fn signal_set_submenu(
         )
     });
     let field = field.on_hover_text("Rename: type a name and press Enter");
+    ui.add_space(super::results_runs::MENU_FIELD_GAP);
     if field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
         match rename_signal_set(state, index, &draft) {
             Ok(()) => {

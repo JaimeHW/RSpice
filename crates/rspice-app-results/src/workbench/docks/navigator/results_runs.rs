@@ -224,6 +224,10 @@ fn item(ui: &mut Ui, label: &str, refusal: Option<&str>) -> bool {
     }
 }
 
+/// The room above and under a field on a menu. A menu's rows stand without
+/// any, and two fields would touch.
+pub(super) const MENU_FIELD_GAP: f32 = 3.0;
+
 /// A one-line field on the menu that commits on Enter, its draft kept while
 /// the menu stays open.
 fn committed_field(
@@ -237,6 +241,7 @@ fn committed_field(
         .ctx()
         .data(|data| data.get_temp::<String>(id))
         .unwrap_or_else(|| current.to_owned());
+    ui.add_space(MENU_FIELD_GAP);
     let field = refusable_menu_field(ui, id, |ui| {
         ui.add(
             egui::TextEdit::singleline(&mut draft)
@@ -246,6 +251,7 @@ fn committed_field(
         )
     })
     .on_hover_text(hover);
+    ui.add_space(MENU_FIELD_GAP);
     if field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
         ui.ctx().data_mut(|data| data.remove::<String>(id));
         return Some(draft);
