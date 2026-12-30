@@ -221,6 +221,16 @@ pub fn prepare_workspace(cx: &mut Cx<'_, SourceFeature>) {
             cx.wb.messages(),
         );
     }
+    let returned = cx
+        .state
+        .generated
+        .wake()
+        .is_some_and(|ctx| deck_bands::disk_moment(ctx, "netlist.generated.seen"));
+    if returned {
+        cx.state
+            .generated
+            .look_again(cx.model.netlist_artifacts.generation_refusal.as_ref());
+    }
     generation::reconcile_documents(cx);
     // The tabs the last launch left open reopen once, over the generated
     // netlist just built, whose includes are among them: once its build has

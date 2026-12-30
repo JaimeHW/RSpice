@@ -518,6 +518,13 @@ impl CommandSet for SourceCommand {
                     )
                 }
             }
+            Self::RebuildNetlist if !netlist_page_on_screen(reads) => {
+                (false, "open the Netlist workspace")
+            }
+            Self::RebuildNetlist => (
+                reads.state.netlist.front.shows_generated(),
+                "bring the generated netlist to the front",
+            ),
             Self::CompareGeneratedRevisions => (
                 netlist_page_on_screen(reads)
                     && !reads.state.netlist.generated_history.is_empty()
@@ -635,6 +642,7 @@ impl CommandSet for SourceCommand {
                 open_new_veriloga_device_form_in(cx.model, &mut cx.state.new_veriloga_device);
             }
             Self::ExportNetlist => open_export_dialog(cx),
+            Self::RebuildNetlist => cx.state.generated.rebuild(),
             Self::CompareGeneratedRevisions => {
                 let netlist = &mut cx.state.netlist;
                 netlist.comparison_dialog.open = true;
@@ -957,6 +965,9 @@ fn open_export_dialog(cx: &mut Cx<'_, SourceFeature>) {
             cx.wb.messages(),
         );
     } else if cx.wb.workspace == Workspace::Netlist {
+        cx.state
+            .generated
+            .look_again(cx.model.netlist_artifacts.generation_refusal.as_ref());
         let dialog = &mut cx.state.netlist.export_dialog;
         dialog.open = true;
         dialog.error = None;

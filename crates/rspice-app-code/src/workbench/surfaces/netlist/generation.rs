@@ -11,6 +11,11 @@
 //! keeps the last deck and marks it stale rather than publishing partial
 //! bytes.
 //!
+//! The files a build read may change on the disk with nothing changed in the
+//! project. They are looked at again, away from the frame, when the reader
+//! comes back to the page or the window and before an export, and the deck
+//! is built again when one has changed ([`GeneratedBuilds::look_again`]).
+//!
 //! The page states which of these it is in: nothing to netlist, building,
 //! shown, updating, or refused with or without an earlier deck kept, with
 //! Run's own words for a refusal and the place it is mended.
@@ -202,6 +207,10 @@ fn refresh(cx: &mut Cx<'_, SourceFeature>) {
     {
         land(cx, key, answer);
     }
+    cx.state.generated.take_look();
+    if cx.state.generated.again {
+        cx.model.netlist_artifacts.generated_input_digest = None;
+    }
     if cx.model.netlist_artifacts.generated_input_digest == Some(key)
         && !cx.model.netlist_artifacts.generated_source.is_empty()
     {
@@ -236,10 +245,11 @@ fn refresh(cx: &mut Cx<'_, SourceFeature>) {
     let refused_before = matches!(
         cx.model.netlist_artifacts.generation_refusal,
         Some(GenerationRefusal::Refused { input: Some(input), .. }) if input == key
-    );
+    ) && !cx.state.generated.again;
     if refused_before || cx.state.generated.building(key) {
         return;
     }
+    cx.state.generated.again = false;
     let build = match next_generated_revision(cx.model, &cx.state.generated)
         .map_err(GeneratedRefusal::Kept)
         .and_then(|revision| {
@@ -294,24 +304,31 @@ fn generated_deck_key(cx: &Cx<'_, SourceFeature>) -> Result<crate::product::Cont
 
 /// Publish what a build for `key` answered: the deck, which the page then
 /// shows and the history keeps the last of, or why it could not be built,
-/// which the page states and the Console records once.
+/// which the page states and the Console records once, however often it is
+/// built again.
 fn land(
     cx: &mut Cx<'_, SourceFeature>,
     key: crate::product::ContentDigest,
     answer: GeneratedDeckAnswer,
 ) {
     let failed = |cx: &mut Cx<'_, SourceFeature>, refusal: GeneratedRefusal| {
-        let refusal = refusal_in(cx, key, refusal);
-        let sentence = refusal.refused_sentence().unwrap_or_default();
-        cx.model.record(
-            LogSeverity::Error,
-            LogSource::Studio,
-            crate::workbench::menu_bar::netlist_failure_text(
-                &cx.wb.messages().text(MessageId::NetlistGenerationHeading),
-                std::slice::from_ref(&sentence),
-            ),
-        );
-        cx.model.netlist_artifacts.generation_refusal = Some(refusal);
+        let refusal = Some(refusal_in(cx, key, refusal));
+        if cx.model.netlist_artifacts.generation_refusal != refusal {
+            let sentence = refusal
+                .as_ref()
+                .and_then(GenerationRefusal::refused_sentence)
+                .unwrap_or_default();
+            cx.model.record(
+                LogSeverity::Error,
+                LogSource::Studio,
+                crate::workbench::menu_bar::netlist_failure_text(
+                    &cx.wb.messages().text(MessageId::NetlistGenerationHeading),
+                    std::slice::from_ref(&sentence),
+                ),
+            );
+        }
+        cx.model.netlist_artifacts.generation_refusal = refusal;
+        cx.state.generated.asked = false;
         cx.state.generated.landed();
     };
     let built = match answer {
@@ -360,6 +377,11 @@ fn land(
     cx.state.generated.last_revision = Some(generated_document.revision());
     cx.state.generated.shown_files = Some(built.files);
     cx.state.generated.shown_text = built.text;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        cx.state.generated.shown_read = built.read;
+        cx.state.generated.look = None;
+    }
     let Some(generated_artifact) = generated_document.generated_artifact() else {
         let error = cx.wb.messages().text(MessageId::NetlistGenerationNotKept);
         return failed(cx, GeneratedRefusal::Kept(error));
@@ -369,6 +391,10 @@ fn land(
     cx.model.netlist_artifacts.generated_input_digest = Some(key);
     cx.model.netlist_artifacts.generation_refusal = None;
     crate::workbench::menu_bar::record_netlist_warnings_in(cx.model, built.warnings);
+    if std::mem::take(&mut cx.state.generated.asked) {
+        let built = cx.wb.messages().text(MessageId::NetlistRebuilt);
+        cx.wb.prompt(built);
+    }
     cx.state.generated.landed();
 }
 
@@ -568,7 +594,41 @@ pub struct GeneratedDeck {
     lines_changed: Option<usize>,
     /// Its text, which the next build counts the lines it changes from.
     text: Option<Arc<str>>,
+    /// Every file it read, as each was then.
+    #[cfg(not(target_arch = "wasm32"))]
+    read: FilesRead,
     warnings: Vec<String>,
+}
+
+/// The files a build read, each by its path and what stands for what it
+/// held; none for one that could not be told.
+#[cfg(not(target_arch = "wasm32"))]
+type FilesRead = Arc<
+    [(
+        std::path::PathBuf,
+        Option<crate::workbench::documents::deck_files::Seen>,
+    )],
+>;
+
+/// `paths`, once each, as they stand after the build that began at `began`
+/// read them. A file written since then may have been read before it was, so
+/// it counts as changed the next time it is looked at.
+#[cfg(not(target_arch = "wasm32"))]
+fn files_read<'a>(
+    paths: impl Iterator<Item = &'a std::path::Path>,
+    began: std::time::SystemTime,
+) -> FilesRead {
+    let mut paths = paths.collect::<Vec<_>>();
+    paths.sort_unstable();
+    paths.dedup();
+    paths
+        .into_iter()
+        .map(|path| {
+            let seen = crate::workbench::documents::deck_files::read_seen(path)
+                .filter(|(_, modified)| modified.is_none_or(|modified| modified < began));
+            (path.to_path_buf(), seen)
+        })
+        .collect()
 }
 
 /// What Compare says of an earlier build: when it was shown, and how many
@@ -655,7 +715,22 @@ impl GeneratedDeckBuild {
     /// Build the deck, its source map, its Verilog-A closure and the
     /// document that shows them: away from the frame, on any thread.
     pub fn answer(self) -> GeneratedDeckAnswer {
+        #[cfg(not(target_arch = "wasm32"))]
+        let began = std::time::SystemTime::now();
         let deck = self.request.build().map_err(GeneratedRefusal::Run)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        let read = files_read(
+            deck.includes
+                .iter()
+                .map(rspice_core::netlist::ResolvedIncludeDependency::resolved_path)
+                .chain(
+                    deck.data_files
+                        .iter()
+                        .flatten()
+                        .filter_map(|file| file.read_from.as_deref()),
+                ),
+            began,
+        );
         // Counted here, away from the frame. The browser builds in the
         // frame, so it counts nothing and keeps no text to count from.
         let off_frame = cfg!(not(target_arch = "wasm32"));
@@ -720,6 +795,8 @@ impl GeneratedDeckBuild {
             files,
             lines_changed,
             text,
+            #[cfg(not(target_arch = "wasm32"))]
+            read,
             warnings: deck.warnings,
         })
     }
@@ -754,6 +831,17 @@ pub struct GeneratedBuilds {
     /// lets its answer go.
     #[cfg(not(target_arch = "wasm32"))]
     job: Option<(crate::product::ContentDigest, Arc<GeneratedDeckJob>)>,
+    /// Every file the Generated netlist shown was built from, as each was.
+    #[cfg(not(target_arch = "wasm32"))]
+    shown_read: FilesRead,
+    /// A look at whether those files have changed, under way.
+    #[cfg(not(target_arch = "wasm32"))]
+    look: Option<FilesLook>,
+    /// Build again, though the project asks for the same netlist: a file it
+    /// is built from has changed, or the reader asked.
+    again: bool,
+    /// The reader asked for it to be built again, and is told once it is.
+    asked: bool,
     /// The context a finished build asks for its next frame in.
     wake: Option<egui::Context>,
     /// Whether a build runs in the frame that asks for it rather than off
@@ -786,6 +874,12 @@ impl Default for GeneratedBuilds {
         Self {
             #[cfg(not(target_arch = "wasm32"))]
             job: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            shown_read: Arc::from([]),
+            #[cfg(not(target_arch = "wasm32"))]
+            look: None,
+            again: false,
+            asked: false,
             wake: None,
             inline: cfg!(any(test, feature = "test-support", target_arch = "wasm32")),
             reveal_selection: false,
@@ -820,6 +914,77 @@ impl GeneratedBuilds {
     pub(crate) fn wake_in(&mut self, ctx: &egui::Context) {
         if self.wake.is_none() {
             self.wake = Some(ctx.clone());
+        }
+    }
+
+    /// The context a finished build asks for its next frame in.
+    pub(super) const fn wake(&self) -> Option<&egui::Context> {
+        self.wake.as_ref()
+    }
+
+    /// Look again at the files the netlist is built from, whose `refusal`
+    /// stands when it could not be built. Those of the netlist shown are
+    /// compared away from the frame, since one may be on a slow share, and
+    /// the netlist is built again when one has changed. A netlist that could
+    /// not be built is tried again: what it lacked may be there now.
+    pub fn look_again(&mut self, refusal: Option<&GenerationRefusal>) {
+        if self.under_way() {
+            return;
+        }
+        if matches!(refusal, Some(GenerationRefusal::Refused { .. })) {
+            self.again = true;
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.look.is_none() && !self.shown_read.is_empty() {
+            self.look = Some(FilesLook::start(
+                Arc::clone(&self.shown_read),
+                self.wake.clone(),
+            ));
+        }
+    }
+
+    /// Build the netlist again whatever its files look like, and say so
+    /// once it is built.
+    pub fn rebuild(&mut self) {
+        self.let_go();
+        self.again = true;
+        self.asked = true;
+    }
+
+    /// Whether the netlist shown waits for a look at its files, and for how
+    /// long it has.
+    #[must_use]
+    pub fn looking_for(&self) -> Option<std::time::Duration> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.look.as_ref().map(|look| look.began.elapsed())
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            None
+        }
+    }
+
+    /// Take what a finished look found: the netlist is built again when a
+    /// file has changed.
+    fn take_look(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(changed) = self
+            .look
+            .as_ref()
+            .and_then(|look| look.changed.get().copied())
+        {
+            self.look = None;
+            self.again |= changed;
+        }
+    }
+
+    /// Block until the look at the files, when one is under way, has ended.
+    #[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-support")))]
+    pub fn wait_for_look(&self) {
+        if let Some(look) = &self.look {
+            look.changed.wait();
         }
     }
 
@@ -911,6 +1076,43 @@ impl GeneratedBuilds {
         if let Some((_, job)) = &self.job {
             job.wait();
         }
+    }
+}
+
+/// A look, on the threads kept for what a view starts, at whether any file
+/// the netlist shown was built from has changed.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Clone)]
+struct FilesLook {
+    began: std::time::Instant,
+    /// Whether one has, once it is known.
+    changed: Arc<std::sync::OnceLock<bool>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl FilesLook {
+    fn start(files: FilesRead, wake: Option<egui::Context>) -> Self {
+        let look = Self {
+            began: std::time::Instant::now(),
+            changed: Arc::default(),
+        };
+        let changed = Arc::clone(&look.changed);
+        rspice_simulation::runner::spawn_for_view(
+            std::any::type_name::<Self>(),
+            move || {
+                files.iter().any(|(path, seen)| {
+                    crate::workbench::documents::deck_files::read_seen(path) != *seen
+                })
+            },
+            move |outcome| {
+                // Should the look itself fail, the build says what is wrong.
+                let _ = changed.set(outcome.unwrap_or(true));
+                if let Some(ctx) = wake {
+                    ctx.request_repaint();
+                }
+            },
+        );
+        look
     }
 }
 

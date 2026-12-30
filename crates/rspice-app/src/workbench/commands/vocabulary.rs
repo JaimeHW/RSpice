@@ -642,6 +642,7 @@ static COMMAND_ORDER: &[CommandKey] = &[
     SourceCommand::SignatureHelp.key(),
     SourceCommand::WorkspaceSymbols.key(),
     SourceCommand::ApplyQuickFix.key(),
+    SourceCommand::RebuildNetlist.key(),
     SourceCommand::CompareGeneratedRevisions.key(),
     ResultsCommand::ExportWaveformsCsv.key(),
     ResultsCommand::ClearResults.key(),

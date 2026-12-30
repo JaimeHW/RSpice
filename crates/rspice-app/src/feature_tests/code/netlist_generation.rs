@@ -898,6 +898,173 @@ fn a_build_an_edit_overtakes_is_not_shown() {
     );
 }
 
+/// A file the netlist reads that another program changed is read again when
+/// the window takes the focus back, and a missing one that came to be ends
+/// the refusal, with nothing changed in the project. Tried again in vain, a
+/// refusal is recorded once. Rebuild netlist builds again whatever the
+/// window saw, and says so.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn the_generated_netlist_follows_the_files_it_reads() {
+    use crate::workbench::app::veriloga_design_tests::{DESKTOP, frame, themed_context};
+    use rspice_app_code::workbench::code::commands::SourceCommand;
+    let folder = super::netlist_workflow::Folder::new();
+    let file = folder.write("params.inc", ".param gain=10\n");
+    let mut app = opamp_app();
+    app.state.code.generated.inline = false;
+    app.state
+        .workbench
+        .activate(rspice_app_state::workbench::workspace::Workspace::Netlist);
+    set_note(
+        &mut app,
+        9_405,
+        &format!(
+            ".include \"{}\"",
+            file.display().to_string().replace('\\', "/")
+        ),
+    );
+    let ctx = themed_context();
+    let built = |app: &mut RSpiceApp| {
+        frame(&ctx, app, DESKTOP);
+        app.state.code.generated.wait_for_look();
+        frame(&ctx, app, DESKTOP);
+        app.state.code.generated.wait_for_generated_deck();
+        frame(&ctx, app, DESKTOP);
+        assert!(!app.state.code.generated.under_way());
+    };
+    let elsewhere = |app: &mut RSpiceApp| {
+        let _ = ctx.run_headless(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, DESKTOP)),
+                focused: false,
+                ..Default::default()
+            },
+            |ui| {
+                app.prepare_frame(ui.ctx());
+                app.render_frame_chrome(ui);
+                app.render_frame_dialogs(ui.ctx());
+            },
+        );
+    };
+    let read = |app: &RSpiceApp| {
+        app.state
+            .model
+            .netlist_artifacts
+            .generated_document
+            .as_ref()
+            .and_then(|document| {
+                document
+                    .dependencies()
+                    .iter()
+                    .find(|file| file.requested_locator().ends_with("params.inc"))
+                    .and_then(rspice_app_state::state::DependencyMetadata::source)
+                    .map(str::to_owned)
+            })
+    };
+    let refusals = |app: &RSpiceApp| {
+        app.state
+            .model
+            .log_buffer
+            .entries()
+            .filter(|entry| entry.severity == LogSeverity::Error)
+            .count()
+    };
+    built(&mut app);
+    assert_eq!(read(&app).as_deref(), Some(".param gain=10\n"));
+
+    elsewhere(&mut app);
+    folder.write("params.inc", ".param gain=1000\n");
+    built(&mut app);
+    assert_eq!(
+        read(&app).as_deref(),
+        Some(".param gain=1000\n"),
+        "the window taking the focus back reads the file again"
+    );
+
+    elsewhere(&mut app);
+    std::fs::remove_file(&file).expect("the file goes");
+    built(&mut app);
+    let refused = &app.state.model.netlist_artifacts.generation_refusal;
+    assert!(refused.is_some(), "the file is missing");
+    let recorded = refusals(&app);
+    elsewhere(&mut app);
+    built(&mut app);
+    assert_eq!(refusals(&app), recorded, "it is not recorded again");
+
+    elsewhere(&mut app);
+    folder.write("params.inc", ".param gain=5\n");
+    built(&mut app);
+    assert_eq!(app.state.model.netlist_artifacts.generation_refusal, None);
+    assert_eq!(read(&app).as_deref(), Some(".param gain=5\n"));
+
+    // Changed with the window in front, so nothing looked.
+    folder.write("params.inc", ".param gain=77\n");
+    built(&mut app);
+    assert_eq!(read(&app).as_deref(), Some(".param gain=5\n"));
+    app.execute_command_key(SourceCommand::RebuildNetlist.key());
+    built(&mut app);
+    assert_eq!(read(&app).as_deref(), Some(".param gain=77\n"));
+    assert_eq!(
+        app.state.prompt_text(),
+        Some("The netlist was built again from its files as they are now.")
+    );
+}
+
+/// The files the netlist reads are looked at as Export netlist opens, with
+/// the window in front all along: what is exported is what they hold now.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn export_looks_at_the_files_the_generated_netlist_reads() {
+    use crate::workbench::app::veriloga_design_tests::{DESKTOP, frame, themed_context};
+    use rspice_app_code::workbench::code::commands::SourceCommand;
+    let folder = super::netlist_workflow::Folder::new();
+    let table = folder.write("step.txt", "0 0\n5u 2\n");
+    let drive = folder.write(
+        "drive.inc",
+        format!(
+            "V901 drive 0 PWL FILE=\"{}\"\nR901 drive 0 1k\n",
+            table.display().to_string().replace('\\', "/")
+        ),
+    );
+    let mut app = opamp_app();
+    app.state
+        .workbench
+        .activate(rspice_app_state::workbench::workspace::Workspace::Netlist);
+    set_note(
+        &mut app,
+        9_406,
+        &format!(
+            ".include \"{}\"",
+            drive.display().to_string().replace('\\', "/")
+        ),
+    );
+    let ctx = themed_context();
+    frame(&ctx, &mut app, DESKTOP);
+    frame(&ctx, &mut app, DESKTOP);
+    let revision = |app: &RSpiceApp| {
+        app.state
+            .model
+            .netlist_artifacts
+            .generated_document
+            .as_ref()
+            .map(rspice_app_state::state::NetlistDocument::revision)
+    };
+    let first = revision(&app);
+    assert!(first.is_some(), "the netlist is built");
+    app.execute_command_key(SourceCommand::ExportNetlist.key());
+    app.state.code.generated.wait_for_look();
+    frame(&ctx, &mut app, DESKTOP);
+    assert_eq!(revision(&app), first, "nothing changed, nothing is built");
+    app.state.code.netlist.export_dialog.open = false;
+
+    folder.write("step.txt", "0 0\n5u 2\n10u 3\n");
+    app.execute_command_key(SourceCommand::ExportNetlist.key());
+    app.state.code.generated.wait_for_look();
+    frame(&ctx, &mut app, DESKTOP);
+    assert_ne!(revision(&app), first, "a changed table builds it again");
+    assert_eq!(app.state.code.generated.looking_for(), None);
+}
+
 /// Put SPICE directive note `id` holding `text` on the open schematic, in
 /// place of any note `id` there.
 pub(super) fn set_note(app: &mut RSpiceApp, id: u64, text: &str) {

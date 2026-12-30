@@ -723,8 +723,8 @@ const STANDARD_VALUES_MENU: &[MenuEntry] = &[
 
 /// Simulate: choose and fill the active plan, set it up, check and run it,
 /// then read the operating point back onto the schematic. Beside a source
-/// editor it also shows the deck Run runs and compares the generated
-/// netlist with an earlier build.
+/// editor it also shows the deck Run runs, builds the generated netlist
+/// again and compares it with an earlier build.
 const SIMULATE_MENU: &[MenuEntry] = &[
     // Every row acts on the open test, which the navigator's tests list
     // picks.
@@ -747,11 +747,12 @@ const SIMULATE_MENU: &[MenuEntry] = &[
         MenuContext::SourceEditor,
         &[
             code(SourceCommand::ShowRunDeck).access('W'),
+            code(SourceCommand::RebuildNetlist).access('B'),
             MenuEntry::command_as(
                 SourceCommand::CompareGeneratedRevisions.key(),
                 "Compare netlist with earlier build\u{2026}",
             )
-            .access('B'),
+            .access('H'),
         ],
     ),
     Separator,

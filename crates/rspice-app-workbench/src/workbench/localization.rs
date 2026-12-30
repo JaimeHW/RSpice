@@ -1476,6 +1476,8 @@ define_messages! {
     // The Generated netlist's export dialog, refused by the page's state.
     NetlistExportNothingToNetlist => "'{cell}' has no parts yet, so there is nothing to export.",
     NetlistExportStillBuilding => "The netlist is still being built.",
+    NetlistExportLookingAtFiles => "Looking whether the files this netlist is built from have changed.",
+    NetlistRebuilt => "The netlist was built again from its files as they are now.",
     NetlistExportFormat => "Export as",
     NetlistExportPlainDeck => "Deck (.spice)",
     NetlistExportReadInPlaceSingular => "The deck reads 1 file by its full path. The .zip takes it along.",

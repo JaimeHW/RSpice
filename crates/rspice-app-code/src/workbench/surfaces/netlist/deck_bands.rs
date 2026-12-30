@@ -23,7 +23,7 @@ use crate::workbench::{MessageCatalog, MessageId};
 /// this frame is one of the moments to.
 pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) {
     let messages = cx.wb.messages();
-    if disk_moment(ui) {
+    if disk_moment(ui.ctx(), "netlist.deck_bands.seen") {
         let notices = deck_files::check_disk(
             cx.model,
             &mut cx.state.netlist,
@@ -353,10 +353,9 @@ struct Seen {
 
 /// Whether this frame is one to look at the disk on: the page is shown
 /// after a frame that did not show it, or the window has just taken the
-/// focus back.
-fn disk_moment(ui: &Ui) -> bool {
-    let id = egui::Id::new("netlist.deck_bands.seen");
-    let ctx = ui.ctx();
+/// focus back. `looks` names what looks, once a frame.
+pub(super) fn disk_moment(ctx: &egui::Context, looks: &str) -> bool {
+    let id = egui::Id::new(looks);
     let now = Seen {
         pass: ctx.cumulative_pass_nr(),
         focused: ctx.input(|input| input.focused),
@@ -386,7 +385,7 @@ mod tests {
             };
             let _ = ctx.run_headless(input, |ui| {
                 if drawn {
-                    looked.push(disk_moment(ui));
+                    looked.push(disk_moment(ui.ctx(), "looks"));
                 }
             });
         }

@@ -45,6 +45,14 @@ pub fn export_generated_dialog_window(ctx: &egui::Context, cx: &mut Cx<'_, Sourc
     if requires_bundle {
         dialog.bundle_dependencies = true;
     }
+    // The files the netlist was built from are looked at as the dialog opens.
+    // On a disk that is over before it could be read, so only a slow share is
+    // spoken of.
+    let looking = cx.state.generated.looking_for();
+    const SPOKEN_OF: std::time::Duration = std::time::Duration::from_millis(300);
+    if let Some(left) = looking.and_then(|looking| SPOKEN_OF.checked_sub(looking)) {
+        ctx.request_repaint_after(left);
+    }
     // Each refusal is one line over Cancel and Export…: the page's own
     // state, in its words.
     let refusal = match &netlist.generation_refusal {
@@ -62,6 +70,9 @@ pub fn export_generated_dialog_window(ctx: &egui::Context, cx: &mut Cx<'_, Sourc
             Some(messages.text(MessageId::NetlistExportStillBuilding))
         }
         None if files.is_none() => Some(messages.text(MessageId::NetlistExportNotGenerated)),
+        None if looking.is_some_and(|looking| looking >= SPOKEN_OF) => {
+            Some(messages.text(MessageId::NetlistExportLookingAtFiles))
+        }
         None => None,
     };
     let error = dialog.error.clone();
@@ -99,7 +110,7 @@ pub fn export_generated_dialog_window(ctx: &egui::Context, cx: &mut Cx<'_, Sourc
     )
     .option_columns()
     .describe(&messages.text(MessageId::NetlistExportDescription))
-    .primary_enabled(refusal.is_none())
+    .primary_enabled(refusal.is_none() && looking.is_none())
     .status(status)
     .show(ctx, |rows| {
         if let Some(bundled) = &bundled_includes {

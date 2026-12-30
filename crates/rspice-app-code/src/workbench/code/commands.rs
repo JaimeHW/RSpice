@@ -2,8 +2,8 @@
 //! opening, importing, exporting and generating a netlist, importing an
 //! LTspice or QSPICE schematic, a new Verilog-A device, where an instance sits in the generated deck, the Code
 //! workspace's find, its run deck and document tools, the source editor's
-//! line, navigation, finding and folding commands, the generated deck's
-//! revision comparison, the Verilog-A compiler, its build settings and the
+//! line, navigation, finding and folding commands, building the generated
+//! deck again and comparing its revisions, the Verilog-A compiler, its build settings and the
 //! symbol of the module it compiles.
 //!
 //! What each command does is the feature's own; what it declares here is all
@@ -119,6 +119,8 @@ pub enum SourceCommand {
     /// Apply the fix the check offers first for the finding at the caret of
     /// the deck in front.
     ApplyQuickFix,
+    /// Build the generated netlist again from its files as they are now.
+    RebuildNetlist,
     CompareGeneratedRevisions,
     CompileVerilogA,
     CancelVerilogACompile,
@@ -521,7 +523,7 @@ pub const fn new_deck_label(browser: bool) -> &'static str {
 
 impl SourceCommand {
     /// Every command the registry lists, in the feature's own order.
-    pub const ALL: [Self; 55] = [
+    pub const ALL: [Self; 56] = [
         Self::NewVerilogADevice,
         Self::OpenNetlist,
         Self::NewDeck,
@@ -571,6 +573,7 @@ impl SourceCommand {
         Self::SignatureHelp,
         Self::WorkspaceSymbols,
         Self::ApplyQuickFix,
+        Self::RebuildNetlist,
         Self::CompareGeneratedRevisions,
         Self::CompileVerilogA,
         Self::CancelVerilogACompile,
@@ -631,6 +634,7 @@ impl SourceCommand {
             Self::SignatureHelp => CommandKey::new("signature-help"),
             Self::WorkspaceSymbols => CommandKey::new("workspace-symbols"),
             Self::ApplyQuickFix => CommandKey::new("apply-quick-fix"),
+            Self::RebuildNetlist => CommandKey::new("rebuild-generated-netlist"),
             Self::CompareGeneratedRevisions => CommandKey::new("compare-generated-revisions"),
             Self::CompileVerilogA => ids::COMPILE_VERILOG_A,
             Self::CancelVerilogACompile => CommandKey::new("veriloga-cancel"),
@@ -862,6 +866,7 @@ impl SourceCommand {
             Self::SignatureHelp => ("Signature help", "Code", says),
             Self::WorkspaceSymbols => ("Find symbol\u{2026}", "Code", says),
             Self::ApplyQuickFix => ("Apply quick fix", "Code", says),
+            Self::RebuildNetlist => ("Rebuild netlist", "Netlist", says),
             Self::CompareGeneratedRevisions => {
                 ("Compare with earlier build\u{2026}", "Netlist", palette)
             }

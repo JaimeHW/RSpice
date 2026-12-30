@@ -698,7 +698,7 @@ pub fn read_file(path: &Path, messages: MessageCatalog) -> Result<OpenFile, Stri
 }
 
 /// A file's length and time on disk.
-type Seen = (u64, Option<std::time::SystemTime>);
+pub type Seen = (u64, Option<std::time::SystemTime>);
 
 /// How many times a file is read that another program writes meanwhile.
 #[cfg(not(target_arch = "wasm32"))]
