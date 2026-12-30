@@ -14,8 +14,8 @@ use crate::state::command_catalog::CommandKey;
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::{
-    Dialog, DialogChoice, DialogHintTone, DialogSize, FormRows, SelectGroup, searchable_select,
-    text_field,
+    DIALOG_BODY_INSET, Dialog, DialogChoice, DialogHintTone, DialogSize, FormRows, SelectGroup,
+    searchable_select, text_field,
 };
 use crate::workbench::cloud::CloudFeature;
 use crate::workbench::cloud::commands::CloudCommand;
@@ -489,8 +489,8 @@ fn foot(work: &Work, form: &Form, account: &CloudAccountService) -> Foot {
                 None => warn(said, None, (publish, Act::Publish), false),
             },
             Trouble::Build(BuildError::ProjectTooLarge { largest }) => {
-                let project = (form.outline.entries.iter())
-                    .find(|entry| entry.kind == EntryKind::Project);
+                let project =
+                    (form.outline.entries.iter()).find(|entry| entry.kind == EntryKind::Project);
                 let without = |id: &str| Act::LeaveOut(id.to_owned());
                 warn(
                     said,
@@ -657,7 +657,7 @@ fn draw(
     account: &CloudAccountService,
     change: &mut Change,
 ) {
-    let ceiling = Dialog::body_ceiling(ui);
+    let ceiling = Dialog::body_ceiling(ui).map(|end| end - DIALOG_BODY_INSET);
     let id = |field: &str| Id::new("rspice.publish").with(field);
     let mut list_end = 0.0;
     let mut rows = FormRows::in_ui(ui);

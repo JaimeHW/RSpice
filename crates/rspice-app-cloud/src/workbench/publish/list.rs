@@ -18,6 +18,8 @@ use crate::ui::widgets::table::{
 const SEARCHED: usize = 16;
 /// The fewest rows the list shows before it scrolls.
 const LEAST_ROWS: f32 = 6.0;
+/// The line around the list, which its height counts.
+const OUTLINE: f32 = 1.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Row {
@@ -156,7 +158,7 @@ impl List {
         self.make_rows(outline);
         let t = Tokens::get(ui.ctx());
         let all: usize = outline.entries.iter().map(|entry| entry.parts.len()).sum();
-        let mut room = room;
+        let mut room = room - 2.0 * OUTLINE;
         if outline.entries.len() + all.min(outline.entries.len() * 8) > SEARCHED {
             let field = search_field(
                 ui,
@@ -194,11 +196,11 @@ impl List {
         let searching = !self.search.trim().is_empty();
         let frame = egui::Frame::NONE
             .fill(t.color.bg_inset)
-            .stroke(egui::Stroke::new(1.0, t.color.border))
+            .stroke(egui::Stroke::new(OUTLINE, t.color.border))
             .corner_radius(t.radius);
         let response = frame
             .show(ui, |ui| {
-                let size = egui::vec2(width - 2.0, track);
+                let size = egui::vec2(width - 2.0 * OUTLINE, track);
                 ui.allocate_ui_with_layout(size, egui::Layout::top_down(egui::Align::Min), |ui| {
                     ui.set_min_size(size);
                     DataTable::new("rspice.publish.list", &columns, rows.len())
