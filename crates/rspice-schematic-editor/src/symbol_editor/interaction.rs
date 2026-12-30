@@ -25,6 +25,7 @@ use super::{
     hit_shape, snap_point, snap_to_terminal_grid,
 };
 use crate::view::mobile_controls::{TouchLatches, touch_latches};
+use crate::view::pointer_drag::left_drag;
 
 /// Identity of the actual symbol view and the registry revision used to resolve an event.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,7 +108,15 @@ pub fn canvas_request(
     if held_for_menu(response) {
         return None;
     }
-    let drag_started = response.drag_started_by(egui::PointerButton::Primary);
+    let carrying = session.drag_live()
+        || session.marquee_start.is_some()
+        || session.drawing_drag
+        || session
+            .carry
+            .as_ref()
+            .is_some_and(|carry| carry.pointer_drag);
+    let drag = left_drag(response, carrying);
+    let drag_started = !carrying && response.drag_started_by(egui::PointerButton::Primary);
     // A drag reports as started only once the pointer has left the press by
     // egui's threshold, and what it picks up is what was under the press.
     let pressed_at = drag_started
@@ -135,12 +144,13 @@ pub fn canvas_request(
     };
     let input = SymbolCanvasInput {
         pointer: pressed_at
+            .or(drag.held_at)
             .or_else(|| response.interact_pointer_pos())
             .or_else(|| response.hover_pos())
             .unwrap_or_else(|| response.rect.center()),
         drag_started,
-        dragged: response.dragged_by(egui::PointerButton::Primary),
-        drag_stopped: response.drag_stopped_by(egui::PointerButton::Primary),
+        dragged: drag.held_at.is_some() || response.dragged_by(egui::PointerButton::Primary),
+        drag_stopped: drag.released || response.drag_stopped_by(egui::PointerButton::Primary),
         clicked: response.clicked_by(egui::PointerButton::Primary),
         double_clicked: response.double_clicked_by(egui::PointerButton::Primary),
         extend_selection: latches.select_add

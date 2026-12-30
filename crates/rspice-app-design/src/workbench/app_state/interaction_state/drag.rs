@@ -122,6 +122,8 @@ impl DragState {
 
     /// Called before input dispatch and after the canvas has handled release.
     /// An explicit touch cancellation always wins over a synthetic release.
+    /// A pointer that left the window is no interruption: the button that
+    /// holds the drag is still down.
     pub fn reconcile(
         &mut self,
         model: &mut Model,
@@ -157,11 +159,6 @@ impl DragState {
                         }
                     )
                 })
-                || (!released
-                    && input
-                        .events
-                        .iter()
-                        .any(|event| matches!(event, egui::Event::PointerGone)))
                 || (!input.pointer.primary_down() && (after_canvas || !released))
         });
         if invalid_context || interrupted {

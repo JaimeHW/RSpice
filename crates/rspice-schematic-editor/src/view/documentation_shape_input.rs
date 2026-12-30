@@ -1,5 +1,6 @@
 //! Documentation-shape cursor and keyboard input over a borrowed editor draft.
 
+use super::pointer_drag::left_drag;
 use super::{snap_resolution::resolve_grid_pointer, viewport::Viewport};
 use crate::{
     requests::EditorRequestSource,
@@ -90,10 +91,9 @@ pub fn pointer_drag(
             .points
             .is_empty()
             .then(|| ShapeInputAction::PointerPoint(snapped(origin)))
-    } else if response.drag_stopped_by(egui::PointerButton::Primary) && view.drawing.pointer_drag {
+    } else if left_drag(response, view.drawing.pointer_drag).released {
         next.pointer_drag = false;
-        response
-            .interact_pointer_pos()
+        (response.ctx.pointer_interact_pos())
             .map(|release| ShapeInputAction::PointerPoint(snapped(release)))
     } else {
         return None;

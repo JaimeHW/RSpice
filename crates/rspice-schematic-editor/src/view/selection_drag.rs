@@ -5,6 +5,7 @@ use super::{
     design_view::DesignView,
     instance_text::{InstanceTextHit, instance_texts_at},
     mobile_controls::touch_latches,
+    pointer_drag::left_drag,
     pointer_target::{PointerHit, PointerQuery, PointerTarget, canvas_touch_mode, pointer_target},
     snap_resolution::{resolve_grid_pointer, resolve_target_pointer, target_acquisition_radius},
     stretch_interaction::stretch_delta_for_policy,
@@ -152,7 +153,8 @@ pub fn start(
     read_only: bool,
     sheet_variables: impl FnOnce() -> SheetTextVariables,
 ) -> Option<SelectionDragAction> {
-    if !response.drag_started_by(PointerButton::Primary) {
+    // Another button pressed beside a drag starts egui's drag anew.
+    if view.drag.is_some() || !response.drag_started_by(PointerButton::Primary) {
         return None;
     }
     let position = ui.input(|input| input.pointer.press_origin())?;
@@ -476,12 +478,10 @@ pub fn update(
         last_position: Some(from),
         operation_id,
     }) = view.drag
-        && (response.dragged_by(PointerButton::Primary)
-            || response.drag_stopped_by(PointerButton::Primary))
+        && let drag = left_drag(response, true)
+        && (drag.held_at.is_some() || drag.released)
     {
-        let pointer = response
-            .interact_pointer_pos()
-            .or_else(|| response.hover_pos())?;
+        let pointer = (drag.held_at).or_else(|| response.ctx.pointer_interact_pos())?;
         let position = screen_to_schematic(viewport, pointer);
         return (position != from).then_some(SelectionDragAction::PreviewMotion {
             operation_id,
@@ -489,10 +489,7 @@ pub fn update(
             position,
         });
     }
-    if !response.dragged_by(PointerButton::Primary) {
-        return None;
-    }
-    let pointer = response.hover_pos()?;
+    let pointer = left_drag(response, carries(view)).held_at?;
     let position = resolve_grid_pointer(
         &view.editor.snap_engine,
         view.design.document.grid_size,
@@ -559,12 +556,17 @@ pub fn update(
     }
 }
 
+/// Whether a press on the canvas is carrying something or drawing a box.
+fn carries(view: &SelectionDragView<'_>) -> bool {
+    view.drag.is_some() || view.editor.selection_rect.is_active()
+}
+
 pub fn finish(
     ui: &Ui,
     response: &Response,
     view: &SelectionDragView<'_>,
 ) -> Option<SelectionDragAction> {
-    if !response.drag_stopped_by(PointerButton::Primary) {
+    if !left_drag(response, carries(view)).released {
         return None;
     }
     Some(match view.drag {

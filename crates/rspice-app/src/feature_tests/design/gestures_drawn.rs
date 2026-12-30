@@ -159,13 +159,12 @@ fn an_edit_while_the_button_is_held_survives_undoing_the_drag() {
 }
 
 #[test]
-fn gesture_focus_loss_pointer_loss_and_touch_cancel_restore_the_baseline() {
-    for cause in 0..3 {
+fn gesture_focus_loss_and_touch_cancel_restore_the_baseline() {
+    for cause in 0..2 {
         let mut fixture = Fixture::new(false);
         fixture.drag(DragType::MoveSelection);
         let events = match cause {
             0 => vec![],
-            1 => vec![egui::Event::PointerGone],
             _ => vec![
                 egui::Event::Touch {
                     device_id: egui::TouchDeviceId(1),
@@ -185,6 +184,77 @@ fn gesture_focus_loss_pointer_loss_and_touch_cancel_restore_the_baseline() {
         assert!(!fixture.app.state.model.schematic.has_pending_operation());
         assert!(!fixture.app.state.model.schematic.can_undo());
     }
+}
+
+/// A drag goes on while the left button is down: past the edge of the window,
+/// and beside the middle button, which pans, and the right one, which opens no
+/// menu then. Letting the left button go puts the part down, as one step.
+#[test]
+fn a_drag_lives_until_the_left_button_is_let_go() {
+    let other = |fixture: &Fixture, button, x: f32, pressed| egui::Event::PointerButton {
+        pos: fixture.origin + egui::vec2(x, 100.0),
+        button,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let moved = |fixture: &Fixture, x: f32| {
+        egui::Event::PointerMoved(fixture.origin + egui::vec2(x, 100.0))
+    };
+    let at = |fixture: &Fixture| {
+        fixture.app.state.model.schematic.document().components[0]
+            .pos
+            .x
+    };
+    let ways = [
+        None,
+        Some(egui::PointerButton::Middle),
+        Some(egui::PointerButton::Secondary),
+    ];
+    for way in ways {
+        let mut fixture = Fixture::new(false);
+        fixture.drag(DragType::MoveSelection);
+        let carried = at(&fixture);
+        assert!(carried > 100);
+        for _ in 0..2 {
+            match way {
+                None => fixture.frame(vec![egui::Event::PointerGone], true),
+                Some(button) => {
+                    for pressed in [true, false] {
+                        let event = other(&fixture, button, 170.0, pressed);
+                        fixture.frame(vec![event], true);
+                    }
+                }
+            }
+            assert!(fixture.app.state.schematic_drag_in_progress());
+            assert!(!egui::Popup::is_any_open(&fixture.ctx), "no menu");
+        }
+        let event = moved(&fixture, 230.0);
+        fixture.frame(vec![event], true);
+        let farther = at(&fixture);
+        assert!(farther > carried, "it still follows: {farther}");
+        fixture.frame(vec![fixture.button(230.0, false)], true);
+        assert!(!fixture.app.state.model.schematic.has_pending_operation());
+        assert_eq!(at(&fixture), farther);
+        assert!(fixture.app.state.model.schematic.undo());
+        assert_eq!(at(&fixture), 100);
+        assert!(!fixture.app.state.model.schematic.can_undo());
+    }
+}
+
+/// A release the window was never told of, made over another program, is
+/// taken from the press that follows it: the part is put down where it is.
+#[test]
+fn a_drag_whose_release_was_never_told_ends_with_the_next_press() {
+    let mut fixture = Fixture::new(false);
+    fixture.drag(DragType::MoveSelection);
+    let carried = fixture.app.state.model.schematic.document().components[0].pos;
+    fixture.frame(vec![fixture.button(170.0, true)], true);
+    assert!(!fixture.app.state.model.schematic.has_pending_operation());
+    assert_eq!(
+        fixture.app.state.model.schematic.document().components[0].pos,
+        carried
+    );
+    assert!(fixture.app.state.model.schematic.can_undo());
 }
 
 #[test]

@@ -390,7 +390,11 @@ impl ContextMenuOpening {
 
 pub fn opening(response: &Response, browser_keyboard_open: bool) -> ContextMenuOpening {
     ContextMenuOpening {
-        secondary_clicked: response.secondary_clicked(),
+        // A right click beside a drag of the left button is no question about
+        // what lies there. A finger held still is down, and is one.
+        secondary_clicked: response.secondary_clicked()
+            && (response.long_touched()
+                || !response.ctx.input(|input| input.pointer.primary_down())),
         keyboard_open: (response.has_focus()
             && response
                 .ctx

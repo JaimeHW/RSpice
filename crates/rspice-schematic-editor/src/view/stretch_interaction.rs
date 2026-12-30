@@ -1,5 +1,6 @@
 //! Stretch gesture input and selected-handle queries over a borrowed design.
 
+use super::pointer_drag::left_drag;
 use super::{
     coordinates::screen_to_schematic,
     design_view::DesignView,
@@ -112,15 +113,9 @@ fn apply_input(
         }
     }
 
-    if response.dragged_by(egui::PointerButton::Primary)
-        && draft.gesture.pointer_drag
-        && let (Some(anchor), Some(position), Some(target)) = (
-            draft.gesture.anchor,
-            response
-                .hover_pos()
-                .or_else(|| response.interact_pointer_pos()),
-            draft.target,
-        )
+    let drag = left_drag(response, draft.gesture.pointer_drag);
+    if let (Some(anchor), Some(position), Some(target)) =
+        (draft.gesture.anchor, drag.held_at, draft.target)
     {
         let destination = resolve_grid_pointer(
             view.snap_engine,
@@ -137,7 +132,7 @@ fn apply_input(
         );
     }
 
-    if response.drag_stopped_by(egui::PointerButton::Primary) && draft.gesture.pointer_drag {
+    if drag.released {
         draft.gesture.pointer_drag = false;
         return TransformGesture::Commit;
     }

@@ -1,5 +1,6 @@
 //! Transactional move gestures over a frozen selection and borrowed design.
 
+use super::pointer_drag::left_drag;
 use super::{
     coordinates::screen_to_schematic,
     design_view::DesignView,
@@ -128,15 +129,8 @@ fn apply_input(
         }
     }
 
-    if response.dragged_by(egui::PointerButton::Primary)
-        && draft.pointer_drag
-        && let (Some(anchor), Some(position)) = (
-            draft.anchor,
-            response
-                .hover_pos()
-                .or_else(|| response.interact_pointer_pos()),
-        )
-    {
+    let drag = left_drag(response, draft.pointer_drag);
+    if let (Some(anchor), Some(position)) = (draft.anchor, drag.held_at) {
         let destination = resolve_grid_pointer(
             view.snap_engine,
             view.design.document.grid_size,
@@ -150,7 +144,7 @@ fn apply_input(
         );
     }
 
-    if response.drag_stopped_by(egui::PointerButton::Primary) && draft.pointer_drag {
+    if drag.released {
         draft.pointer_drag = false;
         return TransformGesture::Commit;
     }

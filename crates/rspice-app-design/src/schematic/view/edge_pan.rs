@@ -19,10 +19,18 @@ pub(super) fn edge_pan(ui: &Ui, response: &Response, canvas: Rect, state: &mut C
     {
         return;
     }
-    let Some(pointer) = ui.input(|input| input.pointer.latest_pos()) else {
+    let (pointer, down) = ui.input(|input| {
+        let pointer = &input.pointer;
+        (pointer.latest_pos(), pointer.primary_down())
+    });
+    let Some(pointer) = pointer else {
         return;
     };
-    let held = response.is_pointer_button_down_on();
+    // Another button let go beside a drag ends egui's hold, not the drag's.
+    let held = response.is_pointer_button_down_on()
+        || (down
+            && (state.facts().schematic_drag_in_progress()
+                || (state.model.schematic.session.editor.selection_rect).is_active()));
     let dt = ui.input(|input| input.stable_dt);
     if apply_edge_pan(
         &mut state.model.schematic.session.editor.pan,

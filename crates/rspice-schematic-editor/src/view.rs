@@ -28,6 +28,7 @@ pub mod keyboard_navigation;
 pub mod design_view;
 pub mod instance_text;
 pub mod pick_chooser;
+pub mod pointer_drag;
 pub mod pointer_target;
 pub mod selection_drag;
 pub mod snap_resolution;
