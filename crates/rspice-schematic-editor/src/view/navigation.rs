@@ -360,6 +360,11 @@ pub fn handle_viewport_navigation(
                     min_zoom,
                 );
             }
+            // A wheel that tilts moves the view sideways, whatever it does
+            // when it is turned.
+            if !wheel.zoom_modifier && wheel.delta.x != 0.0 {
+                apply_horizontal_scroll_pan(pan, wheel.delta.x);
+            }
         } else if wheel.shift {
             let horizontal = if wheel.delta.y != 0.0 {
                 wheel.delta.y
@@ -456,6 +461,11 @@ const WHEEL_NOTCH_MIN_POINTS: f32 = 30.0;
 /// wheel's first report is a whole notch along one axis, while fingers set
 /// off from rest. A native trackpad also reports when a gesture starts and
 /// ends, which settles it.
+///
+/// Windows and X11 report both by the line. A wheel turns by whole notches,
+/// or by the whole steps a finer one divides them into; fingers send
+/// whatever they moved, so a report that is no whole step is a glide, and
+/// so is the rest of its stroke.
 #[derive(Debug, Clone, Copy, Default)]
 struct ScrollStroke {
     glide: bool,
@@ -465,9 +475,8 @@ struct ScrollStroke {
 }
 
 impl ScrollStroke {
-    /// Whether a by-the-point report at `time` glides rather than turns the
-    /// wheel.
-    fn glides(&mut self, phase: TouchPhase, delta: Vec2, time: f64) -> bool {
+    /// Whether a report at `time` glides rather than turns the wheel.
+    fn glides(&mut self, unit: MouseWheelUnit, phase: TouchPhase, delta: Vec2, time: f64) -> bool {
         let fresh = self.last.is_none_or(|last| time - last > SCROLL_STROKE_GAP);
         self.last = Some(time);
         match phase {
@@ -479,8 +488,15 @@ impl ScrollStroke {
                 self.touching = false;
                 self.glide = true;
             }
-            TouchPhase::Move if fresh && !self.touching => self.glide = !is_wheel_notch(delta),
-            TouchPhase::Move => {}
+            TouchPhase::Move if self.touching => {}
+            TouchPhase::Move => match unit {
+                MouseWheelUnit::Point if fresh => self.glide = !is_wheel_notch(delta),
+                MouseWheelUnit::Point => {}
+                MouseWheelUnit::Line => {
+                    self.glide = (self.glide && !fresh) || !is_wheel_steps(delta);
+                }
+                MouseWheelUnit::Page => self.glide = false,
+            },
         }
         self.glide
     }
@@ -489,6 +505,20 @@ impl ScrollStroke {
 fn is_wheel_notch(delta: Vec2) -> bool {
     let (x, y) = (delta.x.abs(), delta.y.abs());
     (x == 0.0) != (y == 0.0) && x.max(y) >= WHEEL_NOTCH_MIN_POINTS
+}
+
+/// Whether a by-the-line report is a whole number of a wheel's steps along
+/// each axis. A notch is 120 of the units a wheel counts in, and a finer
+/// wheel divides it into steps of 10 or 15 of them, or multiples of these.
+fn is_wheel_steps(delta: Vec2) -> bool {
+    let whole = |lines: f32| {
+        let units = lines * 120.0;
+        [10.0, 15.0].into_iter().any(|step| {
+            let steps = units / step;
+            (steps - steps.round()).abs() < 1e-3
+        })
+    };
+    whole(delta.x) && whole(delta.y)
 }
 
 fn raw_wheel_navigation_delta(ui: &Ui) -> WheelTravel {
@@ -524,14 +554,17 @@ fn wheel_travel(input: &egui::InputState, stroke: &mut ScrollStroke) -> WheelTra
             }
             _ => continue,
         };
-        let glides = unit == MouseWheelUnit::Point && stroke.glides(phase, delta, input.time);
+        let glides = stroke.glides(unit, phase, delta, input.time);
         if phase != TouchPhase::Move {
             continue;
         }
         travel.shift |= modifiers.shift;
         travel.zoom_modifier |= modifiers.command || modifiers.ctrl;
         if glides {
-            travel.glide += delta;
+            travel.glide += match unit {
+                MouseWheelUnit::Point => delta,
+                _ => delta * WHEEL_ZOOM_LINE_POINTS,
+            };
         } else {
             travel.delta.x += canonical_wheel_points(unit, delta.x);
             travel.delta.y += canonical_wheel_points(unit, delta.y);
@@ -1050,6 +1083,52 @@ mod tests {
             vec![(0.0, point(0.0, -4.0)), (1.0, point(0.0, -100.0))],
         );
         assert!(zoom < 1.0, "{zoom}");
+    }
+
+    /// Windows and X11 report a wheel and a trackpad alike by the line. A
+    /// notch zooms, and so do a finer wheel's part notches; what is no whole
+    /// step of a wheel is two fingers, which move the drawing for the rest of
+    /// the stroke, and a wheel's sideways step moves it too.
+    #[test]
+    fn a_wheel_by_the_line_zooms_and_two_fingers_by_the_line_pan() {
+        let line = |x: f32, y: f32| Event::MouseWheel {
+            unit: MouseWheelUnit::Line,
+            delta: egui::vec2(x, y),
+            phase: TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let shipped = CanvasNavigation::default();
+        for notch in [-1.0, -3.0, -0.25, -0.125, -10.0 / 120.0] {
+            let (zoom, _) = navigate_frames(shipped, vec![(0.0, line(0.0, notch))]);
+            assert!(zoom < 1.0, "{notch} of a notch turns the wheel, got {zoom}");
+        }
+
+        let points = WHEEL_ZOOM_LINE_POINTS;
+        let (across, down) = (4.0 / 120.0, -7.0 / 120.0);
+        let (zoom, pan) = navigate_frames(
+            shipped,
+            vec![
+                (0.0, line(across, down)),
+                (0.02, line(0.0, -1.0)),
+                (0.04, line(0.0, down)),
+            ],
+        );
+        assert_eq!(zoom, 1.0, "two fingers never zoom");
+        let expected = (
+            f64::from(across * points),
+            f64::from((2.0 * down - 1.0) * points),
+        );
+        assert!((pan.0 - expected.0).abs() < 1e-3 && (pan.1 - expected.1).abs() < 1e-3);
+
+        // After a pause, a notch is a wheel again.
+        let (zoom, _) = navigate_frames(
+            shipped,
+            vec![(0.0, line(0.0, down)), (1.0, line(0.0, -1.0))],
+        );
+        assert!(zoom < 1.0, "{zoom}");
+
+        let (zoom, pan) = navigate_frames(shipped, vec![(0.0, line(1.0, 0.0))]);
+        assert_eq!((zoom, pan), (1.0, (f64::from(points), 0.0)));
     }
 
     /// A native trackpad reports when a gesture starts; everything until its
