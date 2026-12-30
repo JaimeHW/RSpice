@@ -132,6 +132,16 @@ fn same_companion(
     })
 }
 
+/// What the analog half of `circuit`'s runtime instance `device` reads of its
+/// digital half, by variable slot: nothing for a module that has none.
+fn digital_inputs(circuit: &CircuitData, device: usize) -> Vec<(usize, Value)> {
+    device
+        .checked_sub(circuit.veriloga_devices().len())
+        .and_then(|host| circuit.mixed_signal_hosts.get(host))
+        .map(|host| host.settled_digital_inputs().collect())
+        .unwrap_or_default()
+}
+
 impl Instance {
     /// Whether the recurrence states every move of `device`'s state, as far
     /// as its module says.
@@ -176,6 +186,7 @@ impl Instance {
                 };
                 let instance = Self::of(
                     live,
+                    &digital_inputs(&start.circuit, coordinates.device),
                     coordinates,
                     (&start.solution, next),
                     interval,
@@ -188,11 +199,12 @@ impl Instance {
             .collect()
     }
 
-    /// The instance `live`, which holds `coordinates` of `z`, where the
-    /// circuit's unknowns are `solution`; `first` is its own first unknown and
-    /// its first held value.
+    /// The instance `live`, which reads the digital `inputs` and holds
+    /// `coordinates` of `z`, where the circuit's unknowns are `solution`;
+    /// `first` is its own first unknown and its first held value.
     fn of(
         live: &VerilogADevice,
+        inputs: &[(usize, Value)],
         coordinates: InstanceCoordinates<'_>,
         (solution, first): (&[Value], (usize, usize)),
         interval: Value,
@@ -216,7 +228,7 @@ impl Instance {
             .map(|slot| (slot, accepted.variables.get(slot).copied().unwrap_or(0.0)))
             .collect();
         let framed = |held: &[(usize, Value)]| -> Result<FramedInstance, Declined> {
-            let mut framed = FramedInstance::try_new(live.clone(), interval, unknowns, &[])
+            let mut framed = FramedInstance::try_new(live.clone(), interval, unknowns, inputs)
                 .map_err(|error| failed(&name, &error))?;
             if !held.is_empty() {
                 framed

@@ -34,13 +34,14 @@
 //! the same rows, on its own steps.
 
 use super::basis::ShootingBasis;
+use crate::engine::Engine;
+#[cfg(feature = "veriloga")]
+use crate::engine::SimulationError;
 #[cfg(feature = "veriloga")]
 use crate::engine::transient::device_noise::processes::{
     CollectedNoiseProcess, collect_runtime_orbit_noise,
 };
 use crate::engine::transient::state_capture::{AcceptedStep, CapturedTransientState};
-#[cfg(feature = "veriloga")]
-use crate::engine::{Engine, SimulationError};
 use crate::{CircuitData, Value};
 
 #[cfg(feature = "veriloga")]

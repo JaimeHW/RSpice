@@ -151,6 +151,7 @@ pub(super) fn reactive_rows(
         None
     };
     let without_modules = charged.is_some().then(|| {
+        #[cfg_attr(not(feature = "veriloga"), allow(unused_mut))]
         let mut circuit = image.circuit.clone();
         #[cfg(feature = "veriloga")]
         {

@@ -40,9 +40,11 @@ use crate::{CircuitData, Value};
 
 mod filters;
 #[cfg(feature = "veriloga")]
+pub(super) use filters::FilterCoordinates;
+pub(super) use filters::FilterPeaks;
+#[cfg(feature = "veriloga")]
 use filters::FilterReading;
 pub(super) use filters::sample_landings;
-pub(super) use filters::{FilterCoordinates, FilterPeaks};
 use filters::{InstanceReadings, SampleClock};
 #[cfg(feature = "veriloga")]
 pub(super) use filters::{ramp_progress, sampled_output};

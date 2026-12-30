@@ -664,10 +664,26 @@ fn a_loop_holds_a_sampled_filter_that_integrates() {
 
 /// A module with digital processes carries its filters through the period as
 /// one without does: a sampled filter of the drive, which a clock of the
-/// drive's period gates.
+/// drive's period gates, and one that integrates its error.
 #[test]
 fn a_mixed_signal_module_carries_a_sampled_filter() {
-    let source = "`timescale 1us/1us\n\
+    let gated = "(open ? 1.0 : 0.0)*V(a)";
+    // What a level takes of the input at each sample, and keeps of the last.
+    for (filter, taken, kept) in [
+        (format!("{gated}, {{0.5}}, {{1, -0.5}}"), 0.5, 0.5),
+        (
+            format!("{gated} - V(c), {{0.2}}, {{1, -1}}"),
+            0.2 / 1.2,
+            1.0 / 1.2,
+        ),
+    ] {
+        assert_gated_sampler(&filter, taken, kept);
+    }
+}
+
+fn assert_gated_sampler(filter: &str, taken: f64, kept: f64) {
+    let source = format!(
+        "`timescale 1us/1us\n\
          module shape(a, c);\n\
          inout a, c;\n\
          electrical a, c;\n\
@@ -676,23 +692,25 @@ fn a_mixed_signal_module_carries_a_sampled_filter() {
          initial open = 0;\n\
          always #500 open = ~open;\n\
          analog begin\n\
-         y = zi_nd((open ? 1.0 : 0.0)*V(a), {0.5}, {1, -0.5}, 1e-4, 0, 3e-5);\n\
+         y = zi_nd({filter}, 1e-4, 0, 3e-5);\n\
          V(c) <+ y;\n\
          end\n\
-         endmodule\n";
-    let orbit = Orbit::of("X1 a c shape", source);
+         endmodule\n"
+    );
+    let orbit = Orbit::of("X1 a c shape", &source);
     let instants: Vec<f64> = (0..10).map(|n| 3.0e-5 + 1.0e-4 * f64::from(n)).collect();
     let mut levels = vec![0.0; 10];
-    // Half of what a level was is lost at each sample: none is left in 60.
+    // The slower of the two keeps 1/1.2 of a level at each sample, and nothing
+    // a double holds of the first after 300.
     let mut level = 0.0;
-    for _ in 0..6 {
+    for _ in 0..30 {
         for (held, &time) in levels.iter_mut().zip(&instants) {
             let input = if time > 5.0e-4 {
                 MEAN + SINE * (TAU * F0 * time).sin()
             } else {
                 0.0
             };
-            level = 0.5 * (input + level);
+            level = taken * input + kept * level;
             *held = level;
         }
     }
@@ -714,7 +732,7 @@ fn a_mixed_signal_module_carries_a_sampled_filter() {
         let scale = if k == 0 { 1.0 } else { 2.0 };
         assert!(
             (got - scale * want).norm() <= scale * within,
-            "harmonic {k}: {got} against {}, beyond {:e}",
+            "{filter}, harmonic {k}: {got} against {}, beyond {:e}",
             scale * want,
             scale * within
         );
