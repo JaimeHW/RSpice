@@ -137,6 +137,10 @@ fn kept(state: &RunTestHost) -> (&SimulationRun, &AnalysisResult) {
         "only the best candidate's run is kept: {}",
         state.model.simulation.execution.status
     );
+    assert!(
+        state.model.simulation.retained.deleted_runs.is_empty(),
+        "a losing candidate is no run a reader deleted, to restore"
+    );
     let history = runs[0]
         .analyses
         .iter()

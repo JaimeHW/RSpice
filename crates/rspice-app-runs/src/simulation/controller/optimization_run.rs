@@ -830,14 +830,14 @@ impl SimulationController {
         }
     }
 
-    /// Delete the run `run` of a candidate that ended and is not the best.
+    /// Drop the run `run` of a candidate that ended and is not the best.
     fn discard_run(&self, state: &mut impl RunHost, run: u64) {
         let simulation = &mut state.model_mut().simulation;
         // The store keeps every run while one executes. This one has ended,
         // but the running flag is copied from the runner only at the end of
         // the frame, so it is read from the runner now.
         simulation.execution.is_running = self.runner.is_running();
-        simulation.delete_runs(|held| held.id != run);
+        simulation.discard_run(run);
     }
 }
 

@@ -762,11 +762,36 @@ impl SimulationState {
     /// a deleted run go with it. Nothing is deleted while an execution owns
     /// the history.
     pub fn delete_runs(&mut self, keep: impl Fn(&SimulationRun) -> bool) -> usize {
-        if self.execution.has_active_execution() {
+        let gone = self.take_runs(keep);
+        let deleted = gone.len();
+        if deleted == 0 {
             return 0;
         }
-        if self.retained.runs.iter().all(&keep) {
-            return 0;
+        let decks = &self.retained.executed_decks;
+        let held: Vec<ExecutedDeck> = gone
+            .iter()
+            .filter_map(|run| decks.get(run.id).cloned())
+            .collect();
+        self.retained.deleted_decks.extend(held);
+        self.retained.deleted_runs.extend(gone);
+        self.forget_absent_runs();
+        deleted
+    }
+
+    /// Drop the retained run `run` with its samples and the deck it executed:
+    /// a run no reader deleted and none can restore, as a search's losing
+    /// candidate is. The run shown is chosen as by [`Self::delete_runs`].
+    pub fn discard_run(&mut self, run: u64) {
+        if !self.take_runs(|held| held.id != run).is_empty() {
+            self.forget_absent_runs();
+        }
+    }
+
+    /// Take every retained run `keep` does not accept out of the history;
+    /// none while an execution owns it.
+    fn take_runs(&mut self, keep: impl Fn(&SimulationRun) -> bool) -> Vec<SimulationRun> {
+        if self.execution.has_active_execution() || self.retained.runs.iter().all(&keep) {
+            return Vec::new();
         }
         let (kept, gone): (Vec<_>, Vec<_>) = std::mem::take(&mut *self.retained.runs)
             .into_iter()
@@ -775,19 +800,15 @@ impl SimulationState {
         self.retained
             .runs
             .record_deleted(gone.iter().map(|run| run.run_id));
-        let deleted = gone.len();
-        let decks = &self.retained.executed_decks;
-        let held: Vec<ExecutedDeck> = gone
-            .iter()
-            .filter_map(|run| decks.get(run.id).cloned())
-            .collect();
-        self.retained.deleted_decks.extend(held);
-        self.retained.deleted_runs.extend(gone);
+        gone
+    }
+
+    /// Let go of what belonged to runs no longer in the history.
+    fn forget_absent_runs(&mut self) {
         self.prune_overlay_dataset_ids();
         self.prune_executed_decks();
         self.prune_yield_evidence_provenance();
         self.replace_absent_shown_run();
-        deleted
     }
 
     /// Delete the records of the runs that could not be read, and return how
