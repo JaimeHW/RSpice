@@ -1988,9 +1988,6 @@ pub(crate) mod tests {
         assert_eq!(wired_pins(&state, ids[0]), ["A", "K"]);
     }
 
-    /// A transistor's wires go to the pin that does the same, and a letter
-    /// that means another pin joins nothing: `B` is a bipolar transistor's
-    /// base and a MOSFET's body.
     /// While a configuration is active, a drawing with a missing cell has no
     /// netlist. A sound part of it can still be replaced, and so can the
     /// instance whose cell is missing.
@@ -2044,6 +2041,9 @@ pub(crate) mod tests {
         assert!(generate_candidate_netlist(&state.model, &state.model.schematic).is_ok());
     }
 
+    /// A transistor's wires go to the pin that does the same, and a letter
+    /// that means another pin joins nothing: `B` is a bipolar transistor's
+    /// base and a MOSFET's body.
     #[test]
     fn a_transistors_wires_go_by_what_its_pins_do() {
         let (mut state, ids) = wired_parts(&[(ComponentType::NpnBjt, &["C", "B", "E"])]);
