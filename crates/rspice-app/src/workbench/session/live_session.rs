@@ -209,6 +209,7 @@ impl RSpiceApp {
     pub(crate) fn answer_leave_live_session(&mut self, end: bool) {
         let Some(leaves) = self.state.shell.leaves_live_session.take_if(|_| end) else {
             self.state.shell.leaves_live_session = None;
+            self.cloud.publishing.web.take();
             return;
         };
         self.cloud.live.finish();

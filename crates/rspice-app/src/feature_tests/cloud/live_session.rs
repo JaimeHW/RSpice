@@ -1,6 +1,8 @@
 //! Two windows in one live session: both draw on one sheet at the same time,
 //! and nothing that anyone drew is lost without a word.
 
+mod pages;
+
 use std::time::{Duration, Instant};
 
 use rspice_app_cloud::services::live_sessions::Choices;

@@ -34,6 +34,7 @@ use crate::services::cloud_account::{
 };
 use crate::services::preview::{Draft, Preview};
 use crate::services::publishing::{Answer, Failure, Found, Order, Page, Sending, Sent, Stage};
+use crate::state::write_policy::OpenedReadOnly;
 use crate::ui::widgets::{NotificationAction, ToastKind};
 use crate::workbench::cloud::CloudFeature;
 use crate::workbench::framework::feature::Cx;
@@ -318,6 +319,11 @@ pub(crate) fn open(cx: &mut Cx<'_, CloudFeature>) {
 
 /// Begin to read the open project.
 fn read_project(cx: &Cx<'_, CloudFeature>, since: crate::time_compat::Instant) -> Step {
+    if let Some(OpenedReadOnly::LiveSession { host, .. }) = &cx.model.safe_mode.opened_read_only {
+        return Step::Nothing(format!(
+            "This is {host}\u{2019}s project, and only {host} can publish it."
+        ));
+    }
     let progress = Arc::new(Progress::default());
     if samples_are_coming(cx) {
         return Step::Reading {
@@ -376,13 +382,17 @@ pub(crate) fn poll(cx: &mut Cx<'_, CloudFeature>, ctx: &Context) {
             work.step = step;
         }
     }
+    // A guest in a live session has the host's project under the id that it
+    // also has in a file of the guest. A page of the guest is that file's.
+    let is_own = !cx.model.safe_mode.hosts_project();
     let ids: Vec<String> = cx.own.publishing.works.keys().cloned().collect();
     for id in ids {
-        let is_open = id == open_id;
+        let is_in_front = id == open_id;
+        let is_open = is_in_front && is_own;
         if is_open {
             tell_project(cx, &id);
         }
-        poll_work(cx, ctx, &id, is_open, is_open && is_shown);
+        poll_work(cx, ctx, &id, is_open, is_in_front && is_shown);
     }
     // What was filled in for a project belongs to its window.
     cx.own.publishing.works.retain(|id, work| {
@@ -429,7 +439,6 @@ fn is_saved(cx: &Cx<'_, CloudFeature>) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
     {
         project_lifecycle::canonical_native_path(cx.platform).is_some()
-            && !cx.model.live_write_locks.mirror
             && !project_lifecycle::has_unsaved_changes(&lifecycle_view(cx))
     }
 }
