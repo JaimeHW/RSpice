@@ -1380,6 +1380,7 @@ fn specifications_table(
         .map(|row| RowKey::Number(*row as u64))
         .collect::<Vec<_>>();
     let copy = copy_asked(ui, SPECIFICATIONS_ID);
+    let wash = failure_wash(&Tokens::get(ui.ctx()));
     // A copied row carries its least and its greatest value, as the exported
     // file does.
     let spread = |index: usize| {
@@ -1413,7 +1414,7 @@ fn specifications_table(
                 },
                 limit_cell(row),
             ];
-            cells.extend(row.cells.iter().map(|cell| value_cell(row, cell)));
+            cells.extend(row.cells.iter().map(|cell| reading_cell(row, cell, wash)));
             cells
         });
     // A cell names its point; a leading column, the point of the row's
