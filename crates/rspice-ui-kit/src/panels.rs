@@ -4105,11 +4105,7 @@ pub fn empty_state(ui: &mut Ui, icon: WorkbenchIcon, title: &str, description: &
                 .font(theme::sans(tokens::FS_4, FontWeight::SemiBold))
                 .color(t.color.text),
         );
-        ui.label(
-            egui::RichText::new(description)
-                .font(theme::sans(tokens::FS_2, FontWeight::Regular))
-                .color(t.color.text_dim),
-        );
+        empty_description(ui, description);
     });
 }
 
@@ -4148,6 +4144,28 @@ pub fn compact_empty_state_with_actions(
 /// adds over itself.
 const COMPACT_EMPTY_GAP: f32 = 12.0;
 
+/// The widest an empty state sets its description, in points: about eighty
+/// characters, past which a line's end is far from the next one's start.
+const EMPTY_DESCRIPTION_WIDTH: f32 = 480.0;
+
+/// What an empty state says under its title, centred in a column no wider
+/// than reads well.
+fn empty_description(ui: &mut Ui, description: &str) {
+    let t = Tokens::get(ui.ctx());
+    let width = ui.available_width().min(EMPTY_DESCRIPTION_WIDTH);
+    ui.allocate_ui_with_layout(
+        Vec2::new(width, 0.0),
+        egui::Layout::top_down(egui::Align::Center),
+        |ui| {
+            ui.label(
+                egui::RichText::new(description)
+                    .font(theme::sans(tokens::FS_2, FontWeight::Regular))
+                    .color(t.color.text_dim),
+            );
+        },
+    );
+}
+
 /// What stands over an empty state's words.
 #[derive(Clone, Copy)]
 enum EmptyLead {
@@ -4181,11 +4199,7 @@ fn stated_empty(
                 .font(theme::sans(tokens::FS_4, FontWeight::SemiBold))
                 .color(t.color.text),
         );
-        ui.label(
-            egui::RichText::new(description)
-                .font(theme::sans(tokens::FS_2, FontWeight::Regular))
-                .color(t.color.text_dim),
-        );
+        empty_description(ui, description);
         ui.add_space(match lead {
             EmptyLead::Glyph(_) => 12.0,
             EmptyLead::Compact => 8.0,

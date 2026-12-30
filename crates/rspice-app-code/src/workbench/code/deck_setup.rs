@@ -130,9 +130,10 @@ pub(crate) fn show(cx: &mut Cx<'_, SourceFeature>, ui: &mut Ui) {
     let messages = cx.wb.messages();
     let Some(index) = root_deck_source_index(ui.ctx(), cx.model, &mut cx.state.netlist) else {
         let viewport = ui.ctx().content_rect().size();
+        // Nothing of the deck has been read, so nothing of it is counted.
         page_bar(
             ui,
-            &[],
+            None,
             messages,
             document_bar_height(viewport.x, viewport.y),
         );
@@ -155,7 +156,7 @@ pub(crate) fn show(cx: &mut Cx<'_, SourceFeature>, ui: &mut Ui) {
     let viewport = ui.ctx().content_rect().size();
     page_bar(
         ui,
-        &cards,
+        Some(&setup_summary(&cards, messages)),
         messages,
         document_bar_height(viewport.x, viewport.y),
     );
@@ -236,9 +237,9 @@ pub(crate) fn show(cx: &mut Cx<'_, SourceFeature>, ui: &mut Ui) {
 
 /// The page's bar, where other pages stand their document bar and as tall
 /// as it, so the bands across the top end on one line: the page's name on
-/// the left, and on the right, neutral, how many analyses and settings the
-/// table lists.
-fn page_bar(ui: &mut Ui, cards: &[SetupCard], messages: MessageCatalog, height: f32) {
+/// the left, and on the right, neutral, `summary`, how many analyses and
+/// settings the table lists.
+fn page_bar(ui: &mut Ui, summary: Option<&str>, messages: MessageCatalog, height: f32) {
     let t = Tokens::get(ui.ctx());
     let (rect, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
@@ -249,18 +250,16 @@ fn page_bar(ui: &mut Ui, cards: &[SetupCard], messages: MessageCatalog, height: 
         Stroke::new(1.0, t.color.border),
     );
     let title = messages.text(MessageId::DeckSetupTitle);
-    let summary = setup_summary(cards, messages);
     response.widget_info(|| {
-        WidgetInfo::labeled(
-            WidgetType::Label,
-            ui.is_enabled(),
-            format!("{title}, {summary}"),
-        )
+        let label = summary.map_or_else(|| title.clone(), |summary| format!("{title}, {summary}"));
+        WidgetInfo::labeled(WidgetType::Label, ui.is_enabled(), label)
     });
     ui.ctx().accesskit_node_builder(response.id, |node| {
         node.set_role(egui::accesskit::Role::Heading);
         node.set_label(title.as_str());
-        node.set_description(summary.as_str());
+        if let Some(summary) = summary {
+            node.set_description(summary);
+        }
         node.set_level(2);
     });
     ui.painter().text(
@@ -270,13 +269,15 @@ fn page_bar(ui: &mut Ui, cards: &[SetupCard], messages: MessageCatalog, height: 
         theme::sans(tokens::FS_0, FontWeight::SemiBold),
         t.color.text,
     );
-    ui.painter().text(
-        pos2(rect.right() - PANEL_INSET, rect.center().y),
-        Align2::RIGHT_CENTER,
-        &summary,
-        theme::sans(tokens::FS_0, FontWeight::Regular),
-        t.color.text_dim,
-    );
+    if let Some(summary) = summary {
+        ui.painter().text(
+            pos2(rect.right() - PANEL_INSET, rect.center().y),
+            Align2::RIGHT_CENTER,
+            summary,
+            theme::sans(tokens::FS_0, FontWeight::Regular),
+            t.color.text_dim,
+        );
+    }
 }
 
 /// "2 analyses · 3 settings": the setup's analyses, and its option,
