@@ -31,6 +31,7 @@ pub(super) fn show(
         return Chosen::Back;
     }
     let choice = Dialog::new("Preview", publish.0)
+        .step_of("Publish")
         .description(ONLY_YOU)
         .size(DialogSize::Confirmation)
         .width_from_content(SMALL)

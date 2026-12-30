@@ -1,6 +1,10 @@
 //! What the author fills in for a page.
 
-use rspice_app_publish::{Contents, Entry, EntryKind, OpensWith, Outline, ResultNote, part_id};
+use std::collections::{BTreeMap, BTreeSet};
+
+use rspice_app_publish::{
+    Contents, Entry, EntryKind, OpensWith, Outline, ResultNote, megabytes, part_id,
+};
 use rspice_cloud_client::contract::MAX_WHAT_CHANGED;
 use rspice_project::publication::PageChoices;
 use rspice_publication::check::{MAX_AUTHOR, MAX_SUMMARY, MAX_TITLE};
@@ -30,6 +34,8 @@ pub(super) struct Form {
     pub seen: u32,
     /// The address of the page, should it be a new one.
     pub new_slug: String,
+    /// How much each entry adds to a page that is too large, by its id.
+    pub sizes: BTreeMap<String, u64>,
     /// What was typed to find what the page opens with.
     pub opens_search: String,
     /// How tall the form is below its list.
@@ -60,7 +66,7 @@ impl Form {
     ) -> Option<Self> {
         let (choices, what_changed, listed, chose_listed, is_new_page) = match before {
             Some(before) => (
-                before.choices,
+                before.choices_now(contents),
                 before.what_changed,
                 before.listed,
                 before.chose_listed,
@@ -88,6 +94,7 @@ impl Form {
             is_new_page,
             confirmed: false,
             new_slug: rspice_cloud_client::contract::new_publication_slug(Uuid::new_v4()),
+            sizes: BTreeMap::new(),
             opens_search: String::new(),
             below_list: 0.0,
         };
@@ -95,6 +102,27 @@ impl Form {
         form.select_first();
         form.name_author(account);
         Some(form)
+    }
+
+    /// The choices, with what the project has got since the form was filled
+    /// in. A page that is new starts with everything, so that is ticked too.
+    fn choices_now(&self, contents: &Contents) -> PageChoices {
+        let mut choices = self.choices.clone();
+        if !self.is_new_page && contents.outline(&choices).version.is_some() {
+            return choices;
+        }
+        let known: BTreeSet<String> = (self.outline.entries.iter())
+            .filter(|entry| entry.can_be_ticked())
+            .flat_map(|entry| {
+                let parts = entry.parts.iter();
+                parts
+                    .map(|part| part_id(&entry.id, &part.id))
+                    .chain([entry.id.clone()])
+            })
+            .collect();
+        let new = contents.first_choices().ticked;
+        choices.ticked.extend(new.difference(&known).cloned());
+        choices
     }
 
     /// Select what the page opens with, so its note is at hand.
@@ -143,7 +171,17 @@ impl Form {
     pub(super) fn refresh(&mut self, contents: &Contents) {
         self.outline = contents.outline(&self.choices);
         self.compare();
+        self.say_sizes();
         self.list.outline_changed();
+    }
+
+    /// Say what the entries add that make a page large.
+    fn say_sizes(&mut self) {
+        for entry in &mut self.outline.entries {
+            if let Some(bytes) = self.sizes.get(&entry.id).filter(|bytes| **bytes > 1_000_000) {
+                entry.about = format!("{}, {}", entry.about, megabytes(*bytes));
+            }
+        }
     }
 
     /// Leave out how the list differs from the last version when the page is

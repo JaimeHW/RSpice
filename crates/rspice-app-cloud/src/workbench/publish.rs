@@ -10,6 +10,8 @@ mod list;
 pub(crate) mod open_from_web;
 pub(crate) mod pages;
 mod preview;
+#[cfg(target_arch = "wasm32")]
+mod sign_in;
 mod window;
 mod words;
 
@@ -59,6 +61,9 @@ pub struct Publishing {
     /// The project of somebody's page, on its way into RSpice.
     pub web: open_from_web::OpenFromWeb,
     repaint: Option<Context>,
+    /// Whether the window of before a sign-in was looked for.
+    #[cfg(target_arch = "wasm32")]
+    came_back: bool,
 }
 
 /// One project's page on its way.
@@ -284,6 +289,7 @@ fn is_signed_in(account: &CloudSessionSnapshot) -> bool {
 pub(crate) fn open(cx: &mut Cx<'_, CloudFeature>) {
     let project = open_project(cx);
     cx.state.windows.publish = true;
+    cx.own.account.read_account();
     let known = cx.own.publishing.works.get(&project);
     if known.is_some_and(|work| !matches!(work.step, Step::Closed | Step::Nothing(_))) {
         return;
@@ -301,8 +307,7 @@ pub(crate) fn open(cx: &mut Cx<'_, CloudFeature>) {
             let reading = Arc::clone(&progress);
             Step::Reading {
                 answer: Answer::of(repaint, move || async move {
-                    crate::services::publishing::let_draw().await;
-                    capture.open(&reading)
+                    capture.open(&reading).await
                 }),
                 progress,
                 since: crate::time_compat::Instant::now(),
@@ -321,6 +326,8 @@ pub(crate) fn poll(cx: &mut Cx<'_, CloudFeature>, ctx: &Context) {
     if let Some(link) = cx.own.publishing.web.links().take() {
         open_from_web::open_link(cx, link);
     }
+    #[cfg(target_arch = "wasm32")]
+    sign_in::come_back(cx);
     let open_id = open_project(cx);
     let is_shown = cx.state.windows.publish;
     let ids: Vec<String> = cx.own.publishing.works.keys().cloned().collect();
@@ -594,8 +601,7 @@ impl Work {
         self.built = None;
         self.step = Step::Making {
             answer: Answer::of(Some(ctx.clone()), move || async move {
-                crate::services::publishing::let_draw().await;
-                let built = contents.build(&choices, Some(&slug), &making);
+                let built = contents.build(&choices, Some(&slug), &making).await;
                 (contents, slug, built)
             }),
             progress,
@@ -650,6 +656,13 @@ impl Work {
             }
             Err(BuildError::Cancelled) => self.step = Step::Form,
             Err(error) => {
+                log::warn!("the page was not made: {error:?}");
+                if let (BuildError::TooLarge { each, .. }, Some(form), Some(contents)) =
+                    (&error, &mut self.form, &self.contents)
+                {
+                    form.sizes.extend(each.clone());
+                    form.refresh(contents);
+                }
                 self.trouble = Some(Trouble::Build(error));
                 self.step = Step::Form;
             }

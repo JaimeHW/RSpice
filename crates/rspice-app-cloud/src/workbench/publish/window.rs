@@ -1,10 +1,12 @@
 //! The Publish window, in each of its states.
 
 use egui::{Context, Id, Ui};
-use rspice_app_publish::BuildError;
+use rspice_app_publish::{BuildError, EntryKind};
 
-use super::form::{Form, NoteOn};
+use super::form::{Form, NoteOn, OpeningView};
 use super::preview;
+#[cfg(target_arch = "wasm32")]
+use super::sign_in;
 use super::{Known, Step, Trouble, Work, can_publish, is_signed_in, open_project, words};
 use crate::services::cloud_account::{CloudAccountService, CloudSessionPhase};
 use crate::services::publishing::{Failure, Sending, Sent, Stage};
@@ -167,7 +169,13 @@ fn carry_out(cx: &mut Cx<'_, CloudFeature>, ctx: &Context, id: &str, act: Act) {
             }
             work.publish(ctx);
         }
-        Act::SignIn => own.account.sign_in(),
+        Act::SignIn => {
+            #[cfg(target_arch = "wasm32")]
+            if let Some(form) = &work.form {
+                sign_in::keep(id, &form.choices);
+            }
+            own.account.sign_in();
+        }
         Act::CancelSignIn => own.account.cancel_sign_in(),
         Act::OpenPage(url) => ctx.open_url(egui::OpenUrl::new_tab(url)),
         Act::LeaveOut(entry) => {
@@ -285,7 +293,7 @@ fn show_sending(ctx: &Context, sending: Option<&Sending>) -> bool {
             waiting,
         } => (
             match waiting {
-                true => "The connection is lost. RSpice is trying again".to_owned(),
+                true => "The connection is lost. RSpice is trying again.".to_owned(),
                 false => format!("Uploading, {}", words::part_of(*sent, *total)),
             },
             super::share(*sent, *total),
@@ -314,6 +322,7 @@ fn show_published(ctx: &Context, sent: &Sent) -> bool {
     let copied = ctx.data(|data| data.get_temp::<bool>(copied_id).unwrap_or(false));
     let mut link = sent.url.clone();
     let choice = Dialog::new("Published", if copied { "Copied" } else { "Copy link" })
+        .step_of("Publish")
         .size(DialogSize::Confirmation)
         .width_from_content(SMALL)
         .primary_width_of(&["Copy link", "Copied"])
@@ -470,22 +479,29 @@ fn foot(work: &Work, form: &Form, account: &CloudAccountService) -> Foot {
     if let Some(trouble) = &work.trouble {
         let said = trouble_words(trouble);
         return match trouble {
-            Trouble::Build(
-                BuildError::TooLarge { largest, .. } | BuildError::ProjectTooLarge { largest, .. },
-            ) => {
-                let entry = largest.as_ref().and_then(|(name, _)| {
-                    let entries = &form.outline.entries;
-                    entries.iter().find(|entry| entry.name == *name)
-                });
-                match entry {
-                    Some(entry) => warn(
-                        said,
-                        None,
-                        ("Leave it out".to_owned(), Act::LeaveOut(entry.id.clone())),
-                        true,
+            Trouble::Build(BuildError::TooLarge { largest, .. }) => match largest {
+                Some(largest) => warn(
+                    said,
+                    None,
+                    ("Leave it out".to_owned(), Act::LeaveOut(largest.id.clone())),
+                    true,
+                ),
+                None => warn(said, None, (publish, Act::Publish), false),
+            },
+            Trouble::Build(BuildError::ProjectTooLarge { largest }) => {
+                let project = (form.outline.entries.iter())
+                    .find(|entry| entry.kind == EntryKind::Project);
+                let without = |id: &str| Act::LeaveOut(id.to_owned());
+                warn(
+                    said,
+                    (largest.as_ref())
+                        .map(|largest| ("Leave the result out".to_owned(), without(&largest.id))),
+                    (
+                        "Leave the project file out".to_owned(),
+                        without(project.map_or("", |project| project.id.as_str())),
                     ),
-                    None => warn(said, None, (publish, Act::Publish), false),
-                }
+                    project.is_some(),
+                )
             }
             Trouble::Build(_) => warn(said, None, again(), ready),
             Trouble::Preview(_) => warn(said, None, (publish, Act::Publish), ready),
@@ -792,13 +808,14 @@ fn this_page(rows: &mut FormRows<'_>, link: &str, form: &mut Form, change: &mut 
     !form.is_new_page
 }
 
-/// "RSpice removed this page on 20 November 2026: it included …"
+/// "RSpice removed this page on 20 November 2026. It includes …"
 pub(super) fn removal_words(page: &str, removal: &crate::services::publishing::Removal) -> String {
-    format!(
-        "RSpice removed {page} on {}: {}",
-        words::long_date(&removal.removed_at),
-        removal.reason.trim()
-    )
+    let mut reason = removal.reason.trim().to_owned();
+    if let Some(first) = reason.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    let removed_at = words::long_date(&removal.removed_at);
+    format!("RSpice removed {page} on {removed_at}. {reason}")
 }
 
 fn author(rows: &mut FormRows<'_>, id: Id, author: &mut String) -> bool {
@@ -865,15 +882,16 @@ fn opens_with(rows: &mut FormRows<'_>, form: &mut Form) -> bool {
     let shown = (form.choices.opens.as_ref())
         .and_then(|opens| views.iter().find(|view| view.opens == *opens))
         .unwrap_or(first);
-    let shown = shown.name.clone();
+    let name = |view: &OpeningView| {
+        let same = views.iter().filter(|other| other.name == view.name);
+        match same.count() > 1 && view.group != view.name {
+            true => format!("{}, {}", view.group, view.name),
+            false => view.name.clone(),
+        }
+    };
+    let shown = name(shown);
     if views.len() <= FEW_VIEWS {
-        let is_repeated = |name: &str| views.iter().filter(|view| view.name == name).count() > 1;
-        let names: Vec<String> = (views.iter())
-            .map(|view| match is_repeated(&view.name) {
-                true => format!("{}, {}", view.group, view.name),
-                false => view.name.clone(),
-            })
-            .collect();
+        let names: Vec<String> = views.iter().map(name).collect();
         let picked = rows.select("Opens with", "rspice.publish.opens", &shown, &names);
         if let Some(picked) = picked {
             form.choices.opens = Some(views[picked].opens.clone());
