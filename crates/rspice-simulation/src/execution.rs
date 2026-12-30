@@ -60,6 +60,7 @@ pub fn parse_error_line(error: &rspice_core::netlist::ParseError) -> Option<usiz
         ParseError::Syntax { line, .. } => Some(*line),
         ParseError::DuplicateName { duplicate_line, .. } => Some(*duplicate_line),
         // A place in a file counts that file's lines, not the deck's.
+        ParseError::AtCard(at) if at.place.card.path.is_none() => Some(at.place.card.line),
         ParseError::UnsupportedCapability { origin, .. } if origin.path.is_none() => {
             Some(origin.line)
         }

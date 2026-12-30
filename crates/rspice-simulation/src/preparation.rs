@@ -391,12 +391,14 @@ impl PreparationError {
     }
 
     /// The same failure, its [`finding`](Self::finding) what the parser says
-    /// is wrong: a syntax error's words, or why a capability is refused.
+    /// is wrong: a syntax error's words, why a capability is refused, or what
+    /// an expansion says of a card.
     pub(crate) fn finding_of(self, failure: &rspice_core::netlist::ParseError) -> Self {
         use rspice_core::netlist::ParseError;
         match failure {
             ParseError::Syntax { message: words, .. }
             | ParseError::UnsupportedCapability { detail: words, .. } => self.finding_ending(words),
+            ParseError::AtCard(at) => self.finding_ending(&at.words()),
             _ => self,
         }
     }
@@ -514,7 +516,12 @@ impl PreparationError {
                         failure = failure.written_at(origin.clone());
                     }
                 }
-                if let ParseError::UndefinedInstanceValue(value) = &error {
+                if let ParseError::AtCard(at) = &error
+                    && at.place.card.path.is_some()
+                {
+                    failure = failure.written_at(at.place.card.clone());
+                }
+                if let ParseError::UndefinedInstanceValue(value) = error.cause() {
                     failure
                         .asides
                         .get_or_insert_with(Box::default)

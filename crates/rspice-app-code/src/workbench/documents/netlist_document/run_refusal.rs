@@ -6,10 +6,16 @@
 //! finding of the deck, at the file and line it is on, and stands until the
 //! deck is pressed again; an edit of anything the deck reads leaves it out of
 //! date, as it leaves the deck's other findings.
+//!
+//! The editor marks the line of it, and the line that stopped the deck's last
+//! run ([`StoppedAt`]), as it marks those of the check.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use rspice_app_runs::simulation::manual_run::StoppedAt;
+
+use super::diagnostics::{ProblemMark, card_mark};
 use super::{NetlistCollection, NetlistDocumentState, NetlistTab};
 use crate::state::DeckId;
 use crate::state::netlist_diagnostics::{Diagnostic, NetlistDiagnosticCollection};
@@ -159,6 +165,71 @@ impl RunRefusal {
     const fn stands(&self, reads_changed: u64) -> bool {
         self.current && self.reads_changed == reads_changed
     }
+}
+
+/// What the mark of a line was read from: the file in front, its text's
+/// revision, and the refusal or the run that names the line.
+type MarkKey = (NetlistTab, u64, Option<(uuid::Uuid, bool)>, Option<u64>);
+
+/// The line of the text in front, `text`, that the deck was refused for or
+/// that stopped its last run, `stopped`, marked with why. The line of a run
+/// is marked while it reads as the run read it. Read once for each text and
+/// press, and kept under `id`.
+pub(super) fn stopped_mark(
+    ctx: &egui::Context,
+    id: egui::Id,
+    netlist: &NetlistDocumentState,
+    stopped: Option<&StoppedAt>,
+    text: &crate::state::RevisedText,
+) -> Option<ProblemMark> {
+    let (deck, include) = super::front_file(&netlist.front)?;
+    let refusal = netlist
+        .standing_refusal()
+        .filter(|refusal| refusal.deck == deck);
+    let stopped = stopped.filter(|stopped| stopped.deck == deck);
+    let refused = refusal.and_then(|refusal| {
+        let finding = refusal.finding.iter().next()?;
+        Some((finding, refusal.stands(netlist.reads_changed)))
+    });
+    if refused.is_none() && stopped.is_none() {
+        return None;
+    }
+    let key: MarkKey = (
+        netlist.front.clone(),
+        text.revision(),
+        refused.map(|(finding, stands)| (finding.canonical.diagnostic_id, stands)),
+        stopped.map(|stopped| stopped.run),
+    );
+    let held = ctx.data(|data| data.get_temp::<(MarkKey, Option<ProblemMark>)>(id));
+    if let Some((of, mark)) = held
+        && of == key
+    {
+        return mark;
+    }
+    let in_front = |path: Option<&Path>| match (path, include) {
+        (None, None) => true,
+        (Some(path), Some(include)) => same_file(Some(path), Some(Path::new(include))),
+        _ => false,
+    };
+    let of_refusal = refused
+        .filter(|(_, stands)| *stands)
+        .and_then(|(finding, _)| {
+            // Only a line of an included file is not a line of the deck.
+            let (path, line) = match finding.line {
+                Some(line) => (None, line),
+                None => (finding.source_path.as_deref(), finding.source_line?),
+            };
+            in_front(path)
+                .then(|| card_mark(text.as_str(), line, None, &finding.message))
+                .flatten()
+        });
+    let mark = of_refusal.or_else(|| {
+        let stopped = stopped.filter(|stopped| in_front(stopped.include.as_deref()))?;
+        let line = stopped.line.checked_sub(1)?;
+        card_mark(text.as_str(), line, Some(&stopped.text), &stopped.said)
+    });
+    ctx.data_mut(|data| data.insert_temp(id, (key, mark.clone())));
+    mark
 }
 
 /// Whether `finding` of the deck's check says why the deck was `refused`: it

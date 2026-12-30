@@ -13,6 +13,7 @@ pub enum WorkerSimulationError {
         dependency_name: String,
         canonical_dependency_name: String,
         reason: String,
+        location: Option<String>,
     },
     CircuitError(String),
     /// A Verilog-A or mixed elaboration refusal, still typed on the far side

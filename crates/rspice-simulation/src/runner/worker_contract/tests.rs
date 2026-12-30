@@ -327,6 +327,7 @@ fn behavioral_reference_error_round_trips_through_worker_contract() {
         dependency_name: "b1".to_string(),
         canonical_dependency_name: "B1".to_string(),
         reason: "lead_current_not_solution_variable".to_string(),
+        location: Some("line 4".to_string()),
     };
 
     let worker = WorkerSimulationError::from(expected.clone());

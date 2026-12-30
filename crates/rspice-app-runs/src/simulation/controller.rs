@@ -1101,7 +1101,9 @@ impl SimulationController {
                     });
                 }
             }
-            state.runs_mut().manual_run.pending = Some(PendingDeckRun {
+            let manual_run = &mut state.runs_mut().manual_run;
+            manual_run.stopped_at = None;
+            manual_run.pending = Some(PendingDeckRun {
                 deck,
                 run: run_id,
                 text,
@@ -1236,7 +1238,9 @@ impl SimulationController {
         execution.planned_tasks.clear();
         execution.abort_request = None;
         execution.trigger_abort = false;
-        state.runs_mut().manual_run.pending = None;
+        let manual_run = &mut state.runs_mut().manual_run;
+        manual_run.pending = None;
+        manual_run.stopped_at = None;
         self.design_execution_epoch = state.model().design_execution_epoch;
     }
 
@@ -2354,7 +2358,8 @@ impl SimulationController {
     /// design does not simulate, which stands until the inputs it was
     /// measured against move, tied to the objects the engine named for it so
     /// the Problems page can go to them. A log line is a record of the event,
-    /// not a place to jump from.
+    /// not a place to jump from. A failure of a deck's run that begins with a
+    /// line of the deck is tied to that line instead.
     pub fn report_failed_analysis(
         state: &mut impl RunHost,
         analysis: &str,
@@ -2366,6 +2371,31 @@ impl SimulationController {
         write_run_line(state.model_mut(), run_sequence, LogSeverity::Error, line);
         if let Some(run_sequence) = run_sequence {
             let facts = state.slot_facts();
+            let stopped_at = state
+                .runs()
+                .manual_run
+                .pending
+                .as_ref()
+                .filter(|pending| pending.run == run_sequence && attribution.is_none())
+                .and_then(|pending| {
+                    let (place, said) =
+                        rspice_core::netlist::NetlistSourceLocation::leading(sentence)?;
+                    pending.stopped_at(&place, said)
+                });
+            if let Some(stopped) = stopped_at {
+                state.model_mut().publish_deck_failure(
+                    stopped.deck,
+                    (stopped.include.as_deref(), stopped.line),
+                    &stopped.said,
+                    run_sequence,
+                    facts,
+                );
+                // Every analysis of the deck stops at the first line that
+                // does not build; the first said is the one marked.
+                let manual_run = &mut state.runs_mut().manual_run;
+                manual_run.stopped_at.get_or_insert(stopped);
+                return;
+            }
             state.model_mut().publish_run_failure(
                 analysis,
                 sentence,

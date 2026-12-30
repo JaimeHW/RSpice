@@ -88,6 +88,84 @@ impl Model {
         // sequence, which is recorded as the revision — the next run's
         // failure of the same analysis is the same condition, still standing.
         let key = FindingKey::new(producer, code, run_scope(self, run_sequence), analysis);
+        let route = attribution.and_then(|attribution| {
+            let nets: Vec<String> = attribution.nets().map(str::to_owned).collect();
+            let devices: Vec<String> = attribution.devices().map(str::to_owned).collect();
+            (!nets.is_empty() || !devices.is_empty()).then_some(DiagnosticRoute::Anchor(
+                LogAnchor::Simulation { nets, devices },
+            ))
+        });
+        let subject = DiagnosticSubject::new(
+            self.workspace.content.project.id(),
+            format!("{analysis} · run {run_sequence}"),
+        );
+        self.add_run_failure(run_sequence, key, facts, |canonical| {
+            DiagnosticRecord::new(canonical, DiagnosticLevel::Error, subject, message)
+                .with_details(attribution.map_or_else(String::new, ConvergenceAttribution::summary))
+                .with_route(route)
+        });
+    }
+
+    /// One record for the `line`, from 1, that stopped the run of `deck`: in
+    /// the file `include` the deck reads, or in the deck's own with none.
+    ///
+    /// Keyed by the line and what is wrong there, not by the analysis: every
+    /// analysis of the deck stops at it, and it is one thing to put right.
+    pub fn publish_deck_failure(
+        &mut self,
+        deck: crate::state::DeckId,
+        (include, line): (Option<&std::path::Path>, usize),
+        message: &str,
+        run_sequence: u64,
+        facts: SlotFacts,
+    ) {
+        let file = include.map(|path| path.to_string_lossy());
+        let object = format!("{}:{line}: {message}", file.as_deref().unwrap_or_default());
+        let scope = run_scope(self, run_sequence);
+        let key = FindingKey::new(RUN_PRODUCER, "RUN-FAILED", scope, object);
+        let listed = self
+            .diagnostics
+            .batch(&DiagnosticInputs::Run { run_sequence });
+        if listed.is_some_and(|batch| batch.records.iter().any(|record| record.key == key)) {
+            return;
+        }
+        // Placed as the refusal of a deck is: the file, then its line.
+        let name = match include {
+            Some(path) => path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            None => {
+                let run = self.simulation.retained.run_by_sequence(run_sequence);
+                let deck = run.and_then(|run| run.deck_name());
+                deck.unwrap_or_default().to_owned()
+            }
+        };
+        let subject = DiagnosticSubject::new(self.workspace.content.project.id(), name)
+            .on_source_line(Some(format!("line {line}")));
+        let route = DiagnosticRoute::DeckPlace {
+            deck: Some(deck),
+            include: file.as_deref().map(std::sync::Arc::from),
+            line,
+            column: 1,
+        };
+        self.add_run_failure(run_sequence, key, facts, |canonical| {
+            DiagnosticRecord::new(canonical, DiagnosticLevel::Error, subject, message)
+                .with_details(file.as_deref().unwrap_or_default())
+                .with_route(Some(route))
+        });
+    }
+
+    /// Add the failure `key` of the run `run_sequence`, as `record` states it
+    /// under the identity minted for it, to those the run has already.
+    fn add_run_failure(
+        &mut self,
+        run_sequence: u64,
+        key: FindingKey,
+        facts: SlotFacts,
+        record: impl FnOnce(CanonicalDiagnosticMetadata) -> DiagnosticRecord,
+    ) {
         let inputs = DiagnosticInputs::Run { run_sequence };
         // Every failure in one run stands together. Each analysis that
         // failed is its own record with its own identity; a later failure in
@@ -105,31 +183,12 @@ impl Model {
         let Some(canonical) = mint_canonical(
             &keys,
             run_sequence,
-            &format!("run:{run_sequence}:{analysis}"),
+            &format!("run:{run_sequence}:{}", key.object),
         )
         .pop() else {
             return;
         };
-        let route = attribution.and_then(|attribution| {
-            let nets: Vec<String> = attribution.nets().map(str::to_owned).collect();
-            let devices: Vec<String> = attribution.devices().map(str::to_owned).collect();
-            (!nets.is_empty() || !devices.is_empty()).then_some(DiagnosticRoute::Anchor(
-                LogAnchor::Simulation { nets, devices },
-            ))
-        });
-        let record = DiagnosticRecord::new(
-            canonical,
-            DiagnosticLevel::Error,
-            DiagnosticSubject::new(
-                self.workspace.content.project.id(),
-                format!("{analysis} · run {run_sequence}"),
-            ),
-            message,
-        )
-        .keyed(key)
-        .with_details(attribution.map_or_else(String::new, ConvergenceAttribution::summary))
-        .with_route(route);
-        records.push(record);
+        records.push(record(canonical).keyed(key));
         let published = match dispatched {
             Some(digest) => self.diagnostics.insert(digest, inputs, records, None),
             None => self.publish_diagnostics(inputs, records, facts),

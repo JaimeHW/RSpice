@@ -1253,14 +1253,12 @@ fn prepare_manual_deck_reading<R, A>(
             }
         })
         .collect();
-    let hierarchy = inputs.flattened(parsed, abort).map_err(|refusal| {
-        // What only the flattening finds names its card as a parse does.
-        match &lines {
-            Some(lines) => refusal
-                .reworded(|message| super::source_lines::located_parse_message(message, lines)),
-            None => refusal,
-        }
-    })?;
+    // What only the flattening finds names its card by its file and line.
+    let located = |refusal| match &lines {
+        Some(lines) => super::source_lines::located_refusal(refusal, lines),
+        None => refusal,
+    };
+    let hierarchy = inputs.flattened(parsed, abort).map_err(located)?;
     // A `.WAVE` file lands beside the deck, which a run in the browser does not have.
     let output_folder = source_directory(manual.output_file(inputs.project).as_deref());
     crate::netlist_preparation::wave_files::refuse_unwritable(
@@ -1268,7 +1266,7 @@ fn prepare_manual_deck_reading<R, A>(
         output_folder.as_deref(),
     )?;
     let deck_outputs = super::DeckOutputs::of(&hierarchy.parsed);
-    reject_unresolved_models_in(&hierarchy.parsed, &hierarchy.flattened)?;
+    reject_unresolved_deck_models_in(&hierarchy.parsed, &hierarchy.flattened).map_err(located)?;
     let project_model_sources = prepared_project_model_sources_of(inputs.models, &hierarchy)?;
     let project_veriloga_runtimes = project_veriloga_runtimes_referenced_by_parsed(
         inputs.project.id(),
@@ -1590,6 +1588,30 @@ pub fn touchstone_export_policy<'a>(
         schematic,
         design_file,
     )
+}
+
+/// [`reject_unresolved_models_in`], for a reader who has the deck itself:
+/// the refusal is at the card of the first part it names.
+pub(crate) fn reject_unresolved_deck_models_in(
+    parsed: &rspice_core::Netlist,
+    flattened: &rspice_core::netlist::FlattenedNetlist,
+) -> Result<(), PreparationError> {
+    reject_unresolved_models_in(parsed, flattened).map_err(|refusal| {
+        let words = refusal.message().to_owned();
+        let part = words.split(' ').next().unwrap_or_default();
+        let Some(place) = parsed.place_of_part(part) else {
+            return refusal;
+        };
+        let finding = place.words(part, &words);
+        let refusal = refusal
+            .said_as(place.message(part, &words))
+            .finding_ending(&finding);
+        if place.card.path.is_some() {
+            refusal.written_at(place.card)
+        } else {
+            refusal.at_line(Some(place.card.line))
+        }
+    })
 }
 
 /// Refuse a deck whose devices name a model nothing defines, from the
@@ -1918,6 +1940,51 @@ mod tests {
             1
         );
         assert_eq!(model_checks_on_this_thread() - checks, 1);
+    }
+
+    /// A deck whose part names a model nothing defines is refused at the
+    /// part's own card, in the file that holds it, and so is one whose part
+    /// has a value that cannot be worked out.
+    #[test]
+    fn a_deck_is_refused_at_the_card_that_is_wrong_in_the_file_that_holds_it() {
+        let dir = std::env::temp_dir().join(format!("rspice-card-place-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create the deck directory");
+        let path = dir.join("top.cir");
+        let deck = "top\n.include cell.inc\nV1 in 0 1\nX1 in 0 cell\n.op\n.end\n";
+        for (body, said) in [
+            (
+                "D1 a b nosuch",
+                "X1.D1 (Diode) references unknown model 'NOSUCH'",
+            ),
+            ("R1 a b {2*zz}", "X1.R1: Undefined parameter: ZZ"),
+        ] {
+            std::fs::write(
+                dir.join("cell.inc"),
+                format!("* cells\n.subckt cell a b\n{body}\n.ends\n"),
+            )
+            .expect("write the include");
+            let fixture = ManualDeckFixture::default();
+            let refusal = build_prepared_manual_deck(&fixture.inputs(), manual(deck, &path))
+                .err()
+                .expect("the deck is refused");
+            let source = refusal.source_location().expect("the card is placed");
+            assert_eq!(source.line, 3, "{refusal:?}");
+            assert!(
+                source
+                    .path
+                    .as_ref()
+                    .is_some_and(|path| path.ends_with("cell.inc")),
+                "{source:?}"
+            );
+            let finding = refusal.finding();
+            assert!(
+                finding.starts_with(said)
+                    && finding.contains(" (used by X1 at ")
+                    && finding.ends_with("top.cir:4)"),
+                "{finding}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A deck of `fanout`^`levels` resistors placed through `levels`

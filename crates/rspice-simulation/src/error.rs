@@ -26,6 +26,9 @@ pub enum SimulationError {
         dependency_name: String,
         canonical_dependency_name: String,
         reason: String,
+        /// The file and line of the source's card, as
+        /// [`Self::Elaboration`] gives an instance's.
+        location: Option<String>,
     },
 
     /// Circuit building error
@@ -177,12 +180,18 @@ impl std::fmt::Display for SimulationError {
                 canonical_owner_name,
                 canonical_dependency_name,
                 reason,
+                location,
                 ..
-            } => write!(
-                f,
-                "Device instance {canonical_owner_name}: Problem with value for \
-                 {canonical_dependency_name} in {canonical_owner_name} ({reason})"
-            ),
+            } => {
+                if let Some(location) = location {
+                    write!(f, "{location}: ")?;
+                }
+                write!(
+                    f,
+                    "Device instance {canonical_owner_name}: Problem with value for \
+                     {canonical_dependency_name} in {canonical_owner_name} ({reason})"
+                )
+            }
             // The engine's own rendering, verbatim: it already leads with the
             // span, the instance and the master, so re-labelling it here would
             // only push that identification further from the reader.
@@ -300,8 +309,15 @@ impl SimulationError {
                 owner_name,
                 dependency_name,
                 reason,
+                location,
                 ..
-            } => return unbound_reference(owner_name, dependency_name, reason),
+            } => {
+                let said = unbound_reference(owner_name, dependency_name, reason);
+                return match location {
+                    Some(location) => as_sentence(&format!("{location}: {said}")),
+                    None => said,
+                };
+            }
             other => return as_sentence(&other.to_string()),
         };
         as_sentence(words)
@@ -396,6 +412,7 @@ impl From<rspice_core::SimulationError> for SimulationError {
                     dependency_name: error.dependency_name,
                     canonical_dependency_name: error.canonical_dependency_name,
                     reason: error.reason.as_str().to_string(),
+                    location: error.card.map(|card| card.to_string()),
                 }
             }
             rspice_core::SimulationError::Circuit(msg) => SimulationError::CircuitError(msg),
@@ -513,12 +530,14 @@ impl From<SimulationError> for WorkerSimulationError {
                 dependency_name,
                 canonical_dependency_name,
                 reason,
+                location,
             } => Self::BehavioralReference {
                 owner_name,
                 canonical_owner_name,
                 dependency_name,
                 canonical_dependency_name,
                 reason,
+                location,
             },
             SimulationError::CircuitError(message) => Self::CircuitError(message),
             SimulationError::Elaboration {
@@ -604,12 +623,14 @@ impl From<WorkerSimulationError> for SimulationError {
                 dependency_name,
                 canonical_dependency_name,
                 reason,
+                location,
             } => Self::BehavioralReference {
                 owner_name,
                 canonical_owner_name,
                 dependency_name,
                 canonical_dependency_name,
                 reason,
+                location,
             },
             WorkerSimulationError::CircuitError(message) => Self::CircuitError(message),
             WorkerSimulationError::Elaboration {
@@ -1219,6 +1240,7 @@ mod tests {
     fn behavioral_reference_error_preserves_typed_fields() {
         let core_error = rspice_core::SimulationError::BehavioralReference(Box::new(
             rspice_core::device::BehavioralReferenceError {
+                card: Some(rspice_core::netlist::NetlistSourceLocation::in_memory(4)),
                 owner_name: "b2".to_string(),
                 canonical_owner_name: "B2".to_string(),
                 dependency_name: "b1".to_string(),
@@ -1237,11 +1259,12 @@ mod tests {
                 dependency_name: "b1".to_string(),
                 canonical_dependency_name: "B1".to_string(),
                 reason: "lead_current_not_solution_variable".to_string(),
+                location: Some("line 4".to_string()),
             }
         );
         assert_eq!(
             translated.to_string(),
-            "Device instance B2: Problem with value for B1 in B2 \
+            "line 4: Device instance B2: Problem with value for B1 in B2 \
              (lead_current_not_solution_variable)"
         );
     }
@@ -1266,6 +1289,7 @@ mod tests {
                 dependency_name: "V1".to_owned(),
                 canonical_dependency_name: "V1".to_owned(),
                 reason: reason.to_owned(),
+                location: None,
             };
             assert_eq!(error.sentence(), sentence);
         }

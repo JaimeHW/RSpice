@@ -240,6 +240,29 @@ pub fn show(
         netlist,
         &model.simulation.source.netlist_content,
     );
+    // So is the line the deck was refused for or its run stopped at, unless
+    // the check marks it.
+    let stopped = super::run_refusal::stopped_mark(
+        ui.ctx(),
+        editor_id.with("stopped-mark"),
+        netlist,
+        runs.manual_run.stopped_at.as_ref(),
+        &model.simulation.source.netlist_content,
+    )
+    .filter(|stopped| {
+        let line = stopped.mark.line;
+        diagnostics.severity_for_line(line) != Some(DiagnosticSeverity::Error)
+    });
+    let problems = match &stopped {
+        Some(stopped) => problems.iter().cloned().chain([stopped.clone()]).collect(),
+        None => problems,
+    };
+    let severity_of = |line: usize| {
+        let stopped = stopped.as_ref().filter(|stopped| stopped.mark.line == line);
+        stopped
+            .map(|stopped| stopped.severity)
+            .or_else(|| diagnostics.severity_for_line(line))
+    };
     let marks = problems
         .iter()
         .map(|problem| problem.mark.clone())
@@ -363,13 +386,9 @@ pub fn show(
                 let (line, comments) = source_comments.on_line(ui.ctx(), row, &shown_source);
                 row.shown_part(&line, highlight::layout_job(&line, &comments, font, &c))
             },
+            |logical_line| severity_of(logical_line).and_then(diagnostic_problem),
             |logical_line| {
-                diagnostics
-                    .severity_for_line(logical_line)
-                    .and_then(diagnostic_problem)
-            },
-            |logical_line| {
-                diagnostics.severity_for_line(logical_line).map(|severity| {
+                severity_of(logical_line).map(|severity| {
                     messages.format(
                         MessageId::EditorAccessibleLineSeverity,
                         &[(
@@ -2760,6 +2779,9 @@ fn parse_error_diagnostic_at(
             Diagnostic::error(error.to_string()).with_source_location(origin, editor_source_path)
         }
         ParseError::ResourceLimit(refusal) => Diagnostic::error(messages.resource_refusal(refusal)),
+        ParseError::AtCard(at) => {
+            Diagnostic::error(at.words()).with_source_location(&at.place.card, editor_source_path)
+        }
         other => Diagnostic::error(other.to_string()),
     }
 }

@@ -864,7 +864,9 @@ fn plain_cause(cause: &str) -> String {
              defines. Add the file that holds {name} to draw its curves."
         );
     }
-    let mut said = cause;
+    // The deck a curve is measured by is nobody's to read, nor its lines.
+    let mut said = rspice_core::netlist::NetlistSourceLocation::leading(cause)
+        .map_or(cause, |(_, words)| words);
     for prefix in ["Parse error: ", "subcircuit flattening error: "] {
         said = said.strip_prefix(prefix).unwrap_or(said);
     }

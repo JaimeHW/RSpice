@@ -21,6 +21,8 @@ use crate::state::{DeckId, RevisedText};
 pub struct ManualRunHandoff {
     /// The run of a deck that has started and not ended.
     pub pending: Option<PendingDeckRun>,
+    /// The line that stopped the last deck run, until a deck runs again.
+    pub stopped_at: Option<StoppedAt>,
     last: HashMap<DeckId, DeckRun>,
 }
 
@@ -34,6 +36,52 @@ pub struct PendingDeckRun {
     pub text: RevisedText,
     /// The files it includes, as the run reads them.
     pub includes: Arc<[RunInclude]>,
+}
+
+/// The line of a deck, or of a file it includes, that a run of it failed at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoppedAt {
+    pub deck: DeckId,
+    pub run: u64,
+    /// The included file the line is in; `None` for the deck's own.
+    pub include: Option<PathBuf>,
+    /// The line, from 1.
+    pub line: usize,
+    /// What the line read as the run read it.
+    pub text: String,
+    /// What is wrong there.
+    pub said: String,
+}
+
+impl PendingDeckRun {
+    /// The line `place` names in the texts the run reads, where `said` is
+    /// wrong. A place in none of the files it includes is a line of the deck.
+    #[must_use]
+    pub fn stopped_at(
+        &self,
+        place: &rspice_core::netlist::NetlistSourceLocation,
+        said: &str,
+    ) -> Option<StoppedAt> {
+        let include = place.path.as_ref().and_then(|_| {
+            let named = place.to_string();
+            self.includes.iter().find(|include| {
+                let line = rspice_core::netlist::NetlistSourceLocation {
+                    path: Some(include.path.clone()),
+                    line: place.line,
+                };
+                line.to_string() == named
+            })
+        });
+        let text = include.map_or(self.text.as_str(), |include| &include.text);
+        Some(StoppedAt {
+            deck: self.deck,
+            run: self.run,
+            include: include.map(|include| include.path.clone()),
+            line: place.line,
+            text: text.lines().nth(place.line.checked_sub(1)?)?.to_owned(),
+            said: said.to_owned(),
+        })
+    }
 }
 
 /// A file a deck's run read through an include line.
@@ -125,5 +173,6 @@ impl ManualRunHandoff {
     pub fn forget(&mut self, deck: DeckId) {
         self.last.remove(&deck);
         self.pending.take_if(|pending| pending.deck == deck);
+        self.stopped_at.take_if(|stopped| stopped.deck == deck);
     }
 }

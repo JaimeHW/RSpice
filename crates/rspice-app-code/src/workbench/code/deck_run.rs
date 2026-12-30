@@ -968,6 +968,7 @@ fn list_refusal(cx: &mut Cx<'_, SourceFeature>, place: Option<FailurePlace>, sai
     use rspice_vocabulary::diagnostics::DiagnosticSeverity;
 
     cx.model.supersede_deck_run_diagnostics();
+    cx.runs.manual_run.stopped_at = None;
     let Some((deck, root)) = cx
         .state
         .netlist

@@ -7,7 +7,7 @@
 //! location a task reports is read through it here, into the `path:line`
 //! the CLI reports for the same deck, which parses the files themselves.
 
-use rspice_core::netlist::{ExpandedLineMap, NetlistSourceLocation};
+use rspice_core::netlist::{CardPlace, ExpandedLineMap, NetlistSourceLocation};
 use rspice_results::deck_text::DeckText;
 use std::collections::HashMap;
 use std::path::Path;
@@ -209,7 +209,30 @@ impl SimulationError {
                     message,
                 }
             }
-            Self::ParseError(message) => Self::ParseError(parse_message(message, lines)),
+            Self::ParseError(message) if message.starts_with(SYNTAX_ERROR) => {
+                Self::ParseError(parse_message(message, lines))
+            }
+            Self::ParseError(message) => Self::ParseError(card_message(&message, lines)),
+            Self::CircuitError(message) => Self::CircuitError(card_message(&message, lines)),
+            Self::BehavioralReference {
+                owner_name,
+                canonical_owner_name,
+                dependency_name,
+                canonical_dependency_name,
+                reason,
+                location: Some(location),
+            } => Self::BehavioralReference {
+                owner_name,
+                canonical_owner_name,
+                dependency_name,
+                canonical_dependency_name,
+                reason,
+                location: Some(
+                    expanded_line(&location)
+                        .and_then(|line| lines.locate(line))
+                        .map_or(location, |card| card.to_string()),
+                ),
+            },
             Self::UnsupportedCapability {
                 capability,
                 analysis_kind,
@@ -236,6 +259,26 @@ pub(crate) fn located_parse_message(message: String, lines: &ExpandedLineMap) ->
         Some(rest) => format!("{QUEUE}{}", parse_message(rest.to_owned(), lines)),
         None => parse_message(message, lines),
     }
+}
+
+/// `refusal`, of what only the expansion of the deck's subcircuits or its
+/// models finds, with each card it names by the file and line that wrote it.
+/// The line of the expanded deck it is on stays: [`placed_failure`] reads
+/// that back.
+pub(crate) fn located_refusal(
+    refusal: PreparationError,
+    lines: &ExpandedLineMap,
+) -> PreparationError {
+    let finding = with_reader_card(refusal.finding(), lines);
+    refusal
+        .reworded(|message| {
+            if message.starts_with(SYNTAX_ERROR) {
+                parse_message(message, lines)
+            } else {
+                card_message(&message, lines)
+            }
+        })
+        .finding_ending(&finding)
 }
 
 /// The refusal of an expanded deck whose parse failed on `failure`, worded
@@ -287,6 +330,32 @@ pub(crate) fn located_warning(message: String, lines: &ExpandedLineMap) -> Strin
     capability_message(message, lines)
 }
 
+/// How a syntax error's message begins.
+const SYNTAX_ERROR: &str = "Syntax error at line ";
+
+/// `message` of a card of the expanded deck, by the file and line that wrote
+/// the card, and that of whatever it says reads the card.
+fn card_message(message: &str, lines: &ExpandedLineMap) -> String {
+    let message = with_reader_card(message, lines);
+    let card = leading_line(&message, "line ")
+        .and_then(|(line, body)| Some((lines.locate(line)?, &message[body..])));
+    match card {
+        Some((card, words)) => format!("{card}: {words}"),
+        None => message,
+    }
+}
+
+/// `text` with the card of what reads the one it is about by its file and
+/// line.
+fn with_reader_card(text: &str, lines: &ExpandedLineMap) -> String {
+    CardPlace::with_reader_line(text, |line| {
+        Some(lines.locate(line).map_or_else(
+            || NetlistSourceLocation::in_memory(line).to_string(),
+            |card| card.to_string(),
+        ))
+    })
+}
+
 /// `N` of an in-memory location, `line N`.
 fn expanded_line(location: &str) -> Option<usize> {
     location.strip_prefix("line ")?.parse().ok()
@@ -312,7 +381,7 @@ fn is_included(origin: &NetlistSourceLocation, lines: &ExpandedLineMap) -> bool 
 /// expansion writes for a Spectre root. A refused capability names the file
 /// and line of its card wherever it is.
 fn parse_message(message: String, lines: &ExpandedLineMap) -> String {
-    if let Some((line, body)) = leading_line(&message, "Syntax error at line ")
+    if let Some((line, body)) = leading_line(&message, SYNTAX_ERROR)
         && let Some(origin) = lines.locate(line)
     {
         let rest = &message[body..];
@@ -448,6 +517,31 @@ mod tests {
                 file(&dir, "deck.cir", 3)
             )
         );
+    }
+
+    /// What a build says of a part or a model names the file and line of its
+    /// card, a root card's too, and that of what reads it.
+    #[test]
+    fn a_builds_error_names_the_files_that_wrote_its_cards() {
+        let (dir, _, lines) = expanded();
+        let (b2, deck3) = (file(&dir, "sub/b.inc", 2), file(&dir, "deck.cir", 3));
+        let words =
+            "Resistor 'X1.R2' value expression could not be resolved: Undefined parameter: Q";
+        for (engine, said) in [
+            (format!("line 6: {words}"), format!("{deck3}: {words}")),
+            (
+                format!("line 4: {words} (used by X1 at line 6)"),
+                format!("{b2}: {words} (used by X1 at {deck3})"),
+            ),
+            (words.to_owned(), words.to_owned()),
+        ] {
+            for error in [SimulationError::CircuitError, SimulationError::ParseError] {
+                assert_eq!(
+                    error(engine.clone()).located_through(&lines),
+                    error(said.clone())
+                );
+            }
+        }
     }
 
     /// A syntax error on line 5 of the expansion is line 3 of `sub/a.inc`:

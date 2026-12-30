@@ -110,21 +110,65 @@ pub(super) fn problem_marks(
                 (_, Some(column)) => word_at(text, column),
                 _ => card_word(text),
             };
-            let column_of = |byte: usize| text.get(..byte).map_or(0, |head| head.chars().count());
-            Some(ProblemMark {
-                mark: SourceMark {
-                    line,
-                    columns: column_of(bytes.start)..column_of(bytes.end),
-                    severity: diagnostic.severity,
-                },
-                bytes: start + bytes.start..start + bytes.end,
-                severity: diagnostic.severity,
-                message: diagnostic.message.clone(),
-            })
+            let message = diagnostic.message.clone();
+            Some(marked(
+                line,
+                (start, text),
+                bytes,
+                diagnostic.severity,
+                message,
+            ))
         })
         .collect::<Vec<_>>();
     marks.sort_by_key(|mark| (mark.bytes.start, mark.bytes.end));
     marks
+}
+
+/// A finding on `bytes` of `text`, the zero-based `line`, which starts at the
+/// byte `start` of the document.
+fn marked(
+    line: usize,
+    (start, text): (usize, &str),
+    bytes: Range<usize>,
+    severity: DiagnosticSeverity,
+    message: String,
+) -> ProblemMark {
+    let column_of = |byte: usize| text.get(..byte).map_or(0, |head| head.chars().count());
+    ProblemMark {
+        mark: SourceMark {
+            line,
+            columns: column_of(bytes.start)..column_of(bytes.end),
+            severity,
+        },
+        bytes: start + bytes.start..start + bytes.end,
+        severity,
+        message,
+    }
+}
+
+/// The error `message` on the card at the zero-based `line` of `text`; `None`
+/// where the line no longer reads as it did, `was`, when that is given.
+pub(super) fn card_mark(
+    text: &str,
+    line: usize,
+    was: Option<&str>,
+    message: &str,
+) -> Option<ProblemMark> {
+    let start = match line.checked_sub(1) {
+        None => 0,
+        Some(before) => text.match_indices('\n').nth(before)?.0 + 1,
+    };
+    let card = text[start..].lines().next()?;
+    was.is_none_or(|was| was == card).then(|| {
+        let severity = DiagnosticSeverity::Error;
+        marked(
+            line,
+            (start, card),
+            card_word(card),
+            severity,
+            message.to_owned(),
+        )
+    })
 }
 
 /// Whether `character` separates two words of a card.

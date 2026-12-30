@@ -497,6 +497,7 @@ impl PreparedRunSnapshot {
                     ) => return None,
                     Err(_) => Vec::new(),
                 };
+                let error = without_card(error);
                 let message = error.to_string();
                 // The build stops at the first instance no bin covers. When
                 // that is what it stopped on, the gaps say it with the
@@ -537,6 +538,26 @@ impl PreparedRunSnapshot {
                 Some(DeckVerdict::Refused(refused))
             }
         }
+    }
+}
+
+/// `error` of a design's build without the lines of its deck: the reader is
+/// taken to the drawn part it names, not to the deck written of the drawing.
+fn without_card(error: rspice_core::SimulationError) -> rspice_core::SimulationError {
+    use rspice_core::SimulationError as Error;
+    let words = |text: String| {
+        let words = rspice_core::netlist::NetlistSourceLocation::leading(&text)
+            .map_or(text.as_str(), |(_, words)| words);
+        rspice_core::netlist::CardPlace::with_reader_line(words, |_| None)
+    };
+    match error {
+        Error::Circuit(text) => Error::Circuit(words(text)),
+        Error::Netlist(text) => Error::Netlist(words(text)),
+        Error::BehavioralReference(mut error) => {
+            error.card = None;
+            Error::BehavioralReference(error)
+        }
+        error => error,
     }
 }
 
