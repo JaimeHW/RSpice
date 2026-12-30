@@ -29,7 +29,7 @@ pub struct RefusedDirectiveLine {
     pub line: usize,
     /// The card's keyword, lower case (`.tran`).
     pub keyword: String,
-    /// The line as written, trimmed.
+    /// The card on one line, with its continuations and without comments.
     pub card: String,
     pub refusal: DirectiveRefusal,
 }
@@ -105,10 +105,36 @@ pub fn global_card_names(text: &str) -> Vec<String> {
     names
 }
 
-/// Every line of `text` a directive note may not hold.
+/// The lines that carry on the card at `card`, each by its place in `lines`:
+/// those that start with `+` before the next card. A comment or an empty line
+/// between them ends nothing.
+fn continuations<'a>(lines: &'a [&str], card: usize) -> impl Iterator<Item = usize> + 'a {
+    (card + 1..lines.len())
+        .map_while(|at| {
+            let line = lines[at].trim_start();
+            let carries_on = line.starts_with('+');
+            (carries_on || line.is_empty() || line.starts_with(['*', ';']))
+                .then_some((at, carries_on))
+        })
+        .filter_map(|(at, carries_on)| carries_on.then_some(at))
+}
+
+/// Every card of `text` a directive note may not hold, on the line it starts.
 pub fn refused_directive_lines(text: &str) -> Vec<RefusedDirectiveLine> {
-    text.lines()
-        .enumerate()
+    let lines = text.lines().collect::<Vec<_>>();
+    let card = |at: usize| {
+        let words = |line: &str| {
+            let line = line.split(';').next().unwrap_or_default().trim();
+            line.strip_prefix('+').unwrap_or(line).trim().to_owned()
+        };
+        std::iter::once(at)
+            .chain(continuations(&lines, at))
+            .map(|at| words(lines[at]))
+            .filter(|words| !words.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    (lines.iter().enumerate())
         .filter_map(|(index, line)| {
             let keyword = directive_keyword(line)?;
             let refusal = if keyword == ".end" {
@@ -123,20 +149,24 @@ pub fn refused_directive_lines(text: &str) -> Vec<RefusedDirectiveLine> {
             Some(RefusedDirectiveLine {
                 line: index + 1,
                 keyword,
-                card: line.trim().to_owned(),
+                card: card(index),
                 refusal,
             })
         })
         .collect()
 }
 
-/// `text` without its line `line` (counted from 1), as when that card has
-/// gone to the plan.
-pub fn without_line(text: &str, line: usize) -> String {
-    text.lines()
-        .enumerate()
-        .filter(|(index, _)| index + 1 != line)
-        .map(|(_, line)| line)
+/// `text` without the card that starts on its line `line` (counted from 1),
+/// as when that card has gone to the plan.
+pub fn without_card(text: &str, line: usize) -> String {
+    let lines = text.lines().collect::<Vec<_>>();
+    let card = line.saturating_sub(1);
+    let gone = std::iter::once(card)
+        .chain(continuations(&lines, card))
+        .collect::<Vec<_>>();
+    (lines.iter().enumerate())
+        .filter(|(at, _)| !gone.contains(at))
+        .map(|(_, line)| *line)
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -193,8 +223,22 @@ mod tests {
     #[test]
     fn a_card_gone_to_the_plan_leaves_the_other_lines_as_they_were() {
         assert_eq!(
-            without_line(".param r=1k\n.tran 1n 1u\n.ic v(out)=1", 2),
+            without_card(".param r=1k\n.tran 1n 1u\n.ic v(out)=1", 2),
             ".param r=1k\n.ic v(out)=1"
+        );
+    }
+
+    /// A card goes to the plan whole, and none of its lines is left to carry
+    /// on the card above it.
+    #[test]
+    fn a_card_takes_the_lines_that_carry_it_on() {
+        let note = ".param r=1k\n+ c=1n\n.tran 0 10m ; long\n* the step\n+ 0 1u\n\n+ uic\n.ic v(out)=1\n+ v(in)=0";
+        let refused = refused_directive_lines(note);
+        assert_eq!(refused.len(), 1);
+        assert_eq!(refused[0].card, ".tran 0 10m 0 1u uic");
+        assert_eq!(
+            without_card(note, refused[0].line),
+            ".param r=1k\n+ c=1n\n* the step\n\n.ic v(out)=1\n+ v(in)=0"
         );
     }
 }

@@ -152,7 +152,7 @@ pub(crate) fn card_for_the_plan(
         .filter(rspice_design::schematic::spice_directive::RefusedDirectiveLine::adds_to_plan)
 }
 
-/// Write `refused` into the active plan and take its line off `text`, so
+/// Write `refused` into the active plan and take its lines off `text`, so
 /// what is left is what the netlist takes. The receipt, or why the plan
 /// would not take the card.
 pub(crate) fn move_card_to_the_plan(
@@ -162,12 +162,12 @@ pub(crate) fn move_card_to_the_plan(
 ) -> Result<String, String> {
     let outcome = model.add_analysis_card_to_plan(&refused.card);
     if outcome.is_ok() {
-        *text = rspice_design::schematic::spice_directive::without_line(text, refused.line);
+        *text = rspice_design::schematic::spice_directive::without_card(text, refused.line);
     }
     outcome
 }
 
-/// Write `refused` into the active plan and take its line off the note, so
+/// Write `refused` into the active plan and take its lines off the note, so
 /// what is left is what the netlist takes.
 pub(crate) fn add_to_the_plan(
     dialog: &mut DesignNoteDialogState,
