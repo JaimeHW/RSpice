@@ -215,7 +215,10 @@ pub(super) fn loci(
     if curves.is_empty() {
         return Err(BuildError::nothing("No curve is shown."));
     }
-    let network = network(analysis, &mut data, out)?;
+    let drawn: Vec<_> = (curves.iter())
+        .map(|curve| (curve.name.clone(), curve.colour))
+        .collect();
+    let network = network(analysis, &drawn, &mut data, out)?;
     // The chart has one impedance in its middle, so ports of different ones
     // leave it unsaid.
     let mut references = loci.iter().filter_map(|locus| locus.reference_ohm);

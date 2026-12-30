@@ -5,8 +5,8 @@ use std::collections::HashMap;
 
 use rspice_app_state::state::AnalysisResult;
 use rspice_publication::format::{
-    Content, Data, Events, Lane, Mark, Network, NetworkParameter, Run, Strip, Strips, Trace,
-    TraceStyle as Style,
+    Colour, Content, Data, Events, Lane, Mark, Network, NetworkParameter, Run, Strip, Strips,
+    Trace, TraceStyle as Style,
 };
 use rspice_results::analysis_type::AnalysisType;
 use rspice_results::plot_axis::XScale;
@@ -417,15 +417,21 @@ pub(super) fn with_network(
     out: &mut Writer<'_>,
 ) -> Result<Drawn, BuildError> {
     if let Content::Strips(strips) = &mut drawn.content {
-        strips.network = network(analysis, &mut strips.data, out)?;
+        // The curve of a parameter's magnitude is "|S21|".
+        let traces = strips.strips.iter().flat_map(|strip| &strip.traces);
+        let drawn: Vec<_> = traces
+            .map(|trace| (trace.name.trim_matches('|').to_owned(), trace.colour))
+            .collect();
+        strips.network = network(analysis, &drawn, &mut strips.data, out)?;
     }
     Ok(drawn)
 }
 
-/// The scattering parameters of `analysis`, with their samples added to
-/// `data`.
+/// The scattering parameters of `analysis`, each in the colour that `drawn`
+/// has for it, with their samples added to `data`.
 pub(super) fn network(
     analysis: &AnalysisResult,
+    drawn: &[(String, Colour)],
     data: &mut Vec<Data>,
     out: &mut Writer<'_>,
 ) -> Result<Option<Network>, BuildError> {
@@ -457,7 +463,8 @@ pub(super) fn network(
         columns.push(complex.imag.clone());
         parameters.push(NetworkParameter {
             name: name.to_owned(),
-            colour: super::ink(parameters.len()),
+            colour: (drawn.iter().find(|(drawn, _)| drawn == name))
+                .map_or_else(|| super::ink(parameters.len()), |(_, colour)| *colour),
             real,
             imaginary: real + 1,
         });
