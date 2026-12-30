@@ -488,6 +488,7 @@ fn every_analysis_a_deck_runs_is_a_result_on_the_page() {
             assert_eq!(result.state, EntryState::Ready, "{name}: {result:?}");
         }
         let built = publish(contents, |_| {});
+        assert_eq!(built.packed.page.title, name);
         assert_eq!(built.left_out, [], "{name}");
         let page = &built.packed.page;
         assert_eq!(page.results.len(), results.len(), "{name}: {kinds:?}");

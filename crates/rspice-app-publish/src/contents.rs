@@ -2,7 +2,7 @@
 
 use rspice_app_runs::simulation::controller::prepared_run::DesignDeckRequest;
 use rspice_app_services::workbench::lifecycle::project_lifecycle::{self, LifecycleSource};
-use rspice_app_state::state::SimulationRun;
+use rspice_app_state::state::{ProjectDescriptor, SimulationRun};
 use rspice_app_state::workbench::app_state::model::Model;
 use rspice_app_workbench::workbench::framework::ports::ResultsPort;
 use rspice_design::schematic::component_display::SchematicParameterLabelVisibility;
@@ -146,7 +146,7 @@ impl Contents {
             return choices.clone();
         }
         let mut choices = PageChoices {
-            title: self.file.workspace.project.name().to_owned(),
+            title: self.title(),
             summary: String::new(),
             ..PageChoices::default()
         };
@@ -171,6 +171,22 @@ impl Contents {
             choices.ticked.insert(entry.id);
         }
         choices
+    }
+
+    /// The project's name, or its netlist's while the project has none but the
+    /// one every new project gets.
+    fn title(&self) -> String {
+        let project = &self.file.workspace.project;
+        let decks = self.texts.list.iter();
+        let mut decks = decks.filter(|text| matches!(text.origin, Origin::Deck(_)));
+        match decks.next() {
+            Some(deck) if project.name() == ProjectDescriptor::default().name() => {
+                let name = deck.name.as_str();
+                let (stem, _) = name.rsplit_once('.').unwrap_or((name, ""));
+                stem.to_owned()
+            }
+            _ => project.name().to_owned(),
+        }
     }
 
     /// The page's list as `choices` leaves it.
