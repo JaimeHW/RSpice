@@ -425,8 +425,6 @@ fn a_compile_from_design_starts_without_a_dialog_and_is_published_while_design_i
             VerilogAModuleKey::of(&selected),
             receipt.compilation.token(),
             receiver,
-            None,
-            Default::default(),
         ));
     frame(&ctx, &mut app, DESKTOP);
 
@@ -535,6 +533,60 @@ fn a_manual_deck_design_over_a_deck_cell_validates_and_runs() {
     assert!(
         (vout - 0.5).abs() < 1e-9,
         "`half` and the load divide 1 V: {vout}"
+    );
+}
+
+/// A design that instantiates a cell of a deck its run would refuse: the
+/// module is undefined as far as the compile can tell, and the finding says
+/// why the deck's cells were not looked through.
+#[test]
+fn an_undefined_module_says_when_the_designs_cells_could_not_be_read() {
+    let mut app = open_project_app();
+    let (reference, _) = add_veriloga_cell(&mut app.state, "top", "top.va", "top");
+    open_in_design(&mut app.state, &reference);
+    let selected = source_editing::selected_veriloga_source_in(&app.state.model).unwrap();
+    assert!(
+        source_editing::replace_selected_veriloga_file(
+            &mut app.source_editing_parts(),
+            &selected,
+            "top.va",
+            "module top(p, n);\n  inout p, n;\n  electrical p, n;\n  half xu(p, n);\nendmodule\n"
+                .to_owned(),
+        )
+        .unwrap()
+    );
+    app.state.model.simulation.execution.run_intent =
+        rspice_app_state::state::SimulationRunIntent::ManualDeck;
+    let ctx = themed_context();
+    let mut findings = |deck: &str| {
+        app.state.seed_test_deck(deck.to_owned());
+        app.execute_command_key(SourceCommand::CompileVerilogA.key());
+        frame(&ctx, &mut app, DESKTOP);
+        wait_for_compile(&ctx, &mut app);
+        app.state
+            .code
+            .source_editing
+            .veriloga
+            .compiles
+            .latest_failure()
+            .expect("nothing defines `half`")
+            .as_slice()
+            .iter()
+            .map(|finding| finding.message.to_string())
+            .collect::<Vec<_>>()
+    };
+
+    let refused = findings("* no such library\n.include no_such_library.lib\nr1 a 0 1k\n.end\n");
+    assert_eq!(refused.len(), 1, "one finding: {refused:?}");
+    assert!(
+        refused[0].starts_with("Undefined module: 'half'. The SPICE cells of the design were not")
+            && refused[0].contains("no_such_library.lib"),
+        "{refused:?}"
+    );
+    assert_eq!(
+        findings("* a deck without it\nr1 a 0 1k\n.end\n"),
+        ["Undefined module: 'half'"],
+        "a deck that was read has no such cell"
     );
 }
 

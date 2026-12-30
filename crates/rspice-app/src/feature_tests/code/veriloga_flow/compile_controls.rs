@@ -25,13 +25,8 @@ fn running_compile(user: &mut User) -> (mpsc::Sender<VerilogACompileOutcome>, Co
         source_editing::selected_veriloga_source_in(&user.app.state.model).expect("the open view");
     let token = selected.token(user.app.state.model.workspace.content.project.id());
     let (sender, receiver) = mpsc::channel();
-    let mut pending = PendingVerilogACompile::new(
-        VerilogAModuleKey::of(&selected),
-        token,
-        receiver,
-        None,
-        Default::default(),
-    );
+    let mut pending =
+        PendingVerilogACompile::new(VerilogAModuleKey::of(&selected), token, receiver);
     pending.started = web_time::Instant::now() - Duration::from_secs(3);
     let cancellation = pending.cancellation.clone();
     user.app

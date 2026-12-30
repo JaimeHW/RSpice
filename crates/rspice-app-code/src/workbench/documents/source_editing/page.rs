@@ -17,7 +17,7 @@ use rspice_simulation::project_veriloga::VerilogASourceOperationToken;
 #[cfg(test)]
 use rspice_simulation::veriloga::PreparedVerilogARuntime;
 
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceFileDialogState {
@@ -31,17 +31,26 @@ pub struct SourceFileDialogState {
     pub error: Option<String>,
 }
 
+/// What the netlist the project's run builds offered a compile.
+#[derive(Debug, Clone, Default)]
+pub struct OfferedCells {
+    /// The cells the design was compiled against, which its receipt names.
+    pub cells: Option<Arc<[rspice_veriloga::ExternalCell]>>,
+    /// The min:typ:max selection the design was compiled under, which its
+    /// receipt names.
+    pub delay_select: rspice_veriloga::canonical_ir::digital::DigitalDelaySelect,
+    /// Why the netlist offered no cells: its run would refuse it.
+    pub refusal: Option<String>,
+}
+
 #[derive(Debug)]
 pub struct PendingVerilogACompile {
     /// The module the compile is of.
     pub key: super::VerilogAModuleKey,
     pub token: VerilogASourceOperationToken,
     pub receiver: Arc<Mutex<mpsc::Receiver<VerilogACompileOutcome>>>,
-    /// The cells the design is compiled against, which its receipt names.
-    pub cells: Option<Arc<[rspice_veriloga::ExternalCell]>>,
-    /// The min:typ:max selection the design is compiled under, which its
-    /// receipt names.
-    pub delay_select: rspice_veriloga::canonical_ir::digital::DigitalDelaySelect,
+    /// What the project's netlist offered the compile, once it was read.
+    pub offered: Arc<OnceLock<OfferedCells>>,
     pub started: web_time::Instant,
     pub cancellation: CompileCancellation,
 }
@@ -51,15 +60,12 @@ impl PendingVerilogACompile {
         key: super::VerilogAModuleKey,
         token: VerilogASourceOperationToken,
         receiver: mpsc::Receiver<VerilogACompileOutcome>,
-        cells: Option<Arc<[rspice_veriloga::ExternalCell]>>,
-        delay_select: rspice_veriloga::canonical_ir::digital::DigitalDelaySelect,
     ) -> Self {
         Self {
             key,
             token,
             receiver: Arc::new(Mutex::new(receiver)),
-            cells,
-            delay_select,
+            offered: Arc::default(),
             started: web_time::Instant::now(),
             cancellation: CompileCancellation::default(),
         }
@@ -81,8 +87,7 @@ impl Clone for PendingVerilogACompile {
             key: self.key.clone(),
             token: self.token,
             receiver: Arc::clone(&self.receiver),
-            cells: self.cells.clone(),
-            delay_select: self.delay_select,
+            offered: Arc::clone(&self.offered),
             started: self.started,
             cancellation: self.cancellation.clone(),
         }

@@ -662,6 +662,102 @@ impl InspectedDesignDeck {
     }
 }
 
+/// The netlist the project's run builds, taken from the model for what it
+/// offers the project's HDL designs: a manual deck as its run expands it, else
+/// the configured design's. Reading it binds the model files and reads the
+/// includes, so a compile does it on its own thread.
+pub struct DesignCellsRequest(DesignCellsSource);
+
+enum DesignCellsSource {
+    Design(Box<InspectedDesignDeck>),
+    Deck {
+        inputs: Box<FrozenRunInputs>,
+        /// The deck in front; without one the run reads the editor's text,
+        /// from beside the design's file.
+        deck: Option<crate::simulation::ManualDeckCopy>,
+        text: String,
+        origin: Option<std::path::PathBuf>,
+    },
+}
+
+impl DesignCellsRequest {
+    /// The netlist a run of `model` builds, with `deck` the manual deck in
+    /// front and `compilation` the project's current Verilog-A compilation.
+    /// The reason, when the design does not netlist.
+    pub fn of(
+        model: &Model,
+        deck: Option<crate::simulation::ManualDeck<'_>>,
+        compilation: Option<&rspice_simulation::project_veriloga::receipt::ProjectCompileReceipt>,
+    ) -> Result<Self, PreparationError> {
+        Ok(Self(match model.simulation.execution.run_intent {
+            SimulationRunIntent::SimulateRunSet => {
+                DesignCellsSource::Design(Box::new(InspectedDesignDeck::of(model)?))
+            }
+            SimulationRunIntent::ManualDeck => {
+                let copy = deck.map(crate::simulation::ManualDeckCopy::of);
+                let text = if copy.is_some() {
+                    String::new()
+                } else {
+                    model.simulation.source.netlist_content.to_string()
+                };
+                DesignCellsSource::Deck {
+                    inputs: Box::new(FrozenRunInputs::of(
+                        model,
+                        compilation.cloned(),
+                        super::machine_memory::machine_memory(),
+                        (*model.workspace.content.configuration_sets).clone(),
+                        Vec::new(),
+                        None,
+                    )),
+                    deck: copy,
+                    text,
+                    origin: model.design_file().map(std::path::Path::to_path_buf),
+                }
+            }
+        }))
+    }
+
+    /// The SPICE cells the netlist offers a design as leaves, and the
+    /// min:typ:max selection it keeps, read under the limits its run reads it
+    /// under. The reason, when the run would refuse the netlist.
+    pub fn read(
+        self,
+        abort: &dyn rspice_core::abort_signal::AbortSignal,
+    ) -> Result<rspice_simulation::project_veriloga::compile_service::OfferedByDeck, PreparationError>
+    {
+        let (cells, delay_select) = match self.0 {
+            DesignCellsSource::Design(deck) => {
+                use rspice_simulation::execution::run_memory::deck_limits;
+                rspice_simulation::project_veriloga::preparation::deck_hdl(
+                    &deck.build()?,
+                    deck_limits(super::machine_memory::machine_memory()),
+                )
+            }
+            DesignCellsSource::Deck {
+                inputs,
+                deck,
+                text,
+                origin,
+            } => {
+                let manual = match &deck {
+                    Some(deck) => deck_source_inputs(deck.deck()),
+                    None => crate::simulation::execution::preparation::ManualSourceInputs {
+                        source: &text,
+                        origin: origin.as_deref(),
+                        stored: None,
+                    },
+                };
+                crate::simulation::execution::preparation::manual_deck_hdl(
+                    &inputs.view(),
+                    manual,
+                    abort,
+                )?
+            }
+        };
+        Ok((Some(cells.into()), delay_select))
+    }
+}
+
 /// The deck [`SimulationController::prepare_design_netlist_for_export`]
 /// builds, taken from the model in two halves. Taking it netlists the
 /// design and makes Run's design checks, which a frame affords, so a refusal

@@ -117,8 +117,6 @@ pub(crate) fn compile_and_publish(app: &mut RSpiceApp) {
             source_editing::VerilogAModuleKey::of(&selected),
             receipt.compilation.token(),
             receiver,
-            None,
-            Default::default(),
         ));
     source_editing::poll_veriloga_compile(
         &mut app.state.model,

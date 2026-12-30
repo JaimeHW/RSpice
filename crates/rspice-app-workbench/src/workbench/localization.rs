@@ -502,6 +502,7 @@ define_messages! {
     VerilogAStatusFound => "{status}: {findings}",
     VerilogACompileDiscardedAnnouncement => "{module} changed while it compiled, so that compile was not kept.",
     VerilogACompileCancelledAnnouncement => "Compile cancelled",
+    VerilogAUndefinedModuleNoCells => "{finding}. The SPICE cells of the design were not looked through, because its netlist could not be built: {reason}",
     VerilogAStatusModified => "Edited since the last compile",
     VerilogAStatusFailed => "Compile failed",
     VerilogAModuleSection => "Module",

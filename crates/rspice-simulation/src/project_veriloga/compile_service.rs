@@ -227,14 +227,28 @@ pub fn transport_failure_outcome(message: String) -> VerilogACompileOutcome {
     )])
 }
 
+/// What the netlist the project's run builds offers a compile: the cells its
+/// design may instantiate as leaves, when the netlist could be read for them,
+/// and the min:typ:max value it is compiled under.
+pub type OfferedByDeck = (Option<Arc<[ExternalCell]>>, DigitalDelaySelect);
+
+/// Reads what a compile is offered by the project's netlist, stopped once the
+/// signal it is given is raised. A large library makes it slow.
+#[cfg(not(target_arch = "wasm32"))]
+pub type ReadDeck =
+    Box<dyn FnOnce(&dyn rspice_core::abort_signal::AbortSignal) -> OfferedByDeck + Send>;
+#[cfg(target_arch = "wasm32")]
+pub type ReadDeck = Box<dyn FnOnce(&dyn rspice_core::abort_signal::AbortSignal) -> OfferedByDeck>;
+
 /// Compile as [`compile_source`] off the editor's thread: on a native thread,
-/// or in the browser's compile worker, which receives `cells` and
-/// `delay_select` with the bundle.
+/// which calls `deck` for what the design is compiled against and under, or
+/// in the browser's compile worker. A browser has no thread to read the
+/// netlist on, so there `deck` is called before the worker starts, which
+/// receives what it answers with the bundle.
 pub fn start_compile(
     bundle: ProjectSourceBundle,
     selected_module: Option<String>,
-    cells: Option<Arc<[ExternalCell]>>,
-    delay_select: DigitalDelaySelect,
+    deck: ReadDeck,
     cancellation: CompileCancellation,
     sender: mpsc::Sender<VerilogACompileOutcome>,
     wake: impl Fn() + Send + Sync + 'static,
@@ -244,6 +258,7 @@ pub fn start_compile(
         let job = cancellation.job();
         drop(cancellation);
         std::thread::spawn(move || {
+            let (cells, delay_select) = deck(&job);
             let outcome = job.run(|| {
                 project_compile_outcome(
                     &bundle,
@@ -263,6 +278,7 @@ pub fn start_compile(
     }
     #[cfg(target_arch = "wasm32")]
     {
+        let (cells, delay_select) = deck(&rspice_core::NoAbort);
         // The worker is ended from the outside, by a cancel or by the
         // requester letting go; nothing inside it listens.
         let id = worker::start(
@@ -326,8 +342,7 @@ mod tests {
         start_compile(
             bundle,
             Some("m".to_owned()),
-            None,
-            DigitalDelaySelect::default(),
+            Box::new(|_| (None, DigitalDelaySelect::default())),
             cancellation,
             sender,
             || {},
@@ -345,6 +360,39 @@ mod tests {
     /// The compile's answer, its requester keeping `cancellation` meanwhile.
     fn compiled(cancellation: CompileCancellation) -> VerilogACompileOutcome {
         answer(&start(module(), cancellation.clone()))
+    }
+
+    /// The project's netlist, which a large library makes slow to read, is
+    /// read on the compile's own thread, and a cancel reaches it there.
+    #[test]
+    fn a_compile_reads_the_projects_netlist_on_its_own_thread() {
+        let cancellation = CompileCancellation::default();
+        let (reads, read) = mpsc::channel();
+        let (sender, receiver) = mpsc::channel();
+        start_compile(
+            module(),
+            Some("m".to_owned()),
+            Box::new(move |abort| {
+                let _ = reads.send(std::thread::current().id());
+                while !abort.is_aborted() {
+                    std::thread::yield_now();
+                }
+                (None, DigitalDelaySelect::default())
+            }),
+            cancellation.clone(),
+            sender,
+            || {},
+        )
+        .expect("a native compile always starts");
+        let reader = read
+            .recv_timeout(std::time::Duration::from_secs(120))
+            .expect("the netlist is read");
+        assert_ne!(reader, std::thread::current().id());
+        cancellation.cancel();
+        assert!(matches!(
+            answer(&receiver),
+            VerilogACompileOutcome::Failure(_)
+        ));
     }
 
     #[test]

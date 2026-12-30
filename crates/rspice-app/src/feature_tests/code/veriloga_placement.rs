@@ -129,8 +129,6 @@ fn publish_failed_compile(app: &mut RSpiceApp) {
             VerilogAModuleKey::of(&selected),
             token,
             receiver,
-            None,
-            Default::default(),
         ));
     source_editing::poll_veriloga_compile(
         &mut app.state.model,

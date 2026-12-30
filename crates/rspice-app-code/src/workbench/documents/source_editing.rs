@@ -42,8 +42,8 @@ pub use language_services::{
 };
 pub(crate) use page::VerilogAHeaderView;
 pub use page::{
-    PendingVerilogACompile, SourceEditingState, SourceFileDialogState, VerilogACompileOutcome,
-    VerilogAFileSelection, VerilogAImportFormState, VerilogAWorkbenchState,
+    OfferedCells, PendingVerilogACompile, SourceEditingState, SourceFileDialogState,
+    VerilogACompileOutcome, VerilogAFileSelection, VerilogAImportFormState, VerilogAWorkbenchState,
 };
 pub use source_files::{beside_root, from_root_folder};
 pub use source_files::{

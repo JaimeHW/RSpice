@@ -1008,9 +1008,11 @@ struct ExpandedManualDeck {
 /// leaves, and the min:typ:max selection it keeps in them: those of the deck
 /// as its run expands it, which the run compiles each design it names
 /// against and under. The editor compiles a design against and under them.
+/// Stopped once `abort` is raised.
 pub fn manual_deck_hdl<R, A>(
     inputs: &RunPreparationInputs<'_, R, A>,
     manual: ManualSourceInputs<'_>,
+    abort: &dyn rspice_core::abort_signal::AbortSignal,
 ) -> Result<
     (
         Vec<rspice_veriloga::ExternalCell>,
@@ -1018,7 +1020,7 @@ pub fn manual_deck_hdl<R, A>(
     ),
     PreparationError,
 > {
-    expand_manual_deck(inputs, &manual, false, Vec::new(), &rspice_core::NoAbort)
+    expand_manual_deck(inputs, &manual, false, Vec::new(), abort)
         .map(|deck| deck_hdl(&deck.expanded, inputs.execution_limits()))
 }
 

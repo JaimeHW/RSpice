@@ -585,56 +585,41 @@ fn start_veriloga_compile(
     // netlist cannot be built the design is compiled against no cells and
     // under the typical values, and a run compiles it again against and under
     // its own. A name nothing in the project defines stays undefined.
-    let deck = {
-        use crate::simulation::controller::{SimulationController, prepared_run};
-        match model.simulation.execution.run_intent {
-            crate::state::SimulationRunIntent::ManualDeck => {
-                prepared_run::manual_source_inputs_in(model, deck)
-                    .and_then(|manual| {
-                        rspice_simulation::execution::preparation::manual_deck_hdl(
-                            &prepared_run::run_preparation_inputs_in(
-                                model,
-                                code.veriloga
-                                    .compiles
-                                    .latest_receipt()
-                                    .map(|receipt| &receipt.compilation),
-                            ),
-                            manual,
-                        )
-                    })
-                    .ok()
-            }
-            crate::state::SimulationRunIntent::SimulateRunSet => {
-                SimulationController::prepare_design_netlist_for_inspection(model)
-                    .ok()
-                    .map(|netlist| {
-                        // Read under the limits its run reads it under.
-                        use rspice_simulation::execution::run_memory::{
-                            deck_limits, machine_memory,
-                        };
-                        rspice_simulation::project_veriloga::preparation::deck_hdl(
-                            &netlist,
-                            deck_limits(machine_memory()),
-                        )
-                    })
-            }
-        }
-    };
-    let delay_select = deck
-        .as_ref()
-        .map_or_else(Default::default, |(_, delay_select)| *delay_select);
-    let cells = deck.map(|(cells, _)| Arc::<[_]>::from(cells));
+    let netlist = rspice_app_runs::simulation::controller::prepared_run::DesignCellsRequest::of(
+        model,
+        deck,
+        code.veriloga
+            .compiles
+            .latest_receipt()
+            .map(|receipt| &receipt.compilation),
+    );
     let (sender, receiver) = mpsc::channel();
-    let pending = PendingVerilogACompile::new(key, token, receiver, cells.clone(), delay_select);
+    let pending = PendingVerilogACompile::new(key, token, receiver);
     let cancellation = pending.cancellation.clone();
+    let offered = Arc::clone(&pending.offered);
     code.veriloga.compiles.running = Some(pending);
+    let read = move |abort: &dyn rspice_core::abort_signal::AbortSignal| {
+        let read = match netlist.and_then(|netlist| netlist.read(abort)) {
+            Ok((cells, delay_select)) => super::OfferedCells {
+                cells,
+                delay_select,
+                refusal: None,
+            },
+            Err(refusal) => super::OfferedCells {
+                refusal: Some(refusal.to_string()),
+                ..Default::default()
+            },
+        };
+        let answer = (read.cells.clone(), read.delay_select);
+        let _ = offered.set(read);
+        answer
+    };
 
     let wake = repaint.clone();
     if let Err(error) = rspice_simulation::project_veriloga::compile_service::start_compile(
         Arc::unwrap_or_clone(selected.bundle),
         selected.selected_module,
-        cells,
-        delay_select,
+        Box::new(read),
         cancellation,
         sender.clone(),
         move || wake.request_repaint(),
@@ -823,6 +808,7 @@ pub fn poll_veriloga_compile(
         return;
     };
     let duration = pending.started.elapsed();
+    let offered = pending.offered.get().cloned().unwrap_or_default();
     code.veriloga.compiles.running = None;
 
     // The module's text as it stands is what the result must be of. A
@@ -853,8 +839,8 @@ pub fn poll_veriloga_compile(
                 pending.token,
                 &report,
                 Some(&bundle),
-                pending.cells.as_deref(),
-                pending.delay_select,
+                offered.cells.as_deref(),
+                offered.delay_select,
             ) {
                 Ok(receipt) => receipt,
                 Err(error) => {
@@ -953,7 +939,23 @@ pub fn poll_veriloga_compile(
         Ok(VerilogACompileOutcome::Failure(diagnostics)) => {
             let diagnostics = diagnostics
                 .into_iter()
-                .map(|diagnostic| {
+                .map(|mut diagnostic| {
+                    // A module nothing defines may be a SPICE cell of a
+                    // netlist that could not be read for it.
+                    if let Some(reason) = &offered.refusal
+                        && diagnostic.code() == "VA-SEM-UNDEFINED-MODULE"
+                    {
+                        diagnostic.message = wb
+                            .messages()
+                            .format(
+                                MessageId::VerilogAUndefinedModuleNoCells,
+                                &[
+                                    ("finding", diagnostic.message.trim_end_matches('.')),
+                                    ("reason", reason),
+                                ],
+                            )
+                            .into();
+                    }
                     let document_id = diagnostic
                         .source_path
                         .clone()
@@ -1771,13 +1773,16 @@ mod tests {
         receiver: mpsc::Receiver<VerilogACompileOutcome>,
         delay_select: rspice_veriloga::canonical_ir::digital::DigitalDelaySelect,
     ) {
-        harness.state.source_editing.veriloga.compiles.running = Some(PendingVerilogACompile::new(
+        let pending = PendingVerilogACompile::new(
             super::super::VerilogAModuleKey::of(selected),
             selected.token(harness.model.workspace.content.project.id()),
             receiver,
-            None,
+        );
+        let _ = pending.offered.set(super::super::OfferedCells {
             delay_select,
-        ));
+            ..Default::default()
+        });
+        harness.state.source_editing.veriloga.compiles.running = Some(pending);
     }
 
     /// A compile lands on the module it compiled whatever is in front when
