@@ -173,6 +173,11 @@ pub trait SheetBarHost {
     fn instrument(&mut self, ui: &mut Ui);
     fn eye_actions(&mut self, ui: &mut Ui);
     fn table_actions(&mut self, ui: &mut Ui);
+    /// The choice of what the Table tab lists, in place of its title, where
+    /// the shown analysis offers more than its samples; `false` where not.
+    fn table_choice(&mut self, _ui: &mut Ui) -> bool {
+        false
+    }
     fn domain_controls(&mut self, ui: &mut Ui) -> bool;
     fn purpose(&self) -> String;
     /// Whether the sheet draws a plot the bar's Zoom in, Zoom out and Fit
@@ -566,11 +571,15 @@ fn show_structured_result_strip(ui: &mut Ui, host: &mut impl SheetBarHost) {
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 10.0;
-                            ui.label(
-                                egui::RichText::new(title)
-                                    .font(theme::sans(tokens::FS_1, FontWeight::Medium))
-                                    .color(t.color.text),
-                            );
+                            let chosen =
+                                host.viewer() == ResultViewer::Table && host.table_choice(ui);
+                            if !chosen {
+                                ui.label(
+                                    egui::RichText::new(title)
+                                        .font(theme::sans(tokens::FS_1, FontWeight::Medium))
+                                        .color(t.color.text),
+                                );
+                            }
                             result_viewer_actions(ui, host);
                             host.domain_controls(ui);
                         });

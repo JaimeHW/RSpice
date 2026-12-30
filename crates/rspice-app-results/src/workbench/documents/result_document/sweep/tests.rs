@@ -80,7 +80,7 @@ fn state_with(analyses: Vec<AnalysisResult>) -> ResultsTestHost {
 #[test]
 fn a_stepped_transient_reads_its_gain_against_the_stepped_value() {
     let mut state = state_with(vec![point(0, 1e3), point(1, 2e3), point(2, 4e3)]);
-    assert!(shown_is_sweep(state.results_reads()));
+    assert!(shown_is_sweep(&state.model.simulation));
     let mut parts = state.results_parts();
     let mut context = SheetContext::of(&mut parts);
     let plan = plan(&mut context).expect("the family as a table");
@@ -117,5 +117,5 @@ fn a_lone_point_is_no_sweep() {
         AnalysisResult::new(1, AnalysisType::Transient, "Transient"),
         point(0, 1e3),
     ]);
-    assert!(!shown_is_sweep(state.results_reads()));
+    assert!(!shown_is_sweep(&state.model.simulation));
 }

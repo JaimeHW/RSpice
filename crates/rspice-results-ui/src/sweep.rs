@@ -5,27 +5,31 @@
 //! one point per member, the swept quantity on X, the value on Y, and a
 //! curve per value of every other swept quantity, told apart by colour,
 //! then by dash. The X caption's menu swaps which swept quantity stands on
-//! X, as ViVA's Swap Sweep Var does. The points' table stands at the foot,
-//! one row per point, exactly its rows tall.
+//! X, as ViVA's Swap Sweep Var does. The plot has the whole sheet; the
+//! points it draws are listed on the Table tab, one row per point.
 
-use crate::presentation::{PlotView, table_row_menu, well_hint, with_table_state};
+use crate::presentation::{
+    PlotView, table_row_menu, well_hint, well_hint_leading, with_table_state,
+};
 use crate::quantity_field::{QuantityField, RowRefusal};
 use crate::strip::{LegendChip, LegendGlyph, StripHeader};
+use crate::table::PrintedTable;
 use egui::Ui;
 use rspice_results::number_format::typed::FieldUnit;
 use rspice_results::result_presentation::ResultIdentity;
 use rspice_results::sweep_table::{OutputKind, SweepCurve, SweepTable};
 use rspice_ui_kit::plot::{self, Axis, PlotSpec, Trace, XScale, fmt_si_significant};
 use rspice_ui_kit::tokens::Tokens;
-use rspice_ui_kit::widgets::table::{Align, Cell, Column, DataTable, LineHeights, SortKey};
+use rspice_ui_kit::widgets::table::{Align, Cell, Column, DataTable, SortKey};
 
 /// What the sheet says when the shown analysis is no sweep.
 pub const ABSENT_STATE: &str = "No sweep in this analysis — run a .STEP, corner or temperature sweep, \
      then pick one of its points in the data browser";
 
-/// What the sheet says when no swept quantity is a number to stand on X.
-const NO_NUMERIC_AXIS: &str =
-    "Every swept quantity here is a name, not a number: the table lists each point's value";
+/// What the sheet says when no swept quantity is a number to stand on X, and
+/// what it says to open instead.
+const NO_NUMERIC_AXIS: &str = "No swept quantity here is a number to plot against.";
+const OPEN_POINTS: &str = "Show the points in the table";
 
 /// The reader's choices on the sheet, by name, never by position: a re-run
 /// that measures one value fewer must not move the reader onto another.
@@ -135,6 +139,18 @@ pub fn domain_bar(ui: &mut Ui, table: Option<&SweepTable>, state: &mut SweepShee
             state.x = Some(numeric[picked].clone());
         }
     }
+    read_at_field(ui, table, output, state);
+    true
+}
+
+/// Where the drawn signal is read on each point's own X axis; nothing where
+/// what is drawn is one value a point.
+fn read_at_field(
+    ui: &mut Ui,
+    table: &SweepTable,
+    output: Option<usize>,
+    state: &mut SweepSheetState,
+) {
     if let Some(output) = output
         && table.outputs[output].kind == OutputKind::Signal
         && let Some((quantity, unit)) = &table.signal_axis
@@ -160,7 +176,62 @@ pub fn domain_bar(ui: &mut Ui, table: Option<&SweepTable>, state: &mut SweepShee
         ));
         refused.on_bar(ui);
     }
-    true
+}
+
+/// Whether a list of the samples of the shown analysis is a list of the
+/// points already: one analysis that holds one sample a point along the one
+/// quantity it was swept over, and no value measured beside them.
+#[must_use]
+pub fn samples_are_the_points(table: &SweepTable) -> bool {
+    table.signal_axis.is_none()
+        && matches!(&table.axes[..], [axis] if axis.is_numeric())
+        && table
+            .outputs
+            .iter()
+            .all(|output| output.kind == OutputKind::Sample)
+}
+
+/// What the signal select offers when the points are listed without one.
+const NO_SIGNAL: &str = "None";
+
+/// The Table tab's controls over the points it lists: the signal read at
+/// each beside the values it measured, and where that is read. They are the
+/// sheet's own choices, so the plot draws what the table lists.
+pub fn points_bar(ui: &mut Ui, table: &SweepTable, state: &mut SweepSheetState) {
+    let (output, _) = resolve(table, state);
+    let measured = table
+        .outputs
+        .iter()
+        .any(|output| output.kind != OutputKind::Signal);
+    let names: Vec<String> = measured
+        .then(|| NO_SIGNAL.to_owned())
+        .into_iter()
+        .chain(
+            table
+                .outputs
+                .iter()
+                .filter(|output| output.kind == OutputKind::Signal)
+                .map(|output| output.name.clone()),
+        )
+        .collect();
+    if names.len() > usize::from(measured) {
+        crate::chrome::bars::bar_label(ui, "Signal");
+        let current = output
+            .map(|output| &table.outputs[output])
+            .filter(|output| output.kind == OutputKind::Signal)
+            .map_or(NO_SIGNAL, |output| output.name.as_str());
+        if let Some(picked) = rspice_ui_kit::widgets::select(
+            ui,
+            "rspice.results.sweep-points-signal",
+            "Signal read at each point",
+            current,
+            &names,
+            OUTPUT_SELECT_WIDTH,
+        ) {
+            state.output = (!measured || picked > 0).then(|| names[picked].clone());
+        }
+        read_at_field(ui, table, resolve(table, state).0, state);
+    }
 }
 
 /// What the host resolved for the sheet to draw.
@@ -177,6 +248,128 @@ pub struct SweepView<'a> {
     pub kind_tag: &'a str,
 }
 
+impl<'a> SweepView<'a> {
+    fn points(&self) -> SweepPoints<'a> {
+        SweepPoints {
+            table: self.table,
+            values: self.values,
+            state: self.state,
+            significant_digits: self.significant_digits,
+        }
+    }
+}
+
+/// The points of a sweep as the sheet reads them.
+#[derive(Clone, Copy)]
+pub struct SweepPoints<'a> {
+    pub table: &'a SweepTable,
+    /// Each row's value of the drawn output, read where the reader asked.
+    pub values: &'a [Option<f64>],
+    pub state: &'a SweepSheetState,
+    /// The reader's displayed significant digits.
+    pub significant_digits: usize,
+}
+
+/// The points' table in its words, for a printed page: a row for each point.
+pub fn printed(points: &SweepPoints<'_>) -> PrintedTable {
+    let (output, _) = resolve(points.table, points.state);
+    let rows = PointRows::of(points, output);
+    (
+        rows.heads(),
+        (0..points.table.rows.len())
+            .map(|row| rows.cells(row).into_iter().map(|cell| cell.text).collect())
+            .collect(),
+    )
+}
+
+/// What the points' table lists: every swept quantity, every output that is
+/// one value a point, and the signal drawn, read where the reader asked.
+struct PointRows<'a> {
+    points: SweepPoints<'a>,
+    /// The outputs of one value a point.
+    listed: Vec<usize>,
+    drawn_signal: Option<usize>,
+    /// Each swept number's spellings, its digits ending in one column
+    /// whatever prefix each takes; `None` for a swept name, a process corner.
+    swept: Vec<Option<Vec<String>>>,
+}
+
+impl<'a> PointRows<'a> {
+    fn of(points: &SweepPoints<'a>, output: Option<usize>) -> Self {
+        let table = points.table;
+        Self {
+            points: *points,
+            listed: (0..table.outputs.len())
+                .filter(|&index| table.outputs[index].kind != OutputKind::Signal)
+                .collect(),
+            drawn_signal: output.filter(|&output| table.outputs[output].kind == OutputKind::Signal),
+            swept: table
+                .axes
+                .iter()
+                .map(|axis| axis.is_numeric().then(|| slotted_spellings(axis)))
+                .collect(),
+        }
+    }
+
+    /// The heads: each names a quantity, whose cells carry its value and
+    /// unit.
+    fn heads(&self) -> Vec<String> {
+        let table = self.points.table;
+        let mut heads: Vec<String> = table.axes.iter().map(|axis| axis.name.clone()).collect();
+        heads.extend(
+            self.listed
+                .iter()
+                .map(|&index| table.outputs[index].name.clone()),
+        );
+        heads.extend(
+            self.drawn_signal
+                .map(|signal| output_head(table, signal, self.points.state.at)),
+        );
+        heads
+    }
+
+    /// The cells of the point at `row`.
+    fn cells(&self, row: usize) -> Vec<Cell> {
+        let table = self.points.table;
+        let number = |value: Option<f64>, unit: &str| match value {
+            Some(value) => Cell::number(fmt_si_significant(
+                value,
+                unit,
+                self.points.significant_digits,
+            ))
+            .sort_by(SortKey::Number(value)),
+            None => Cell::absent(),
+        };
+        let mut cells: Vec<Cell> = table
+            .axes
+            .iter()
+            .zip(&self.swept)
+            .map(|(axis, slotted)| {
+                match (
+                    slotted.as_ref().and_then(|cells| cells.get(row)),
+                    axis.number(row),
+                ) {
+                    (Some(spelled), Some(value)) => {
+                        Cell::number(spelled.clone()).sort_by(SortKey::Number(value))
+                    }
+                    _ => Cell::text(axis.spelled(row)),
+                }
+            })
+            .collect();
+        cells.extend(self.listed.iter().map(|&index| {
+            let column = &table.outputs[index];
+            number(column.values.get(row).copied().flatten(), &column.unit)
+        }));
+        cells.extend(self.drawn_signal.map(|signal| {
+            number(
+                self.points.values.get(row).copied().flatten(),
+                &table.outputs[signal].unit,
+            )
+        }));
+        cells
+    }
+}
+
 /// What the reader did on the sheet this frame.
 #[derive(Default)]
 pub struct SweepResponse {
@@ -185,15 +378,11 @@ pub struct SweepResponse {
     pub x: Option<String>,
     /// The plot as drawn, for the host's axis fields.
     pub plot: Option<plot::PlotResponse>,
+    /// The reader asked for the points in the table.
+    pub open_points: bool,
 }
 
-/// Share of the sheet the points' table may take before it scrolls.
-const TABLE_SHARE: f32 = 0.4;
-/// Rows the table keeps however short the sheet.
-const TABLE_LEAST_ROWS: f32 = 3.0;
-
-/// Draw the value against the swept quantity, and the points' table at the
-/// foot.
+/// Draw the value against the swept quantity.
 pub fn show(
     ui: &mut Ui,
     view: Option<SweepView<'_>>,
@@ -204,46 +393,12 @@ pub fn show(
         well_hint(ui, ABSENT_STATE);
         return response;
     };
-    let table = view.table;
-    let (output, x) = resolve(table, view.state);
-    let area = ui.available_rect_before_wrap();
-    let lines = LineHeights::grid(&Tokens::get(ui.ctx()));
-    let rows = table.rows.len().max(1) as f32;
-    let cap = ((area.height() * TABLE_SHARE - lines.head) / lines.row)
-        .floor()
-        .max(TABLE_LEAST_ROWS);
-    let table_height = (lines.head + rows.min(cap) * lines.row).min(area.height());
-    let drawn = output.zip(x);
-    let table_area = if drawn.is_some() {
-        egui::Rect::from_min_max(
-            egui::pos2(area.left(), (area.bottom() - table_height).max(area.top())),
-            area.max,
-        )
-    } else {
-        area
-    };
-    if let Some((_, x)) = drawn {
-        let plot_area =
-            egui::Rect::from_min_max(area.min, egui::pos2(area.right(), table_area.top()));
-        let mut plot_ui = ui.new_child(
-            egui::UiBuilder::new()
-                .id_salt("rspice.results.sweep-plot")
-                .max_rect(plot_area)
-                .layout(egui::Layout::top_down(egui::Align::Min)),
-        );
-        draw_plot(&mut plot_ui, &view, x, cache, &mut response);
+    let (output, x) = resolve(view.table, view.state);
+    if let Some((_, x)) = output.zip(x) {
+        draw_plot(ui, &view, x, cache, &mut response);
+    } else if x.is_none() {
+        response.open_points = well_hint_leading(ui, NO_NUMERIC_AXIS, OPEN_POINTS);
     }
-    let mut table_ui = ui.new_child(
-        egui::UiBuilder::new()
-            .id_salt("rspice.results.sweep-points")
-            .max_rect(table_area)
-            .layout(egui::Layout::top_down(egui::Align::Min)),
-    );
-    if x.is_none() {
-        well_hint(&mut table_ui, NO_NUMERIC_AXIS);
-    }
-    points_table(&mut table_ui, &view, output, table_area.height());
-    ui.advance_cursor_after_rect(area);
     response
 }
 
@@ -293,6 +448,13 @@ fn extent<'a>(values: impl Iterator<Item = &'a f64>) -> (f64, f64) {
     values.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), value| {
         (lo.min(*value), hi.max(*value))
     })
+}
+
+/// List the points on the Table tab, a row for each.
+pub fn show_points(ui: &mut Ui, view: &SweepView<'_>) {
+    let (output, _) = resolve(view.table, view.state);
+    let points = PointRows::of(&view.points(), output);
+    points_table(ui, view, &points, ui.available_height());
 }
 
 /// One curve's points in ascending X, the rows with no value left out.
@@ -532,52 +694,36 @@ fn slotted_spellings(axis: &rspice_results::sweep_table::SweptAxis) -> Vec<Strin
 /// The points' table: a column per swept quantity, as the netlist states
 /// it, then a column per measured value, and the drawn signal's value when
 /// a signal is drawn.
-fn points_table(ui: &mut Ui, view: &SweepView<'_>, output: Option<usize>, height: f32) {
+fn points_table(ui: &mut Ui, view: &SweepView<'_>, points: &PointRows<'_>, height: f32) {
     let table = view.table;
     let digits = view.significant_digits;
-    let drawn_signal = output.filter(|&output| table.outputs[output].kind == OutputKind::Signal);
-    let listed: Vec<usize> = (0..table.outputs.len())
-        .filter(|&index| table.outputs[index].kind != OutputKind::Signal)
-        .collect();
-    // A swept number stands right-aligned as every value does, its digits
-    // ending in one column whatever prefix each row's spelling takes; a
-    // swept name, a process corner, reads from the left.
-    let swept: Vec<Option<Vec<String>>> = table
-        .axes
-        .iter()
-        .map(|axis| axis.is_numeric().then(|| slotted_spellings(axis)))
-        .collect();
-    let mut columns: Vec<Column> = table
-        .axes
-        .iter()
-        .zip(&swept)
-        .map(|(axis, slotted)| {
-            let column = Column::name(axis.name.clone(), 56.0);
-            if slotted.is_some() {
-                column.align(Align::Right)
-            } else {
+    let PointRows {
+        listed,
+        drawn_signal,
+        swept,
+        ..
+    } = points;
+    let drawn_signal = *drawn_signal;
+    let columns: Vec<Column> = points
+        .heads()
+        .into_iter()
+        .enumerate()
+        .map(|(column, head)| {
+            let measured = column.checked_sub(swept.len());
+            let width = match measured {
+                None => 56.0,
+                Some(measured) if measured < listed.len() => 72.0,
+                Some(_) => 96.0,
+            };
+            let named = measured.is_none() && swept[column].is_none();
+            let column = Column::name(head, width);
+            if named {
                 column
+            } else {
+                column.align(Align::Right)
             }
         })
         .collect();
-    // A head names the quantity; its cells carry the value and its unit.
-    let value_head = |index: usize| table.outputs[index].name.clone();
-    columns.extend(
-        listed
-            .iter()
-            .map(|&index| Column::name(value_head(index), 72.0).align(Align::Right)),
-    );
-    if let Some(signal) = drawn_signal {
-        columns.push(
-            Column::name(output_head(table, signal, view.state.at), 96.0).align(Align::Right),
-        );
-    }
-    let number = |value: Option<f64>, unit: &str| match value {
-        Some(value) => {
-            Cell::number(fmt_si_significant(value, unit, digits)).sort_by(SortKey::Number(value))
-        }
-        None => Cell::absent(),
-    };
     let revision = view.result.part((
         "points-table",
         drawn_signal,
@@ -590,35 +736,7 @@ fn points_table(ui: &mut Ui, view: &SweepView<'_>, output: Option<usize>, height
             .freeze(1)
             .revision(revision)
             .max_height(height)
-            .show(ui, |row| {
-                let mut cells: Vec<Cell> = table
-                    .axes
-                    .iter()
-                    .zip(&swept)
-                    .map(|(axis, slotted)| {
-                        match (
-                            slotted.as_ref().and_then(|cells| cells.get(row)),
-                            axis.number(row),
-                        ) {
-                            (Some(spelled), Some(value)) => {
-                                Cell::number(spelled.clone()).sort_by(SortKey::Number(value))
-                            }
-                            _ => Cell::text(axis.spelled(row)),
-                        }
-                    })
-                    .collect();
-                cells.extend(listed.iter().map(|&index| {
-                    let column = &table.outputs[index];
-                    number(column.values.get(row).copied().flatten(), &column.unit)
-                }));
-                if let Some(signal) = drawn_signal {
-                    cells.push(number(
-                        view.values.get(row).copied().flatten(),
-                        &table.outputs[signal].unit,
-                    ));
-                }
-                cells
-            })
+            .show(ui, |row| points.cells(row))
             .context_menu
     });
     table_row_menu(ui, "sweep", asked, |ui, row| {

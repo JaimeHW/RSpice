@@ -3709,7 +3709,7 @@ fn run_viewer_availability(state: ResultsReads<'_>, viewer: ResultViewer) -> Vie
             }
         }
         ResultViewer::Sweep => {
-            if sweep::shown_is_sweep(state) {
+            if sweep::shown_is_sweep(&state.model.simulation) {
                 ViewerAvailability::available(
                     "The shown analysis is a point of a sweep, corner run or temperature step",
                 )
@@ -3861,7 +3861,7 @@ pub fn right_panel(ui: &mut Ui, state: &mut ResultsParts<'_>) {
         ResultViewer::BoxViolin => box_violin::right_panel(ui, &mut SheetContext::of(state)),
         ResultViewer::Events => events::right_panel(ui, state),
         ResultViewer::Optimization => optimization::right_panel(ui, state),
-        // The points' table on the sheet states every value the panel could.
+        // The Table tab lists every point's values.
         ResultViewer::Sweep => {}
     }
 }

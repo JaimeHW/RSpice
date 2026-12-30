@@ -7,6 +7,7 @@ use crate::state::{RunHistoryRevision, SimulationState};
 use egui::Ui;
 use rspice_results::sweep_table::{self, OutputKind, SweepTable};
 use rspice_results_ui::sweep as view;
+use rspice_results_ui::table::SheetPrint;
 use std::sync::Arc;
 
 /// The shown analysis's family as rows, and what it was read from.
@@ -58,8 +59,7 @@ pub(super) fn plan(context: &mut SheetContext<'_>) -> Option<Arc<SweepPlan>> {
 }
 
 /// Whether the shown analysis is a point of a sweep the sheet can draw.
-pub(super) fn shown_is_sweep(state: ResultsReads<'_>) -> bool {
-    let simulation = &state.model.simulation;
+pub(super) fn shown_is_sweep(simulation: &SimulationState) -> bool {
     simulation
         .active_run()
         .zip(shown_index(simulation))
@@ -68,18 +68,102 @@ pub(super) fn shown_is_sweep(state: ResultsReads<'_>) -> bool {
 
 pub(super) fn domain_bar(ui: &mut Ui, context: &mut SheetContext<'_>) -> bool {
     let plan = plan(context);
+    set_on_bar(context, |state| {
+        view::domain_bar(ui, plan.as_ref().map(|plan| &plan.table), state)
+    })
+}
+
+/// Let `draw` change the sheet's choices.
+fn set_on_bar<T>(
+    context: &mut SheetContext<'_>,
+    draw: impl FnOnce(&mut view::SweepSheetState) -> T,
+) -> T {
     let session = &mut context.results.session;
     let before = (*session.sweep).clone();
-    let drawn = view::domain_bar(
-        ui,
-        plan.as_ref().map(|plan| &plan.table),
-        &mut session.sweep,
-    );
+    let drawn = draw(&mut session.sweep);
     // A window belongs to the value and the quantity it was set on.
     if session.sweep.output != before.output || session.sweep.x != before.x {
         session.reset_plot_view(ResultViewer::Sweep, 0);
     }
     drawn
+}
+
+/// The points of the shown analysis's sweep, where the Table tab has more to
+/// list of them than the analysis's own samples.
+fn listed_points(context: &mut SheetContext<'_>) -> Option<Arc<SweepPlan>> {
+    plan(context).filter(|plan| !view::samples_are_the_points(&plan.table))
+}
+
+/// Whether the Table tab offers the points of the shown analysis's sweep.
+pub(super) fn offers_points(context: &mut SheetContext<'_>) -> bool {
+    listed_points(context).is_some()
+}
+
+/// The controls of the points the Table tab lists; `false` where it lists
+/// samples.
+pub(super) fn points_bar(ui: &mut Ui, context: &mut SheetContext<'_>) -> bool {
+    if !context.results.session.table.points {
+        return false;
+    }
+    let Some(plan) = listed_points(context) else {
+        return false;
+    };
+    set_on_bar(context, |state| {
+        view::points_bar(ui, &plan.table, state);
+    });
+    true
+}
+
+/// List the points on the Table tab; `false` where it lists samples.
+pub(super) fn show_points(ui: &mut Ui, context: &mut SheetContext<'_>) -> bool {
+    if !context.results.session.table.points {
+        return false;
+    }
+    let Some(plan) = listed_points(context) else {
+        return false;
+    };
+    let state = (*context.results.session.sweep).clone();
+    let values = drawn_values(context.simulation, &plan.table, &state);
+    view::show_points(
+        ui,
+        &view::SweepView {
+            table: &plan.table,
+            values: &values,
+            state: &state,
+            plot_view: Default::default(),
+            result: ResultIdentity::new(plan.analysis, context.results.samples_generation),
+            significant_digits: context.significant_digits,
+            kind_tag: "",
+        },
+    );
+    true
+}
+
+/// The points' table in its words, for a printed page of the Table tab;
+/// `None` where it lists samples.
+pub(super) fn printed_points(state: ResultsReads<'_>) -> Option<SheetPrint> {
+    if !state.results.session.table.points {
+        return None;
+    }
+    let simulation = &state.model.simulation;
+    let run = simulation.active_run()?;
+    let index = shown_index(simulation)?;
+    let table = sweep_table::sweep_table(&run.analyses, index)
+        .filter(|table| !view::samples_are_the_points(table))?;
+    let sheet = &*state.results.session.sweep;
+    let values = drawn_values(simulation, &table, sheet);
+    let digits = state.presentation_policy().displayed_significant_digits();
+    let printed = view::printed(&view::SweepPoints {
+        table: &table,
+        values: &values,
+        state: sheet,
+        significant_digits: usize::from(digits.get()),
+    });
+    Some(SheetPrint::table(
+        Some(run.analyses[index].id),
+        "Points".to_owned(),
+        printed,
+    ))
 }
 
 /// Each row's value of the output the sheet draws: what each point
@@ -145,7 +229,10 @@ pub fn show(ui: &mut Ui, context: &mut SheetContext<'_>) {
         }),
         &mut session.cache,
     );
-    if let Some(x) = drawn.x {
+    if drawn.open_points {
+        session.table.points = true;
+        session.viewer = ResultViewer::Table;
+    } else if let Some(x) = drawn.x {
         session.sweep.x = Some(x);
         session.reset_plot_view(ResultViewer::Sweep, 0);
     } else if drawn.view.any() {

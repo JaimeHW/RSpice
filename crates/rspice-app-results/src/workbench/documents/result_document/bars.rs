@@ -74,6 +74,9 @@ impl SheetBarHost for Host<'_, '_> {
     fn table_actions(&mut self, ui: &mut Ui) {
         table::inline_actions(ui, self.0);
     }
+    fn table_choice(&mut self, ui: &mut Ui) -> bool {
+        table::choice(ui, self.0)
+    }
     fn domain_controls(&mut self, ui: &mut Ui) -> bool {
         sheet_domain_controls(ui, self.0)
     }

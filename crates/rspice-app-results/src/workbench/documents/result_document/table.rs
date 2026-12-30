@@ -1,7 +1,7 @@
 //! Retained table source/cache selection and shared cursor action ownership.
 
 use super::{
-    ResultIdentity, ResultsState, exact_result_artifact_text,
+    ResultIdentity, ResultsState, SheetContext, exact_result_artifact_text,
     frame_work::{self, DatasetWalk},
     waves::cached_models,
 };
@@ -12,6 +12,7 @@ use crate::workbench::documents::result_document::{ResultsParts, ResultsReads};
 use egui::Ui;
 use rspice_results_ui::{presentation::well_hint, table as viewer};
 use rspice_ui_kit::tokens::Tokens;
+use rspice_ui_kit::widgets::{SegmentedWidth, segmented};
 use std::cell::OnceCell;
 
 #[derive(Debug)]
@@ -63,9 +64,9 @@ fn record_spans(text: &str) -> Vec<(usize, usize)> {
 }
 
 /// The table the sheet shows, in its words, for a printed page: the
-/// evidence the reader selected, the operating point, or the samples the
-/// controls select, chosen among as [`show`] chooses. Nothing where the
-/// sheet shows no table.
+/// evidence the reader selected, the points of the sweep, the operating
+/// point, or the samples the controls select, chosen among as [`show`]
+/// chooses. Nothing where the sheet shows no table.
 pub(super) fn printed(state: ResultsReads<'_>) -> viewer::SheetPrint {
     let simulation = &state.model.simulation;
     if let Some(key) = state.results.session.selected_result_artifact.as_ref() {
@@ -87,6 +88,9 @@ pub(super) fn printed(state: ResultsReads<'_>) -> viewer::SheetPrint {
                 )
             },
         );
+    }
+    if let Some(points) = super::sweep::printed_points(state) {
+        return points;
     }
     if let Some(analysis) = simulation.active_analysis()
         && analysis.analysis_type == AnalysisType::DcOp
@@ -150,10 +154,9 @@ pub(super) fn is_printable(
             .as_ref()
             .is_some_and(|plan| &plan.key == key && plan.text.is_ok());
     }
-    if simulation.active_analysis().is_some_and(|analysis| {
-        analysis.analysis_type == AnalysisType::DcOp
-            && viewer::has_operating_point_rows(&analysis.data)
-    }) {
+    if lists_an_operating_point(simulation)
+        || (results.session.table.points && super::sweep::shown_is_sweep(simulation))
+    {
         return true;
     }
     results
@@ -224,6 +227,9 @@ fn selected_samples<'m>(
 
 pub fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
     if show_selected_result_artifact_table(ui, state) {
+        return;
+    }
+    if super::sweep::show_points(ui, &mut SheetContext::of(state)) {
         return;
     }
     if show_operating_point_table(ui, state) {
@@ -302,8 +308,39 @@ pub(super) fn lists_an_operating_point(simulation: &crate::state::SimulationStat
     })
 }
 
+/// The choice between what the shown analysis holds itself and the points of
+/// the sweep it is one of; `false` where it is of no sweep, or its samples
+/// are the points already.
+pub(super) fn choice(ui: &mut Ui, state: &mut ResultsParts<'_>) -> bool {
+    if state.results.session.selected_result_artifact.is_some()
+        || !super::sweep::offers_points(&mut SheetContext::of(state))
+    {
+        return false;
+    }
+    let own = if lists_an_operating_point(&state.model.simulation) {
+        "Operating point"
+    } else {
+        "Samples"
+    };
+    let points = &mut state.results.session.table.points;
+    let mut chosen = usize::from(*points);
+    if segmented(
+        ui,
+        "rspice.results.table-lists",
+        &[own, "Points"],
+        &mut chosen,
+        SegmentedWidth::Natural,
+    ) {
+        *points = chosen == 1;
+    }
+    true
+}
+
 pub fn inline_actions(ui: &mut Ui, state: &mut ResultsParts<'_>) {
     let t = Tokens::get(ui.ctx());
+    if super::sweep::points_bar(ui, &mut SheetContext::of(state)) {
+        return;
+    }
     if lists_an_operating_point(&state.model.simulation) {
         viewer::operating_point_status(ui);
         return;
@@ -640,5 +677,84 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Press `name` in the choice over the table; whether it is offered.
+    fn choose(state: &mut ResultsTestHost, name: &str) -> bool {
+        let ctx = egui::Context::default();
+        crate::ui::Theme::default().apply(&ctx);
+        ctx.enable_accesskit();
+        let mut frame = |events| {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let output = ctx.run_headless(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.horizontal(|ui| choice(ui, &mut state.results_parts()));
+                });
+            });
+            let update = output.platform_output.accesskit_update.expect("a tree");
+            update
+                .nodes
+                .iter()
+                .find(|(_, node)| node.label() == Some(name))
+                .and_then(|(_, node)| node.bounds())
+        };
+        frame(Vec::new());
+        let Some(bounds) = frame(Vec::new()) else {
+            return false;
+        };
+        let at = egui::pos2(
+            ((bounds.x0 + bounds.x1) / 2.0) as f32,
+            ((bounds.y0 + bounds.y1) / 2.0) as f32,
+        );
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![egui::Event::PointerMoved(at)]);
+        frame(vec![button(true)]);
+        frame(vec![button(false)]);
+        true
+    }
+
+    /// A stepped transient is listed by its samples until the reader picks
+    /// the points, and then by a row for each: the value it was stepped to
+    /// and the gain measured there, 1k / (r + 1k). A DC sweep's samples are
+    /// its points, so there is nothing to pick between.
+    #[test]
+    fn the_table_lists_a_sweep_by_its_samples_or_by_its_points() {
+        let mut state = solved(
+            "* stepped divider\n.param r=1k\nV1 in 0 DC 1\nR1 in out {r}\nR2 out 0 1k\n\
+             .tran 1u 10u\n.step param r list 1k 2k 4k\n\
+             .meas tran gain find V(out) at=5u\n.end\n",
+            "out",
+        );
+        let point = of_kind(&state, AnalysisType::Transient)[1];
+        let samples = listed(&mut state, point);
+        assert!(samples.2.len() > 3, "{samples:?}");
+
+        assert!(choose(&mut state, "Points"));
+        let (heads, rows) = printed(state.results_reads()).tables.remove(0).1;
+        assert_eq!(heads, ["r", "GAIN"]);
+        assert_eq!(rows.len(), 3);
+        for (row, r) in rows.iter().zip([1e3_f64, 2e3, 4e3]) {
+            assert_eq!(value(&row[0]), r);
+            assert!((value(&row[1]) - 1e3 / (r + 1e3)).abs() < 1e-4, "{row:?}");
+        }
+
+        assert!(choose(&mut state, "Samples"));
+        assert_eq!(listed(&mut state, point), samples);
+
+        let mut sweep = solved(
+            "* divider\nV1 in 0 DC 1\nR1 in out 1k\nR2 out 0 1k\n.dc V1 0 5 1\n.end\n",
+            "V(out)",
+        );
+        let point = of_kind(&sweep, AnalysisType::DcSweep)[0];
+        listed(&mut sweep, point);
+        assert!(!choose(&mut sweep, "Points"));
     }
 }

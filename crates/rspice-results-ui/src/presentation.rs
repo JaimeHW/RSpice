@@ -666,6 +666,35 @@ pub fn trace_color(hex: &str, fallback: egui::Color32) -> egui::Color32 {
     fallback
 }
 
+/// [`well_hint`] with `lead` after it on the line, which leads to where the
+/// reader finds what the well does not hold. Whether it was pressed.
+pub fn well_hint_leading(ui: &mut Ui, text: &str, lead: &str) -> bool {
+    const GAP: f32 = 6.0;
+    let font = theme::sans(tokens::FS_2, FontWeight::Regular);
+    let rect = ui.available_rect_before_wrap();
+    let faint = Tokens::get(ui.ctx()).color.canvas_text_faint;
+    let size = |words: &str| {
+        ui.painter()
+            .layout_no_wrap(words.to_owned(), font.clone(), faint)
+            .size()
+    };
+    let (said, led) = (size(text), size(lead));
+    let line = egui::vec2(said.x + GAP + led.x, said.y.max(led.y));
+    let mut line = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt("result-well-lead")
+            .max_rect(egui::Rect::from_center_size(rect.center(), line))
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    line.spacing_mut().item_spacing.x = GAP;
+    line.add(
+        egui::Label::new(egui::RichText::new(text).font(font.clone()).color(faint))
+            .selectable(false)
+            .extend(),
+    );
+    line.link(egui::RichText::new(lead).font(font)).clicked()
+}
+
 /// Centered faint hint on an empty document well.
 pub fn well_hint(ui: &mut Ui, text: &str) {
     let t = Tokens::get(ui.ctx());

@@ -670,6 +670,10 @@ pub struct TableView {
     pub columns: Vec<TracePresentationKey>,
     /// Restrict the rows to a window centred on cursor A.
     pub around_cursor: bool,
+    /// List the points of the sweep the analysis belongs to, a row for each,
+    /// in place of its own samples. Kept from one analysis to the next: one
+    /// of no sweep lists its samples.
+    pub points: bool,
 }
 
 impl Default for TableView {
@@ -679,6 +683,7 @@ impl Default for TableView {
             stride: 1,
             columns: Vec::new(),
             around_cursor: false,
+            points: false,
         }
     }
 }
