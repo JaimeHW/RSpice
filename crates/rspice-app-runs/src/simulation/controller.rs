@@ -22,7 +22,7 @@ use crate::simulation::RunHost;
 #[cfg(test)]
 use crate::simulation::config::NoiseSweepType;
 use crate::simulation::execution::TouchstoneExportPolicy;
-use crate::simulation::manual_run::{DeckRun, PendingDeckRun, RunInclude};
+use crate::simulation::manual_run::{DeckRun, PendingDeckRun, RunInclude, reading_of};
 use crate::simulation::multi_run::AnalysisSpec;
 #[cfg(test)]
 use crate::simulation::multi_run::FrequencySweep;
@@ -2634,6 +2634,12 @@ impl SimulationController {
         if let Some(current) = state.manual_deck().filter(|current| current.id == deck) {
             last.edited_lines = Self::changed_lines_against_baseline(current.text, &last.text);
         }
+        state
+            .model_mut()
+            .simulation
+            .retained
+            .executed_decks
+            .keep_reading(reading_of(deck, &last));
         state.runs_mut().manual_run.keep(deck, last);
     }
 

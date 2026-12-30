@@ -7,7 +7,9 @@ use rspice_formats::project_results::{
 };
 use rspice_results::analysis_result::AnalysisResult;
 use rspice_results::deck_text::DeckText;
-use rspice_results::executed_deck::{ExecutedDeck, ExecutedDeckArchive, ExecutedDeckPoint};
+use rspice_results::executed_deck::{
+    DeckReading, ExecutedDeck, ExecutedDeckArchive, ExecutedDeckPoint,
+};
 use serde_json::{Value, json};
 
 const RUNS: [u64; 2] = [1, 2];
@@ -119,4 +121,37 @@ fn a_run_whose_deck_does_not_fit_its_text_opens_without_its_decks() {
             serde_json::from_value(file["executed_decks"].clone()).expect("the shape reads");
         assert!(decks.into_archive().is_err(), "{damage}");
     }
+}
+
+/// What the last run of each deck read is in the file while the file holds
+/// the run, each text once, and opens again. One that names a text the file
+/// lacks is left out, and the decks the runs executed open as they were.
+#[test]
+fn what_a_decks_last_run_read_opens_again_with_the_run() {
+    let mut archive = kept(3);
+    let text = archive.get(2).unwrap().points[0].deck.shared().clone();
+    let reading = |run_id: u64| DeckReading {
+        deck: uuid::Uuid::new_v4(),
+        run_id,
+        text: text.clone(),
+        includes: vec![("C:/k/load.inc".to_owned(), "R1 a 0 1k\n".into())],
+    };
+    let (kept, gone) = (reading(2), reading(9));
+    archive.keep_reading(kept.clone());
+    archive.keep_reading(gone);
+
+    let file = saved(&archive);
+    let read = opened(&file).expect("the file opens").executed_decks;
+    assert_eq!(read.readings(), [kept]);
+
+    let mut file: Value = serde_json::from_str(&file).expect("the file reads");
+    let decks = &mut file["executed_decks"];
+    let texts = decks["texts"].as_array().expect("texts").len();
+    assert_eq!(texts, 3, "the runs' two texts and the included file's");
+    decks["readings"][0]["includes"][0]["text"] = json!(texts);
+    let read = opened(&file.to_string())
+        .expect("the damaged file opens")
+        .executed_decks;
+    assert!(read.readings().is_empty());
+    assert!(RUNS.iter().all(|run| read.get(*run).is_some()));
 }

@@ -10,6 +10,7 @@ use std::sync::Arc;
 use crate::deck_text::DeckText;
 use rspice_vocabulary::product::ContentDigest;
 use sha2::{Digest as _, Sha256};
+use uuid::Uuid;
 
 /// How many runs' decks one session keeps.
 ///
@@ -127,10 +128,29 @@ impl ExecutedDeck {
     }
 }
 
-/// The executed decks this session still holds, oldest first.
+/// What the last completed run of a deck read: the deck as it was typed, and
+/// each file it included. A run's executed decks hold the text the engine was
+/// given, with the included files written into it; this holds the files, which
+/// the deck and its includes are compared with as they are edited.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeckReading {
+    /// The deck, by its identity in the project.
+    pub deck: Uuid,
+    /// The run's sequence.
+    pub run_id: u64,
+    /// The deck's text.
+    pub text: Arc<str>,
+    /// The path and the text of each file it included, in the order the run
+    /// read them.
+    pub includes: Vec<(String, Arc<str>)>,
+}
+
+/// The executed decks this session still holds, oldest first, and what the
+/// last run of each deck read.
 #[derive(Debug, Clone, Default)]
 pub struct ExecutedDeckArchive {
     runs: Arc<VecDeque<ExecutedDeck>>,
+    readings: Arc<Vec<DeckReading>>,
 }
 
 impl ExecutedDeckArchive {
@@ -158,6 +178,28 @@ impl ExecutedDeckArchive {
         {
             runs.pop_front();
         }
+    }
+
+    /// Keep `reading` as what the last run of its deck read, in place of the
+    /// one before. There is one a deck, so the two ceilings, which bound a
+    /// history of runs, leave them out.
+    pub fn keep_reading(&mut self, reading: DeckReading) {
+        let readings = Arc::make_mut(&mut self.readings);
+        readings.retain(|held| held.deck != reading.deck);
+        readings.push(reading);
+    }
+
+    /// What the last run of each deck read. One stays while its run is
+    /// deleted, as the run can be put back; a project is saved without it
+    /// then.
+    #[must_use]
+    pub fn readings(&self) -> &[DeckReading] {
+        &self.readings
+    }
+
+    /// Take every run's decks out, oldest first.
+    pub fn take_runs(&mut self) -> Vec<ExecutedDeck> {
+        Arc::unwrap_or_clone(std::mem::take(&mut self.runs)).into()
     }
 
     /// The decks one run executed, if this session still holds them.
@@ -192,7 +234,7 @@ impl ExecutedDeckArchive {
     /// Snapshot identity stays valid because every archive mutation detaches
     /// storage shared with another archive or a retained cache key.
     pub fn shares_content_with(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.runs, &other.runs)
+        Arc::ptr_eq(&self.runs, &other.runs) && Arc::ptr_eq(&self.readings, &other.readings)
     }
 
     /// Install a project's retained decks, oldest first.
@@ -238,6 +280,7 @@ impl ExecutedDeckArchive {
         }
         Ok(Self {
             runs: Arc::new(records.into()),
+            readings: Arc::default(),
         })
     }
 }

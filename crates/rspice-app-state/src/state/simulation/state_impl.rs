@@ -748,8 +748,8 @@ impl SimulationState {
         self.retained.deleted_runs.extend(cleared);
         let left_out = std::mem::take(&mut self.retained.left_out_runs);
         self.retained.deleted_left_out_runs.extend(left_out);
-        let decks = std::mem::take(&mut self.retained.executed_decks);
-        self.retained.deleted_decks.extend(decks.iter().cloned());
+        let decks = self.retained.executed_decks.take_runs();
+        self.retained.deleted_decks.extend(decks);
         self.view.overlay_dataset_ids.clear();
         self.replace_yield_evidence(Vec::new(), None);
         self.replace_absent_shown_run();
@@ -857,19 +857,13 @@ impl SimulationState {
     /// its ceilings. The run shown stays shown.
     pub fn put_runs_back(&mut self, runs: Vec<SimulationRun>, held: Vec<ExecutedDeck>) {
         if !held.is_empty() {
-            let mut decks: Vec<ExecutedDeck> = self
-                .retained
-                .executed_decks
-                .iter()
-                .cloned()
-                .chain(held)
-                .collect();
+            let archive = &mut self.retained.executed_decks;
+            let mut decks = archive.take_runs();
+            decks.extend(held);
             decks.sort_by_key(|deck| deck.run_id);
-            let mut archive = ExecutedDeckArchive::default();
             for deck in decks {
                 archive.retain(deck);
             }
-            self.retained.executed_decks = archive;
         }
         for run in runs {
             let at = self

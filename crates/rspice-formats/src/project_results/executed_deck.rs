@@ -29,6 +29,8 @@
 use super::*;
 use rspice_results::deck_text::{DeckChange, DeckText};
 use std::collections::HashMap;
+use std::sync::Arc;
+use uuid::Uuid;
 
 /// The decks every retained run executed, their texts deduplicated across the
 /// project.
@@ -41,6 +43,35 @@ pub struct ProjectExecutedDecks {
     /// The exact deck each retained run's engine read, per point.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub decks: Vec<ProjectExecutedDeck>,
+    /// What the last run of each deck read, as its files stood.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub readings: Vec<ProjectDeckReading>,
+}
+
+/// What the last run of one of the project's decks read: the deck as it was
+/// typed and the files it included, each by its text's index in
+/// [`ProjectExecutedDecks::texts`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectDeckReading {
+    pub deck: Uuid,
+    pub run_id: u64,
+    pub text: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub includes: Vec<ProjectDeckInclude>,
+}
+
+/// One file a deck's run included.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectDeckInclude {
+    pub path: String,
+    pub text: usize,
+}
+
+impl ProjectDeckReading {
+    /// The texts it names, by index.
+    fn texts(&self) -> impl Iterator<Item = usize> + '_ {
+        std::iter::once(self.text).chain(self.includes.iter().map(|include| include.text))
+    }
 }
 
 /// One retained run's executed decks, as the project file writes them.
@@ -89,7 +120,7 @@ impl ProjectExecutedDeckPoint {
 impl ProjectExecutedDecks {
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.texts.is_empty() && self.decks.is_empty()
+        self.texts.is_empty() && self.decks.is_empty() && self.readings.is_empty()
     }
 
     /// Project the session archive into the file's deduplicated shape.
@@ -103,6 +134,16 @@ impl ProjectExecutedDecks {
     ) -> Self {
         let mut texts: Vec<DeckText> = Vec::new();
         let mut places: HashMap<ContentDigest, usize> = HashMap::new();
+        // Content rather than allocation identity, read by digest: the archive
+        // shares one allocation between the points of a run, and two runs'
+        // identical texts are separate allocations that would otherwise both
+        // be written. The text is shared, never copied.
+        let mut place = |text: DeckText| {
+            *places.entry(text.digest()).or_insert_with(|| {
+                texts.push(text);
+                texts.len() - 1
+            })
+        };
         let mut decks: Vec<ProjectExecutedDeck> = Vec::new();
         for record in archive.iter() {
             if !retained_runs.clone().any(|id| id == record.run_id) {
@@ -111,22 +152,10 @@ impl ProjectExecutedDecks {
             let points = record
                 .points
                 .iter()
-                .map(|point| {
-                    // Content rather than allocation identity, read by digest:
-                    // the archive shares one allocation between the points of
-                    // a run, and two runs' identical texts are separate
-                    // allocations that would otherwise both be written. The
-                    // text is shared, never copied.
-                    let shared = point.deck.unchanged();
-                    let text = *places.entry(shared.digest()).or_insert_with(|| {
-                        texts.push(shared);
-                        texts.len() - 1
-                    });
-                    ProjectExecutedDeckPoint {
-                        label: point.label.clone(),
-                        text,
-                        changes: point.deck.changes().to_vec(),
-                    }
+                .map(|point| ProjectExecutedDeckPoint {
+                    label: point.label.clone(),
+                    text: place(point.deck.unchanged()),
+                    changes: point.deck.changes().to_vec(),
                 })
                 .collect();
             decks.push(ProjectExecutedDeck {
@@ -134,7 +163,29 @@ impl ProjectExecutedDecks {
                 points,
             });
         }
-        Self { texts, decks }
+        let readings = archive
+            .readings()
+            .iter()
+            .filter(|reading| retained_runs.clone().any(|id| id == reading.run_id))
+            .map(|reading| ProjectDeckReading {
+                deck: reading.deck,
+                run_id: reading.run_id,
+                text: place(DeckText::whole(Arc::clone(&reading.text))),
+                includes: reading
+                    .includes
+                    .iter()
+                    .map(|(path, text)| ProjectDeckInclude {
+                        path: path.clone(),
+                        text: place(DeckText::whole(Arc::clone(text))),
+                    })
+                    .collect(),
+            })
+            .collect();
+        Self {
+            texts,
+            decks,
+            readings,
+        }
     }
 
     /// Rebuild the session archive, sharing one allocation per distinct text
@@ -173,7 +224,30 @@ impl ProjectExecutedDecks {
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;
-        rspice_results::executed_deck::ExecutedDeckArchive::restore(records)
+        let mut archive = rspice_results::executed_deck::ExecutedDeckArchive::restore(records)?;
+        for reading in &self.readings {
+            let text = |at: usize| {
+                let text = self.texts.get(at).ok_or_else(|| {
+                    format!(
+                        "what simulation run {} read of its deck references text {at} of {}",
+                        reading.run_id,
+                        self.texts.len()
+                    )
+                })?;
+                Ok::<_, String>(Arc::clone(text.shared()))
+            };
+            archive.keep_reading(rspice_results::executed_deck::DeckReading {
+                deck: reading.deck,
+                run_id: reading.run_id,
+                text: text(reading.text)?,
+                includes: reading
+                    .includes
+                    .iter()
+                    .map(|include| Ok((include.path.clone(), text(include.text)?)))
+                    .collect::<Result<_, String>>()?,
+            });
+        }
+        Ok(archive)
     }
 
     /// Keep the decks of the runs in `run_sequences` that read, one a run, with the texts
@@ -190,14 +264,24 @@ impl ProjectExecutedDecks {
                     .all(|point| point.deck(deck.run_id, held).is_ok())
                 && owners.insert(deck.run_id)
         });
+        let mut read = HashSet::new();
+        self.readings.retain(|reading| {
+            run_sequences.contains(&reading.run_id)
+                && reading.texts().all(|text| text < held.len())
+                && read.insert(reading.deck)
+        });
         let mut kept = vec![None; held.len()];
         let mut texts = Vec::new();
-        for point in self.decks.iter_mut().flat_map(|deck| &mut deck.points) {
-            let at = *kept[point.text].get_or_insert_with(|| {
-                texts.push(held[point.text].clone());
+        let points = self.decks.iter_mut().flat_map(|deck| &mut deck.points);
+        let readings = self.readings.iter_mut().flat_map(|reading| {
+            let includes = reading.includes.iter_mut().map(|include| &mut include.text);
+            std::iter::once(&mut reading.text).chain(includes)
+        });
+        for text in points.map(|point| &mut point.text).chain(readings) {
+            *text = *kept[*text].get_or_insert_with(|| {
+                texts.push(held[*text].clone());
                 texts.len() - 1
             });
-            point.text = at;
         }
         self.texts = texts;
     }
@@ -209,7 +293,7 @@ impl ProjectExecutedDecks {
     /// What is checked here is the shape the file claims: that every deck
     /// belongs to a run this file also contains, that no run has two, that
     /// each point's changes fit its text, and that the text table is exactly
-    /// the set the points reference. An unreferenced text is not a harmless
+    /// the set the points and the readings reference. An unreferenced text is not a harmless
     /// leftover — it is deck text riding along in a project that nothing
     /// accounts for and nothing shows.
     pub(super) fn validate(&self, run_sequences: &HashSet<u64>) -> Result<(), String> {
@@ -239,9 +323,31 @@ impl ProjectExecutedDecks {
                 referenced.insert(point.text);
             }
         }
+        let mut read = HashSet::new();
+        for reading in &self.readings {
+            if !run_sequences.contains(&reading.run_id) {
+                return Err(format!(
+                    "a deck's last run is simulation run {}, which is not in persisted history",
+                    reading.run_id
+                ));
+            }
+            if !read.insert(reading.deck) {
+                return Err(format!("deck {} has two last runs", reading.deck));
+            }
+            for text in reading.texts() {
+                if text >= self.texts.len() {
+                    return Err(format!(
+                        "what simulation run {} read of its deck references text {text} of {}",
+                        reading.run_id,
+                        self.texts.len()
+                    ));
+                }
+                referenced.insert(text);
+            }
+        }
         if referenced.len() != self.texts.len() {
             return Err(format!(
-                "{} of {} executed-deck texts are referenced by no retained point",
+                "{} of {} executed-deck texts are referenced by no retained point or deck",
                 self.texts.len() - referenced.len(),
                 self.texts.len()
             ));

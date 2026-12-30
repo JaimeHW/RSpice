@@ -1983,6 +1983,14 @@ fn marked_deck(netlist: &NetlistDocumentState) -> Option<crate::state::DeckId> {
 /// runs: again once a run has finished, as another deck comes to the front or
 /// its text changes, and as the marks worked out away from the frame are done.
 pub fn prepare(model: &mut Model, netlist: &mut NetlistDocumentState, runs: &mut RunsState) {
+    // A project opened again has its decks' last runs in its results.
+    let decks = model.workspace.content.decks.iter().map(|deck| deck.id);
+    if runs
+        .manual_run
+        .recall(decks, &model.simulation.retained.executed_decks)
+    {
+        netlist.marks_asked = None;
+    }
     let asked = marked_deck(netlist).map(|deck| {
         (
             deck,

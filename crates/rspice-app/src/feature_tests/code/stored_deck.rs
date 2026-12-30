@@ -170,3 +170,72 @@ fn a_stored_deck_opens_again_from_the_project_file() {
     );
     assert_eq!(state.model.simulation.source.netlist_content, DECK);
 }
+
+/// A deck that ran and was saved with its project belongs to that run when
+/// the project opens again: the line above its text names the run, says the
+/// text is the one it ran, and once the text is edited that it is not.
+#[test]
+fn a_deck_opened_again_with_its_project_belongs_to_its_last_run() {
+    use rspice_app_code::workbench::surfaces::netlist::{RunStripPhase, run_strip_projection};
+
+    fn line(app: &crate::workbench::RSpiceApp) -> Option<(u64, RunStripPhase)> {
+        let state = &app.state;
+        run_strip_projection(&state.model, &state.code.netlist, &state.runs)
+            .map(|line| (line.run_id, line.phase))
+    }
+
+    let mut replay = Replay::new();
+    assert!(replay.app.state.new_stored_deck());
+    let state = &mut replay.app.state;
+    assert!(edit_deck_file(
+        &mut state.model,
+        &mut state.code.netlist,
+        DECK.to_owned()
+    ));
+    replay.app.execute_command_key(
+        rspice_app_workbench::workbench::framework::command_registry::ids::RUN_SIMULATION,
+    );
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while replay.app.state.runs.manual_run.newest().is_none() {
+        assert!(std::time::Instant::now() < until, "the run ends");
+        replay.frames(Vec::new());
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    replay.frames(Vec::new());
+    let ran = line(&replay.app).expect("the deck belongs to its run");
+    assert_eq!(ran.1, RunStripPhase::Current);
+
+    let snapshot = rspice_app_services::workbench::lifecycle::project_lifecycle::snapshot(
+        &mut replay.app.state,
+    )
+    .expect("the project snapshots");
+    let text = rspice_app_services::io::project_io::serialize_project_file(&snapshot)
+        .expect("the project file is written");
+    let loaded = rspice_app_services::io::project_io::load_project_text(&text, None)
+        .expect("the project file loads");
+    let mut reopened = Replay::new();
+    let state = &mut reopened.app.state;
+    state.model.library_manager = loaded.file.libraries;
+    state.model.workspace = rspice_app_state::state::ProjectWorkspace::from_parts(
+        loaded.file.workspace,
+        loaded.workspace_session,
+    );
+    rspice_app_services::io::restore_simulation_results(
+        loaded.file.simulation_results,
+        &mut state.model.simulation,
+    )
+    .expect("the results open");
+    state.workbench.activate(Workspace::Netlist);
+    reopened.frames(Vec::new());
+    reopened.frames(Vec::new());
+    assert_eq!(line(&reopened.app), Some(ran));
+
+    let state = &mut reopened.app.state;
+    assert!(edit_deck_file(
+        &mut state.model,
+        &mut state.code.netlist,
+        DECK.replace("R2 out 0 1k", "R2 out 0 2k")
+    ));
+    reopened.frames(Vec::new());
+    assert_eq!(line(&reopened.app), Some((ran.0, RunStripPhase::Edited)));
+}

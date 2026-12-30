@@ -7,14 +7,17 @@
 //! document shows it. Each deck has its own: what one deck ran says nothing
 //! of another.
 //!
-//! Runtime state only: none of it is persisted. A project change resets it
-//! together with the editor.
+//! A project change resets it together with the editor. What the last run of
+//! each deck read is saved with the project's results, beside the decks its
+//! runs executed, and a project opened again takes it from there
+//! ([`ManualRunHandoff::recall`]); the rest is never saved.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::state::{DeckId, RevisedText};
+use rspice_results::executed_deck::{DeckReading, ExecutedDeckArchive};
 
 /// The deck run under way, and the last completed run of each deck.
 #[derive(Debug, Clone, Default)]
@@ -178,7 +181,56 @@ impl DeckRun {
     }
 }
 
+/// What `run` read, as the project's results keep it for `deck`.
+#[must_use]
+pub fn reading_of(deck: DeckId, run: &DeckRun) -> DeckReading {
+    DeckReading {
+        deck: deck.as_uuid(),
+        run_id: run.run,
+        text: run.text.as_str().into(),
+        includes: run
+            .includes
+            .iter()
+            .map(|include| {
+                (
+                    include.path.display().to_string(),
+                    Arc::clone(&include.text),
+                )
+            })
+            .collect(),
+    }
+}
+
 impl ManualRunHandoff {
+    /// Take the last run of each of `decks` that has none here from what the
+    /// project's results keep of it; whether any was taken.
+    pub fn recall(
+        &mut self,
+        decks: impl Iterator<Item = DeckId>,
+        kept: &ExecutedDeckArchive,
+    ) -> bool {
+        if kept.readings().is_empty() {
+            return false;
+        }
+        let mut taken = false;
+        for deck in decks {
+            if self.last.contains_key(&deck) {
+                continue;
+            }
+            let id = deck.as_uuid();
+            if let Some(read) = kept.readings().iter().find(|read| read.deck == id) {
+                let includes = read.includes.iter().map(|(path, text)| RunInclude {
+                    path: path.into(),
+                    text: Arc::clone(text),
+                });
+                let run = DeckRun::new(read.run_id, read.text.to_string());
+                self.keep(deck, run.with_includes(includes.collect()));
+                taken = true;
+            }
+        }
+        taken
+    }
+
     /// Keep `run` as the last run of `deck`, in place of the one before.
     pub fn keep(&mut self, deck: DeckId, run: DeckRun) {
         self.last.insert(deck, run);
