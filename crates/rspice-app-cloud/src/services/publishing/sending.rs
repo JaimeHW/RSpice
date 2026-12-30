@@ -315,12 +315,15 @@ impl Shared {
             };
             // What did not arrive is sent again.
             self.sent
-                .fetch_sub(counted.0.swap(0, Ordering::Relaxed), Ordering::Relaxed);
+                .fetch_sub(counted.sent.swap(0, Ordering::Relaxed), Ordering::Relaxed);
+            let was_refused = counted.refused.load(Ordering::Relaxed);
             match failure {
                 Failure::NoConnection => {
                     self.waiting.store(true, Ordering::Relaxed);
                     self.draw();
-                    if counted.moved() {
+                    // A slow connection that breaks again and again still gets
+                    // there. A storage that says no does not.
+                    if counted.moved.load(Ordering::Relaxed) && !was_refused {
                         patience = Patience::of(ON_ITS_WAY);
                     }
                 }
@@ -331,7 +334,10 @@ impl Shared {
                 failure => return Err(failure),
             }
             if !patience.goes_on().await {
-                return Err(Failure::NoConnection);
+                return Err(match was_refused {
+                    true => Failure::Server,
+                    false => Failure::NoConnection,
+                });
             }
         }
     }
@@ -379,6 +385,8 @@ impl Shared {
             .await
             .map_err(|error| {
                 log::info!("a file of a page was not uploaded: {error}");
+                let is_answer = error.status().is_some();
+                counted.refused.store(is_answer, Ordering::Relaxed);
                 Failure::NoConnection
             })?;
         self.count(counted, file.size);
@@ -412,9 +420,9 @@ impl Shared {
 
     /// `sent` bytes of the file `counted` counts are up.
     fn count(&self, counted: &Counted, sent: u64) {
-        let before = counted.0.fetch_max(sent, Ordering::Relaxed);
+        let before = counted.sent.fetch_max(sent, Ordering::Relaxed);
         if sent > before {
-            counted.1.store(true, Ordering::Relaxed);
+            counted.moved.store(true, Ordering::Relaxed);
             self.sent.fetch_add(sent - before, Ordering::Relaxed);
             self.draw();
         }
@@ -449,14 +457,14 @@ impl Shared {
     }
 }
 
-/// The bytes of a file that are up, and whether there were any.
+/// How one attempt to bring a file up went.
 #[derive(Default)]
-struct Counted(AtomicU64, AtomicBool);
-
-impl Counted {
-    fn moved(&self) -> bool {
-        self.1.load(Ordering::Relaxed)
-    }
+struct Counted {
+    /// The bytes that are up.
+    sent: AtomicU64,
+    moved: AtomicBool,
+    /// The storage answered, and did not take the file.
+    refused: AtomicBool,
 }
 
 /// Ask the server to make the version `pending`, or what it made of it.
