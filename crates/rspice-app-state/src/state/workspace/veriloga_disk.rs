@@ -596,42 +596,52 @@ struct UnsavedFile {
 /// given, the file an import read it from; else in a new file in
 /// `project_folder` named as its main file is, its text written there now.
 /// The files its includes reach are then read from disk. A project with no
-/// folder keeps the source as text in the project.
+/// folder keeps the source as text in the project. A file made here is
+/// removed again when the source cannot be kept in it.
 pub fn keep_bundle_in_file(
     bundle: &mut ProjectSourceBundle,
     path: Option<&Path>,
     project_folder: Option<&Path>,
 ) -> Result<(), String> {
-    let path = match path {
-        Some(path) => path.to_path_buf(),
-        None => {
-            let Some(folder) = project_folder else {
-                return Ok(());
-            };
-            let root = bundle.root();
-            let name = root
-                .logical_path()
-                .rsplit('/')
-                .next()
-                .unwrap_or(root.logical_path());
-            let path = free_path(folder, name);
-            write_through_temporary(&path, root.content())
-                .map_err(|error| format!("{} could not be written: {error}", path.display()))?;
-            path
-        }
+    if let Some(path) = path {
+        return read_bundle_from_file(bundle, path, project_folder);
+    }
+    let Some(folder) = project_folder else {
+        return Ok(());
     };
+    let root = bundle.root();
+    let name = root
+        .logical_path()
+        .rsplit('/')
+        .next()
+        .unwrap_or(root.logical_path());
+    let path = free_path(folder, name);
+    write_through_temporary(&path, root.content())
+        .map_err(|error| format!("{} could not be written: {error}", path.display()))?;
+    read_bundle_from_file(bundle, &path, project_folder).inspect_err(|_| {
+        let _ = std::fs::remove_file(&path);
+    })
+}
+
+/// Keep `bundle` in the file at `path`, its text and that of the files its
+/// includes reach read from disk.
+fn read_bundle_from_file(
+    bundle: &mut ProjectSourceBundle,
+    path: &Path,
+    project_folder: Option<&Path>,
+) -> Result<(), String> {
     let id = bundle.id();
     let mut single = ProjectSourceRegistry::default();
     single
         .insert_bundle(bundle.clone())
         .map_err(|error| error.to_string())?;
-    single.set_bundle_file(id, Some(&path), project_folder);
+    single.set_bundle_file(id, Some(path), project_folder);
     // The file's text is what the source is made from, whatever text the
     // bundle was made with.
     let path = single
         .get_bundle(id)
         .and_then(|bundle| bundle.file_path(project_folder))
-        .unwrap_or(path);
+        .unwrap_or_else(|| path.to_path_buf());
     read_source_file_over(&mut single, id, &path, &BTreeMap::new())?;
     *bundle = single
         .remove_bundle(id)
