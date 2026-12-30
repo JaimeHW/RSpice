@@ -738,6 +738,60 @@ fn symbol_definition_candidate_is_atomic_and_globally_undoable() {
     );
 }
 
+/// A symbol taken in with the model file it names is one step: Undo takes
+/// both back, Redo brings both, and once the file changed neither is taken
+/// back.
+#[test]
+fn a_symbol_and_the_model_file_it_came_with_are_one_step() {
+    let mut state = AppState::default();
+    state.open_project_session();
+    let library_name = state.model.workspace.content.active_view.library.clone();
+    let mut candidate = state.model.library_manager.clone();
+    let mut cell = Cell::new("myamp");
+    cell.add_view(View::new("symbol", ViewType::Symbol));
+    candidate
+        .get_library_mut(&library_name)
+        .expect("writable project library")
+        .add_cell(cell);
+    let file = rspice_app_state::state::model_library::ModelLibrary::new("myamp");
+    publish_symbol_with_model_file(
+        &mut state.model,
+        candidate,
+        &library_name,
+        "myamp",
+        Some(file),
+        "import symbol",
+    )
+    .expect("publish");
+    let held = |state: &AppState| {
+        let library = state.model.library_manager.get_library(&library_name);
+        (
+            library
+                .and_then(|library| library.get_cell("myamp"))
+                .is_some(),
+            (state.model.model_library_manager.get_library("myamp")).is_some(),
+        )
+    };
+    assert_eq!(held(&state), (true, true));
+
+    assert!(state.undo_project_design().expect("undo").is_some());
+    assert_eq!(held(&state), (false, false));
+    assert!(state.redo_project_design().expect("redo").is_some());
+    assert_eq!(held(&state), (true, true));
+
+    let mut changed = state
+        .model
+        .model_library_manager
+        .get_library("myamp")
+        .expect("the model file")
+        .clone();
+    changed.version = "2".to_owned();
+    state.model.model_library_manager.add_library(changed);
+    assert!(!state.model.can_undo_project_design());
+    assert_eq!(state.undo_project_design(), Ok(None));
+    assert_eq!(held(&state), (true, true));
+}
+
 /// The binding one placement of a project cell currently carries.
 fn placed_binding<'a>(
     state: &'a AppState,

@@ -181,6 +181,9 @@ pub struct SymbolDefinitionRecord {
     cell: String,
     before: Option<Cell>,
     after: Option<Cell>,
+    /// The model file the project took in with the symbol, which leaves with
+    /// it.
+    model_file: Option<ModelLibrary>,
 }
 
 /// One guarded project-owned model-source publication. Only the affected
@@ -209,6 +212,7 @@ pub(crate) struct SymbolDefinitionHistoryEntry {
     pub(crate) cell: String,
     pub(crate) before: Option<Cell>,
     pub(crate) after: Option<Cell>,
+    pub(crate) model_file: Option<ModelLibrary>,
 }
 
 /// Publish an already validated model-manager candidate at the project
@@ -457,6 +461,20 @@ pub fn publish_symbol_definition_candidate(
     cell_name: &str,
     description: impl Into<String>,
 ) -> Result<ObjectRevision, String> {
+    publish_symbol_with_model_file(state, candidate, library_name, cell_name, None, description)
+}
+
+/// [`publish_symbol_definition_candidate`] for a symbol whose model file the
+/// project does not have yet: `model_file` is added with it, and one step of
+/// Undo takes both back.
+pub fn publish_symbol_with_model_file(
+    state: &mut Model,
+    candidate: LibraryManager,
+    library_name: &str,
+    cell_name: &str,
+    model_file: Option<ModelLibrary>,
+    description: impl Into<String>,
+) -> Result<ObjectRevision, String> {
     if !state.project_open.is_open() {
         return Err("Symbol definitions require an open project.".to_owned());
     }
@@ -491,6 +509,14 @@ pub fn publish_symbol_definition_candidate(
     if cell_semantics_match(before.as_ref(), after.as_ref()) {
         return Err("The symbol has no changes to save.".to_owned());
     }
+    if let Some(file) = &model_file
+        && (state.model_library_manager.get_library(&file.name)).is_some()
+    {
+        return Err(format!(
+            "The project already has a model file '{}', so the symbol was not saved.",
+            file.name
+        ));
+    }
 
     // `next_revision` proves the only fallible mutation before either live
     // owner changes. `advance_revision` cannot then fail in this transaction.
@@ -508,6 +534,10 @@ pub fn publish_symbol_definition_candidate(
         .map_err(|error| error.to_string())?;
     debug_assert_eq!(committed_revision, expected_revision);
     state.library_manager = candidate;
+    if let Some(file) = &model_file {
+        state.model_library_manager.add_library(file.clone());
+        state.netlist_artifacts.current_generation_input_digest = None;
+    }
     // Every placed instance draws the cell as it now stands: kept pins keep
     // their wires, a new pin is unconnected, a pin that went leaves its wire.
     if let Some((symbol, redrawn)) = drawn_symbol(after.as_ref(), library_name, cell_name) {
@@ -528,6 +558,7 @@ pub fn publish_symbol_definition_candidate(
         cell: cell_name.to_owned(),
         before,
         after,
+        model_file,
     });
     Ok(committed_revision)
 }
@@ -742,6 +773,7 @@ impl Model {
                 cell: entry.cell,
                 before: entry.before,
                 after: entry.after,
+                model_file: entry.model_file,
             })),
         );
     }
@@ -1395,7 +1427,7 @@ impl ProjectDesignBody {
                 unreachable!("reference history is prepared before applying")
             }
             Self::LibraryOperation(record) => record.apply(state, false, effects),
-            Self::SymbolDefinition(record) => record.apply_before(state),
+            Self::SymbolDefinition(record) => record.apply_before(state, selected_model, effects),
             Self::ModelDefinition(record) => record.apply_before(state, selected_model, effects),
             Self::ModelLibraries(record) => record.apply_before(state),
             Self::LibraryDevice(record) => record.apply_before(state),
@@ -1421,7 +1453,7 @@ impl ProjectDesignBody {
                 unreachable!("reference history is prepared before applying")
             }
             Self::LibraryOperation(record) => record.apply(state, true, effects),
-            Self::SymbolDefinition(record) => record.apply_after(state),
+            Self::SymbolDefinition(record) => record.apply_after(state, selected_model, effects),
             Self::ModelDefinition(record) => record.apply_after(state, selected_model, effects),
             Self::ModelLibraries(record) => record.apply_after(state),
             Self::LibraryDevice(record) => record.apply_after(state),
@@ -1694,17 +1726,41 @@ fn replace_model_library(
 
 impl SymbolDefinitionRecord {
     fn after_design_matches(&self, state: &Model) -> bool {
-        cell_semantics_match(
-            symbol_cell(state, &self.library, &self.cell),
-            self.after.as_ref(),
-        )
+        self.cell_matches(state, self.after.as_ref()) && self.model_file_matches(state, true)
     }
 
     fn before_design_matches(&self, state: &Model) -> bool {
-        cell_semantics_match(
-            symbol_cell(state, &self.library, &self.cell),
-            self.before.as_ref(),
-        )
+        self.cell_matches(state, self.before.as_ref()) && self.model_file_matches(state, false)
+    }
+
+    fn cell_matches(&self, state: &Model, expected: Option<&Cell>) -> bool {
+        cell_semantics_match(symbol_cell(state, &self.library, &self.cell), expected)
+    }
+
+    /// Whether the model file that came with the symbol is in the project as
+    /// it came, or `there` is false and it is not in the project.
+    fn model_file_matches(&self, state: &Model, there: bool) -> bool {
+        self.model_file.as_ref().is_none_or(|file| {
+            model_library_semantics_match(
+                state.model_library_manager.get_library(&file.name),
+                there.then_some(file),
+            )
+        })
+    }
+
+    /// Why the step cannot be `operation`: what of it changed since.
+    fn changed_since(&self, cell_changed: bool, operation: &str) -> String {
+        match &self.model_file {
+            Some(file) if !cell_changed => format!(
+                "The import of the symbol '{}/{}' cannot be {operation} because its model file \
+                 '{}' changed since.",
+                self.library, self.cell, file.name
+            ),
+            _ => format!(
+                "Symbol definition cannot be {operation} because the cell '{}/{}' changed since.",
+                self.library, self.cell
+            ),
+        }
     }
 
     fn validate_mutation(&self, state: &Model, operation: &str) -> Result<(), String> {
@@ -1742,25 +1798,38 @@ impl SymbolDefinitionRecord {
         Ok(())
     }
 
-    fn apply_before(&mut self, state: &mut Model) -> Result<(), String> {
+    fn apply_before(
+        &mut self,
+        state: &mut Model,
+        selected_model: Option<&str>,
+        effects: &mut HistoryEffects,
+    ) -> Result<(), String> {
         if !self.after_design_matches(state) {
-            return Err(format!(
-                "Symbol definition cannot be undone because the cell '{}/{}' changed since.",
-                self.library, self.cell
-            ));
+            let cell_changed = !self.cell_matches(state, self.after.as_ref());
+            return Err(self.changed_since(cell_changed, "undone"));
         }
         self.validate_mutation(state, "undone")?;
-        replace_symbol_cell(state, &self.library, &self.cell, self.before.as_ref())
+        replace_symbol_cell(state, &self.library, &self.cell, self.before.as_ref())?;
+        if let Some(file) = &self.model_file {
+            replace_model_library(state, &file.name, None, selected_model, effects)?;
+        }
+        Ok(())
     }
 
-    fn apply_after(&mut self, state: &mut Model) -> Result<(), String> {
+    fn apply_after(
+        &mut self,
+        state: &mut Model,
+        selected_model: Option<&str>,
+        effects: &mut HistoryEffects,
+    ) -> Result<(), String> {
         if !self.before_design_matches(state) {
-            return Err(format!(
-                "Symbol definition cannot be redone because the cell '{}/{}' changed since.",
-                self.library, self.cell
-            ));
+            let cell_changed = !self.cell_matches(state, self.before.as_ref());
+            return Err(self.changed_since(cell_changed, "redone"));
         }
         self.validate_mutation(state, "redone")?;
+        if let Some(file) = &self.model_file {
+            replace_model_library(state, &file.name, Some(file), selected_model, effects)?;
+        }
         replace_symbol_cell(state, &self.library, &self.cell, self.after.as_ref())
     }
 }
