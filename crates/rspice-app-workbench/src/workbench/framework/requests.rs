@@ -649,25 +649,48 @@ impl Request for WindowFrame {
     const DRAIN: Drain = Drain::AfterChrome;
 }
 
-/// Adopt the live session host's project as this install's mirror. Raised
-/// once the close that makes room for it has landed, or at once when no
-/// project is open.
+/// Open the project of the live session's host. Raised once the project that
+/// was open is closed, or at once when none was.
 #[derive(Clone, Debug)]
-pub struct LiveMirrorEntry;
+pub struct OpenHostsProject;
 
-impl Request for LiveMirrorEntry {
+impl Request for OpenHostsProject {
     const DRAIN: Drain = Drain::LiveSessionPump;
 }
 
-/// Close the open project to make room for the live session host's as this
-/// install's mirror: through the close review when it holds unsaved work,
-/// at once otherwise. Raised by the live session's dialog, and taken straight
-/// after the dialog step that raised it.
+/// Close the open project, with the questions that Close project asks, to
+/// open that of the live session's host. Taken straight after the dialog step
+/// that raised it.
 #[derive(Clone, Debug)]
-pub struct CloseForLiveMirror;
+pub struct CloseForHostsProject;
 
-impl Request for CloseForLiveMirror {
+impl Request for CloseForHostsProject {
     const DRAIN: Drain = Drain::AfterContribution;
+}
+
+/// Who edits a sheet in the live session, chosen above the sheet. Each names
+/// the key of its cell view.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LiveSheetAction {
+    /// A guest asks to edit it.
+    Edit(String),
+    /// A guest is done with it.
+    Done(String),
+    /// The host edits it again.
+    TakeOver(String),
+}
+
+impl Request for LiveSheetAction {
+    const DRAIN: Drain = Drain::LiveSessionPump;
+}
+
+/// Get a result of the live session's host that waits to be asked for. It
+/// names the document that holds the result.
+#[derive(Clone, Debug)]
+pub struct GetHostsResult(pub String);
+
+impl Request for GetHostsResult {
+    const DRAIN: Drain = Drain::LiveSessionPump;
 }
 
 /// A project file command, carried out by the shell's file workflow as the

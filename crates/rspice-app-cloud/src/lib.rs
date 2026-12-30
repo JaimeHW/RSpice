@@ -2,7 +2,8 @@
 //!
 //! The RSpice Cloud account (sign-in and the stored session), web publication,
 //! and the live session with its presence, together with the feature's
-//! commands, its state slot and its registration. It works on the shared model in `rspice-app-state`, uses the platform services of
+//! commands, its state slot and its registration. It works on the shared
+//! model in `rspice-app-state`, uses the platform services of
 //! `rspice-app-services` and the run tier of `rspice-app-runs`, and registers
 //! with the workbench framework of `rspice-app-workbench`. It is the only
 //! application crate that names the network stack (the HTTP and WebSocket
@@ -37,16 +38,18 @@
 // The model's, the services' and the framework's modules, at the paths the
 // cloud feature has always named them by.
 use rspice_app_services::io;
-use rspice_app_state::{diagnostics, state, time_compat};
+use rspice_app_state::{diagnostics, product, state, time_compat};
 use rspice_app_workbench::ui;
 
 pub mod services {
     //! The cloud feature's services, at their application paths.
 
+    mod access;
     pub mod cloud_account;
     #[cfg(windows)]
     pub mod dpapi;
-    pub(crate) use rspice_app_services::services::live_protocol;
+    pub mod live_sessions;
+    mod pause;
     pub(crate) mod preview;
     pub(crate) mod publishing;
     pub mod shared_page;

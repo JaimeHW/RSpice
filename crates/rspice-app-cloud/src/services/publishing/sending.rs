@@ -24,6 +24,7 @@ use tokio::sync::Notify;
 use uuid::Uuid;
 
 use super::{Failure, ON_ITS_WAY, Patience, Server, beside};
+use crate::services::pause::pause;
 
 /// How many files are on their way at once.
 const AT_ONCE: usize = 4;
@@ -450,7 +451,7 @@ impl Shared {
         self.enter(Stage::Keep(pending.clone()));
         tokio::select! {
             () = self.kept.wait() => {}
-            () = super::pause(KEPT) => log::warn!("the project did not keep the last request"),
+            () = pause(KEPT) => log::warn!("the project did not keep the last request"),
         }
         self.enter(Stage::LastStep);
         ask_for(&self.server, &self.order.slug, &pending).await

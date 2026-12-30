@@ -1,4 +1,4 @@
-//! Single-threaded browser Cloud account and live-session executor.
+//! Single-threaded browser Cloud account executor.
 //!
 //! Commands are serialized through one bounded queue and executed with
 //! `spawn_local`; no credential ever crosses into the UI snapshot. Access and
@@ -11,52 +11,34 @@ use std::time::Duration;
 use crate::time_compat::Instant;
 
 use futures_util::{FutureExt as _, pin_mut, select};
-use rspice_cloud_client::contract::{
-    LiveSession, LiveSessionAdmission, LiveSessionCapability, LiveSessionTicketProtocol,
-    UpdateLiveSessionParticipantRequest,
-};
-use rspice_cloud_client::{BearerToken, ClientConfig, CloudClient};
+use rspice_cloud_client::CloudClient;
 
 use super::config::CloudAccountConfig;
-use super::contract_mapping::{
-    Account, LiveSessionReadFailure, SESSION_EXPIRED, SessionFailure, contract_policy,
-    create_live_session, issue_live_session_ticket, join_live_session, live_session_error_message,
-    live_session_summary, read_account, read_live_session,
-};
+use super::contract_mapping::{Account, SESSION_EXPIRED, SessionFailure, read_account};
 use super::{
     CloudAccountCommand, CloudAccountEvent, CloudAccountEventReceiver, CloudAccountEventSender,
-    CloudSessionPhase, CloudSessionSnapshot, LIVE_RELAY_INBOUND_QUEUE_CAPACITY,
-    LIVE_RELAY_OUTBOUND_QUEUE_CAPACITY, LiveRelayClosure, LiveRelayPort, LiveRelayPortReceiver,
-    LiveRelayPortSender, LiveSessionPolicySummary, LiveSessionState, browser_live_relay,
-    client_retry_delay, cloud_account_event_mailbox, live_relay_port_mailbox, oidc,
+    CloudSessionPhase, CloudSessionSnapshot, client_config, client_retry_delay,
+    cloud_account_event_mailbox, oidc,
 };
-use crate::services::publishing::Access;
+use crate::services::access::Access;
 
 const COMMAND_CAPACITY: usize = 64;
-/// One current socket plus its locally closing predecessor can each emit at
-/// most attach + close. Keep lifecycle authority isolated from UI commands.
-const RELAY_COMMAND_CAPACITY: usize = 8;
 const TICK_PERIOD: Duration = Duration::from_secs(1);
-const LIVE_SESSION_POLL_PERIOD: Duration = Duration::from_secs(5);
 const PKCE_RECORD_MAX_AGE_SECONDS: i64 = 10 * 60;
 const MAX_PKCE_RECORD_BYTES: usize = 8 * 1024;
 const PKCE_STORAGE_KEY: &str = "rspice.cloud.oidc.pending.v1";
 pub(super) fn spawn(
     configuration: CloudAccountConfig,
-    pages: Access,
+    shared: Access,
     repaint: Option<egui::Context>,
 ) -> (
     tokio::sync::mpsc::Sender<CloudAccountCommand>,
     CloudAccountEventReceiver,
-    LiveRelayPortReceiver,
 ) {
     let (commands, command_receiver) = tokio::sync::mpsc::channel(COMMAND_CAPACITY);
-    let (relay_commands, relay_command_receiver) =
-        tokio::sync::mpsc::channel(RELAY_COMMAND_CAPACITY);
     let (events, event_receiver) = cloud_account_event_mailbox();
-    let (ports, port_receiver) = live_relay_port_mailbox();
     wasm_bindgen_futures::spawn_local(async move {
-        let Ok(client_config) = build_client_config(&configuration) else {
+        let Ok(client_config) = client_config(&configuration) else {
             let _ = events.send(CloudAccountEvent::Snapshot(Box::new(
                 CloudSessionSnapshot {
                     phase: CloudSessionPhase::SignedOut {
@@ -76,54 +58,20 @@ pub(super) fn spawn(
             cloud,
             endpoints: None,
             access: None,
-            pages,
+            shared,
             refresh_token: None,
             refresh_at: None,
             auth_retry_seed: uuid::Uuid::now_v7(),
             auth_retry_attempt: 0,
             principal_id: None,
-            live_session: None,
-            relay: None,
-            relay_generation: 0,
-            relay_retry_at: None,
-            relay_retry_attempt: 0,
-            relay_blocked: false,
-            last_roster_poll: None,
             snapshot: CloudSessionSnapshot::default(),
             events,
-            relay_ports: ports,
-            relay_commands,
             repaint,
         };
         executor.startup().await;
-        executor.run(command_receiver, relay_command_receiver).await;
+        executor.run(command_receiver).await;
     });
-    (commands, event_receiver, port_receiver)
-}
-
-pub(super) fn build_client_config(
-    configuration: &CloudAccountConfig,
-) -> Result<ClientConfig, String> {
-    let build = if configuration.development {
-        ClientConfig::loopback_development(
-            &configuration.api_origin,
-            &configuration.object_storage_origin,
-        )
-    } else {
-        ClientConfig::production(
-            &configuration.api_origin,
-            &configuration.object_storage_origin,
-        )
-    };
-    build.map_err(|_| "The browser cloud endpoints are invalid.".to_owned())
-}
-
-struct LiveSessionRuntime {
-    session_id: uuid::Uuid,
-    hosting: bool,
-    create_key: Option<String>,
-    client_instance_id: uuid::Uuid,
-    join_code: Option<String>,
+    (commands, event_receiver)
 }
 
 struct BrowserExecutor {
@@ -132,8 +80,8 @@ struct BrowserExecutor {
     cloud: CloudClient,
     endpoints: Option<oidc::ProviderEndpoints>,
     access: Option<String>,
-    /// Where the requests about published pages take the access token.
-    pages: Access,
+    /// Where everything that asks the server beside this takes the token.
+    shared: Access,
     refresh_token: Option<String>,
     /// When to ask the server again: in good time before the access token
     /// expires, or once a pause after a failure is over.
@@ -141,17 +89,8 @@ struct BrowserExecutor {
     auth_retry_seed: uuid::Uuid,
     auth_retry_attempt: u32,
     principal_id: Option<uuid::Uuid>,
-    live_session: Option<LiveSessionRuntime>,
-    relay: Option<browser_live_relay::BrowserRelayHandle>,
-    relay_generation: u64,
-    relay_retry_at: Option<Instant>,
-    relay_retry_attempt: u32,
-    relay_blocked: bool,
-    last_roster_poll: Option<Instant>,
     snapshot: CloudSessionSnapshot,
     events: CloudAccountEventSender,
-    relay_ports: LiveRelayPortSender,
-    relay_commands: tokio::sync::mpsc::Sender<CloudAccountCommand>,
     repaint: Option<egui::Context>,
 }
 
@@ -164,25 +103,16 @@ impl BrowserExecutor {
         }
     }
 
-    async fn run(
-        &mut self,
-        mut commands: tokio::sync::mpsc::Receiver<CloudAccountCommand>,
-        mut relay_commands: tokio::sync::mpsc::Receiver<CloudAccountCommand>,
-    ) {
+    async fn run(&mut self, mut commands: tokio::sync::mpsc::Receiver<CloudAccountCommand>) {
         loop {
             let command = commands.recv().fuse();
-            let relay_command = relay_commands.recv().fuse();
             let tick = gloo_timers::future::TimeoutFuture::new(
                 u32::try_from(TICK_PERIOD.as_millis()).expect("tick fits u32"),
             )
             .fuse();
-            pin_mut!(command, relay_command, tick);
+            pin_mut!(command, tick);
             select! {
                 incoming = command => match incoming {
-                    Some(command) => self.handle(command).await,
-                    None => return,
-                },
-                incoming = relay_command => match incoming {
                     Some(command) => self.handle(command).await,
                     None => return,
                 },
@@ -192,6 +122,7 @@ impl BrowserExecutor {
     }
 
     fn publish(&self) {
+        self.shared.put(self.principal_id, self.access.as_deref());
         let _ = self
             .events
             .send(CloudAccountEvent::Snapshot(Box::new(self.snapshot.clone())));
@@ -208,15 +139,11 @@ impl BrowserExecutor {
     }
 
     fn set_signed_out(&mut self, error: Option<String>) {
-        self.stop_live_relay();
         self.access = None;
-        self.pages.put(None);
         self.refresh_token = None;
         self.refresh_at = None;
         self.auth_retry_attempt = 0;
         self.principal_id = None;
-        self.live_session = None;
-        self.relay_blocked = false;
         self.snapshot = CloudSessionSnapshot {
             phase: CloudSessionPhase::SignedOut { last_error: error },
             ..CloudSessionSnapshot::default()
@@ -234,55 +161,6 @@ impl BrowserExecutor {
             CloudAccountCommand::SignOut => self.sign_out().await,
             CloudAccountCommand::Refresh => self.refresh_online().await,
             CloudAccountCommand::ReadAccount => self.read_account_again().await,
-            CloudAccountCommand::StartLiveSession { policy, circuit_id } => {
-                self.start_live_session(policy, circuit_id.as_deref()).await;
-            }
-            CloudAccountCommand::RegenerateLiveSessionCode => {
-                self.regenerate_live_session_code().await;
-            }
-            CloudAccountCommand::JoinLiveSession { code } => self.join_live_session(&code).await,
-            CloudAccountCommand::RefreshLiveSession => {
-                self.relay_blocked = false;
-                self.relay_retry_at = None;
-                self.relay_retry_attempt = 0;
-                self.refresh_live_session().await;
-            }
-            CloudAccountCommand::ApplyLiveSessionPolicy { policy } => {
-                self.apply_live_session_policy(policy).await;
-            }
-            CloudAccountCommand::ApproveLiveSessionParticipant { principal_id } => {
-                self.manage_participant(&principal_id, ParticipantAction::Approve)
-                    .await;
-            }
-            CloudAccountCommand::SetLiveSessionParticipantEditor {
-                principal_id,
-                editor,
-            } => {
-                self.manage_participant(&principal_id, ParticipantAction::SetEditor(editor))
-                    .await;
-            }
-            CloudAccountCommand::RemoveLiveSessionParticipant { principal_id } => {
-                self.manage_participant(&principal_id, ParticipantAction::Remove)
-                    .await;
-            }
-            CloudAccountCommand::EndLiveSession => self.end_live_session().await,
-            CloudAccountCommand::LeaveLiveSession => self.leave_live_session(),
-            CloudAccountCommand::LiveRelayAttached { generation } => {
-                if let Some(relay) = self
-                    .relay
-                    .as_mut()
-                    .filter(|relay| relay.generation == generation)
-                {
-                    relay.attached = true;
-                    self.relay_retry_at = None;
-                    self.relay_retry_attempt = 0;
-                    self.set_relay_connected(true);
-                }
-            }
-            CloudAccountCommand::LiveRelayClosed {
-                generation,
-                closure,
-            } => self.on_live_relay_closed(generation, closure),
         }
     }
 
@@ -293,14 +171,6 @@ impl BrowserExecutor {
         {
             self.refresh_online().await;
         }
-        let roster_due = self.live_session.is_some()
-            && self.last_roster_poll.is_none_or(|last| {
-                Instant::now().saturating_duration_since(last) >= LIVE_SESSION_POLL_PERIOD
-            });
-        if roster_due {
-            self.refresh_live_session().await;
-        }
-        self.ensure_live_relay().await;
     }
 
     async fn provider_endpoints(&mut self) -> Result<oidc::ProviderEndpoints, oidc::IdentityError> {
@@ -407,7 +277,6 @@ impl BrowserExecutor {
 
     fn adopt_grant(&mut self, grant: oidc::TokenGrant) {
         let lifetime = Duration::from_secs(grant.expires_in);
-        self.pages.put(Some(&grant.access_token));
         self.access = Some(grant.access_token);
         self.refresh_at = Some(Instant::now() + lifetime.mul_f32(0.6));
         if let Some(refresh_token) = grant.refresh_token {
@@ -498,13 +367,6 @@ impl BrowserExecutor {
 
     async fn sign_out(&mut self) {
         clear_pkce_record();
-        if self
-            .live_session
-            .as_ref()
-            .is_some_and(|runtime| runtime.hosting)
-        {
-            self.end_live_session().await;
-        }
         if let (Some(endpoints), Some(refresh_token)) =
             (self.endpoints.clone(), self.refresh_token.clone())
         {
@@ -518,462 +380,6 @@ impl BrowserExecutor {
         }
         self.set_signed_out(None);
     }
-
-    async fn start_live_session(
-        &mut self,
-        policy: LiveSessionPolicySummary,
-        circuit_id: Option<&str>,
-    ) {
-        let Some(access) = self.access.clone() else {
-            self.fail_live("Sign in before going live.");
-            return;
-        };
-        let circuit_id = circuit_id.and_then(|value| value.parse().ok());
-        let create_key = uuid::Uuid::now_v7().to_string();
-        let client_instance_id = uuid::Uuid::now_v7();
-        self.stop_live_relay();
-        self.relay_blocked = false;
-        self.snapshot.live_session = Some(LiveSessionState::Starting);
-        self.publish();
-        match create_live_session(
-            &self.cloud,
-            &access,
-            &create_key,
-            contract_policy(policy),
-            circuit_id,
-            client_instance_id,
-        )
-        .await
-        {
-            Ok(created) => {
-                self.live_session = Some(LiveSessionRuntime {
-                    session_id: created.session.id,
-                    hosting: true,
-                    create_key: Some(create_key),
-                    client_instance_id,
-                    join_code: Some(created.join_code.clone()),
-                });
-                self.snapshot.live_session = Some(LiveSessionState::Hosting(live_session_summary(
-                    &created.session,
-                    self.principal_id,
-                    true,
-                    Some(created.join_code),
-                )));
-                self.last_roster_poll = Some(Instant::now());
-                self.publish();
-                self.attach_live_relay(&created.ticket);
-            }
-            Err(message) => self.fail_live(&message),
-        }
-    }
-
-    async fn regenerate_live_session_code(&mut self) {
-        let Some(runtime) = self.live_session.as_ref() else {
-            return;
-        };
-        if !runtime.hosting {
-            return;
-        }
-        let (Some(create_key), Some(access)) = (runtime.create_key.clone(), self.access.clone())
-        else {
-            return;
-        };
-        let client_instance_id = runtime.client_instance_id;
-        let policy = match &self.snapshot.live_session {
-            Some(LiveSessionState::Hosting(summary)) => summary.policy,
-            _ => return,
-        };
-        match create_live_session(
-            &self.cloud,
-            &access,
-            &create_key,
-            contract_policy(policy),
-            None,
-            client_instance_id,
-        )
-        .await
-        {
-            Ok(created) => {
-                if let Some(runtime) = self.live_session.as_mut() {
-                    runtime.session_id = created.session.id;
-                    runtime.join_code = Some(created.join_code.clone());
-                }
-                self.snapshot.live_session = Some(LiveSessionState::Hosting(live_session_summary(
-                    &created.session,
-                    self.principal_id,
-                    true,
-                    Some(created.join_code),
-                )));
-                self.publish();
-                self.attach_live_relay(&created.ticket);
-            }
-            Err(message) => self.set_live_notice(message),
-        }
-    }
-
-    async fn join_live_session(&mut self, code: &str) {
-        let Some(access) = self.access.clone() else {
-            self.fail_live("Sign in before joining a live session.");
-            return;
-        };
-        let client_instance_id = uuid::Uuid::now_v7();
-        self.stop_live_relay();
-        self.relay_blocked = false;
-        self.snapshot.live_session = Some(LiveSessionState::Joining);
-        self.publish();
-        match join_live_session(&self.cloud, &access, code, client_instance_id).await {
-            Ok(joined) => {
-                self.live_session = Some(LiveSessionRuntime {
-                    session_id: joined.session.id,
-                    hosting: false,
-                    create_key: None,
-                    client_instance_id,
-                    join_code: None,
-                });
-                let summary = live_session_summary(&joined.session, self.principal_id, false, None);
-                self.snapshot.live_session =
-                    Some(if joined.admission == LiveSessionAdmission::Pending {
-                        LiveSessionState::AwaitingApproval(summary)
-                    } else {
-                        LiveSessionState::Participating(summary)
-                    });
-                self.last_roster_poll = Some(Instant::now());
-                self.publish();
-                if let Some(ticket) = joined.ticket.as_ref() {
-                    self.attach_live_relay(ticket);
-                }
-            }
-            Err(message) => self.fail_live(&message),
-        }
-    }
-
-    async fn refresh_live_session(&mut self) {
-        let Some(runtime) = self.live_session.as_ref() else {
-            return;
-        };
-        let (session_id, Some(access)) = (runtime.session_id, self.access.clone()) else {
-            return;
-        };
-        self.last_roster_poll = Some(Instant::now());
-        match read_live_session(&self.cloud, &access, session_id).await {
-            Ok(session) => {
-                self.publish_live_state_from(&session);
-                self.ensure_live_relay().await;
-            }
-            Err(LiveSessionReadFailure::Gone) => {
-                self.stop_live_relay();
-                self.live_session = None;
-                self.fail_live("This live session has ended.");
-            }
-            Err(LiveSessionReadFailure::Transient) => {}
-        }
-    }
-
-    async fn apply_live_session_policy(&mut self, policy: LiveSessionPolicySummary) {
-        let Some((session_id, access)) = self.host_access() else {
-            return;
-        };
-        let token = match BearerToken::new(&access) {
-            Ok(token) => token,
-            Err(_) => return,
-        };
-        match self
-            .cloud
-            .update_live_session_policy(&token, session_id, contract_policy(policy))
-            .await
-        {
-            Ok(response) => self.publish_live_state_from(&response.into_body()),
-            Err(error) => self.set_live_notice(live_session_error_message(&error)),
-        }
-    }
-
-    async fn manage_participant(&mut self, principal_id: &str, action: ParticipantAction) {
-        let Some((session_id, access)) = self.host_access() else {
-            return;
-        };
-        let (Ok(participant), Ok(token)) = (
-            principal_id.parse::<uuid::Uuid>(),
-            BearerToken::new(&access),
-        ) else {
-            return;
-        };
-        let outcome = match action {
-            ParticipantAction::Approve => {
-                self.cloud
-                    .approve_live_session_participant(&token, session_id, participant)
-                    .await
-            }
-            ParticipantAction::SetEditor(editor) => {
-                self.cloud
-                    .update_live_session_participant(
-                        &token,
-                        session_id,
-                        participant,
-                        &UpdateLiveSessionParticipantRequest {
-                            capability: if editor {
-                                LiveSessionCapability::Edit
-                            } else {
-                                LiveSessionCapability::View
-                            },
-                        },
-                    )
-                    .await
-            }
-            ParticipantAction::Remove => {
-                self.cloud
-                    .remove_live_session_participant(&token, session_id, participant)
-                    .await
-            }
-        };
-        match outcome {
-            Ok(_) => self.refresh_live_session().await,
-            Err(error) => self.set_live_notice(live_session_error_message(&error)),
-        }
-    }
-
-    async fn end_live_session(&mut self) {
-        let Some((session_id, access)) = self.host_access() else {
-            return;
-        };
-        let Ok(token) = BearerToken::new(&access) else {
-            return;
-        };
-        match self.cloud.end_live_session(&token, session_id).await {
-            Ok(_) => {
-                self.stop_live_relay();
-                self.live_session = None;
-                self.snapshot.live_session = None;
-                self.publish();
-            }
-            Err(error) => self.set_live_notice(live_session_error_message(&error)),
-        }
-    }
-
-    fn leave_live_session(&mut self) {
-        if self
-            .live_session
-            .as_ref()
-            .is_none_or(|runtime| runtime.hosting)
-        {
-            return;
-        }
-        self.stop_live_relay();
-        self.live_session = None;
-        self.snapshot.live_session = None;
-        self.publish();
-    }
-
-    fn host_access(&self) -> Option<(uuid::Uuid, String)> {
-        let runtime = self.live_session.as_ref()?;
-        runtime
-            .hosting
-            .then_some((runtime.session_id, self.access.clone()?))
-    }
-
-    fn publish_live_state_from(&mut self, session: &LiveSession) {
-        let Some(runtime) = self.live_session.as_ref() else {
-            return;
-        };
-        let mut summary = live_session_summary(
-            session,
-            self.principal_id,
-            runtime.hosting,
-            runtime.join_code.clone(),
-        );
-        summary.relay_connected = self.relay.as_ref().is_some_and(|relay| relay.attached);
-        let pending = self.principal_id.is_some_and(|own| {
-            session.participants.iter().any(|participant| {
-                participant.principal_id == own
-                    && participant.admission == LiveSessionAdmission::Pending
-            })
-        });
-        self.snapshot.live_session = Some(if runtime.hosting {
-            LiveSessionState::Hosting(summary)
-        } else if pending {
-            LiveSessionState::AwaitingApproval(summary)
-        } else {
-            LiveSessionState::Participating(summary)
-        });
-        self.publish();
-    }
-
-    fn attach_live_relay(&mut self, ticket: &LiveSessionTicketProtocol) {
-        if let Some(relay) = self.relay.take() {
-            relay.stop();
-        }
-        self.relay_retry_at = None;
-        let Some(client_instance_id) = self
-            .live_session
-            .as_ref()
-            .map(|runtime| runtime.client_instance_id)
-        else {
-            return;
-        };
-        let Some(url) = browser_live_relay::relay_endpoint(
-            &self.configuration.api_origin,
-            &ticket.websocket_endpoint,
-        ) else {
-            self.set_live_notice("The live connection address is invalid.".to_owned());
-            self.schedule_live_relay_retry();
-            return;
-        };
-        self.relay_generation += 1;
-        let generation = self.relay_generation;
-        let (outbound, outbound_receiver) =
-            tokio::sync::mpsc::channel(LIVE_RELAY_OUTBOUND_QUEUE_CAPACITY);
-        let (inbound_sender, inbound) =
-            std::sync::mpsc::sync_channel(LIVE_RELAY_INBOUND_QUEUE_CAPACITY);
-        match browser_live_relay::spawn(
-            browser_live_relay::BrowserRelayConnection {
-                url,
-                ticket_protocol: ticket.ticket_protocol.clone(),
-                generation,
-            },
-            outbound_receiver,
-            inbound_sender,
-            self.relay_commands.clone(),
-            self.repaint.clone(),
-        ) {
-            Ok(relay) => {
-                let _ = self.relay_ports.send(LiveRelayPort {
-                    client_instance_id,
-                    outbound,
-                    inbound,
-                });
-                self.relay = Some(relay);
-                if let Some(repaint) = &self.repaint {
-                    repaint.request_repaint();
-                }
-            }
-            Err(()) => {
-                self.schedule_live_relay_retry();
-                self.set_relay_connected(false);
-            }
-        }
-    }
-
-    fn stop_live_relay(&mut self) {
-        if let Some(relay) = self.relay.take() {
-            relay.stop();
-        }
-        self.relay_retry_at = None;
-        self.relay_retry_attempt = 0;
-    }
-
-    fn schedule_live_relay_retry(&mut self) {
-        let Some(client_instance_id) = self
-            .live_session
-            .as_ref()
-            .map(|runtime| runtime.client_instance_id)
-        else {
-            self.relay_retry_at = None;
-            return;
-        };
-        let delay = client_retry_delay(self.relay_retry_attempt, client_instance_id);
-        self.relay_retry_attempt = self.relay_retry_attempt.saturating_add(1);
-        self.relay_retry_at = Some(Instant::now() + delay);
-    }
-
-    async fn ensure_live_relay(&mut self) {
-        if self.relay.is_some() || self.relay_blocked {
-            return;
-        }
-        if !matches!(
-            self.snapshot.live_session,
-            Some(LiveSessionState::Hosting(_) | LiveSessionState::Participating(_))
-        ) {
-            return;
-        }
-        if self
-            .relay_retry_at
-            .is_some_and(|retry_at| Instant::now() < retry_at)
-        {
-            return;
-        }
-        let Some(runtime) = self.live_session.as_ref() else {
-            return;
-        };
-        let (session_id, client_instance_id) = (runtime.session_id, runtime.client_instance_id);
-        let Some(access) = self.access.clone() else {
-            return;
-        };
-        self.relay_retry_at = Some(Instant::now() + LIVE_SESSION_POLL_PERIOD);
-        match issue_live_session_ticket(&self.cloud, &access, session_id, client_instance_id).await
-        {
-            Ok(ticket) => self.attach_live_relay(&ticket),
-            Err(_) => self.schedule_live_relay_retry(),
-        }
-    }
-
-    fn on_live_relay_closed(&mut self, generation: u64, closure: LiveRelayClosure) {
-        if self
-            .relay
-            .as_ref()
-            .is_none_or(|relay| relay.generation != generation)
-        {
-            return;
-        }
-        self.relay = None;
-        match closure {
-            LiveRelayClosure::Local => {}
-            LiveRelayClosure::SessionOver { message } => {
-                self.relay_retry_at = None;
-                self.relay_retry_attempt = 0;
-                self.relay_blocked = false;
-                self.live_session = None;
-                self.snapshot.live_session = Some(LiveSessionState::Failed { message });
-                self.publish();
-            }
-            LiveRelayClosure::Rejected => {
-                self.relay_retry_attempt = 0;
-                self.relay_blocked = true;
-                self.set_relay_connected(false);
-                self.set_live_notice("The live connection failed.".to_owned());
-            }
-            LiveRelayClosure::Interrupted => {
-                self.set_relay_connected(false);
-                self.schedule_live_relay_retry();
-            }
-        }
-    }
-
-    fn set_relay_connected(&mut self, connected: bool) {
-        if let Some(
-            LiveSessionState::Hosting(summary)
-            | LiveSessionState::AwaitingApproval(summary)
-            | LiveSessionState::Participating(summary),
-        ) = self.snapshot.live_session.as_mut()
-            && summary.relay_connected != connected
-        {
-            summary.relay_connected = connected;
-            self.publish();
-        }
-    }
-
-    fn set_live_notice(&mut self, message: String) {
-        if let Some(
-            LiveSessionState::Hosting(summary)
-            | LiveSessionState::AwaitingApproval(summary)
-            | LiveSessionState::Participating(summary),
-        ) = self.snapshot.live_session.as_mut()
-        {
-            summary.notice = Some(message);
-            self.publish();
-        }
-    }
-
-    fn fail_live(&mut self, message: &str) {
-        self.snapshot.live_session = Some(LiveSessionState::Failed {
-            message: message.to_owned(),
-        });
-        self.publish();
-    }
-}
-
-enum ParticipantAction {
-    Approve,
-    SetEditor(bool),
-    Remove,
 }
 
 fn unix_seconds() -> Result<i64, String> {

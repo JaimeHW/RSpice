@@ -7,7 +7,6 @@
 //! shares the access token of the moment and renews it when a page's request
 //! finds it refused.
 
-mod access;
 mod pages;
 mod sending;
 
@@ -18,8 +17,9 @@ use std::time::Duration;
 use rspice_cloud_client::contract::ProblemCode;
 use rspice_cloud_client::{BearerToken, CloudClient, CloudError, CloudResponse};
 
-use crate::services::cloud_account::config::CloudAccountConfig;
-pub(crate) use access::Access;
+use super::access::Access;
+use super::cloud_account::config::CloudAccountConfig;
+use super::pause::pause;
 pub use pages::{Found, Page, Removal};
 pub use sending::{Order, Sending, Sent, Stage};
 
@@ -158,18 +158,18 @@ impl Server {
         &self,
         call: impl AsyncFn(&CloudClient, &BearerToken<'_>) -> Result<CloudResponse<T>, CloudError>,
     ) -> Result<T, Failure> {
-        let mut held = self.access.token();
+        let mut held = self.access.now();
         let mut renewed = false;
         loop {
-            let Some(token) = held else {
+            let Some(signed_in) = held else {
                 return Err(Failure::SignedOut);
             };
-            let bearer = BearerToken::new(&token.text).map_err(|_| Failure::SignedOut)?;
+            let bearer = BearerToken::new(&signed_in.token).map_err(|_| Failure::SignedOut)?;
             match call(&self.cloud, &bearer).await {
                 Ok(answer) => return Ok(answer.into_body()),
                 Err(error) if error.status() == Some(401) && !renewed => {
                     renewed = true;
-                    held = self.access.renewed(token.number).await;
+                    held = self.access.renewed(&signed_in).await;
                 }
                 Err(error) => return Err(Failure::of(&error)),
             }
@@ -301,15 +301,4 @@ where
 pub(crate) async fn let_draw() {
     #[cfg(target_arch = "wasm32")]
     pause(Duration::from_millis(20)).await;
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-async fn pause(time: Duration) {
-    tokio::time::sleep(time).await;
-}
-
-#[cfg(target_arch = "wasm32")]
-async fn pause(time: Duration) {
-    let milliseconds = u32::try_from(time.as_millis()).unwrap_or(u32::MAX);
-    gloo_timers::future::TimeoutFuture::new(milliseconds).await;
 }

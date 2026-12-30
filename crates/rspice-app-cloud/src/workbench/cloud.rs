@@ -3,19 +3,17 @@
 //!
 //! Its commands are answered and carried out in a [`Cx`] over the feature's
 //! own slot, the model, the session and the platform services' state, and
-//! the account service, live-session engine and publishing the feature runs,
+//! the account service, live session and publishing the feature runs,
 //! which the application holds beside its state and lends with the context.
 
 pub mod commands;
 
-use crate::services::cloud_account::{CloudAccountAvailability, LIVE_COLLABORATION_FEATURE};
+use crate::services::cloud_account::CloudAccountAvailability;
 use crate::workbench::account_organization::{self, AccountConsoleParts};
-use crate::workbench::app::dialogs::live_session::{
-    LiveSessionParts, open_live_session_dialog, render_live_session_dialog,
-};
+use crate::workbench::app::dialogs::live_session::{LiveSessionParts, render_live_session_dialog};
 use crate::workbench::app::dialogs::update_check::{open_update_check, render_update_check_dialog};
 use crate::workbench::app_state::Model;
-use crate::workbench::chrome::presence::{PresenceAction, PresenceReads, session_presence_cluster};
+use crate::workbench::chrome::presence::{PresenceAction, session_presence};
 use crate::workbench::framework::command_registry::{CommandAvailability, CommandSpec};
 use crate::workbench::framework::dialogs::DialogKey;
 use crate::workbench::framework::feature::{
@@ -44,25 +42,13 @@ impl Feature for CloudFeature {
 }
 
 impl CloudFeature {
-    /// Draw the live session's presence in the title bar, touch-sized while
-    /// `large_targets`, and carry out what the reader asked of it there.
+    /// Draw the live session's button in the title bar, touch-sized while
+    /// `large_targets`, and do what was chosen there.
     pub fn show_presence(cx: &mut Cx<'_, CloudFeature>, ui: &mut egui::Ui, large_targets: bool) {
-        let reads = PresenceReads {
-            account: &cx.own.account,
-            engine: &cx.own.live_session,
-            model: cx.model,
-            workspace: cx.wb.workspace,
-        };
-        for action in session_presence_cluster(ui, &reads, large_targets) {
-            match action {
-                PresenceAction::OpenDialog => {
-                    open_live_session_dialog(&mut cx.state.live_session, &mut cx.own.account);
-                }
-                PresenceAction::EndSession => cx.own.account.end_live_session(),
-                PresenceAction::LeaveSession => cx.own.account.leave_live_session(),
-                PresenceAction::RequestLease(doc) => cx.own.live_session.request_lease(&doc),
-                PresenceAction::ReleaseLease(doc) => cx.own.live_session.release_lease(&doc),
-            }
+        match session_presence(ui, &cx.own.live, large_targets) {
+            Some(PresenceAction::OpenWindow) => cx.state.live_session.show(),
+            Some(PresenceAction::Finish) => cx.own.live.finish(),
+            None => {}
         }
     }
 
@@ -164,7 +150,7 @@ fn live_session_parts<'a>(cx: &'a mut Cx<'_, CloudFeature>) -> LiveSessionParts<
     LiveSessionParts {
         dialog: &mut cx.state.live_session,
         account: &mut cx.own.account,
-        engine: &mut cx.own.live_session,
+        live: &mut cx.own.live,
         model: cx.model,
         platform: cx.platform,
         preflight: &mut cx.runs.preflight,
@@ -208,40 +194,18 @@ impl CommandSet for CloudCommand {
         }
     }
 
-    /// A live session needs a plan that includes live collaboration. The
-    /// other windows open for everyone, and say themselves what an account
-    /// or a plan is needed for.
+    /// Every window opens for everyone, and says itself what an account or a
+    /// plan is needed for.
     fn availability(self, reads: &Reads<'_, CloudFeature>) -> CommandAvailability {
-        let account = &reads.own.account;
+        let build = reads.own.account.availability();
         match self {
-            Self::Publish | Self::PublishedPages | Self::OpenFromWeb
-                if account.availability() == CloudAccountAvailability::UnconfiguredBuild =>
+            Self::LiveSession | Self::Publish | Self::PublishedPages | Self::OpenFromWeb
+                if build == CloudAccountAvailability::UnconfiguredBuild =>
             {
                 CommandAvailability::Disabled("this build has no cloud endpoints pinned")
             }
-            Self::LiveSession => match account.availability() {
-                CloudAccountAvailability::UnconfiguredBuild => {
-                    CommandAvailability::Disabled("this build has no cloud endpoints pinned")
-                }
-                CloudAccountAvailability::Native | CloudAccountAvailability::Browser
-                    if account
-                        .snapshot()
-                        .cloud_feature_enabled(LIVE_COLLABORATION_FEATURE) =>
-                {
-                    CommandAvailability::Available
-                }
-                CloudAccountAvailability::Native | CloudAccountAvailability::Browser
-                    if account.snapshot().signed_in() =>
-                {
-                    CommandAvailability::Disabled(
-                        "the signed-in plan does not include live collaboration",
-                    )
-                }
-                CloudAccountAvailability::Native | CloudAccountAvailability::Browser => {
-                    CommandAvailability::Disabled("sign in to RSpice Cloud from the Account window")
-                }
-            },
-            Self::Publish
+            Self::LiveSession
+            | Self::Publish
             | Self::PublishedPages
             | Self::OpenFromWeb
             | Self::AccountOrganization
@@ -251,9 +215,7 @@ impl CommandSet for CloudCommand {
 
     fn execute(self, cx: &mut Cx<'_, CloudFeature>) {
         match self {
-            Self::LiveSession => {
-                open_live_session_dialog(&mut cx.state.live_session, &mut cx.own.account);
-            }
+            Self::LiveSession => cx.state.live_session.show(),
             Self::Publish => publish::open(cx),
             Self::PublishedPages => publish::pages::open(cx),
             Self::OpenFromWeb => publish::open_from_web::open(cx),

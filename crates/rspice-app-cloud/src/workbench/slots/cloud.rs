@@ -1,8 +1,7 @@
 //! The cloud feature's dialogs: the update check, published pages and live
 //! sessions; and what the sessions it runs show other features.
 
-use crate::services::live_protocol::CursorLocus;
-use crate::workbench::framework::feature::{CloudSessionPort, LiveCursor};
+use crate::workbench::framework::feature::{CloudSessionPort, HostsResult, LiveCursor};
 use crate::workbench::live_session::CloudHandles;
 
 /// What the cloud feature keeps open between frames.
@@ -14,7 +13,7 @@ pub struct CloudState {
     /// The windows about published pages that are open.
     pub windows: crate::workbench::publish::PublishWindows,
 
-    /// Live-session lifecycle controls (start review, host roster, guest view).
+    /// The live session's window.
     pub live_session: crate::workbench::app::dialogs::live_session::LiveSessionDialogState,
 }
 
@@ -29,23 +28,18 @@ impl CloudSessionPort for CloudHandles {
             .filter(|name| !name.is_empty())
     }
 
-    /// A peer's cursor counts when it sits on `doc` at a finite point.
-    fn live_cursors(&self, doc: &str) -> Vec<LiveCursor> {
-        self.live_session
-            .peers()
-            .filter_map(|peer| match peer.cursor.as_ref() {
-                Some(CursorLocus::Canvas {
-                    doc: peer_doc,
-                    x,
-                    y,
-                }) if peer_doc == doc && x.is_finite() && y.is_finite() => Some(LiveCursor {
-                    principal: peer.identity.principal_id.as_u128(),
-                    name: self.live_session.display_name(&peer.identity),
-                    x: *x,
-                    y: *y,
-                }),
-                _ => None,
+    fn live_cursors(&self, view: &str) -> Vec<LiveCursor> {
+        (self.live.pointers(view).into_iter())
+            .map(|(app, name, x, y)| LiveCursor {
+                app: app.as_u128(),
+                name,
+                x,
+                y,
             })
             .collect()
+    }
+
+    fn hosts_results(&self) -> Vec<HostsResult> {
+        self.live.hosts_results()
     }
 }

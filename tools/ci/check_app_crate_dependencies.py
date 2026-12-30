@@ -125,10 +125,13 @@ ALLOWED: dict[str, set[str]] = {
     # The cloud feature: the persisted model, the platform services, the run
     # tier whose runs a live session reports, the workbench framework it
     # registers with, the publishing tier that makes a page, the page's
-    # format, and what a project keeps about its page.
+    # format, the design, project and format crates that a live session's
+    # documents are made with, and the run-set contract, which says how large
+    # a result is.
     "rspice-app-cloud": {
         "rspice-app-state", "rspice-app-services", "rspice-app-runs", "rspice-app-workbench",
-        "rspice-app-publish", "rspice-publication", "rspice-project",
+        "rspice-app-publish", "rspice-publication", "rspice-design", "rspice-project",
+        "rspice-formats", "rspice-simulation-contract",
     },
     # The models feature: the persisted model, the platform services, the run
     # tier whose controller prepares the netlists it inspects, the workbench
@@ -219,7 +222,7 @@ INCLUDE_DEV = {"rspice-worker", "rspice-ui-kit", "rspice-schematic-editor", "rsp
 # The network stack: the HTTP and WebSocket clients, the typed RSpice Cloud
 # client and the stream adapters its pumps drive. Of the application's crates,
 # only the cloud feature names it; the rest reach the network through it.
-NETWORK_PACKAGES = {"reqwest", "tokio-tungstenite", "rspice-cloud-client", "futures-util"}
+NETWORK_PACKAGES = {"reqwest", "tokio-tungstenite", "rspice-cloud-client", "rspice-cloud-live", "futures-util"}
 NETWORK_OWNER = "rspice-app-cloud"
 PACKAGE_LINE = re.compile(r"^([A-Za-z0-9_-]+) v\d")
 

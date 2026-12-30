@@ -312,7 +312,7 @@ mod tests {
     fn async_canonical_save_continuation_is_transaction_bound_for_all_destructive_actions() {
         for action in [
             ConfirmationAction::CloseProject(ProjectCloseDestination::EmptyWorkbench),
-            ConfirmationAction::CloseProject(ProjectCloseDestination::LiveMirror),
+            ConfirmationAction::CloseProject(ProjectCloseDestination::HostsProject),
             ConfirmationAction::ProjectOpen,
             ConfirmationAction::ProjectNew,
             ConfirmationAction::Exit,

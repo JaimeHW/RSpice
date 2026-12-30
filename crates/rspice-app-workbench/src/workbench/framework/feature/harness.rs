@@ -42,7 +42,7 @@ use rspice_app_services::workbench::workflows::export_workflow::{
 
 use super::{
     CanvasGesturePort, CloudSessionPort, CodePort, Cx, DesignPort, Feature, FeatureCommand,
-    FeatureRegistry, LiveCursor, LowerHandles, ModelsPort, Peers, Reads,
+    FeatureRegistry, HostsResult, LiveCursor, LowerHandles, ModelsPort, Peers, Reads,
 };
 use crate::workbench::framework::ports::{
     CapturedViewport, DisplayedDatasetView, ResultsPeer, ResultsPort, RunEventPort,
@@ -99,13 +99,17 @@ impl CanvasGesturePort for NullPorts {
     fn let_go_of_canvas_gesture(&mut self, _model: &mut Model) {}
 }
 
-/// Signed out, with no live session: no name, and no peer points anywhere.
+/// Signed out, with no live session: no name, no pointers and no results.
 impl CloudSessionPort for NullPorts {
     fn account_holder(&self) -> Option<String> {
         None
     }
 
     fn live_cursors(&self, _doc: &str) -> Vec<LiveCursor> {
+        Vec::new()
+    }
+
+    fn hosts_results(&self) -> Vec<HostsResult> {
         Vec::new()
     }
 }

@@ -197,16 +197,43 @@ pub trait CloudSessionPort {
     /// Whom the account button names: the signed-in account's display name
     /// or email; `None` when signed out.
     fn account_holder(&self) -> Option<String>;
-    /// Where the live session's peers point on the canvas of `doc`, the
-    /// document a cursor names.
-    fn live_cursors(&self, doc: &str) -> Vec<LiveCursor>;
+    /// Where the others in the live session point on the drawing of the cell
+    /// view with the key `view`.
+    fn live_cursors(&self, view: &str) -> Vec<LiveCursor>;
+    /// The results of the live session's host that are not here yet.
+    fn hosts_results(&self) -> Vec<HostsResult>;
+}
+
+/// A result of the live session's host that is not here yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostsResult {
+    /// The document of the session that holds it.
+    pub document: String,
+    pub title: String,
+    pub size: u64,
+    /// Bytes received and bytes in all, once it is on its way.
+    pub arrives: Option<(u64, u64)>,
+}
+
+impl HostsResult {
+    /// What the reader is told about it.
+    pub fn says(&self) -> String {
+        let size = rspice_simulation_contract::run_set::format_bytes(self.size);
+        match self.arrives {
+            Some((here, all)) => {
+                let percent = here as f64 * 100.0 / all.max(1) as f64;
+                format!("{}: {percent:.0} % of {size}", self.title)
+            }
+            None => format!("{} is {size}.", self.title),
+        }
+    }
 }
 
 /// Where a live-session peer points on a canvas, and the name it goes by.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LiveCursor {
-    /// The peer's principal, which picks the colour its cursor wears.
-    pub principal: u128,
+    /// The window it is the pointer of, which picks the colour it wears.
+    pub app: u128,
     pub name: String,
     /// The point, in the sheet's coordinates.
     pub x: f32,

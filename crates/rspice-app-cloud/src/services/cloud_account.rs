@@ -11,28 +11,29 @@
 //! - a build without release-pinned cloud endpoints reports
 //!   [`CloudAccountAvailability::UnconfiguredBuild`] and exposes no actions;
 //! - configured browser builds use authorization-code + PKCE, memory-only
-//!   tokens, bounded Fetch, and the authenticated v2 WebSocket relay.
+//!   tokens and bounded Fetch.
+//!
+//! Published pages are asked about in [`super::publishing`], and live sessions
+//! held in [`super::live_sessions`], with the access token that this service
+//! keeps current in [`super::access`].
 
 #[cfg(target_arch = "wasm32")]
 mod browser_executor;
-#[cfg(target_arch = "wasm32")]
-mod browser_live_relay;
 pub(crate) mod config;
 mod contract_mapping;
 #[cfg(not(target_arch = "wasm32"))]
 mod executor;
-#[cfg(not(target_arch = "wasm32"))]
-mod live_relay;
 #[cfg(not(target_arch = "wasm32"))]
 mod native_login;
 mod oidc;
 #[cfg(not(target_arch = "wasm32"))]
 mod store;
 
-use crate::services::live_protocol::{
-    LIVE_RELAY_AUTHENTICATED_SENDER_BYTES, LiveFrame, MAX_LIVE_FRAME_BYTES,
-};
-use crate::services::publishing::{Access, Server};
+use rspice_cloud_client::{ClientConfig, CloudClient};
+
+use crate::services::access::Access;
+use crate::services::live_sessions::Connector;
+use crate::services::publishing::Server;
 
 /// Entitlement feature key the service requires before accepting a
 /// publication. Must match the API's `require_cloud_publishing_entitlement`.
@@ -109,69 +110,12 @@ pub struct PrincipalSummary {
     pub display_name: Option<String>,
 }
 
-/// One roster row of the live session, rendered fields only.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct LiveParticipantSummary {
-    pub principal_id: String,
-    pub display_name: String,
-    /// Whether this row is the session host (a fixed editor).
-    pub is_host: bool,
-    /// Whether this row is the signed-in principal.
-    pub is_self: bool,
-    /// Whether the participant may edit and trigger runs.
-    pub editor: bool,
-    /// Whether the participant still waits for the host's approval.
-    pub pending: bool,
-    pub joined_at: String,
-}
-
-/// Host-controlled session policy, as the dialog renders and applies it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct LiveSessionPolicySummary {
-    /// Guests joining by code become editors (`true`) or viewers (`false`).
-    pub guests_edit: bool,
-    /// Whether each join waits for the host's approval.
-    pub approve_joins: bool,
-    /// Whether participants may fork the session's work.
-    pub allow_save_copy: bool,
-}
-
-/// The live session as the UI renders it. Carries no connect credential.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct LiveSessionSummary {
-    pub session_id: String,
-    /// The human-relayable join code, held only while hosting: the server
-    /// returns it exactly once per creation or rotation and stores only a
-    /// digest.
-    pub join_code: Option<String>,
-    /// Whether this install hosts the session.
-    pub hosting: bool,
-    /// Whether the signed-in participant may edit and trigger runs.
-    pub editor: bool,
-    pub policy: LiveSessionPolicySummary,
-    pub participants: Vec<LiveParticipantSummary>,
-    pub started_at: String,
-    /// Whether the relay socket is attached and streaming right now. False
-    /// while connecting, reconnecting, or awaiting approval.
-    pub relay_connected: bool,
-    /// The most recent host action that failed, presentation-safe; cleared
-    /// by the next successful action or roster refresh.
-    pub notice: Option<String>,
-}
-
-/// Largest message the relay delivers: one frame plus its sender stamp.
-pub(crate) const MAX_LIVE_RELAY_WIRE_BYTES: usize =
-    MAX_LIVE_FRAME_BYTES + LIVE_RELAY_AUTHENTICATED_SENDER_BYTES;
-/// Finite queues bound retained document data when either the browser socket
-/// or UI frame loop stalls. One 64 MiB document batch needs 128 chunks.
-pub(crate) const LIVE_RELAY_OUTBOUND_QUEUE_CAPACITY: usize = 144;
-pub(crate) const LIVE_RELAY_INBOUND_QUEUE_CAPACITY: usize = 144;
-
 /// Per-client full-jitter exponential retry delay. It is deterministic
 /// for one installation/run identity and attempt, but distinct client UUIDs
 /// spread a replica or bus recovery over the whole backoff window without
 /// relying on another runtime entropy source. Server-side admission remains
 /// the final protection against an unhealthy or malicious client.
+#[cfg(any(target_arch = "wasm32", test))]
 fn client_retry_delay(attempt: u32, client_instance_id: uuid::Uuid) -> std::time::Duration {
     const BASE_MILLISECONDS: u64 = 1_000;
     const MAX_MILLISECONDS: u64 = 30_000;
@@ -195,35 +139,22 @@ fn client_retry_delay(attempt: u32, client_instance_id: uuid::Uuid) -> std::time
     std::time::Duration::from_millis(milliseconds)
 }
 
-/// Duplex port to one relay connection, delivered when the socket attaches.
-/// A reconnection delivers a fresh port that supersedes any earlier one;
-/// sends into a superseded port are silently dropped with its dead socket.
-pub(crate) struct LiveRelayPort {
-    /// This install's stable per-run connection identity, echoed by the
-    /// session tickets; payload protocols stamp it on outbound messages.
-    pub client_instance_id: uuid::Uuid,
-    /// Frames to broadcast to the other participants.
-    pub outbound: tokio::sync::mpsc::Sender<LiveFrame>,
-    /// Frames the other participants broadcast, in arrival order.
-    pub inbound: std::sync::mpsc::Receiver<LiveFrame>,
-}
-
-/// Lifecycle of the live session, dialog- and chrome-rendered.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum LiveSessionState {
-    /// Going live: the creation is in flight.
-    Starting,
-    /// This install hosts the session.
-    Hosting(LiveSessionSummary),
-    /// A join by code is in flight.
-    Joining,
-    /// Joined, pending the host's approval; the roster poll watches for it.
-    AwaitingApproval(LiveSessionSummary),
-    /// Joined and admitted as a guest.
-    Participating(LiveSessionSummary),
-    /// The session could not be started or joined, or it ended from the
-    /// server side; presentation-safe.
-    Failed { message: String },
+/// The typed client's settings for the endpoints this build carries.
+pub(super) fn client_config(
+    configuration: &config::CloudAccountConfig,
+) -> Result<ClientConfig, String> {
+    let build = if configuration.development {
+        ClientConfig::loopback_development(
+            &configuration.api_origin,
+            &configuration.object_storage_origin,
+        )
+    } else {
+        ClientConfig::production(
+            &configuration.api_origin,
+            &configuration.object_storage_origin,
+        )
+    };
+    build.map_err(|_| "The cloud endpoints this build carries are invalid.".to_owned())
 }
 
 /// Everything the UI may render about the cloud session. Carries no secrets.
@@ -233,8 +164,6 @@ pub struct CloudSessionSnapshot {
     pub principal: Option<PrincipalSummary>,
     /// The paid cloud features the account holds, by name.
     pub features: Vec<String>,
-    /// The live session this install hosts or participates in, if any.
-    pub live_session: Option<LiveSessionState>,
     /// RFC 3339 stamp of the last successful server contact this run.
     pub verified_at: Option<String>,
     /// Sign-in URL while [`CloudSessionPhase::WaitingForBrowser`], so the
@@ -248,7 +177,6 @@ impl Default for CloudSessionSnapshot {
             phase: CloudSessionPhase::SignedOut { last_error: None },
             principal: None,
             features: Vec::new(),
-            live_session: None,
             verified_at: None,
             authorization_url: None,
         }
@@ -283,60 +211,12 @@ pub(crate) enum CloudAccountCommand {
     Refresh,
     /// Read the account again: its plan may have changed.
     ReadAccount,
-    /// Go live: create a session under the dialog-confirmed policy.
-    StartLiveSession {
-        policy: LiveSessionPolicySummary,
-        /// Cloud circuit binding for provenance, when the project has one.
-        circuit_id: Option<String>,
-    },
-    /// Rotate the join code. The old code dies for anyone who has not yet
-    /// joined; current participants stay in the roster.
-    RegenerateLiveSessionCode,
-    /// Join a session by its human-relayable code.
-    JoinLiveSession { code: String },
-    /// Re-read the roster and admission state now.
-    RefreshLiveSession,
-    /// Apply a revised session policy (host only).
-    ApplyLiveSessionPolicy { policy: LiveSessionPolicySummary },
-    /// Admit a pending participant (host only).
-    ApproveLiveSessionParticipant { principal_id: String },
-    /// Make one participant an editor or a viewer (host only).
-    SetLiveSessionParticipantEditor { principal_id: String, editor: bool },
-    /// Remove one participant; the code never readmits them (host only).
-    RemoveLiveSessionParticipant { principal_id: String },
-    /// End the hosted session for everyone, instantly.
-    EndLiveSession,
-    /// Leave a joined session locally. Guests hold no end authority and the
-    /// roster keeps their row; presence leaves with the relay connection.
-    LeaveLiveSession,
     /// Authorization code + state delivered by the loopback listener.
     #[cfg(not(target_arch = "wasm32"))]
     CompleteSignIn { code: String, state: String },
     /// The loopback listener failed or timed out.
     #[cfg(not(target_arch = "wasm32"))]
     SignInFailed { reason: String },
-    /// The relay socket attached (sent by the socket thread, never the UI).
-    LiveRelayAttached { generation: u64 },
-    /// The relay socket ended (sent by the socket thread, never the UI).
-    LiveRelayClosed {
-        generation: u64,
-        closure: LiveRelayClosure,
-    },
-}
-
-/// Why a relay socket ended, as the socket thread reports it.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum LiveRelayClosure {
-    /// The executor asked the socket to stop; no state change follows.
-    Local,
-    /// The server declared the session over, with the presentation-safe
-    /// reading of its close reason.
-    SessionOver { message: String },
-    /// The server refused a frame or broke the handshake contract — a
-    /// defect, so reconnecting would loop. Fail visible instead.
-    Rejected,
-    /// The connection dropped (network, relay restart); reconnectable.
-    Interrupted,
 }
 
 /// Events the executor posts back to the UI thread.
@@ -421,50 +301,6 @@ impl CloudAccountEventReceiver {
     }
 }
 
-struct LiveRelayPortSlot {
-    value: Option<LiveRelayPort>,
-}
-
-#[derive(Clone)]
-pub(super) struct LiveRelayPortSender {
-    slot: std::sync::Arc<std::sync::Mutex<LiveRelayPortSlot>>,
-}
-
-pub(super) struct LiveRelayPortReceiver {
-    slot: std::sync::Arc<std::sync::Mutex<LiveRelayPortSlot>>,
-}
-
-pub(super) fn live_relay_port_mailbox() -> (LiveRelayPortSender, LiveRelayPortReceiver) {
-    let slot = std::sync::Arc::new(std::sync::Mutex::new(LiveRelayPortSlot { value: None }));
-    (
-        LiveRelayPortSender {
-            slot: std::sync::Arc::clone(&slot),
-        },
-        LiveRelayPortReceiver { slot },
-    )
-}
-
-impl LiveRelayPortSender {
-    pub(super) fn send(&self, port: LiveRelayPort) -> Result<(), ()> {
-        self.slot
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .value = Some(port);
-        Ok(())
-    }
-}
-
-impl LiveRelayPortReceiver {
-    fn try_recv(&self) -> Result<LiveRelayPort, std::sync::mpsc::TryRecvError> {
-        self.slot
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .value
-            .take()
-            .ok_or(std::sync::mpsc::TryRecvError::Empty)
-    }
-}
-
 const MAX_PENDING_CLOUD_COMMANDS: usize = 8;
 
 /// The application-facing service. Owns the executor and the latest snapshot.
@@ -472,8 +308,6 @@ pub struct CloudAccountService {
     availability: CloudAccountAvailability,
     snapshot: CloudSessionSnapshot,
     pending_browser_url: Option<String>,
-    /// The newest relay port awaiting pickup by the workbench.
-    pending_live_relay: Option<LiveRelayPort>,
     /// A presentation-safe local service error awaiting the application
     /// message center. It never replaces a still-valid authenticated snapshot.
     pending_local_error: Option<String>,
@@ -485,9 +319,10 @@ pub struct CloudAccountService {
     #[cfg(not(target_arch = "wasm32"))]
     commands: Option<std::sync::mpsc::SyncSender<CloudAccountCommand>>,
     events: Option<CloudAccountEventReceiver>,
-    relay_ports: Option<LiveRelayPortReceiver>,
     /// Where published pages are kept, asked in the name of this account.
     pages: Option<Server>,
+    /// What it takes to open a live session with this account.
+    live: Option<Connector>,
 }
 
 impl CloudAccountService {
@@ -501,12 +336,12 @@ impl CloudAccountService {
             return Self::without_endpoints();
         };
         let access = Access::default();
-        let pages = executor::build_client_config(&configuration)
+        let pages = client_config(&configuration)
             .ok()
-            .and_then(|client| rspice_cloud_client::CloudClient::new(client).ok())
+            .and_then(|client| CloudClient::new(client).ok())
             .map(|cloud| Server::new(cloud, access.clone(), &configuration, repaint.clone()));
-        let (commands, events, relay_ports) =
-            executor::spawn(configuration, access.clone(), repaint);
+        let live = Connector::new(configuration.clone(), access.clone(), repaint.clone());
+        let (commands, events) = executor::spawn(configuration, access.clone(), repaint);
         let refresh = commands.clone();
         access.renew_with(move || {
             let _ = refresh.try_send(CloudAccountCommand::Refresh);
@@ -519,8 +354,8 @@ impl CloudAccountService {
             },
             commands: Some(commands),
             events: Some(events),
-            relay_ports: Some(relay_ports),
             pages,
+            live: Some(live),
             ..Self::without_endpoints()
         }
     }
@@ -530,20 +365,24 @@ impl CloudAccountService {
             availability: CloudAccountAvailability::UnconfiguredBuild,
             snapshot: CloudSessionSnapshot::default(),
             pending_browser_url: None,
-            pending_live_relay: None,
             pending_local_error: None,
             pending_storage_failure: None,
             pending_commands: std::collections::VecDeque::new(),
             commands: None,
             events: None,
-            relay_ports: None,
             pages: None,
+            live: None,
         }
     }
 
     /// The server's published pages. `None` in a build without endpoints.
     pub(crate) fn pages(&self) -> Option<&Server> {
         self.pages.as_ref()
+    }
+
+    /// What it takes to open a live session with this account.
+    pub(crate) const fn live_connector(&self) -> Option<&Connector> {
+        self.live.as_ref()
     }
 
     /// A service that never operates a session, so test instances start no
@@ -592,14 +431,6 @@ impl CloudAccountService {
     pub(crate) fn poll(&mut self) -> bool {
         let mut changed = false;
         self.flush_pending_commands();
-        if let Some(ports) = self.relay_ports.as_ref() {
-            // Newest wins: a reconnection's port supersedes its predecessor
-            // before the workbench ever saw it.
-            while let Ok(port) = ports.try_recv() {
-                self.pending_live_relay = Some(port);
-                changed = true;
-            }
-        }
         let Some(events) = self.events.as_ref() else {
             return changed;
         };
@@ -664,74 +495,11 @@ impl CloudAccountService {
         self.send(CloudAccountCommand::ReadAccount);
     }
 
-    /// Go live: create a hosted session under the dialog-confirmed policy.
-    pub(crate) fn start_live_session(
-        &mut self,
-        policy: LiveSessionPolicySummary,
-        circuit_id: Option<String>,
-    ) {
-        self.send(CloudAccountCommand::StartLiveSession { policy, circuit_id });
-    }
-
-    /// Rotate the join code; current participants stay connected.
-    pub(crate) fn regenerate_live_session_code(&mut self) {
-        self.send(CloudAccountCommand::RegenerateLiveSessionCode);
-    }
-
-    pub(crate) fn join_live_session(&mut self, code: String) {
-        self.send(CloudAccountCommand::JoinLiveSession { code });
-    }
-
-    /// Re-read the roster; also the user's way back from a blocked relay.
-    pub(crate) fn refresh_live_session(&mut self) {
-        self.send(CloudAccountCommand::RefreshLiveSession);
-    }
-
-    pub(crate) fn apply_live_session_policy(&mut self, policy: LiveSessionPolicySummary) {
-        self.send(CloudAccountCommand::ApplyLiveSessionPolicy { policy });
-    }
-
-    pub(crate) fn approve_live_session_participant(&mut self, principal_id: String) {
-        self.send(CloudAccountCommand::ApproveLiveSessionParticipant { principal_id });
-    }
-
-    pub(crate) fn set_live_session_participant_editor(
-        &mut self,
-        principal_id: String,
-        editor: bool,
-    ) {
-        self.send(CloudAccountCommand::SetLiveSessionParticipantEditor {
-            principal_id,
-            editor,
-        });
-    }
-
-    pub(crate) fn remove_live_session_participant(&mut self, principal_id: String) {
-        self.send(CloudAccountCommand::RemoveLiveSessionParticipant { principal_id });
-    }
-
-    /// End the hosted session for everyone, instantly.
-    pub(crate) fn end_live_session(&mut self) {
-        self.send(CloudAccountCommand::EndLiveSession);
-    }
-
-    /// Leave a joined session locally; the roster row remains until it ends.
-    pub(crate) fn leave_live_session(&mut self) {
-        self.send(CloudAccountCommand::LeaveLiveSession);
-    }
-
-    /// The duplex port of a just-attached relay connection, at most once per
-    /// connection. The workbench pumps live frames through it and replaces
-    /// any port it already holds: a fresh port means the old socket is dead.
-    pub(crate) fn take_live_relay_port(&mut self) -> Option<LiveRelayPort> {
-        self.pending_live_relay.take()
-    }
-
     fn send(&mut self, command: CloudAccountCommand) {
         // Once one action is deferred, every later action must join the same
         // FIFO. Sending a newer action straight to newly available executor
-        // capacity would let it overtake an earlier start/end, admission, or
-        // policy mutation before the next UI poll flushes the backlog.
+        // capacity would let it overtake an earlier one before the next UI
+        // poll flushes the backlog.
         if !self.pending_commands.is_empty() {
             self.defer_command(command);
             return;
@@ -755,7 +523,7 @@ impl CloudAccountService {
                     };
                     self.commands = None;
                     self.events = None;
-                    self.relay_ports = None;
+                    self.live = None;
                     self.pending_commands.clear();
                 }
             }
@@ -779,7 +547,7 @@ impl CloudAccountService {
                     };
                     self.commands = None;
                     self.events = None;
-                    self.relay_ports = None;
+                    self.live = None;
                     self.pending_commands.clear();
                 }
             }
@@ -823,7 +591,7 @@ impl CloudAccountService {
                     };
                     self.commands = None;
                     self.events = None;
-                    self.relay_ports = None;
+                    self.live = None;
                     return;
                 }
             }
@@ -856,7 +624,7 @@ impl CloudAccountService {
                     };
                     self.commands = None;
                     self.events = None;
-                    self.relay_ports = None;
+                    self.live = None;
                     return;
                 }
             }
@@ -925,27 +693,6 @@ mod tests {
             event_receiver.try_recv(),
             Err(std::sync::mpsc::TryRecvError::Empty)
         );
-
-        let (ports, port_receiver) = live_relay_port_mailbox();
-        for client_instance_id in [uuid::Uuid::from_u128(1), uuid::Uuid::from_u128(2)] {
-            let (outbound, _outbound_receiver) = tokio::sync::mpsc::channel(1);
-            let (_inbound_sender, inbound) = std::sync::mpsc::channel();
-            ports
-                .send(LiveRelayPort {
-                    client_instance_id,
-                    outbound,
-                    inbound,
-                })
-                .expect("mailbox remains available");
-        }
-        assert_eq!(
-            port_receiver
-                .try_recv()
-                .expect("latest relay port")
-                .client_instance_id,
-            uuid::Uuid::from_u128(2)
-        );
-        assert!(port_receiver.try_recv().is_err());
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -1043,29 +790,6 @@ mod tests {
             client_retry_delay(4, second),
             "different clients should not synchronize their fourth reconnect"
         );
-    }
-
-    /// The UI-facing class enum must stay byte-for-byte the relay contract's.
-    #[cfg(not(target_arch = "wasm32"))]
-    #[test]
-    fn live_frame_classes_match_the_relay_contract() {
-        use crate::services::live_protocol::LiveFrameClass;
-        use rspice_cloud_client::contract::LiveSessionFrameClass;
-        for (ours, contract) in [
-            (LiveFrameClass::Presence, LiveSessionFrameClass::Presence),
-            (LiveFrameClass::Cursor, LiveSessionFrameClass::Cursor),
-            (LiveFrameClass::Document, LiveSessionFrameClass::Document),
-            (
-                LiveFrameClass::RunRequest,
-                LiveSessionFrameClass::RunRequest,
-            ),
-            (LiveFrameClass::RunStatus, LiveSessionFrameClass::RunStatus),
-        ] {
-            assert_eq!(ours.as_byte(), contract as u8);
-            assert_eq!(LiveFrameClass::from_byte(contract as u8), Some(ours));
-        }
-        assert_eq!(LiveSessionFrameClass::from_byte(5), None);
-        assert_eq!(LiveFrameClass::from_byte(5), None);
     }
 
     #[test]

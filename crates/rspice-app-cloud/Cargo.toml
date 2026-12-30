@@ -21,14 +21,19 @@ rspice-app-services.workspace = true
 rspice-app-runs.workspace = true
 rspice-app-workbench.workspace = true
 rspice-app-publish.workspace = true
+rspice-cloud-live.workspace = true
+rspice-design.workspace = true
+rspice-formats.workspace = true
 rspice-project.workspace = true
 rspice-publication.workspace = true
+rspice-simulation-contract.workspace = true
 egui = { version = "0.36.2", default-features = false }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json.workspace = true
 semver.workspace = true
 sha2 = "0.10"
 base64 = "0.23"
+flate2.workspace = true
 log = "0.4"
 uuid = { version = "1", features = ["v4", "v5", "v7", "serde"] }
 dirs = "7.0"
@@ -40,14 +45,16 @@ rspice-app-workbench = { workspace = true, features = ["test-support"] }
 rspice-schematic-editor.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-tokio = { version = "1", features = ["sync", "macros", "time", "rt-multi-thread"] }
-# Live-session relay socket. rustls + webpki roots keep the
-# banned native-tls/openssl stacks out and share reqwest's TLS provider;
-# futures-util supplies the Stream/Sink adapters the socket pump drives.
+tokio = { version = "1", features = ["sync", "macros", "time", "rt-multi-thread", "net"] }
+# The connection of a live session. It trusts what the system trusts and goes
+# through the system's proxy, with the verifier, the TLS stack, the matcher and
+# the tunnels that reqwest itself uses; futures-util supplies the Stream/Sink
+# adapters that drive the socket.
 futures-util = { version = "0.3", default-features = false, features = ["std", "sink", "async-await"] }
 tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-webpki-roots"] }
-# The relay's way through the system's proxy: the matcher and the tunnel that
-# reqwest itself uses.
+rustls = { version = "0.23", default-features = false }
+rustls-platform-verifier = "0.6"
+hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "tls12", "aws-lc-rs"] }
 hyper-util = { version = "0.1.20", default-features = false, features = ["client-legacy", "client-proxy", "client-proxy-system", "http1", "tokio"] }
 tower = { version = "0.5.3", default-features = false, features = ["util"] }
 
@@ -78,14 +85,14 @@ uuid = { version = "1", features = ["v4", "v5", "v7", "js", "serde"] }
 wasm-bindgen-futures = "0.4"
 # The Request/Response/AbortController/ReadableStream group backs the browser
 # identity Fetch in `services::cloud_account::oidc`, WebSocket/CloseEvent the
-# live-session relay, Crypto the PKCE verifier's entropy, Storage the browser
+# live session, Crypto the PKCE verifier's entropy, Storage the browser
 # session's tab-scoped store, and the frame and the service worker the preview
 # of a page.
 web-sys = { version = "0.3", features = ["Window", "Location", "History", "Document", "Element", "Event", "EventTarget", "MessageEvent", "MessagePort", "HtmlElement", "HtmlIFrameElement", "Navigator", "RegistrationOptions", "ServiceWorker", "ServiceWorkerContainer", "ServiceWorkerRegistration", "Storage", "Url", "console", "AbortController", "AbortSignal", "BinaryType", "CloseEvent", "Crypto", "Headers", "ReadableStream", "ReferrerPolicy", "Request", "RequestCache", "RequestCredentials", "RequestInit", "RequestMode", "RequestRedirect", "Response", "WebSocket"] }
 js-sys = "0.3"
 
 # Cloud account boundary, browser half. The typed client, `url` for callback
-# and relay routes, RFC 3339 stamps for session freshness, and the three
+# routes, RFC 3339 stamps for session freshness, and the three
 # browser-only primitives the Fetch and socket pumps drive: timeouts, the
 # `select!`/`StreamExt` adapters, and the response-body stream.
 #
