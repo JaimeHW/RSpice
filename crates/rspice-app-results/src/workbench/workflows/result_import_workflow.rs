@@ -33,8 +33,8 @@ use rspice_ui_kit::tokens;
 use rspice_ui_kit::widgets::table::{Cell, Column, DataTable, LineHeights, fitted_standard_width};
 use rspice_ui_kit::widgets::{
     Button, CheckState, DIALOG_BODY_INSET, Dialog, DialogChoice, DialogHintTone, DialogSize,
-    DialogTransactionTone, PAGE_BAR_GAP, Problem, dialog_band, mono_input_with_unit,
-    pane_header_height, pane_header_inset, problem_line, search_field, select, select_width,
+    DialogTransactionTone, PAGE_BAR_GAP, dialog_band, mono_input_with_unit, pane_header_height,
+    pane_header_inset, search_field, select, select_width,
 };
 use std::sync::Arc;
 #[cfg(not(target_arch = "wasm32"))]
@@ -1515,16 +1515,14 @@ fn result_import_file(ui: &mut egui::Ui, name: &str, holds: &str, room: f32) {
     );
 }
 
-/// What the reader should know of how the source was read, each behind the
-/// kit's warning mark, and, when a stepped rawfile's runs are numbered for
-/// want of a log, the button that asks for it. True when it was pressed.
+/// What the reader should know of how the source was read, a sentence each,
+/// and, when a stepped rawfile's runs are numbered for want of a log, the
+/// button that asks for it. True when it was pressed.
 fn result_import_notes(ui: &mut egui::Ui, draft: &ResultImportDialogState) -> bool {
     let notes = result_import_draft_notes(draft);
-    if !notes.is_empty() {
-        ui.add_space(4.0);
-    }
     for note in &notes {
-        problem_line(ui, Problem::Warning, note);
+        let note = result_import_caption(ui, note);
+        ui.add(egui::Label::new(note).wrap());
     }
     let unnamed = unnamed_result_import_runs(draft) > 0;
     if unnamed {
@@ -1751,7 +1749,7 @@ fn result_import_signals(ui: &mut egui::Ui, draft: &mut ResultImportDialogState)
         .iter()
         .any(|waveform| result_import_signal_unit(waveform).is_some());
     let mut columns = vec![
-        Column::name("Signal", 120.0)
+        Column::reading("Signal", 120.0)
             .checks(held)
             .end_number(count)
             .unsortable(),
