@@ -3931,6 +3931,10 @@ VS2 out2 0 0
     assert_close("12 V part", currents[1], 1.5, 0.05);
 }
 
+/// What a named adjustable regulator gives beyond the part's own settings.
+const NAMED_REGULATOR: &str = "GLL=6m VLL=0.67 VBON=0.98 KMIN=50m KF=0.517 VB=85.9m VFE=0.2115 \
+     FFE=15.67Meg TFE=274n VBACK=0.65 RADJ=50";
+
 /// A limit that falls with the voltage from IN to OUT gives a load drawn as a
 /// current source a second solution, with the output pulled far below ground.
 /// Newton approaches the regulated one by a factor of e an iteration, and
@@ -3940,6 +3944,8 @@ fn a_regulator_in_dropout_starts_at_its_output_with_a_current_source_load() {
     for (settings, output, input, load) in [
         ("GLL=6m VLL=0.67 VBON=0.98 KMIN=50m", 30.0, 32.0, 1.3),
         ("KF=0.5 VB=86m", 24.0, 26.1, 1.5),
+        (NAMED_REGULATOR, 24.0, 26.1, 1.5),
+        (NAMED_REGULATOR, 5.0, 7.1, 1.5),
     ] {
         let lower = (output - 1.25) / (1.25 / 240.0 + 50e-6);
         let deck = format!(
@@ -3958,6 +3964,63 @@ IL o 0 {load}
             (output - 0.5..output).contains(&solved),
             "{output} V part: {solved} V"
         );
+    }
+}
+
+/// While IN is too low OUT falls and the drive is brought back to just short of
+/// where the pass transistor starts. Brought back further it would lift the
+/// output of a small capacitor by a volt when IN returns.
+#[test]
+fn a_regulator_comes_back_from_a_short_dip_of_its_input_at_its_voltage() {
+    let deck = format!(
+        "* adjustable regulator, 5 V, 5 mA, a dip of 20 us
+VI i 0 PWL(0 15 0.2m 15 0.201m 3 0.221m 3 0.222m 15)
+X1 i a o RSPICE_FN_LINREG TYPE=1 IOUT=1.5 VDO=2.25 VDOL=1.52 ILIM=2.35 VHALF=23.4
++ {NAMED_REGULATOR}
+RA o a 240
+RB a 0 712
+RL o 0 1k
+RC o c 10m
+CO c 0 0.1u
+.end
+"
+    );
+    let tran = transient(&deck, 0.5e-3, 0.1e-6);
+    let output = waveform(&tran, "o");
+    let before = value_at(&tran.time, output, 0.19e-3);
+    let (lowest, highest) = (tran.time.iter().zip(output))
+        .filter(|(time, _)| **time > 0.2e-3)
+        .fold((f64::MAX, f64::MIN), |(low, high), (_, volts)| {
+            (low.min(*volts), high.max(*volts))
+        });
+    assert!(lowest < before - 1.0, "the dip reaches OUT: {lowest} V");
+    assert!(highest < before + 0.05, "{highest} V after {before} V");
+}
+
+/// With IN at ground a voltage on OUT drives the junction back to IN, and with
+/// OUT shorted one on ADJ drives the path from ADJ to OUT.
+#[test]
+fn a_regulator_carries_current_back_from_its_output_and_from_adj_to_it() {
+    let deck = |settings: &str| {
+        format!(
+            "* currents that flow the other way
+VI1 i1 0 0
+X1 i1 0 o1 RSPICE_FN_LINREG TYPE=1 IOUT=1.5 {settings}
+VO o1 0 0.83
+VI2 i2 0 0
+X2 i2 a2 0 RSPICE_FN_LINREG TYPE=1 IOUT=1.5 {settings}
+VA a2 0 5
+.end
+"
+        )
+    };
+    let [back, adj] = op_currents(&deck(NAMED_REGULATOR), &["VO", "VA"])[..] else {
+        panic!("two currents");
+    };
+    assert_close("OUT to IN", back, -20.0 * 1.5 * 0.18 * 0.18, 0.02);
+    assert_close("ADJ to OUT", adj, -(5.0 - 0.65) / 50.0, 1e-3);
+    for current in op_currents(&deck(""), &["VO", "VA"]) {
+        assert!(current.abs() < 5e-3, "off by default: {current} A");
     }
 }
 
