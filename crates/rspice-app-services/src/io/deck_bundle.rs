@@ -11,6 +11,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
+use rspice_design::netlist_document::{deck_includes, parse_include_directives};
+
 #[derive(Debug)]
 struct BundleEntry {
     name: String,
@@ -112,28 +114,19 @@ pub fn bundled_includes<'a>(
         .iter()
         .map(|include| include.path)
         .collect::<HashSet<_>>();
-    // The deck's own directives, by line, read in one pass.
-    let deck_lines = includes
-        .iter()
-        .filter(|include| !included.contains(include.owner))
-        .map(|include| include.line)
-        .collect::<HashSet<_>>();
-    let deck_locators = deck
-        .lines()
-        .enumerate()
-        .filter(|(index, _)| deck_lines.contains(&(index + 1)))
-        .filter_map(|(index, line)| {
-            dependency_locator_span(line).map(|span| (index + 1, &line[span]))
-        })
-        .collect::<HashMap<_, _>>();
+    // What the deck's own directives name, by line.
+    let deck_locators = named_by_line(Path::new(deck_path), deck, true);
     let beside_paths = beside
         .iter()
         .map(|file| file.path.as_str())
         .collect::<HashSet<_>>();
+    // The names in use, in one letter case: Windows and macOS unpack two
+    // names that differ only in case as one file.
     let mut taken = beside
         .iter()
-        .map(|file| file.path.clone())
-        .chain([deck_path, "manifest.json", BUNDLE_SOURCE_MAP].map(str::to_owned))
+        .map(|file| file.path.as_str())
+        .chain([deck_path, "manifest.json", BUNDLE_SOURCE_MAP])
+        .map(str::to_lowercase)
         .collect::<HashSet<_>>();
     // Each file the bundle carries once, at the path it has there: the
     // deck's own includes first, then what each carried file includes. One
@@ -149,7 +142,7 @@ pub fn bundled_includes<'a>(
                 || (from_deck
                     && deck_locators
                         .get(&include.line)
-                        .is_some_and(|locator| beside_paths.contains(locator)))
+                        .is_some_and(|locator| beside_paths.contains(locator.as_str())))
             {
                 return false;
             }
@@ -159,9 +152,9 @@ pub fn bundled_includes<'a>(
             let archived = deck_folder
                 .and_then(|folder| include.path.strip_prefix(folder).ok())
                 .and_then(portable_relative)
-                .filter(|relative| !taken.contains(relative))
+                .filter(|relative| !taken.contains(&relative.to_lowercase()))
                 .unwrap_or_else(|| unique_member(deck_path, include.path, &taken));
-            taken.insert(archived.clone());
+            taken.insert(archived.to_lowercase());
             placed.insert(include.path, archived);
             order.push(**include);
             false
@@ -191,18 +184,27 @@ pub fn bundled_includes<'a>(
             .insert(include.line, relative_member(from, target));
     }
     let none = BTreeMap::new();
-    let deck = rewrite_directives(deck, rewrites.get(&None).unwrap_or(&none), deck_path)?;
+    let deck = rewrite_directives(
+        deck,
+        rewrites.get(&None).unwrap_or(&none),
+        &deck_locators,
+        deck_path,
+    )?;
     let mut files = order
         .iter()
         .map(|include| {
             let archived = &placed[include.path];
             let file = BundledFile {
                 path: archived.clone(),
-                text: rewrite_directives(
-                    include.text,
-                    rewrites.get(&Some(include.path)).unwrap_or(&none),
-                    archived,
-                )?,
+                text: match rewrites.get(&Some(include.path)) {
+                    Some(rewrites) => rewrite_directives(
+                        include.text,
+                        rewrites,
+                        &named_by_line(include.path, include.text, false),
+                        archived,
+                    )?,
+                    None => include.text.to_owned(),
+                },
             };
             Ok((include.path, file))
         })
@@ -211,20 +213,37 @@ pub fn bundled_includes<'a>(
     Ok((deck, files))
 }
 
-/// `source` with the file every include directive names named without its
-/// folder.
+/// `source` with every file an include, a library or a Verilog-A line names
+/// named without its folder.
 #[must_use]
 pub fn includes_by_file_name(source: &str) -> String {
+    let mut named = named_by_line(Path::new(""), source, false);
+    // A Verilog-A line is no include of the engine's.
+    for directive in parse_include_directives(source) {
+        named
+            .entry(directive.line())
+            .or_insert_with(|| directive.locator().to_owned());
+    }
     let rewrites = source
         .lines()
         .enumerate()
         .filter_map(|(index, line)| {
-            let locator = &line[dependency_locator_span(line)?];
-            let (_, name) = locator.rsplit_once(['/', '\\'])?;
-            (!name.is_empty()).then(|| (index + 1, name.to_owned()))
+            let named = named.get(&(index + 1))?;
+            let (_, name) = named.rsplit_once(['/', '\\'])?;
+            (!name.is_empty() && locator_span(line, named).is_some())
+                .then(|| (index + 1, name.to_owned()))
         })
         .collect::<BTreeMap<_, _>>();
-    rewrite_directives(source, &rewrites, "").unwrap_or_else(|_| source.to_owned())
+    rewrite_directives(source, &rewrites, &named, "").unwrap_or_else(|_| source.to_owned())
+}
+
+/// The file each include or library line of the file at `path` names, as the
+/// engine reads the line.
+fn named_by_line(path: &Path, text: &str, root: bool) -> HashMap<usize, String> {
+    deck_includes(path, text, root)
+        .into_iter()
+        .map(|(named, line)| (line, named))
+        .collect()
 }
 
 /// `relative` as an archive path, `/` between its parts, when every part is
@@ -246,7 +265,7 @@ fn portable_relative(relative: &Path) -> Option<String> {
 }
 
 /// A member beside the deck at `deck_path` named after the file at `path`,
-/// unlike every name `taken`.
+/// unlike every name `taken`, which holds them in lower case.
 fn unique_member(deck_path: &str, path: &Path, taken: &HashSet<String>) -> String {
     let folder = deck_path
         .rsplit_once('/')
@@ -269,7 +288,7 @@ fn unique_member(deck_path: &str, path: &Path, taken: &HashSet<String>) -> Strin
                 None => format!("{folder}{stem}"),
             }
         })
-        .find(|member| !taken.contains(member))
+        .find(|member| !taken.contains(&member.to_lowercase()))
         .unwrap_or_default()
 }
 
@@ -292,12 +311,22 @@ fn relative_member(from: &str, target: &str) -> String {
     parts.join("/")
 }
 
-/// `source` with the path the directive on each line of `rewrites` names
-/// replaced by the line's new path; quoted when the old path was not and the
-/// new one needs it.
+/// Where `line` holds `named`, the path its directive names: the first thing
+/// after the directive's word.
+fn locator_span(line: &str, named: &str) -> Option<std::ops::Range<usize>> {
+    let indent = line.len() - line.trim_start().len();
+    let word = indent + line[indent..].find(char::is_whitespace)?;
+    let start = word + line[word..].find(named)?;
+    Some(start..start + named.len())
+}
+
+/// `source` with the path the directive on each line of `rewrites` names, as
+/// `named` holds them by line, replaced by the line's new path; quoted when
+/// the old path was not and the new one needs it.
 fn rewrite_directives(
     source: &str,
     rewrites: &BTreeMap<usize, String>,
+    named: &HashMap<usize, String>,
     name: &str,
 ) -> Result<String, String> {
     if rewrites.is_empty() {
@@ -311,7 +340,9 @@ fn rewrite_directives(
             output.push_str(line);
             continue;
         };
-        let span = dependency_locator_span(line)
+        let span = named
+            .get(&(index + 1))
+            .and_then(|named| locator_span(line, named))
             .ok_or_else(|| format!("line {} of {name} names no include", index + 1))?;
         let quoted = line[..span.start].ends_with(['"', '\'']);
         output.push_str(&line[..span.start]);
@@ -359,71 +390,6 @@ fn safe_bundle_file_name(display_name: &str, index: usize) -> String {
     }
 }
 
-fn next_bundle_card_token(line: &str, cursor: &mut usize) -> Option<std::ops::Range<usize>> {
-    while *cursor < line.len() {
-        let ch = line[*cursor..].chars().next()?;
-        if !ch.is_whitespace() {
-            break;
-        }
-        *cursor += ch.len_utf8();
-    }
-    if *cursor >= line.len() || matches!(line[*cursor..].chars().next()?, ';' | '$') {
-        return None;
-    }
-
-    let first = line[*cursor..].chars().next()?;
-    if matches!(first, '\'' | '"') {
-        *cursor += first.len_utf8();
-        let start = *cursor;
-        while *cursor < line.len() {
-            let ch = line[*cursor..].chars().next()?;
-            if ch == first {
-                let end = *cursor;
-                *cursor += ch.len_utf8();
-                return Some(start..end);
-            }
-            *cursor += ch.len_utf8();
-        }
-        return Some(start..*cursor);
-    }
-
-    let start = *cursor;
-    while *cursor < line.len() {
-        let ch = line[*cursor..].chars().next()?;
-        if ch.is_whitespace() || matches!(ch, ';' | '$') {
-            break;
-        }
-        *cursor += ch.len_utf8();
-    }
-    Some(start..*cursor)
-}
-
-fn dependency_locator_span(line: &str) -> Option<std::ops::Range<usize>> {
-    let logical_line = line
-        .strip_suffix('\n')
-        .unwrap_or(line)
-        .strip_suffix('\r')
-        .unwrap_or_else(|| line.strip_suffix('\n').unwrap_or(line));
-    let trimmed = logical_line.trim_start();
-    if trimmed.is_empty()
-        || trimmed.starts_with('*')
-        || trimmed.starts_with(';')
-        || trimmed.starts_with("//")
-        || trimmed.starts_with('+')
-    {
-        return None;
-    }
-    let mut cursor = 0;
-    let head = next_bundle_card_token(logical_line, &mut cursor)?;
-    let locator = next_bundle_card_token(logical_line, &mut cursor)?;
-    let head = logical_line[head].to_ascii_lowercase();
-    match head.as_str() {
-        ".include" | ".inc" | ".veriloga" => Some(locator),
-        ".lib" if next_bundle_card_token(logical_line, &mut cursor).is_some() => Some(locator),
-        _ => None,
-    }
-}
-
 fn validate_bundle_entry_name(name: &str) -> Result<(), String> {
     if name.is_empty() {
         return Err("bundle entry name is empty".to_owned());
@@ -452,7 +418,7 @@ fn build_store_zip(mut entries: Vec<BundleEntry>) -> Result<Vec<u8>, String> {
     let mut names = std::collections::HashSet::with_capacity(entries.len());
     for entry in &entries {
         validate_bundle_entry_name(&entry.name)?;
-        if !names.insert(entry.name.as_str()) {
+        if !names.insert(entry.name.to_lowercase()) {
             return Err(format!("duplicate bundle entry name '{}'", entry.name));
         }
     }
@@ -742,12 +708,61 @@ mod tests {
     fn a_published_deck_names_its_includes_without_their_folders() {
         assert_eq!(
             includes_by_file_name(
-                "C:\\title\n.lib '/pdk/my kit/n.lib' tt ; /pdk\n.include b.inc\n.lib ff\n\
+                "C:\\title\n.lib '/pdk/my kit/n.lib' tt ; /pdk\n.include b.inc\n\
+                 .incl /pdk/load.inc\n.lib D:\\kit\\opamps.lib\n.lib ff\n\
                  .veriloga \"amp_veriloga/dev/dev.va\" dev\nR1 a b 1k"
             ),
-            "C:\\title\n.lib 'n.lib' tt ; /pdk\n.include b.inc\n.lib ff\n\
+            "C:\\title\n.lib 'n.lib' tt ; /pdk\n.include b.inc\n\
+             .incl load.inc\n.lib opamps.lib\n.lib ff\n\
              .veriloga \"dev.va\" dev\nR1 a b 1k"
         );
+    }
+
+    /// Every line the engine reads a file from names it where it now is, with
+    /// the quotes and the comment it had: `.incl`, LTspice's library line of
+    /// one name and Spectre's include among them. Two files whose names differ
+    /// only in letter case are kept apart.
+    #[test]
+    fn every_line_that_names_a_file_is_rewritten_and_names_differ_beyond_case() {
+        let deck = "title\n.lib /pdk/a/Opamps.lib\n  .INCL '/pdk/b/opamps.lib' ; mine\n\
+                    .include /pdk/c.scs\n.end\n";
+        let spectre = "simulator lang=spectre\ninclude \"/pdk/d.scs\" section=tt\n";
+        let owner = Path::new("/work/amp.cir");
+        let include = |owner, line, path, text| IncludedFile {
+            owner,
+            line,
+            path: Path::new(path),
+            text,
+        };
+        let includes = [
+            include(owner, 2, "/pdk/a/Opamps.lib", "* upper\n"),
+            include(owner, 3, "/pdk/b/opamps.lib", "* lower\n"),
+            include(owner, 4, "/pdk/c.scs", spectre),
+            include(Path::new("/pdk/c.scs"), 2, "/pdk/d.scs", "* inner\n"),
+        ];
+        let (archived, files) =
+            bundled_includes(deck, Some(Path::new("/work")), "amp.cir", &[], &includes)
+                .expect("laid out");
+        assert_eq!(
+            archived,
+            "title\n.lib Opamps.lib\n  .INCL 'opamps-2.lib' ; mine\n.include c.scs\n.end\n"
+        );
+        let text_of = |path: &str| {
+            let file = files.iter().find(|(_, file)| file.path == path);
+            file.map(|(_, file)| file.text.as_str())
+        };
+        assert_eq!(text_of("Opamps.lib"), Some("* upper\n"));
+        assert_eq!(text_of("opamps-2.lib"), Some("* lower\n"));
+        assert_eq!(
+            text_of("c.scs"),
+            Some("simulator lang=spectre\ninclude \"d.scs\" section=tt\n")
+        );
+
+        let member = |name: &str| BundleEntry {
+            name: name.to_owned(),
+            bytes: Vec::new(),
+        };
+        assert!(build_store_zip(vec![member("a.lib"), member("A.lib")]).is_err());
     }
 
     /// The path from one member to another climbs out of the first's folder
