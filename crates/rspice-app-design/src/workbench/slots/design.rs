@@ -133,6 +133,10 @@ pub struct DesignState {
     /// what it last drew.
     pub navigator: crate::workbench::design::navigator::NavigatorState,
 
+    /// The inspector's panel over several selected instances, as last
+    /// derived.
+    pub kept_selection: crate::workbench::design::inspector::kept_selection::KeptSelection,
+
     /// Find over the whole design, and its Replace row.
     pub find_replace: crate::workbench::app::dialogs::find_replace::FindState,
 

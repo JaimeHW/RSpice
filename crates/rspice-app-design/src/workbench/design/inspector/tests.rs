@@ -11,6 +11,8 @@ mod off_sheet_connectors;
 use super::*;
 #[cfg(test)]
 use crate::schematic::view::scene::device_engine_name;
+#[cfg(test)]
+use crate::schematic::view::sheet_visibility::SheetScope;
 use crate::state::Point;
 #[cfg(test)]
 use crate::state::{
@@ -453,6 +455,62 @@ fn the_inspector_resolves_the_part_shown_and_traces_the_nets_once_a_change() {
     state.sync_active_schematic_to_workspace();
     drawn_nets(&state.model);
     assert_eq!(NET_TRACES.get() - before, 2, "a change is read once more");
+}
+
+/// A panel over many parts is derived once for a selection and a state of
+/// the drawing, and stands through a drag of them.
+#[test]
+fn the_panel_over_many_parts_is_derived_once_for_a_selection() {
+    let mut state = DesignTestHost::default();
+    let document = state.model.schematic.document_mut_for_test();
+    document.components = (1..=1_000)
+        .map(|id| {
+            let at = Point::new(i32::try_from(id).expect("a small id") * 40, 0);
+            let mut part = Component::new(id, ComponentType::Resistor, at);
+            part.name = format!("R{id}");
+            part.value = "1k".to_owned();
+            part
+        })
+        .collect();
+    state.model.schematic.init_undo_history();
+    for id in 1..=1_000 {
+        let selection = &mut state.model.schematic.session.editor.selection;
+        selection.select_component(id);
+    }
+    let mut kept = kept_selection::KeptSelection::default();
+    let derived = kept_selection::DERIVED.get();
+    let mut read = |state: &DesignTestHost| {
+        let panel = kept.read(&state.design, &state.model, SheetScope::AllSheets);
+        let value = panel.shared.as_ref().and_then(|shared| {
+            let field = shared.fields.iter().find(|field| field.key == "r");
+            field.expect("resistors share their value").common.clone()
+        });
+        (panel.total, value, kept_selection::DERIVED.get() - derived)
+    };
+    let agreed = Some("1k".to_owned());
+    for _ in 0..3 {
+        assert_eq!(read(&state), (1_000, agreed.clone(), 1));
+    }
+
+    let schematic = &mut state.model.schematic;
+    schematic.begin_operation("move the selection");
+    for part in &mut schematic.document_mut_for_test().components {
+        part.pos.x += 10;
+    }
+    assert_eq!(read(&state), (1_000, agreed.clone(), 1), "a drag");
+    state.model.schematic.end_operation();
+    assert_eq!(read(&state), (1_000, agreed, 2), "the drop");
+
+    let document = state.model.schematic.document_mut_for_test();
+    document.components[7].value = "2k".to_owned();
+    assert_eq!(read(&state), (1_000, None, 3), "one value apart");
+    let selection = &mut state.model.schematic.session.editor.selection;
+    selection.components.remove(&8);
+    assert_eq!(
+        read(&state),
+        (999, Some("1k".to_owned()), 4),
+        "that one let go"
+    );
 }
 
 #[test]

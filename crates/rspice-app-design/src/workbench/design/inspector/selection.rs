@@ -7,46 +7,24 @@
 //! something is typed there, and what is typed goes to every part as one
 //! undo step.
 
+use super::kept_selection::{InstanceWidths, SelectedInstances, SharedModel, SharedParameters};
 use super::*;
 use crate::workbench::app::dialogs::selection::shared_properties::{
-    MIXED, SharedField, selected_instances, shared_edits, shared_fields, shared_sheet,
+    MIXED, SharedField, shared_edits,
 };
 use crate::workbench::state::SharedEdit;
 
 /// The selected instances as a table: each one's name, kind and value. A
 /// press on a row narrows the selection to that instance.
-pub(super) fn instance_table(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>, selected: &[&Component]) {
-    use rspice_ui_kit::widgets::table::{
-        CELL_PAD, Cell, Column, DataTable, TableState, fitted_standard_width, spare_width,
-    };
-    // Each follower as it drives, as its own panel and the canvas show it.
-    let library = &cx.model.workspace.content.stimulus_library;
-    let driven = selected
-        .iter()
-        .map(|component| library.driven(component).into_owned())
-        .collect::<Vec<_>>();
-    let rows = driven
-        .iter()
-        .map(|component| {
-            vec![
-                Cell::text(component.name.clone())
-                    .hint(format!("Reduce the selection to {}", component.name)),
-                Cell::text(component_title_kind(component)),
-                instance_value(cx.state, component),
-            ]
-        })
-        .collect::<Vec<_>>();
+pub(super) fn instance_table(
+    ui: &mut Ui,
+    cx: &mut Cx<'_, DesignFeature>,
+    selected: &SelectedInstances,
+    widths: InstanceWidths,
+) {
+    use rspice_ui_kit::widgets::table::{CELL_PAD, Column, DataTable, TableState, spare_width};
     // The Kind column is as wide as the longest kind selected, and the
-    // values take the rest. Each kind is measured once, however many parts
-    // share it.
-    let kinds = rows
-        .iter()
-        .map(|row| row[1].text.as_str())
-        .collect::<std::collections::BTreeSet<_>>()
-        .into_iter()
-        .map(Cell::text)
-        .collect::<Vec<_>>();
-    let kind_width = fitted_standard_width(ui, "Kind", &kinds);
+    // values take the rest.
     // The kinds start where a form's fields start, so the table and the form
     // under it read down one edge, where that leaves the values room to show
     // whole; else the names give up what the values need, down to their own
@@ -55,29 +33,25 @@ pub(super) fn instance_table(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>, select
         .max(INSTANCE_NAME_MIN_W);
     let whole = [
         Column::words("Instance", aligned),
-        Column::words("Kind", kind_width),
-        Column::words(
-            "Value",
-            fitted_standard_width(ui, "Value", rows.iter().map(|row| &row[2])),
-        ),
+        Column::words("Kind", widths.kinds),
+        Column::words("Value", widths.values),
     ];
-    let names = fitted_standard_width(ui, "Instance", rows.iter().map(|row| &row[0]));
-    let name_width = (aligned + spare_width(ui, &whole).min(0.0)).max(names.min(aligned));
+    let name_width = (aligned + spare_width(ui, &whole).min(0.0)).max(widths.names.min(aligned));
     let columns = [
         Column::words("Instance", name_width).unsortable(),
-        Column::words("Kind", kind_width).unsortable(),
+        Column::words("Kind", widths.kinds).unsortable(),
         Column::name("Value", 0.0).unsortable(),
     ];
     // A press narrows the selection, not the table's: it keeps none of its
     // own between frames.
     let mut state = TableState::default();
-    let response = DataTable::new("design-inspector-instances", &columns, rows.len())
+    let response = DataTable::new("design-inspector-instances", &columns, selected.rows.len())
         .state(&mut state)
         .standard_rows()
         .without_head_rules()
-        .show(ui, |index| rows[index].clone());
-    if let Some(component) = response.clicked.and_then(|index| selected.get(index)) {
-        select_component(cx, component.id);
+        .show(ui, |index| selected.rows[index].to_vec());
+    if let Some(id) = response.clicked.and_then(|index| selected.ids.get(index)) {
+        select_component(cx, *id);
     }
 }
 
@@ -116,51 +90,27 @@ pub(super) fn instance_value(
 }
 
 /// The properties the selected instances share, on the same form rows a
-/// single part's panel draws, grouped and folded as its are. Nothing is
-/// drawn unless every selected object is an instance the form can edit and
-/// they share a property.
-pub(super) fn shared_form(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
+/// single part's panel draws, grouped and folded as its are.
+pub(super) fn shared_form(
+    ui: &mut Ui,
+    cx: &mut Cx<'_, DesignFeature>,
+    shared: Option<&SharedParameters>,
+) {
     // Properties asks for this section: bring it to the top once, with the
     // caret in its first field to type into. A drawer's measuring pass is
     // not the one the reader sees.
     let mut caret = ui.is_visible() && std::mem::take(&mut cx.state.reveal_shared_parameters);
-    let Some(ids) = selected_instances(&cx.state.property_registry, cx.model) else {
+    let Some(shared) = shared else {
         return;
     };
-    let fields = shared_fields(&cx.state.property_registry, cx.model, &ids);
-    let parts = ids
-        .iter()
-        .filter_map(|id| {
-            cx.model
-                .schematic
-                .document()
-                .components
-                .iter()
-                .find(|component| component.id == *id)
-                .cloned()
-        })
-        .collect::<Vec<_>>();
-    let Some(first) = parts.first() else {
-        return;
-    };
-    let Some(sheet) = shared_sheet(&cx.state.property_registry, cx.model, first) else {
-        return;
-    };
-    let mut shared = crate::state::PropertySheet::new();
-    for field in &fields {
-        if let Some(definition) = sheet.get(&field.key) {
-            shared.add(definition.clone());
-        }
-    }
-    let values =
-        rspice_design::properties::component::collect_properties_with_sheet(first, Some(&sheet));
-    let form = rspice_schematic_editor::component_properties::property_form(
-        &shared, first.kind, &values, None,
-    );
-    if form.rows().next().is_none() {
-        return;
-    }
-    let same_kind = parts.iter().all(|part| part.kind == first.kind);
+    let SharedParameters {
+        kind,
+        same_kind,
+        fields,
+        form,
+        ..
+    } = shared;
+    let same_kind = *same_kind;
     let editable = !cx.model.schematic_edit_read_only();
     if caret {
         ui.scroll_to_cursor(Some(egui::Align::TOP));
@@ -172,46 +122,28 @@ pub(super) fn shared_form(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
             .then_some("shared")
             .or((!editable).then_some("read-only")),
     );
-    // The followers among the parts, and what they follow: one stimulus by
-    // name, else how many follow. The fields a stimulus sets are facts for
-    // the whole selection while any part follows one.
-    let followers = ids
-        .iter()
-        .filter_map(|id| Some((*id, super::component::follower_of(cx.model, *id)?)))
-        .collect::<Vec<_>>();
-    if let Some((_, first_follower)) = followers.first() {
-        let mut follower = if followers.iter().all(|(_, other)| other == first_follower) {
-            first_follower.clone()
-        } else {
-            super::component::FollowerOf::Stimulus("several stimuli".to_owned())
-        };
-        if followers.len() < ids.len()
-            && let super::component::FollowerOf::Stimulus(name) = &mut follower
-        {
-            *name = format!("{name} ({} of {} parts)", followers.len(), ids.len());
-        }
-        let follower_ids = followers.iter().map(|(id, _)| *id).collect::<Vec<_>>();
-        super::component::follows_row(ui, cx, &follower_ids, &follower, editable);
+    // The fields a stimulus sets are facts for the whole selection while any
+    // part follows one.
+    if let Some((followers, follower)) = &shared.followers {
+        super::component::follows_row(ui, cx, followers, follower, editable);
     }
-    let following = !followers.is_empty();
+    let following = shared.followers.is_some();
     let field_of = |key: &str| fields.iter().find(|field| field.key == key);
     let fold_id = |category: &str| {
         if same_kind {
-            rspice_schematic_editor::component_properties::fold_id(first.kind, category)
+            rspice_schematic_editor::component_properties::fold_id(*kind, category)
         } else {
             egui::Id::new(("design-inspector-shared-group", category))
         }
     };
     // What the parts are drawn as leads, unheaded, as it stands with the
     // name on a single part's panel.
-    let groups = std::iter::once((String::new(), form.identity.clone()))
-        .chain(
-            form.groups
-                .iter()
-                .map(|group| (group.category.clone(), group.rows.clone())),
-        )
-        .collect::<Vec<_>>();
-    for (category, rows) in &groups {
+    let groups = std::iter::once(("", form.identity.as_slice())).chain(
+        form.groups
+            .iter()
+            .map(|group| (group.category.as_str(), group.rows.as_slice())),
+    );
+    for (category, rows) in groups {
         let open = category.is_empty() || {
             let set = rows
                 .iter()
@@ -227,14 +159,14 @@ pub(super) fn shared_form(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
             if let Some(field) = field_of(&row.name) {
                 let editable =
                     editable && !(following && super::component::set_by_stimulus(&row.name));
-                shared_row(ui, cx, &ids, field, row, editable, &mut caret);
+                shared_row(ui, cx, shared, field, row, editable, &mut caret);
             }
         }
     }
     let advanced = form.advanced_count();
     if advanced > 0 {
         let id = if same_kind {
-            rspice_schematic_editor::component_properties::advanced_fold_id(first.kind)
+            rspice_schematic_editor::component_properties::advanced_fold_id(*kind)
         } else {
             egui::Id::new("design-inspector-shared-advanced")
         };
@@ -261,7 +193,7 @@ pub(super) fn shared_form(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
                     if let Some(field) = field_of(&row.name) {
                         let editable = editable
                             && !(following && super::component::set_by_stimulus(&row.name));
-                        shared_row(ui, cx, &ids, field, row, editable, &mut caret);
+                        shared_row(ui, cx, shared, field, row, editable, &mut caret);
                     }
                 }
             }
@@ -292,14 +224,14 @@ fn shared_fold(ui: &mut Ui, id: egui::Id, category: &str, set: usize, count: usi
 
 /// One shared property's row, edited as a single part's row is: a switch, a
 /// drop-down or typed text. A value the parts disagree on reads "Mixed". A
-/// change goes to every part in `ids` at once, as one undo step, when the
+/// change goes to every part at once, as one undo step, when the
 /// switch is pressed, an option is chosen, or the typed text is entered or
 /// left; text the parts refuse stays in the field, outlined, with the reason
 /// under it.
 fn shared_row(
     ui: &mut Ui,
     cx: &mut Cx<'_, DesignFeature>,
-    ids: &[u64],
+    shared: &SharedParameters,
     field: &SharedField,
     definition: &PropertyDefinition,
     editable: bool,
@@ -315,11 +247,14 @@ fn shared_row(
         property_row(ui, label, value);
         return;
     }
+    let ids = shared.ids.as_slice();
     let id = ui.id().with(("design-inspector-shared", &field.key, ids));
     check_again(cx, ids, field, label);
     let (held, refused) = held_for(cx, ids, field);
-    if let Some(parts) = model_card_parts(cx.model, ids, &field.key) {
-        shared_model_row(ui, cx, ids, field, label, &parts, caret);
+    if field.key == "model"
+        && let Some(model) = &shared.model
+    {
+        shared_model_row(ui, cx, (ids, model), field, label, caret);
         shared_refusal(ui, cx, ids, field);
         return;
     }
@@ -459,28 +394,6 @@ fn take_caret(ui: &Ui, response: &egui::Response, text: &str) {
     egui::TextEdit::store_state(ui.ctx(), response.id, state);
 }
 
-/// The parts in `ids`, where `key` is the model card every one of them names
-/// as its value: they are all of one kind, and that kind's value is its
-/// model, as a diode's, a transistor's or a FET's is. `None` otherwise.
-fn model_card_parts(model: &Model, ids: &[u64], key: &str) -> Option<Vec<Component>> {
-    let document = model.schematic.document();
-    let parts = ids
-        .iter()
-        .map(|id| {
-            document
-                .components
-                .iter()
-                .find(|component| component.id == *id)
-                .cloned()
-        })
-        .collect::<Option<Vec<_>>>()?;
-    let kind = parts.first()?.kind;
-    (key == "model"
-        && crate::properties::property_bridge::get_primary_property_name(kind) == "model"
-        && parts.iter().all(|part| part.kind == kind))
-    .then_some(parts)
-}
-
 /// The Model row over several parts of one kind, drawn as a single part's
 /// Model row is: Choose model… beside the field, and the empty field saying
 /// what the parts run without a model, the standard SPICE defaults or
@@ -489,44 +402,15 @@ fn model_card_parts(model: &Model, ids: &[u64], key: &str) -> Option<Vec<Compone
 fn shared_model_row(
     ui: &mut Ui,
     cx: &mut Cx<'_, DesignFeature>,
-    ids: &[u64],
+    (ids, model): (&[u64], &SharedModel),
     field: &SharedField,
     label: &str,
-    parts: &[Component],
     caret: &mut bool,
 ) {
-    use rspice_design::schematic::component::UnchosenModel;
     let id = ui.id().with(("design-inspector-shared", &field.key, ids));
     let (held, invalid) = held_for(cx, ids, field);
     let mut text = held.or_else(|| field.common.clone()).unwrap_or_default();
-    let unchosen = parts
-        .iter()
-        .map(Component::unchosen_model)
-        .collect::<Vec<_>>();
-    let requirement = match unchosen.first() {
-        Some(Some(UnchosenModel::MustBeChosen(requirement)))
-            if unchosen
-                .iter()
-                .all(|other| *other == Some(UnchosenModel::MustBeChosen(*requirement))) =>
-        {
-            Some(*requirement)
-        }
-        _ => None,
-    };
-    let standard_defaults = unchosen
-        .iter()
-        .all(|unchosen| matches!(unchosen, Some(UnchosenModel::StandardDefaults(_))));
-    // The library the model is bound from stands muted after its name, where
-    // every part names the same one.
-    let libraries = parts
-        .iter()
-        .map(|part| crate::state::parse_params_string(&part.params).remove("model_library"))
-        .collect::<Vec<_>>();
-    let library = libraries
-        .first()
-        .cloned()
-        .flatten()
-        .filter(|first| libraries.iter().all(|other| other.as_ref() == Some(first)));
+    let library = model.library.as_deref();
     let action = crate::workbench::design_system::PropertyRowAction {
         icon: crate::workbench::design_system::WorkbenchIcon::Models,
         label: CHOOSE_MODEL,
@@ -537,18 +421,13 @@ fn shared_model_row(
         .push_id(id, |ui| {
             if !text.is_empty() {
                 crate::workbench::design_system::property_row_input_action_noted(
-                    ui,
-                    label,
-                    &mut text,
-                    library.as_deref(),
-                    invalid,
-                    action,
+                    ui, label, &mut text, library, invalid, action,
                 )
             } else if field.common.is_none() {
                 crate::workbench::design_system::property_row_input_action_with_hint(
                     ui, label, &mut text, MIXED, invalid, action,
                 )
-            } else if standard_defaults {
+            } else if model.standard_defaults {
                 crate::workbench::design_system::property_row_input_action_with_default(
                     ui,
                     label,
@@ -574,19 +453,18 @@ fn shared_model_row(
     }
     take_shared_text(ui, cx, &response, ids, field, label, &text);
     if browse.clicked() && commit_pending_inspector_edit(cx.model, cx.wb) {
-        let named = requirement.map_or_else(
-            || format!("{} selected instances", parts.len()),
-            |requirement| requirement.counted(parts.len()),
+        let named = model.requirement.map_or_else(
+            || format!("{} selected instances", ids.len()),
+            |requirement| requirement.counted(ids.len()),
         );
         let current = field
             .common
             .clone()
             .filter(|common| !common.is_empty())
-            .map(|common| (common, library.clone()));
-        let kind = parts[0].kind;
+            .map(|common| (common, library.map(str::to_owned)));
         cx.state
             .selection_model
-            .open_for(cx.model, ids, kind, &named, current);
+            .open_for(cx.model, ids, model.kind, &named, current);
     }
 }
 

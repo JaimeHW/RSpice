@@ -9,6 +9,8 @@
 //! there. A change is one undo step, and nothing changes unless every
 //! instance accepts its new value.
 
+use std::collections::{HashMap, HashSet};
+
 use egui::Context;
 
 use crate::properties::PropertyEditorSchema;
@@ -114,15 +116,20 @@ pub(crate) fn shared_properties_available(registry: &PropertyEditorSchema, model
     !model.schematic_edit_read_only() && selected_instances(registry, model).is_some()
 }
 
-fn instances<'a>(model: &'a Model, ids: &[u64]) -> Vec<&'a Component> {
-    let document = model.schematic.document();
+/// The placed instances `ids` names, in its order, found in one walk of the
+/// sheet.
+pub(crate) fn instances<'a>(model: &'a Model, ids: &[u64]) -> Vec<&'a Component> {
+    let wanted = ids.iter().copied().collect::<HashSet<_>>();
+    let placed = model
+        .schematic
+        .document()
+        .components
+        .iter()
+        .filter(|component| wanted.contains(&component.id))
+        .map(|component| (component.id, component))
+        .collect::<HashMap<_, _>>();
     ids.iter()
-        .filter_map(|id| {
-            document
-                .components
-                .iter()
-                .find(|component| component.id == *id)
-        })
+        .filter_map(|id| placed.get(id).copied())
         .collect()
 }
 

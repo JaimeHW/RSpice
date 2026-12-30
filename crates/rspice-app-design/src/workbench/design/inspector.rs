@@ -8,6 +8,7 @@
 
 mod annotation;
 pub mod component;
+pub(crate) mod kept_selection;
 pub mod model_bin;
 pub mod model_evidence;
 mod selection;
@@ -26,7 +27,7 @@ use std::rc::Rc;
 
 use egui::Ui;
 
-use crate::schematic::view::sheet_visibility::{self, SheetScope};
+use crate::schematic::view::sheet_visibility;
 use crate::state::{
     AnalysisResultPayload, CellViewRef, Component, ComponentType, DisplayMode, PropertyDefinition,
     PropertyType, PropertyValue,
@@ -709,37 +710,16 @@ fn multi_panel(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
     // sheet boundary — which a navigator net row can produce — is reported
     // here exactly as the navigator lists it.
     let scope = cx.state.navigator.scope(cx.model);
-    let selected: Vec<Component> = cx
-        .model
-        .schematic
-        .document()
-        .components
-        .iter()
-        .filter(|component| {
-            cx.model
-                .schematic
-                .session
-                .editor
-                .selection
-                .has_component(component.id)
-        })
-        .filter(|component| sheet_visibility::object_is_in_scope(cx.model, scope, component.id))
-        .cloned()
-        .collect();
-    let total = match scope {
-        SheetScope::AllSheets => cx.model.schematic.session.editor.selection.count(),
-        SheetScope::ActiveSheet => cx
-            .model
-            .selection_on_active_sheet(&cx.model.schematic.session.editor.selection)
-            .count(),
-    };
+    let mut kept = std::mem::take(&mut cx.state.kept_selection);
+    let selected = kept.read(cx.state, cx.model, scope);
+    let total = selected.total;
     // The instances are named only when the set holds something else too: a
     // set of instances alone is counted once, by the title itself.
-    let instances = (!selected.is_empty() && selected.len() < total).then(|| {
+    let instances = (!selected.ids.is_empty() && selected.ids.len() < total).then(|| {
         format!(
             "{} instance{}",
-            selected.len(),
-            if selected.len() == 1 { "" } else { "s" }
+            selected.ids.len(),
+            if selected.ids.len() == 1 { "" } else { "s" }
         )
     });
     // The set's own action, Properties, brings the Parameters its instances
@@ -776,26 +756,21 @@ fn multi_panel(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
     crate::workbench::design_system::label_column(ui, labels, |ui| {
         // The set's instances, one row each: a press picks that one out of
         // the set.
-        section_header(ui, "Instances", Some(&selected.len().to_string()));
-        if selected.is_empty() {
+        section_header(ui, "Instances", Some(&selected.ids.len().to_string()));
+        if selected.ids.is_empty() {
             muted_inspector_copy(ui, "No instances selected.");
             return;
         }
-        selection::instance_table(ui, cx, &selected.iter().collect::<Vec<_>>());
+        let widths = kept.widths(ui, &selected.rows);
+        selection::instance_table(ui, cx, &selected, widths);
         // Whether they are left out of simulation, for every one at once,
         // set off from the table so it does not read as one of its rows.
         crate::workbench::design_system::section_block_gap(ui);
-        component::simulation_exclusion_row(
-            ui,
-            cx,
-            &selected
-                .iter()
-                .map(|component| component.id)
-                .collect::<Vec<_>>(),
-        );
+        component::simulation_exclusion_row(ui, cx, &selected.ids, selected.excluded);
         // Then what they all have, edited for every one at once.
-        selection::shared_form(ui, cx);
+        selection::shared_form(ui, cx, selected.shared.as_ref());
     });
+    cx.state.kept_selection = kept;
 }
 
 // =============================================================================

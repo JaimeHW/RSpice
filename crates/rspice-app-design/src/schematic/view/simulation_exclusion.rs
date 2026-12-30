@@ -4,6 +4,8 @@
 //! from simulation are: the part stays on the sheet, drawn dimmed, and no run
 //! or netlist states it. Turning it on or off is one step of the history.
 
+use std::collections::HashSet;
+
 use rspice_ui_kit::widgets::CheckState;
 
 use crate::state::SchematicState;
@@ -14,6 +16,7 @@ pub(crate) const EXCLUDE_FROM_SIMULATION: &str = "Exclude from simulation";
 /// How many of the parts `ids` names are left out of simulation: all of
 /// them, some, or none. Ids that name no part are not counted.
 pub(crate) fn exclusion_state(schematic: &SchematicState, ids: &[u64]) -> CheckState {
+    let ids = ids.iter().collect::<HashSet<_>>();
     let (excluded, parts) = schematic
         .document()
         .components
@@ -38,12 +41,13 @@ pub(crate) fn set_excluded_from_simulation(
     ids: &[u64],
     excluded: bool,
 ) -> Option<String> {
+    let wanted = ids.iter().collect::<HashSet<_>>();
     let named = schematic
         .document()
         .components
         .iter()
         .filter(|component| {
-            ids.contains(&component.id) && component.is_excluded_from_simulation() != excluded
+            wanted.contains(&component.id) && component.is_excluded_from_simulation() != excluded
         })
         .map(|component| {
             if component.name.trim().is_empty() {

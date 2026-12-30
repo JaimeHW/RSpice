@@ -83,13 +83,15 @@ impl Schematic {
     pub fn set_excluded_from_simulation(&mut self, ids: &[u64], excluded: bool) -> usize {
         // Found and checked before the document is written, so a request
         // that changes nothing leaves the drawing's stamp alone.
+        let wanted = ids.iter().collect::<std::collections::HashSet<_>>();
         let changing = self
             .document
             .components
             .iter()
             .enumerate()
             .filter(|(_, component)| {
-                ids.contains(&component.id) && component.is_excluded_from_simulation() != excluded
+                wanted.contains(&component.id)
+                    && component.is_excluded_from_simulation() != excluded
             })
             .map(|(index, _)| index)
             .collect::<Vec<_>>();

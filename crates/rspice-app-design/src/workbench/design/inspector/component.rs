@@ -88,7 +88,11 @@ pub fn component_panel(
     let labels = super::inspector_label_width(ui, contract.iter().map(|row| row.label.as_str()));
     crate::workbench::design_system::label_column(ui, labels, |ui| {
         identity_section_with(ui, cx, &component, &contract);
-        simulation_exclusion_row(ui, cx, &[component.id]);
+        let excluded = rspice_ui_kit::widgets::CheckState::of(
+            usize::from(component.is_excluded_from_simulation()),
+            1,
+        );
+        simulation_exclusion_row(ui, cx, &[component.id], excluded);
         terminals_section(ui, cx, &component, sheet);
         parameters_section_with(ui, cx, &component, &evidence, &contract);
         operating_point(ui, cx, &component);
@@ -215,16 +219,20 @@ fn identity_section_with(
     }
 }
 
-/// Whether the parts `ids` names are left out of simulation, as a switch:
+/// Whether the parts `ids` names are left out of simulation, `state`, as a switch:
 /// on when every one is, off when none is, and off with "Mixed" after it when
 /// they differ. A press is one step of the history; on a mixed set it leaves
 /// every part out, as a first press would one part.
-pub(super) fn simulation_exclusion_row(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>, ids: &[u64]) {
+pub(super) fn simulation_exclusion_row(
+    ui: &mut Ui,
+    cx: &mut Cx<'_, DesignFeature>,
+    ids: &[u64],
+    state: rspice_ui_kit::widgets::CheckState,
+) {
     use crate::schematic::view::simulation_exclusion::{
-        EXCLUDE_FROM_SIMULATION, exclusion_state, set_excluded_from_simulation,
+        EXCLUDE_FROM_SIMULATION, set_excluded_from_simulation,
     };
     use rspice_ui_kit::widgets::CheckState;
-    let state = exclusion_state(&cx.model.schematic, ids);
     let editable = !cx.model.schematic_edit_read_only();
     let response = ui
         .push_id(("design-inspector-exclude-from-simulation", ids), |ui| {
@@ -838,7 +846,7 @@ fn parameters_section_with(
     );
     // A follower's drive is its stimulus's: the row that says so leads, and
     // the function and every field the stimulus sets read as facts.
-    let follows = follower_of(cx.model, component.id);
+    let follows = follower_of(cx.model, component);
     if let Some(follower) = &follows {
         follows_row(ui, cx, &[component.id], follower, editable);
     }
@@ -974,14 +982,8 @@ pub(super) enum FollowerOf {
     Deleted,
 }
 
-pub(super) fn follower_of(model: &Model, id: u64) -> Option<FollowerOf> {
+pub(super) fn follower_of(model: &Model, placed: &Component) -> Option<FollowerOf> {
     use crate::state::stimulus_library::follow::Drive;
-    let placed = model
-        .schematic
-        .document()
-        .components
-        .iter()
-        .find(|component| component.id == id)?;
     match model.workspace.content.stimulus_library.drive_of(placed) {
         Drive::Local => None,
         Drive::Follows(stimulus) => Some(FollowerOf::Stimulus(stimulus.name().to_owned())),
