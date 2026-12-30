@@ -7,9 +7,7 @@
 
 use egui::Context;
 
-use crate::ui::theme::{self, FontWeight};
-use crate::ui::tokens::{self, Tokens};
-use crate::ui::widgets::{Dialog, DialogChoice, DialogSize, input_row, kv_row};
+use crate::ui::widgets::{CommandForm, DialogChoice};
 use crate::workbench::app::dialogs::library::{LIBRARY_CATALOG_STALE_MESSAGE, validate_lcv_name};
 use crate::workbench::app_state::Model;
 use crate::workbench::app_state::model::WorkspacePruned;
@@ -98,43 +96,23 @@ impl ProjectFeature {
         }
         let dialogs = &mut *cx.state;
         let source = format!(
-            "{} / {} / {}",
+            "{}/{}/{}",
             dialogs.rename_view_library, dialogs.rename_view_cell, dialogs.rename_view_current
         );
-        let choice = Dialog::new("Rename view", "Rename")
-            .description(
+        let error = dialogs.rename_view_error.clone();
+        let follows = what_follows(&dialogs.rename_view_current, &dialogs.rename_view_kept_by);
+        let name_id = egui::Id::new("library.rename-view.name");
+        // The form Rename cell and Rename library are.
+        let choice = CommandForm::new("Rename view", "Rename")
+            .describe(
                 "Rename this view. Its open tabs, its source, every placement bound to it and every configuration that runs it for this cell follow the new name.",
             )
-            .size(DialogSize::Transaction)
-            .ghost("Cancel")
-            .hint("Tabs and placements follow the new name")
             .primary_enabled(catalog_current && !dialogs.rename_view_name.trim().is_empty())
-            .show(ctx, |ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
-                let t = Tokens::get(ui.ctx());
-
-                kv_row(ui, "View", &source);
-                input_row(ui, "New name", &mut dialogs.rename_view_name);
-                if !dialogs.rename_view_kept_by.is_empty() {
-                    ui.add_space(6.0);
-                    ui.label(
-                        egui::RichText::new(kept_by_note(
-                            &dialogs.rename_view_current,
-                            &dialogs.rename_view_kept_by,
-                        ))
-                        .font(theme::sans(tokens::FS_0, FontWeight::Regular))
-                        .color(t.color.text_dim),
-                    );
-                }
-
-                if let Some(error) = dialogs.rename_view_error.clone() {
-                    ui.add_space(6.0);
-                    ui.label(
-                        egui::RichText::new(error)
-                            .font(theme::sans(tokens::FS_0, FontWeight::Regular))
-                            .color(t.color.err),
-                    );
-                }
+            .status(error.as_deref().map_or(Ok(Some(&follows)), Err))
+            .show(ctx, |rows| {
+                rows.value("View", &source);
+                rows.text_sans("New name", name_id, &mut dialogs.rename_view_name, "");
+                Some(name_id)
             });
 
         match choice {
@@ -173,18 +151,21 @@ impl ProjectFeature {
     }
 }
 
-/// What the form says of the configurations that look for `view` in every
-/// cell, so go on naming it.
-fn kept_by_note(view: &str, configurations: &[String]) -> String {
-    let (what, keeps) = if let [_] = configurations {
-        ("Configuration", "keeps")
-    } else {
-        ("Configurations", "keep")
-    };
-    format!(
-        "{what} {} {keeps} the name {view}, which is looked for in other cells too.",
-        configurations.join(", ")
-    )
+/// What the form says of a rename of `view`: what follows the new name, and
+/// the `configurations` that look for the old one in every cell, so go on
+/// naming it.
+fn what_follows(view: &str, configurations: &[String]) -> String {
+    let follows = "The open tabs and the placements of this view follow the new name.";
+    match configurations {
+        [] => follows.to_owned(),
+        [one] => format!(
+            "{follows} The configuration {one} goes on using {view}, because it looks for that name in other cells too."
+        ),
+        several => format!(
+            "{follows} The configurations {} go on using {view}, because they look for that name in other cells too.",
+            several.join(", ")
+        ),
+    }
 }
 
 #[cfg(test)]
