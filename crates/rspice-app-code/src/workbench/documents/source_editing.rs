@@ -26,6 +26,7 @@ mod veriloga_live_check;
 mod veriloga_reading;
 use rspice_simulation::project_veriloga::build_profile as veriloga_profile;
 
+pub(crate) use editor::finding_tip;
 pub use editor::{
     EditorFindings, SourceEditorDiagnostic, SourceEditorLanguage, SourceEditorSeverity,
     show_code_document_interaction_versioned,

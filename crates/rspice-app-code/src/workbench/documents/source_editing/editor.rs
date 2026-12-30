@@ -1103,8 +1103,33 @@ fn line_diagnostic_description(
     }
 }
 
-/// The findings under the pointer: for each, its severity, code and place
-/// over its message, and a word when they were found before the latest edits.
+/// The widest a tip over a marked line sets its words, in points.
+const FINDING_TIP_WIDTH: f32 = 420.0;
+
+/// A finding as the tip over its line says it, in a deck as in a Verilog-A
+/// source: `heading`, how bad it is and where, over `message`.
+pub(crate) fn finding_tip(
+    ui: &mut Ui,
+    heading: String,
+    message: &str,
+    colors: &crate::ui::palette::Palette,
+) {
+    ui.set_max_width(FINDING_TIP_WIDTH);
+    // The heading is one line, however long the file's name: the tip widens
+    // to it rather than leave a number alone on a second line.
+    ui.add(
+        egui::Label::new(
+            egui::RichText::new(heading)
+                .font(theme::mono(POPUP_FONT_SIZE, FontWeight::Medium))
+                .color(colors.text_dim),
+        )
+        .extend(),
+    );
+    ui.label(egui::RichText::new(message).color(colors.text));
+}
+
+/// The findings under the pointer: for each, its severity and place over its
+/// message, and a word when they were found before the latest edits.
 fn findings_tooltip(
     ui: &mut Ui,
     held: &HeldFindings,
@@ -1112,7 +1137,6 @@ fn findings_tooltip(
     messages: crate::workbench::MessageCatalog,
     colors: &crate::ui::palette::Palette,
 ) {
-    ui.set_max_width(420.0);
     for finding in covering {
         let severity = severity_title(finding.severity, messages);
         // A finding of an included file, held on the line that includes it,
@@ -1123,7 +1147,6 @@ fn findings_tooltip(
                     MessageId::SourceDiagnosticHoverPlaceInFile,
                     &[
                         ("severity", &severity),
-                        ("code", &finding.code),
                         ("file", &found.file),
                         ("line", &found.line.to_string()),
                         ("column", &found.column.to_string()),
@@ -1132,32 +1155,17 @@ fn findings_tooltip(
                 found.message.as_ref(),
             ),
             None => {
-                let (line, column) = held.line_column(finding.range.start);
+                let (line, _) = held.line_column(finding.range.start);
                 (
                     messages.format(
                         MessageId::SourceDiagnosticHoverPlace,
-                        &[
-                            ("severity", &severity),
-                            ("code", &finding.code),
-                            ("line", &(line + 1).to_string()),
-                            ("column", &(column + 1).to_string()),
-                        ],
+                        &[("severity", &severity), ("line", &(line + 1).to_string())],
                     ),
                     finding.message.as_ref(),
                 )
             }
         };
-        // The place is one line, however long the file's name: the tooltip
-        // widens to it rather than leave a number alone on a second line.
-        ui.add(
-            egui::Label::new(
-                egui::RichText::new(place)
-                    .font(theme::mono(POPUP_FONT_SIZE, FontWeight::Medium))
-                    .color(colors.text_dim),
-            )
-            .extend(),
-        );
-        ui.label(egui::RichText::new(message).color(colors.text));
+        finding_tip(ui, place, message, colors);
     }
     if held.is_outdated() {
         ui.label(

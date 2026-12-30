@@ -624,14 +624,27 @@ pub fn show(
         .unwrap_or_default();
     if !hovered_problems.is_empty() {
         editor_response.clone().on_hover_ui_at_pointer(|ui| {
-            ui.set_max_width(360.0);
+            let messages = workbench.messages();
             for problem in hovered_problems {
-                let tone = match problem.severity {
-                    DiagnosticSeverity::Error => c.err,
-                    DiagnosticSeverity::Warning => c.warn,
-                    DiagnosticSeverity::Info | DiagnosticSeverity::Hint => c.text_dim,
-                };
-                ui.label(egui::RichText::new(&problem.message).color(tone));
+                let severity = messages.text(match problem.severity {
+                    DiagnosticSeverity::Error => MessageId::SourceDiagnosticSeverityError,
+                    DiagnosticSeverity::Warning => MessageId::SourceDiagnosticSeverityWarning,
+                    DiagnosticSeverity::Info => MessageId::SourceDiagnosticSeverityInformation,
+                    DiagnosticSeverity::Hint => MessageId::SourceDiagnosticSeverityHint,
+                });
+                let heading = messages.format(
+                    MessageId::SourceDiagnosticHoverPlace,
+                    &[
+                        ("severity", &severity),
+                        ("line", &(problem.mark.line + 1).to_string()),
+                    ],
+                );
+                crate::workbench::documents::source_editing::finding_tip(
+                    ui,
+                    heading,
+                    &problem.message,
+                    &c,
+                );
             }
         });
     } else if let Some(card) = hover_char_index.and_then(|index| {
