@@ -472,9 +472,19 @@ fn shown_runs(simulation: &crate::state::SimulationState) -> Vec<&SimulationRun>
         .collect()
 }
 
-/// What changes the page's rows: the view's revision, the data, the runs
-/// shown and the digits they are printed at.
+/// What changes the page: which rows it lists, the window a measurement is
+/// read over and the digits it is printed at.
 fn revision(state: ResultsReads<'_>) -> u64 {
+    rspice_results_ui::waves::stable_hash(&(
+        rows_revision(state),
+        super::measurement_reading::window_version(state),
+        digits(state),
+    ))
+}
+
+/// What changes which rows the page lists: the view's revision, the data,
+/// the runs shown and the test's outputs.
+fn rows_revision(state: ResultsReads<'_>) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     let view = shown_view(state);
@@ -483,11 +493,9 @@ fn revision(state: ResultsReads<'_>) -> u64 {
         .map(|document| format!("{:?}", document.revision()))
         .hash(&mut hasher);
     state.model.simulation.view.data_version.hash(&mut hasher);
-    super::measurement_reading::window_version(state).hash(&mut hasher);
     for run in shown_runs(&state.model.simulation) {
         run.dataset_id.hash(&mut hasher);
     }
-    digits(state).hash(&mut hasher);
     // The test's outputs, and what was read of them since the run.
     state
         .model
@@ -681,12 +689,23 @@ enum Asked {
 
 /// How many rows the page draws over the shown result: the view's kept
 /// measurements and the netlist's, for the tab's badge. `None` when no run
-/// is shown.
+/// is shown. Counted again only when the rows can be others.
 pub fn measurements_count(state: ResultsReads<'_>) -> Option<usize> {
-    let runs = shown_runs(&state.model.simulation);
-    if runs.is_empty() {
-        return None;
+    state.model.simulation.active_run()?;
+    let revision = rows_revision(state);
+    let held = &state.results.measurement_count;
+    if let Some((counted_at, count)) = held.get()
+        && counted_at == revision
+    {
+        return Some(count);
     }
+    let count = count_rows(state);
+    held.set(Some((revision, count)));
+    Some(count)
+}
+
+fn count_rows(state: ResultsReads<'_>) -> usize {
+    let runs = shown_runs(&state.model.simulation);
     let kept = shown_view(state)
         .and_then(|view| state.model.workspace.content.visualization_document(view))
         .map_or(0, |document| {
@@ -696,18 +715,14 @@ pub fn measurements_count(state: ResultsReads<'_>) -> Option<usize> {
                 .filter(|measurement| measurement.expression.is_some())
                 .count()
         });
-    let mut names: Vec<&str> = Vec::new();
-    for measured in runs
+    let names: HashSet<&str> = runs
         .iter()
         .flat_map(|run| &run.analyses)
         .flat_map(|analysis| &analysis.measurements)
-    {
-        if !names.contains(&measured.name.as_str()) {
-            names.push(&measured.name);
-        }
-    }
+        .map(|measured| measured.name.as_str())
+        .collect();
     let outputs = read_outputs(state, &runs).map_or(0, |outputs| outputs.len());
-    Some(kept + outputs + names.len())
+    kept + outputs + names.len()
 }
 
 /// Draw the Measurements page over the shown result. `false` when no run is
@@ -1598,6 +1613,19 @@ mod tests {
             "Least 2.000 at 27 \u{b0}C, greatest 3.000 at 125 \u{b0}C, nominal 2.000."
         );
         assert_eq!(measurements_count(state.results_reads()), Some(1));
+        // The count is kept while the rows are the same ones, also as the
+        // plot is zoomed, and counted again once the data moved on.
+        let more = rspice_core::MeasureResult::success("vmin", 1.0);
+        state.model.simulation.retained.runs[0].analyses[1]
+            .measurements
+            .push(more);
+        assert_eq!(measurements_count(state.results_reads()), Some(1));
+        state.model.simulation.view.data_version += 1;
+        assert_eq!(measurements_count(state.results_reads()), Some(2));
+        state.model.simulation.retained.runs[0].analyses[1]
+            .measurements
+            .pop();
+        state.model.simulation.view.data_version += 1;
 
         let open = read_page(state.results_reads(), &HashSet::from([row.key()]));
         assert_eq!(
