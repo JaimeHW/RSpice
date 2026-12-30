@@ -1274,7 +1274,7 @@ pub fn storage_stop_message(stop: &ResultsStorageStop) -> String {
         return if cfg!(target_arch = "wasm32") {
             format!(
                 "Not kept: {filled}. Only this page holds this run's results: keep it open and \
-                 save the project again, or export them"
+                 save the project again, or export them."
             )
         } else {
             format!("Not kept: {filled}; 0 points kept{free}")
