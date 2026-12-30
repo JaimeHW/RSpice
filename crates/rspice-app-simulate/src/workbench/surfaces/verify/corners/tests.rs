@@ -208,11 +208,11 @@ fn a_corner_family_fills_corners_too() {
             .map(|span| (span.label.as_str(), span.first, span.last))
             .collect::<Vec<_>>(),
         [
-            ("TT", 4, 4),
-            ("SS", 5, 6),
-            ("FF", 7, 8),
-            ("SF", 9, 9),
-            ("FS", 10, 10)
+            ("TT", 2, 2),
+            ("SS", 3, 4),
+            ("FF", 5, 6),
+            ("SF", 7, 7),
+            ("FS", 8, 8)
         ]
     );
     assert_eq!(
@@ -553,8 +553,6 @@ fn every_colour_is_the_sheets_status() {
     let (output, _) = settled(&ctx, &mut harness);
     let t = crate::ui::tokens::Tokens::get(&ctx);
     let words = painted(&output);
-    // Min and Max restate a value neutrally; its own point's cell carries
-    // the status.
     let inks = |shown: &str| {
         words
             .iter()
@@ -567,17 +565,9 @@ fn every_colour_is_the_sheets_status() {
         [t.color.err],
         "fails only by its guard band"
     );
-    assert_eq!(inks("39.4 dB"), [t.color.text, t.color.err]);
-    assert_eq!(
-        inks("44.2 dB"),
-        [t.color.text, t.color.text],
-        "a pass is neutral"
-    );
-    assert_eq!(
-        inks("47 deg"),
-        [t.color.text, t.color.warn],
-        "near its floor"
-    );
+    assert_eq!(inks("39.4 dB"), [t.color.err]);
+    assert_eq!(inks("44.2 dB"), [t.color.text], "a pass is neutral");
+    assert_eq!(inks("47 deg"), [t.color.warn], "near its floor");
 }
 
 /// A point outside a specification's scope reads "n/a" in the faint
