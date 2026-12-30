@@ -62,6 +62,9 @@ use rspice_app_services::workbench::browser::model_files::ModelFilePick;
 const SHEET_WIDTH: f32 = 520.0;
 /// How many one-line rows the list of files shows before it scrolls.
 const FILE_ROWS: f32 = 10.0;
+/// How many of the definitions a run passes over the row of a file names. The
+/// row's hover says the rest.
+const SKIPPED_SHOWN: usize = 3;
 /// How many rows the list of a folder's model files shows before it scrolls.
 const FOLDER_ROWS: f32 = 16.0;
 /// What the row of a file that cannot be added says in place of what it
@@ -1085,6 +1088,26 @@ fn sentence(text: &str) -> String {
     out
 }
 
+/// Each definition of the file `name` that a run passes over: which, where
+/// and why.
+fn skipped_lines(name: &str, skipped: &[SkippedDefinition]) -> Vec<String> {
+    let line = |skipped: &SkippedDefinition| {
+        let what = skipped.name.as_deref().unwrap_or("A definition");
+        let file = skipped.file.as_deref().map(file_name);
+        let file = file.filter(|file| file != name);
+        let place = [file, skipped.line.map(|line| format!("line {line}"))];
+        let place = place.into_iter().flatten().collect::<Vec<_>>().join(", ");
+        let place = if place.is_empty() {
+            place
+        } else {
+            format!(" ({place})")
+        };
+        let why = skipped.reason.trim().trim_end_matches('.');
+        format!("{what}{place} is skipped: {why}.")
+    };
+    skipped.iter().map(line).collect()
+}
+
 /// What a file that can be added holds, in one phrase: how many of each
 /// kind, a Verilog-A file's module by its name. The parameters a file sets
 /// count too: a run reads a foundry's switches file for nothing else.
@@ -1249,7 +1272,8 @@ struct FileRow {
     phrase: String,
     /// Why the file cannot be added, on a second line under its name.
     reason: Option<String>,
-    /// What becomes of a file whose name the project has already, there.
+    /// What becomes of a file whose name the project has already, and what a
+    /// run passes over in it, there.
     note: Option<String>,
     /// The choice of that, at the row's right end under what the file holds.
     ask: Option<NameChoice>,
@@ -1290,18 +1314,29 @@ impl FileRow {
             .then(|| display_source_path(&file.path));
         let added = file.outcome.as_ref().ok().filter(|_| refused.is_none());
         match (added, refused) {
-            (Some(read), _) => Self {
-                tick: None,
-                lead: Lead::Icon(icon_of(&file.path)),
-                name,
-                phrase: holds(read),
-                reason: None,
-                note: place
+            (Some(read), _) => {
+                let becomes = place
                     .note(&file.path, rival)
-                    .or_else(|| met.map(|met| met.note.clone())),
-                ask,
-                hover: located,
-            },
+                    .or_else(|| met.map(|met| met.note.clone()));
+                let skipped = skipped_lines(&file_name(&file.path), &read.contents.skipped);
+                let more = skipped.len().saturating_sub(SKIPPED_SHOWN);
+                let rest = (more > 0).then(|| format!("{more} more are skipped."));
+                let hidden = skipped.iter().skip(SKIPPED_SHOWN).cloned();
+                let hover = located.into_iter().chain(hidden).collect::<Vec<_>>();
+                let shown = skipped.iter().take(SKIPPED_SHOWN).cloned();
+                let note = becomes.into_iter().chain(shown).chain(rest);
+                let note = note.collect::<Vec<_>>();
+                Self {
+                    tick: None,
+                    lead: Lead::Icon(icon_of(&file.path)),
+                    name,
+                    phrase: holds(read),
+                    reason: None,
+                    note: (!note.is_empty()).then(|| note.join("\n")),
+                    ask,
+                    hover: (!hover.is_empty()).then(|| hover.join("\n")),
+                }
+            }
             (None, refused) => {
                 let refused = refused.unwrap_or_default();
                 let line = reason_line(&file_name(&file.path), refused);

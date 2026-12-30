@@ -383,6 +383,7 @@ impl Folders {
                 sections: Vec::new(),
                 about: String::new(),
                 includes: Vec::new(),
+                skipped: Vec::new(),
                 used: 0,
             })
             .collect();

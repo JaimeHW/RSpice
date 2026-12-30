@@ -16,7 +16,7 @@ use rspice_core::library::definition_lines;
 use rspice_design::schematic::component_palette::device_class_keywords;
 use rspice_model_library::lookup::{ModelLookup, ModelSource, NamedAs};
 use rspice_model_library::shipped::{DeviceRecord, RSPICE_LIBRARY, device_record};
-use rspice_model_library::{DatasheetCurve, ModelSourceContent};
+use rspice_model_library::{DatasheetCurve, ModelSourceContent, SkippedDefinition};
 
 use crate::state::model_library::{
     DeviceModel, ModelLevel, ModelLibrary, ModelLibraryManager, ModelSourceAuthority,
@@ -89,6 +89,8 @@ pub struct SourceRow {
     pub about: String,
     /// The other files it includes.
     pub includes: Vec<String>,
+    /// The definitions in it that a run passes over, each with why.
+    pub skipped: Vec<SkippedDefinition>,
     /// How many of the design's parts read a model from it.
     pub used: usize,
 }
@@ -1159,6 +1161,7 @@ fn catalog_of(model: &Model, listing: &Listing, held: Option<&Catalog>) -> Catal
         path: None,
         sections: Vec::new(),
         includes: Vec::new(),
+        skipped: Vec::new(),
         about: "Named devices, each fitted to its maker's data sheet; the functional parts \
                 placed from the Component shelf; the devices SPICE defines, each at the engine's \
                 defaults, for a part no model file defines; and the compact models RSpice \
@@ -1258,6 +1261,7 @@ fn listing(model: &Model) -> Listing {
             sections,
             includes,
             about,
+            skipped: library.skipped_definitions.clone(),
             used: 0,
         });
         listed.extend(parts);

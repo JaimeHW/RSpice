@@ -16,6 +16,8 @@ use crate::workbench::design_system::{
 };
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::models::ModelsFeature;
+use rspice_ui_kit::panels::{fact_label_width, fact_row_wrapped_on};
+
 use rspice_app_state::workbench::app_state::model::{ModelFileMark, ModelFileState};
 
 use rspice_model_library::shipped::RSPICE_LIBRARY;
@@ -900,6 +902,9 @@ fn file_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, s
         ui.spacing_mut().item_spacing.y = 0.0;
         fact_rows(ui, &facts);
     });
+    if !source.skipped.is_empty() {
+        skipped_rows(ui, source);
+    }
     if !source.sections.is_empty() {
         let meta = source.sections.len().to_string();
         section_header(ui, "Sections", Some(&meta));
@@ -947,6 +952,46 @@ fn file_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, s
     if reread && let SourceKey::File(name) = &source.key {
         cx.state.reload = Some(name.clone());
     }
+}
+
+/// The definitions of a file that a run passes over, each by its name and
+/// line with why, the whole of it: a file with many scrolls them in part of
+/// the page, so that what follows stays in view.
+fn skipped_rows(ui: &mut Ui, source: &SourceRow) {
+    let meta = source.skipped.len().to_string();
+    section_header(ui, "Skipped", Some(&meta));
+    let labels = source
+        .skipped
+        .iter()
+        .map(|skipped| {
+            let elsewhere = skipped.file.as_ref().filter(|file| {
+                let own = source.path.as_ref().and_then(|path| path.file_name());
+                file.file_name() != own
+            });
+            let file = elsewhere.and_then(|file| file.file_name());
+            let file = file.map(|file| format!(", {}", file.to_string_lossy()));
+            let line = skipped.line.map(|line| format!(", line {line}"));
+            format!(
+                "{}{}{}",
+                skipped.name,
+                file.unwrap_or_default(),
+                line.unwrap_or_default()
+            )
+        })
+        .collect::<Vec<_>>();
+    let widest = fact_label_width(ui, labels.iter().map(String::as_str));
+    let label_width = widest.min(ui.available_width() * 0.5);
+    ScrollArea::vertical()
+        .id_salt("workbench.models.file.skipped")
+        .max_height(ui.available_height() * 0.5)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for (label, skipped) in labels.iter().zip(&source.skipped) {
+                fact_row_wrapped_on(ui, &Fact::new(label, &skipped.reason), label_width);
+            }
+        })
+        .noted(ui.ctx());
 }
 
 /// `count` of `what`, `1 part` or `6 parameters`.
