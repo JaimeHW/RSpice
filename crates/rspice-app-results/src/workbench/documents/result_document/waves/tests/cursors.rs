@@ -1063,9 +1063,10 @@ fn the_cursors_section_reads_the_active_pane_alone() {
     assert_eq!(every[0].rows().count(), 2);
 }
 
-/// The box on the plot reads the trace at A and at B, then how far apart
-/// they stand and how much the trace changes. Its button closes it and
-/// leaves the cursors, and the bar states them until the box is back.
+/// The box on the plot reads each signal at A and at B and how much it
+/// changes, under where the cursors stand and how far apart. Its button
+/// closes it and leaves the cursors, and the bar states them until the box
+/// is back.
 #[test]
 fn the_box_reads_the_cursors_on_the_plot_and_closing_it_leaves_them() {
     let mut state = host_on(damped_run());
@@ -1083,13 +1084,13 @@ fn the_box_reads_the_cursors_on_the_plot_and_closing_it_leaves_them() {
     let shapes = whole_frame(&ctx, &mut state.results_parts(), Vec::new());
     assert!(reads(&shapes, "1.000 ms"), "A's X is on the plot");
     assert!(
-        !reads(&shapes, "\u{0394}t"),
+        !reads(&shapes, "\u{0394}"),
         "one cursor has no difference to read"
     );
 
     state.results.results.session.cursors.b = Some(2.0e-3);
     let shapes = whole_frame(&ctx, &mut state.results_parts(), Vec::new());
-    for word in ["\u{0394}t", "1/\u{0394}t", "\u{0394}y", "1.000 kHz"] {
+    for word in ["\u{0394}", "1/\u{0394}t", "1.000 kHz"] {
         assert!(reads(&shapes, word), "{word}: {:?}", on_plot(&shapes));
     }
     let t = Tokens::get(&ctx);
@@ -1099,22 +1100,18 @@ fn the_box_reads_the_cursors_on_the_plot_and_closing_it_leaves_them() {
         "the bar does not say what the box says"
     );
 
-    // The button stands at the end of the head, over the last line's right
+    // The button stands at the end of the head, over the readings' right
     // edge.
-    let (_, change) = on_plot(&shapes)
-        .into_iter()
-        .find(|(text, _)| text == "\u{0394}y")
-        .expect("the last line");
-    let lines = on_plot(&shapes)
-        .into_iter()
-        .filter(|(_, rect)| (rect.center().y - change.center().y).abs() < 1.0)
-        .map(|(_, rect)| rect.right())
-        .fold(0.0_f32, f32::max);
-    let close = egui::pos2(lines - 5.0, change.center().y - 5.0 * 16.0 - 4.0);
+    let at = |word: &str| {
+        let mut drawn = on_plot(&shapes).into_iter();
+        let (_, rect) = drawn.find(|(text, _)| text == word).expect("it is read");
+        rect
+    };
+    let close = egui::pos2(at("1.000 kHz").right() - 5.0, at("\u{0394}").center().y);
     let cursors = state.results.results.session.cursors;
     click_at(&ctx, &mut state, close);
     let shapes = whole_frame(&ctx, &mut state.results_parts(), Vec::new());
-    assert!(!reads(&shapes, "\u{0394}y"), "the box is closed");
+    assert!(!reads(&shapes, "1.000 kHz"), "the box is closed");
     assert_eq!(
         (cursors.a, cursors.b),
         (
@@ -1132,7 +1129,7 @@ fn the_box_reads_the_cursors_on_the_plot_and_closing_it_leaves_them() {
     session.cursor_box.set_open(document, true);
     let shapes = whole_frame(&ctx, &mut state.results_parts(), Vec::new());
     assert!(
-        reads(&shapes, "\u{0394}y"),
+        reads(&shapes, "1.000 kHz"),
         "the plot's menu brings it back"
     );
 }
@@ -1148,7 +1145,7 @@ fn the_box_is_dragged_by_its_head_and_stays_inside_the_plot() {
     let last_line = |shapes: &[ClippedShape]| {
         placed_texts(shapes)
             .into_iter()
-            .find(|(text, rect)| text == "\u{0394}y" && rect.bottom() < FRAME.y - 240.0)
+            .find(|(text, rect)| text == "1/\u{0394}t" && rect.bottom() < FRAME.y - 240.0)
             .map(|(_, rect)| rect)
             .expect("the box stands")
     };
@@ -1170,8 +1167,8 @@ fn the_box_is_dragged_by_its_head_and_stays_inside_the_plot() {
         pressed,
         modifiers: egui::Modifiers::default(),
     };
-    // The head stands five lines over the last one.
-    let head = egui::pos2(before.left() + 10.0, before.center().y - 5.0 * 16.0 - 2.0);
+    // The head stands two lines over this one.
+    let head = egui::pos2(before.left() + 10.0, before.center().y - 2.0 * 16.0 - 2.0);
     let past = egui::pos2(-400.0, FRAME.y + 400.0);
     for events in [
         vec![egui::Event::PointerMoved(head)],

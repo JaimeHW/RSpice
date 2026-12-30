@@ -369,7 +369,7 @@ impl Measurements {
             name.push(' ');
             name.push_str(&branch_tag(&trace.shape, branch));
         }
-        if let Some(tag) = run_tag(model, trace) {
+        if let Some(tag) = run_tag(trace) {
             name.push_str(" · ");
             name.push_str(&tag);
         }
@@ -903,24 +903,8 @@ pub fn reading_difference(from: f64, to: f64, resolution: f64) -> f64 {
 /// The active run owns the signal's name, so only an overlay adds one. Two
 /// runs of the same signal are otherwise two rows spelled identically, with
 /// nothing in the table to say which is being compared against which.
-fn run_tag(model: &StripModel, trace: &StripTrace) -> Option<String> {
-    trace
-        .overlay
-        .then(|| format!("run {}", run_ordinal(model, trace)))
-}
-
-/// Which overlay run of the strip this trace belongs to, counting from one in
-/// the order the strip drew them.
-fn run_ordinal(model: &StripModel, trace: &StripTrace) -> usize {
-    model
-        .traces
-        .iter()
-        .filter(|candidate| candidate.overlay)
-        .map(|candidate| candidate.run_id)
-        .collect::<std::collections::BTreeSet<_>>()
-        .iter()
-        .position(|run_id| *run_id == trace.run_id)
-        .map_or(1, |index| index + 1)
+fn run_tag(trace: &StripTrace) -> Option<String> {
+    trace.overlay.then(|| format!("Run {}", trace.run_id))
 }
 
 /// Every row a trace puts on a cursor table laid out as `layout`: one, or
@@ -948,7 +932,7 @@ pub fn trace_table_rows(
             name.push(' ');
             name.push_str(&branch_tag(shape, branch));
         }
-        if let Some(tag) = run_tag(model, trace) {
+        if let Some(tag) = run_tag(trace) {
             name.push_str(" · ");
             name.push_str(&tag);
         }

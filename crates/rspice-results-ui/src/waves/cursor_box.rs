@@ -1,17 +1,26 @@
 //! The box on the plot that reads the A and B cursors.
 //!
-//! Its head is the trace it reads, in the trace's colour, with a button that
-//! closes the box; its lines are what the trace reads at A and at B, then
-//! how far apart they stand and how much the trace changes between them. It
-//! stands on the pane the reader works in, one box for a document, in the
-//! quarter of the plot with the least drawn, clear of the cursor just
+//! It is a table with a line for each signal the plot draws, in the signal's
+//! colour: what it reads at A and at B, and how much it changes between
+//! them. The lines over them are where the cursors stand and how far apart.
+//! It stands on the pane the reader works in, one box for a document, in
+//! the quarter of the plot with the least drawn, clear of the cursor just
 //! placed, until the reader drags it by its head to a place of their own.
 //! Closing it leaves the cursors, and the plot's menu shows it again.
 //!
-//! What it reads is kept until a cursor, the trace or how a value is printed
+//! It takes up half the height of its plot at most. A plot of more signals
+//! than that lists as many as fit, the selected one always among them, and
+//! says how many it leaves out.
+//!
+//! What it reads is kept until a cursor, a signal or how a value is printed
 //! changes, so a frame that changes none of them reads no sample.
 
-use egui::{Align2, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::collections::hash_map::{DefaultHasher, Entry};
+use std::hash::{Hash as _, Hasher as _};
+
+use egui::{Align2, Color32, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
 use rspice_results::result_presentation::WavePanePresentationKey;
 use rspice_ui_kit::icons::Icon;
 use rspice_ui_kit::panels::elide_text;
@@ -24,11 +33,9 @@ use rspice_vocabulary::quantity::QuantityPresentationPolicy;
 
 use super::cursor_values::{x_delta, x_reciprocal};
 use super::pane::ResolvedExpr;
-use super::readout::{READOUT_ABSENT, ReadingLayout, branch_tag, trace_table_rows};
+use super::readout::{READOUT_ABSENT, ReadingLayout, trace_table_rows};
 use super::stack::{StackHost, StripSurface};
-use super::{
-    ReadoutPolicy, StripModel, StripTrace, UnitPane, anchor_key, cursor_interpolation, trace_key,
-};
+use super::{ReadoutPolicy, StripModel, StripTrace, UnitPane, anchor_key, cursor_interpolation};
 use crate::session::ResultViewerState;
 
 /// The least room the box keeps to the plot's edges.
@@ -42,9 +49,13 @@ const HEAD_HEIGHT: f32 = 20.0;
 const CLOSE_SIDE: f32 = 18.0;
 /// The gap between its columns.
 const COLUMN_GAP: f32 = 12.0;
-/// The widest a trace's name makes it; a longer one is cut, and read whole
-/// by resting the pointer on it.
-const NAME_MOST: f32 = 200.0;
+/// The widest a signal's name makes it; a longer one is cut.
+const NAME_MOST: f32 = 160.0;
+/// The narrowest a column of readings is: the last one's head clears the
+/// button beside it.
+const COLUMN_LEAST: f32 = 2.0 * CLOSE_SIDE + 12.0;
+/// The share of the plot's height it takes at most.
+const HEIGHT_SHARE: f32 = 0.5;
 /// How near its side a cursor's line may stand.
 const CLEAR_OF_CURSOR: f32 = 4.0;
 
@@ -171,58 +182,38 @@ impl Corner {
 /// from here.
 #[derive(Debug, Clone, PartialEq)]
 struct ReadingOf {
-    /// The strip's build and its trace, or the evaluation of an expression.
+    /// The strip's build.
     revision: u64,
-    trace: u64,
+    /// The pane's curves that show, the expressions as they are evaluated
+    /// now, and which of them is selected or carries A.
+    curves: u64,
     log_x: bool,
     /// A and B, by their bits.
     cursors: [Option<u64>; 2],
     readout: ReadoutPolicy,
     quantity: QuantityPresentationPolicy,
+    /// The most lines the plot has room for.
+    most: usize,
 }
 
 #[derive(Debug, Clone)]
 struct Reading {
     of: ReadingOf,
-    name: String,
+    /// What each column of readings is of: a cursor, or the difference of
+    /// the two.
+    heads: Vec<Option<CursorId>>,
     lines: Vec<Line>,
+    /// How many of the plot's signals it has no room for.
+    left_out: usize,
 }
 
-/// One line of the box: its word, then what it reads across and up.
+/// One line of the box: what it is of, then a reading under each head.
 #[derive(Debug, Clone, PartialEq)]
 struct Line {
-    word: String,
-    /// The cursor the word names, whose colour it takes.
-    cursor: Option<CursorId>,
-    x: String,
-    y: String,
-}
-
-impl Line {
-    fn new(word: impl Into<String>, x: impl Into<String>, y: impl Into<String>) -> Self {
-        Self {
-            word: word.into(),
-            cursor: None,
-            x: x.into(),
-            y: y.into(),
-        }
-    }
-}
-
-/// The curve the box reads.
-enum Subject<'a> {
-    Trace(&'a StripTrace),
-    /// An expression of the pane, when the pane draws no signal.
-    Expression(Box<StripTrace>, u64),
-}
-
-impl Subject<'_> {
-    fn trace(&self) -> &StripTrace {
-        match self {
-            Self::Trace(trace) => trace,
-            Self::Expression(trace, _) => trace,
-        }
-    }
+    name: String,
+    /// The signal's colour; none for a line of the cursors themselves.
+    colour: Option<Color32>,
+    readings: Vec<String>,
 }
 
 /// Everything a pane tells the box that is not its own state.
@@ -290,68 +281,109 @@ fn stands_on(session: &ResultViewerState, frame: &BoxFrame<'_>) -> bool {
     }
 }
 
-/// The curve the box reads: the selected trace where the pane draws it, else
-/// the one A was placed on, else the pane's first.
-fn subject<'a>(session: &ResultViewerState, frame: &BoxFrame<'a>) -> Option<Subject<'a>> {
+/// A curve the box lists, and its place in the strip's traces; none for an
+/// expression.
+type Listed<'a> = (Option<usize>, Cow<'a, StripTrace>);
+
+/// The curves the box lists, in the order the pane draws them, and the place
+/// of the selected one: each signal once, and then each expression. A family
+/// draws one signal many times, and the member read of each is the one A
+/// stands on.
+fn listed<'a>(
+    session: &ResultViewerState,
+    frame: &BoxFrame<'a>,
+) -> (Vec<Listed<'a>>, Option<usize>) {
     let model = frame.model;
-    let drawn = || {
-        frame
-            .pane
-            .traces
-            .iter()
-            .chain(frame.pane.secondary.iter().flat_map(|axis| &axis.traces))
-            .filter_map(|index| model.traces.get(*index))
-            .filter(|trace| trace.visible)
-    };
-    let own = || drawn().filter(|trace| !trace.overlay);
-    let anchored = |trace: &&StripTrace| {
-        session
-            .cursor_a_anchor
-            .as_ref()
-            .is_some_and(|anchor| anchor_key(model, trace) == *anchor)
-    };
-    if let Some(selected) = session
+    let anchor = session
+        .cursor_a_anchor
+        .as_ref()
+        .filter(|anchor| anchor.analysis == model.analysis_key);
+    let member = anchor.map(|anchor| anchor.trace.family_group);
+    let mut places = HashMap::new();
+    let mut curves: Vec<Listed<'a>> = Vec::new();
+    for (index, trace) in drawn(frame) {
+        let signal = (
+            trace.source_waveform_name.as_str(),
+            trace.kind as u8,
+            trace.overlay.then_some(trace.run_id),
+        );
+        match places.entry(signal) {
+            Entry::Vacant(place) => {
+                place.insert(curves.len());
+                curves.push((Some(index), Cow::Borrowed(trace)));
+            }
+            Entry::Occupied(place) if Some(trace.presentation_key) == member => {
+                curves[*place.get()] = (Some(index), Cow::Borrowed(trace));
+            }
+            Entry::Occupied(_) => {}
+        }
+    }
+    let selected = session
         .selected_trace
         .as_ref()
         .filter(|selected| selected.analysis_key() == model.analysis_key)
-    {
-        let named = || own().filter(|trace| trace.source_waveform_name == selected.source_name());
-        // A family draws one signal many times: the member A stands on is
-        // the one read.
-        if let Some(trace) = named().find(anchored).or_else(|| named().next()) {
-            return Some(Subject::Trace(trace));
-        }
-    }
-    if let Some(trace) = own().find(anchored).or_else(|| own().next()) {
-        return Some(Subject::Trace(trace));
-    }
-    frame
-        .expressions
-        .first()
-        .map(|expression| {
-            let unit = model
-                .expression_panes
-                .iter()
-                .find(|pane| pane.slot == expression.slot)
-                .filter(|pane| pane.unknown.is_none())
-                .map(|pane| pane.unit.clone());
-            Subject::Expression(
-                Box::new(StripTrace::of_expression(
-                    expression.clone(),
-                    expression.label.clone(),
-                    Some(unit.unwrap_or_default()),
-                    0,
-                )),
-                expression.cache_key.value(),
-            )
+        .and_then(|selected| {
+            curves.iter().position(|(_, trace)| {
+                !trace.overlay && trace.source_waveform_name == selected.source_name()
+            })
         })
-        .or_else(|| drawn().next().map(Subject::Trace))
+        .or_else(|| {
+            let anchor = anchor?;
+            curves
+                .iter()
+                .position(|(_, trace)| !trace.overlay && anchor_key(model, trace) == *anchor)
+        });
+    curves.extend(frame.expressions.iter().map(|expression| {
+        let unit = model
+            .expression_panes
+            .iter()
+            .find(|pane| pane.slot == expression.slot)
+            .filter(|pane| pane.unknown.is_none())
+            .map(|pane| pane.unit.clone());
+        let label = expression.label.clone();
+        let unit = Some(unit.unwrap_or_default());
+        let row = StripTrace::of_expression(expression.clone(), label, unit, 0);
+        (None, Cow::Owned(row))
+    }));
+    (curves, selected)
 }
 
-/// What a span along X is called: `Δt`, `Δf`, or the swept quantity's own
-/// name where it is short enough to stand in the box.
-fn span_word(model: &StripModel) -> String {
-    let word = match model.x_unit.as_str() {
+/// The signals the pane draws, on either of its axes, each with its place in
+/// the strip.
+fn drawn<'a>(frame: &BoxFrame<'a>) -> impl Iterator<Item = (usize, &'a StripTrace)> {
+    let model = frame.model;
+    frame
+        .pane
+        .traces
+        .iter()
+        .chain(frame.pane.secondary.iter().flat_map(|axis| &axis.traces))
+        .filter_map(|index| Some((*index, model.traces.get(*index)?)))
+        .filter(|(_, trace)| trace.visible)
+}
+
+/// What tells one list of curves from the next, without listing them.
+fn curves_shown(session: &ResultViewerState, frame: &BoxFrame<'_>) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    frame.pane.unit.hash(&mut hasher);
+    for (index, _) in drawn(frame) {
+        index.hash(&mut hasher);
+    }
+    for expression in frame.expressions {
+        expression.cache_key.value().hash(&mut hasher);
+        expression.label.hash(&mut hasher);
+    }
+    let selected = session.selected_trace.as_ref();
+    selected
+        .map(|trace| (trace.analysis_key(), trace.source_name()))
+        .hash(&mut hasher);
+    session.cursor_a_anchor.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// What the X of the cursors is called: `t`, `f`, or the swept quantity's
+/// own name where it is short enough to stand in the box.
+fn x_word(model: &StripModel) -> &str {
+    match model.x_unit.as_str() {
         "s" => "t",
         "Hz" => "f",
         _ => {
@@ -363,94 +395,104 @@ fn span_word(model: &StripModel) -> String {
                 label
             }
         }
-    };
-    format!("\u{394}{word}")
+    }
 }
 
-/// The box's lines for `trace` of `model` with the cursors at `a` and `b`.
-fn read(
-    session: &mut ResultViewerState,
-    model: &StripModel,
-    trace: &StripTrace,
-    (readout, quantity): (ReadoutPolicy, QuantityPresentationPolicy),
-) -> Vec<Line> {
+/// Read the curves the pane draws where the cursors stand, in at most
+/// `of.most` lines, and whether every sample they needed had arrived.
+fn read(host: &mut impl StackHost, frame: &BoxFrame<'_>, of: ReadingOf) -> (Reading, bool) {
+    let model = frame.model;
+    let (readout, quantity) = (frame.readout, frame.quantity);
     let digits = usize::from(readout.displayed_significant_digits().get());
+    let session = host.session_mut();
     let placed: Vec<(CursorId, f64)> = [CursorId::A, CursorId::B]
         .into_iter()
         .filter_map(|id| Some((id, session.cursors.get(id)?)))
         .collect();
+    let mut heads: Vec<Option<CursorId>> = placed.iter().map(|(id, _)| Some(*id)).collect();
+    let mut stand: Vec<String> = placed
+        .iter()
+        .map(|(_, x)| model.format_x(*x, digits, quantity))
+        .collect();
+    let word = x_word(model);
+    let mut reciprocal = None;
+    if let [(_, a), (_, b)] = placed[..] {
+        heads.push(None);
+        stand.push(x_delta(model, a, b, digits, quantity));
+        // A frequency from a span of time is what a period is measured for;
+        // the reciprocal of any other span measures nothing.
+        reciprocal = x_reciprocal(model, a, b, digits, quantity)
+            .filter(|_| model.x_unit == "s")
+            .map(|value| Line {
+                name: format!("1/\u{394}{word}"),
+                colour: None,
+                readings: vec![String::new(), String::new(), value],
+            });
+    }
+    let mut lines = vec![Line {
+        name: word.to_owned(),
+        colour: None,
+        readings: stand,
+    }];
+    lines.extend(reciprocal);
+
     let positions: Vec<Option<f64>> = placed.iter().map(|&(_, x)| Some(x)).collect();
-    let pair = placed.len() == 2;
     let layout = ReadingLayout {
         positions: &positions,
         base: 0,
-        deltas: if pair { &[1] } else { &[] },
+        deltas: if placed.len() == 2 { &[1] } else { &[] },
         pair: false,
     };
-    let extent = model
-        .traces
-        .iter()
-        .position(|held| std::ptr::eq(held, trace))
-        .and_then(|index| {
-            super::stack::pane_trace_extremes(&mut session.derived, model, &[index], None, |_| {})
-                .range()
+    let (curves, selected) = listed(session, frame);
+    // The selected signal is read first, so that it has a line however many
+    // the plot draws; the lines then stand in the plot's order.
+    let order = selected
+        .into_iter()
+        .chain((0..curves.len()).filter(|index| Some(*index) != selected));
+    let mut shown: Vec<(usize, Vec<Line>)> = Vec::new();
+    let mut taken = lines.len();
+    let mut arrived = true;
+    for index in order {
+        if taken >= of.most && !shown.is_empty() {
+            break;
+        }
+        let (place, trace) = &curves[index];
+        let name = host.shown_name(&trace.name).into_owned();
+        let extent = place.and_then(|place| {
+            let derived = &mut host.session_mut().derived;
+            super::stack::pane_trace_extremes(derived, model, &[place], None, |_| {}).range()
         });
-    let rows = trace_table_rows(
-        model,
-        trace,
-        &layout,
-        (readout, quantity, extent),
-        &|name| name.into(),
-    );
-    // A sweep that turns round reads once on each way.
-    let branches = rows.len() > 1;
-    let read = |row: usize, column: usize| {
-        let cell = rows
-            .get(row)
-            .and_then(|row| row.cells.get(column))
-            .map_or(READOUT_ABSENT, String::as_str);
-        if branches {
-            format!("{} {cell}", branch_tag(&trace.shape, row))
-        } else {
-            cell.to_owned()
+        // A sweep that turns round reads once on each way.
+        let rows: Vec<Line> =
+            trace_table_rows(model, trace, &layout, (readout, quantity, extent), &|_| {
+                Cow::Owned(name.clone())
+            })
+            .into_iter()
+            .map(|row| Line {
+                name: row.name,
+                colour: Some(row.swatch),
+                readings: row.cells,
+            })
+            .collect();
+        if taken + rows.len() > of.most && !shown.is_empty() {
+            break;
         }
-    };
-    let mut lines = Vec::new();
-    let mut lay = |word: String, cursor: Option<CursorId>, x: String, column: usize| {
-        for row in 0..rows.len().max(1) {
-            let first = row == 0;
-            lines.push(Line {
-                word: if first { word.clone() } else { String::new() },
-                cursor: cursor.filter(|_| first),
-                x: if first { x.clone() } else { String::new() },
-                y: read(row, column),
-            });
-        }
-    };
-    for (column, &(id, x)) in placed.iter().enumerate() {
-        lay(
-            id.letter().to_string(),
-            Some(id),
-            model.format_x(x, digits, quantity),
-            column,
-        );
+        let absent = |line: &Line| line.readings.iter().any(|cell| cell == READOUT_ABSENT);
+        arrived &=
+            !rows.iter().any(absent) || !placed.iter().any(|(_, x)| trace.awaits_samples(*x));
+        taken += rows.len();
+        shown.push((index, rows));
     }
-    if let [(_, a), (_, b)] = placed[..] {
-        lay("\u{394}y".to_owned(), None, String::new(), 2);
-        // How far apart they stand comes before how much the trace changes.
-        let changes = lines.split_off(lines.len() - rows.len().max(1));
-        let word = span_word(model);
-        lines.push(Line::new(&word, "", x_delta(model, a, b, digits, quantity)));
-        // A frequency from a span of time is what a period is measured for;
-        // the reciprocal of any other span measures nothing.
-        if model.x_unit == "s"
-            && let Some(reciprocal) = x_reciprocal(model, a, b, digits, quantity)
-        {
-            lines.push(Line::new(format!("1/{word}"), "", reciprocal));
-        }
-        lines.extend(changes);
-    }
-    lines
+    let left_out = curves.len() - shown.len();
+    shown.sort_by_key(|(index, _)| *index);
+    lines.extend(shown.into_iter().flat_map(|(_, rows)| rows));
+    let reading = Reading {
+        of,
+        heads,
+        lines,
+        left_out,
+    };
+    (reading, arrived)
 }
 
 /// The quarter of the plot with the least drawn among those where the box
@@ -528,37 +570,30 @@ pub(crate) fn show(ui: &mut Ui, host: &mut impl StackHost, frame: &BoxFrame<'_>)
     if !session.cursor_box.is_open(document) || !stands_on(session, frame) {
         return;
     }
-    let Some(subject) = subject(session, frame) else {
+    if frame.expressions.is_empty() && drawn(frame).next().is_none() {
         return;
-    };
+    }
     let model = frame.model;
-    let trace = subject.trace();
+    let room = frame.plot.plot_rect.shrink(EDGE);
+    let most = (room.height() * HEIGHT_SHARE - HEAD_HEIGHT - 2.0 * PAD.y) / LINE_HEIGHT;
     let of = ReadingOf {
         revision: model.revision,
-        trace: match &subject {
-            Subject::Trace(trace) => trace_key(model, trace).value(),
-            Subject::Expression(_, evaluation) => *evaluation,
-        },
+        curves: curves_shown(session, frame),
         log_x: model.x_scale == XScale::Log10,
         cursors: [CursorId::A, CursorId::B].map(|id| session.cursors.get(id).map(f64::to_bits)),
         readout: frame.readout,
         quantity: frame.quantity,
+        most: most.max(0.0) as usize,
     };
     let held = session
         .cursor_box
         .reading
         .take()
         .filter(|reading| reading.of == of);
-    let reading = held.unwrap_or_else(|| Reading {
-        name: host.shown_name(&trace.name).into_owned(),
-        lines: read(
-            host.session_mut(),
-            model,
-            trace,
-            (frame.readout, frame.quantity),
-        ),
-        of,
-    });
+    let (reading, arrived) = match held {
+        Some(reading) => (reading, true),
+        None => read(host, frame, of),
+    };
     let session = host.session_mut();
 
     let t = Tokens::get(ui.ctx());
@@ -569,25 +604,33 @@ pub(crate) fn show(ui: &mut Ui, host: &mut impl StackHost, frame: &BoxFrame<'_>)
             .size()
             .x
     };
-    let name_width = width_of(&reading.name).min(NAME_MOST);
-    let widest = |of: &dyn Fn(&Line) -> &str| {
-        reading
-            .lines
-            .iter()
-            .map(|line| width_of(of(line)))
-            .fold(0.0_f32, f32::max)
-    };
-    let (word_w, x_w) = (widest(&|line| &line.word), widest(&|line| &line.x));
-    let y_w = widest(&|line| &line.y);
+    let names = reading.lines.iter().map(|line| width_of(&line.name));
+    let name_width = names.fold(0.0_f32, f32::max).min(NAME_MOST);
+    let columns: Vec<f32> = (0..reading.heads.len())
+        .map(|column| {
+            let cells = reading
+                .lines
+                .iter()
+                .filter_map(|line| line.readings.get(column));
+            cells
+                .map(|cell| width_of(cell))
+                .fold(COLUMN_LEAST, f32::max)
+        })
+        .collect();
+    let left_out = (reading.left_out > 0).then(|| {
+        let one = reading.left_out == 1;
+        let signals = if one { "signal" } else { "signals" };
+        format!("and {} more {signals}", reading.left_out)
+    });
+    let lines = reading.lines.len() + usize::from(left_out.is_some());
+    let wide = name_width + columns.iter().map(|width| COLUMN_GAP + width).sum::<f32>();
     let size = vec2(
-        (word_w + COLUMN_GAP + x_w + COLUMN_GAP + y_w).max(name_width + CLOSE_SIDE + 4.0)
-            + 2.0 * PAD.x,
-        HEAD_HEIGHT + LINE_HEIGHT * reading.lines.len() as f32 + 2.0 * PAD.y,
+        wide.max(left_out.as_deref().map_or(0.0, width_of)) + 2.0 * PAD.x,
+        HEAD_HEIGHT + LINE_HEIGHT * lines as f32 + 2.0 * PAD.y,
     );
     // A plot too small to hold it shows none, and the bar states the cursors.
-    let room = frame.plot.plot_rect.shrink(EDGE);
     if room.width() < size.x || room.height() < size.y {
-        session.cursor_box.reading = Some(reading);
+        session.cursor_box.reading = arrived.then_some(reading);
         return;
     }
 
@@ -673,47 +716,59 @@ pub(crate) fn show(ui: &mut Ui, host: &mut impl StackHost, frame: &BoxFrame<'_>)
         Stroke::new(1.0, t.color.border_strong),
         egui::StrokeKind::Inside,
     );
-    let name = elide_text(ui, &reading.name, &font, size.x - 2.0 * PAD.x - CLOSE_SIDE);
-    let whole = name == reading.name;
-    painter.text(
-        pos2(rect.left() + PAD.x, close(min).center().y),
-        Align2::LEFT_CENTER,
-        name,
-        font.clone(),
-        trace.color,
-    );
     let spoken = spoken(&reading);
     handle.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), spoken.clone())
     });
-    if !whole {
-        let _ = handle.on_hover_text(&reading.name);
+    // The right edge of each column of readings.
+    let mut ends = Vec::with_capacity(columns.len());
+    let mut end = rect.left() + PAD.x + name_width;
+    for width in &columns {
+        end += COLUMN_GAP + width;
+        ends.push(end);
+    }
+    for ((head, end), width) in reading.heads.iter().zip(&ends).zip(&columns) {
+        let (word, colour) = match head {
+            Some(CursorId::A) => ("A", t.color.canvas_cursor_a),
+            Some(CursorId::B) => ("B", t.color.canvas_cursor_b),
+            None => ("\u{394}", t.color.text_dim),
+        };
+        painter.text(
+            pos2(end - width * 0.5, close(min).center().y),
+            Align2::CENTER_CENTER,
+            word,
+            font.clone(),
+            colour,
+        );
     }
     let top = rect.top() + PAD.y + HEAD_HEIGHT;
+    let line_at = |index: usize| top + LINE_HEIGHT * (index as f32 + 0.5);
     for (index, line) in reading.lines.iter().enumerate() {
-        let y = top + LINE_HEIGHT * (index as f32 + 0.5);
-        let word = match line.cursor {
-            Some(CursorId::A) => t.color.canvas_cursor_a,
-            Some(CursorId::B) => t.color.canvas_cursor_b,
-            None => t.color.text_dim,
-        };
-        for (text, x, align, colour) in [
-            (&line.word, rect.left() + PAD.x, Align2::LEFT_CENTER, word),
-            (
-                &line.x,
-                rect.right() - PAD.x - y_w - COLUMN_GAP,
+        painter.text(
+            pos2(rect.left() + PAD.x, line_at(index)),
+            Align2::LEFT_CENTER,
+            elide_text(ui, &line.name, &font, name_width),
+            font.clone(),
+            line.colour.unwrap_or(t.color.text_dim),
+        );
+        for (cell, end) in line.readings.iter().zip(&ends) {
+            painter.text(
+                pos2(*end, line_at(index)),
                 Align2::RIGHT_CENTER,
+                cell,
+                font.clone(),
                 t.color.text,
-            ),
-            (
-                &line.y,
-                rect.right() - PAD.x,
-                Align2::RIGHT_CENTER,
-                t.color.text,
-            ),
-        ] {
-            painter.text(pos2(x, y), align, text, font.clone(), colour);
+            );
         }
+    }
+    if let Some(left_out) = left_out {
+        painter.text(
+            pos2(rect.left() + PAD.x, line_at(reading.lines.len())),
+            Align2::LEFT_CENTER,
+            left_out,
+            font.clone(),
+            t.color.text_dim,
+        );
     }
     let mut corner = ui.new_child(
         egui::UiBuilder::new()
@@ -733,15 +788,8 @@ pub(crate) fn show(ui: &mut Ui, host: &mut impl StackHost, frame: &BoxFrame<'_>)
     }
     session.cursor_box.drawn = true;
     // What is absent of samples still being read off the frame is asked for
-    // again; any other trace has none where the cursor stands.
-    let absent = reading
-        .lines
-        .iter()
-        .any(|line| line.y.ends_with(READOUT_ABSENT));
-    let cursor = session.cursors.a.or(session.cursors.b);
-    if !absent || !cursor.is_some_and(|x| trace.awaits_samples(x)) {
-        session.cursor_box.reading = Some(reading);
-    }
+    // again.
+    session.cursor_box.reading = arrived.then_some(reading);
 }
 
 /// Where the line of the cursor just placed or moved stands on the screen,
@@ -759,18 +807,19 @@ fn placed_line(session: &ResultViewerState, frame: &BoxFrame<'_>) -> Option<f32>
     })
 }
 
-/// The box as it is read aloud: its trace, then each line.
+/// The box as it is read aloud: each line, with what each reading is of.
 fn spoken(reading: &Reading) -> String {
-    let mut text = format!("Cursor values of {}", reading.name);
+    let mut text = "Cursor values".to_owned();
     for line in &reading.lines {
-        for part in [&line.word, &line.x, &line.y] {
-            if !part.is_empty() {
-                text.push(' ');
-                text.push_str(part);
+        text.push_str(", ");
+        text.push_str(&line.name);
+        for (head, cell) in reading.heads.iter().zip(&line.readings) {
+            if cell.is_empty() {
+                continue;
             }
+            let word = head.map_or_else(|| "difference".to_owned(), |id| id.letter().to_string());
+            text.push_str(&format!(" {word} {cell}"));
         }
-        text.push(',');
     }
-    text.pop();
     text
 }
