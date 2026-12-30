@@ -100,6 +100,8 @@ pub(super) struct ConversionProduct {
     length: usize,
     /// Pumped waveforms over `length` time points, divided by `length`.
     waveforms: Vec<Vec<Value>>,
+    /// Each waveform's largest magnitude.
+    peaks: Vec<Value>,
     /// The matrix's own product and its transpose's.
     routes: [Route; 2],
     to_time: Arc<dyn Fft<Value>>,
@@ -175,6 +177,13 @@ impl ConversionProduct {
                 samples.iter_mut().for_each(|sample| *sample *= scale);
                 samples
             })
+            .collect::<Vec<_>>();
+        let peaks = waveforms
+            .iter()
+            .map(|samples| {
+                let peak = samples.iter().map(|v| v.abs()).fold(0.0, Value::max);
+                peak * length as Value
+            })
             .collect();
         let blocks = pumped
             .iter()
@@ -208,6 +217,7 @@ impl ConversionProduct {
             sampled,
             length,
             waveforms,
+            peaks,
             routes,
             to_time,
             to_sidebands,
@@ -251,6 +261,77 @@ impl ConversionProduct {
         }
         self.add_pumped(input, transpose, &mut output);
         output
+    }
+
+    /// The pumped elements' part of [`Self::apply`].
+    pub(super) fn apply_pumped(&self, input: &[Complex64], transpose: bool) -> Vec<Complex64> {
+        let mut output = vec![Complex64::ZERO; self.unknowns * self.sidebands];
+        self.add_pumped(input, transpose, &mut output);
+        output
+    }
+
+    /// What rounding can leave in every equation of [`Self::apply_pumped`],
+    /// in `|re| + |im|`.
+    ///
+    /// A transform of length `L` errs by at most `t*h` of its result's
+    /// 2-norm, with `t = log2 L` and `h = (1 + 4*sqrt(2))*u`, `u` half of
+    /// epsilon (Higham, Accuracy and Stability of Numerical Algorithms, 2nd
+    /// ed., theorem 24.2). For an element with waveform `g` and an unknown
+    /// with sidebands `x`, by the Cauchy-Schwarz inequality in each sum:
+    ///
+    /// - `g` came from a transform of its coefficients, so these are off by
+    ///   `t*h*rms(g)` in the 2-norm, which moves any one equation by at most
+    ///   `t*h*rms(g)*|x|`;
+    /// - the transform of `x`, times `g`, moves it by at most
+    ///   `t*h*max|g|*|x|`;
+    /// - the transform back moves it by as much again.
+    ///
+    /// Together at most `3*t*h*max|g|*|x|`, and `sqrt(2)` times that in
+    /// `|re| + |im|`, which the products' own rounding
+    /// does not change to first order in `t`. The coefficients the matrix is
+    /// built from came out of such a transform themselves, so an answer
+    /// within this bound is exact for waveforms as close to the matrix's as
+    /// those are to the devices' own.
+    pub(super) fn pumped_rounding(&self, input: &[Complex64], transpose: bool) -> Vec<Value> {
+        let s = self.sidebands;
+        let route = &self.routes[usize::from(transpose)];
+        let transform = (self.length as Value).log2()
+            * (1.0 + 4.0 * std::f64::consts::SQRT_2)
+            * 0.5
+            * Value::EPSILON;
+        let norms = route
+            .sources
+            .iter()
+            .map(|source| {
+                let values = &input[source.unknown * s..(source.unknown + 1) * s];
+                let factor = |omega: Value| if source.charge { omega } else { 1.0 };
+                values
+                    .iter()
+                    .zip(&self.omegas)
+                    .map(|(&value, &omega)| (value * factor(omega)).norm_sqr())
+                    .sum::<Value>()
+                    .sqrt()
+            })
+            .collect::<Vec<_>>();
+        let mut rounding = vec![0.0; self.unknowns * s];
+        for (sink, terms) in &route.sinks {
+            let through = terms
+                .iter()
+                .map(|term| self.peaks[term.waveform] * norms[term.source])
+                .sum::<Value>();
+            let bound = std::f64::consts::SQRT_2 * 3.0 * transform * through;
+            for (rounding, &omega) in rounding[sink.unknown * s..(sink.unknown + 1) * s]
+                .iter_mut()
+                .zip(&self.omegas)
+            {
+                *rounding += if sink.charge {
+                    bound * omega.abs()
+                } else {
+                    bound
+                };
+            }
+        }
+        rounding
     }
 
     fn add_pumped(&self, input: &[Complex64], transpose: bool, output: &mut [Complex64]) {

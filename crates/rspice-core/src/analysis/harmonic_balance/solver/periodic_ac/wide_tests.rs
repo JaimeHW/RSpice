@@ -167,19 +167,111 @@ fn paired(left: &[Complex64], right: &[Complex64]) -> Complex64 {
 }
 
 /// The product through the time points is the one over every pair of
-/// sidebands, for the matrix and for its transpose.
+/// sidebands, for the matrix and for its transpose, and leaves in no equation
+/// more than the rounding it states.
 #[test]
-fn the_product_through_time_points_is_the_pairwise_product() {
+fn the_product_through_time_points_is_the_pairwise_product_within_its_rounding() {
     for sidebands in [64, 129, 200] {
         let stages = Stages::new(2, sidebands, true);
         let operator = stages.operator(sidebands, 3.1e5);
         let product = ConversionProduct::new(&operator).expect("a wide window has a product");
-        let input = noise(operator.dimension(), sidebands as u64);
+        // Sidebands that fall off by ten orders, as a smooth response's do.
+        let mut input = noise(operator.dimension(), sidebands as u64);
+        for (index, value) in input.iter_mut().enumerate() {
+            let away = (index % sidebands).abs_diff(sidebands / 2) as Value;
+            *value *= 10.0_f64.powf(-20.0 * away / sidebands as Value);
+        }
         for transpose in [false, true] {
-            let pairwise = operator.apply_impl(&input, transpose);
-            let through_time = product.apply(&input, transpose);
-            let apart = largest(pairwise.iter().zip(&through_time).map(|(a, b)| a - b));
-            assert!(apart <= 1.0e-13 * largest(pairwise));
+            let mut pairwise = vec![Complex64::ZERO; input.len()];
+            operator.visit_pumped_entries(|row, column, value| {
+                operator.accumulate(&mut pairwise, &input, row, column, value, transpose);
+            });
+            let through_time = product.apply_pumped(&input, transpose);
+            let rounding = product.pumped_rounding(&input, transpose);
+            for (equation, (a, b)) in pairwise.iter().zip(&through_time).enumerate() {
+                let apart = (a - b).re.abs() + (a - b).im.abs();
+                assert!(
+                    apart <= rounding[equation],
+                    "{sidebands} sidebands, transpose {transpose}, equation {equation}: \
+                     {apart:.2e} above {:.2e}",
+                    rounding[equation]
+                );
+            }
+            let whole = largest(operator.apply_impl(&input, transpose));
+            let apart = operator.apply_impl(&input, transpose);
+            let apart = largest(
+                apart
+                    .iter()
+                    .zip(product.apply(&input, transpose))
+                    .map(|(a, b)| a - b),
+            );
+            assert!(apart <= 1.0e-13 * whole);
+        }
+    }
+}
+
+/// An answer passes when every equation holds and is refused when any one
+/// equation misses by ten times what it is allowed, a pumped equation's
+/// allowance included; an equation without pumped elements is allowed what
+/// the entry-by-entry check allows it.
+#[test]
+fn a_wide_answer_is_refused_once_an_equation_misses_by_ten_times_its_bound() {
+    let sidebands = 129;
+    let stages = Stages::new(2, sidebands, true);
+    for offset in [0.0, 3.1e5] {
+        let operator = stages.operator(sidebands, offset);
+        let size = operator.dimension();
+        for transpose in [false, true] {
+            let memory = PeriodMemory::default();
+            let window = WideWindow::new(&operator, None, transpose, &memory, 30)
+                .expect("the window is wide");
+            let solution = noise(size, 5);
+            let rhs = operator.apply_impl(&solution, transpose);
+            let judgement = window.judge(&solution, &rhs).expect("the sums are finite");
+            assert!(judgement.worst() <= 1.0);
+            let entries = rspice_matrix::analyze_complex_transpose_solution_by_entry_visitor(
+                size,
+                size,
+                &solution,
+                &rhs,
+                |visitor| {
+                    operator.visit_entries(|row, column, value| {
+                        if transpose {
+                            visitor(row, column, value);
+                        } else {
+                            visitor(column, row, value);
+                        }
+                    });
+                },
+            )
+            .expect("the sums are finite");
+            let pumped = |unknown: usize| {
+                let of =
+                    |(row, column, _): &PeriodicSpectrum| if transpose { *column } else { *row };
+                stages
+                    .g_spectra
+                    .iter()
+                    .chain(&stages.c_spectra)
+                    .any(|entry| of(entry) == unknown)
+            };
+            for unknown in 0..size / sidebands {
+                for band in [0, 1, sidebands / 2, sidebands - 1] {
+                    let equation = unknown * sidebands + band;
+                    let allowed = judgement.allowed[equation];
+                    if !pumped(unknown) {
+                        assert_eq!(allowed, entries.allowed_residual(equation));
+                    }
+                    let mut missed = rhs.clone();
+                    missed[equation] += Complex64::new(10.0 * allowed, 0.0);
+                    let judgement = window
+                        .judge(&solution, &missed)
+                        .expect("the sums are finite");
+                    assert!(
+                        judgement.worst() > 1.0,
+                        "equation {equation} may miss {allowed:e} tenfold"
+                    );
+                }
+            }
         }
     }
 }

@@ -2,16 +2,18 @@
 //!
 //! GMRES takes the matrix's product through the period's time points and is
 //! steered by the time-averaged sideband blocks or, for a circuit those do
-//! not describe, by the period's own steps. Its answer is then refined against
-//! the residual summed over every pair of sidebands until each equation at
-//! each sideband holds.
+//! not describe, by the period's own steps. Its answer is then refined until
+//! each equation at each sideband holds: the elements that do not vary over
+//! the period to the bound of every sparse complex solve, relative to their
+//! own terms, and the pumped ones to what the transforms' rounding leaves in
+//! their waveforms.
 
 use super::neutral_phase::NeutralPhaseOperator;
 use super::period_steps::{PeriodSteps, SteppedPeriod};
 use super::product::ConversionProduct;
 use super::*;
 use crate::numerics::krylov::{GMRES_REL_TOL, GmresError, KrylovPreconditioner};
-use rspice_matrix::{ComplexTransposeBackwardErrorReport, SolverError};
+use rspice_matrix::SolverError;
 use std::cell::OnceCell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -67,6 +69,26 @@ impl KrylovPreconditioner for Bordered<'_> {
         let mut result = self.base.apply(&residual[..self.size]);
         result.extend_from_slice(&residual[self.size..]);
         result
+    }
+}
+
+/// What an answer leaves of every equation, and what it may leave, both in
+/// `|re| + |im|`.
+pub(super) struct Judgement {
+    residual: Vec<Complex64>,
+    pub(super) allowed: Vec<Value>,
+}
+
+impl Judgement {
+    /// The largest residual as a multiple of what its equation may leave: an
+    /// answer holds up to one.
+    pub(super) fn worst(&self) -> Value {
+        self.residual
+            .iter()
+            .zip(&self.allowed)
+            .filter(|(residual, _)| **residual != Complex64::ZERO)
+            .map(|(residual, allowed)| (residual.re.abs() + residual.im.abs()) / allowed)
+            .fold(0.0, Value::max)
     }
 }
 
@@ -196,28 +218,55 @@ impl<'a, 's> WideWindow<'a, 's> {
         output
     }
 
-    /// The backward error of `solution` in every equation.
-    fn judge(
+    /// What `solution` leaves of every equation, and what it may leave.
+    ///
+    /// The pumped elements' part goes to the right-hand side as one term, and
+    /// the check of every sparse complex solve judges the entries that stay.
+    /// The transforms' rounding is allowed beside what that check allows.
+    pub(super) fn judge(
         &self,
         solution: &[Complex64],
         rhs: &[Complex64],
-    ) -> Result<ComplexTransposeBackwardErrorReport, SolverError> {
-        rspice_matrix::analyze_complex_transpose_solution_by_entry_visitor(
+    ) -> Result<Judgement, SolverError> {
+        if solution.iter().any(|&value| !complex_is_finite(value)) {
+            return Err(SolverError::Overflow);
+        }
+        let inner = &solution[..self.operator.dimension()];
+        let mut fixed_part = rhs.to_vec();
+        let pumped = self.product.apply_pumped(inner, self.transpose);
+        for (left, product) in fixed_part.iter_mut().zip(pumped) {
+            *left -= product;
+        }
+        let report = rspice_matrix::analyze_complex_transpose_solution_by_entry_visitor(
             rhs.len(),
             rhs.len(),
             solution,
-            rhs,
+            &fixed_part,
             |visitor| {
                 let mut visit = |row: usize, column: usize, value: Complex64| {
                     let (equation, unknown) = self.oriented(row, column);
                     visitor(unknown, equation, value);
                 };
-                self.operator.visit_entries(&mut visit);
+                self.operator.visit_fixed_entries(&mut visit);
                 if let Some(border) = self.border {
                     border.visit_border_entries(&mut visit);
                 }
             },
-        )
+        )?;
+        let mut allowed = (0..rhs.len())
+            .map(|equation| report.allowed_residual(equation))
+            .collect::<Vec<_>>();
+        let rounding = self.product.pumped_rounding(inner, self.transpose);
+        for (allowed, rounding) in allowed.iter_mut().zip(rounding) {
+            *allowed += rounding;
+        }
+        if allowed.iter().any(|allowed| !allowed.is_finite()) {
+            return Err(SolverError::Overflow);
+        }
+        Ok(Judgement {
+            residual: report.residual().to_vec(),
+            allowed,
+        })
     }
 
     /// An entry's equation and unknown in the system being solved.
@@ -266,25 +315,29 @@ impl<'a, 's> WideWindow<'a, 's> {
             if abort.is_aborted() {
                 return Err(HbError::Aborted);
             }
-            let Ok(report) = self.judge(&candidate, rhs) else {
+            let Ok(judgement) = self.judge(&candidate, rhs) else {
                 return Ok(None);
             };
-            if report.is_accepted() {
+            let ratio = judgement.worst();
+            if ratio <= 1.0 {
                 return Ok(Some(candidate));
             }
-            if report.acceptance_ratio() > 0.1 * last_ratio {
+            if ratio > 0.1 * last_ratio {
                 return Ok(None);
             }
-            last_ratio = report.acceptance_ratio();
+            last_ratio = ratio;
             // As much of the residual's norm as its most demanding equation
             // may keep, with a margin of four.
-            let norm = crate::numerics::krylov::complex_l2_norm(report.residual());
-            let tolerance = (0..rhs.len())
-                .filter(|&equation| report.residual()[equation] != Complex64::ZERO)
-                .map(|equation| 0.25 * report.allowed_residual(equation) / norm)
+            let norm = crate::numerics::krylov::complex_l2_norm(&judgement.residual);
+            let tolerance = judgement
+                .residual
+                .iter()
+                .zip(&judgement.allowed)
+                .filter(|(residual, _)| **residual != Complex64::ZERO)
+                .map(|(_, allowed)| 0.25 * allowed / norm)
                 .fold(0.1, Value::min)
                 .max(GMRES_REL_TOL);
-            let correction = match run(report.residual(), cycles, tolerance) {
+            let correction = match run(&judgement.residual, cycles, tolerance) {
                 Ok(outcome) => outcome.solution,
                 Err(GmresError::Aborted) => return Err(HbError::Aborted),
                 Err(GmresError::Operator(never)) => match never {},
