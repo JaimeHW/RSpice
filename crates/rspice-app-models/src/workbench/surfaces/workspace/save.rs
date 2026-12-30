@@ -11,6 +11,10 @@
 //! not written when it changed after the project read it. Only the part's
 //! own lines change; every other byte of the file stays as it was.
 //!
+//! A large model file takes a while to read again with the part in it, so that
+//! is done on a thread of its own: nothing is written until it is read, and
+//! then only where the project still has the file as the save began from it.
+//!
 //! Every save is one step of the project's history. Undo takes back what the
 //! project keeps; a file on disk keeps what was written into it.
 //!
@@ -19,14 +23,14 @@
 //! for a point and is none is saved nowhere, and the save says so.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use rspice_model_library::{
     DatasheetCurve, PartTextEdit, ProjectModelCommit, model_bin_family, splice_part_text_at,
 };
 use sha2::{Digest as _, Sha256};
 
-use crate::product::ContentDigest;
+use crate::product::{ContentDigest, ProjectId, TransactionId};
 use crate::state::model_library::{
     DeviceModel, ModelLibrary, ModelLibraryManager, ModelSourceAuthority, ProjectModelDefinition,
     ProjectModelRevisionDefinition,
@@ -38,12 +42,29 @@ use super::ModelsWorkspace;
 use super::catalog::size_bins;
 use super::editor::ModelEdit;
 
-/// Save the model being edited. Returns what the status line says of it.
+/// A model file with no more text than this is read again as it is saved, as
+/// that takes no longer than drawing a frame.
+const READ_AT_ONCE: usize = 64 * 1024;
+
+/// What a save came to when it was asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EditSave {
+    /// It is done, and the status line says this of it.
+    Saved(String),
+    /// Its model file is being read again. [`follow_edit_save`] saves the
+    /// model once that is done.
+    Reading,
+}
+
+/// Save the model being edited. A save under way goes on as it is.
 pub fn save_edit(
     workspace: &mut ModelsWorkspace,
     model: &mut Model,
     platform: &PlatformState,
-) -> Result<String, String> {
+) -> Result<EditSave, String> {
+    if workspace.saving.is_some() {
+        return Ok(EditSave::Reading);
+    }
     if !platform.project_lifecycle.is_open() {
         return Err("Open a project before saving a model.".to_owned());
     }
@@ -59,12 +80,12 @@ pub fn save_edit(
         .ok_or_else(|| "No model is being edited.".to_owned())?;
     let left_out = left_out(edit);
     if edit.unsaved() && !edit.has_changes() {
-        return Ok(format!("{} has nothing else to save.{left_out}", edit.name));
+        return saved_as(format!("{} has nothing else to save.{left_out}", edit.name));
     }
     if let (true, true, Some(library)) = (edit.read_only, edit.unsaved(), edit.library.clone()) {
         model.publish_datasheet(&library, &edit.name, edit.points.to_vec())?;
         edit.saved_points = Arc::clone(&edit.points);
-        return Ok(format!(
+        return saved_as(format!(
             "Saved the datasheet points of {} in the project. Undo takes the save back.{left_out}",
             edit.name
         ));
@@ -92,7 +113,7 @@ pub fn save_edit(
         };
         let said = save.said(edit);
         saved(edit, &library, save);
-        return Ok(format!(
+        return saved_as(format!(
             "Saved {said} in the project's own models. Undo takes the save back.{left_out}"
         ));
     };
@@ -105,7 +126,7 @@ pub fn save_edit(
     if save.cards.is_empty() {
         model.publish_datasheet(&held.name, &edit.name, edit.points.to_vec())?;
         edit.saved_points = Arc::clone(&edit.points);
-        return Ok(if owned {
+        return saved_as(if owned {
             format!(
                 "Saved {} in the project's own models. Undo takes the save back.{left_out}",
                 edit.name
@@ -121,12 +142,65 @@ pub fn save_edit(
         revise(model, &held, &edit.name, &save, &edit.points)?;
         let said = save.said(edit);
         saved(edit, &held.name, save);
-        return Ok(format!(
+        return saved_as(format!(
             "Saved {said} in the project's own models. Undo takes the save back.{left_out}"
         ));
     }
-    let said = write_in_place(edit, model, &held, save)?;
-    Ok(format!("{said}{left_out}"))
+    let saving = EditSaving::start(edit, model, held, save, left_out)?;
+    if saving.after.get().is_some() {
+        return saving.finish(edit, model).map(EditSave::Saved);
+    }
+    workspace.saving = Some(saving);
+    Ok(EditSave::Reading)
+}
+
+const fn saved_as(said: String) -> Result<EditSave, String> {
+    Ok(EditSave::Saved(said))
+}
+
+/// A save that was under way, as it ended.
+#[derive(Debug)]
+pub struct EditSaveEnd {
+    /// What the status line says of it, or why the model was not saved; none
+    /// where the model or its project was let go first.
+    pub said: Option<Result<String, String>>,
+    /// The save of the project that waits for it.
+    pub waiting: Option<TransactionId>,
+}
+
+/// Save the model once its file has been read; none while it is being read,
+/// and while the project cannot be changed.
+pub fn follow_edit_save(
+    workspace: &mut ModelsWorkspace,
+    model: &mut Model,
+    platform: &PlatformState,
+) -> Option<EditSaveEnd> {
+    let saving = workspace.saving.as_ref()?;
+    let edit = workspace.editing.as_mut().filter(|edit| {
+        edit.key == saving.key && model.workspace.content.project.id() == saving.project
+    });
+    let open = platform.project_lifecycle.is_open();
+    let Some(edit) = edit.filter(|_| open) else {
+        let waiting = workspace.saving.take()?.waiting;
+        return Some(EditSaveEnd {
+            said: None,
+            waiting,
+        });
+    };
+    if saving.after.get().is_none() || platform.project_lifecycle.operation_in_progress() {
+        return None;
+    }
+    let saving = workspace.saving.take()?;
+    let waiting = saving.waiting;
+    let said = saving.finish(edit, model);
+    if said.is_err() {
+        // The model is kept with its changes, so nothing takes its place.
+        workspace.switching = None;
+    }
+    Some(EditSaveEnd {
+        said: Some(said),
+        waiting,
+    })
 }
 
 /// The library of the project's own model `name`, a subcircuit or a model
@@ -170,12 +244,14 @@ fn refuse_a_second(model: &Model, edit: &ModelEdit, name: &str) -> Result<(), St
 
 /// What a save writes: the model's name by its text, and each card of it
 /// that changed.
+#[derive(Debug, Clone)]
 struct Save {
     part: String,
     cards: Vec<CardSave>,
 }
 
 /// One card a save writes.
+#[derive(Debug, Clone)]
 struct CardSave {
     /// Its place among the model's cards.
     at: usize,
@@ -306,14 +382,17 @@ impl Save {
     }
 
     /// The model's cards after the save, `places` giving each written one
-    /// the place it has now.
+    /// the place it has now. One changed since the save began keeps its
+    /// newer text, not saved.
     fn after(self, edit: &ModelEdit, mut places: impl FnMut(&mut SizeBinEdit)) -> Vec<SizeBinEdit> {
         let mut cards = edit.cards();
         for write in self.cards {
             let card = &mut cards[write.at];
             card.card = write.name;
             card.saved.clone_from(&write.text);
-            card.text = write.text;
+            if card.text == write.was.text {
+                card.text = write.text;
+            }
         }
         cards.iter_mut().for_each(&mut places);
         cards
@@ -321,6 +400,7 @@ impl Save {
 }
 
 /// One file of a model file a save writes.
+#[derive(Debug, Clone)]
 struct FileSave {
     path: PathBuf,
     /// What the status line and a refusal call it.
@@ -329,20 +409,238 @@ struct FileSave {
     now: Vec<u8>,
 }
 
-/// Write `save` into the files of `held` the model was read from, in place:
-/// the project's own text of a subcircuit, the project's copy of a model
-/// file, or a linked model file on disk. Returns what the status line says
-/// of it.
-fn write_in_place(
-    edit: &mut ModelEdit,
-    model: &mut Model,
-    held: &ModelLibrary,
+/// A save into the files a model was read from, while they are read again
+/// with the model in them.
+#[derive(Debug, Clone)]
+pub struct EditSaving {
+    /// The model being edited, and its project.
+    key: String,
+    project: ProjectId,
     save: Save,
-) -> Result<String, String> {
-    in_place_still(edit, model, held, &save)?;
-    let linked = held.source_authority == ModelSourceAuthority::External;
+    points: Arc<[DatasheetCurve]>,
+    left_out: String,
+    /// The model file as the project had it, and what of it is written.
+    held: Arc<ModelLibrary>,
+    files: Arc<Vec<FileSave>>,
+    /// The model file with the model in it, once it is read, or why it is not
+    /// saved so.
+    after: Arc<OnceLock<Result<ModelLibrary, String>>>,
+    waiting: Option<TransactionId>,
+}
+
+impl EditSaving {
+    /// Begin to write `save` into the files of `held` the model was read
+    /// from, in place: the project's own text of a subcircuit, the project's
+    /// copy of a model file, or a linked model file on disk.
+    fn start(
+        edit: &ModelEdit,
+        model: &Model,
+        held: ModelLibrary,
+        save: Save,
+        left_out: String,
+    ) -> Result<Self, String> {
+        in_place_still(edit, model, &held, &save)?;
+        let files = Arc::new(files_of(edit, &held, &save)?);
+        let saving = Self {
+            key: edit.key.clone(),
+            project: model.workspace.content.project.id(),
+            save,
+            points: Arc::clone(&edit.points),
+            left_out,
+            held: Arc::new(held),
+            files,
+            after: Arc::default(),
+            waiting: None,
+        };
+        let cards = saving.save.cards.iter();
+        let cards = cards.map(|card| card.name.clone()).collect::<Vec<_>>();
+        let (held, files) = (Arc::clone(&saving.held), Arc::clone(&saving.files));
+        let (after, subcircuit) = (Arc::clone(&saving.after), edit.subcircuit);
+        let read = move || {
+            let read =
+                std::panic::AssertUnwindSafe(|| read_again(&held, &files, &cards, subcircuit));
+            let stopped = || Err("The model file could not be read again.".to_owned());
+            let _ = after.set(std::panic::catch_unwind(read).unwrap_or_else(|_| stopped()));
+        };
+        let kept = saving.held.source_contents.iter();
+        let kept = kept.map(|content| content.bytes.len()).sum::<usize>();
+        if kept <= READ_AT_ONCE || cfg!(target_arch = "wasm32") {
+            read();
+            return Ok(saving);
+        }
+        std::thread::Builder::new()
+            .name("model-save".to_owned())
+            .spawn(read)
+            .map_err(|error| format!("The model file cannot be read again: {error}."))?;
+        Ok(saving)
+    }
+
+    /// Write the model file as it was read, and give `edit` the place of its
+    /// model in it. Returns what the status line says of it.
+    fn finish(self, edit: &mut ModelEdit, model: &mut Model) -> Result<String, String> {
+        let Self {
+            save,
+            points,
+            left_out,
+            held,
+            files,
+            after,
+            ..
+        } = self;
+        let mut after = match after.get() {
+            Some(after) => after.clone()?,
+            None => return Err("The model file has not been read again yet.".to_owned()),
+        };
+        if model.model_library_manager.get_library(&held.name) != Some(&*held) {
+            return Err(format!(
+                "{} changed in the project while the model was being saved, so the model was not \
+                 saved. Save it again.",
+                held.name
+            ));
+        }
+        let linked = held.source_authority == ModelSourceAuthority::External;
+        let owned = held.source_authority.is_project_owned();
+        // The part goes on under the name its text gives it, its points with it.
+        let part = save.part.clone();
+        if part != edit.name {
+            after.set_datasheet(&edit.name, Vec::new());
+        }
+        after.set_datasheet(&part, points.to_vec());
+        let pins = after.source_closure.clone();
+        let mut candidate = model.model_library_manager.clone();
+        candidate.add_library(after.clone());
+        if linked {
+            for (at, file) in files.iter().enumerate() {
+                let read = digest_read(&held, &file.path, &file.name)?;
+                let written = replace_linked_file(&file.path, &file.name, read, &file.now);
+                if let Err(why) = written {
+                    let why = match why {
+                        NotReplaced::Changed => format!(
+                            "{} changed on disk after the project read it. Read it again with \
+                             Reload model file, then save the model.",
+                            file.name
+                        ),
+                        NotReplaced::Failed(why) => why,
+                    };
+                    return Err(put_back(&files[..at], why));
+                }
+            }
+        }
+        let description = format!("save model {part}");
+        let published = if owned {
+            let commit = ProjectModelCommit {
+                library_name: held.name.clone(),
+                model_name: part.clone(),
+                before: Some((*held).clone()),
+                after,
+                affects_execution: true,
+            };
+            model.publish_project_model_candidate(candidate, commit, description)
+        } else {
+            publish_model_library_candidate(model, candidate, &held.name, description)
+        };
+        if let Err(refusal) = published {
+            // The project keeps the file as it was read, so the file goes
+            // back to that too.
+            return Err(if linked {
+                put_back(&files, refusal)
+            } else {
+                refusal
+            });
+        }
+        let said = save.said(edit);
+        edit.key = format!("{}\u{1f}{part}", held.name);
+        edit.name = part;
+        // A card above a card grown or cut by lines moves it as far.
+        let moved = save
+            .cards
+            .iter()
+            .filter_map(|write| {
+                let site = write.was.site.as_ref()?;
+                let lines = |text: &str| text.trim_end_matches(['\r', '\n']).lines().count();
+                let by = lines(&write.text) as isize - lines(&write.was.saved) as isize;
+                Some((site.member.path.clone(), site.first_line, by))
+            })
+            .collect::<Vec<_>>();
+        let cards = save.after(edit, |card| {
+            let Some(site) = &mut card.site else {
+                return;
+            };
+            let above = moved
+                .iter()
+                .filter(|(path, line, _)| *path == site.member.path && *line < site.first_line)
+                .map(|(_, _, by)| *by)
+                .sum::<isize>();
+            site.first_line = site.first_line.saturating_add_signed(above);
+            if let Some(pin) = pins.iter().find(|pin| pin.path == site.member.path) {
+                site.member = pin.clone();
+            }
+        });
+        edit.set_cards(cards);
+        edit.saved_points = points;
+        let names = names_of(&files);
+        Ok(if linked {
+            format!("Saved {said} in {names}.{left_out}")
+        } else if owned {
+            format!("Saved {said} in the project's own models. Undo takes the save back.{left_out}")
+        } else {
+            format!(
+                "Saved {said} in the project's copy of {names}. Undo takes the save back.{left_out}"
+            )
+        })
+    }
+
+    /// Have the save of the project `transaction` wait for this one; returns
+    /// the one that waits, which is another where one did already.
+    fn wait(&mut self, transaction: TransactionId) -> TransactionId {
+        *self.waiting.get_or_insert(transaction)
+    }
+}
+
+impl ModelsWorkspace {
+    /// Whether the model being edited is being saved.
+    #[must_use]
+    pub fn is_saving(&self) -> bool {
+        self.saving.is_some()
+    }
+
+    /// The save of the project that waits until the model being edited is
+    /// saved; none where no save of it is under way.
+    pub fn wait_for_edit_save(&mut self) -> Option<TransactionId> {
+        let saving = self.saving.as_mut()?;
+        Some(saving.wait(TransactionId::new()))
+    }
+}
+
+/// `held` with `files` as a save writes them, read again; refused where it
+/// would then not hold every definition it does now, or the cards `cards`.
+fn read_again(
+    held: &ModelLibrary,
+    files: &[FileSave],
+    cards: &[String],
+    subcircuit: bool,
+) -> Result<ModelLibrary, String> {
+    let mut after = None::<ModelLibrary>;
+    for file in files {
+        let from = after.as_ref().unwrap_or(held);
+        after = Some(from.with_member_bytes(&file.path, file.now.clone())?);
+    }
+    let after = after.ok_or_else(|| "The model has nothing to save.".to_owned())?;
+    let names = names_of(files);
+    for card in cards {
+        keeps_every_definition(held, &after, subcircuit, card, &names)?;
+    }
+    Ok(after)
+}
+
+fn names_of(files: &[FileSave]) -> String {
+    let names = files.iter().map(|file| file.name.as_str());
+    names.collect::<Vec<_>>().join(" and ")
+}
+
+/// The files of `held` that `save` writes, each with what it then holds.
+fn files_of(edit: &ModelEdit, held: &ModelLibrary, save: &Save) -> Result<Vec<FileSave>, String> {
     let owned = held.source_authority.is_project_owned();
-    let mut after = held.clone();
     let mut files = Vec::<FileSave>::new();
     // From the last line of a file up, so that the places of the cards above
     // stay where they were read.
@@ -406,102 +704,7 @@ fn write_in_place(
             site.as_ref(),
         )?;
     }
-    for file in &files {
-        after = after.with_member_bytes(&file.path, file.now.clone())?;
-    }
-    let names = files
-        .iter()
-        .map(|file| file.name.as_str())
-        .collect::<Vec<_>>()
-        .join(" and ");
-    for write in &save.cards {
-        keeps_every_definition(held, &after, edit.subcircuit, &write.name, &names)?;
-    }
-    // The part goes on under the name its text gives it, its points with it.
-    let part = save.part.clone();
-    if part != edit.name {
-        after.set_datasheet(&edit.name, Vec::new());
-    }
-    after.set_datasheet(&part, edit.points.to_vec());
-    let mut candidate = model.model_library_manager.clone();
-    candidate.add_library(after.clone());
-    let pins = after.source_closure.clone();
-    if linked {
-        for (at, file) in files.iter().enumerate() {
-            let read = digest_read(held, &file.path, &file.name)?;
-            let written = replace_linked_file(&file.path, &file.name, read, &file.now);
-            if let Err(why) = written {
-                let why = match why {
-                    NotReplaced::Changed => format!(
-                        "{} changed on disk after the project read it. Read it again with Reload \
-                         model file, then save the model.",
-                        file.name
-                    ),
-                    NotReplaced::Failed(why) => why,
-                };
-                return Err(put_back(&files[..at], why));
-            }
-        }
-    }
-    let description = format!("save model {part}");
-    let published = if owned {
-        let commit = ProjectModelCommit {
-            library_name: held.name.clone(),
-            model_name: part.clone(),
-            before: Some(held.clone()),
-            after,
-            affects_execution: true,
-        };
-        model.publish_project_model_candidate(candidate, commit, description)
-    } else {
-        publish_model_library_candidate(model, candidate, &held.name, description)
-    };
-    if let Err(refusal) = published {
-        // The project keeps the file as it was read, so the file goes
-        // back to that too.
-        return Err(if linked {
-            put_back(&files, refusal)
-        } else {
-            refusal
-        });
-    }
-    let said = save.said(edit);
-    edit.key = format!("{}\u{1f}{part}", held.name);
-    edit.name = part;
-    // A card above a card grown or cut by lines moves it as far.
-    let moved = save
-        .cards
-        .iter()
-        .filter_map(|write| {
-            let site = write.was.site.as_ref()?;
-            let lines = |text: &str| text.trim_end_matches(['\r', '\n']).lines().count();
-            let by = lines(&write.text) as isize - lines(&write.was.saved) as isize;
-            Some((site.member.path.clone(), site.first_line, by))
-        })
-        .collect::<Vec<_>>();
-    let cards = save.after(edit, |card| {
-        let Some(site) = &mut card.site else {
-            return;
-        };
-        let above = moved
-            .iter()
-            .filter(|(path, line, _)| *path == site.member.path && *line < site.first_line)
-            .map(|(_, _, by)| *by)
-            .sum::<isize>();
-        site.first_line = site.first_line.saturating_add_signed(above);
-        if let Some(pin) = pins.iter().find(|pin| pin.path == site.member.path) {
-            site.member = pin.clone();
-        }
-    });
-    edit.set_cards(cards);
-    edit.saved_points = Arc::clone(&edit.points);
-    Ok(if linked {
-        format!("Saved {said} in {names}.")
-    } else if owned {
-        format!("Saved {said} in the project's own models. Undo takes the save back.")
-    } else {
-        format!("Saved {said} in the project's copy of {names}. Undo takes the save back.")
-    })
+    Ok(files)
 }
 
 /// Put back the linked files `files` a save wrote, which then failed for

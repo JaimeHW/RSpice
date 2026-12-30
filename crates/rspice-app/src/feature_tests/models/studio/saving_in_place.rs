@@ -10,6 +10,7 @@
 use super::saving::Folder;
 use super::*;
 use crate::workbench::commands::vocabulary::ShellCommand;
+use rspice_app_models::workbench::surfaces::workspace::{EditSave, save_edit};
 use rspice_app_project::workbench::project::commands::ProjectCommand;
 use rspice_app_services::services::recent_files::RecentKind;
 use rspice_app_services::workbench::lifecycle::project_lifecycle::{
@@ -465,6 +466,102 @@ fn a_model_that_cannot_be_saved_keeps_its_project_open() {
             "{leaving} keeps the edit"
         );
     }
+}
+
+/// The text of a model file too large to be read again within a frame, whose
+/// card `nch` has the threshold `vto`.
+fn large_file(vto: &str) -> String {
+    let remark = "* measured on wafer 7, lot 12, at 27 degrees\n".repeat(2000);
+    format!("{remark}.model nch NMOS (LEVEL=1 VTO={vto})\n{remark}")
+}
+
+/// A saved project linking the large file `alpha.lib`, with its card `nch`
+/// changed in the editor to the threshold 0.55 and not saved.
+fn editing_a_large_model_file() -> (Folder, ModelsStudio) {
+    let folder = Folder::new();
+    let (mut app, _) = linked_project(&folder.0, "alpha.lib", large_file("0.7").as_bytes());
+    let project = folder.0.join("alpha.rspiceproj");
+    assert!(app.state.save_project_to_path(&project));
+    let mut studio = ModelsStudio::open(app);
+    studio.click(|label| label.starts_with("Name: nch,"));
+    studio.click(|label| label == "Edit");
+    type_text(&mut studio, ".model nch NMOS (LEVEL=1 VTO=0.55)");
+    (folder, studio)
+}
+
+/// Draw frames until the save under way has ended.
+fn save_ends(studio: &mut ModelsStudio) {
+    let from = std::time::Instant::now();
+    while studio.app.state.models.workspace.is_saving() || studio.app.state.save_is_running() {
+        assert!(from.elapsed().as_secs() < 120, "the save never ended");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        // The application takes a save that has ended before it draws.
+        let app = &mut studio.app;
+        let _ = (studio.ctx).run_headless(egui::RawInput::default(), |ui| {
+            let ctx = ui.ctx().clone();
+            app.prepare_frame(&ctx);
+        });
+        studio.pass(Vec::new());
+    }
+}
+
+fn begin_save(studio: &mut ModelsStudio) {
+    let state = &mut studio.app.state;
+    let models = &mut state.models.workspace;
+    let begun = save_edit(models, &mut state.model, &state.platform);
+    assert_eq!(begun, Ok(EditSave::Reading));
+}
+
+/// A part of a large model file is saved without the window waiting for the
+/// file to be read again: the model can be edited meanwhile, which the save
+/// leaves unsaved, and the project closes only once both are saved.
+#[test]
+fn a_part_of_a_large_model_file_is_saved_while_the_window_goes_on() {
+    let (folder, mut studio) = editing_a_large_model_file();
+    let file = || std::fs::read_to_string(folder.0.join("alpha.lib")).expect("the file reads");
+    begin_save(&mut studio);
+    assert_eq!(file(), large_file("0.7"), "nothing is written yet");
+    type_text(&mut studio, ".model nch NMOS (LEVEL=1 VTO=0.61)");
+    save_ends(&mut studio);
+    assert_eq!(said(&studio), "Saved nch in alpha.lib.");
+    assert!(file() == large_file("0.55"), "the model is saved as it was");
+    let edit = studio.app.state.models.workspace.editing.as_ref();
+    let newer = ".model nch NMOS (LEVEL=1 VTO=0.61)";
+    assert!(edit.is_some_and(|edit| edit.unsaved() && edit.text.equals_str(newer)));
+
+    let app = &mut studio.app;
+    app.execute_command_key(ProjectCommand::CloseProject.key());
+    app.close_project_after_save(ProjectCloseDestination::EmptyWorkbench);
+    assert!(app.state.platform.project_lifecycle.is_open(), "it waits");
+    save_ends(&mut studio);
+    studio.pass(Vec::new());
+    assert!(file() == large_file("0.61"), "the newer model is saved too");
+    assert!(!studio.app.state.platform.project_lifecycle.is_open());
+}
+
+/// A model file taken out of the project while a model of it is being saved
+/// is not written, and the model keeps its changes.
+#[test]
+fn a_model_whose_file_left_the_project_meanwhile_is_not_saved() {
+    let (folder, mut studio) = editing_a_large_model_file();
+    begin_save(&mut studio);
+    let model = &mut studio.app.state.model;
+    let library = model.model_library_manager.libraries_sorted()[0]
+        .name
+        .clone();
+    model
+        .remove_model_file(&library)
+        .expect("the file leaves the project");
+    save_ends(&mut studio);
+    let notices = studio.app.state.raised_notices();
+    assert!(
+        notices.iter().any(|(title, _)| title == "Model not saved"),
+        "{notices:?}"
+    );
+    let file = std::fs::read_to_string(folder.0.join("alpha.lib"));
+    assert!(file.expect("the file reads") == large_file("0.7"));
+    let edit = studio.app.state.models.workspace.editing.as_ref();
+    assert!(edit.is_some_and(|edit| edit.unsaved()));
 }
 
 /// A linked file marked read-only is left as it is, and Save says why.

@@ -7,6 +7,8 @@ use rspice_app_code::workbench::documents::deck_files;
 #[cfg(not(target_arch = "wasm32"))]
 use rspice_app_code::workbench::documents::deck_files::discard::DeckAnswer;
 #[cfg(not(target_arch = "wasm32"))]
+use rspice_app_models::workbench::surfaces::workspace::follow_edit_save;
+#[cfg(not(target_arch = "wasm32"))]
 use rspice_app_services::io::native_window::{
     MessageButtons, MessageDialog, MessageDialogResult, MessageLevel,
 };
@@ -218,6 +220,9 @@ impl AppState {
         if self.code.held_source_save.is_some() {
             return self.poll_held_source_save();
         }
+        if self.code.file_save.is_none() && self.models.workspace.is_saving() {
+            return self.poll_model_save();
+        }
         let transaction = self.code.file_save.as_ref()?.transaction;
         let written = self.code.poll_file_save()?;
         let Some(transaction) = transaction else {
@@ -248,6 +253,30 @@ impl AppState {
             }
             went_on => went_on,
         }
+    }
+
+    /// Take the save of the model being edited once its file is read, say how
+    /// it went, and go on with the save of the project that waited for it.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn poll_model_save(&mut self) -> Option<SaveContinuationEvent> {
+        let models = &mut self.models.workspace;
+        let ended = follow_edit_save(models, &mut self.model, &self.platform)?;
+        let left_out = match ended.said {
+            // The save of the project says it saved everything.
+            Some(Ok(_)) if ended.waiting.is_some() => None,
+            Some(Ok(said)) => {
+                self.workbench.prompt(said);
+                None
+            }
+            Some(Err(refusal)) => {
+                self.report_failure("Model not saved", refusal.clone());
+                Some(refusal)
+            }
+            None => return ended.waiting.map(SaveContinuationEvent::Cancelled),
+        };
+        let transaction = ended.waiting?;
+        let outcome = crate::workbench::workflows::file_actions::save_with_model(self, left_out);
+        self.went_on_as(transaction, outcome)
     }
 
     /// The save `transaction` waited, and went on as `outcome` says: what

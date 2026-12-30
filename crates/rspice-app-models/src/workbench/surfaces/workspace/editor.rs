@@ -40,7 +40,7 @@ use super::super::model_curves::{EditedText, RunReads, TextPart};
 use super::card::{self, ParameterRow};
 use super::catalog::{Catalog, Kept, PartForm, PartRow, size_bins};
 use super::datasheet::{self, DatasheetView, Sheet};
-use super::{ModelsWorkspace, Switch};
+use super::{EditSave, ModelsWorkspace, Switch};
 
 /// The key a model written from nothing is held under: the catalog has no
 /// row for it until it is saved.
@@ -680,6 +680,14 @@ pub fn open_part(
             || held.bins.iter().any(|bin| bin.site == part.site))
     {
         if copy && !held.new && !owned(catalog, part) {
+            if workspace.saving.is_some() {
+                // A copy is made of the model as it is saved.
+                workspace.switching = Some(Switch::Part {
+                    key: part.key.clone(),
+                    copy,
+                });
+                return;
+            }
             held.copy_into_project();
         }
         workspace.editor_shown = true;
@@ -769,6 +777,9 @@ pub(crate) fn ask_new(workspace: &mut ModelsWorkspace) {
     workspace.creating = Some(super::files::NewModel::default());
 }
 
+/// Why an action waits while the model's file is written.
+const BEING_SAVED: &str = "The model is being saved.";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EditorAction {
     Undo,
@@ -821,6 +832,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalo
     let mut asked = None;
     let mut back = false;
     let to_design = cx.state.workspace.back_to_design;
+    let saving = cx.state.workspace.is_saving();
     PageBar::new()
         .height(super::top_bar_height(ui))
         .report(said, problem)
@@ -846,6 +858,11 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalo
                 actions,
                 |ui, action, place: ActionPlace| {
                     let (label, refusal) = match action {
+                        EditorAction::Discard if saving => ("Discard", Some(BEING_SAVED)),
+                        EditorAction::Save if saving => ("Save", Some(BEING_SAVED)),
+                        EditorAction::Copy if saving => {
+                            ("Edit a copy in this project", Some(BEING_SAVED))
+                        }
                         EditorAction::Undo => ("Undo", (!undo).then_some("Nothing to undo.")),
                         EditorAction::Redo => ("Redo", (!redo).then_some("Nothing to redo.")),
                         EditorAction::Discard => {
@@ -1108,7 +1125,8 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalo
         }
         Some(EditorAction::Save) => {
             match super::save::save_edit(&mut cx.state.workspace, cx.model, cx.platform) {
-                Ok(said) => cx.wb.prompt(said),
+                Ok(EditSave::Saved(said)) => cx.wb.prompt(said),
+                Ok(EditSave::Reading) => {}
                 // A refusal stays in the corner, with why, until it is
                 // dismissed, as any failure of something asked for does.
                 Err(refusal) => {

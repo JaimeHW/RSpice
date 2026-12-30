@@ -283,10 +283,12 @@ impl ModelLibrary {
         // Every section's interfaces are retained, not just the selected one:
         // a subcircuit is addressable by section-qualified identity, and a
         // library that declares only `.subckt` definitions is still a library.
-        insert_parsed_subcircuits(self, &result.top_level_subcircuits, root, None);
+        let mut read = HashMap::new();
+        insert_parsed_subcircuits(self, &mut read, &result.top_level_subcircuits, root, None);
         for lib_section in &result.sections {
             insert_parsed_subcircuits(
                 self,
+                &mut read,
                 &lib_section.subcircuits,
                 root,
                 Some(&lib_section.name),
@@ -428,9 +430,12 @@ fn sentence(message: &str) -> String {
 /// carries its own source file when it was reached through an include, so
 /// that path wins over the root being scanned. A second definition of a name
 /// already in the section is skipped and reported; the first one stands, as
-/// it does for the engine's own first-definition lookup.
+/// it does for the engine's own first-definition lookup. `read` finds the key
+/// of each one already in the library by that key in lower case, as a run
+/// tells no case apart.
 fn insert_parsed_subcircuits(
     library: &mut ModelLibrary,
+    read: &mut HashMap<String, String>,
     parsed: &[rspice_core_netlist::library::ParsedSubcircuit],
     file_path: &Path,
     section: Option<&str>,
@@ -446,10 +451,11 @@ fn insert_parsed_subcircuits(
             &library.top_level_models,
         );
         let key = subcircuit_interface_key(interface.section.as_deref(), &interface.name);
-        if let Some(existing) = library.subcircuits.values().find(|existing| {
-            subcircuit_interface_key(existing.section.as_deref(), &existing.name)
-                .eq_ignore_ascii_case(&key)
-        }) {
+        let folded = key.to_ascii_lowercase();
+        let existing = read
+            .get(&folded)
+            .and_then(|key| library.subcircuits.get(key));
+        if let Some(existing) = existing {
             library.skipped_definitions.push(SkippedDefinition {
                 name: interface.name.clone(),
                 file: interface.file_path.clone(),
@@ -464,6 +470,7 @@ fn insert_parsed_subcircuits(
             });
             continue;
         }
+        read.insert(folded, key.clone());
         library.subcircuits.insert(key, interface);
     }
 }

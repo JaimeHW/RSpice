@@ -3,6 +3,7 @@
 //! `FileWorkflowIo` so the tests run them without a disk or a file picker.
 
 use crate::workbench::app_state::AppState;
+use rspice_app_models::workbench::surfaces::workspace::{EditSave, save_edit};
 use rspice_app_project::workbench::workflows::project_workflow::SaveRequestOutcome;
 use rspice_app_services::io::FileWorkflowIo;
 use rspice_app_workbench::workbench::framework::feature::ModelsPort;
@@ -35,18 +36,32 @@ pub(crate) fn save_everything(
     if !state.platform.project_lifecycle.is_open() {
         return save_without_project(state, file_workflow_io);
     }
-    // Why the save is not complete, though the project file may be.
     let mut left_out = None;
-    if ModelsPort::model_editor_has_unsaved_changes(&*state.models)
-        && let Err(error) = rspice_app_models::workbench::surfaces::workspace::save_edit(
-            &mut state.models.workspace,
-            &mut state.model,
-            &state.platform,
-        )
-    {
-        state.report_failure("Model not saved", error.clone());
-        left_out = Some(error);
+    if ModelsPort::model_editor_has_unsaved_changes(&*state.models) {
+        let models = &mut state.models.workspace;
+        match save_edit(models, &mut state.model, &state.platform) {
+            Ok(EditSave::Saved(_)) => {}
+            // The project waits for the model, and is saved with it.
+            Ok(EditSave::Reading) => {
+                if let Some(transaction) = models.wait_for_edit_save() {
+                    return SaveRequestOutcome::CanonicalPending(transaction);
+                }
+            }
+            Err(error) => {
+                state.report_failure("Model not saved", error.clone());
+                left_out = Some(error);
+            }
+        }
     }
+    save_with_model(state, left_out)
+}
+
+/// Save everything unsaved but the model being edited, which is saved by now,
+/// or is not and `left_out` says why.
+pub(crate) fn save_with_model(
+    state: &mut AppState,
+    mut left_out: Option<String>,
+) -> SaveRequestOutcome {
     let configurations = &state.model.workspace.content.configuration_sets;
     if let Some(name) = state.project.configuration.unapplied_edits(configurations) {
         let edits = format!(

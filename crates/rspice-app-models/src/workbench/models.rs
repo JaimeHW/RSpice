@@ -320,6 +320,7 @@ fn rule_availability(command: ModelsCommand, reads: &CommandReads<'_>) -> Comman
             _ if read_only => Some("the project is open read-only"),
             _ if !reads.platform.project_lifecycle.is_open() => Some("no project is open"),
             None => Some("no model is being edited"),
+            _ if workspace.is_saving() => Some("the model is being saved"),
             Some(edit) => {
                 (!edit.unsaved()).then_some("the model being edited has no changes to save")
             }
@@ -418,7 +419,8 @@ impl CommandSet for ModelsCommand {
             }
             Self::ModelSaveRevision => {
                 match workspace::save_edit(&mut cx.state.workspace, cx.model, cx.platform) {
-                    Ok(said) => cx.wb.prompt(said),
+                    Ok(workspace::EditSave::Saved(said)) => cx.wb.prompt(said),
+                    Ok(workspace::EditSave::Reading) => {}
                     // A refusal stays in the corner, with why, until it is
                     // dismissed, as any failure of something asked for does.
                     Err(refusal) => {

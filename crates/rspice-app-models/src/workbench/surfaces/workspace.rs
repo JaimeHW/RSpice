@@ -46,7 +46,7 @@ pub use editor::{ModelEdit, open_new_card};
 pub(crate) use folders::{copy_part_in_hand_into_project, place_part_in_hand};
 pub use menu::{FILE_MENU, PART_MENU, menu_may_show};
 pub(crate) use parts::TABLE_ID as PARTS_FILTER;
-pub use save::save_edit;
+pub use save::{EditSave, EditSaveEnd, follow_edit_save, save_edit};
 pub(crate) use users::replaceable;
 
 /// The page the part in hand shows under its facts.
@@ -86,6 +86,9 @@ pub struct ModelsWorkspace {
     /// The one model being edited. It is kept while the parts are in
     /// front, so its changes wait until they are saved or let go.
     pub editing: Option<ModelEdit>,
+    /// The save of that model that is under way, while its file is read
+    /// again.
+    saving: Option<save::EditSaving>,
     /// The page shows the model being edited rather than the parts.
     pub editor_shown: bool,
     /// The model being edited was opened from a part in the design, so the

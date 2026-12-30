@@ -102,10 +102,21 @@ fn save_first(ctx: &Context, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog) 
     let Some(switch) = cx.state.workspace.switching.clone() else {
         return;
     };
+    // What was asked for waits for a save under way, and goes on once the
+    // model is saved.
+    if cx.state.workspace.is_saving() {
+        return;
+    }
     let Some(edit) = cx.state.workspace.editing.as_ref() else {
         cx.state.workspace.switching = None;
         return;
     };
+    if !edit.unsaved() {
+        let workspace = &mut cx.state.workspace;
+        workspace.switching = None;
+        super::editor::go_on(workspace, catalog, &cx.model.model_library_manager, switch);
+        return;
+    }
     let name = edit.name.clone();
     let next = match &switch {
         Switch::Part { key, .. } => catalog.part(key).map(|part| part.name.clone()),
@@ -145,7 +156,8 @@ fn save_first(ctx: &Context, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog) 
     match choice {
         DialogChoice::Primary => {
             match super::save::save_edit(&mut cx.state.workspace, cx.model, cx.platform) {
-                Ok(said) => {
+                Ok(super::EditSave::Reading) => {}
+                Ok(super::EditSave::Saved(said)) => {
                     cx.wb.prompt(said);
                     let workspace = &mut cx.state.workspace;
                     workspace.switching = None;
