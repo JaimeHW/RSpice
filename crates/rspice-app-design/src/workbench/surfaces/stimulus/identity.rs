@@ -21,9 +21,11 @@ use crate::workbench::design::DesignFeature;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::state::NAME_FIELD;
 
-use super::super::super::design_system::{Problem, WorkbenchIcon, icon_button, paint_problem_mark};
-use super::program;
-use super::{Severity, Stage, StageAction};
+use super::super::super::design_system::{
+    PANEL_INSET, PROBLEM_MARK_ADVANCE, PROBLEM_MARK_SIDE, Problem, WorkbenchIcon, icon_button,
+    paint_problem_mark,
+};
+use super::{Stage, StageAction};
 
 /// Width of the editable name field. Wide enough for the longest name the
 /// library's own generator produces plus a descriptive suffix, at the field
@@ -35,10 +37,7 @@ const COMBO_WIDTH: f32 = 116.0;
 /// Wide enough for "Voltage" and "Current" and the arrow.
 const KIND_WIDTH: f32 = 84.0;
 const BUTTON: Vec2 = Vec2::new(28.0, 26.0);
-/// Side of the lifecycle chip's problem mark: the kit's own, so it matches
-/// every other marked line in the product.
-use crate::ui::widgets::PROBLEM_MARK_SIDE as CHIP_MARK_SIDE;
-/// The air after it. Not the kit's `PROBLEM_MARK_GAP`: a chip sets its mark
+/// The air after the lifecycle chip's problem mark. Not the kit's `PROBLEM_MARK_GAP`: a chip sets its mark
 /// inside its own padding, and 5 pt is what keeps the mark off the chip edge
 /// without the words drifting out of the chip.
 const CHIP_MARK_GAP: f32 = 5.0;
@@ -112,15 +111,11 @@ pub(super) fn show(
     // Why the typed name cannot be the stimulus's, under the name, where the
     // reader is looking while they type it.
     if let (Some(reason), Some(name)) = (name_reason(stage), name_rect) {
-        let left = name.left() - program::NOTE_INSET;
-        program::paint_problem(
+        paint_reason(
             ui,
-            Severity::Error,
             &reason,
-            Rect::from_min_max(
-                egui::pos2(left, band.top() + super::IDENTITY_HEIGHT),
-                egui::pos2(left + reason_width(band.width()), band.bottom()),
-            ),
+            egui::pos2(name.left(), band.top() + super::IDENTITY_HEIGHT),
+            band.width(),
         );
     }
 }
@@ -136,15 +131,56 @@ const REASON_FOOT: f32 = 6.0;
 pub(super) fn height(ui: &Ui, stage: &Stage, width: f32) -> f32 {
     super::IDENTITY_HEIGHT
         + name_reason(stage).map_or(0.0, |reason| {
-            program::problem_text_height(ui, &reason, reason_width(width)) + REASON_FOOT
+            reason_galley(ui, &reason, width).size().y + REASON_FOOT
         })
 }
 
-/// The width the name's reason wraps in: from the name to the band's end.
-/// Measured from where the name starts rather than from the field's drawn
-/// rectangle, so [`height`] and [`show`] wrap the words alike.
-fn reason_width(band_width: f32) -> f32 {
-    (band_width - NAME_LEFT + program::NOTE_INSET).max(0.0)
+/// The name's reason laid out for a band `width` wide: from the name to the
+/// band's end, less the air every field keeps there. Measured from where the
+/// name starts rather than from the field's drawn rectangle, so [`height`]
+/// and [`show`] wrap the words alike.
+fn reason_galley(ui: &Ui, reason: &str, width: f32) -> std::sync::Arc<egui::Galley> {
+    ui.painter().layout(
+        reason.to_owned(),
+        theme::sans(tokens::FS_0, FontWeight::Regular),
+        Tokens::get(ui.ctx()).color.text_dim,
+        (width - NAME_LEFT - PANEL_INSET - PROBLEM_MARK_ADVANCE).max(40.0),
+    )
+}
+
+/// `reason` at `at`, as the kit states a problem on its own line: the mark in
+/// the problem's colour, then the words in the secondary tone.
+fn paint_reason(ui: &Ui, reason: &str, at: Pos2, width: f32) {
+    let galley = reason_galley(ui, reason, width);
+    let first_line = galley
+        .rows
+        .first()
+        .map_or(galley.size().y * 0.5, |row| row.rect().center().y);
+    let response = ui.interact(
+        Rect::from_min_size(at, galley.size() + Vec2::new(PROBLEM_MARK_ADVANCE, 0.0)),
+        ui.id().with("workbench.stimulus.name.problem"),
+        Sense::hover(),
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::WidgetType::Label,
+            true,
+            Problem::Failure.announce(reason),
+        )
+    });
+    paint_problem_mark(
+        ui.painter(),
+        Rect::from_center_size(
+            egui::pos2(at.x + PROBLEM_MARK_SIDE * 0.5, at.y + first_line),
+            Vec2::splat(PROBLEM_MARK_SIDE),
+        ),
+        Problem::Failure,
+    );
+    ui.painter().galley(
+        egui::pos2(at.x + PROBLEM_MARK_ADVANCE, at.y),
+        galley,
+        Tokens::get(ui.ctx()).color.text_dim,
+    );
 }
 
 /// Every reason the typed name is refused, one to a line.
@@ -226,7 +262,7 @@ fn name_field(
     ui.ctx().accesskit_node_builder(response.id, |node| {
         node.set_label(label.as_str());
     });
-    if stage.focus_name {
+    if stage.focus_field.is_some() {
         response.request_focus();
     }
     if response.lost_focus() {
@@ -563,7 +599,7 @@ fn chip(ui: &mut Ui, spellings: &[String], problem: Option<Problem>) -> Option<e
     let tokens = Tokens::get(ui.ctx());
     let font = theme::mono(tokens::FS_0, FontWeight::Regular);
     let mark_column = if problem.is_some() {
-        CHIP_MARK_SIDE + CHIP_MARK_GAP
+        PROBLEM_MARK_SIDE + CHIP_MARK_GAP
     } else {
         0.0
     };
@@ -584,8 +620,8 @@ fn chip(ui: &mut Ui, spellings: &[String], problem: Option<Problem>) -> Option<e
         paint_problem_mark(
             ui.painter(),
             egui::Rect::from_center_size(
-                Pos2::new(rect.left() + 7.0 + CHIP_MARK_SIDE / 2.0, rect.center().y),
-                Vec2::splat(CHIP_MARK_SIDE),
+                Pos2::new(rect.left() + 7.0 + PROBLEM_MARK_SIDE / 2.0, rect.center().y),
+                Vec2::splat(PROBLEM_MARK_SIDE),
             ),
             problem,
         );

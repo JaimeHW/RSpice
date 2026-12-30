@@ -123,7 +123,7 @@ pub fn render_pwl_editor(
     // As tall as the block will be, whatever the scrolled form has left in
     // view: the form scrolls, and the table shows every point.
     let rows = state.rows().table.len();
-    let tall = BAR_HEIGHT + PointsTable::table_height(ui, rows, None) + SAID_ROOM;
+    let tall = BAR_HEIGHT + PointsTable::table_height(ui, rows) + SAID_ROOM;
     let block = egui::Rect::from_min_size(
         egui::pos2(reach.min, given.top()),
         egui::vec2(reach.span(), tall),
@@ -162,7 +162,6 @@ fn points_block(
         rows: &rows,
         words: &SheetWords,
         read_only,
-        visible_rows: None,
         widths: None,
         extra: None,
         inset: words,

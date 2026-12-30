@@ -137,7 +137,7 @@ fn object(
     let label = registry
         .get(stimulus.component_type())
         .and_then(|sheet| {
-            super::program::editable_fields(sheet, stimulus)
+            super::settings::editable_fields(sheet, stimulus)
                 .into_iter()
                 .find(|definition| definition.name == field)
                 .map(|definition| definition.display_name)

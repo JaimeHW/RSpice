@@ -1,12 +1,11 @@
-//! What the inspector says about the stimulus the browser is on.
+//! The settings of the stimulus the browser is on, and what is said about it.
 //!
-//! The stage states what a stimulus *is*: its shape, its quantity, the
-//! fields its line carries. This dock states everything about it that is not
-//! in the stimulus, in this order: which sources in the project follow it
-//! and which tests choose it, the variables of the active test its fields
-//! read and the values they take there, and the note its author keeps with
-//! it. That is the split every other workspace's inspector keeps between the
-//! object and the world it sits in.
+//! The page shows a stimulus's waveform and the line it writes; this dock
+//! holds what sets them. The fields its line carries come first
+//! ([`instrument::settings`]), then what is not in the stimulus: which
+//! sources in the project follow it and which tests choose it, the variables
+//! of the active test its fields read and the values they take there, and the
+//! note its author keeps with it.
 //!
 //! Nothing here derives a fact. The users are [`Model::stimulus_users`],
 //! every source in every schematic of the project, and
@@ -17,6 +16,8 @@
 //!
 //! [`Model::stimulus_users`]: crate::workbench::app_state::Model::stimulus_users
 //! [`Model::tests_choosing`]: crate::workbench::app_state::Model::tests_choosing
+
+use std::sync::Arc;
 
 use egui::{Sense, Ui};
 use rspice_ui_kit::arranged::Noted as _;
@@ -35,6 +36,7 @@ use crate::workbench::framework::command_registry::ids;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::framework::requests::ShowOnSchematic;
 use crate::workbench::state::PURPOSE_FIELD;
+use crate::workbench::surfaces::stimulus as instrument;
 
 use super::super::super::design_system::{panel_bleed, property_row};
 use rspice_ui_kit::panels::inspector::muted_inspector_copy;
@@ -70,16 +72,7 @@ enum Verb {
 }
 
 pub fn show(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
-    let library = &cx.model.workspace.content.stimulus_library;
-    // The library's own record, shared rather than copied, and the users
-    // read once per change of the project.
-    let Some(definition) = cx
-        .state
-        .selected_stimulus_definition
-        .as_deref()
-        .and_then(|name| library.shared_by_name(name))
-        .cloned()
-    else {
+    let Some(subject) = instrument::settings_subject(cx) else {
         muted_inspector_copy(
             ui,
             &cx.wb.messages().text(MessageId::StimulusNothingSelected),
@@ -87,6 +80,11 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
         return;
     };
 
+    let mut settings = Vec::new();
+    instrument::settings::show(ui, cx, &subject, &mut settings);
+    // The library's own record, shared rather than copied, and the users
+    // read once per change of the project.
+    let definition = Arc::clone(&subject.held);
     let uses = cx.model.stimulus_use_index();
     let users = uses.followers(definition.id());
     let chosen = stimulus_actions::tests_choosing(cx.model, definition.id());
@@ -96,6 +94,9 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
     notes_section(ui, cx, &definition, &mut verbs);
     for verb in verbs {
         apply(cx, &definition, users, verb);
+    }
+    for action in settings {
+        instrument::apply(cx, definition.id(), action);
     }
 }
 

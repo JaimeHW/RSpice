@@ -1,17 +1,15 @@
 //! A multi-tone sine's added tones: a table of amplitude, frequency and phase,
 //! one row per tone, under the base sine's fields.
 //!
-//! The base sine is the first tone and its fields stay in the grid above, so
+//! The base sine is the first tone and its fields stay in the rows above, so
 //! the table holds the tones added to it. Like the PWL table it is a view of
 //! the authored text, edited value by value: a frequency typed as `2Meg`
 //! stays `2Meg`. Each cell is a field of its own, `tones.<slot>`, three slots
 //! to a tone. The table is the one Component Properties edits added tones in
 //! ([`rspice_schematic_editor::tones_table`]).
 
-use egui::{Rect, Ui};
-use rspice_schematic_editor::tones_table::{
-    INSET, TABLE_GAP, ToneTable, ToneTableEvent, ToneTableWords,
-};
+use egui::{Ui, UiBuilder};
+use rspice_schematic_editor::tones_table::{ToneTable, ToneTableEvent, ToneTableWords};
 
 use crate::state::property_types::tones_table;
 use crate::state::property_types::{tone_frequency_refused, tones_text};
@@ -21,11 +19,9 @@ use crate::workbench::framework::feature::Cx;
 use crate::workbench::localization::MessageCatalog;
 use crate::workbench::state::{TONES_FIELD, tone_slot};
 
-use super::program::{NOTE_INSET, paint_problem, problem_text_height, quantity_unit};
-use super::{Severity, Stage, StageAction};
-
-/// Air between the table and a problem stated under it.
-const PROBLEM_GAP: f32 = 2.0;
+use super::super::super::design_system::{field_refusal, field_warning, panel_bleed};
+use super::settings::quantity_unit;
+use super::{Severity, StageAction, Subject};
 
 /// The table's words, in the workbench's language.
 struct Words(MessageCatalog);
@@ -79,22 +75,22 @@ impl ToneTableWords for Words {
 pub(super) fn tones_editor(
     ui: &mut Ui,
     cx: &Cx<'_, DesignFeature>,
-    stage: &Stage,
+    subject: &Subject,
     actions: &mut Vec<StageAction>,
 ) {
     let words = Words(cx.wb.messages());
-    let rows = tones_table(&stage.field(TONES_FIELD));
-    let kind = stage.working.kind();
-    let component_type = stage.working.component_type();
+    let rows = tones_table(&subject.field(TONES_FIELD));
+    let kind = subject.working.kind();
+    let component_type = subject.working.component_type();
     let cell_field = |slot: usize| format!("{TONES_FIELD}.{slot}");
     // What a cell left refused keeps showing, with its reason under the table.
     let shown = |slot: usize| {
         let field = cell_field(slot);
-        (stage.editing_field.as_deref() == Some(field.as_str()))
+        (subject.editing_field.as_deref() == Some(field.as_str()))
             .then(|| {
                 cx.state
                     .stimulus_editor
-                    .field_text(stage.held.id(), &field)
+                    .field_text(subject.held.id(), &field)
                     .map(str::to_owned)
             })
             .flatten()
@@ -103,21 +99,36 @@ pub(super) fn tones_editor(
     // missing from its tone, or not greater than 0. The tones' contract states
     // the second under the table; the outline says which cell it means.
     let refused = |slot: usize, text: &str| {
-        stage
+        subject
             .field_findings(&cell_field(slot))
             .any(|finding| finding.blocking())
             || (slot % 3 == 1 && (text.trim().is_empty() || tone_frequency_refused(text)))
     };
+    // The table keeps the panel's inset itself, so it is given the panel's
+    // whole width.
+    let given = ui.available_rect_before_wrap();
+    let mut across = ui.new_child(
+        UiBuilder::new()
+            .id_salt("workbench.stimulus.tones")
+            .max_rect(panel_bleed(ui, given))
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
     let events = ToneTable::new(
         "workbench.stimulus.tones",
         &rows,
         quantity_unit(kind),
         &words,
     )
-    .read_only(stage.read_only)
-    .show(ui, &shown, &refused, &mut |response| {
+    .read_only(subject.read_only)
+    .every_row()
+    .show(&mut across, &shown, &refused, &mut |response| {
         crate::workbench::app_state::report_escape_owner(response);
     });
+    let height = across.min_rect().height();
+    ui.advance_cursor_after_rect(egui::Rect::from_min_size(
+        given.min,
+        egui::vec2(given.width(), height),
+    ));
     // Add and Remove rewrite the table, so they go after every cell: a cell
     // left by the same press is committed into the table it was typed into,
     // not into whichever tone holds its slot once the rows have moved.
@@ -153,33 +164,12 @@ pub(super) fn tones_editor(
             ToneTableEvent::Paste(_) => {}
         }
     }
-    if let Some((severity, text)) = problem(stage) {
-        let width = ui.available_width();
-        let height = problem_text_height(ui, &text, width - INSET);
-        let (rect, _) = ui.allocate_exact_size(
-            egui::vec2(width, PROBLEM_GAP + height),
-            egui::Sense::hover(),
-        );
-        paint_problem(
-            ui,
-            severity,
-            &text,
-            Rect::from_min_max(
-                egui::pos2(rect.left() + INSET - NOTE_INSET, rect.top() + PROBLEM_GAP),
-                rect.max,
-            ),
-        );
+    match problem(subject) {
+        Some((Severity::Error, text)) => field_refusal(ui, Some(&text)),
+        Some((_, text)) => field_warning(ui, &text),
+        None => {}
     }
-    ui.add_space(TABLE_GAP);
     actions.append(&mut trailing);
-}
-
-/// What [`tones_editor`] will take in a column `width` wide.
-pub(super) fn tones_height(ui: &Ui, stage: &Stage, width: f32) -> f32 {
-    let problem = problem(stage).map_or(0.0, |(_, text)| {
-        PROBLEM_GAP + problem_text_height(ui, &text, width - INSET)
-    });
-    ToneTable::height(tones_table(&stage.field(TONES_FIELD)).len()) + problem + TABLE_GAP
 }
 
 fn commit_tones(rows: &[[String; 3]]) -> StageAction {
@@ -191,8 +181,8 @@ fn commit_tones(rows: &[[String; 3]]) -> StageAction {
 
 /// What the tones, or one cell of them, have to say that is not a plain
 /// note: a refusal or a warning, stated under the table.
-fn problem(stage: &Stage) -> Option<(Severity, String)> {
-    stage
+fn problem(subject: &Subject) -> Option<(Severity, String)> {
+    subject
         .findings
         .iter()
         .filter(|finding| {

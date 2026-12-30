@@ -1,8 +1,8 @@
-//! The two shapes whose parameters are a table rather than a row of fields.
+//! The shape whose parameters are a table rather than rows of fields.
 //!
 //! An authored `PWL` is a list of points, and a list of points is a table:
 //! [`rspice_schematic_editor::points_table`], the table Component Properties
-//! edits a PWL source's points in, with the plot above marking the row the
+//! edits a PWL source's points in, with the plot beside it marking the row the
 //! reader is on. The text is read into rows once each time it changes, not
 //! once a frame, and only the rows in view are drawn.
 //!
@@ -16,12 +16,15 @@ use rspice_design::properties::pwl_table::{
     self, Affine, CellRefusal, PointCell, PwlTable, Reading,
 };
 use rspice_schematic_editor::points_table::{
-    BAR_HEIGHT, ExtraColumn, PointRows, PointsEvent, PointsOp, PointsTable, PointsView, PointsWords,
+    ExtraColumn, PointRows, PointsEvent, PointsOp, PointsTable, PointsView, PointsWords,
+};
+use rspice_ui_kit::widgets::table::{
+    CELL_PAD, Cell, Column, TABLE_EDGE_INSET, fitted_standard_width,
 };
 use rspice_ui_kit::widgets::{AnchoredPanel, Button, Problem};
 
+use crate::state::format_engineering_display;
 use crate::state::stimulus_library::definition::{StimulusDefinition, StimulusKind};
-use crate::state::{PropertySheet, format_engineering_display};
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens;
 use crate::workbench::MessageId;
@@ -29,10 +32,12 @@ use crate::workbench::design::DesignFeature;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::state::point_slot;
 
-use super::super::super::design_system::{problem_line, property_row_input_with_hint};
+use super::super::super::design_system::{
+    PANEL_INSET, panel_bleed, problem_line, property_row_input_with_hint, section_block_gap,
+};
 use super::data_file::{ImportInto, open_import};
-use super::program::{field_grid, grid_height, quantity_unit};
-use super::{Stage, StageAction};
+use super::settings::quantity_unit;
+use super::{StageAction, Subject};
 
 /// The field an authored PWL table is stored in.
 const POINTS_FIELD: &str = "pwl_data";
@@ -41,23 +46,30 @@ const TABLE_ID: &str = "workbench.stimulus.pwl.points";
 /// The panel that shifts and scales every point.
 const SHIFT_PANEL_ID: &str = "workbench.stimulus.pwl.shift";
 const SHIFT_PANEL_WIDTH: f32 = 300.0;
-/// How many points the table shows before it scrolls. The plot above marks
-/// the selected one, so the table is for editing a neighbourhood, not for
-/// reading a hundred rows at once.
-const VISIBLE_ROWS: usize = 8;
-/// Air between the table and the scalar fields under it.
-const TABLE_FOOT: f32 = 4.0;
-/// Inset of the shift panel's words from its edge, a property row's label's.
-const INSET: f32 = 10.0;
-const VALUE_WIDTH: f32 = 96.0;
-const SLOPE_WIDTH: f32 = 96.0;
-
-/// The authored text read into rows, and the slope into each point: made
-/// when the text changes and shared by the bar, the table and the height the
-/// band is given.
+/// The authored text read into rows, the slope into each point, and how wide
+/// each column has to be for what it holds: made when the text changes.
 struct Parsed {
     rows: PointRows,
     slopes: Vec<String>,
+    /// The number's, the time's, the level's and the slope's column.
+    widths: [f32; 4],
+}
+
+impl Parsed {
+    /// The columns' widths in a panel `width` wide: each as wide as what it
+    /// holds, and what is left over shared by the three columns of values, so
+    /// the table fills the panel. A table wider than the panel scrolls
+    /// sideways.
+    fn widths_in(&self, width: f32) -> [f32; 4] {
+        let [number, values @ ..] = self.widths;
+        let share = ((width - number - values.iter().sum::<f32>()) / 3.0).max(0.0);
+        [
+            number,
+            values[0] + share,
+            values[1] + share,
+            values[2] + share,
+        ]
+    }
 }
 
 /// What the table keeps between frames, beside the stimulus's own state.
@@ -192,21 +204,24 @@ fn level_word(cx: &Cx<'_, DesignFeature>, kind: StimulusKind) -> String {
 pub(super) fn points_editor(
     ui: &mut Ui,
     cx: &Cx<'_, DesignFeature>,
-    stage: &Stage,
-    sheet: &PropertySheet,
+    subject: &Subject,
     actions: &mut Vec<StageAction>,
 ) {
-    let stimulus = stage.held.id();
-    let parsed = parsed(ui.ctx(), stage);
+    let stimulus = subject.held.id();
+    let words = Words {
+        cx,
+        kind: subject.working.kind(),
+    };
+    let parsed = parsed(ui, subject, &words);
     let view_id = egui::Id::new((TABLE_ID, stimulus));
     let mut view = ui
         .data(|data| data.get_temp::<View>(view_id))
         .unwrap_or_default();
     let rows = parsed.rows.table.len();
     view.points.keep_within(rows);
-    if view.points.table.selected_row() != stage.selected_point {
+    if view.points.table.selected_row() != subject.selected_point {
         // The plot's marker chose a point: the table follows it.
-        match stage.selected_point.filter(|point| *point < rows) {
+        match subject.selected_point.filter(|point| *point < rows) {
             Some(point) => view.points.table.select(point, None),
             None => view.points.table.selection = None,
         }
@@ -214,54 +229,41 @@ pub(super) fn points_editor(
         view.points.reveal = true;
     }
 
-    let words = Words {
-        cx,
-        kind: stage.working.kind(),
-    };
+    let room = panel_bleed(ui, ui.available_rect_before_wrap()).width();
+    let [number, time, level, slope] = parsed.widths_in(room);
     let table = PointsTable {
         id: TABLE_ID,
         rows: &parsed.rows,
         words: &words,
-        read_only: stage.read_only,
-        visible_rows: Some(VISIBLE_ROWS),
-        widths: Some([VALUE_WIDTH, VALUE_WIDTH]),
-        inset: INSET,
+        read_only: subject.read_only,
+        widths: Some([number, time, level]),
+        inset: 0.0,
         extra: Some(ExtraColumn {
-            head: cx.wb.messages().text(MessageId::StimulusPwlSlope),
-            width: SLOPE_WIDTH,
+            head: slope_word(cx),
+            width: slope,
             cells: &parsed.slopes,
         }),
     };
     let mut ops = Vec::new();
+    section_block_gap(ui);
     let anchor = table.bar(ui, &view.points, &mut ops);
     if let Some(anchor) = &anchor {
-        shift_panel(ui, cx, stage, anchor, &mut view, &mut ops);
+        shift_panel(ui, cx, subject, anchor, &mut view, &mut ops);
     }
     let mut cells = Vec::new();
-    points_table(ui, cx, stage, &table, &mut view, &mut cells, &mut ops);
+    points_table(ui, cx, subject, &table, &mut view, &mut cells, &mut ops);
     table.row_menu(ui, &mut view.points, &mut ops);
     let mut trailing = Vec::new();
     for op in ops {
-        run(ui, stage, &table, &mut view, op, &mut trailing);
+        run(ui, subject, &table, &mut view, op, &mut trailing);
     }
     ui.data_mut(|data| data.insert_temp(view_id, view));
     actions.append(&mut cells);
-    ui.add_space(TABLE_FOOT);
-    field_grid(ui, cx, stage, &scalar_fields(sheet), actions);
     // A change to the rows goes after every field: a cell left by the same
     // press (a tap presses and releases in one frame) is committed into the
     // table it was typed into, not into whichever point holds its slot once
     // the rows have moved.
     actions.append(&mut trailing);
-}
-
-/// What [`points_editor`] will take in a column `width` wide.
-pub(super) fn points_height(ui: &Ui, stage: &Stage, sheet: &PropertySheet, width: f32) -> f32 {
-    let rows = parsed(ui.ctx(), stage).rows.table.len();
-    BAR_HEIGHT
-        + PointsTable::table_height(ui, rows, Some(VISIBLE_ROWS))
-        + TABLE_FOOT
-        + grid_height(ui, stage, &scalar_fields(sheet), width)
 }
 
 /// The rows last read, and the working record they were read from.
@@ -276,24 +278,25 @@ struct HeldRows {
 /// A frame handed the record the rows were read from shares them without
 /// looking at the text; a new record with the same points shares them too,
 /// after one comparison.
-fn parsed(ctx: &egui::Context, stage: &Stage) -> Arc<Parsed> {
-    let id = egui::Id::new((TABLE_ID, "parsed", stage.held.id()));
-    let unit = quantity_unit(stage.working.kind());
+fn parsed(ui: &Ui, subject: &Subject, words: &Words<'_, '_>) -> Arc<Parsed> {
+    let ctx = ui.ctx();
+    let id = egui::Id::new((TABLE_ID, "parsed", subject.held.id()));
+    let unit = quantity_unit(subject.working.kind());
     let held = ctx
         .data(|data| data.get_temp::<HeldRows>(id))
         .filter(|held| held.rows.rows.unit == unit);
     if let Some(held) = &held
-        && Arc::ptr_eq(&held.record, &stage.working)
+        && Arc::ptr_eq(&held.record, &subject.working)
     {
         return Arc::clone(&held.rows);
     }
-    let text = stage.field(POINTS_FIELD);
+    let text = subject.field(POINTS_FIELD);
     if let Some(held) = held.filter(|held| held.rows.rows.text == text) {
         ctx.data_mut(|data| {
             data.insert_temp(
                 id,
                 HeldRows {
-                    record: Arc::clone(&stage.working),
+                    record: Arc::clone(&subject.working),
                     rows: Arc::clone(&held.rows),
                 },
             );
@@ -303,13 +306,18 @@ fn parsed(ctx: &egui::Context, stage: &Stage) -> Arc<Parsed> {
     let rows = PointRows::read(&text, unit);
     let slopes = (0..rows.table.len())
         .map(|point| slope(&rows.table, point, unit))
-        .collect();
-    let parsed = Arc::new(Parsed { rows, slopes });
+        .collect::<Vec<_>>();
+    let widths = widths(ui, words, &rows, &slopes);
+    let parsed = Arc::new(Parsed {
+        rows,
+        slopes,
+        widths,
+    });
     ctx.data_mut(|data| {
         data.insert_temp(
             id,
             HeldRows {
-                record: Arc::clone(&stage.working),
+                record: Arc::clone(&subject.working),
                 rows: Arc::clone(&parsed),
             },
         );
@@ -317,28 +325,76 @@ fn parsed(ctx: &egui::Context, stage: &Stage) -> Arc<Parsed> {
     parsed
 }
 
-/// The fields a PWL card carries beside its table, in the sheet's order.
-fn scalar_fields(sheet: &PropertySheet) -> Vec<&crate::state::PropertyDefinition> {
-    ["td", "repeat", "r"]
+/// How wide each of the table's columns has to be for what it holds.
+///
+/// Measured on the longest of each column's words, not on all of them: a
+/// table may hold thousands of points, and each is read again as one is typed.
+fn widths(ui: &Ui, words: &Words<'_, '_>, rows: &PointRows, slopes: &[String]) -> [f32; 4] {
+    let points = rows.table.len();
+    let fitted = |head: &str, longest: &str| {
+        let head = ui
+            .painter()
+            .layout_no_wrap(
+                head.to_owned(),
+                theme::sans(tokens::FS_0, FontWeight::Medium),
+                egui::Color32::PLACEHOLDER,
+            )
+            .size()
+            .x
+            .ceil();
+        // No column of the table sorts, so its head needs no room for a mark.
+        fitted_standard_width(ui, "", &[Cell::number(longest.to_owned())])
+            .max(head + 2.0 * CELL_PAD)
+    };
+    let longest = |cell: PointCell| {
+        (0..points)
+            .filter_map(|point| rows.table.cell(point, cell))
+            .max_by_key(|text| text.chars().count())
+            .unwrap_or_default()
+    };
+    let slope = slopes
         .iter()
-        .filter_map(|name| sheet.get(name))
-        .collect()
+        .max_by_key(|text| text.chars().count())
+        .map_or("", String::as_str);
+    [
+        // The number stands off the panel's edge as the words over it do.
+        fitted("#", &points.to_string()) + TABLE_EDGE_INSET - CELL_PAD,
+        fitted(
+            &Column::name(words.time(), 0.0).note("s").head_words(),
+            longest(PointCell::Time),
+        ),
+        fitted(
+            &Column::name(words.level(), 0.0)
+                .note(rows.unit.as_str())
+                .head_words(),
+            longest(PointCell::Level),
+        ),
+        fitted(&slope_word(words.cx), slope),
+    ]
 }
+
+/// The slope column's head.
+fn slope_word(cx: &Cx<'_, DesignFeature>) -> String {
+    cx.wb.messages().text(MessageId::StimulusPwlSlope)
+}
+
+/// The fields a PWL card carries beside its table, in the sheet's order.
+pub(super) const SCALAR_FIELDS: [&str; 3] = ["td", "repeat", "r"];
 
 /// The table, with the stimulus's open cell, and what its keys and cells
 /// asked for.
 fn points_table(
     ui: &mut Ui,
     cx: &Cx<'_, DesignFeature>,
-    stage: &Stage,
+    subject: &Subject,
     table: &PointsTable<'_>,
     view: &mut View,
     actions: &mut Vec<StageAction>,
     ops: &mut Vec<PointsOp>,
 ) {
-    let stimulus = stage.held.id();
+    let stimulus = subject.held.id();
     let rows = table.rows.table.len();
-    let open_slot = stage
+    let open_slot = subject
         .editing_field
         .as_deref()
         .and_then(point_slot)
@@ -377,10 +433,10 @@ fn points_table(
         }
     }
     if let Some(point) = view.points.table.selected_row()
-        && stage.selected_point != Some(point)
+        && subject.selected_point != Some(point)
     {
         actions.push(StageAction::SelectPoint(Some(point)));
-    } else if view.points.table.selection.is_none() && stage.selected_point.is_some() {
+    } else if view.points.table.selection.is_none() && subject.selected_point.is_some() {
         actions.push(StageAction::SelectPoint(None));
     }
 }
@@ -394,18 +450,18 @@ fn slot_field(slot: usize) -> String {
 fn shift_panel(
     ui: &Ui,
     cx: &Cx<'_, DesignFeature>,
-    stage: &Stage,
+    subject: &Subject,
     anchor: &egui::Response,
     view: &mut View,
     ops: &mut Vec<PointsOp>,
 ) {
     let messages = cx.wb.messages();
     let panel = AnchoredPanel::new(SHIFT_PANEL_ID, SHIFT_PANEL_WIDTH);
-    let level = match stage.working.kind() {
+    let level = match subject.working.kind() {
         StimulusKind::Voltage => messages.text(MessageId::StimulusPwlLevel),
         StimulusKind::Current => messages.text(MessageId::StimulusPwlCurrent),
     };
-    let unit = quantity_unit(stage.working.kind());
+    let unit = quantity_unit(subject.working.kind());
     let labels = [
         messages.text(MessageId::StimulusPwlTimeScale),
         messages.format(MessageId::StimulusPwlTimeShift, &[("unit", "s")]),
@@ -430,7 +486,7 @@ fn shift_panel(
         |ui| {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                ui.add_space(INSET);
+                ui.add_space(PANEL_INSET);
                 // The rule is the title's hover: under the fields it took the
                 // room the window leaves below the bar, and the fields scrolled.
                 ui.label(
@@ -465,7 +521,7 @@ fn shift_panel(
             let mut chosen = None;
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                ui.add_space(INSET);
+                ui.add_space(PANEL_INSET);
                 let takes = values.iter().all(Option::is_some)
                     && values[0].and_then(pwl_table::time_scale_refusal).is_none();
                 let apply = Button::new(&messages.text(MessageId::StimulusPwlApply))
@@ -510,7 +566,7 @@ fn shift_panel(
 /// Carry out one change to the rows.
 fn run(
     ui: &Ui,
-    stage: &Stage,
+    subject: &Subject,
     table: &PointsTable<'_>,
     view: &mut View,
     op: PointsOp,
@@ -532,7 +588,7 @@ fn run(
                 AnchoredPanel::new(SHIFT_PANEL_ID, SHIFT_PANEL_WIDTH).open(ui.ctx());
             }
             PointsEvent::Import => {
-                if let Err(reason) = open_import(ui, stage.held.id(), ImportInto::Points) {
+                if let Err(reason) = open_import(ui, subject.held.id(), ImportInto::Points) {
                     trailing.push(StageAction::Refused {
                         title: super::data_file::FILE_NOT_IMPORTED,
                         reason,
@@ -548,7 +604,7 @@ fn run(
 
 /// The slope into one point, as the engine's own ramp between two samples.
 ///
-/// Spelled the way the strip above this table spells the steepest of them
+/// Spelled the way the strip beside this table spells the steepest of them
 /// (`5 kV/s`): the two numbers are on one screen, and the same quantity
 /// written two ways there reads as two quantities.
 fn slope(table: &PwlTable, point: usize, unit: &str) -> String {

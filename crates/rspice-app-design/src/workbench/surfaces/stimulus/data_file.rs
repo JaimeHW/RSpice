@@ -1,6 +1,6 @@
 //! The two shapes read from a file: a `PWL FILE` table and a wave file.
 //!
-//! Both keep the file's bytes in the stimulus. The form names the file
+//! Both keep the file's bytes in the stimulus. The panel names the file
 //! stored, takes another through Import, and holds what the line takes
 //! beside the file: the loader's delay, repeat and scaling for a table, the
 //! channel for a recording. Import reads the picked bytes,
@@ -10,30 +10,30 @@
 use egui::Ui;
 
 use crate::simulation::table_route::{Recording, recording};
-use crate::state::PropertySheet;
-use crate::state::stimulus_library::definition::{StimulusId, StoredDataFile, WAVE_CHANNEL};
-use crate::ui::theme::{self, FontWeight};
-use crate::ui::tokens::{self, Tokens};
+use crate::state::PropertyDefinition;
+use crate::state::stimulus_library::definition::{
+    StimulusFamily, StimulusId, StoredDataFile, WAVE_CHANNEL,
+};
+use crate::ui::tokens::SP_4;
 use crate::workbench::MessageId;
 use crate::workbench::design::DesignFeature;
 use crate::workbench::framework::feature::Cx;
+use crate::workbench::localization::MessageCatalog;
 use rspice_app_services::io::file_exchange::{self, FileKind};
-use rspice_ui_kit::widgets::Problem;
+use rspice_ui_kit::panels::inspector::muted_inspector_copy;
+use rspice_ui_kit::widgets::{Button, Problem};
 
 use super::super::super::design_system::{
-    Fact, WorkbenchIcon, fact_rows_on, labeled_icon_button_sized, property_row_combo_labelled,
+    Fact, fact_row_wrapped_on, fact_rows_on, property_row_combo_labelled,
 };
-use super::program::{field_grid, grid_height, note, note_height, row_pitch, shape_fields};
-use super::{Stage, StageAction};
+use super::settings::{Columns, field_rows, value_row};
+use super::{Stage, StageAction, Subject};
+
+/// The sheet's field that names the file.
+pub(super) const FILE_FIELD: &str = "file";
 
 /// The picker that reads a file into the stimulus on screen.
 const IMPORT_ID: &str = "workbench.stimulus.import";
-/// Height of the bar over a file form.
-const ROW_HEIGHT: f32 = 24.0;
-/// Inset of the bar's words from the column's edge, a property row's label's.
-const INSET: f32 = 10.0;
-/// Air between a label and its value, the field grid's.
-const LABEL_AIR: f32 = 6.0;
 
 pub(crate) use crate::workbench::app::actions::stimulus::ImportInto;
 
@@ -116,111 +116,99 @@ pub(super) fn collect_import(
 pub(super) const FILE_NOT_IMPORTED: &str = "File not imported";
 
 /// The stored file the line reads, if the stimulus stores the one it names.
-fn stored(stage: &Stage) -> Option<&StoredDataFile> {
-    let reference = stage.working.file_reference();
-    stage
+fn stored(subject: &Subject) -> Option<&StoredDataFile> {
+    let reference = subject.working.file_reference();
+    subject
         .working
         .data_file
         .as_ref()
         .filter(|file| file.is_for(&reference))
 }
 
-/// The bar over a file form: the name of the file stored, and Import.
-fn file_bar(
+/// The labels of the rows a file's section states beside its fields.
+pub(super) fn fact_labels(family: StimulusFamily, messages: MessageCatalog) -> Vec<String> {
+    let labels: &[MessageId] = match family {
+        StimulusFamily::PwlFile => &[MessageId::StimulusStoredFile],
+        StimulusFamily::WaveFile => &[
+            MessageId::StimulusStoredFile,
+            MessageId::StimulusRecording,
+            MessageId::StimulusChannel,
+        ],
+        _ => &[],
+    };
+    labels.iter().map(|label| messages.text(*label)).collect()
+}
+
+/// The file stored, and under it the button that takes another.
+fn stored_file(
     ui: &mut Ui,
     cx: &Cx<'_, DesignFeature>,
-    stage: &Stage,
+    subject: &Subject,
+    columns: Columns,
     actions: &mut Vec<StageAction>,
 ) {
     let messages = cx.wb.messages();
-    let palette = Tokens::get(ui.ctx()).color;
-    // The stored bytes are for the file they were imported as: a line that
-    // names another file never reads them, and the bar says so rather than
-    // offering them as this file's data.
-    let shown = match (stored(stage), stage.working.data_file.as_ref()) {
-        (Some(file), _) => file.file_name().to_owned(),
-        (None, Some(file)) => messages.format(
-            MessageId::StimulusStoredForAnotherFile,
-            &[("name", file.file_name())],
-        ),
-        (None, None) => messages.text(MessageId::StimulusNoFileStored),
-    };
-    let mut trailing = Vec::new();
-    super::split_row(
-        ui,
-        ROW_HEIGHT,
-        if stage.read_only { 0.0 } else { 134.0 },
-        |ui| {
-            ui.add_space(INSET);
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(shown)
-                        .font(theme::mono(tokens::FS_0, FontWeight::Regular))
-                        .color(palette.text_dim),
-                )
-                .truncate(),
+    let label = messages.text(MessageId::StimulusStoredFile);
+    match (stored(subject), subject.working.data_file.as_ref()) {
+        (Some(file), _) => {
+            let _ = fact_rows_on(ui, &[Fact::code(&label, file.file_name())], columns.label);
+        }
+        // The stored bytes are for the file they were imported as: a line
+        // that names another file never reads them, and the row says so
+        // rather than offering them as this file's data.
+        (None, Some(file)) => {
+            let unread = messages.format(
+                MessageId::StimulusStoredForAnotherFile,
+                &[("name", file.file_name())],
             );
-        },
-        |ui| {
-            if stage.read_only {
-                return;
-            }
-            ui.add_space(INSET);
-            if labeled_icon_button_sized(
-                ui,
-                WorkbenchIcon::Folder,
-                &messages.text(MessageId::StimulusImportFile),
-                false,
-                112.0,
-                22.0,
-            )
-            .clicked()
-                && let Err(reason) = open_import(ui, stage.held.id(), ImportInto::File)
-            {
-                trailing.push(StageAction::Refused {
-                    title: FILE_NOT_IMPORTED,
-                    reason,
-                });
-            }
-        },
-    );
-    actions.append(&mut trailing);
+            fact_row_wrapped_on(ui, &Fact::new(&label, &unread), columns.label);
+        }
+        (None, None) => {
+            let none = messages.text(MessageId::StimulusNoFileStored);
+            let _ = fact_rows_on(ui, &[Fact::new(&label, &none)], columns.label);
+        }
+    }
+    if subject.read_only {
+        return;
+    }
+    ui.add_space(SP_4);
+    if Button::new(&messages.text(MessageId::StimulusImportFile))
+        .width(ui.available_width())
+        .show(ui)
+        .clicked()
+        && let Err(reason) = open_import(ui, subject.held.id(), ImportInto::File)
+    {
+        actions.push(StageAction::Refused {
+            title: FILE_NOT_IMPORTED,
+            reason,
+        });
+    }
+    ui.add_space(SP_4);
 }
 
-/// The measured-table shape.
+/// The measured-table shape: the file, then the loader's delay, repeat and
+/// scaling.
 pub(super) fn file_editor(
     ui: &mut Ui,
     cx: &Cx<'_, DesignFeature>,
-    stage: &Stage,
-    sheet: &PropertySheet,
+    subject: &Subject,
+    columns: Columns,
+    fields: &[&PropertyDefinition],
     actions: &mut Vec<StageAction>,
 ) {
-    file_bar(ui, cx, stage, actions);
-    field_grid(ui, cx, stage, &shape_fields(sheet, stage), actions);
-    note(ui, &cx.wb.messages().text(MessageId::StimulusStoredNote));
-}
-
-/// What [`file_editor`] will take in a column `width` wide.
-pub(super) fn file_height(
-    ui: &Ui,
-    cx: &Cx<'_, DesignFeature>,
-    stage: &Stage,
-    sheet: &PropertySheet,
-    width: f32,
-) -> f32 {
-    ROW_HEIGHT
-        + grid_height(ui, stage, &shape_fields(sheet, stage), width)
-        + note_height(
-            ui,
-            &cx.wb.messages().text(MessageId::StimulusStoredNote),
-            width,
-        )
+    let (file, loader): (Vec<_>, Vec<_>) = fields
+        .iter()
+        .partition(|definition| definition.name == FILE_FIELD);
+    field_rows(ui, cx, subject, columns, &file, actions);
+    stored_file(ui, cx, subject, columns, actions);
+    field_rows(ui, cx, subject, columns, &loader, actions);
+    muted_inspector_copy(ui, &cx.wb.messages().text(MessageId::StimulusStoredNote));
 }
 
 /// What the stored recording holds, read once for each recording stored.
-fn recording_of(ui: &Ui, stage: &Stage) -> Option<Result<Recording, String>> {
-    let file = stored(stage)?;
-    let id = egui::Id::new((IMPORT_ID, "recording", stage.held.id()));
+fn recording_of(ui: &Ui, subject: &Subject) -> Option<Result<Recording, String>> {
+    let file = stored(subject)?;
+    let id = egui::Id::new((IMPORT_ID, "recording", subject.held.id()));
     let fingerprint = file.fingerprint();
     if let Some((held, read)) = ui.data(|data| {
         data.get_temp::<(
@@ -268,56 +256,31 @@ fn recording_facts(cx: &Cx<'_, DesignFeature>, recording: Recording) -> String {
 pub(super) fn wave_editor(
     ui: &mut Ui,
     cx: &Cx<'_, DesignFeature>,
-    stage: &Stage,
-    sheet: &PropertySheet,
+    subject: &Subject,
+    columns: Columns,
+    fields: &[&PropertyDefinition],
     actions: &mut Vec<StageAction>,
 ) {
     let messages = cx.wb.messages();
-    let recording = recording_of(ui, stage);
-    file_bar(ui, cx, stage, actions);
-    let file = sheet.get("file").into_iter().collect::<Vec<_>>();
-    field_grid(ui, cx, stage, &file, actions);
-    // The recording's and the channel's values start where the data file's
-    // does.
-    let holds = messages.text(MessageId::StimulusRecording);
-    let label = messages.text(MessageId::StimulusChannel);
-    let file_label = sheet.get("file").map_or_else(String::new, |file| {
-        if file.required {
-            format!("{} *", file.display_name)
-        } else {
-            file.display_name.clone()
-        }
-    });
-    let label_width = [holds.as_str(), label.as_str(), file_label.as_str()]
-        .into_iter()
-        .map(|words| {
-            ui.painter()
-                .layout_no_wrap(
-                    words.to_owned(),
-                    theme::sans(tokens::FS_0, FontWeight::Regular),
-                    egui::Color32::PLACEHOLDER,
-                )
-                .size()
-                .x
-        })
-        .fold(0.0_f32, f32::max)
-        + LABEL_AIR;
+    let recording = recording_of(ui, subject);
+    field_rows(ui, cx, subject, columns, fields, actions);
+    stored_file(ui, cx, subject, columns, actions);
     let (value, problem) = match &recording {
         Some(Ok(recording)) => (recording_facts(cx, *recording), None),
         Some(Err(reason)) => (reason.clone(), Some(Problem::Failure)),
         None => (messages.text(MessageId::StimulusNoRecording), None),
     };
-    let _ = fact_rows_on(
+    fact_row_wrapped_on(
         ui,
-        &[Fact {
+        &Fact {
             problem,
-            ..Fact::new(&holds, &value)
-        }],
-        label_width,
+            ..Fact::new(&messages.text(MessageId::StimulusRecording), &value)
+        },
+        columns.label,
     );
-    let current = stage.field(WAVE_CHANNEL).trim().to_owned();
+    let current = subject.field(WAVE_CHANNEL).trim().to_owned();
     let channels = match &recording {
-        Some(Ok(recording)) if !stage.read_only => recording.channels,
+        Some(Ok(recording)) if !subject.read_only => recording.channels,
         _ => 0,
     };
     let mut choices = (0..channels)
@@ -335,39 +298,22 @@ pub(super) fn wave_editor(
         choices.push((current.clone(), current.clone()));
     }
     let mut selected = current.clone();
-    if property_row_combo_labelled(
-        ui,
-        &label,
-        "workbench.stimulus.wave.channel",
-        &mut selected,
-        &choices,
-        channels > 0,
-        label_width,
-    ) && selected != current
-    {
+    let (picked, _) = value_row(ui, columns, "workbench.stimulus.wave.channel.row", |ui| {
+        property_row_combo_labelled(
+            ui,
+            &messages.text(MessageId::StimulusChannel),
+            "workbench.stimulus.wave.channel",
+            &mut selected,
+            &choices,
+            channels > 0,
+            columns.label,
+        )
+    });
+    if picked && selected != current {
         actions.push(StageAction::CommitField {
             field: WAVE_CHANNEL.to_owned(),
             value: selected,
         });
     }
-    note(ui, &messages.text(MessageId::StimulusWaveNote));
-}
-
-/// What [`wave_editor`] will take in a column `width` wide.
-pub(super) fn wave_height(
-    ui: &Ui,
-    cx: &Cx<'_, DesignFeature>,
-    stage: &Stage,
-    sheet: &PropertySheet,
-    width: f32,
-) -> f32 {
-    let file = sheet.get("file").into_iter().collect::<Vec<_>>();
-    ROW_HEIGHT
-        + grid_height(ui, stage, &file, width)
-        + 2.0 * row_pitch(ui)
-        + note_height(
-            ui,
-            &cx.wb.messages().text(MessageId::StimulusWaveNote),
-            width,
-        )
+    muted_inspector_copy(ui, &messages.text(MessageId::StimulusWaveNote));
 }

@@ -25,6 +25,7 @@ use crate::workbench::RSpiceApp;
 use crate::workbench::app_state::AppState;
 use crate::workbench::commands::vocabulary::ShellCommand;
 use rspice_app_design::workbench::design::commands::DesignCommand;
+use rspice_app_design::workbench::state::stimulus_editor::NAME_FIELD;
 use rspice_app_simulate::workbench::simulate::commands::SimulateCommand;
 use rspice_app_state::state::{CellViewRef, DrawnObject, PreflightRemediation};
 use rspice_app_state::state::{SimulationPage, VerificationPage};
@@ -158,13 +159,14 @@ fn open_stimulus_field(
     state.commit_pending_stimulus_field();
     state.design.stimulus_browser.select(vec![stimulus]);
     state.design.selected_stimulus_definition = Some(name);
-    state
-        .design
-        .stimulus_editor
-        .focus_field(field.unwrap_or_else(|| {
-            rspice_app_design::workbench::state::stimulus_editor::NAME_FIELD.to_owned()
-        }));
     state.workbench.activate(Workspace::Stimulus);
+    let field = field.unwrap_or_else(|| NAME_FIELD.to_owned());
+    // The name stands on the page and every other field in the panel, which
+    // may be closed.
+    if field != NAME_FIELD {
+        state.workbench.bring_inspector_forward();
+    }
+    state.design.stimulus_editor.focus_field(field);
 }
 
 /// Open `symbol` and bring its pins in step with its cell's interface, as

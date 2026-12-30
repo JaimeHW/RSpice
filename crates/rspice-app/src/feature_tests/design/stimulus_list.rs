@@ -236,7 +236,7 @@ fn delete_on_three_selected_rows_asks_once_and_opens_the_row_after_them() {
 
 /// A value the deck cannot read is on the Problems page, about the stimulus
 /// and the field; following it opens the stimulus with that field taking
-/// what is typed.
+/// what is typed, in the right panel, which opens if it was closed.
 #[test]
 fn a_bad_value_on_the_problems_page_opens_its_field_ready_to_type() {
     let mut replay = library_on("sensor_diff_1k");
@@ -252,6 +252,7 @@ fn a_bad_value_on_the_problems_page_opens_its_field_ready_to_type() {
         .expect("held")
         .params = "v2=10m td=100u tr=1nn tf=1u pw=500u per=1m".to_owned();
     replay.app.state.workbench.activate(Workspace::Design);
+    replay.app.state.workbench.inspector_visible = false;
     replay.frames(Vec::new());
 
     let route = replay

@@ -448,10 +448,10 @@ impl StimulusEditorState {
     }
 
     /// The field asked to take the keyboard, taken for the frame that gives
-    /// it: a request that finds no such field is not left to land on another
-    /// stimulus's field later.
-    pub fn take_focus_field(&mut self) -> Option<String> {
-        self.focus_field.take()
+    /// it, where it is one the caller `draws`: the name stands on the page
+    /// and every other field in the panel beside it.
+    pub fn take_focus_field(&mut self, draws: impl FnOnce(&str) -> bool) -> Option<String> {
+        self.focus_field.take_if(|field| draws(field))
     }
 
     /// The record with the in-progress field laid over it.

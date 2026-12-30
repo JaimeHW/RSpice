@@ -33,10 +33,11 @@ pub(super) struct Control {
     pub(super) description: String,
     pub(super) value: String,
     pub(super) center: Pos2,
+    pub(super) rect: Rect,
 }
 
-/// Every control with bounds, its centre carried through the transforms of
-/// the nodes above it, in the order `controls` walks them.
+/// Every control with bounds, carried through the transforms of the nodes
+/// above it, in the order `controls` walks them.
 pub(super) fn controls(tree: &TreeUpdate) -> Vec<Control> {
     let nodes: HashMap<NodeId, &egui::accesskit::Node> =
         tree.nodes.iter().map(|(id, node)| (*id, node)).collect();
@@ -51,14 +52,18 @@ pub(super) fn controls(tree: &TreeUpdate) -> Vec<Control> {
         let node = nodes[&id];
         let transform = node.transform().map_or(parent, |own| parent * *own);
         if let Some(bounds) = node.bounds() {
-            let center = transform
-                * Point::new((bounds.x0 + bounds.x1) / 2.0, (bounds.y0 + bounds.y1) / 2.0);
+            let at = |x: f64, y: f64| {
+                let at = transform * Point::new(x, y);
+                pos2(at.x as f32, at.y as f32)
+            };
+            let rect = Rect::from_two_pos(at(bounds.x0, bounds.y0), at(bounds.x1, bounds.y1));
             found.push(Control {
                 role: node.role(),
                 label: node.label().unwrap_or_default().to_owned(),
                 description: node.description().unwrap_or_default().to_owned(),
                 value: node.value().unwrap_or_default().to_owned(),
-                center: pos2(center.x as f32, center.y as f32),
+                center: rect.center(),
+                rect,
             });
         }
         pending.extend(

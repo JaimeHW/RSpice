@@ -242,13 +242,10 @@ pub struct PointsTable<'a> {
     pub rows: &'a PointRows,
     pub words: &'a dyn PointsWords,
     pub read_only: bool,
-    /// How many points the table shows before it scrolls; all of them when
-    /// `None`.
-    pub visible_rows: Option<usize>,
-    /// The time and level columns' widths, with the point numbers' column
-    /// at its own; each sized to what it holds when `None`, the widest
-    /// point number then starting `inset` in.
-    pub widths: Option<[f32; 2]>,
+    /// The widths of the point numbers', the time and the level columns, for
+    /// a caller that has measured them; each sized to what it holds when
+    /// `None`, the widest point number then starting `inset` in.
+    pub widths: Option<[f32; 3]>,
     pub extra: Option<ExtraColumn<'a>>,
     /// How far in from the table's edges its words stand: the bar's count
     /// on the left and its presses' end on the right, and the point
@@ -259,17 +256,11 @@ pub struct PointsTable<'a> {
     pub inset: f32,
 }
 
-/// The width of the point's number column, when the time and level columns
-/// are given theirs.
-const INDEX_WIDTH: f32 = 40.0;
-
 impl PointsTable<'_> {
-    /// The table's height with its rows: its head and the rows it shows
-    /// before it scrolls.
-    pub fn table_height(ui: &Ui, rows: usize, visible_rows: Option<usize>) -> f32 {
+    /// The table's height with its rows: its head and every point.
+    pub fn table_height(ui: &Ui, rows: usize) -> f32 {
         let lines = LineHeights::standard(&Tokens::get(ui.ctx()));
-        let shown = visible_rows.map_or(rows, |visible| rows.min(visible));
-        lines.head + shown.max(1) as f32 * lines.row + 1.0
+        lines.head + rows.max(1) as f32 * lines.row + 1.0
     }
 
     /// Why Delete cannot remove the selected points, if it cannot.
@@ -289,8 +280,26 @@ impl PointsTable<'_> {
         let rows = self.rows.table.len();
         let selected = view.selected(rows);
         let mut anchor = None;
+        let count = egui::RichText::new(self.words.points(rows))
+            .font(theme::sans(tokens::FS_0, FontWeight::Medium))
+            .color(Tokens::get(ui.ctx()).color.text_dim);
         // More, Delete and Add with the gaps between them, inside the inset.
-        let presses = MORE_WIDTH + DELETE_WIDTH + ADD_WIDTH + 2.0 * ui.spacing().item_spacing.x;
+        // A bar too narrow for them and the count's words shows Delete as its
+        // mark alone.
+        let presses_with =
+            |delete: f32| MORE_WIDTH + delete + ADD_WIDTH + 2.0 * ui.spacing().item_spacing.x;
+        let counted = ui
+            .painter()
+            .layout_no_wrap(
+                self.words.points(rows),
+                theme::sans(tokens::FS_0, FontWeight::Medium),
+                egui::Color32::PLACEHOLDER,
+            )
+            .size()
+            .x;
+        let worded =
+            2.0 * self.inset + counted + presses_with(DELETE_WIDTH) <= ui.available_width();
+        let presses = presses_with(if worded { DELETE_WIDTH } else { MORE_WIDTH });
         split_row(
             ui,
             BAR_HEIGHT,
@@ -301,16 +310,7 @@ impl PointsTable<'_> {
             },
             |ui| {
                 ui.add_space(self.inset);
-                anchor = Some(
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(self.words.points(rows))
-                                .font(theme::sans(tokens::FS_0, FontWeight::Medium))
-                                .color(Tokens::get(ui.ctx()).color.text_dim),
-                        )
-                        .truncate(),
-                    ),
-                );
+                anchor = Some(ui.add(egui::Label::new(count).truncate()));
             },
             |ui| {
                 if self.read_only {
@@ -333,14 +333,20 @@ impl PointsTable<'_> {
                 let refusal = self.delete_refusal(&selected);
                 let delete = ui
                     .add_enabled_ui(refusal.is_none(), |ui| {
-                        labeled_icon_button_sized(
-                            ui,
-                            WorkbenchIcon::Trash,
-                            &self.words.delete(),
-                            false,
-                            DELETE_WIDTH,
-                            22.0,
-                        )
+                        let words = self.words.delete();
+                        if worded {
+                            labeled_icon_button_sized(
+                                ui,
+                                WorkbenchIcon::Trash,
+                                &words,
+                                false,
+                                DELETE_WIDTH,
+                                22.0,
+                            )
+                        } else {
+                            let side = Vec2::splat(MORE_WIDTH);
+                            icon_button(ui, WorkbenchIcon::Trash, &words, false, side)
+                        }
                     })
                     .inner;
                 match refusal {
@@ -496,14 +502,8 @@ impl PointsTable<'_> {
                 focus,
             });
         let refused = view.refused.clone();
-        // A table that shows every point is as tall as its points, in a pane
-        // that scrolls; one that scrolls its own rows stops where its space
-        // does.
-        let whole = Self::table_height(ui, rows, self.visible_rows);
-        let height = match self.visible_rows {
-            Some(_) => ui.available_height().min(whole),
-            None => whole,
-        };
+        // As tall as its points, in a pane that scrolls.
+        let height = Self::table_height(ui, rows);
         let response = DataTable::new(self.id, &columns, rows)
             .state(&mut view.table)
             .keys(&self.rows.keys)
@@ -652,7 +652,7 @@ impl PointsTable<'_> {
                 .unsortable()
         };
         let [index_width, time_width, level_width] = match self.widths {
-            Some([time_width, level_width]) => [INDEX_WIDTH, time_width, level_width],
+            Some(widths) => widths,
             None => {
                 let rows = self.rows.table.len();
                 let fitted = |head: &str, cell: PointCell| {

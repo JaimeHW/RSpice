@@ -1,11 +1,12 @@
 //! The Stimulus Library instrument.
 //!
-//! One fused instrument rather than four panels: a stimulus is a single
-//! object, and the four bands are four things to know about that one object —
-//! what it is, what it does, what it is made of, and what comes out of it.
-//! They share a frame and are separated by a rule, because a card per band
-//! would put three scroll bars and three margins between facts that have to be
-//! read together.
+//! One fused instrument rather than three panels: a stimulus is a single
+//! object, and the three bands are what it is, what it does and what comes
+//! out of it. They share a frame and are separated by a rule, because a card
+//! per band would put two margins between facts that have to be read
+//! together. What the stimulus is made of, its settings, stands in the right
+//! panel beside them ([`settings`]), so the waveform has the page and a value
+//! typed is seen in it.
 //!
 //! Nothing here interprets a waveform, a parameter name or a lifecycle word.
 //! The curve and its readouts come from `simulation::stimulus_realize`, which
@@ -16,10 +17,8 @@
 //! owns exactly one thing: where those facts land on screen, and which
 //! keystroke changes which of them.
 //!
-//! The instrument never scrolls as a whole. It is laid out into the stage it
-//! is given, and the two bands whose content is unbounded — the parameter
-//! program and the findings under the card — scroll inside their own band. A
-//! stage that scrolled would put the footer below the fold, which is the one
+//! The instrument never scrolls. It is laid out into the stage it is given:
+//! a stage that scrolled would put the footer below the fold, which is the one
 //! place a reader must never have to go looking for.
 
 mod data_file;
@@ -27,10 +26,10 @@ mod footer;
 mod identity;
 pub(crate) mod new_menu;
 pub(crate) mod problems;
-pub mod program;
 mod proof;
 mod pwl;
 mod readings;
+pub(crate) mod settings;
 mod tones;
 
 #[cfg(any(test, feature = "test-support"))]
@@ -44,7 +43,7 @@ use egui::{Rect, Sense, Ui, UiBuilder, Vec2};
 use crate::simulation::stimulus_realize::{PreviewTiming, StimulusRealization};
 use crate::state::ContractStrength;
 use crate::state::stimulus_library::definition::{
-    StimulusDefinition, StimulusFamily, StimulusKind,
+    StimulusDefinition, StimulusFamily, StimulusId, StimulusKind,
 };
 use crate::ui::tokens::Tokens;
 use crate::workbench::MessageId;
@@ -66,7 +65,7 @@ pub use readings::{StimulusReadings, StoredReading};
 /// mutated the library mid-frame would leave the bands after it describing a
 /// definition the ones before it did not.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) enum StageAction {
+pub(crate) enum StageAction {
     /// Switch the waveform shape, which resets the shape parameters.
     SetFamily(StimulusFamily),
     /// Switch the driven quantity, which keeps the card.
@@ -168,22 +167,38 @@ impl Finding {
     }
 }
 
-/// Everything the five bands read, resolved once per frame.
-pub struct Stage {
+/// The stimulus on screen and what is said about it: all its settings read.
+pub struct Subject {
     /// The definition as the project holds it.
     pub held: Arc<StimulusDefinition>,
     /// The definition with the field being typed laid over it.
     pub working: Arc<StimulusDefinition>,
     /// The working definition's parameters, read out of their text once per
-    /// change: [`Stage::field`] looks a field up here.
+    /// change: [`Subject::field`] looks a field up here.
     fields: Arc<HashMap<String, String>>,
+    /// Whether the project is open read-only, which draws every field as
+    /// the fact it is.
+    pub read_only: bool,
+    /// Which PWL row is selected.
+    pub selected_point: Option<usize>,
+    /// Everything the contract says about this record, errors first.
+    pub findings: Vec<Finding>,
+    /// The field the reader is typing into, if any.
+    pub editing_field: Option<String>,
+    /// The field that takes the keyboard this frame: the one a finding
+    /// followed from the Problems page is about, or a new stimulus's name.
+    pub focus_field: Option<String>,
+}
+
+/// Everything the bands read, resolved once per frame: the stimulus, and what
+/// the page shows of it beside its settings.
+pub struct Stage {
+    /// The stimulus on screen.
+    subject: Subject,
     /// Whether Undo here would take back a change to the stimuli.
     pub can_undo: bool,
     /// Whether Redo here would put one back.
     pub can_redo: bool,
-    /// Whether the project is open read-only, which draws every field as
-    /// the fact it is.
-    pub read_only: bool,
     /// The engine's reading, over the chosen span, of the record a run
     /// reads: text typed into a field that refuses it is not part of it.
     pub realization: Arc<StimulusRealization>,
@@ -193,8 +208,6 @@ pub struct Stage {
     pub span: PreviewSpan,
     /// Where the plot's measurement cursors stand.
     pub cursors: rspice_ui_kit::plot::CursorPair,
-    /// Which PWL row is selected.
-    pub selected_point: Option<usize>,
     /// The specification a run of this definition writes, in the project's
     /// own words, or the generator's refusals: text typed into a field that
     /// refuses it is not part of it, and a data file is named as the
@@ -209,18 +222,17 @@ pub struct Stage {
     /// follow it, in every cell view whether the test reaches it or not, and
     /// the sources every test drives with it.
     pub project_users: usize,
-    /// Everything the contract says about this record, errors first.
-    pub findings: Vec<Finding>,
-    /// The field the reader is typing into, if any.
-    pub editing_field: Option<String>,
-    /// Whether this frame should put the caret in the name field.
-    pub focus_name: bool,
-    /// The field that takes the keyboard this frame: the one a finding
-    /// followed from the Problems page is about.
-    pub focus_field: Option<String>,
 }
 
-impl Stage {
+impl std::ops::Deref for Stage {
+    type Target = Subject;
+
+    fn deref(&self) -> &Subject {
+        &self.subject
+    }
+}
+
+impl Subject {
     /// What the working definition says for one field, as
     /// [`read_field`](crate::workbench::state::read_field) reads it.
     #[must_use]
@@ -251,28 +263,15 @@ impl Stage {
 
 /// Band heights, in the order the instrument stacks them.
 ///
-/// The footer is fixed, the identity band is one row tall (and a line more
-/// while it states why a typed name cannot be taken), and the program band is as tall
-/// as the sheet it holds and says so before it is painted
-/// (`program::content_height`): a grid of fields does not become more legible
-/// with more room, and it becomes unusable with less — a fixed slot for the
-/// program showed three and a half of a pulse's seven fields and one of a
-/// PWL's points whatever the screen. The plot does gain from room, so it takes
-/// what is left, which is also what makes the instrument fit rather than
-/// scroll.
+/// The footer is fixed and the identity band is one row tall, and a line more
+/// while it states why a typed name cannot be taken. The plot takes what is
+/// left: it is the band that gains from room.
 ///
 /// Nothing here is measured from what the contract says. The footer used to
 /// grow a line per finding, which it took out of the plot: typing a value the
 /// engine objects to shrank the waveform that was there to show you what the
 /// value did.
 pub const IDENTITY_HEIGHT: f32 = 36.0;
-/// Below this the plot is a line rather than a waveform, so the program band
-/// yields — and scrolls — instead: a squashed curve proves nothing.
-const PROOF_MINIMUM_HEIGHT: f32 = 120.0;
-/// The share of the plot and the field form together that the plot keeps
-/// however long the form is: the form scrolls first, so a stimulus with many
-/// fields still shows its waveform at a height a shape can be read at.
-const PROOF_MINIMUM_SHARE: f32 = 0.45;
 const SEAM: f32 = 1.0;
 
 pub fn show(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
@@ -288,8 +287,9 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
     let mut actions = Vec::new();
     paint(ui, cx, &stage, &mut actions);
     ask_before_deleting(ui, cx);
+    let stimulus = stage.held.id();
     for action in actions {
-        apply(cx, &stage, action);
+        apply(cx, stimulus, action);
     }
 }
 
@@ -357,19 +357,29 @@ fn show_empty(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
     }
 }
 
-/// Read the definition the browser is on.
+/// What the panel's settings read: the stimulus the browser is on, or the
+/// library's first while it is on none. `None` for an empty library.
+///
+/// A field asked to take the keyboard is the panel's to give it to, unless it
+/// is the name, which stands on the page.
+pub(crate) fn settings_subject(cx: &mut Cx<'_, DesignFeature>) -> Option<Subject> {
+    select_first_if_unresolved(cx);
+    let timing = crate::workbench::app::actions::property_edit::stimulus_preview_timing(cx.model);
+    let reading = read(cx, timing.rules)?;
+    Some(subject(cx, &reading, |field| field != NAME_FIELD))
+}
+
+/// Read the definition the browser is on, by `rules`: the rules the active
+/// test's run reads its card by.
 ///
 /// A field typed into another stimulus is committed to it first: whatever
 /// moved the selection on, what was typed belongs to the stimulus it was
 /// typed into.
-///
-/// A selection the library no longer holds resolves to nothing rather than to
-/// an empty definition, and the caller falls back to the empty stage — which
-/// cannot happen after [`select_first_if_unresolved`] except in the single
-/// frame a delete lands on.
-pub fn resolve(cx: &mut Cx<'_, DesignFeature>) -> Option<Stage> {
+fn read(
+    cx: &mut Cx<'_, DesignFeature>,
+    rules: rspice_core::netlist::SourceRules,
+) -> Option<LiveReading> {
     use crate::workbench::app::actions::stimulus;
-    use crate::workbench::app::actions::workspace::{HistoryDirection, next_history_step};
 
     let name = cx.state.selected_stimulus_definition.clone()?;
     let selected = cx
@@ -393,28 +403,16 @@ pub fn resolve(cx: &mut Cx<'_, DesignFeature>) -> Option<Stage> {
         );
     }
     let name = cx.state.selected_stimulus_definition.clone()?;
-    let timing = crate::workbench::app::actions::property_edit::stimulus_preview_timing(cx.model);
-    let variables =
-        crate::workbench::app::actions::property_edit::stimulus_preview_variables(cx.model);
-    let read_only = cx.model.safe_mode.project_read_only();
-    let can_step = |direction| {
-        let symbol = &cx.state.symbol;
-        !read_only && next_history_step(cx.model, symbol, cx.wb.workspace, direction).is_taken()
-    };
-    let can_undo = can_step(HistoryDirection::Undo);
-    let can_redo = can_step(HistoryDirection::Redo);
-    let reading = {
-        let held = cx
-            .model
-            .workspace
-            .content
-            .stimulus_library
-            .shared_by_name(&name)?;
-        let registry = &cx.state.property_registry;
-        let readings = &mut cx.state.stimulus_readings;
-        // The contract is read by the rules the active test's run reads the
-        // card by, so they key the reading too.
-        let rules = timing.rules;
+    let held = cx
+        .model
+        .workspace
+        .content
+        .stimulus_library
+        .shared_by_name(&name)?;
+    let registry = &cx.state.property_registry;
+    let readings = &mut cx.state.stimulus_readings;
+    // The rules key the reading too.
+    Some(
         cx.state
             .stimulus_editor
             .live_reading(held, rules, |record, run| {
@@ -439,28 +437,25 @@ pub fn resolve(cx: &mut Cx<'_, DesignFeature>) -> Option<Stage> {
                     Arc::new(stimulus::contract_findings_under(registry, record, rules)),
                     Arc::new(parser_refusal(run)),
                 )
-            })
-    };
+            }),
+    )
+}
+
+/// The stimulus `reading` is of, and what is said about it. A field asked to
+/// take the keyboard is taken here when `draws` says the caller draws it, and
+/// left for the other part of the page when it does not.
+fn subject(
+    cx: &mut Cx<'_, DesignFeature>,
+    reading: &LiveReading,
+    draws: impl FnOnce(&str) -> bool,
+) -> Subject {
+    let id = reading.held.id();
     let editor = &mut cx.state.stimulus_editor;
-    if editor.opens(reading.held.id()) {
-        cx.model.start_looking_at_table_files();
-    }
-    let span = editor.span_for(reading.held.id());
-    let cursors = editor.cursors;
-    let selected_point = editor.selected_point(reading.held.id());
-    let editing_field = editor.editing_field(reading.held.id()).map(str::to_owned);
-    let focus_field = editor.take_focus_field();
-    let focus_name = focus_field.as_deref() == Some(NAME_FIELD) && !read_only;
-    let users = cx.model.test_followers().of(reading.held.id());
-    let chosen = stimulus::chosen_in_this_test(cx.model, reading.held.id());
-    let project_users = cx.model.stimulus_use_index().count(reading.held.id());
+    let selected_point = editor.selected_point(id);
+    let editing_field = editor.editing_field(id).map(str::to_owned);
+    let focus_field = editor.take_focus_field(draws);
     let typed_name = (editing_field.as_deref() == Some(NAME_FIELD))
-        .then(|| {
-            cx.state
-                .stimulus_editor
-                .field_text(reading.held.id(), NAME_FIELD)
-                .map(str::to_owned)
-        })
+        .then(|| editor.field_text(id, NAME_FIELD).map(str::to_owned))
         .flatten();
     let name_problem = {
         let library = &cx.model.workspace.content.stimulus_library;
@@ -473,7 +468,49 @@ pub fn resolve(cx: &mut Cx<'_, DesignFeature>) -> Option<Stage> {
                 name_problem(library, messages, selected, name)
             })
     };
-    let findings = findings(cx, &reading, name_problem);
+    Subject {
+        held: Arc::clone(&reading.held),
+        working: Arc::clone(&reading.record),
+        fields: Arc::clone(&reading.params),
+        read_only: cx.model.safe_mode.project_read_only(),
+        selected_point,
+        findings: findings(cx, reading, name_problem),
+        editing_field,
+        focus_field,
+    }
+}
+
+/// Everything the page shows of the definition the browser is on.
+///
+/// A selection the library no longer holds resolves to nothing rather than to
+/// an empty definition, and the caller falls back to the empty stage — which
+/// cannot happen after [`select_first_if_unresolved`] except in the single
+/// frame a delete lands on.
+pub fn resolve(cx: &mut Cx<'_, DesignFeature>) -> Option<Stage> {
+    use crate::workbench::app::actions::stimulus;
+    use crate::workbench::app::actions::workspace::{HistoryDirection, next_history_step};
+
+    let timing = crate::workbench::app::actions::property_edit::stimulus_preview_timing(cx.model);
+    let variables =
+        crate::workbench::app::actions::property_edit::stimulus_preview_variables(cx.model);
+    let reading = read(cx, timing.rules)?;
+    let subject = subject(cx, &reading, |field| field == NAME_FIELD);
+    let can_step = |direction| {
+        let symbol = &cx.state.symbol;
+        !subject.read_only
+            && next_history_step(cx.model, symbol, cx.wb.workspace, direction).is_taken()
+    };
+    let can_undo = can_step(HistoryDirection::Undo);
+    let can_redo = can_step(HistoryDirection::Redo);
+    let editor = &mut cx.state.stimulus_editor;
+    if editor.opens(reading.held.id()) {
+        cx.model.start_looking_at_table_files();
+    }
+    let span = editor.span_for(reading.held.id());
+    let cursors = editor.cursors;
+    let users = cx.model.test_followers().of(reading.held.id());
+    let chosen = stimulus::chosen_in_this_test(cx.model, reading.held.id());
+    let project_users = cx.model.stimulus_use_index().count(reading.held.id());
     let data_root = cx
         .model
         .workspace
@@ -489,25 +526,17 @@ pub fn resolve(cx: &mut Cx<'_, DesignFeature>) -> Option<Stage> {
         data_root.as_deref(),
     );
     Some(Stage {
-        held: reading.held,
-        working: reading.record,
-        fields: reading.params,
+        subject,
         can_undo,
         can_redo,
-        read_only,
         realization,
         timing,
         span,
         cursors,
-        selected_point,
         spec: reading.spec,
         users,
         chosen,
         project_users,
-        findings,
-        editing_field,
-        focus_name,
-        focus_field,
     })
 }
 
@@ -672,7 +701,7 @@ fn record_findings(
         }
     }
     if let Some(sheet) = registry.get(record.component_type()) {
-        for definition in program::editable_fields(sheet, record) {
+        for definition in settings::editable_fields(sheet, record) {
             let text = read_field_from(record, reading.params, &definition.name);
             if let Some(message) =
                 crate::state::property_types::field_text_problem(&definition, &text)
@@ -748,7 +777,7 @@ fn engine_refusal(
     }
     let sheet = registry.get(record.component_type())?;
     Some(Finding {
-        field: program::field_named_in(sheet, reason),
+        field: settings::field_named_in(sheet, reason),
         severity: Severity::Error,
         message: format!("The engine refuses this stimulus: {reason}."),
     })
@@ -782,18 +811,13 @@ fn name_problem(
     collides.then(|| messages.format(MessageId::StimulusNameTaken, &[("name", name)]))
 }
 
-/// Lay the four bands into the stage and paint them.
+/// Lay the three bands into the stage and paint them.
 fn paint(ui: &mut Ui, cx: &Cx<'_, DesignFeature>, stage: &Stage, actions: &mut Vec<StageAction>) {
     let frame = ui.available_rect_before_wrap();
     let (rect, _) = ui.allocate_exact_size(frame.size(), Sense::hover());
     let seam_color = Tokens::get(ui.ctx()).color.border_strong;
     let identity = identity::height(ui, stage, rect.width());
-    let fixed = identity + footer::HEIGHT + 3.0 * SEAM;
-    let proof_and_program = (rect.height() - fixed).max(PROOF_MINIMUM_HEIGHT);
-    let proof_floor = (proof_and_program * PROOF_MINIMUM_SHARE).max(PROOF_MINIMUM_HEIGHT);
-    let program = program::content_height(ui, cx, stage, rect.width())
-        .min((proof_and_program - proof_floor).max(0.0));
-    let proof = proof_and_program - program;
+    let proof = (rect.height() - identity - footer::HEIGHT - 2.0 * SEAM).max(0.0);
 
     let mut top = rect.top();
     let mut band = |height: f32| {
@@ -806,10 +830,9 @@ fn paint(ui: &mut Ui, cx: &Cx<'_, DesignFeature>, stage: &Stage, actions: &mut V
     };
     let identity_rect = band(identity);
     let proof_rect = band(proof);
-    let program_rect = band(program);
     let footer_rect = band(footer::HEIGHT);
 
-    for seam in [identity_rect, proof_rect, program_rect] {
+    for seam in [identity_rect, proof_rect] {
         ui.painter().hline(
             rect.x_range(),
             seam.bottom(),
@@ -822,9 +845,6 @@ fn paint(ui: &mut Ui, cx: &Cx<'_, DesignFeature>, stage: &Stage, actions: &mut V
     });
     in_band(ui, proof_rect, |ui| {
         proof::show(ui, cx, stage, actions);
-    });
-    in_band(ui, program_rect, |ui| {
-        program::show(ui, cx, stage, actions);
     });
     in_band(ui, footer_rect, |ui| {
         footer::show(ui, cx, stage, actions);
@@ -898,17 +918,17 @@ fn in_band(ui: &mut Ui, rect: Rect, content: impl FnOnce(&mut Ui)) {
     content(&mut band);
 }
 
-/// Carry out one thing the reader asked for.
+/// Carry out one thing the reader asked for, on the page or in the panel's
+/// settings, of the stimulus drawn there.
 ///
 /// A field is committed to the stimulus it was typed into before anything
 /// else is done: a press on another verb is the reader leaving the field, and
 /// a verb that ran first would act on a stimulus that did not yet say what
 /// the reader had typed.
-fn apply(cx: &mut Cx<'_, DesignFeature>, stage: &Stage, action: StageAction) {
+pub(crate) fn apply(cx: &mut Cx<'_, DesignFeature>, stimulus_id: StimulusId, action: StageAction) {
     use crate::workbench::app::actions::stimulus;
     use crate::workbench::framework::command_registry::ids;
 
-    let stimulus_id = stage.held.id();
     let leaves_the_field = !matches!(
         action,
         StageAction::TypeField { .. }

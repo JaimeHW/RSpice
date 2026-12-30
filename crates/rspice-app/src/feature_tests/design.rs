@@ -94,6 +94,7 @@ mod stimulus_navigation;
 mod stimulus_paste;
 mod stimulus_placement;
 mod stimulus_point_table;
+mod stimulus_settings_panel;
 mod stimulus_surface;
 mod stimulus_surface_drawn;
 mod stimulus_words;

@@ -497,7 +497,7 @@ fn the_library_names_a_test_that_chooses_the_stimulus_and_shows_it() {
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
-                    vec2(300.0, 640.0),
+                    vec2(300.0, 1_600.0),
                 )),
                 events,
                 ..Default::default()

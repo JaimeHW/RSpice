@@ -1772,14 +1772,6 @@ pub fn property_row_width_for_label(label_width: f32) -> f32 {
     2.0 * PANEL_INSET + label_width + PROPERTY_ROW_GAP + PROPERTY_VALUE_MIN_W
 }
 
-/// How wide a row of facts has to be to show a label column `label_width`
-/// wide and a value `value_width` wide whole, outside a panel body: a band
-/// that packs its columns of facts at their fitted widths sizes each so.
-/// The value column is never narrower than a row's least.
-pub fn fact_row_width(label_width: f32, value_width: f32) -> f32 {
-    2.0 * PANEL_INSET + label_width + PROPERTY_ROW_GAP + value_width.max(PROPERTY_VALUE_MIN_W)
-}
-
 /// One property row's slot: the whole row, and its label and value columns
 /// on the panel inset.
 #[derive(Debug, Clone, Copy)]

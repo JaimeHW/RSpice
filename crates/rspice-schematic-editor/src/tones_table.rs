@@ -33,6 +33,15 @@ pub const INSET: f32 = 10.0;
 const INDEX_WIDTH: f32 = 26.0;
 const REMOVE_WIDTH: f32 = 24.0;
 const CELL_GAP: f32 = 6.0;
+/// The number's column and the gaps of a table too narrow for
+/// [`ROOMY_CELL`] with its own: what they give up goes to the values.
+const TIGHT_INDEX_WIDTH: f32 = 16.0;
+const TIGHT_GAP: f32 = 3.0;
+/// The narrowest cell that shows a value and its head as they are set in a
+/// wide table.
+const ROOMY_CELL: f32 = 72.0;
+/// How far in from a cell's edges its text stands.
+const CELL_TEXT_INSET: f32 = 6.0;
 /// The Add press, and the room the title row keeps for it.
 const ADD_SIZE: egui::Vec2 = egui::vec2(72.0, 22.0);
 const ADD_ROOM: f32 = 86.0;
@@ -96,6 +105,7 @@ pub struct ToneTable<'a> {
     /// Each column's unit, in its head and in what a row says.
     units: [&'a str; 3],
     read_only: bool,
+    every_row: bool,
     words: &'a dyn ToneTableWords,
 }
 
@@ -114,6 +124,7 @@ impl<'a> ToneTable<'a> {
             rows,
             units: [amplitude_unit, "Hz", "deg"],
             read_only: false,
+            every_row: false,
             words,
         }
     }
@@ -134,16 +145,12 @@ impl<'a> ToneTable<'a> {
         self
     }
 
-    /// The height [`Self::show`] takes for `tones` rows: the air above, the
-    /// title row and the table.
+    /// Show every tone, for a table in a panel that scrolls: nothing scrolls
+    /// inside the panel's own scroll.
     #[must_use]
-    pub fn height(tones: usize) -> f32 {
-        let table = if tones == 0 {
-            0.0
-        } else {
-            HEADER_HEIGHT + tones.min(VISIBLE_ROWS) as f32 * ROW_HEIGHT
-        };
-        TABLE_GAP + ROW_HEIGHT + table
+    pub fn every_row(mut self) -> Self {
+        self.every_row = true;
+        self
     }
 
     /// Draw the table. `shown` is the text a cell shows when it is not being
@@ -166,6 +173,16 @@ impl<'a> ToneTable<'a> {
         }
         let heads = self.heads();
         self.header(ui, &heads);
+        let mut rows = |ui: &mut Ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for index in 0..self.rows.len() {
+                self.row(ui, index, &heads, (shown, refused), each_cell, &mut events);
+            }
+        };
+        if self.every_row {
+            ui.scope(rows);
+            return events;
+        }
         egui::ScrollArea::vertical()
             .id_salt((self.id_salt, "rows"))
             .auto_shrink([false, false])
@@ -174,12 +191,7 @@ impl<'a> ToneTable<'a> {
             // half rows: one or two tones would sit over a gap the caller's
             // height does not count.
             .min_scrolled_height(0.0)
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                for index in 0..self.rows.len() {
-                    self.row(ui, index, &heads, (shown, refused), each_cell, &mut events);
-                }
-            });
+            .show(ui, |ui| rows(ui));
         events
     }
 
@@ -292,12 +304,46 @@ impl<'a> ToneTable<'a> {
         }
     }
 
-    /// The column heads.
+    /// The column heads: each name and its unit on one line, or the unit
+    /// under the name in a table whose cells are too narrow for both.
     fn header(&self, ui: &mut Ui, heads: &[String; 3]) {
         let palette = Tokens::get(ui.ctx()).color;
         let font = theme::sans(tokens::FS_MICRO, FontWeight::Medium);
+        let width = ui.available_width();
+        let cell = Columns::of(Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(width, HEADER_HEIGHT),
+        ))
+        .cells[0]
+            .width();
+        let galleys = heads.each_ref().map(|head| {
+            ui.painter()
+                .layout_no_wrap(head.clone(), font.clone(), palette.text_faint)
+        });
+        let widest = galleys
+            .iter()
+            .map(|galley| galley.size().x)
+            .fold(0.0, f32::max);
+        let two_lines = CELL_TEXT_INSET + widest > cell;
+        let galleys = if two_lines {
+            std::array::from_fn(|column| {
+                let name = self.words.column(column);
+                let head = match self.units[column] {
+                    "" => name,
+                    unit => format!("{name}\n({unit})"),
+                };
+                ui.painter()
+                    .layout_no_wrap(head, font.clone(), palette.text_faint)
+            })
+        } else {
+            galleys
+        };
+        let height = galleys
+            .iter()
+            .map(|galley| galley.size().y + TABLE_GAP)
+            .fold(HEADER_HEIGHT, f32::max);
         let (row, response) = ui.allocate_exact_size(
-            egui::vec2(ui.available_width(), HEADER_HEIGHT),
+            egui::vec2(width, if two_lines { height } else { HEADER_HEIGHT }),
             egui::Sense::hover(),
         );
         response.widget_info(|| {
@@ -308,16 +354,16 @@ impl<'a> ToneTable<'a> {
             egui::pos2(columns.index.right(), row.center().y),
             egui::Align2::RIGHT_CENTER,
             "#",
-            font.clone(),
+            font,
             palette.text_faint,
         );
-        for (rect, head) in columns.cells.iter().zip(heads) {
-            ui.painter().with_clip_rect(*rect).text(
-                // Over the text inside the cell, not over the cell's frame.
-                egui::pos2(rect.left() + 6.0, row.center().y),
-                egui::Align2::LEFT_CENTER,
-                head,
-                font.clone(),
+        for (rect, galley) in columns.cells.iter().zip(galleys) {
+            // Over the text inside the cell, not over the cell's frame.
+            let left = rect.left() + CELL_TEXT_INSET;
+            let top = row.center().y - galley.size().y * 0.5;
+            ui.painter().with_clip_rect(*rect).galley(
+                egui::pos2(left, top),
+                galley,
                 palette.text_faint,
             );
         }
@@ -409,7 +455,7 @@ impl<'a> ToneTable<'a> {
         let value = &self.rows[slot / 3][slot % 3];
         if self.read_only {
             ui.painter().with_clip_rect(cell).text(
-                egui::pos2(cell.left() + 6.0, cell.center().y),
+                egui::pos2(cell.left() + CELL_TEXT_INSET, cell.center().y),
                 egui::Align2::LEFT_CENTER,
                 value,
                 theme::mono(tokens::FS_0, FontWeight::Regular),
@@ -440,6 +486,21 @@ impl<'a> ToneTable<'a> {
             );
         }
         each_cell(&response);
+        let width = ui
+            .painter()
+            .layout_no_wrap(
+                text.clone(),
+                theme::mono(tokens::FS_0, FontWeight::Regular),
+                egui::Color32::PLACEHOLDER,
+            )
+            .size()
+            .x;
+        // The whole of a value longer than its cell is its tip.
+        let response = if width > cell.width() - 2.0 * CELL_TEXT_INSET {
+            response.on_hover_text(text.as_str())
+        } else {
+            response
+        };
         ui.ctx().accesskit_node_builder(response.id, |node| {
             node.set_label(label);
         });
@@ -465,21 +526,32 @@ struct Columns {
 }
 
 impl Columns {
+    /// The columns of `row`: the number's column and the gaps at their own
+    /// widths, or at their tightest where that leaves the values too little.
     fn of(row: Rect) -> Self {
+        let roomy = Self::spaced(row, INDEX_WIDTH, CELL_GAP);
+        if roomy.cells[0].width() >= ROOMY_CELL {
+            roomy
+        } else {
+            Self::spaced(row, TIGHT_INDEX_WIDTH, TIGHT_GAP)
+        }
+    }
+
+    fn spaced(row: Rect, index_width: f32, gap: f32) -> Self {
         let left = row.left() + INSET;
         let right = row.right() - INSET;
-        let cell = ((right - left - INDEX_WIDTH - REMOVE_WIDTH - 4.0 * CELL_GAP) / 3.0).max(40.0);
+        let cell = ((right - left - index_width - REMOVE_WIDTH - 4.0 * gap) / 3.0).max(40.0);
         let span = |from: f32, width: f32| {
             Rect::from_min_max(
                 egui::pos2(from, row.top() + 1.0),
                 egui::pos2(from + width, row.bottom() - 1.0),
             )
         };
-        let index = span(left, INDEX_WIDTH);
-        let amplitude = span(index.right() + CELL_GAP, cell);
-        let frequency = span(amplitude.right() + CELL_GAP, cell);
-        let phase = span(frequency.right() + CELL_GAP, cell);
-        let remove = span(phase.right() + CELL_GAP, REMOVE_WIDTH);
+        let index = span(left, index_width);
+        let amplitude = span(index.right() + gap, cell);
+        let frequency = span(amplitude.right() + gap, cell);
+        let phase = span(frequency.right() + gap, cell);
+        let remove = span(phase.right() + gap, REMOVE_WIDTH);
         Self {
             index,
             cells: [amplitude, frequency, phase],

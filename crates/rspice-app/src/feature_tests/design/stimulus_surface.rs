@@ -3,11 +3,14 @@
 
 use crate::workbench::RSpiceApp;
 use egui::{Pos2, Rect, vec2};
+use rspice_app_design::workbench::design::DesignFeature;
+use rspice_app_design::workbench::design::inspector::stimulus as panel;
 use rspice_app_design::workbench::state::stimulus_editor::NAME_FIELD;
 use rspice_app_design::workbench::surfaces::stimulus::tests::stage_size;
 use rspice_app_design::workbench::surfaces::stimulus::*;
 use rspice_app_state::state::stimulus_library::definition::StimulusId;
 use rspice_app_state::state::stimulus_library::fixtures;
+use rspice_app_workbench::workbench::framework::feature::Cx;
 use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// An application whose project holds the fixture library.
@@ -54,8 +57,23 @@ fn commit(app: &mut RSpiceApp, name: &str, field: &str, value: &str) {
     );
 }
 
-/// Render the stage at one size and return every string it publishes.
+/// One of the two places a stimulus is drawn: the page or the right panel.
+type Place = fn(&mut egui::Ui, &mut Cx<'_, DesignFeature>);
+
+/// The right panel at its own width, tall enough to show all of it.
+const PANEL: egui::Vec2 = vec2(312.0, 1_600.0);
+
+/// Every string the page publishes at one size.
 fn published(app: &mut RSpiceApp, size: egui::Vec2) -> Vec<String> {
+    published_by(app, size, show)
+}
+
+/// Every string the right panel publishes.
+fn published_in_panel(app: &mut RSpiceApp) -> Vec<String> {
+    published_by(app, PANEL, panel::show)
+}
+
+fn published_by(app: &mut RSpiceApp, size: egui::Vec2, place: Place) -> Vec<String> {
     let ctx = egui::Context::default();
     rspice_app_workbench::ui::Theme::default().apply(&ctx);
     ctx.enable_accesskit();
@@ -65,7 +83,7 @@ fn published(app: &mut RSpiceApp, size: egui::Vec2) -> Vec<String> {
             ..Default::default()
         },
         |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| show(ui, &mut app.design_cx()));
+            egui::CentralPanel::default().show(ctx, |ui| place(ui, &mut app.design_cx()));
         },
     );
     output
@@ -84,8 +102,17 @@ fn published(app: &mut RSpiceApp, size: egui::Vec2) -> Vec<String> {
         .collect()
 }
 
-/// Every text shape the stage painted, with the clip rectangle it landed in.
+/// Every text shape the page painted, with the clip rectangle it landed in.
 fn painted(app: &mut RSpiceApp, size: egui::Vec2) -> Vec<(String, Rect, Rect)> {
+    painted_by(app, size, show)
+}
+
+/// Every text shape the right panel painted, likewise.
+fn painted_in_panel(app: &mut RSpiceApp) -> Vec<(String, Rect, Rect)> {
+    painted_by(app, PANEL, panel::show)
+}
+
+fn painted_by(app: &mut RSpiceApp, size: egui::Vec2, place: Place) -> Vec<(String, Rect, Rect)> {
     let ctx = egui::Context::default();
     rspice_app_workbench::ui::Theme::default().apply(&ctx);
     let output = ctx.run_headless(
@@ -96,7 +123,7 @@ fn painted(app: &mut RSpiceApp, size: egui::Vec2) -> Vec<(String, Rect, Rect)> {
         |ctx| {
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE)
-                .show(ctx, |ui| show(ui, &mut app.design_cx()));
+                .show(ctx, |ui| place(ui, &mut app.design_cx()));
         },
     );
     let mut lines = Vec::new();
@@ -160,12 +187,6 @@ fn every_band_publishes_its_own_strings() {
         // Proof.
         "Fit",
         "Transient",
-        // Program. Section heads publish their title as written, which is
-        // how a reader hears them in every other workspace.
-        "DC (operating point)",
-        "AC (small signal)",
-        "Transient shape \u{b7} Sinusoidal",
-        "Frequency (FREQ) *",
         // Footer. The specification and nothing else: the head of a library
         // record's card is a placeholder instance between placeholder nets,
         // and what the engine says about the record is said at the fields it
@@ -177,6 +198,23 @@ fn every_band_publishes_its_own_strings() {
             "the stage never published {expected:?}; it published {published:?}"
         );
     }
+    assert!(
+        !published.iter().any(|text| text.starts_with("Frequency")),
+        "the settings are in the right panel, not on the page: {published:?}"
+    );
+}
+
+/// The right panel with no stimulus to set says so.
+#[test]
+fn the_panel_of_an_empty_library_says_nothing_is_selected() {
+    let mut app = RSpiceApp::test_instance();
+    let published = published_in_panel(&mut app);
+    assert!(
+        published
+            .iter()
+            .any(|text| text == "No stimulus is selected"),
+        "{published:?}"
+    );
 }
 
 /// A noise stimulus draws one realisation of the train a run draws, says
@@ -658,10 +696,10 @@ fn an_unreadable_rise_time_stays_in_its_field_with_the_reason_under_it() {
         "{:?}",
         stage.findings
     );
-    let painted = painted(&mut app, vec2(1000.0, 700.0));
+    let painted = painted_in_panel(&mut app);
     let label = painted
         .iter()
-        .find(|(text, ..)| text.starts_with("TR") || text.starts_with("Rise time (TR)"))
+        .find(|(text, ..)| text.starts_with("Rise time"))
         .expect("the rise time's label is drawn");
     let typed = painted
         .iter()
@@ -714,14 +752,14 @@ fn a_refused_field_is_the_one_reason_the_plot_gives() {
         .map(|finding| finding.message.clone())
         .expect("the length is refused under its field");
     assert_ne!(refusal, reason, "the engine's refusal is a knock-on");
-    let painted = painted(&mut app, vec2(1600.0, 900.0));
-    let said = |text: &str| painted.iter().filter(|(line, ..)| line == text).count();
-    assert_eq!(
-        said(&reason),
-        2,
-        "under the field and in the curve's place: {painted:?}"
-    );
-    assert_eq!(said(&refusal), 0, "{painted:?}");
+    for (place, painted) in [
+        ("the curve's place", painted(&mut app, vec2(1130.0, 900.0))),
+        ("the panel", painted_in_panel(&mut app)),
+    ] {
+        let said = |text: &str| painted.iter().filter(|(line, ..)| line == text).count();
+        assert_eq!(said(&reason), 1, "{place} gives the reason: {painted:?}");
+        assert_eq!(said(&refusal), 0, "{place}: {painted:?}");
+    }
 }
 
 /// A pulse whose only remark is its delay states it as a note, behind a mark,
@@ -745,7 +783,7 @@ fn a_pulse_with_only_a_delay_shows_a_note_and_no_warning() {
         "{:?}",
         stage.findings
     );
-    let published = published(&mut app, vec2(1000.0, 600.0));
+    let published = published_in_panel(&mut app);
     assert!(
         published
             .iter()
@@ -771,7 +809,7 @@ fn a_current_fm_stimulus_reads_its_amplitude_as_a_current() {
         .expect("held")
         .with_kind(StimulusKind::Current);
     *library.get_mut(id).expect("held") = current;
-    let published = published(&mut app, vec2(1600.0, 700.0));
+    let published = published_in_panel(&mut app);
     for label in ["Offset (IO)", "Amplitude (IA)"] {
         assert!(
             published.iter().any(|text| text.starts_with(label)),
