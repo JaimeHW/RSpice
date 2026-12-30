@@ -103,7 +103,7 @@ fn export_remembers_the_format_and_cancel_does_not() {
 /// Two transients on one strip stack, the second strip active, and the
 /// second trace of each hidden. Each analysis holds a different value, so a
 /// file says which one it came from.
-fn two_strip_state() -> ResultsTestHost {
+pub(super) fn two_strip_state() -> ResultsTestHost {
     use crate::state::{AnalysisResult, AnalysisType, SimulationRun};
     use crate::workbench::documents::result_document::test_fixtures::waveform;
 
@@ -435,6 +435,7 @@ fn the_form_exports_the_chosen_analysis_and_signals() {
             &DatasetExportChoice {
                 analysis: Some(analysis),
                 signals,
+                range: ExportedRange::All,
                 trace: None,
             },
         );

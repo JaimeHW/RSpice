@@ -129,9 +129,9 @@ pub(super) fn numpy_members<'a>(
     reads: ResultsReads<'a>,
     displayed: &'a ResolvedResultView,
     kind: NumpyKind,
-    signals: super::ExportedSignals,
+    exported: super::Exported,
 ) -> Result<Members<'a>, String> {
-    let members = exported_members(reads, displayed, signals)?;
+    let members = exported_members(reads, displayed, exported)?;
     if kind == NumpyKind::Array && members.len() > 1 {
         return Err(ONE_ARRAY_REFUSAL.to_owned());
     }
@@ -155,10 +155,10 @@ pub(super) fn export_numpy(
     io: &(impl ExportWorkflowIo + ?Sized),
     displayed: &ResolvedResultView,
     kind: NumpyKind,
-    signals: super::ExportedSignals,
+    exported: super::Exported,
 ) -> Option<ResultExportJob> {
     // A refused export never asks the reader for a destination it cannot fill.
-    let members = match numpy_members(state.results_reads(), displayed, kind, signals) {
+    let members = match numpy_members(state.results_reads(), displayed, kind, exported) {
         Ok(members) => members,
         Err(refusal) => {
             state.prompt_warning(refusal);

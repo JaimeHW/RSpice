@@ -15,8 +15,12 @@
 //! the reader chooses between the signals on the plot and every signal the
 //! analysis retains; and a PWL source asks which trace it is written from.
 
+mod range;
+
 use egui::Context;
 
+use self::range::RangeQuestion;
+use super::range::{Exported, ExportedRange, visible_range};
 use crate::ui::widgets::{CommandForm, DialogChoice, FieldLine};
 use crate::workbench::ChoicePreference;
 use crate::workbench::documents::result_document::view_context::{
@@ -26,6 +30,7 @@ use crate::workbench::documents::result_document::{
     AnalysisPresentationKey, ResultsReads, plotted_expressions,
 };
 use crate::workbench::preferences::UserPreferences;
+use rspice_results::number_format::typed::FieldUnit;
 
 /// Which of an analysis' signals an export writes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -39,20 +44,30 @@ pub enum ExportedSignals {
 }
 
 /// What the form decided beside the format.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct DatasetExportChoice {
     /// The run-local index of the one analysis to write, or `None` for what
     /// the view shows.
     pub analysis: Option<usize>,
     pub signals: ExportedSignals,
+    pub range: ExportedRange,
     /// The trace a PWL source is written from, or `None` for the first one
     /// on the plot.
     pub trace: Option<String>,
 }
 
+impl DatasetExportChoice {
+    pub(super) const fn exported(&self) -> Exported {
+        Exported {
+            signals: self.signals,
+            range: self.range,
+        }
+    }
+}
+
 /// One displayed analysis the form offers, with what each signal choice
 /// would write of it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 struct OfferedAnalysis {
     /// Run-local index.
     index: usize,
@@ -65,6 +80,10 @@ struct OfferedAnalysis {
     plotted_lanes: usize,
     /// The traces a PWL source can be written from, the plotted ones first.
     pwl_traces: Vec<String>,
+    /// The unit its coordinate is typed in.
+    unit: FieldUnit,
+    /// The part of its coordinate the plot is zoomed in on.
+    visible: Option<(f64, f64)>,
 }
 
 /// The open "Export result dataset…" form: its answers so far, and what the
@@ -72,7 +91,7 @@ struct OfferedAnalysis {
 ///
 /// Read from the view when the form opens, and again while it is open when
 /// what it was read from has changed.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct DatasetExportForm {
     /// The format chosen, by its stored index.
     pub format: usize,
@@ -89,6 +108,7 @@ pub struct DatasetExportForm {
     /// Position in `analyses` of the one chosen; `None` for every one.
     analysis: Option<usize>,
     signals: ExportedSignals,
+    range: RangeQuestion,
     /// The PWL trace chosen, by name; `None` for the analysis' first.
     trace: Option<String>,
     /// What the export answered the choice last checked.
@@ -97,13 +117,15 @@ pub struct DatasetExportForm {
 
 /// What a form's offer was read from: the view with the runs as they stood,
 /// and the signals ticked onto its plots.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 struct ReadFrom {
     /// `None` when no view could be exported.
     view: Option<ResolvedResultView>,
     ticks: rspice_vocabulary::source_revision::SourceRevision,
     /// The calculated curves on its plots.
     curves: Vec<String>,
+    /// The part of its coordinate each plot is zoomed in on.
+    visible: Vec<Option<(f64, f64)>>,
 }
 
 impl ReadFrom {
@@ -120,7 +142,13 @@ impl ReadFrom {
                 .map(|expression| expression.text.clone())
                 .collect()
         });
+        let visible = view.as_ref().map_or_else(Vec::new, |view| {
+            view.analyses(state)
+                .map(|analysis| visible_range(state, view, analysis))
+                .collect()
+        });
         Self {
+            visible,
             view,
             ticks: state.results.session.waveform_visibility.revision(),
             curves,
@@ -130,7 +158,7 @@ impl ReadFrom {
 
 /// The refusal the export answers a choice with, and the choice it was
 /// asked about.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 struct CheckedChoice {
     format: usize,
     choice: DatasetExportChoice,
@@ -197,6 +225,8 @@ const FORMATS: [Format; 13] = [
 
 /// Stored indices of the formats that have something particular to ask.
 const CSV: usize = 0;
+const RESULT_BUNDLE: usize = 3;
+const DATASET_BUNDLE: usize = 4;
 const VCD: usize = 5;
 const RAW_BINARY: usize = 10;
 const RAW_ASCII: usize = 11;
@@ -273,7 +303,7 @@ fn offered(state: ResultsReads<'_>, read_from: ReadFrom) -> DatasetExportForm {
             state,
             displayed.dataset_id,
             analysis,
-            ExportedSignals::Plotted,
+            super::Exported::plotted(),
         );
         let mut pwl_traces = super::pwl::pwl_traces(analysis)
             .map(|waveform| waveform.name.clone())
@@ -325,6 +355,11 @@ fn offered(state: ResultsReads<'_>, read_from: ReadFrom) -> DatasetExportForm {
             lanes: nodes.len(),
             plotted_lanes,
             pwl_traces,
+            unit: FieldUnit::shown(
+                analysis.waveform_coordinate_unit().unwrap_or_default(),
+                state.model.preferences.quantity_presentation_policy(),
+            ),
+            visible: visible_range(state, &displayed, analysis),
         });
     }
     let active = displayed
@@ -347,6 +382,7 @@ fn offered(state: ResultsReads<'_>, read_from: ReadFrom) -> DatasetExportForm {
         analyses,
         active,
         signals: ExportedSignals::Plotted,
+        range: RangeQuestion::default(),
         trace: None,
         checked: None,
     }
@@ -373,6 +409,7 @@ impl DatasetExportForm {
         *self = Self {
             format: self.format,
             signals: self.signals,
+            range: self.range.kept(),
             trace: self.trace.take(),
             analysis: chosen.or(fresh.analysis),
             ..fresh
@@ -428,6 +465,16 @@ impl DatasetExportForm {
         })
     }
 
+    /// The analyses `format` writes.
+    fn written(&self, format: usize) -> impl Iterator<Item = &OfferedAnalysis> {
+        let position = self.written_position(format);
+        self.analyses
+            .iter()
+            .enumerate()
+            .filter(move |(at, _)| position.is_none_or(|chosen| chosen == *at))
+            .map(|(_, offered)| offered)
+    }
+
     /// The choice the export reads, for a form showing `format`.
     fn choice(&self, format: usize) -> DatasetExportChoice {
         DatasetExportChoice {
@@ -436,6 +483,7 @@ impl DatasetExportForm {
                 .and_then(|position| self.analyses.get(position))
                 .map(|offered| offered.index),
             signals: self.signals,
+            range: self.range(format).unwrap_or_default(),
             trace: (format == PWL)
                 .then(|| self.pwl_trace(format).map(str::to_owned))
                 .flatten(),
@@ -462,18 +510,12 @@ impl DatasetExportForm {
     /// number of members is the analysis choice's to state.
     fn signal_counts(&self, format: usize) -> (usize, usize) {
         let lanes = usize::from(matches!(format, RAW_BINARY | RAW_ASCII));
-        let position = self.written_position(format);
-        let counted = self
-            .analyses
-            .iter()
-            .enumerate()
-            .filter(|(at, _)| position.is_none_or(|chosen| chosen == *at))
-            .map(|(_, offered)| {
-                (
-                    offered.plotted_traces + lanes * offered.plotted_lanes,
-                    offered.traces + lanes * offered.lanes,
-                )
-            });
+        let counted = self.written(format).map(|offered| {
+            (
+                offered.plotted_traces + lanes * offered.plotted_lanes,
+                offered.traces + lanes * offered.lanes,
+            )
+        });
         if self.family {
             counted.fold((0, 0), |(plotted, all), (one_plotted, one_all)| {
                 (plotted.max(one_plotted), all.max(one_all))
@@ -519,7 +561,7 @@ pub fn show_dataset_export_picker(
     } else if draft.format == PWL && offers_analyses && draft.pwl_trace(PWL).is_none() {
         Some("A PWL source is a waveform in time. Choose a transient analysis.")
     } else {
-        checked.as_deref()
+        draft.range_refusal(draft.format).or(checked.as_deref())
     };
     // Each question stands on the label/value grid every form uses, its
     // control across the control column.
@@ -566,6 +608,7 @@ pub fn show_dataset_export_picker(
             if draft.format == PWL {
                 show_trace_row(rows, draft);
             }
+            draft.show_range_rows(rows);
             // Nothing here is typed into, so no field takes the focus when
             // the form opens: a choice focused at open wore the focus ring
             // before the reader had touched the keyboard. Tab reaches the

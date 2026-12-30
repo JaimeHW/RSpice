@@ -394,6 +394,9 @@ fn render_dataset_export(cx: &mut Cx<'_, ResultsFeature>, ctx: &egui::Context) {
                 reads, format, choice,
             )
         });
+        if form.count_range(reads) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(30));
+        }
         cx.state.dataset_export = Some(form);
     }
     if let Some(choice) = crate::workbench::menu_bar::show_dataset_export_picker(

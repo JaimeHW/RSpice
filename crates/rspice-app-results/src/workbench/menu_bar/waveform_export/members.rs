@@ -11,7 +11,7 @@ use std::sync::atomic::AtomicBool;
 
 use super::job::{ExportWork, ResultExportJob, start_export_job};
 use super::{
-    ALL_TRACES_HIDDEN_MESSAGE, ExportedSignals, NO_ACTIVE_ANALYSIS_MESSAGE, NO_SAMPLES_MESSAGE,
+    ALL_TRACES_HIDDEN_MESSAGE, Exported, NO_ACTIVE_ANALYSIS_MESSAGE, NO_SAMPLES_MESSAGE,
     exported_waveforms, note_result_export_success,
 };
 use crate::product::DatasetId;
@@ -34,6 +34,8 @@ pub(super) struct Member<'a> {
     /// Each calculated curve by name, unit and axis, its samples not yet evaluated, with the
     /// curve itself.
     calculated: Vec<(RetainedTrace, CalculatedCurve)>,
+    /// The part of its coordinate the export writes; `None` for all of it.
+    range: Option<(f64, f64)>,
 }
 
 impl<'a> Member<'a> {
@@ -43,12 +45,12 @@ impl<'a> Member<'a> {
         reads: ResultsReads<'_>,
         dataset: DatasetId,
         analysis: &'a AnalysisResult,
-        signals: ExportedSignals,
+        exported: Exported,
     ) -> Result<Self, String> {
         let key = AnalysisPresentationKey::new(dataset, analysis);
         Ok(Self {
             analysis,
-            signals: exported_waveforms(reads, dataset, analysis, signals),
+            signals: exported_waveforms(reads, dataset, analysis, exported),
             calculated: plotted_expressions(reads, key)
                 .map(|expression| {
                     Ok((
@@ -57,6 +59,7 @@ impl<'a> Member<'a> {
                     ))
                 })
                 .collect::<Result<_, String>>()?,
+            range: exported.range.of(reads, key),
         })
     }
 
@@ -69,6 +72,7 @@ impl<'a> Member<'a> {
             analysis,
             signals,
             calculated: Vec::new(),
+            range: None,
         }
     }
 
@@ -132,13 +136,13 @@ impl<'a> std::ops::Deref for Members<'a> {
 pub(super) fn exported_members<'a>(
     reads: ResultsReads<'a>,
     displayed: &'a ResolvedResultView,
-    signals: ExportedSignals,
+    exported: Exported,
 ) -> Result<Members<'a>, String> {
     let mut list = Vec::with_capacity(displayed.analysis_indices.len());
     let mut left_out = Vec::new();
     let mut hidden = false;
     for analysis in displayed.analyses(reads) {
-        let member = Member::of(reads, displayed.dataset_id, analysis, signals)?;
+        let member = Member::of(reads, displayed.dataset_id, analysis, exported)?;
         if member.is_empty() {
             hidden |= !analysis.waveforms.is_empty();
             left_out.push(analysis.label.clone());
@@ -183,6 +187,7 @@ struct OwnedMember<C> {
     analysis: AnalysisResult,
     signals: Vec<usize>,
     calculated: Vec<C>,
+    range: Option<(f64, f64)>,
 }
 
 impl OwnedMembers {
@@ -210,6 +215,7 @@ impl OwnedMembers {
                         .iter()
                         .map(|(_, curve)| curve.clone())
                         .collect(),
+                    range: member.range,
                 })
                 .collect(),
             left_out: members.left_out.clone(),
@@ -228,14 +234,20 @@ impl OwnedMembers {
             .members
             .into_iter()
             .map(|member| {
+                let mut calculated = member
+                    .calculated
+                    .iter()
+                    .map(|curve| curve.evaluate(stop))
+                    .collect::<Result<Vec<_>, String>>()?;
+                let mut analysis = member.analysis;
+                if let Some(range) = member.range {
+                    super::range::keep_within(&mut analysis, &mut calculated, range)?;
+                }
                 Ok(OwnedMember {
-                    calculated: member
-                        .calculated
-                        .iter()
-                        .map(|curve| curve.evaluate(stop))
-                        .collect::<Result<_, String>>()?,
-                    analysis: member.analysis,
+                    calculated,
+                    analysis,
                     signals: member.signals,
+                    range: None,
                 })
             })
             .collect::<Result<_, String>>()?;

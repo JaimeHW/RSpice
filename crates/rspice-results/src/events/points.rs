@@ -431,6 +431,27 @@ impl<P: EventPoint> EventPoints<P> {
         }
     }
 
+    /// The history over `t0 ..= t1` alone: its points there, opening with the value held into
+    /// `t0`, which `at` states at that time.
+    pub fn within(
+        &self,
+        t0: f64,
+        t1: f64,
+        same: impl Fn(&P, &P) -> bool,
+        at: impl Fn(P, f64) -> P,
+    ) -> Result<Self, ColumnReadFailure> {
+        let mut held = None;
+        let mut within = Vec::new();
+        for point in self.around(t0, t1, same)? {
+            if point.time() <= t0 {
+                held = Some(at(point, t0));
+            } else if point.time() <= t1 {
+                within.push(point);
+            }
+        }
+        Ok(held.into_iter().chain(within).collect())
+    }
+
     /// The same history as points of another kind: each point mapped by `map` in memory, the
     /// same stored signal read as `Q`.
     pub fn map<Q: EventPoint>(self, map: impl Fn(&P) -> Q) -> EventPoints<Q> {

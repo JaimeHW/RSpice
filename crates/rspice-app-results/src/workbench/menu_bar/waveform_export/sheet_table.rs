@@ -19,7 +19,7 @@ use super::job::{ExportWork, ResultExportJob};
 use super::members::{ExportFile, publish_export};
 use super::report::{event_rows, report_detail, shown_report};
 use super::{
-    DERIVED_VIEWER_TOUCHSTONE_REFUSAL, ExportedSignals, RESULTS_SHEET_TOUCHSTONE_REFUSAL,
+    DERIVED_VIEWER_TOUCHSTONE_REFUSAL, Exported, RESULTS_SHEET_TOUCHSTONE_REFUSAL,
     TOUCHSTONE_FAILED, TYPED_RESULT_TOUCHSTONE_REFUSAL, TabularExportFormat, exported_waveforms,
     noise_stack,
 };
@@ -400,12 +400,7 @@ fn plotted<'a>(
     displayed: &ResolvedResultView,
     analysis: &'a AnalysisResult,
 ) -> Vec<&'a crate::state::RetainedTrace> {
-    exported_waveforms(
-        state,
-        displayed.dataset_id,
-        analysis,
-        ExportedSignals::Plotted,
-    )
+    exported_waveforms(state, displayed.dataset_id, analysis, Exported::plotted())
 }
 
 /// Whether the operating-point sheet has its table: `false` where nothing is bound to the sheet

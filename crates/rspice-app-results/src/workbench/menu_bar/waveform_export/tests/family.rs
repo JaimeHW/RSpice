@@ -70,7 +70,7 @@ fn exported(format: usize, analysis: Option<usize>) -> (MockExportWorkflowIo, St
         &DatasetExportChoice {
             analysis,
             signals: ExportedSignals::All,
-            trace: None,
+            ..DatasetExportChoice::default()
         },
     );
     let prompt = state.prompt_text().unwrap_or_default().to_owned();

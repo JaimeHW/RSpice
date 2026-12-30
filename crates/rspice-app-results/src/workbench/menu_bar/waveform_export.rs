@@ -9,6 +9,7 @@ mod members;
 mod noise_stack;
 mod numpy;
 mod pwl;
+mod range;
 pub(crate) use pwl::{stimulus_name, stimulus_table, takes_pwl_form};
 mod raw;
 mod report;
@@ -30,6 +31,7 @@ pub use format_picker::{
     dataset_export_form, dataset_export_form_of, show_dataset_export_picker,
 };
 pub use job::{ResultExportJob, finish_export_job};
+pub use range::{Exported, ExportedRange};
 
 const NO_ACTIVE_ANALYSIS_MESSAGE: &str = "No active result analysis is selected for export.";
 const NO_SAMPLES_MESSAGE: &str = "No waveform samples available to export.";
@@ -255,7 +257,7 @@ pub(crate) fn dataset_export_refusal(
     if let Some(refusal) = signals_refusal(state, &displayed, format) {
         return Err(refusal);
     }
-    let signals = choice.signals;
+    let exported = choice.exported();
     let drop_members = |members: members::Members<'_>| drop(members);
     match format {
         EngineeringExportFormat::RSpiceResultBundle
@@ -271,7 +273,7 @@ pub(crate) fn dataset_export_refusal(
             if let Some(refusal) = native_domain_refusal(state, &displayed, kind) {
                 return Err(refusal);
             }
-            let members = members::exported_members(state, &displayed, signals)?;
+            let members = members::exported_members(state, &displayed, exported)?;
             rspice_formats::native_bundle::result::check_native_bundle(&members::export_members(
                 &members,
             ))
@@ -282,36 +284,36 @@ pub(crate) fn dataset_export_refusal(
             vcd::dumped_analysis(state, &displayed).map(|_| ())
         }
         EngineeringExportFormat::NumpyArray => {
-            numpy::numpy_members(state, &displayed, numpy::NumpyKind::Array, signals)
+            numpy::numpy_members(state, &displayed, numpy::NumpyKind::Array, exported)
                 .map(drop_members)
         }
         EngineeringExportFormat::NumpyArchive => {
-            numpy::numpy_members(state, &displayed, numpy::NumpyKind::Archive, signals)
+            numpy::numpy_members(state, &displayed, numpy::NumpyKind::Archive, exported)
                 .map(drop_members)
         }
         EngineeringExportFormat::Hdf5EngineeringDataset => {
-            hdf5::hdf5_members(state, &displayed, signals).map(drop_members)
+            hdf5::hdf5_members(state, &displayed, exported).map(drop_members)
         }
         EngineeringExportFormat::MatlabV5File => {
-            matlab::matlab_members(state, &displayed, signals).map(drop_members)
+            matlab::matlab_members(state, &displayed, exported).map(drop_members)
         }
         EngineeringExportFormat::SpiceRawBinary | EngineeringExportFormat::SpiceRawAscii => {
-            raw::raw_members(state, &displayed, signals).map(drop_members)
+            raw::raw_members(state, &displayed, exported).map(drop_members)
         }
         EngineeringExportFormat::SpicePwl => {
             pwl::pwl_source(state, &displayed, choice.trace.as_deref()).map(|_| ())
         }
         EngineeringExportFormat::Csv => {
-            table_refusal(state, &displayed, TabularExportFormat::Csv, signals)
+            table_refusal(state, &displayed, TabularExportFormat::Csv, exported)
         }
         EngineeringExportFormat::Tsv => {
-            table_refusal(state, &displayed, TabularExportFormat::Tsv, signals)
+            table_refusal(state, &displayed, TabularExportFormat::Tsv, exported)
         }
         EngineeringExportFormat::TouchstoneWhereCompatible => table_refusal(
             state,
             &displayed,
             TabularExportFormat::TouchstoneWhereCompatible,
-            signals,
+            exported,
         ),
     }
 }
@@ -323,7 +325,7 @@ fn table_refusal(
     state: ResultsReads<'_>,
     displayed: &crate::workbench::documents::result_document::view_context::ResolvedResultView,
     format: TabularExportFormat,
-    signals: ExportedSignals,
+    exported: Exported,
 ) -> Result<(), String> {
     if let Some(table) = shown_table(state, displayed)? {
         return match format {
@@ -336,14 +338,14 @@ fn table_refusal(
     if displayed.analysis_indices.len() > 1 {
         return match format {
             TabularExportFormat::Csv | TabularExportFormat::Tsv => {
-                stack_members(state, displayed, signals).map(drop)
+                stack_members(state, displayed, exported).map(drop)
             }
             TabularExportFormat::TouchstoneWhereCompatible => {
                 Err(ANALYSIS_STACK_TOUCHSTONE_REFUSAL.to_owned())
             }
         };
     }
-    let member = displayed_member(state, displayed, signals)?;
+    let member = displayed_member(state, displayed, exported)?;
     match format {
         TabularExportFormat::TouchstoneWhereCompatible => touchstone_ports(&member).map(|_| ()),
         TabularExportFormat::Csv | TabularExportFormat::Tsv => {
@@ -375,7 +377,7 @@ pub fn action_export_dataset_with_io(
             return None;
         }
     };
-    let signals = choice.signals;
+    let exported = choice.exported();
     // Viewer compatibility intentionally excludes quarantined analyses. Check
     // the retained dataset itself here so that filtering cannot turn corrupt
     // evidence into an apparently empty, exportable presentation.
@@ -434,7 +436,7 @@ pub fn action_export_dataset_with_io(
             state.prompt_warning(NATIVE_BUNDLE_TABLE_REFUSAL);
             return None;
         }
-        return export_native_result_bundle(state, io, &displayed, kind, signals);
+        return export_native_result_bundle(state, io, &displayed, kind, exported);
     }
     // The formats of signals say what they cannot write of a sheet that shows something else,
     // rather than write the signals it was worked out from.
@@ -452,19 +454,19 @@ pub fn action_export_dataset_with_io(
     // that narrowing is exhaustive, so a new variant cannot be lost here.
     match export_format {
         EngineeringExportFormat::ValueChangeDump => {
-            return vcd::export_vcd(state, io, &displayed);
+            return vcd::export_vcd(state, io, &displayed, choice.range);
         }
         EngineeringExportFormat::NumpyArray => {
-            return numpy::export_numpy(state, io, &displayed, numpy::NumpyKind::Array, signals);
+            return numpy::export_numpy(state, io, &displayed, numpy::NumpyKind::Array, exported);
         }
         EngineeringExportFormat::NumpyArchive => {
-            return numpy::export_numpy(state, io, &displayed, numpy::NumpyKind::Archive, signals);
+            return numpy::export_numpy(state, io, &displayed, numpy::NumpyKind::Archive, exported);
         }
         EngineeringExportFormat::Hdf5EngineeringDataset => {
-            return hdf5::export_hdf5(state, io, &displayed, signals);
+            return hdf5::export_hdf5(state, io, &displayed, exported);
         }
         EngineeringExportFormat::MatlabV5File => {
-            return matlab::export_matlab(state, io, &displayed, signals);
+            return matlab::export_matlab(state, io, &displayed, exported);
         }
         EngineeringExportFormat::SpiceRawBinary => {
             return raw::export_raw(
@@ -472,11 +474,11 @@ pub fn action_export_dataset_with_io(
                 io,
                 &displayed,
                 rspice_core::io::RawFormat::Binary,
-                signals,
+                exported,
             );
         }
         EngineeringExportFormat::SpicePwl => {
-            return pwl::export_pwl(state, io, &displayed, choice.trace.as_deref());
+            return pwl::export_pwl(state, io, &displayed, choice.trace.as_deref(), choice.range);
         }
         EngineeringExportFormat::SpiceRawAscii => {
             return raw::export_raw(
@@ -484,7 +486,7 @@ pub fn action_export_dataset_with_io(
                 io,
                 &displayed,
                 rspice_core::io::RawFormat::Ascii,
-                signals,
+                exported,
             );
         }
         _ => {}
@@ -539,14 +541,14 @@ pub fn action_export_dataset_with_io(
                 io,
                 &displayed,
                 rspice_formats::result_csv::StackDelimiter::Comma,
-                signals,
+                exported,
             ),
             TabularExportFormat::Tsv => export_displayed_stack(
                 state,
                 io,
                 &displayed,
                 rspice_formats::result_csv::StackDelimiter::Tab,
-                signals,
+                exported,
             ),
             TabularExportFormat::TouchstoneWhereCompatible => {
                 state.report_failure(TOUCHSTONE_FAILED, ANALYSIS_STACK_TOUCHSTONE_REFUSAL);
@@ -556,7 +558,7 @@ pub fn action_export_dataset_with_io(
     }
 
     if export_format == TabularExportFormat::TouchstoneWhereCompatible {
-        return export_touchstone(state, io, &displayed, signals);
+        return export_touchstone(state, io, &displayed, exported);
     }
     // Where this process writes the file, a table of the traces is written
     // on a job as its samples are read, so a stored run of any length
@@ -567,9 +569,9 @@ pub fn action_export_dataset_with_io(
             TabularExportFormat::Csv | TabularExportFormat::Tsv
         )
     {
-        return delimited::export_delimited_as_read(state, io, &displayed, export_format, signals);
+        return delimited::export_delimited_as_read(state, io, &displayed, export_format, exported);
     }
-    let prepared = match prepare_waveform_dataset(state.results_reads(), &displayed, signals) {
+    let prepared = match prepare_waveform_dataset(state.results_reads(), &displayed, exported) {
         Ok(prepared) => prepared,
         Err(message) => {
             state.prompt_warning(message);
@@ -607,7 +609,7 @@ pub(crate) fn active_sheet_values(state: ResultsReads<'_>) -> Result<String, Str
         return String::from_utf8(text).map_err(|error| error.to_string());
     }
     if displayed.analysis_indices.len() > 1 {
-        let members = members::exported_members(state, &displayed, ExportedSignals::Plotted)?;
+        let members = members::exported_members(state, &displayed, Exported::plotted())?;
         let members = members::OwnedMembers::of(&members)
             .evaluate(&std::sync::atomic::AtomicBool::new(false))?;
         let mut bytes = Vec::new();
@@ -619,7 +621,7 @@ pub(crate) fn active_sheet_values(state: ResultsReads<'_>) -> Result<String, Str
         .map_err(|error| error.to_string())?;
         return String::from_utf8(bytes).map_err(|error| error.to_string());
     }
-    let dataset = prepare_waveform_dataset(state, &displayed, ExportedSignals::Plotted)?;
+    let dataset = prepare_waveform_dataset(state, &displayed, Exported::plotted())?;
     crate::io::WaveformWriter::new(crate::io::WaveformFormat::Tsv)
         .write_text(&dataset)
         .map_err(|error| error.to_string())
@@ -704,7 +706,7 @@ fn export_native_result_bundle(
     io: &(impl ExportWorkflowIo + ?Sized),
     displayed: &crate::workbench::documents::result_document::view_context::ResolvedResultView,
     kind: rspice_formats::native_bundle::NativeBundleKind,
-    signals: ExportedSignals,
+    exported: Exported,
 ) -> Option<ResultExportJob> {
     use rspice_formats::native_bundle::result::{check_native_bundle, write_native_bundle};
 
@@ -712,7 +714,7 @@ fn export_native_result_bundle(
         state.prompt_warning(refusal);
         return None;
     }
-    let members = match members::exported_members(state.results_reads(), displayed, signals) {
+    let members = match members::exported_members(state.results_reads(), displayed, exported) {
         Ok(members) => members,
         Err(message) => {
             state.prompt_warning(message);
@@ -871,9 +873,9 @@ fn export_touchstone(
     state: &mut ResultsParts<'_>,
     io: &(impl ExportWorkflowIo + ?Sized),
     displayed: &crate::workbench::documents::result_document::view_context::ResolvedResultView,
-    signals: ExportedSignals,
+    exported: Exported,
 ) -> Option<ResultExportJob> {
-    let member = match displayed_member(state.results_reads(), displayed, signals) {
+    let member = match displayed_member(state.results_reads(), displayed, exported) {
         Ok(member) => member,
         Err(message) => {
             state.prompt_warning(message);
@@ -1090,7 +1092,7 @@ fn exported_waveforms<'a>(
     state: ResultsReads<'_>,
     dataset_id: crate::product::DatasetId,
     analysis: &'a crate::state::AnalysisResult,
-    signals: ExportedSignals,
+    exported: Exported,
 ) -> Vec<&'a crate::state::RetainedTrace> {
     use crate::workbench::documents::result_document::AnalysisPresentationKey;
     use rspice_results::result_presentation::SourceWaveformPresentationKey;
@@ -1100,7 +1102,7 @@ fn exported_waveforms<'a>(
         .waveforms
         .iter()
         .filter(|waveform| {
-            signals == ExportedSignals::All
+            exported.signals == ExportedSignals::All
                 || state.results.session.waveform_visibility(
                     &SourceWaveformPresentationKey::new(analysis_key, &waveform.name),
                     waveform.visible,
@@ -1152,9 +1154,9 @@ fn failed_run_refusal(run: &crate::state::SimulationRun) -> Option<String> {
 fn prepare_waveform_dataset(
     state: ResultsReads<'_>,
     displayed: &crate::workbench::documents::result_document::view_context::ResolvedResultView,
-    signals: ExportedSignals,
+    exported: Exported,
 ) -> Result<crate::io::WaveformDataset, String> {
-    let member = displayed_member(state, displayed, signals)?;
+    let member = displayed_member(state, displayed, exported)?;
     let members = members::OwnedMembers::of(&member.into())
         .evaluate(&std::sync::atomic::AtomicBool::new(false))?;
     let member = &members.members()[0];
@@ -1165,7 +1167,7 @@ fn prepare_waveform_dataset(
 fn displayed_member<'a>(
     state: ResultsReads<'a>,
     displayed: &'a crate::workbench::documents::result_document::view_context::ResolvedResultView,
-    signals: ExportedSignals,
+    exported: Exported,
 ) -> Result<members::Member<'a>, String> {
     if displayed.analysis_indices.is_empty() {
         return Err(displayed
@@ -1176,7 +1178,7 @@ fn displayed_member<'a>(
     let analysis = displayed
         .primary_analysis(state)
         .ok_or_else(|| NO_ACTIVE_ANALYSIS_MESSAGE.to_string())?;
-    let member = members::Member::of(state, displayed.dataset_id, analysis, signals)?;
+    let member = members::Member::of(state, displayed.dataset_id, analysis, exported)?;
     if member.waveforms().is_empty() && !analysis.waveforms.is_empty() {
         return Err(ALL_TRACES_HIDDEN_MESSAGE.to_owned());
     }
@@ -1210,9 +1212,9 @@ fn stacked<'a>(
 fn stack_members<'a>(
     state: ResultsReads<'a>,
     displayed: &'a crate::workbench::documents::result_document::view_context::ResolvedResultView,
-    signals: ExportedSignals,
+    exported: Exported,
 ) -> Result<members::Members<'a>, String> {
-    let members = members::exported_members(state, displayed, signals)?;
+    let members = members::exported_members(state, displayed, exported)?;
     let exported = members::export_members(&members);
     rspice_formats::result_csv::check_analysis_stack(&stacked(&exported, |_| displayed.dataset_id))
         .map_err(|error| error.to_string())?;
@@ -1230,12 +1232,12 @@ fn export_displayed_stack(
     io: &(impl ExportWorkflowIo + ?Sized),
     displayed: &crate::workbench::documents::result_document::view_context::ResolvedResultView,
     delimiter: rspice_formats::result_csv::StackDelimiter,
-    signals: ExportedSignals,
+    exported: Exported,
 ) -> Option<ResultExportJob> {
     use rspice_formats::result_csv::{StackDelimiter, write_analysis_stack};
 
     // A refused export never asks the reader for a destination it cannot fill.
-    let members = match stack_members(state.results_reads(), displayed, signals) {
+    let members = match stack_members(state.results_reads(), displayed, exported) {
         Ok(members) => members,
         Err(refusal) => {
             state.prompt_warning(refusal);

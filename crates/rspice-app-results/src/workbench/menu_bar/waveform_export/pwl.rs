@@ -391,7 +391,7 @@ pub(super) fn pwl_source<'a>(
                     reads,
                     displayed.dataset_id,
                     analysis,
-                    super::ExportedSignals::Plotted,
+                    super::Exported::plotted(),
                 )
                 .into_iter()
                 .find(|waveform| takes_pwl_form(analysis, waveform)),
@@ -421,9 +421,14 @@ pub(super) fn export_pwl(
     io: &(impl ExportWorkflowIo + ?Sized),
     displayed: &ResolvedResultView,
     trace: Option<&str>,
+    range: super::ExportedRange,
 ) -> Option<ResultExportJob> {
-    let (label, waveform) = match pwl_source(state.results_reads(), displayed, trace) {
-        Ok((analysis, waveform)) => (analysis.label.clone(), waveform),
+    let reads = state.results_reads();
+    let (label, waveform, range) = match pwl_source(reads, displayed, trace) {
+        Ok((analysis, waveform)) => {
+            let key = AnalysisPresentationKey::new(displayed.dataset_id, analysis);
+            (analysis.label.clone(), waveform, range.of(reads, key))
+        }
         Err(message) => {
             state.prompt_warning(message);
             return None;
@@ -446,7 +451,11 @@ pub(super) fn export_pwl(
         },
         samples,
         move |out, stop| {
-            let facts = write_pwl(&label, &waveform.read(stop)?, out)?;
+            let mut waveform = waveform.read(stop)?;
+            if let Some(range) = range {
+                super::range::keep_trace_within(&mut waveform, range)?;
+            }
+            let facts = write_pwl(&label, &waveform, out)?;
             Ok(format!(
                 "subcircuit {} with a {} source through {} breakpoints; .include it and \
                  instance X<name> <p> <n> {}",

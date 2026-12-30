@@ -75,9 +75,9 @@ fn event_only_refusal(analysis: &crate::state::AnalysisResult) -> Option<String>
 pub(super) fn matlab_members<'a>(
     reads: ResultsReads<'a>,
     displayed: &'a ResolvedResultView,
-    signals: super::ExportedSignals,
+    exported: super::Exported,
 ) -> Result<Members<'a>, String> {
-    let members = exported_members(reads, displayed, signals).map_err(|message| {
+    let members = exported_members(reads, displayed, exported).map_err(|message| {
         displayed
             .analyses(reads)
             .find(|analysis| analysis.waveforms.is_empty())
@@ -93,10 +93,10 @@ pub(super) fn export_matlab(
     state: &mut ResultsParts<'_>,
     io: &(impl ExportWorkflowIo + ?Sized),
     displayed: &ResolvedResultView,
-    signals: super::ExportedSignals,
+    exported: super::Exported,
 ) -> Option<ResultExportJob> {
     // A refused export never asks the reader for a destination it cannot fill.
-    let members = match matlab_members(state.results_reads(), displayed, signals) {
+    let members = match matlab_members(state.results_reads(), displayed, exported) {
         Ok(members) => members,
         Err(refusal) => {
             state.prompt_warning(refusal);

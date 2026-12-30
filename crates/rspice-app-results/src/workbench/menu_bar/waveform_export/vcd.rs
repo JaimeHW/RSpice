@@ -27,7 +27,9 @@ use super::job::ResultExportJob;
 use super::members::{ExportFile, publish_export};
 use crate::state::AnalysisResult;
 use crate::workbench::documents::result_document::view_context::ResolvedResultView;
-use crate::workbench::documents::result_document::{ResultsParts, ResultsReads};
+use crate::workbench::documents::result_document::{
+    AnalysisPresentationKey, ResultsParts, ResultsReads,
+};
 use crate::workbench::workflows::export_workflow::ExportWorkflowIo;
 
 use rspice_formats::vcd::{check_result_vcd, write_result_vcd};
@@ -55,9 +57,14 @@ pub(super) fn export_vcd(
     state: &mut ResultsParts<'_>,
     io: &(impl ExportWorkflowIo + ?Sized),
     displayed: &ResolvedResultView,
+    range: super::ExportedRange,
 ) -> Option<ResultExportJob> {
-    let analysis = match dumped_analysis(state.results_reads(), displayed) {
-        Ok(analysis) => analysis.clone(),
+    let reads = state.results_reads();
+    let (mut analysis, range) = match dumped_analysis(reads, displayed) {
+        Ok(analysis) => {
+            let key = AnalysisPresentationKey::new(displayed.dataset_id, analysis);
+            (analysis.clone(), range.of(reads, key))
+        }
         Err(refusal) => {
             state.prompt_warning(refusal);
             return None;
@@ -77,6 +84,9 @@ pub(super) fn export_vcd(
         },
         0,
         move |out, _| {
+            if let Some(range) = range {
+                super::range::keep_events_within(&mut analysis, range)?;
+            }
             write_result_vcd(&analysis, out)
                 .map(|facts| {
                     format!(

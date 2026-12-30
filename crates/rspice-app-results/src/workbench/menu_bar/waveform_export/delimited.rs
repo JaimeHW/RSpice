@@ -8,7 +8,7 @@
 
 use super::job::ResultExportJob;
 use super::members::{ExportFile, OwnedMembers, publish_members};
-use super::{ExportedSignals, TabularExportFormat, displayed_member, signals_and_points};
+use super::{Exported, TabularExportFormat, displayed_member, signals_and_points};
 use crate::workbench::documents::result_document::ResultsParts;
 use crate::workbench::documents::result_document::view_context::ResolvedResultView;
 use crate::workbench::workflows::export_workflow::ExportWorkflowIo;
@@ -25,7 +25,7 @@ pub(super) fn export_delimited_as_read(
     io: &(impl ExportWorkflowIo + ?Sized),
     displayed: &ResolvedResultView,
     format: TabularExportFormat,
-    signals: ExportedSignals,
+    exported: Exported,
 ) -> Option<ResultExportJob> {
     let (label, extension, title, filter_name, mime_type, delimiter) = match format {
         TabularExportFormat::Csv => (
@@ -48,7 +48,7 @@ pub(super) fn export_delimited_as_read(
             unreachable!("Touchstone is written from its dataset")
         }
     };
-    let member = match displayed_member(state.results_reads(), displayed, signals) {
+    let member = match displayed_member(state.results_reads(), displayed, exported) {
         Ok(member) => member,
         Err(refusal) => {
             state.prompt_warning(refusal);

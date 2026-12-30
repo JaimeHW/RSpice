@@ -26,7 +26,7 @@
 
 use super::job::ResultExportJob;
 use super::members::{ExportFile, Members, OwnedMembers, exported_members, publish_members};
-use super::{ExportedSignals, event_nodes};
+use super::{Exported, ExportedSignals, event_nodes};
 use crate::workbench::documents::result_document::view_context::ResolvedResultView;
 use crate::workbench::documents::result_document::{ResultsParts, ResultsReads};
 use crate::workbench::workflows::export_workflow::ExportWorkflowIo;
@@ -86,9 +86,9 @@ pub(super) fn plotted_event_lane(
 pub(super) fn raw_members<'a>(
     reads: ResultsReads<'a>,
     displayed: &'a ResolvedResultView,
-    signals: ExportedSignals,
+    exported: Exported,
 ) -> Result<Members<'a>, String> {
-    let members = exported_members(reads, displayed, signals)?;
+    let members = exported_members(reads, displayed, exported)?;
     if let Some(refusal) = members.iter().find_map(|member| {
         check_result_raw(
             member.analysis,
@@ -107,11 +107,11 @@ pub(super) fn export_raw(
     io: &(impl ExportWorkflowIo + ?Sized),
     displayed: &ResolvedResultView,
     format: RawFormat,
-    signals: ExportedSignals,
+    exported: Exported,
 ) -> Option<ResultExportJob> {
     let reads = state.results_reads();
     // A refused export never asks the reader for a destination it cannot fill.
-    let members = match raw_members(reads, displayed, signals) {
+    let members = match raw_members(reads, displayed, exported) {
         Ok(members) => members,
         Err(refusal) => {
             state.prompt_warning(refusal);
@@ -126,7 +126,7 @@ pub(super) fn export_raw(
             event_nodes(member.analysis)
                 .into_iter()
                 .filter(|node| {
-                    signals == ExportedSignals::All
+                    exported.signals == ExportedSignals::All
                         || plotted_event_lane(reads, displayed.dataset_id, member.analysis, node)
                 })
                 .map(str::to_owned)

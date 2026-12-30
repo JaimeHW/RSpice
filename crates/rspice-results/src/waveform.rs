@@ -18,6 +18,7 @@ pub(crate) mod gated_reads;
 mod reads;
 mod trace;
 mod values;
+mod within;
 #[cfg(feature = "test-support")]
 pub use reads::read_through;
 pub use reads::{
@@ -33,6 +34,7 @@ pub use values::{
     WaveformValues, WindowLead, column_work, envelope_points, is_pending_read,
     samples_read_on_this_thread, set_whole_read_budget, take_column_read_failures,
 };
+pub use within::RowsWithin;
 
 //=============================================================================
 // Sampled Waveform
