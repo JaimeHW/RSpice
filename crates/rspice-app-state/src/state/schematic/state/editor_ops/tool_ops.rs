@@ -69,6 +69,26 @@ mod tests {
         assert!(!schematic.canvas_settings_change_blocked());
     }
 
+    /// A PMOS picked up to be placed has its source at the top, whatever was
+    /// placed before it, and the next part starts unturned again.
+    #[test]
+    fn a_pmos_is_placed_with_its_source_at_the_top() {
+        let mut schematic = SchematicState::default();
+        let mut place = |kind| {
+            schematic.arm_tool(Tool::Place(kind));
+            let id = schematic.add_component(kind, Point::origin());
+            let components = &schematic.document().components;
+            let part = components.iter().find(|part| part.id == id);
+            part.expect("the part placed").terminal_positions()
+        };
+        let pmos = place(ComponentType::Pmos);
+        assert!(pmos.contains(&("S", Point::new(20, -40))), "{pmos:?}");
+        assert!(pmos.contains(&("D", Point::new(20, 40))), "{pmos:?}");
+        let nmos = place(ComponentType::Nmos);
+        assert!(nmos.contains(&("D", Point::new(20, -40))), "{nmos:?}");
+        assert!(nmos.contains(&("S", Point::new(20, 40))), "{nmos:?}");
+    }
+
     /// Arming the plain part of a kind retires a payload armed for that same
     /// kind.
     ///

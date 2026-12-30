@@ -5,6 +5,8 @@
 //! over an editable schematic canvas. Releasing elsewhere or pressing Escape
 //! is therefore a true cancellation with no state to roll back.
 
+use std::sync::Arc;
+
 use egui::{InputState, Key, Modifiers, Popup, Response};
 
 use super::interaction::connect_pins_inside_wires;
@@ -325,6 +327,26 @@ fn consume_placement_transform(input: &mut InputState) -> Option<PlacementTransf
         Some(PlacementTransform::ToggleHorizontalMirror)
     } else {
         None
+    }
+}
+
+/// Let a part just picked up off the shelf stand as a new one does. R and M
+/// turn it from there while it is carried.
+pub(super) fn start_shelf_drag(ctx: &egui::Context, state: &mut CanvasParts<'_>) {
+    let id = egui::Id::new("schematic.shelf-drag.carried");
+    let carried = egui::DragAndDrop::payload::<SchematicShelfDragPayload>(ctx);
+    let new = ctx.data_mut(|data| {
+        let known = data.get_temp_mut_or_default::<Option<Arc<SchematicShelfDragPayload>>>(id);
+        let same = match (&*known, &carried) {
+            (Some(known), Some(carried)) => Arc::ptr_eq(known, carried),
+            (known, carried) => known.is_none() && carried.is_none(),
+        };
+        known.clone_from(&carried);
+        !same
+    });
+    if let Some(payload) = carried.filter(|_| new) {
+        let editor = &mut state.model.schematic.session.editor;
+        editor.stand_as_new(payload.component_type());
     }
 }
 
@@ -957,6 +979,42 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Each part picked up off the shelf starts as a new one stands, a PMOS
+    /// with its source at the top, and keeps the turns it is given.
+    #[test]
+    fn a_part_dragged_off_the_shelf_starts_as_a_new_one_stands() {
+        let ctx = Context::default();
+        let mut state = DesignTestHost::default();
+        let mut stands = |payload: Option<ComponentType>, turn: bool| {
+            if let Some(kind) = payload {
+                let payload = SchematicShelfDragPayload::primitive(kind).expect("a part");
+                egui::DragAndDrop::set_payload(&ctx, payload);
+            }
+            start_shelf_drag(&ctx, &mut canvas_parts(&mut state));
+            if turn {
+                let turn = PlacementTransform::RotateClockwise;
+                apply_placement_transform(&mut state.model.schematic, turn);
+            }
+            let editor = &state.model.schematic.session.editor;
+            (editor.preview_rotation, editor.preview_mirror_h)
+        };
+
+        assert_eq!(
+            stands(Some(ComponentType::Pmos), false),
+            (Rotation::R180, true)
+        );
+        assert_eq!(stands(None, true), (Rotation::R270, true));
+        assert_eq!(
+            stands(None, false),
+            (Rotation::R270, true),
+            "the turn stays"
+        );
+        assert_eq!(
+            stands(Some(ComponentType::Nmos), false),
+            (Rotation::R0, false)
+        );
     }
 
     #[test]

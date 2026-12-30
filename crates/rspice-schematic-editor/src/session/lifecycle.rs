@@ -1,7 +1,7 @@
 //! Tool and draft lifecycle owned by the per-document editor session.
 
 use super::{EditorSession, tool::Tool};
-use rspice_design::schematic::component_type::ComponentType;
+use rspice_design::schematic::{component_edit::Orientation, component_type::ComponentType};
 
 impl EditorSession {
     /// An unfinished gesture has captured coordinates under the current grid/snap policy.
@@ -40,9 +40,19 @@ impl EditorSession {
         // Whatever is armed starts unturned, as a new symbol from KiCad's
         // chooser does: a turn pressed for one part is not banked for the
         // next tool.
-        self.preview_rotation = Default::default();
-        self.preview_mirror_h = false;
+        self.stand_as_new(match tool {
+            Tool::Place(kind) => Some(kind),
+            _ => None,
+        });
         self.tool = tool;
+    }
+
+    /// Stand what is put down next as a new part of `kind` stands, however
+    /// the one before it was turned.
+    pub fn stand_as_new(&mut self, kind: Option<ComponentType>) {
+        let stands = kind.map_or_else(Orientation::default, Orientation::of_a_new);
+        self.preview_rotation = stands.rotation;
+        self.preview_mirror_h = stands.mirror_h;
     }
 
     /// Retire both conductor drafts without changing document geometry.

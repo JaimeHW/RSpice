@@ -135,7 +135,7 @@ pub fn add_library_cell_component(
 }
 
 /// How a part stands: turned, after its own mirrors.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Orientation {
     pub rotation: Rotation,
     pub mirror_h: bool,
@@ -143,6 +143,21 @@ pub struct Orientation {
 }
 
 impl Orientation {
+    /// How a new part of `kind` stands on the pointer: as its symbol is
+    /// drawn, but a P-channel MOSFET upside down with its gate still to the
+    /// left, so that its source is at the top, by the supply it goes to.
+    #[must_use]
+    pub fn of_a_new(kind: ComponentType) -> Self {
+        match kind {
+            ComponentType::Pmos | ComponentType::PmosSoi | ComponentType::PVdmos => Self {
+                rotation: Rotation::R180,
+                mirror_h: true,
+                mirror_v: false,
+            },
+            _ => Self::default(),
+        }
+    }
+
     /// The same stand without the top-to-bottom mirror, as the part on the
     /// pointer keeps it: that mirror is a half turn with the other one.
     #[must_use]
@@ -913,6 +928,33 @@ pub fn legacy_terminal_points(component: &Component) -> Vec<Point> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A PMOS stood with its drain at the top, so its source was wired away
+    /// from the supply without a word.
+    #[test]
+    fn a_new_p_channel_mosfet_has_its_source_at_the_top() {
+        for kind in ComponentType::ALL {
+            let stands = Orientation::of_a_new(kind);
+            let part = Component::new(1, kind, Point::origin())
+                .with_rotation(stands.rotation)
+                .with_mirror_h(stands.mirror_h);
+            let pins = part.terminal_positions();
+            let pin = |name: &str| (pins.iter()).find(|(pin, _)| *pin == name).map(|pin| pin.1);
+            let p_channel = matches!(
+                kind,
+                ComponentType::Pmos | ComponentType::PmosSoi | ComponentType::PVdmos
+            );
+            if !p_channel {
+                assert_eq!(stands, Orientation::default(), "{kind:?}");
+                continue;
+            }
+            let (Some(drain), Some(gate), Some(source)) = (pin("D"), pin("G"), pin("S")) else {
+                panic!("{kind:?} has a drain, a gate and a source: {pins:?}");
+            };
+            assert_eq!((source, drain), (Point::new(20, -40), Point::new(20, 40)));
+            assert_eq!(gate, Point::new(-20, 0), "the gate stays to the left");
+        }
+    }
 
     /// Every pin of a part lands where the turn or flip takes that same pin,
     /// whatever orientation the part had, so a wire on a pin stays on it and

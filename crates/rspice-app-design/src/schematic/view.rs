@@ -566,6 +566,7 @@ pub fn render_schematic_view(
         available,
         ui.ctx().pixels_per_point(),
     );
+    shelf_drag::start_shelf_drag(ui.ctx(), &mut canvas.parts());
     let shelf_drag = response.dnd_hover_payload::<SchematicShelfDragPayload>();
     // A finger's lift reports the pointer gone in the pass that releases
     // it, so a part carried by touch drops where the finger last was.
