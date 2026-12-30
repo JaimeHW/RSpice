@@ -54,23 +54,28 @@ impl<S: ProjectionSources, F: HierarchySourceFiles> ProjectHierarchy<'_, S, F> {
         Ok(self.with_authority(root.clone(), configuration))
     }
 
-    /// The instance and pattern bindings of `configuration` that name the
-    /// view `view` and no cell to run, where an instance they bind places
-    /// `library`/`cell`: each path as it is written, and whether every
-    /// instance it binds places that cell. The hierarchy is resolved only
-    /// where such a binding names the view.
-    pub fn instance_bindings_of_view(
+    /// The instance and pattern bindings of `configuration` where an instance
+    /// they bind places a cell of `library`, or its `cell`: each path as it is
+    /// written, and whether every instance it binds places one. Given a
+    /// `view`, only those that search the placed cell for it, naming no cell
+    /// to run instead. The hierarchy is resolved only where there is such a
+    /// binding.
+    pub fn instance_bindings_in_scope(
         &self,
         configuration: &ConfigurationSet,
-        (library, cell, view): (&str, &str, &str),
+        library: &str,
+        cell: Option<&str>,
+        view: Option<&str>,
     ) -> Result<Vec<(String, bool)>, String> {
         let bindings = configuration
             .definition()
             .overrides
             .iter()
             .filter(|binding| {
-                binding.target.is_none()
-                    && names_view(&binding.executable_views, &binding.stop_view, view)
+                view.is_none_or(|view| {
+                    binding.target.is_none()
+                        && names_view(&binding.executable_views, &binding.stop_view, view)
+                })
             })
             .collect::<Vec<_>>();
         if bindings.is_empty() {
@@ -86,7 +91,7 @@ impl<S: ProjectionSources, F: HierarchySourceFiles> ProjectHierarchy<'_, S, F> {
             for row in &resolution.bindings {
                 let placed = row.placed.as_ref().unwrap_or(&row.reference);
                 let same = placed.library.eq_ignore_ascii_case(library)
-                    && placed.cell.eq_ignore_ascii_case(cell);
+                    && cell.is_none_or(|cell| placed.cell.eq_ignore_ascii_case(cell));
                 let known = if same { &mut this } else { &mut other };
                 *known = *known || row.occurrences.iter().any(|path| pattern.matches(&path));
             }

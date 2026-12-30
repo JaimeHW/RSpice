@@ -122,15 +122,18 @@ impl ProjectWorkspace {
             .resolve_for_reference(root, None)
     }
 
-    /// The instance and pattern bindings of each configuration that search
-    /// the views of the cell `of` for the one it names, with whether each
-    /// searches that cell alone. The live editor buffer is projected over its
-    /// persisted copy.
-    pub fn instance_bindings_of_view<'a>(
+    /// The instance and pattern bindings of each configuration that bind an
+    /// instance of a cell of `library`, or of its `cell`, and given a `view`
+    /// only those that search the cell for it, with whether each binds
+    /// nothing else. The live editor buffer is projected over its persisted
+    /// copy.
+    pub fn instance_bindings_in_scope<'a>(
         &'a self,
         libraries: &'a LibraryManager,
         active_schematic: &'a SchematicState,
-        of: &CellViewRef,
+        library: &str,
+        cell: Option<&str>,
+        view: Option<&str>,
     ) -> Result<Vec<(crate::state::ConfigurationSetId, String, bool)>, String> {
         let hierarchy = self.project_hierarchy(
             libraries,
@@ -140,7 +143,7 @@ impl ProjectWorkspace {
         for configuration in self.content.configuration_sets.configurations() {
             found.extend(
                 hierarchy
-                    .instance_bindings_of_view(configuration, (&of.library, &of.cell, &of.view))?
+                    .instance_bindings_in_scope(configuration, library, cell, view)?
                     .into_iter()
                     .map(|(path, alone)| (configuration.id(), path, alone)),
             );

@@ -433,9 +433,10 @@ impl Model {
     }
 
     /// The names of the configurations with a binding that names `library`,
-    /// its `cell`, or that cell's `view`, in the order the project lists
-    /// them: what a deletion leaves naming something that is gone. It may
-    /// resolve the design, so it is asked once, as a review opens.
+    /// its `cell`, or that cell's `view`, or that binds an instance placing
+    /// one, in the order the project lists them: what a deletion leaves
+    /// naming something that is gone. It may resolve the design, so it is
+    /// asked once, as a review opens.
     pub fn configurations_binding(
         &self,
         library: &str,
@@ -447,15 +448,16 @@ impl Model {
             .bindings_in_scope(library, cell, view)
             .map(rspice_design::configuration_set::ConfigurationSet::id)
             .collect::<std::collections::HashSet<_>>();
-        if let (Some(cell), Some(view)) = (cell, view) {
-            let of = CellViewRef::new(library, cell, view);
-            match self.workspace.instance_bindings_of_view(
-                &self.library_manager,
-                &self.schematic,
-                &of,
-            ) {
-                Ok(found) => bound.extend(found.into_iter().map(|(id, ..)| id)),
-                Err(error) => log::warn!("the bindings of {of:?} were not read: {error}"),
+        match self.workspace.instance_bindings_in_scope(
+            &self.library_manager,
+            &self.schematic,
+            library,
+            cell,
+            view,
+        ) {
+            Ok(found) => bound.extend(found.into_iter().map(|(id, ..)| id)),
+            Err(error) => {
+                log::warn!("the instance bindings to {library} {cell:?} were not read: {error}");
             }
         }
         catalog
@@ -478,10 +480,12 @@ impl Model {
         let catalog = &self.workspace.content.configuration_sets;
         let shared = self
             .workspace
-            .instance_bindings_of_view(
+            .instance_bindings_in_scope(
                 &self.library_manager,
                 &self.schematic,
-                &CellViewRef::new(library, cell, view),
+                library,
+                Some(cell),
+                Some(view),
             )
             .unwrap_or_default();
         let listed = catalog
@@ -543,10 +547,12 @@ impl Model {
                 "View '{new_name}' conflicts with an existing view in cell '{library}/{cell}' whose name differs only in case or normalization"
             ));
         }
-        let instance_bindings = self.workspace.instance_bindings_of_view(
+        let instance_bindings = self.workspace.instance_bindings_in_scope(
             &self.library_manager,
             &self.schematic,
-            &CellViewRef::new(library, cell, view),
+            library,
+            Some(cell),
+            Some(view),
         )?;
         let mut candidate_configurations = self.workspace.content.configuration_sets.clone();
         let renamed_configuration_roots = candidate_configurations

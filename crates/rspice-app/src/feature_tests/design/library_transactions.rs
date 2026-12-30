@@ -758,24 +758,7 @@ fn rename_view_moves_the_buffer_source_and_view_exact_bindings() {
 #[test]
 fn renaming_a_view_is_followed_by_the_configurations_that_run_it() {
     let mut state = state_with_populated_user_library();
-    let instance = state.model.schematic.document().components[0].name.clone();
-    let mut catalog = (*state.model.workspace.content.configuration_sets).clone();
-    let configuration = &catalog.configurations()[0];
-    let (id, revision) = (configuration.id(), configuration.revision());
-    let mut definition = configuration.definition().clone();
-    let name = definition.name.clone();
-    definition
-        .overrides
-        .push(rspice_app_state::state::ConfigurationSetOverride {
-            instance_path: format!("/{instance}"),
-            executable_views: vec!["behavior".to_owned()],
-            stop_view: None,
-            eligible_platforms: vec![rspice_app_state::state::ConfigurationPlatform::Desktop],
-            target: None,
-        });
-    catalog.update(id, revision, definition).unwrap();
-    let content = &mut state.model.workspace.content;
-    content.replace_configuration_sets(catalog).unwrap();
+    let (id, name) = bind_the_placed_amp(&mut state, "behavior");
 
     let model = &state.model;
     assert_eq!(
@@ -803,4 +786,45 @@ fn renaming_a_view_is_followed_by_the_configurations_that_run_it() {
     let sets = &state.model.workspace.content.configuration_sets;
     let bound = &sets.find(id).unwrap().definition().overrides[0];
     assert_eq!(bound.executable_views, ["model"]);
+}
+
+/// A deletion counts the configuration that binds an instance of the cell by
+/// its path, as it does one that binds the cell by name.
+#[test]
+fn deleting_a_cell_counts_a_configuration_that_binds_an_instance_of_it() {
+    let mut state = state_with_populated_user_library();
+    let (_, name) = bind_the_placed_amp(&mut state, "behavior");
+    let bound = |cell, view| state.model.configurations_binding("user", cell, view);
+
+    assert_eq!(bound(Some("amp"), None), [name.clone()]);
+    assert_eq!(bound(None, None), [name]);
+    assert!(bound(Some("top"), None).is_empty());
+    assert!(bound(Some("amp"), Some("symbol")).is_empty());
+}
+
+/// Bind the placed instance of `amp` to its `view` in the first
+/// configuration: its id and its name.
+fn bind_the_placed_amp(
+    state: &mut AppState,
+    view: &str,
+) -> (rspice_app_state::state::ConfigurationSetId, String) {
+    let instance = state.model.schematic.document().components[0].name.clone();
+    let mut catalog = (*state.model.workspace.content.configuration_sets).clone();
+    let configuration = &catalog.configurations()[0];
+    let (id, revision) = (configuration.id(), configuration.revision());
+    let mut definition = configuration.definition().clone();
+    let name = definition.name.clone();
+    definition
+        .overrides
+        .push(rspice_app_state::state::ConfigurationSetOverride {
+            instance_path: format!("/{instance}"),
+            executable_views: vec![view.to_owned()],
+            stop_view: None,
+            eligible_platforms: vec![rspice_app_state::state::ConfigurationPlatform::Desktop],
+            target: None,
+        });
+    catalog.update(id, revision, definition).unwrap();
+    let content = &mut state.model.workspace.content;
+    content.replace_configuration_sets(catalog).unwrap();
+    (id, name)
 }
