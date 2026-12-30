@@ -290,6 +290,26 @@ impl SymbolHistory {
             .collect()
     }
 
+    /// The cellview whose step carrying `sequence` lies under a newer one
+    /// that way, and the name of that newer one, empty where its edit gave
+    /// none: the one to take first.
+    pub fn step_over(&self, sequence: UndoSequence, undo: bool) -> Option<(&str, &str)> {
+        let stacks = if undo {
+            &self.undo_stacks
+        } else {
+            &self.redo_stacks
+        };
+        stacks.iter().find_map(|(key, stack)| {
+            let mut newest_first = stack.iter().rev();
+            let next = newest_first.next()?;
+            (next.sequence > sequence
+                && newest_first
+                    .take_while(|record| record.sequence >= sequence)
+                    .any(|record| record.sequence == sequence))
+            .then_some((key.as_str(), next.snapshot.step.as_str()))
+        })
+    }
+
     /// Where the newest step of `key` stands in the undo order, when that
     /// step leads back to `document`: the step an edit recorded before it
     /// changed the symbol from `document`.

@@ -50,6 +50,14 @@ pub const UNSTAMPED_UNDO_SEQUENCE: UndoSequence = 0;
 
 static NEXT_UNDO_SEQUENCE: AtomicU64 = AtomicU64::new(UNSTAMPED_UNDO_SEQUENCE + 1);
 
+/// The step of a sheet whose placed instances take the pins of their cell as
+/// it now stands: its part of the edit that changed the cell.
+pub const INSTANCES_UPDATED: &str = "update instances to the cell's pins";
+
+/// The step of a sheet whose wires went with the pins of a symbol it places:
+/// its part of the edit that moved them.
+pub const WIRES_CARRIED: &str = "move wires with symbol pins";
+
 thread_local! {
     /// The sequence every boundary draws while [`one_undo_step`] runs.
     static ONE_STEP: std::cell::Cell<Option<UndoSequence>> = const { std::cell::Cell::new(None) };
@@ -738,6 +746,39 @@ impl SchematicHistory {
     /// Where the next redo step sits in the global order.
     pub fn redo_sequence(&self) -> Option<UndoSequence> {
         self.redo_stack.last().map(|entry| entry.sequence)
+    }
+
+    /// The step that lies over the one carrying `sequence` here, by its
+    /// description: the one to take first that way. `None` where that step
+    /// is next itself, or is not held here.
+    pub fn step_over(&self, sequence: UndoSequence, undo: bool) -> Option<&str> {
+        fn over<'a>(
+            mut newest_first: impl Iterator<Item = &'a UndoEntry>,
+            sequence: UndoSequence,
+        ) -> Option<&'a str> {
+            let next = newest_first.next()?;
+            (next.sequence > sequence
+                && newest_first
+                    .take_while(|entry| entry.sequence >= sequence)
+                    .any(|entry| entry.sequence == sequence))
+            .then_some(next.description.as_str())
+        }
+        if undo {
+            over(self.undo_stack.iter().rev(), sequence)
+        } else {
+            over(self.redo_stack.iter().rev(), sequence)
+        }
+    }
+
+    /// Whether the next step that way is this drawing's part of an edit made
+    /// elsewhere, to a cell it places.
+    pub fn next_step_follows_a_cell(&self, undo: bool) -> bool {
+        let next = if undo {
+            self.undo_description()
+        } else {
+            self.redo_description()
+        };
+        next.is_some_and(|step| [INSTANCES_UPDATED, WIRES_CARRIED].contains(&step))
     }
 
     /// The drawing the next undo puts back in place of `current`, with where

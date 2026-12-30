@@ -538,27 +538,31 @@ pub fn publish_symbol_with_model_file(
         state.model_library_manager.add_library(file.clone());
         state.netlist_artifacts.current_generation_input_digest = None;
     }
-    // Every placed instance draws the cell as it now stands: kept pins keep
-    // their wires, a new pin is unconnected, a pin that went leaves its wire.
-    if let Some((symbol, redrawn)) = drawn_symbol(after.as_ref(), library_name, cell_name) {
-        let drawn = drawn_symbol(before.as_ref(), library_name, cell_name);
-        state.carry_placed_instances(
-            &symbol,
-            drawn.as_ref().map(|(_, drawn)| drawn),
-            Some(&redrawn),
-            &BTreeMap::new(),
-            super::model::SheetSteps::Own,
-        );
-    }
-    state.workspace.content.project_metadata_dirty = true;
-    state.design_execution_epoch = state.design_execution_epoch.wrapping_add(1);
-    state.record_symbol_definition_transaction(SymbolDefinitionHistoryEntry {
-        description: description.into(),
-        library: library_name.to_owned(),
-        cell: cell_name.to_owned(),
-        before,
-        after,
-        model_file,
+    // The cell and the sheets that place it are one step of Undo.
+    crate::state::one_undo_step(|| {
+        // Every placed instance draws the cell as it now stands: kept pins
+        // keep their wires, a new pin is unconnected, a pin that went leaves
+        // its wire.
+        if let Some((symbol, redrawn)) = drawn_symbol(after.as_ref(), library_name, cell_name) {
+            let drawn = drawn_symbol(before.as_ref(), library_name, cell_name);
+            state.carry_placed_instances(
+                &symbol,
+                drawn.as_ref().map(|(_, drawn)| drawn),
+                Some(&redrawn),
+                &BTreeMap::new(),
+                super::model::SheetSteps::Own,
+            );
+        }
+        state.workspace.content.project_metadata_dirty = true;
+        state.design_execution_epoch = state.design_execution_epoch.wrapping_add(1);
+        state.record_symbol_definition_transaction(SymbolDefinitionHistoryEntry {
+            description: description.into(),
+            library: library_name.to_owned(),
+            cell: cell_name.to_owned(),
+            before,
+            after,
+            model_file,
+        });
     });
     Ok(committed_revision)
 }
@@ -885,6 +889,44 @@ impl Model {
     pub fn live_project_redo_sequence(&self) -> Option<UndoSequence> {
         self.project_redo_sequence()
             .filter(|_| !self.project_redo_is_replaced())
+    }
+
+    /// Whether the next step that way of an open drawing other than the one
+    /// in front carries `sequence`.
+    pub fn another_sheet_steps_with(&self, sequence: UndoSequence, undo: bool) -> bool {
+        self.other_sheets().any(|(_, history)| {
+            let next = if undo {
+                history.undo_sequence()
+            } else {
+                history.redo_sequence()
+            };
+            next == Some(sequence)
+        })
+    }
+
+    /// An open drawing, other than the one in front, whose step carrying
+    /// `sequence` lies under a newer one that way, and that newer one's
+    /// description: the one to take first.
+    pub fn another_sheets_step_over(
+        &self,
+        sequence: UndoSequence,
+        undo: bool,
+    ) -> Option<(&str, &str)> {
+        self.other_sheets()
+            .find_map(|(key, history)| Some((key, history.step_over(sequence, undo)?)))
+    }
+
+    /// The history of each open drawing but the one in front, by its key.
+    fn other_sheets(
+        &self,
+    ) -> impl Iterator<Item = (&str, &rspice_design::schematic::history::SchematicHistory)> {
+        let active = self.workspace.content.active_schematic_reference().key();
+        self.workspace
+            .content
+            .schematic_buffers
+            .iter()
+            .filter(move |(key, _)| **key != active)
+            .map(|(key, drawing)| (key.as_str(), drawing.history()))
     }
 
     /// Take, in every open drawing but the one in front, the next step that

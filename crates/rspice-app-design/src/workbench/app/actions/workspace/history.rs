@@ -422,11 +422,19 @@ fn take_step<H>(
         take_setup_history_step(&mut parts, direction);
         return;
     }
-    let project_first = project_step_is_newer(
-        project_sequence(parts.model, direction),
-        document_sequence(parts.model, parts.design.restore.symbol, direction),
-    );
+    let document = document_sequence(parts.model, parts.design.restore.symbol, direction);
+    let project_first = project_step_is_newer(project_sequence(parts.model, direction), document);
     if project_first && take_project_history_step(&mut parts, direction) {
+        return;
+    }
+    // An edit of the symbol in front carries the sheets with it as it goes.
+    if parts.model.workspace.content.active_view_type() != Some(ViewType::Symbol)
+        && let Some(refusal) = document.and_then(|sequence| {
+            let symbol = &*parts.design.restore.symbol;
+            half_a_step(parts.model, symbol, sequence, direction, false)
+        })
+    {
+        parts.wb.prompt_warning(refusal);
         return;
     }
     if !take_document_history_step(&mut parts, direction) && !project_first {
@@ -460,7 +468,11 @@ pub fn stimulus_step_available(
     direction: HistoryDirection,
 ) -> bool {
     let undo = direction == HistoryDirection::Undo;
+    // A paste that brought stimuli is taken where it was pasted.
+    let pasted_elsewhere = project_sequence(model, direction)
+        .is_some_and(|sequence| model.another_sheet_steps_with(sequence, undo));
     model.next_project_step_is_stimulus_library(undo)
+        && !pasted_elsewhere
         && project_step_comes_first(model, symbol, direction)
         && if undo {
             model.can_undo_project_design()
@@ -520,16 +532,27 @@ fn take_joined_steps(parts: &mut HistoryStepParts<'_>, direction: HistoryDirecti
     let Some(gesture) = drawing(parts.model) else {
         return false;
     };
-    let with_setup = setup(parts.model) == Some(gesture);
+    // Only Design weighs the setup's steps against the drawing's.
+    let in_design = parts.wb.workspace == Workspace::Design;
+    let with_setup = in_design && setup(parts.model) == Some(gesture);
     let with_project = project(parts.model) == Some(gesture);
     // A newer setup step is the one to take, on its own.
-    let setup_is_newer = setup(parts.model) > Some(gesture);
+    let setup_is_newer = in_design && setup(parts.model) > Some(gesture);
     if !(with_setup || with_project)
         || setup_is_newer
-        || parts.wb.workspace != Workspace::Design
         || parts.model.workspace.content.active_view_type() == Some(ViewType::Symbol)
     {
         return false;
+    }
+    if let Some(refusal) = half_a_step(
+        parts.model,
+        parts.design.restore.symbol,
+        gesture,
+        direction,
+        with_project,
+    ) {
+        parts.wb.prompt_warning(refusal);
+        return true;
     }
     crate::state::one_undo_step(|| {
         while setup(parts.model) == Some(gesture) && take_setup_history_step(parts, direction) {}
@@ -604,12 +627,52 @@ fn take_setup_history_step(parts: &mut HistoryStepParts<'_>, direction: HistoryD
     }
 }
 
-/// Take the project history's step `direction`; false when it holds none
-/// to take.
+/// Take the project history's step `direction`, with what the same edit did
+/// on the drawings not in front; false when it holds none to take.
 fn take_project_history_step(
     parts: &mut HistoryStepParts<'_>,
     direction: HistoryDirection,
 ) -> bool {
+    let Some(sequence) = project_sequence(parts.model, direction) else {
+        return false;
+    };
+    if let Some(refusal) = half_a_step(
+        parts.model,
+        parts.design.restore.symbol,
+        sequence,
+        direction,
+        true,
+    ) {
+        parts.wb.prompt_warning(refusal);
+        return true;
+    }
+    let undo = direction == HistoryDirection::Undo;
+    if !parts.model.another_sheet_steps_with(sequence, undo) {
+        step_the_project(parts, direction);
+        return true;
+    }
+    // The drawings go back before the cell they place and come again after
+    // it. Whether the project's part can be taken is asked first, so nothing
+    // is left half taken.
+    if undo && !matches!(parts.model.stage_project_undo(), Ok(Some(_))) {
+        step_the_project(parts, direction);
+        return true;
+    }
+    crate::state::one_undo_step(|| {
+        if undo {
+            parts.model.take_joined_sheet_steps(sequence, true);
+            step_the_project(parts, direction);
+        } else if step_the_project(parts, direction) {
+            parts.model.take_joined_sheet_steps(sequence, false);
+        }
+    });
+    parts.model.sheets_in_step.clear();
+    true
+}
+
+/// Take the project history's step `direction` alone, or say why it cannot
+/// be taken. Whether it was.
+fn step_the_project(parts: &mut HistoryStepParts<'_>, direction: HistoryDirection) -> bool {
     let stepped = match direction {
         HistoryDirection::Undo => undo_project_design(
             parts.design.restore.reborrow(),
@@ -627,18 +690,64 @@ fn take_project_history_step(
         ),
     };
     match stepped {
-        Ok(Some(_)) => rspice_app_runs::workbench::preflight::invalidate(
-            &mut parts.runs.preflight,
-            parts.run_controller,
-        ),
-        Ok(None) if project_sequence(parts.model, direction).is_some() => {
-            parts.wb.prompt(document_changed_sentence(direction));
+        Ok(Some(_)) => {
+            rspice_app_runs::workbench::preflight::invalidate(
+                &mut parts.runs.preflight,
+                parts.run_controller,
+            );
+            return true;
         }
-        Ok(None) => return false,
+        Ok(None) => parts
+            .wb
+            .prompt_warning(document_changed_sentence(direction)),
         // Restoring failed, which only taking the step finds.
         Err(error) => parts.model.report_failure(direction.not_taken(), error),
     }
-    true
+    false
+}
+
+/// Why the step carrying `sequence` cannot be taken whole `direction`: a
+/// symbol or a drawing it also changed holds a newer step over its part,
+/// which is the one to take first. `with_project` says the project holds a
+/// part of it. A drawing whose own ports the step changed is followed by the
+/// sheets that place its cell whatever they hold, so only a symbol holds
+/// that one back.
+fn half_a_step(
+    model: &Model,
+    symbol: &SymbolUiState,
+    sequence: UndoSequence,
+    direction: HistoryDirection,
+    with_project: bool,
+) -> Option<String> {
+    let undo = direction == HistoryDirection::Undo;
+    let follows = with_project || model.schematic.history().next_step_follows_a_cell(undo);
+    let (key, step, drawn_as) = symbol
+        .history
+        .step_over(sequence, undo)
+        .map(|(key, step)| (key, step, "symbol"))
+        .or_else(|| {
+            let (key, step) = follows
+                .then(|| model.another_sheets_step_over(sequence, undo))
+                .flatten()?;
+            Some((key, step, "drawing"))
+        })?;
+    let cell = CellViewRef::from_key(key).map_or_else(|| key.to_owned(), |view| view.cell);
+    let first = match (step.is_empty(), undo) {
+        (true, true) => "undo its last edit".to_owned(),
+        (true, false) => "redo its next edit".to_owned(),
+        (false, true) => format!("undo \u{201c}{step}\u{201d}"),
+        (false, false) => format!("redo \u{201c}{step}\u{201d}"),
+    };
+    Some(match direction {
+        HistoryDirection::Undo => format!(
+            "This step also changed the {drawn_as} of {cell}, which was edited since. Open that \
+             {drawn_as} and {first} first."
+        ),
+        HistoryDirection::Redo => format!(
+            "This step also changes the {drawn_as} of {cell}, where a later step was undone too. \
+             Open that {drawn_as} and {first} first."
+        ),
+    })
 }
 
 /// Why Undo or Redo `direction` refuses where the step it would take is

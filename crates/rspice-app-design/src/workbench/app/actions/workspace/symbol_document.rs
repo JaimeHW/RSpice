@@ -847,7 +847,6 @@ fn wire_ends_left_by_removed_pins(
 /// Close the held edit: each parent it changed gets one undo record
 /// spanning the whole edit.
 pub fn finish_symbol_parent_edit(symbol: &mut SymbolUiState, model: &mut Model) {
-    const DESCRIPTION: &str = "move wires with symbol pins";
     let Some((symbol_key, edit)) = symbol.history.take_parent_edit() else {
         return;
     };
@@ -891,7 +890,7 @@ pub fn finish_symbol_parent_edit(symbol: &mut SymbolUiState, model: &mut Model) 
                 unfollowed.push(UnfollowedParts::of(key, schematic.document(), &wiring));
             }
         }
-        schematic.commit_undo_from(before, DESCRIPTION);
+        schematic.commit_undo_from(before, rspice_design::schematic::history::WIRES_CARRIED);
     };
     let commit = || {
         for (key, sheets, symbols, parent) in parents {

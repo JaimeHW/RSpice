@@ -503,7 +503,7 @@ impl Model {
         renames: &BTreeMap<String, String>,
         steps: SheetSteps,
     ) {
-        const STEP: &str = "update instances to the cell's pins";
+        use rspice_design::schematic::history::INSTANCES_UPDATED;
         let renamed: BTreeMap<String, String> = renames
             .iter()
             .map(|(from, to)| (from.to_ascii_lowercase(), to.clone()))
@@ -555,10 +555,10 @@ impl Model {
             if followed.is_some() || relabelled || rebound {
                 match steps {
                     SheetSteps::Joined(edit) => join_undo_step(edit, || {
-                        schematic.commit_undo_from(held.stood, STEP);
+                        schematic.commit_undo_from(held.stood, INSTANCES_UPDATED);
                     }),
                     SheetSteps::Own => {
-                        schematic.commit_undo_from(held.stood, STEP);
+                        schematic.commit_undo_from(held.stood, INSTANCES_UPDATED);
                     }
                     SheetSteps::Project => {}
                 }
