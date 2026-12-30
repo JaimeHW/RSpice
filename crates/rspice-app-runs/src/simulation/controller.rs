@@ -22,7 +22,7 @@ use crate::simulation::RunHost;
 #[cfg(test)]
 use crate::simulation::config::NoiseSweepType;
 use crate::simulation::execution::TouchstoneExportPolicy;
-use crate::simulation::manual_run::{DeckRun, PendingDeckRun};
+use crate::simulation::manual_run::{DeckRun, PendingDeckRun, RunInclude};
 use crate::simulation::multi_run::AnalysisSpec;
 #[cfg(test)]
 use crate::simulation::multi_run::FrequencySweep;
@@ -1089,10 +1089,23 @@ impl SimulationController {
             let text = manual_text.unwrap_or_else(|| {
                 crate::state::RevisedText::from(dispatch.manual_source().unwrap_or_default())
             });
+            let mut includes = Vec::<RunInclude>::new();
+            for read in dispatch.sealed_source_dependencies() {
+                if !includes
+                    .iter()
+                    .any(|held| held.path == read.resolved_path())
+                {
+                    includes.push(RunInclude {
+                        path: read.resolved_path().to_path_buf(),
+                        text: read.shared_source(),
+                    });
+                }
+            }
             state.runs_mut().manual_run.pending = Some(PendingDeckRun {
                 deck,
                 run: run_id,
                 text,
+                includes: includes.into(),
             });
         }
 
@@ -2566,7 +2579,12 @@ impl SimulationController {
         run_success: bool,
         completed_run_id: Option<u64>,
     ) {
-        let Some(PendingDeckRun { deck, run, text }) = state
+        let Some(PendingDeckRun {
+            deck,
+            run,
+            text,
+            includes,
+        }) = state
             .runs_mut()
             .manual_run
             .pending
@@ -2579,7 +2597,7 @@ impl SimulationController {
         }
         // The deck and the run it belongs to are sealed together; nothing
         // downstream may pair a text with a run it did not execute.
-        let mut last = DeckRun::new(run, text);
+        let mut last = DeckRun::new(run, text).with_includes(includes);
         // The marks of a deck that is not at hand are worked out as it comes
         // to the front.
         if let Some(current) = state.manual_deck().filter(|current| current.id == deck) {

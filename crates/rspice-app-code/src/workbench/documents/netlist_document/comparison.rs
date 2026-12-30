@@ -90,11 +90,8 @@ pub fn compare(
             .project_sources
             .note_disk_text(path, Some(crate::state::source_text_digest(&before)));
     }
-    let diff = similar::TextDiff::from_lines(before.as_str(), after.as_str())
-        .unified_diff()
-        .context_radius(3)
-        .header(&before_label, &after_label)
-        .to_string();
+    let diff = unified_diff(&before, &after, &before_label, &after_label);
+    let files = included_files(netlist, runs, &left, &right, messages);
     netlist.generated_diff_source = if diff.is_empty() {
         format!(
             "--- {before_label}\n+++ {after_label}\n {}\n",
@@ -103,6 +100,7 @@ pub fn compare(
     } else {
         diff
     };
+    netlist.generated_diff_source.push_str(&files);
     // Closing the view goes back to the tab it was opened from; a view
     // opened over a run's input goes back to the tab that input was opened
     // over, as the input is no one's working text.
@@ -124,6 +122,82 @@ pub fn compare(
     netlist.close_completion();
     model.invalidate_source_evidence();
     Ok(())
+}
+
+/// The line diff from `before` to `after`, under the names of the two.
+/// Nothing when they are the same.
+fn unified_diff(before: &str, after: &str, before_label: &str, after_label: &str) -> String {
+    similar::TextDiff::from_lines(before, after)
+        .unified_diff()
+        .context_radius(3)
+        .header(before_label, after_label)
+        .to_string()
+}
+
+/// The files a deck includes, after its own text in a comparison of the
+/// deck with its last run's input: each by its name, as the run read it
+/// against what it is now, or that nothing in it changed. Nothing for any
+/// other comparison.
+fn included_files(
+    netlist: &NetlistDocumentState,
+    runs: &RunsState,
+    left: &CompareSide,
+    right: &CompareSide,
+    messages: MessageCatalog,
+) -> String {
+    let (run, deck, run_first) = match (left, right) {
+        (CompareSide::RunInput(run), CompareSide::Deck(deck)) => (*run, *deck, true),
+        (CompareSide::Deck(deck), CompareSide::RunInput(run)) => (*run, *deck, false),
+        _ => return String::new(),
+    };
+    let Some(last) = runs.manual_run.of_run(run) else {
+        return String::new();
+    };
+    let mut told = String::new();
+    for read in last.includes.iter() {
+        let name = read.path.file_name().map_or_else(
+            || read.path.display().to_string(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+        let now = super::includes_now(netlist, deck)
+            .find(|(path, _)| super::super::deck_files::same_file_path(path, &read.path))
+            .map(|(_, text)| text);
+        let words = match now {
+            None => MessageId::NetlistComparisonFileNotRead,
+            Some(now) => {
+                let as_run = messages.format(
+                    MessageId::NetlistComparisonFileInRun,
+                    &[("name", &name), ("id", &run.to_string())],
+                );
+                // Line breaks are no part of what a file says.
+                let (ran, now) = (one_line_break(&read.text), one_line_break(now));
+                let diff = if run_first {
+                    unified_diff(&ran, &now, &as_run, &name)
+                } else {
+                    unified_diff(&now, &ran, &name, &as_run)
+                };
+                if !diff.is_empty() {
+                    told.push_str(&diff);
+                    continue;
+                }
+                MessageId::NetlistComparisonFileUnchanged
+            }
+        };
+        told.push_str(&format!(
+            " {}\n",
+            messages.format(words, &[("name", &name)])
+        ));
+    }
+    told
+}
+
+/// `text` with every line ended by one line feed.
+fn one_line_break(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.contains("\r\n") {
+        text.replace("\r\n", "\n").into()
+    } else {
+        text.into()
+    }
 }
 
 /// The text of one side of a comparison and the words its header names it

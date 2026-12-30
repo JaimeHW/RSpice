@@ -1,10 +1,47 @@
 //! Diffing a deck against its baseline.
 //!
 //! Reports which lines changed since the deck the last run executed, for the
-//! change gutter in the netlist editor. The diff is the run controller's, so
-//! the gutter after an edit and the gutter after a run mark the same lines.
+//! change gutter in the netlist editor, and which of the files that run
+//! included. The diff is the run controller's, so the gutter after an edit
+//! and the gutter after a run mark the same lines.
 
 use std::collections::HashSet;
+use std::path::PathBuf;
+
+use crate::state::RevisedText;
+use crate::workbench::documents::deck_files::same_file_path;
+use rspice_app_runs::simulation::manual_run::RunInclude;
+
+/// What of a deck changed since its last run.
+#[derive(Debug, Default)]
+pub(super) struct ChangedSinceRun {
+    /// Its own lines, from zero.
+    pub(super) lines: HashSet<usize>,
+    /// The files it includes, in the order the run read them.
+    pub(super) files: Vec<PathBuf>,
+}
+
+/// The files of `ran` that read otherwise among `current`, the files the
+/// deck reads now. A file only one of the two holds is not one that changed:
+/// the line that reads it did, or nothing has read it yet. A file's line
+/// breaks do not count, as no reading of it sees them.
+pub(super) fn changed_includes(
+    ran: &[RunInclude],
+    current: &[(PathBuf, RevisedText)],
+) -> Vec<PathBuf> {
+    ran.iter()
+        .filter(|read| {
+            current
+                .iter()
+                .find(|(path, _)| same_file_path(path, &read.path))
+                .is_some_and(|(_, now)| {
+                    let now: &str = now;
+                    *now != *read.text && !now.lines().eq(read.text.lines())
+                })
+        })
+        .map(|read| read.path.clone())
+        .collect()
+}
 
 pub(super) fn changed_lines_against_baseline(current: &str, baseline: &str) -> HashSet<usize> {
     crate::simulation::controller::SimulationController::changed_lines_against_baseline(
@@ -23,6 +60,34 @@ mod tests {
         assert!(changed.contains(&1));
         assert!(changed.contains(&3));
         assert_eq!(changed.len(), 2);
+    }
+
+    /// An included file that reads otherwise than the run read it is named;
+    /// one that differs in its line breaks alone, or that the deck does not
+    /// read now, is not.
+    #[test]
+    fn an_included_file_that_reads_otherwise_has_changed() {
+        let read = |path: &str, text: &str| RunInclude {
+            path: path.into(),
+            text: text.into(),
+        };
+        let now = |path: &str, text: &str| (PathBuf::from(path), RevisedText::from(text));
+        let ran = [
+            read("/k/load.inc", "R1 a 0 1k\n"),
+            read("/k/models.lib", ".model d d\n"),
+            read("/k/gone.inc", "R2 a 0 1k\n"),
+            read("/k/same.inc", "R3 a 0 1k\n"),
+        ];
+        let current = [
+            now("/k/same.inc", "R3 a 0 1k\n"),
+            now("/k/models.lib", ".model d d\r\n"),
+            now("/k/load.inc", "R1 a 0 2k\n"),
+            now("/k/new.inc", "R4 a 0 1k\n"),
+        ];
+        assert_eq!(
+            changed_includes(&ran, &current),
+            [PathBuf::from("/k/load.inc")]
+        );
     }
 
     /// The marks of a line diff over the lines between the whole lines,

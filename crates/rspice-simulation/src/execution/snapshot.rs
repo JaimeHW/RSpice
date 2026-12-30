@@ -747,6 +747,8 @@ pub struct AuthorizedRunDispatch {
     executable_netlist: Arc<str>,
     advisories: Vec<String>,
     manual_source: Option<String>,
+    /// The files its includes spliced in, as preparing it read them.
+    sealed_source_dependencies: Vec<rspice_core::netlist::ResolvedIncludeDependency>,
     deck_outputs: super::DeckOutputs,
     cross_probe: Option<CrossProbeSnapshot>,
     hierarchy_map: SealedHierarchyMap,
@@ -899,6 +901,11 @@ impl AuthorizedRunDispatch {
 
     pub fn manual_source(&self) -> Option<&str> {
         self.manual_source.as_deref()
+    }
+
+    /// The files its includes spliced in, each with the text it had.
+    pub fn sealed_source_dependencies(&self) -> &[rspice_core::netlist::ResolvedIncludeDependency] {
+        &self.sealed_source_dependencies
     }
 
     /// The outputs a manual deck names, which its run plots; none for a run generated from
@@ -2376,6 +2383,7 @@ impl PreparedRunSnapshot {
             executable_netlist,
             advisories: self.advisories,
             manual_source: self.manual_source,
+            sealed_source_dependencies: self.sealed_source_dependencies,
             deck_outputs: self.deck_outputs,
             cross_probe: self.cross_probe,
             hierarchy_map,

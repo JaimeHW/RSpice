@@ -440,6 +440,7 @@ fn a_tab_belongs_to_its_own_decks_run_alone() {
         deck: second,
         run: 4,
         text: "other\n.end\n".into(),
+        includes: Default::default(),
     });
     assert_eq!(belongs(&harness), Some(("running", 4)));
     assert!(show_deck(

@@ -160,6 +160,7 @@ fn seed_stale_design_execution_context(state: &mut AppState) {
         deck,
         run: 2,
         text: "pending manual run\n.end\n".into(),
+        includes: Default::default(),
     });
     state.results.analysis.histogram_state.selected = Some("old measurement".to_owned());
 }

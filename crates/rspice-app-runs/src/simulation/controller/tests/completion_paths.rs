@@ -990,6 +990,7 @@ fn deck_running(
         deck,
         run,
         text: ran.into(),
+        includes: Default::default(),
     });
     (deck, run)
 }

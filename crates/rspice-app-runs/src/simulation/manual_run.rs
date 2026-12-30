@@ -1,8 +1,9 @@
 //! The handoff between the runs of decks and the decks they ran.
 //!
-//! The run controller captures a deck's text when its run starts, and keeps
-//! it as the last run of that deck when the run completes. The netlist
-//! editor reads it to mark the deck's lines edited since, and the run-input
+//! The run controller captures a deck's text, and those of the files it
+//! includes, when its run starts, and keeps them as the last run of that deck
+//! when the run completes. The netlist editor reads them to mark the deck's
+//! lines and to name its files changed since, and the run-input
 //! document shows it. Each deck has its own: what one deck ran says nothing
 //! of another.
 //!
@@ -10,6 +11,8 @@
 //! together with the editor.
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::Arc;
 
 use crate::state::{DeckId, RevisedText};
 
@@ -29,6 +32,16 @@ pub struct PendingDeckRun {
     pub run: u64,
     /// The deck's text as the run reads it.
     pub text: RevisedText,
+    /// The files it includes, as the run reads them.
+    pub includes: Arc<[RunInclude]>,
+}
+
+/// A file a deck's run read through an include line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunInclude {
+    pub path: PathBuf,
+    /// Its text as the run read it, shared with the run's own.
+    pub text: Arc<str>,
 }
 
 /// What the last completed run of a deck left.
@@ -40,8 +53,13 @@ pub struct DeckRun {
     pub run: u64,
     /// The deck's text as the run read it.
     pub text: RevisedText,
+    /// The files it included, as the run read them.
+    pub includes: Arc<[RunInclude]>,
     /// Zero-based lines of the deck edited since.
     pub edited_lines: HashSet<usize>,
+    /// The included files whose text changed since, in the order the run
+    /// read them.
+    pub changed_files: Vec<PathBuf>,
 }
 
 impl DeckRun {
@@ -52,8 +70,17 @@ impl DeckRun {
         Self {
             run,
             text: text.into(),
+            includes: Arc::default(),
             edited_lines: HashSet::new(),
+            changed_files: Vec::new(),
         }
+    }
+
+    /// The same run, which read `includes` through the deck's include lines.
+    #[must_use]
+    pub fn with_includes(mut self, includes: Arc<[RunInclude]>) -> Self {
+        self.includes = includes;
+        self
     }
 }
 

@@ -551,6 +551,11 @@ pub struct RunStripProjection {
     pub run_id: u64,
     pub revision: u64,
     pub phase: RunStripPhase,
+    /// The names of the files the deck includes that changed since the run
+    /// read them.
+    pub changed_files: Vec<String>,
+    /// Whether the deck's own text changed since.
+    pub deck_edited: bool,
     /// Which point of the run the document is showing, when it is showing an
     /// executed deck rather than this session's manual baseline. A run's deck
     /// digest describes the source it was authorized over, not the per-point
@@ -585,14 +590,22 @@ pub fn run_strip_projection(
     if netlist.front.include().is_some() {
         return None;
     }
+    let mut changed_files = Vec::new();
+    let mut deck_edited = false;
     let (run_id, phase) = match run_in_front(netlist, runs)? {
         RunInFront::Input(run) => (run, RunStripPhase::Snapshot),
         RunInFront::Running(run) => (run, RunStripPhase::Running),
         RunInFront::Deck(last) => {
-            let phase = if netlist
+            changed_files.extend(last.changed_files.iter().map(|path| {
+                path.file_name().map_or_else(
+                    || path.display().to_string(),
+                    |name| name.to_string_lossy().into_owned(),
+                )
+            }));
+            deck_edited = !netlist
                 .run_baseline_shown
-                .same(working_deck_source_in(model, netlist), &last.text)
-            {
+                .same(working_deck_source_in(model, netlist), &last.text);
+            let phase = if !deck_edited && changed_files.is_empty() {
                 RunStripPhase::Current
             } else {
                 RunStripPhase::Edited
@@ -644,6 +657,8 @@ pub fn run_strip_projection(
         run_id,
         revision: receipt.project_revision().get(),
         phase,
+        changed_files,
+        deck_edited,
         point,
         point_index: netlist
             .executed_deck_view
@@ -813,6 +828,10 @@ fn run_strip_statement(
             messages.format(MessageId::NetlistRunStripRun, &[("id", &run_id)]),
             MessageId::NetlistRunStripCurrentTooltip,
         ),
+        RunStripPhase::Edited if !projection.deck_edited => (
+            messages.format(MessageId::NetlistRunStripRun, &[("id", &run_id)]),
+            MessageId::NetlistRunStripFilesChangedTooltip,
+        ),
         RunStripPhase::Edited => (
             messages.format(MessageId::NetlistRunStripEdited, &[("id", &run_id)]),
             MessageId::NetlistRunStripEditedTooltip,
@@ -855,12 +874,29 @@ fn run_strip_statement(
             ),
         }
     };
+    let detail = match projection.changed_files.as_slice() {
+        [] => detail,
+        [file] => messages.format(
+            MessageId::NetlistRunStripFileChanged,
+            &[("detail", &detail), ("file", file)],
+        ),
+        files => messages.format(
+            MessageId::NetlistRunStripFilesChanged,
+            &[("detail", &detail), ("count", &files.len().to_string())],
+        ),
+    };
     (
         messages.format(
             MessageId::NetlistRunStripStatement,
             &[("run", &name), ("detail", &detail)],
         ),
-        messages.format(hint, &[("id", &run_id)]),
+        messages.format(
+            hint,
+            &[
+                ("id", &run_id),
+                ("files", &projection.changed_files.join(", ")),
+            ],
+        ),
     )
 }
 
@@ -1531,6 +1567,7 @@ mod tests {
                 deck: harness.state.netlist.decks.first().expect("a deck").id,
                 run: 8,
                 text: "deck\n.end\n".into(),
+                includes: Default::default(),
             });
 
         let projection =

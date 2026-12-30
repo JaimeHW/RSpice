@@ -1145,10 +1145,20 @@ impl ParkedCheck {
     }
 }
 
+/// What the marks of what changed in a deck since its last run are worked out
+/// from: the revisions of its text as it stands and as that run read it, and
+/// of the files it reads now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ChangesKey {
+    now: u64,
+    ran: u64,
+    files: u64,
+}
+
 /// The indexes behind a parked deck's language features.
 #[derive(Debug, Clone, Default)]
 struct ParkedIndexes {
-    changed_lines: index_worker::BackgroundIndex<(u64, u64), HashSet<usize>>,
+    changed_lines: index_worker::BackgroundIndex<ChangesKey, baseline::ChangedSinceRun>,
     project_index: language::ProjectIndexSlot,
     value_index: Option<language::CachedValueIndex>,
     value_maps: language::ValueMapSlot,
@@ -1293,9 +1303,9 @@ pub struct NetlistDocumentState {
     run_refusal: Option<run_refusal::RunRefusal>,
     /// Revision the diagnostics were parsed for.
     diag_revision: Option<u64>,
-    /// The deck's lines that differ from the last manual run's, worked out
-    /// away from the frame and keyed by the revisions of the two texts.
-    changed_lines: index_worker::BackgroundIndex<(u64, u64), HashSet<usize>>,
+    /// The deck's lines that differ from the last manual run's, and the
+    /// included files that do, worked out away from the frame.
+    changed_lines: index_worker::BackgroundIndex<ChangesKey, baseline::ChangedSinceRun>,
     /// Whether the marks of the lines changed since the last manual run wait
     /// to be worked out again, as an edit, a run or a return to the deck
     /// asks.
@@ -1328,9 +1338,10 @@ pub struct NetlistDocumentState {
     /// The check of the shown source running away from the editor's
     /// thread, and what it found until a frame takes it.
     live_check: editor::LiveCheck,
-    /// The deck, its text's revision and the results' version the marks of
-    /// the lines changed since its last run were last asked for at.
-    marks_asked: Option<(crate::state::DeckId, u64, u64)>,
+    /// The deck, the revisions of its text and of the files it reads, and
+    /// the results' version the marks of what changed since its last run were
+    /// last asked for at.
+    marks_asked: Option<(crate::state::DeckId, u64, u64, u64)>,
     /// The tab in front before the run's input, which closing it brings
     /// back and which its comparison compares against.
     pub(crate) run_input_return: NetlistTab,
@@ -1963,6 +1974,7 @@ pub fn prepare(model: &mut Model, netlist: &mut NetlistDocumentState, runs: &mut
         (
             deck,
             model.simulation.source.netlist_content.revision(),
+            include_revisions(netlist, deck),
             model.simulation.view.data_version,
         )
     });
@@ -1973,9 +1985,39 @@ pub fn prepare(model: &mut Model, netlist: &mut NetlistDocumentState, runs: &mut
     take_changed_lines(model, netlist, runs);
 }
 
+/// The files the open deck `deck` reads through its include lines, as they
+/// stand: in the editor where they are open, else as the deck's last check
+/// read them from disk.
+pub(super) fn includes_now(
+    netlist: &NetlistDocumentState,
+    deck: crate::state::DeckId,
+) -> impl Iterator<Item = (&std::path::Path, &crate::state::RevisedText)> {
+    let open = netlist
+        .decks
+        .read_by(deck)
+        .map(|file| (file.path.as_path(), &file.text));
+    let read = netlist
+        .decks
+        .unopened_includes(deck)
+        .map(|read| (read.path.as_path(), &read.text));
+    open.chain(read)
+}
+
+/// One number for the revisions of the files `deck` reads, another once one
+/// of them changes.
+fn include_revisions(netlist: &NetlistDocumentState, deck: crate::state::DeckId) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut revisions = std::hash::DefaultHasher::new();
+    for (_, text) in includes_now(netlist, deck) {
+        text.revision().hash(&mut revisions);
+    }
+    revisions.finish()
+}
+
 /// Mark the lines of the deck in front that differ from the text its last run
-/// read, over the model, the netlist editor's state and the runs. The diff
-/// reads both texts whole, so it is worked out away from the frame
+/// read, and the files it includes that do, over the model, the netlist
+/// editor's state and the runs. The diff reads the texts whole, so it is
+/// worked out away from the frame
 /// ([`start_changed_lines`]) and the marks stand until it is done; in the
 /// application's tests it is worked out at once, unless they detached the
 /// work.
@@ -1984,7 +2026,9 @@ pub(crate) fn mark_changed_lines(
     netlist: &mut NetlistDocumentState,
     runs: &mut RunsState,
 ) {
-    let Some(last) = marked_deck(netlist).and_then(|deck| runs.manual_run.last_of_mut(deck)) else {
+    let marked =
+        marked_deck(netlist).and_then(|deck| Some((deck, runs.manual_run.last_of_mut(deck)?)));
+    let Some((deck, last)) = marked else {
         netlist.changed_lines_wanted = false;
         return;
     };
@@ -1993,37 +2037,50 @@ pub(crate) fn mark_changed_lines(
             &model.simulation.source.netlist_content,
             &last.text,
         );
+        last.changed_files =
+            baseline::changed_includes(&last.includes, &owned_includes(netlist, deck));
     } else {
         netlist.changed_lines_wanted = true;
     }
 }
 
-/// The deck in front and what it last ran, with the revisions of its text as
-/// it stands and as that run read it, which the marks of the lines changed
-/// between them are kept against; `None` when no marks are wanted.
+/// The files of [`includes_now`], to read away from the frame: their texts
+/// are shared, not copied.
+fn owned_includes(
+    netlist: &NetlistDocumentState,
+    deck: crate::state::DeckId,
+) -> Vec<(std::path::PathBuf, crate::state::RevisedText)> {
+    includes_now(netlist, deck)
+        .map(|(path, text)| (path.to_path_buf(), text.clone()))
+        .collect()
+}
+
+/// The deck in front and what it last ran, with what the marks of what
+/// changed between them are kept against; `None` when no marks are wanted.
 fn changed_lines_key<'a>(
     model: &Model,
     netlist: &NetlistDocumentState,
     runs: &'a RunsState,
 ) -> Option<(
+    crate::state::DeckId,
     &'a rspice_app_runs::simulation::manual_run::DeckRun,
-    (u64, u64),
+    ChangesKey,
 )> {
     if !netlist.changed_lines_wanted {
         return None;
     }
-    let last = runs.manual_run.last_of(marked_deck(netlist)?)?;
-    Some((
-        last,
-        (
-            model.simulation.source.netlist_content.revision(),
-            last.text.revision(),
-        ),
-    ))
+    let deck = marked_deck(netlist)?;
+    let last = runs.manual_run.last_of(deck)?;
+    let key = ChangesKey {
+        now: model.simulation.source.netlist_content.revision(),
+        ran: last.text.revision(),
+        files: include_revisions(netlist, deck),
+    };
+    Some((deck, last, key))
 }
 
-/// Start working out the lines of the deck in front that differ from its last
-/// run's, away from the frame, when an edit, a run or a return to the deck
+/// Start working out what of the deck in front differs from its last run's,
+/// away from the frame, when an edit, a run or a return to the deck
 /// asked for them and no build of them runs; `ctx`'s next frame is woken
 /// when it is done. It reads the model, the runs and the netlist editor's
 /// state, and keeps the build in it.
@@ -2033,15 +2090,19 @@ pub(super) fn start_changed_lines(
     netlist: &mut NetlistDocumentState,
     runs: &RunsState,
 ) {
-    let Some((last, key)) = changed_lines_key(model, netlist, runs) else {
+    let Some((deck, last, key)) = changed_lines_key(model, netlist, runs) else {
         return;
     };
     if netlist.changed_lines.wants(|built| *built == key) {
-        let baseline = last.text.clone();
+        let (baseline, ran) = (last.text.clone(), Arc::clone(&last.includes));
+        let files = owned_includes(netlist, deck);
         let (current, wake) = (model.simulation.source.netlist_content.clone(), ctx.clone());
         netlist.changed_lines.start(
             key,
-            move || baseline::changed_lines_against_baseline(&current, &baseline),
+            move || baseline::ChangedSinceRun {
+                lines: baseline::changed_lines_against_baseline(&current, &baseline),
+                files: baseline::changed_includes(&ran, &files),
+            },
             move || wake.request_repaint(),
         );
     }
@@ -2054,16 +2115,17 @@ fn take_changed_lines(model: &Model, netlist: &mut NetlistDocumentState, runs: &
     if !netlist.changed_lines_wanted {
         return;
     }
-    let Some((_, key)) = changed_lines_key(model, netlist, runs) else {
+    let Some((_, _, key)) = changed_lines_key(model, netlist, runs) else {
         netlist.changed_lines_wanted = false;
         return;
     };
     netlist.changed_lines.wants(|built| *built == key);
-    if let Some((built, lines)) = netlist.changed_lines.built()
+    if let Some((built, changed)) = netlist.changed_lines.built()
         && *built == key
         && let Some(last) = marked_deck(netlist).and_then(|deck| runs.manual_run.last_of_mut(deck))
     {
-        last.edited_lines = HashSet::clone(&lines);
+        last.edited_lines = changed.lines.clone();
+        last.changed_files = changed.files.clone();
         netlist.changed_lines_wanted = false;
     }
 }

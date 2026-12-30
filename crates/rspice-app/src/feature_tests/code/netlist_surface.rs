@@ -141,6 +141,7 @@ fn run_strip_band(
                     deck: app.state.code.netlist.decks.first().expect("a deck").id,
                     run: 8,
                     text: DECK.into(),
+                    includes: Default::default(),
                 });
         }
     }
@@ -186,4 +187,100 @@ fn run_strip_paints_a_distinct_row_for_every_phase_at_both_stage_widths() {
         assert_ne!(current, running, "ok and running must not render alike");
         assert_ne!(edited, running, "warn and running must not render alike");
     }
+}
+
+/// A file the deck includes, changed since the run read it, is named beside
+/// the run, and the comparison of the deck with the run's input shows what
+/// changed in it.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_file_changed_since_the_run_is_named_beside_it_and_compared() {
+    use super::netlist_workflow::{Folder, app_with_deck};
+    use crate::feature_tests::replay::Replay;
+    use rspice_app_code::workbench::documents::deck_files;
+    use rspice_app_code::workbench::documents::netlist_document::{
+        CompareSide, compare, edit_deck_file,
+    };
+    use rspice_app_state::workbench::workspace::Workspace;
+    use rspice_app_workbench::workbench::framework::command_registry::ids;
+
+    let folder = Folder::new();
+    folder.write("load.inc", "R2 out 0 1k\n");
+    let path = folder.write(
+        "divider.cir",
+        "* divider\n.include load.inc\nV1 in 0 1\nR1 in out 1k\n.op\n.end\n",
+    );
+    let mut app = app_with_deck(&path);
+    app.state.workbench.activate(Workspace::Netlist);
+    let mut replay = Replay::of(app);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let frames_until = |replay: &mut Replay, done: &dyn Fn(&RSpiceApp) -> bool| {
+        while !done(&replay.app) {
+            assert!(std::time::Instant::now() < deadline, "it never happened");
+            replay.frames(Vec::new());
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    let phase = |app: &RSpiceApp| {
+        run_strip_projection(&app.state.model, &app.state.code.netlist, &app.state.runs)
+            .map(|projection| projection.phase)
+    };
+    replay.frames(Vec::new());
+    replay.app.execute_command_key(ids::RUN_SIMULATION);
+    frames_until(&mut replay, &|app| {
+        let runs = &app.state.model.simulation.retained.runs;
+        runs.iter().any(|run| run.lifecycle.is_terminal())
+            && phase(app) == Some(RunStripPhase::Current)
+    });
+
+    let state = &mut replay.app.state;
+    let deck = state.code.netlist.decks.first().expect("the deck").id;
+    let messages = state.workbench.messages();
+    deck_files::show_include(
+        &mut state.model,
+        &mut state.code.netlist,
+        &mut state.code.netlist_open_documents,
+        deck,
+        &folder.0.join("load.inc"),
+        messages,
+    )
+    .expect("the include opens");
+    assert!(edit_deck_file(
+        &mut state.model,
+        &mut state.code.netlist,
+        "R2 out 0 2k\n".to_owned()
+    ));
+    assert!(deck_files::show_deck(
+        &mut state.model,
+        &mut state.code.netlist,
+        deck
+    ));
+    frames_until(&mut replay, &|app| {
+        phase(app) == Some(RunStripPhase::Edited)
+    });
+    let shown = super::netlist_document::painted_text(&replay.frame(Vec::new()));
+    assert!(
+        shown
+            .lines()
+            .any(|text| text.ends_with("load.inc changed since")),
+        "{shown}"
+    );
+
+    let state = &mut replay.app.state;
+    let run = state.model.simulation.retained.runs[0].id;
+    compare(
+        &mut state.model,
+        &mut state.code.netlist,
+        &state.runs,
+        CompareSide::RunInput(run),
+        CompareSide::Deck(deck),
+        messages,
+    )
+    .expect("both sides have a text");
+    let told = state.model.simulation.source.netlist_content.as_str();
+    assert!(told.contains("-R2 out 0 1k\n+R2 out 0 2k\n"), "{told}");
+    assert!(
+        told.contains("--- load.inc as Run 1 read it\n+++ load.inc\n"),
+        "{told}"
+    );
 }
