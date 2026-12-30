@@ -1344,9 +1344,26 @@ fn project(envelope: &[[f64; 2]], geometry: &Geometry, look: &Look) -> Vec<Pos2>
         .collect()
 }
 
+/// How far up and down a curve runs within each picture column, in points,
+/// when it is a filled block rather than a line: several times the width of
+/// any stroke.
+const BLOCK_TRAVEL: f32 = 8.0;
+
+/// Whether `points`, spread over `columns` columns, run up and down within
+/// them so far that the curve fills the height between its extremes, as a
+/// signal of many periods to a column does.
+fn fills_its_columns(points: &[Pos2], columns: usize) -> bool {
+    let travel: f32 = points
+        .windows(2)
+        .map(|pair| (pair[1].y - pair[0].y).abs())
+        .filter(|travel| travel.is_finite())
+        .sum();
+    travel > BLOCK_TRAVEL * columns as f32
+}
+
 /// The shapes one curve is drawn as: its strokes, dots and markers.
 fn curve_shapes(points: Vec<Pos2>, look: &Look, geometry: &Geometry, out: &mut Vec<Shape>) {
-    let stroke = Stroke::new(look.stroke_width, look.color);
+    let mut stroke = Stroke::new(look.stroke_width, look.color);
     let marker = look.marker.or_else(|| {
         (look.show_single_point && points.len() == 1).then_some(TraceMarkerShape::Circle)
     });
@@ -1387,6 +1404,11 @@ fn curve_shapes(points: Vec<Pos2>, look: &Look, geometry: &Geometry, out: &mut V
         points
     };
     let dense = points.len() >= geometry.columns;
+    if dense && fills_its_columns(&points, geometry.columns) {
+        // The curve is its envelope there, a block whose edge is what is
+        // read: half the width leaves more room to what lies beside it.
+        stroke.width = (stroke.width * 0.5).max(1.0 / geometry.pixels_per_point);
+    }
     for run in finite_runs(&points) {
         // A sample with a hole either side, or a run that folds into one
         // pixel, has no length to stroke; it is still data, so it draws as a
