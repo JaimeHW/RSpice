@@ -440,6 +440,8 @@ fn a_simulator_switch_hands_the_lines_after_it_to_spectre_and_back() {
     )]);
     let names = instance_names(&index);
     assert_eq!(names, ["R1", "R2", "R3"]);
+    let spectre = (1..=9).filter(|line| index.reads_spectre(0, *line));
+    assert_eq!(spectre.collect::<Vec<_>>(), [4, 5, 6]);
     assert_eq!(
         symbol(&index, DeckSymbolKind::Instance, "R2")[0].detail(),
         "resistor"
@@ -567,6 +569,51 @@ B1 2 0 V={vm(out)+im(R1)}
     );
 }
 
+/// A device a current function, a sweep or an analysis card names is the
+/// one its line defines, in the scope of the card; a parameter of that name
+/// is swept before it, and a node of that name is another thing.
+#[test]
+fn a_card_reads_the_devices_it_names() {
+    let deck = "\
+devices
+.param rload=1k
+V1 V1 0 1
+Vin out 0 1
+R1 out 0 {rload*i(V1)}
+.subckt cell a b
+V1 a b 0
+B1 a b I={i(v1)}
+.ends
+.dc V1 0 5 1 vin 0 1 1
+.step rload 1k 2k 1k
+.tf v(V1) Vin
+.noise v(out) v1 dec 10 1 1k
+.print tran i(V1) im(vin) i(x1.v1) v(V1)
+.meas tran peak max i(V1)
+.end
+";
+    let index = index(deck);
+    let reads_of = |name: &str, line: usize| {
+        let scope = index.scope_on_line(0, line);
+        let device = index
+            .resolve(DeckSymbolKind::Instance, name, scope)
+            .expect("the device is defined");
+        index
+            .references_to(device)
+            .map(|read| read.location().line)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(reads_of("V1", 3), [5, 10, 13, 14, 15]);
+    assert_eq!(reads_of("Vin", 3), [10, 12, 14]);
+    assert_eq!(reads_of("V1", 7), [8], "the subcircuit's own");
+    let nodes = index
+        .nodes()
+        .filter(|node| node.name().eq_ignore_ascii_case("v1"))
+        .map(|node| node.location().line)
+        .collect::<Vec<_>>();
+    assert_eq!(nodes, [3, 12, 14]);
+}
+
 #[test]
 fn a_name_resolves_through_the_scopes_a_reader_sees() {
     let deck = "scopes\n.param w=1\n.subckt cell a b\n.param l=2\nR1 a b {w*l}\n.ends\n.end\n";
@@ -583,6 +630,61 @@ fn a_name_resolves_through_the_scopes_a_reader_sees() {
             .resolve(DeckSymbolKind::Parameter, "l", inner)
             .is_some()
     );
+}
+
+/// The names a scope sees that start with a few letters, found by a search,
+/// are those a reading of every definition finds, in the same order: each
+/// parameter the one bound there, whatever case it is written in.
+#[test]
+fn the_names_starting_with_a_few_letters_are_those_every_definition_read_finds() {
+    let index = index(
+        "* t\n.param vth=1 VTO=2 w=3\n.param vth=4\n.model vmos nmos\n.model nch nmos\n\
+         .subckt vcell a b\n.param Vth=5 vloc=6\n.model VMOS pmos\nR1 a b {vth}\n.ends\n\
+         .subckt other a b\n.param vhidden=1\n.ends\n.func vf(x) {x}\n",
+    );
+    let kinds = [
+        DeckSymbolKind::Subcircuit,
+        DeckSymbolKind::Model,
+        DeckSymbolKind::Function,
+    ];
+    let inner = index.scope_on_line(0, 9);
+    assert_ne!(inner, 0);
+    for scope in [0, inner] {
+        let reach = index.scope_chain(scope).collect::<Vec<_>>();
+        for prefix in ["", "v", "V", "vt", "vth", "vm", "w", "n", "q"] {
+            let starts = |name: &str| {
+                name.to_ascii_lowercase()
+                    .starts_with(&prefix.to_ascii_lowercase())
+            };
+            let found = index.definitions_starting(&kinds, scope, prefix);
+            let read = index
+                .definitions()
+                .filter(|symbol| {
+                    kinds.contains(&symbol.kind())
+                        && reach.contains(&symbol.scope())
+                        && starts(&symbol.name())
+                })
+                .collect::<Vec<_>>();
+            assert!(found == read, "{prefix:?} in scope {scope}");
+            let mut seen = HashSet::new();
+            let bound = reach
+                .iter()
+                .flat_map(|level| {
+                    index.definitions().filter(move |symbol| {
+                        symbol.kind() == DeckSymbolKind::Parameter && symbol.scope() == *level
+                    })
+                })
+                .filter(|symbol| starts(&symbol.name()))
+                .filter(|symbol| seen.insert(symbol.name().to_ascii_uppercase()))
+                .filter_map(|symbol| index.resolve(symbol.kind(), &symbol.name(), scope))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                index.parameters_visible_in(scope, prefix),
+                bound,
+                "{prefix:?} in scope {scope}"
+            );
+        }
+    }
 }
 
 /// The definitions a reader binds by scope are listed in source order without
@@ -777,7 +879,7 @@ fn first_difference<T: PartialEq + std::fmt::Debug>(
 /// the rest.
 #[test]
 fn an_index_updated_through_an_edit_answers_as_one_built_from_the_edited_text() {
-    let deck = long_deck(1500);
+    let deck = long_deck(1500).replace("\n.end\n", "\n.print tran i(X20) i(Vnew)\n.end\n");
     let anchor = deck.find(".subckt cell700 ").expect("block 700");
     let build = |text: &SharedDeckText| {
         DeckIndex::build(&[DeckIndexSource::new(
@@ -795,6 +897,12 @@ fn an_index_updated_through_an_edit_answers_as_one_built_from_the_edited_text() 
         ("a value inside a statement", "{k*w}", "{k*w*2}", true),
         ("a device inserted", "R1 a b", "R9 a b {l}\nR1 a b", true),
         ("a device deleted", "D1 a vdd dm\n", "", true),
+        (
+            "a device another page names written",
+            "X700 n",
+            "Vnew n 0 1\nX700 n",
+            false,
+        ),
         (
             "a continuation joined across lines",
             "mid\n+ sub",

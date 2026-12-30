@@ -510,6 +510,8 @@ struct Page {
     /// order; and the reads of an instance.
     reads_by_target: Vec<u32>,
     instance_reads: Vec<u32>,
+    /// The names read as a device's that no device has.
+    unbound_devices: Vec<Span>,
     widest_symbol: u32,
     widest_read: u32,
     widest_node: u32,
@@ -565,6 +567,7 @@ impl Page {
         self.symbols_by_place.shrink_to_fit();
         self.reads_by_target.shrink_to_fit();
         self.instance_reads.shrink_to_fit();
+        self.unbound_devices.shrink_to_fit();
     }
 }
 
@@ -1349,6 +1352,7 @@ impl Page {
         release.release(table_bytes(&mut self.symbols_by_place));
         release.release(table_bytes(&mut self.reads_by_target));
         release.release(table_bytes(&mut self.instance_reads));
+        release.release(table_bytes(&mut self.unbound_devices));
     }
 }
 
@@ -2008,31 +2012,93 @@ impl DeckIndex {
         })
     }
 
-    /// The parameters a reader in `scope` sees, one per name: each the
-    /// definition the engine binds there.
+    /// Where in the order of the definitions' names those of `kind` written
+    /// in `scope` stand whose names start with `prefix`, ignoring case.
+    fn named_in_scope(&self, kind: DeckSymbolKind, scope: usize, prefix: &str) -> Range<usize> {
+        let by_name = &self.shared.by_name;
+        let kind_and_scope = |symbol: &DeckSymbol<'_>| {
+            let place = (symbol.kind(), symbol.scope());
+            place.cmp(&(kind, scope))
+        };
+        let first = by_name.partition_point(|at| {
+            let symbol = self.definition(*at as usize);
+            kind_and_scope(&symbol)
+                .then_with(|| by_case(&symbol.name(), prefix))
+                .is_lt()
+        });
+        let count = by_name[first..].partition_point(|at| {
+            let symbol = self.definition(*at as usize);
+            kind_and_scope(&symbol).is_eq()
+                && symbol
+                    .name()
+                    .as_bytes()
+                    .get(..prefix.len())
+                    .is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))
+        });
+        first..first + count
+    }
+
+    /// The definitions of `kinds` a reader in `scope` sees whose names start
+    /// with `prefix`, ignoring case: those written in it and in each scope
+    /// enclosing it, in source order. They are found by a search of the
+    /// names, whatever else the deck defines.
     #[must_use]
-    pub fn parameters_visible_in(&self, scope: usize) -> Vec<usize> {
+    pub fn definitions_starting(
+        &self,
+        kinds: &[DeckSymbolKind],
+        scope: usize,
+        prefix: &str,
+    ) -> Vec<DeckSymbol<'_>> {
+        let mut found = self
+            .scope_chain(scope)
+            .flat_map(|level| kinds.iter().map(move |kind| (*kind, level)))
+            .flat_map(|(kind, level)| {
+                self.shared.by_name[self.named_in_scope(kind, level, prefix)].iter()
+            })
+            .copied()
+            .collect::<Vec<_>>();
+        found.sort_unstable();
+        found
+            .into_iter()
+            .map(|definition| self.definition(definition as usize))
+            .collect()
+    }
+
+    /// The parameters a reader in `scope` sees whose names start with
+    /// `prefix`, ignoring case, one per name: each the definition the engine
+    /// binds there.
+    #[must_use]
+    pub fn parameters_visible_in(&self, scope: usize, prefix: &str) -> Vec<usize> {
         let mut seen = HashSet::new();
         let mut visible = Vec::new();
         let selected = self.selected_sections();
         for level in self.scope_chain(scope) {
-            let names = self
-                .definitions()
-                .filter(|symbol| {
-                    symbol.kind() == DeckSymbolKind::Parameter && symbol.scope() == level
-                })
-                .map(|symbol| symbol.name().to_ascii_uppercase())
-                .collect::<Vec<_>>();
-            for name in names {
-                if seen.insert(name.clone())
-                    && let Some(definition) =
+            let mut names = self.shared.by_name
+                [self.named_in_scope(DeckSymbolKind::Parameter, level, prefix)]
+            .to_vec();
+            names.sort_unstable();
+            for definition in names {
+                let name = self
+                    .definition(definition as usize)
+                    .name()
+                    .to_ascii_uppercase();
+                if !seen.contains(&name)
+                    && let Some(bound) =
                         self.bound_in_scope(DeckSymbolKind::Parameter, &name, level, &selected)
                 {
-                    visible.push(self.definition(definition as usize).id());
+                    seen.insert(name);
+                    visible.push(self.definition(bound as usize).id());
                 }
             }
         }
         visible
+    }
+
+    /// Whether one-based line `line` of `file` is read as Spectre.
+    #[must_use]
+    pub fn reads_spectre(&self, file: usize, line: usize) -> bool {
+        self.on_line(file, line)
+            .is_some_and(|(slot, local_line)| slot.page.spectre_on(local_line))
     }
 
     /// The tokens of `card` as the engine's lexer reads them. A title or a
@@ -2318,8 +2384,16 @@ enum ReadKind {
     Master,
     /// A bare name an output card lists: a parameter, else a node.
     Output,
-    /// What a sweep steps: a read only when it names a parameter.
+    /// What a sweep steps: a read only when it names a parameter or a
+    /// device, a parameter before a device as the sweep takes it.
     Swept,
+    /// What `.step param` or a `.data` column sets: a read only when it
+    /// names a parameter.
+    SweptParameter,
+    /// The device of a current (`i(V1)`) or the source an analysis card
+    /// takes: a read only when it names a device, since a longer name
+    /// (`x1.v1`) names one inside another.
+    Device,
 }
 
 struct PendingRead {
@@ -2329,6 +2403,16 @@ struct PendingRead {
     card: u32,
     /// The instance symbol this read names the subcircuit or model of.
     instance: Option<u32>,
+}
+
+impl PendingRead {
+    /// Whether the read can name a device.
+    fn can_name_a_device(&self) -> bool {
+        matches!(
+            self.kind,
+            ReadKind::Known(DeckSymbolKind::Instance) | ReadKind::Device | ReadKind::Swept
+        )
+    }
 }
 
 /// A transistor card, whose node count the model it names decides.
@@ -2775,7 +2859,7 @@ impl<'a> FileReader<'a> {
                             if !is_number(&line.text[field.clone()])
                                 && let Some(name) = field_span(index)
                             {
-                                self.push_read(ReadKind::Swept, name, scope, card);
+                                self.push_read(ReadKind::SweptParameter, name, scope, card);
                             }
                         }
                     }
@@ -2786,11 +2870,12 @@ impl<'a> FileReader<'a> {
         }
     }
 
-    /// The signals and swept parameters a card names outside its values: the
-    /// nodes of its voltage functions (`.print ac vdb(out)`,
-    /// `.tf v(out,ref) vin`), the names an output card lists bare
-    /// (`.save out`), the nodes a card gives a voltage bare (`.ic out=0`) and
-    /// the names `.step` and `.dc` sweep. What is inside a braced or quoted
+    /// The signals, sources and swept names a card names outside its values:
+    /// the nodes of its voltage functions (`.print ac vdb(out)`), the devices
+    /// of its current ones (`.save i(V1)`), the source of `.tf v(out,ref) vin`
+    /// and `.noise`, the names an output card lists bare (`.save out`), the
+    /// nodes a card gives a voltage bare (`.ic out=0`) and the names `.step`
+    /// and `.dc` sweep. What is inside a braced or quoted
     /// value is read with the value. `head` is the card's first field.
     fn read_signals(&mut self, line: &MappedLine, head: &Range<usize>, card: u32, scope: u32) {
         #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2802,6 +2887,8 @@ impl<'a> FileReader<'a> {
             Voltage,
             Step,
             Sweep,
+            /// The one source an analysis takes.
+            Source,
         }
         let mut bare = match line.text[head.clone()].to_ascii_lowercase().as_str() {
             ".save" | "save" => Bare::Output(false),
@@ -2809,6 +2896,7 @@ impl<'a> FileReader<'a> {
             ".ic" | ".nodeset" | ".dcvolt" => Bare::Voltage,
             ".step" => Bare::Step,
             ".dc" => Bare::Sweep,
+            ".tf" | ".noise" => Bare::Source,
             _ if !line.text.contains('(') => return,
             _ => Bare::Unread,
         };
@@ -2838,13 +2926,11 @@ impl<'a> FileReader<'a> {
             };
             let next = tokens.get(index).map(|next| &next.kind);
             if matches!(next, Some(TokenKind::LParen)) {
-                if named && reads_voltage(&token.lexeme) {
+                if let Some(probe) = Probe::called(&token.lexeme).filter(|_| named) {
                     let (probed, after) = probe_arguments(&tokens, index);
                     index = after;
                     for span in probed {
-                        if let Some(span) = line.original_span(span) {
-                            self.push_node(Span::of(&span), scope, card);
-                        }
+                        self.push_probed(line, probe, span, scope, card);
                     }
                 }
                 if let Bare::Output(first) = &mut bare {
@@ -2914,7 +3000,9 @@ impl<'a> FileReader<'a> {
                     if !named || assigned || !stated && word(&["dec", "oct", "lin", "param"]) {
                         continue;
                     }
-                    if stated || !word(&["list", "temp", "model"]) {
+                    if stated {
+                        self.push_read(ReadKind::SweptParameter, span, scope, card);
+                    } else if !word(&["list", "temp", "model"]) {
                         self.push_read(ReadKind::Swept, span, scope, card);
                     }
                     // `.step` sweeps one name; `.dc` can sweep a second.
@@ -2922,7 +3010,31 @@ impl<'a> FileReader<'a> {
                         bare = Bare::Unread;
                     }
                 }
+                Bare::Source => {
+                    if named {
+                        self.push_read(ReadKind::Device, span, scope, card);
+                        bare = Bare::Unread;
+                    }
+                }
             }
+        }
+    }
+
+    /// The node or device that `probe` reads at `span` of `line`.
+    fn push_probed(
+        &mut self,
+        line: &MappedLine,
+        probe: Probe,
+        span: Range<usize>,
+        scope: u32,
+        card: u32,
+    ) {
+        let Some(span) = line.original_span(span) else {
+            return;
+        };
+        match probe {
+            Probe::Voltage => self.push_node(Span::of(&span), scope, card),
+            Probe::Current => self.push_read(ReadKind::Device, Span::of(&span), scope, card),
         }
     }
 
@@ -2987,19 +3099,12 @@ impl<'a> FileReader<'a> {
             let called = tokens
                 .get(index)
                 .is_some_and(|next| matches!(next.kind, TokenKind::LParen));
-            let voltage = called && reads_voltage(name);
-            if voltage
-                || called && super::is_current_projection_accessor(&name.to_ascii_uppercase())
-            {
+            if let Some(probe) = Probe::called(name).filter(|_| called) {
                 let (probed, after) = probe_arguments(&tokens, index);
                 index = after;
-                if voltage {
-                    for span in probed {
-                        let span = body.start + span.start..body.start + span.end;
-                        if let Some(span) = line.original_span(span) {
-                            self.push_node(Span::of(&span), scope, card);
-                        }
-                    }
+                for span in probed {
+                    let span = body.start + span.start..body.start + span.end;
+                    self.push_probed(line, probe, span, scope, card);
                 }
                 continue;
             }
@@ -3346,12 +3451,29 @@ impl<'a> FileReader<'a> {
     }
 }
 
-/// Whether `name` is a function of node voltages: `v`, or its magnitude,
-/// real part, imaginary part, phase or decibels.
-fn reads_voltage(name: &str) -> bool {
-    ["v", "vm", "vr", "vi", "vp", "vdb"]
-        .iter()
-        .any(|function| name.eq_ignore_ascii_case(function))
+/// What a function of the circuit's signals reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Probe {
+    /// The voltage of nodes: `v`, or its magnitude, real part, imaginary
+    /// part, phase or decibels.
+    Voltage,
+    /// The current of a device: `i`, or any of the same of it.
+    Current,
+}
+
+impl Probe {
+    /// What the function `name` reads, when it is a probe.
+    fn called(name: &str) -> Option<Self> {
+        if ["v", "vm", "vr", "vi", "vp", "vdb"]
+            .iter()
+            .any(|function| name.eq_ignore_ascii_case(function))
+        {
+            Some(Self::Voltage)
+        } else {
+            super::is_current_projection_accessor(&name.to_ascii_uppercase())
+                .then_some(Self::Current)
+        }
+    }
 }
 
 /// The names a probe's parentheses hold, each by its span in the lexed text,
@@ -3517,6 +3639,7 @@ struct Settled {
     /// The instances given a target, and a transistor the model field it
     /// names.
     instances: Vec<(u32, u32, Option<Span>)>,
+    unbound_devices: Vec<Span>,
 }
 
 impl Resolver {
@@ -3526,7 +3649,7 @@ impl Resolver {
         for (at, reads) in pending.enumerate() {
             let slot = &index.pages[at];
             for read in reads {
-                if read.kind == ReadKind::Known(DeckSymbolKind::Instance) {
+                if read.can_name_a_device() {
                     wanted.insert(index.text_at(slot, read.name).to_ascii_uppercase());
                 }
             }
@@ -3556,6 +3679,15 @@ impl Resolver {
         }
     }
 
+    /// The device `name` a reader in `scope` sees, by its page and its place
+    /// among the page's symbols.
+    fn device(&self, index: &DeckIndex, name: &str, scope: u32) -> Option<(u32, u32)> {
+        let upper = name.to_ascii_uppercase();
+        index
+            .scope_chain(scope as usize)
+            .find_map(|level| self.instances.get(&(level as u32, upper.clone())).copied())
+    }
+
     fn resolve(&self, index: &DeckIndex, kind: DeckSymbolKind, name: &str, scope: u32) -> u32 {
         index
             .scope_chain(scope as usize)
@@ -3579,19 +3711,26 @@ impl Resolver {
         let mut settled = Vec::with_capacity(reads.len());
         let mut instances = Vec::new();
         let mut nodes = page.nodes.clone();
+        let mut unbound_devices = Vec::new();
         for read in &reads {
             let written = name(read.name);
             let (kind, target, target_page) = match read.kind {
                 ReadKind::Known(DeckSymbolKind::Instance) => {
-                    let upper = written.to_ascii_uppercase();
-                    let found = index.scope_chain(read.scope as usize).find_map(|level| {
-                        self.instances.get(&(level as u32, upper.clone())).copied()
-                    });
-                    match found {
+                    match self.device(index, &written, read.scope) {
                         Some((page, local)) => (DeckSymbolKind::Instance, local, page),
-                        None => (DeckSymbolKind::Instance, NONE, NONE),
+                        None => {
+                            unbound_devices.push(read.name);
+                            (DeckSymbolKind::Instance, NONE, NONE)
+                        }
                     }
                 }
+                ReadKind::Device => match self.device(index, &written, read.scope) {
+                    Some((page, local)) => (DeckSymbolKind::Instance, local, page),
+                    None => {
+                        unbound_devices.push(read.name);
+                        continue;
+                    }
+                },
                 ReadKind::Known(kind) => {
                     (kind, self.resolve(index, kind, &written, read.scope), NONE)
                 }
@@ -3622,17 +3761,28 @@ impl Resolver {
                         subcircuit => (DeckSymbolKind::Subcircuit, subcircuit, NONE),
                     }
                 }
-                ReadKind::Output | ReadKind::Swept => {
+                ReadKind::Output | ReadKind::Swept | ReadKind::SweptParameter => {
+                    let device = || {
+                        (read.kind == ReadKind::Swept)
+                            .then(|| self.device(index, &written, read.scope))
+                            .flatten()
+                    };
                     match self.resolve(index, DeckSymbolKind::Parameter, &written, read.scope) {
                         NONE => {
-                            if read.kind == ReadKind::Output {
-                                nodes.push(NodeRec {
-                                    name: read.name,
-                                    card: read.card,
-                                    scope: read.scope,
-                                });
+                            if let Some((page, local)) = device() {
+                                (DeckSymbolKind::Instance, local, page)
+                            } else {
+                                match read.kind {
+                                    ReadKind::Output => nodes.push(NodeRec {
+                                        name: read.name,
+                                        card: read.card,
+                                        scope: read.scope,
+                                    }),
+                                    ReadKind::Swept => unbound_devices.push(read.name),
+                                    _ => {}
+                                }
+                                continue;
                             }
-                            continue;
                         }
                         parameter => (DeckSymbolKind::Parameter, parameter, NONE),
                     }
@@ -3711,6 +3861,7 @@ impl Resolver {
             reads: settled,
             nodes,
             instances,
+            unbound_devices,
         }
     }
 }
@@ -3728,6 +3879,7 @@ impl Settled {
         }
         page.reads = self.reads;
         page.nodes = self.nodes;
+        page.unbound_devices = self.unbound_devices;
         let symbols = &page.symbols;
         let in_place = symbols
             .windows(2)
@@ -3857,8 +4009,9 @@ impl DeckIndex {
     /// or changes what the deck defines or how the lines after the page
     /// read: a definition's name, scope or section, a subcircuit's or
     /// library section's bounds, a `.global` or include card, `.end`, a
-    /// `simulator lang=` switch, a Spectre block comment or `{ }` block, an
-    /// instance another page reads by name. Such an edit takes a new build.
+    /// `simulator lang=` switch, a Spectre block comment or `{ }` block, or
+    /// which device a name another page reads is. Such an edit takes a new
+    /// build.
     #[must_use]
     pub fn edited(
         &self,
@@ -3923,12 +4076,7 @@ impl DeckIndex {
         {
             return None;
         }
-        let read_elsewhere = self
-            .pages
-            .iter()
-            .enumerate()
-            .any(|(other, slot)| other != at && !slot.page.instance_reads.is_empty());
-        if read_elsewhere && !self.same_instances(slot, &*text, new) {
+        if self.moves_a_device_read_elsewhere(at, &*text, new) {
             return None;
         }
         let mut index = self.clone();
@@ -3996,20 +4144,61 @@ impl DeckIndex {
             })
     }
 
-    /// Whether `new`, the page in `slot` read again from `text`, writes the
-    /// same symbols in the same order, its instances by the same names in
-    /// the same scopes: what a read of an instance on another page binds.
-    fn same_instances(&self, slot: &PageSlot, text: &dyn DeckText, new: &Page) -> bool {
+    /// Whether a device's name read on another page is another device, or
+    /// another symbol of its page, once the page in slot `at` reads as `new`
+    /// from `text`.
+    fn moves_a_device_read_elsewhere(&self, at: usize, text: &dyn DeckText, new: &Page) -> bool {
+        let slot = &self.pages[at];
         let old = &*slot.page;
         let old_text = &*self.texts[slot.file as usize];
-        old.symbols.len() == new.symbols.len()
-            && old.symbols.iter().zip(&new.symbols).all(|(one, two)| {
-                one.kind == two.kind
-                    && (one.kind != DeckSymbolKind::Instance
-                        || (one.scope == two.scope
-                            && old_text
-                                .slice(one.name.at(slot.start))
-                                .eq_ignore_ascii_case(&text.slice(two.name.at(slot.start)))))
+        let others = || {
+            let others = self.pages.iter().enumerate();
+            others.filter_map(|(other, slot)| (other != at).then_some(slot))
+        };
+        let stays = |local: u32| {
+            let both = (
+                old.symbols.get(local as usize),
+                new.symbols.get(local as usize),
+            );
+            matches!(both, (Some(one), Some(two)) if one.kind == two.kind
+                && one.scope == two.scope
+                && old_text
+                    .slice(one.name.at(slot.start))
+                    .eq_ignore_ascii_case(&text.slice(two.name.at(slot.start))))
+        };
+        let moved = others().any(|slot| {
+            slot.page.instance_reads.iter().any(|read| {
+                let read = &slot.page.reads[*read as usize];
+                read.target_page as usize == at && !stays(read.target)
+            })
+        });
+        if moved {
+            return true;
+        }
+        let devices = |page: &Page, text: &dyn DeckText| {
+            page.symbols
+                .iter()
+                .filter(|symbol| symbol.kind == DeckSymbolKind::Instance)
+                .map(|symbol| {
+                    let name = text.slice(symbol.name.at(slot.start));
+                    (symbol.scope, name.to_ascii_uppercase())
+                })
+                .collect::<HashSet<_>>()
+        };
+        let before = devices(old, old_text);
+        let added = devices(new, text)
+            .into_iter()
+            .filter(|device| !before.contains(device))
+            .map(|(_, name)| name)
+            .collect::<HashSet<_>>();
+        !added.is_empty()
+            && others().any(|slot| {
+                let page = &slot.page;
+                let bound = page.instance_reads.iter();
+                bound
+                    .map(|read| page.reads[*read as usize].name)
+                    .chain(page.unbound_devices.iter().copied())
+                    .any(|name| added.contains(&self.text_at(slot, name).to_ascii_uppercase()))
             })
     }
 }

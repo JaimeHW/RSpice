@@ -1202,7 +1202,7 @@ impl NetlistProjectIndex {
     ) -> Vec<DeckSymbol<'_>> {
         let scope = self.scope_at(dependency_identity, line);
         self.deck
-            .parameters_visible_in(scope)
+            .parameters_visible_in(scope, "")
             .into_iter()
             .filter_map(|symbol| self.deck.symbol(symbol))
             .collect()
