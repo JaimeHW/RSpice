@@ -1,7 +1,7 @@
 //! The operating point: a table of the parts, and the voltages on the
 //! schematic.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use rspice_app_state::state::AnalysisResult;
 use rspice_publication::format::{Cell, InfoRow, OnCircuit, Row, TableColumn};
@@ -15,6 +15,7 @@ use super::tables::{number, numbers, table as write_table, text_or_nothing, word
 use super::{Drawn, Spelling, Writer, list, row};
 use crate::BuildError;
 use crate::badges::{Notes, Sheets};
+use crate::circuit::Part;
 
 /// What the run gives one part.
 #[derive(Default)]
@@ -114,9 +115,32 @@ pub(super) fn table(
         readings.entry(key).or_default().power = Some(value);
     }
 
+    // A part with two pins has the voltage between its nets.
+    let across = |part: &Part| match part.nets.as_slice() {
+        [from, to] => {
+            let at = |net: &String| match net.as_str() {
+                "0" => Some(0.0),
+                net => on_nets.get(net).copied(),
+            };
+            Some(at(from)? - at(to)?)
+        }
+        _ => None,
+    };
     // In the order of the sheets; what is not on a sheet comes last.
-    names.sort_by_key(|name| circuit.part_index(name).unwrap_or(usize::MAX));
-    let on_sheets = names.iter().any(|name| circuit.part(name).is_some());
+    let mut entries: Vec<(usize, &str, Reading)> = names
+        .iter()
+        .map(|engine| {
+            let place = circuit.part_index(engine).unwrap_or(usize::MAX);
+            let reading = readings.remove(&engine.to_ascii_lowercase());
+            (place, engine.as_str(), reading.unwrap_or_default())
+        })
+        .collect();
+    let said: HashSet<usize> = entries.iter().map(|(place, ..)| *place).collect();
+    let silent = (circuit.parts().iter().enumerate())
+        .filter(|(place, part)| !said.contains(place) && across(part).is_some());
+    entries.extend(silent.map(|(place, part)| (place, part.name.as_str(), Reading::default())));
+    entries.sort_by_key(|(place, ..)| *place);
+    let on_sheets = entries.iter().any(|(place, ..)| *place != usize::MAX);
     let mut columns = vec![words("Part")];
     if on_sheets {
         columns.push(words("Value"));
@@ -130,22 +154,11 @@ pub(super) fn table(
         numbers("Current", "A"),
         numbers("Power", "W"),
     ]);
-    let rows = names.iter().map(|engine| {
-        let part = circuit.part(engine);
-        let reading = &readings[&engine.to_ascii_lowercase()];
-        // A part with two pins has the voltage between its nets.
-        let across = part.and_then(|part| match part.nets.as_slice() {
-            [from, to] => {
-                let at = |net: &String| match net.as_str() {
-                    "0" => Some(0.0),
-                    net => on_nets.get(net).copied(),
-                };
-                Some(at(from)? - at(to)?)
-            }
-            _ => None,
-        });
+    let rows = entries.iter().map(|(place, engine, reading)| {
+        let part = circuit.parts().get(*place);
+        let across = part.and_then(across);
         let mut cells = vec![Cell::Text(
-            part.map_or(engine.as_str(), |part| &part.name).to_owned(),
+            part.map_or(*engine, |part| &part.name).to_owned(),
         )];
         if on_sheets {
             cells.push(part.map_or(Cell::None(()), |part| text_or_nothing(&part.value)));

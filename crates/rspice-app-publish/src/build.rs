@@ -24,6 +24,8 @@ use crate::{BuildError, card, paragraphs, project};
 
 /// A sheet's share of the work, compared with the samples of the curves.
 const SHEET_WORK: u64 = 20_000;
+/// A result's share besides its samples.
+const RESULT_WORK: u64 = 1_000;
 
 /// A page ready to be published.
 pub struct Built {
@@ -153,34 +155,32 @@ impl<'a> Build<'a> {
     fn all(&mut self, address: Option<&str>) -> Result<(), BuildError> {
         let ticked = |id: &str| self.choices.ticked.contains(id);
         let results: Vec<&'a Listed> = self.contents.ticked_results(self.choices).collect();
-        let samples: Vec<u64> = results
-            .iter()
-            .map(|result| self.samples_of(result))
-            .collect();
-        let all_samples: u64 = samples.iter().sum();
+        let work: Vec<u64> = results.iter().map(|result| self.work_of(result)).collect();
+        let of_results: u64 = work.iter().sum();
         let sheets = match ticked(SCHEMATIC) {
             true => self.contents.circuit.sheets.len() as u64 * SHEET_WORK,
             false => 0,
         };
-        // The curves are written once for the page and once for its project.
+        // The curves are written once for the page and once for its project,
+        // and the last step is the link's picture.
         let with_project = ticked(PROJECT);
         let progress = self.out.progress;
-        progress.expect(sheets + all_samples * (1 + u64::from(with_project)));
+        progress.expect(sheets + of_results * (1 + u64::from(with_project)) + 1);
 
         if ticked(SCHEMATIC) {
             self.schematic()?;
         }
-        for (result, samples) in results.iter().zip(&samples) {
+        for (result, work) in results.iter().zip(&work) {
             let done = progress.done();
             self.result(result)?;
-            progress.reach(done + samples);
+            progress.reach(done + work);
         }
         if ticked(NOTES) {
             self.page.notes = paragraphs(&self.choices.note);
         }
         self.texts()?;
         if with_project {
-            self.project(address, &results, &samples)?;
+            self.project(address, &results, &work)?;
         }
         self.page.opens = self.opens();
         if let Some(sheet) = &self.first_sheet
@@ -188,6 +188,7 @@ impl<'a> Build<'a> {
         {
             self.page.card = Some(self.out.packer.add(FileKind::Png, &picture)?);
         }
+        progress.advance(1);
         Ok(())
     }
 
@@ -272,7 +273,7 @@ impl<'a> Build<'a> {
             note_figure: 0,
             stale: contents.is_older(run),
             figures: Vec::new(),
-            values: values::measured(run, result.analysis, spelling.digits),
+            values: values::measured(run, &result.members, spelling.digits),
         };
         let mut why = None;
         let Some(open) = &contents.sheets else {
@@ -321,11 +322,11 @@ impl<'a> Build<'a> {
                 });
             }
         }
-        if set.figures.is_empty() {
         // The name of its one kind of view says nothing the result does not.
         if let [only] = set.figures.as_mut_slice() {
             only.name.clone_from(&set.name);
         }
+        if set.figures.is_empty() {
             let why = why.unwrap_or_else(|| "There is nothing to show".to_owned());
             self.left_out
                 .push((result.name.clone(), why.trim_end_matches('.').to_owned()));
@@ -344,12 +345,12 @@ impl<'a> Build<'a> {
 
     fn texts(&mut self) -> Result<(), BuildError> {
         let contents = self.contents;
+        let choices = self.choices;
+        let is_ticked = |text: &Text| text.refused.is_none() && choices.ticked.contains(&text.id);
         for text in &contents.texts.list {
             if !is_ticked(text) {
                 // The page says that the circuit needs a model that it does
                 // not have. What the author wrote and left out is not named.
-        let choices = self.choices;
-        let is_ticked = |text: &Text| text.refused.is_none() && choices.ticked.contains(&text.id);
                 if text.is_needed && !matches!(text.origin, Origin::Netlist | Origin::Deck(_)) {
                     self.page.texts.push(TextFile {
                         name: clipped(&text.name, MAX_NAME),
@@ -386,7 +387,7 @@ impl<'a> Build<'a> {
         &mut self,
         address: Option<&str>,
         results: &[&Listed],
-        samples: &[u64],
+        work: &[u64],
     ) -> Result<(), BuildError> {
         let progress = self.out.progress;
         progress.check()?;
@@ -404,12 +405,13 @@ impl<'a> Build<'a> {
             })?;
         self.page.project = Some(stored);
         let added = self.out.packer.size() - before;
-        // Each result has the part of the file that its samples are.
+        // Each result has the part of the file that its samples are, as nearly
+        // as their number says it.
         let of_results =
             (added as f64 * reduced.results as f64 / reduced.bytes.len().max(1) as f64) as u64;
-        let all: u64 = samples.iter().sum();
-        for (result, samples) in results.iter().zip(samples) {
-            let share = (of_results as f64 * *samples as f64 / all.max(1) as f64) as u64;
+        let all: u64 = work.iter().sum();
+        for (result, work) in results.iter().zip(work) {
+            let share = (of_results as f64 * *work as f64 / all.max(1) as f64) as u64;
             *self.bytes.entry(result.id.clone()).or_default() += share;
         }
         self.bytes
@@ -448,14 +450,15 @@ impl<'a> Build<'a> {
         })
     }
 
-    /// The samples a result reads.
-    fn samples_of(&self, result: &Listed) -> u64 {
+    /// The work a result is: mostly the samples it reads.
+    fn work_of(&self, result: &Listed) -> u64 {
         let run = &self.contents.model.simulation.retained.runs[result.run];
         let members = result.members.iter();
-        members
+        let samples: u64 = members
             .flat_map(|member| &run.analyses[*member].waveforms)
             .map(|wave| wave.y.len() as u64)
-            .sum()
+            .sum();
+        samples + RESULT_WORK
     }
 }
 

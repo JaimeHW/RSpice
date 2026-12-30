@@ -1,5 +1,7 @@
 //! Measured values, their limits and whether they are met.
 
+use std::collections::{HashMap, HashSet};
+
 use rspice_app_state::state::{AnalysisResult, RetainedTrace, SimulationRun};
 use rspice_publication::format::{Measured, Verdict};
 use rspice_results::number_format::fmt_measured;
@@ -7,39 +9,36 @@ use rspice_results::specification::SpecificationComparison;
 use rspice_results::specification_verdict::SpecificationVerdictStatus;
 use rspice_results::verification::{Row, RowStatus, Sheet, format_bound, format_value};
 
-/// The values of the analysis at `index` of `run`, those with a limit first.
-/// They are judged against the limits the run was started with.
-pub(crate) fn measured(run: &SimulationRun, index: usize, digits: usize) -> Vec<Measured> {
-    let Some(analysis) = run.analyses.get(index) else {
-        return Vec::new();
-    };
+/// The values of the analyses `members` of `run`, which are one result: those
+/// with a limit first. They are judged against the limits the run was started
+/// with.
+pub(crate) fn measured(run: &SimulationRun, members: &[usize], digits: usize) -> Vec<Measured> {
     let judged = judged(run);
-    let mine = analysis.provenance.as_ref();
-    let mine = mine.map(|from| {
-        [
-            from.source_instance_id(),
-            from.authored_source_instance_id(),
-        ]
-    });
+    let mine: HashSet<_> = (members.iter())
+        .filter_map(|member| run.analyses.get(*member)?.provenance.as_ref())
+        .flat_map(|from| {
+            [
+                from.source_instance_id(),
+                from.authored_source_instance_id(),
+            ]
+        })
+        .collect();
     // A value that names no analysis belongs to the first one of the run.
     let rows = judged
         .rows
         .iter()
         .filter(|row| match row.producing_analysis {
-            Some(producer) => mine.is_some_and(|mine| mine.contains(&producer)),
-            None => index == 0,
+            Some(producer) => mine.contains(&producer),
+            None => members.contains(&0),
         });
     let mut values: Vec<Measured> = rows.map(|row| limited(row)).collect();
-    let bounded: Vec<&str> = judged
-        .rows
-        .iter()
-        .map(|row| row.measurement.as_str())
+    let bounded: HashSet<String> = (judged.rows.iter())
+        .map(|row| row.measurement.to_ascii_lowercase())
         .collect();
-    values.extend(unlimited(analysis, digits).filter(|value| {
-        !bounded
-            .iter()
-            .any(|name| name.eq_ignore_ascii_case(&value.name))
-    }));
+    let analyses = members
+        .iter()
+        .filter_map(|member| run.analyses.get(*member));
+    values.extend(unlimited(analyses, &bounded, digits));
     values
 }
 
@@ -55,28 +54,63 @@ fn judged(run: &SimulationRun) -> Sheet {
     )
 }
 
-fn unlimited(analysis: &AnalysisResult, digits: usize) -> impl Iterator<Item = Measured> + '_ {
-    analysis.measurements.iter().map(move |measurement| {
-        let unit = measurement
-            .units
-            .as_ref()
-            .and_then(|units| units.value.symbol());
-        Measured {
-            name: measurement.name.clone(),
-            value: measurement
-                .value
-                .map(|value| fmt_measured(value, unit, digits))
-                .unwrap_or_default(),
-            limit: String::new(),
-            verdict: Verdict::NoLimit,
-            why: match (&measurement.value, &measurement.error) {
-                (None, Some(error)) => error.clone(),
-                (None, None) => "The run gave no value.".to_owned(),
-                _ => String::new(),
-            },
-            figure: 0,
+/// What the analyses measured of themselves, but for the values in `bounded`.
+/// Over steps or corners a value is a range.
+fn unlimited<'a>(
+    analyses: impl Iterator<Item = &'a AnalysisResult>,
+    bounded: &HashSet<String>,
+    digits: usize,
+) -> Vec<Measured> {
+    struct Held<'a> {
+        name: &'a str,
+        unit: Option<&'a str>,
+        error: Option<&'a str>,
+        range: Option<(f64, f64)>,
+    }
+    let mut held: Vec<Held<'_>> = Vec::new();
+    let mut places = HashMap::new();
+    for measurement in analyses.flat_map(|analysis| &analysis.measurements) {
+        let name = measurement.name.to_ascii_lowercase();
+        if bounded.contains(&name) {
+            continue;
         }
-    })
+        let place = *places.entry(name).or_insert_with(|| {
+            held.push(Held {
+                name: &measurement.name,
+                unit: (measurement.units.as_ref()).and_then(|units| units.value.symbol()),
+                error: measurement.error.as_deref(),
+                range: None,
+            });
+            held.len() - 1
+        });
+        if let Some(value) = measurement.value.filter(|value| value.is_finite()) {
+            let (least, most) = held[place].range.unwrap_or((value, value));
+            held[place].range = Some((least.min(value), most.max(value)));
+        }
+    }
+    held.into_iter()
+        .map(|held| {
+            let said = |value: f64| fmt_measured(value, held.unit, digits);
+            Measured {
+                name: held.name.to_owned(),
+                value: match held.range {
+                    Some((least, most)) if least < most => {
+                        format!("{} to {}", said(least), said(most))
+                    }
+                    Some((value, _)) => said(value),
+                    None => String::new(),
+                },
+                limit: String::new(),
+                verdict: Verdict::NoLimit,
+                why: match (held.range, held.error) {
+                    (Some(_), _) => String::new(),
+                    (None, Some(error)) => error.to_owned(),
+                    (None, None) => "The run gave no value.".to_owned(),
+                },
+                figure: 0,
+            }
+        })
+        .collect()
 }
 
 fn limited(row: &Row) -> Measured {

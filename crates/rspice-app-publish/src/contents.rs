@@ -81,10 +81,10 @@ impl Capture {
                     return false;
                 }
                 progress.advance(1);
-                let read = match &mut reader {
                 if opens && !view.is_wanted {
                     return false;
                 }
+                let read = match &mut reader {
                     Some(reader) => reader.read(view.request).map(|_| ()),
                     None => Err("The results are not open".to_owned()),
                 };
@@ -217,7 +217,7 @@ impl Contents {
 
     fn result(&self, result: &Listed) -> Entry {
         let run = &self.model.simulation.retained.runs[result.run];
-        let measured = values::measured(run, result.analysis, self.digits()).len();
+        let measured = values::measured(run, &result.members, self.digits()).len();
         let tables = result.views.iter().filter(|view| view.is_table).count();
         let graphs = result.views.len() - tables;
         let about = [(graphs, "graph"), (tables, "table"), (measured, "value")]
