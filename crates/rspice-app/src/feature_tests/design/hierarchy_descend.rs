@@ -132,6 +132,46 @@ fn the_tab_of_the_block_entered_is_marked_and_the_parents_tab_goes_back() {
     );
 }
 
+/// A project opened again over itself marks the tab of the view it was saved
+/// on, whichever tab was in front, and a press on that other tab opens it.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_project_opened_again_marks_the_tab_of_the_view_it_shows() {
+    let mut app = RSpiceApp::test_instance();
+    app.state.workbench.activate(Workspace::Design);
+    let top = app.state.model.workspace.content.active_view.clone();
+    let (_, module) = super::context_menu::select_a_veriloga_instance(&mut app.state);
+    app.state.open_workspace_view(module.clone());
+    app.state.open_workspace_view(top.clone());
+    let folder =
+        rspice_app_services::workbench::lifecycle::recovery::unique_temp_dir("tab-opened-again");
+    let path = folder.join("amp.rspiceproj");
+    assert!(app.state.save_project_to_path(&path));
+    app.state.open_workspace_view(module.clone());
+    let mut replay = Replay::of(app);
+    let marked = |replay: &Replay| {
+        let state = &replay.app.state;
+        let shown = state.model.workspace.content.active_view.clone();
+        (active_document_id(state), shown)
+    };
+    let both = |view: &CellViewRef| {
+        (
+            Some(WorkspaceDocumentId::CellView(view.clone())),
+            view.clone(),
+        )
+    };
+    replay.frames(Vec::new());
+    assert_eq!(marked(&replay), both(&module));
+
+    assert!(replay.app.state.load_project_from_path(&path));
+    replay.app.state.workbench.activate(Workspace::Design);
+    replay.frames(Vec::new());
+    assert_eq!(marked(&replay), both(&top));
+    replay.click("gain \u{b7} Verilog-A", Role::Tab);
+    assert_eq!(marked(&replay), both(&module));
+    let _ = std::fs::remove_dir_all(folder);
+}
+
 /// A second window keeps the tab of its own drawing, and the first the block
 /// it was taken into, while each is drawn in turn.
 #[test]
