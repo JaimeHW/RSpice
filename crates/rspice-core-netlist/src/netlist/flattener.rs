@@ -314,34 +314,109 @@ pub(super) fn validate_subcircuit_port_bindings(
     // Xyce validates every available duplicate/global binding before
     // connection count and recursion.
     if !subcircuit.accepts_node_count(actual_count) {
-        let optional = if subcircuit.optional_ports.is_empty() {
-            String::new()
-        } else {
-            let names = subcircuit
-                .optional_ports
-                .iter()
-                .map(|(port, _)| port.as_str())
-                .collect::<Vec<_>>();
-            format!(
-                ", and {} optional port(s): {}",
-                names.len(),
-                names.join(" ")
-            )
-        };
         return Err(ParseError::Syntax {
             line: 0,
-            message: format!(
-                "Subcircuit instance '{}' connects {} node(s) but '{}' declares {} port(s): {}{optional}",
+            message: connection_count_refusal(
+                subcircuit,
+                invoked_subcircuit_name,
                 qualified_instance_name,
                 actual_count,
-                invoked_subcircuit_name,
-                subcircuit.ports.len(),
-                subcircuit.ports.join(" ")
             ),
         }
         .into());
     }
     Ok(())
+}
+
+/// Why the instance `instance` of `subcircuit`, invoked as `invoked`, is
+/// refused for connecting `count` nodes.
+fn connection_count_refusal(
+    subcircuit: &SubcircuitDef,
+    invoked: &str,
+    instance: &str,
+    count: usize,
+) -> String {
+    let optional = if subcircuit.optional_ports.is_empty() {
+        String::new()
+    } else {
+        let names = subcircuit
+            .optional_ports
+            .iter()
+            .map(|(port, _)| port.as_str())
+            .collect::<Vec<_>>();
+        format!(
+            ", and {} optional port(s): {}",
+            names.len(),
+            names.join(" ")
+        )
+    };
+    format!(
+        "Subcircuit instance '{instance}' connects {count} node(s) but '{invoked}' declares {} port(s): {}{optional}",
+        subcircuit.ports.len(),
+        subcircuit.ports.join(" ")
+    )
+}
+
+impl Netlist {
+    /// Every instance an expansion of the deck reaches whose nodes are not as
+    /// many as its subcircuit has ports: where it is written, and what the
+    /// expansion refuses it for. An instance of a subcircuit the deck does
+    /// not define is none.
+    pub fn connection_count_refusals(&self) -> Vec<(NetlistSourceLocation, String)> {
+        let mut definitions = HashMap::with_capacity(self.subcircuits.len());
+        for definition in &self.subcircuits {
+            // A name defined twice binds its first definition.
+            definitions
+                .entry(definition.name.to_ascii_uppercase())
+                .or_insert(definition);
+        }
+        let mut bodies = None;
+        let mut refusals = Vec::new();
+        let mut reached = HashSet::new();
+        let mut cards = vec![(None, self.elements.as_slice())];
+        while let Some((scope, elements)) = cards.pop() {
+            let read = scope.is_none_or(|scope| {
+                bodies
+                    .get_or_insert_with(|| InstanceBodies::new(self))
+                    .reads(scope)
+            });
+            if !read {
+                continue;
+            }
+            for element in elements {
+                let ElementKind::Subcircuit { subckt_name, .. } = &element.kind else {
+                    continue;
+                };
+                let Some(definition) = definitions.get(&subckt_name.to_ascii_uppercase()) else {
+                    continue;
+                };
+                if reached.insert(definition.name.as_str()) {
+                    let body = definition.scoped_cards().into_iter();
+                    cards.extend(
+                        body.map(|(scope, cards)| (Some(scope), cards.elements.as_slice())),
+                    );
+                }
+                if definition.accepts_node_count(element.nodes.len()) {
+                    continue;
+                }
+                let key = super::element_origin_key(scope, &element.name);
+                if let Some(origin) = self.element_origins.get(&key) {
+                    refusals.push((
+                        origin.clone(),
+                        connection_count_refusal(
+                            definition,
+                            subckt_name,
+                            &element.name,
+                            element.nodes.len(),
+                        ),
+                    ));
+                }
+            }
+        }
+        refusals
+            .sort_by(|(one, _), (other, _)| (&one.path, one.line).cmp(&(&other.path, other.line)));
+        refusals
+    }
 }
 
 /// The three names one subcircuit instantiation carries: the `.SUBCKT` it
@@ -8287,6 +8362,29 @@ E1 3 0 1 2 5
         assert_eq!(error.conflicting_position, 2);
         assert_eq!(error.first_actual_node, "FIRST");
         assert_eq!(error.conflicting_actual_node, "SECOND");
+    }
+
+    /// Each instance the deck reaches with too few or too many nodes is
+    /// named at its line, in the words an expansion refuses it in.
+    #[test]
+    fn connection_counts_are_refused_at_each_instances_line() {
+        let netlist = Netlist::parse(
+            "connections\n\
+             .subckt amp in out vdd\nR1 in out 1k\nR2 vdd out 1k\n.ends\n\
+             .subckt pair a b\nXA a b amp\nXB a b 0 amp\n.ends\n\
+             .subckt unused a b\nXC a amp\n.ends\n\
+             X1 a b amp\nX2 a b pair\nX3 a b c d amp\nX4 a missing\n.end\n",
+        )
+        .expect("the deck reads");
+        let refusals = netlist.connection_count_refusals();
+        let lines = refusals.iter().map(|(at, _)| at.line).collect::<Vec<_>>();
+        assert_eq!(lines, [7, 13, 15]);
+        let refused = flatten_netlist(&netlist).expect_err("the expansion refuses it");
+        assert!(
+            refused.to_string().ends_with(&refusals[1].1),
+            "{refused} says {:?}",
+            refusals[1].1
+        );
     }
 
     #[test]
