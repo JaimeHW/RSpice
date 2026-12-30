@@ -171,6 +171,16 @@ pub(in crate::workbench) fn results(
     // The members of a family that is folded are not read: the frame costs
     // what it lists, not what the runs hold.
     let folds = retained_folds(ui.ctx(), state);
+    // An analysis that has left the history filters nothing.
+    let producer_facet = producer_facet.filter(|picked| {
+        let held = folds.producers.contains(picked);
+        if !held {
+            let none = None::<AnalysisPresentationKey>;
+            ui.ctx()
+                .data_mut(|data| data.insert_temp(results_browser_producer_id(), none));
+        }
+        held
+    });
     let families_sound = families_sound(ui.ctx(), state, &folds);
     let read = read_runs(ui.ctx(), state, &folds, !query.is_empty(), producer_facet);
     let analysis_integrity = read_analyses(state, &read)
@@ -2067,7 +2077,7 @@ fn results_browser_scope_id() -> egui::Id {
     egui::Id::new("workbench.results.browser-scope")
 }
 
-fn results_browser_producer_id() -> egui::Id {
+pub(super) fn results_browser_producer_id() -> egui::Id {
     egui::Id::new("workbench.results.browser-producer-facet")
 }
 

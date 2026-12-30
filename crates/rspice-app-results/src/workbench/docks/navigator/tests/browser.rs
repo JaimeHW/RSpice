@@ -11,7 +11,9 @@ use crate::workbench::documents::result_document::{
     set_result_quantity_ticked, test_fixtures,
 };
 
-use super::super::results::{follow_ticks, read_ticked, results, ticked_quantities};
+use super::super::results::{
+    follow_ticks, read_ticked, results, results_browser_producer_id, ticked_quantities,
+};
 
 /// A transient run of a small hierarchical design: two top-level nets, an
 /// instance `x1` holding a voltage, a current and a nested instance, and a
@@ -993,4 +995,37 @@ fn the_signal_list_is_worked_from_the_keyboard() {
     assert!(tick_a_record(&mut browser));
     press(&mut browser, Key::Escape, Modifiers::NONE);
     assert_eq!(records(&browser), 1, "Escape was meant for something else");
+}
+
+/// A filter on one analysis goes with the analysis: once its run is deleted
+/// the list is of every analysis again, as its choice says.
+#[test]
+fn a_filter_on_an_analysis_that_is_gone_filters_nothing() {
+    let mut browser = Browser::new(finished_hierarchical_run());
+    let mut gone = crate::state::SimulationRun::new(9);
+    let trace = RetainedTrace::new("V(old)", vec![0.0, 1.0], vec![0.0, 1.0], "#fff");
+    gone.add_analysis(
+        AnalysisResult::new(1, AnalysisType::Transient, "TRAN").with_waveforms(vec![trace]),
+    );
+    let picked = AnalysisPresentationKey::new(gone.dataset_id, &gone.analyses[0]);
+    browser.host.model.simulation.retained.runs.push(gone);
+    browser.ctx.data_mut(|data| {
+        data.insert_temp(results_browser_producer_id(), Some(picked));
+    });
+    browser.frame(Vec::new());
+    let nodes = browser.frame(Vec::new());
+    assert!(
+        !labels(&nodes)
+            .iter()
+            .any(|label| label.starts_with("V(in)"))
+    );
+
+    browser.host.model.simulation.retained.runs.pop();
+    browser.frame(Vec::new());
+    let nodes = browser.frame(Vec::new());
+    assert!(
+        labels(&nodes)
+            .iter()
+            .any(|label| label.starts_with("V(in)"))
+    );
 }
