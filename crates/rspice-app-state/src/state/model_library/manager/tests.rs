@@ -84,7 +84,7 @@ fn byte_backed_import_retains_exact_execution_authority() {
     let library = manager.get_library(&name).expect("library retained");
     assert_eq!(library.source_closure.len(), 1);
     assert_eq!(library.source_contents.len(), 1);
-    assert_eq!(library.source_contents[0].bytes, bytes);
+    assert_eq!(library.source_contents[0].bytes[..], bytes[..]);
 }
 
 #[test]
@@ -562,12 +562,9 @@ fn authenticated_root_rejects_missing_or_tampered_retained_sources() {
     let name = manager
         .load_library_file(&path, None)
         .expect("import authenticated model source");
-    manager
-        .get_library_mut(&name)
-        .expect("library exists")
-        .source_contents[0]
-        .bytes
-        .push(b' ');
+    let library = manager.get_library_mut(&name).expect("library exists");
+    let bytes = &mut library.source_contents[0].bytes;
+    *bytes = [&bytes[..], b" "].concat().into();
     let tamper = manager
         .seal_execution_sources()
         .expect_err("retained byte tamper must fail closed");

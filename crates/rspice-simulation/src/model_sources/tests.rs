@@ -122,12 +122,9 @@ fn project_model_tamper_fails_before_any_external_read() {
         &project_definition(0.48, "r1"),
     )
     .expect("create project model");
-    manager
-        .get_library_mut("owned_models")
-        .unwrap()
-        .source_contents[0]
-        .bytes
-        .push(b' ');
+    let library = manager.get_library_mut("owned_models").unwrap();
+    let bytes = &mut library.source_contents[0].bytes;
+    *bytes = [&bytes[..], b" "].concat().into();
     let error = seal(&manager, |path| {
         panic!(
             "tampered project source must fail before reading {}",

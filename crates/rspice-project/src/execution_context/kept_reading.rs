@@ -81,7 +81,7 @@ impl KeptReading {
         let sources = library
             .source_contents
             .iter()
-            .map(|content| (content.path.clone(), content.bytes.clone()));
+            .map(|content| (content.path.clone(), content.bytes.to_vec()));
         let dependencies = library
             .source_edges
             .iter()
@@ -136,7 +136,7 @@ mod tests {
         library.root_path = Some(root.to_path_buf());
         library.source_contents = vec![ModelSourceContent {
             path: root.to_path_buf(),
-            bytes: text.as_bytes().to_vec(),
+            bytes: text.as_bytes().to_vec().into(),
         }];
         library
     }

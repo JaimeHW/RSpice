@@ -1237,8 +1237,8 @@ fn listing(model: &Model) -> Listing {
             .find(|content| Some(&content.path) == library.root_path.as_ref())
             .map(ModelSourceContent::text)
             .unwrap_or_default();
-        let sections = sections_of(&root_text, &read);
-        let about = header_of(&root_text);
+        let sections = sections_of(root_text, &read);
+        let about = header_of(root_text);
         // A file that reads its own sections through `.lib` includes nothing.
         let root_name = library.root_path.as_ref().and_then(|path| path.file_name());
         let includes = library
@@ -1676,7 +1676,7 @@ fn file_texts(library: &ModelLibrary, wanted: impl Fn(&Path) -> bool) -> BTreeMa
         .iter()
         .filter(|content| wanted(&content.path));
     wanted
-        .map(|content| (content.path.clone(), content.text()))
+        .map(|content| (content.path.clone(), content.text().to_owned()))
         .collect()
 }
 
@@ -1854,7 +1854,7 @@ fn library_parts(
     // text writes a part comes before the corners that read it.
     let mut writers = BTreeMap::<String, Vec<String>>::new();
     for content in &library.source_contents {
-        for held in held_by_section(&content.text()) {
+        for held in held_by_section(content.text()) {
             if let Some(section) = held.section {
                 for name in held.names {
                     writers
@@ -2347,7 +2347,7 @@ pub fn sections_run(library: &ModelLibrary, read: &[String]) -> Vec<String> {
     let held = library
         .source_contents
         .iter()
-        .flat_map(|content| held_by_section(&content.text()))
+        .flat_map(|content| held_by_section(content.text()))
         .collect::<Vec<_>>();
     let mut run: Vec<String> = Vec::new();
     for section in read {

@@ -94,7 +94,7 @@ pub fn open_subcircuit_source(
         .iter()
         .find(|content| content.path == *path)
     {
-        Some(content) => content.text(),
+        Some(content) => content.text().to_owned(),
         None => std::fs::read_to_string(path)
             .map_err(|error| format!("Could not read {}: {error}", display_source_path(path)))?,
     };
@@ -206,7 +206,7 @@ pub(crate) mod tests {
         );
         library.source_contents.push(ModelSourceContent {
             path,
-            bytes: SOURCE.as_bytes().to_vec(),
+            bytes: SOURCE.as_bytes().to_vec().into(),
         });
         host.model.model_library_manager.add_library(library);
         let mut binding = LibraryCellInstance::new("opamps", "buf", "spice");
@@ -278,7 +278,7 @@ pub(crate) mod tests {
         }
         library.source_contents.push(ModelSourceContent {
             path,
-            bytes: text.as_bytes().to_vec(),
+            bytes: text.as_bytes().to_vec().into(),
         });
         host.model.model_library_manager.add_library(library);
         for (section, gain) in [("slow", "E1 out 0 in 0 1"), ("fast", "E1 out 0 in 0 2")] {

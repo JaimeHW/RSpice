@@ -17,7 +17,6 @@ use rspice_vocabulary::product::{ContentDigest, DatasetId};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use sha2::{Digest as _, Sha256};
 
 use crate::file_names::{name_files_only, without_folders};
 use crate::model_file_paths::BESIDE_PROJECT_FOLDER;
@@ -368,7 +367,7 @@ impl ProjectModelLibrary {
     fn name_includes_by_file(&mut self) {
         let mut rewritten = HashMap::<PathBuf, ContentDigest>::new();
         for content in &mut self.source_contents {
-            let Ok(mut text) = std::str::from_utf8(&content.bytes).map(str::to_owned) else {
+            let Ok(mut text) = content.bytes.read().map(str::to_owned) else {
                 continue;
             };
             let mut changed = false;
@@ -383,9 +382,8 @@ impl ProjectModelLibrary {
                 changed = true;
             }
             if changed {
-                content.bytes = text.into_bytes();
-                let digest = ContentDigest::from_bytes(Sha256::digest(&content.bytes).into());
-                rewritten.insert(content.path.clone(), digest);
+                content.bytes = text.into_bytes().into();
+                rewritten.insert(content.path.clone(), content.bytes.digest());
             }
         }
         for pin in &mut self.source_closure {

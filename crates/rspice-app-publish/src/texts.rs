@@ -392,7 +392,7 @@ fn libraries(
         };
         let mut contents: Vec<_> = library.source_contents.iter().collect();
         contents.sort_by_key(|content| content.path != root);
-        let texts: Vec<String> = contents.iter().map(|content| content.text()).collect();
+        let texts: Vec<&str> = contents.iter().map(|content| content.text()).collect();
         has_marks |= texts.iter().any(|text| netlist::has_marks(text));
         let label = library.provenance_label();
         let files: Vec<File> = contents
@@ -431,7 +431,7 @@ fn libraries(
                 }),
             files,
         };
-        refuse_encrypted(&mut entry, texts.iter().map(String::as_str));
+        refuse_encrypted(&mut entry, texts);
         list.push(entry);
     }
     has_marks

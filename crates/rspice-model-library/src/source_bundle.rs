@@ -797,23 +797,24 @@ impl SourceBundlePreparation<'_> {
             source_id: rspice_vocabulary::product::ModelSourceId::new(),
             digest: root_digest,
         };
-        library.source_closure = sources
-            .iter()
-            .map(|(path, bytes)| ModelSourcePin {
-                path: path.clone(),
-                digest: ContentDigest::from_bytes(Sha256::digest(bytes).into()),
-            })
-            .collect();
-        library
-            .source_closure
-            .sort_by(|left, right| left.path.cmp(&right.path));
         library.source_contents = sources
             .into_iter()
-            .map(|(path, bytes)| ModelSourceContent { path, bytes })
+            .map(|(path, bytes)| ModelSourceContent {
+                path,
+                bytes: bytes.into(),
+            })
             .collect();
         library
             .source_contents
             .sort_by(|left, right| left.path.cmp(&right.path));
+        library.source_closure = library
+            .source_contents
+            .iter()
+            .map(|content| ModelSourcePin {
+                path: content.path.clone(),
+                digest: content.bytes.digest(),
+            })
+            .collect();
         library.source_edges = authenticated_dependencies
             .iter()
             .map(|dependency| ModelSourceEdge {

@@ -1220,7 +1220,8 @@ fn a_request_is_known_by_its_models_text_its_fixture_and_its_biases() {
         datasheet: None,
     };
     let mut edited = request.clone();
-    edited.model.libraries[0].sources[0].text.push_str(" RS=1");
+    let card = &mut edited.model.libraries[0].sources[0];
+    *card = ModelSourceFile::new(card.name.clone(), format!("{DIODE} RS=1"));
     let mut other_fixture = request.clone();
     other_fixture.fixture = Fixture::DiodeReverse;
     let mut biased = request.clone();

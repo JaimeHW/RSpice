@@ -507,7 +507,7 @@ fn copied_members(
         .map(|content| {
             member(&content.path)
                 .filter(|member| !member.is_empty())
-                .map(|member| (member, content.bytes.clone()))
+                .map(|member| (member, content.bytes.to_vec()))
                 .ok_or_else(|| {
                     format!(
                         "'{}' cannot be copied into the project.",

@@ -645,7 +645,7 @@ fn editing_fast_corner_preserves_typical_in_either_order() {
             .model_library_manager
             .get_library("diodes")
             .unwrap();
-        assert_eq!(library.source_contents[0].bytes, expected.as_bytes());
+        assert_eq!(library.source_contents[0].bytes[..], *expected.as_bytes());
         let catalog = studio.app.state.model.parts_index();
         assert_eq!(
             catalog.part_named("diodes", "dx").unwrap().text.as_deref(),
@@ -715,7 +715,7 @@ fn recovered_corner_edit_changes_only_the_selected_nested_vendor_card() {
         .iter()
         .find(|source| source.path.ends_with("diodes.lib"))
         .unwrap();
-    assert_eq!(copy.bytes, expected.as_bytes());
+    assert_eq!(copy.bytes[..], *expected.as_bytes());
     engineer.replay.app = studio.app;
     engineer.top_sheet();
     crate::feature_tests::simulate::model_file::check_saved_diode(&mut engineer, 7e-12);

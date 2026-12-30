@@ -137,7 +137,7 @@ fn a_subcircuits_card_outside_its_body_is_read_again_on_reopening() {
     }];
     library.source_contents = vec![ModelSourceContent {
         path: root.to_path_buf(),
-        bytes: text.as_bytes().to_vec(),
+        bytes: text.as_bytes().to_vec().into(),
     }];
     let context = ProjectExecutionContext::from_setup(SimulationSetup::new(), vec![library])
         .expect("a context with a kept file validates");

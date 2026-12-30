@@ -11,8 +11,6 @@ use crate::{
 };
 use rspice_core_base::source_location::display_source_path;
 use rspice_core_netlist::library::{LibParseResult, ResolvedLibDependency, ResolvedLibSource};
-use rspice_vocabulary::product::ContentDigest;
-use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -64,33 +62,30 @@ impl ModelCatalog {
                 limits.max_total_bytes
             ));
         }
-        let mut source_closure = result
-            .resolved_sources
-            .iter()
-            .map(|source| ModelSourcePin {
-                path: source.path.clone(),
-                digest: ContentDigest::from_bytes(Sha256::digest(source.bytes.as_ref()).into()),
-            })
-            .collect::<Vec<_>>();
-        source_closure.sort_by(|left, right| left.path.cmp(&right.path));
         let mut source_contents = result
             .resolved_sources
             .iter()
             .map(|source| ModelSourceContent {
                 path: source.path.clone(),
-                bytes: source.bytes.as_ref().to_vec(),
+                bytes: source.bytes.to_vec().into(),
             })
             .collect::<Vec<_>>();
         source_contents.sort_by(|left, right| left.path.cmp(&right.path));
+        let source_closure = source_contents
+            .iter()
+            .map(|content| ModelSourcePin {
+                path: content.path.clone(),
+                digest: content.bytes.digest(),
+            })
+            .collect::<Vec<_>>();
         for content in &source_contents {
-            let source = rspice_core_netlist::netlist::decode_source_bytes(&content.bytes)
-                .map_err(|error| {
-                    format!(
-                        "The model file '{}' is not text RSpice can read: {error}",
-                        display_source_path(&content.path)
-                    )
-                })?;
-            Self::validate_model_source_dialect(&content.path, &source)?;
+            let source = content.bytes.read().map_err(|error| {
+                format!(
+                    "The model file '{}' is not text RSpice can read: {error}",
+                    display_source_path(&content.path)
+                )
+            })?;
+            Self::validate_model_source_dialect(&content.path, source)?;
         }
         if source_closure.is_empty() {
             return Err(format!(

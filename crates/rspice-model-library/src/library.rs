@@ -7,11 +7,10 @@
 
 use rspice_core_base::source_location::display_source_path;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use super::{DeviceModel, ModelDefinitionMetadata, ProcessCorner};
+use super::{DeviceModel, ModelDefinitionMetadata, ProcessCorner, SourceBytes};
 use crate::lookup::DefinitionKind;
 use rspice_vocabulary::product::{ContentDigest, ModelSourceId, ObjectRevision};
 
@@ -124,57 +123,15 @@ pub struct ModelSourcePin {
 #[serde(deny_unknown_fields)]
 pub struct ModelSourceContent {
     pub path: PathBuf,
-    /// Written as one base64 string. Serde writes a byte vector as an array
-    /// of numbers, one to a line in a saved project, which made a project
-    /// twenty times the size of the model files it carries. A project saved
-    /// with the array still opens.
-    #[serde(with = "base64_bytes")]
-    pub bytes: Vec<u8>,
+    pub bytes: SourceBytes,
 }
 
 impl ModelSourceContent {
     /// The file's text as a run reads it, in whichever encoding it is kept.
     /// Bytes no run reads as text show as replacement marks.
     #[must_use]
-    pub fn text(&self) -> String {
-        rspice_core_netlist::netlist::decode_source_bytes(&self.bytes)
-            .unwrap_or_else(|_| String::from_utf8_lossy(&self.bytes).into_owned())
-    }
-}
-
-mod base64_bytes {
-    use base64::Engine as _;
-    use base64::engine::general_purpose::STANDARD;
-    use serde::{Deserializer, Serializer, de};
-
-    pub(super) fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&STANDARD.encode(bytes))
-    }
-
-    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<Vec<u8>, D::Error> {
-        struct Bytes;
-        impl<'de> de::Visitor<'de> for Bytes {
-            type Value = Vec<u8>;
-
-            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
-                formatter.write_str("a model file's bytes as a base64 string")
-            }
-
-            fn visit_str<E: de::Error>(self, text: &str) -> Result<Vec<u8>, E> {
-                STANDARD.decode(text).map_err(E::custom)
-            }
-
-            fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<u8>, A::Error> {
-                let mut bytes = Vec::with_capacity(seq.size_hint().unwrap_or(0));
-                while let Some(byte) = seq.next_element()? {
-                    bytes.push(byte);
-                }
-                Ok(bytes)
-            }
-        }
-        deserializer.deserialize_any(Bytes)
+    pub fn text(&self) -> &str {
+        self.bytes.text()
     }
 }
 
@@ -457,8 +414,7 @@ impl ModelLibrary {
             let bytes = contents
                 .get(path)
                 .expect("pin/content key equality was checked above");
-            let actual = ContentDigest::from_bytes(Sha256::digest(bytes).into());
-            if actual != *expected {
+            if bytes.digest() != *expected {
                 return Err(format!(
                     "The text the project keeps of '{}' is damaged; add the file again",
                     display_source_path(path)
@@ -843,7 +799,7 @@ mod tests {
     fn a_model_files_bytes_are_saved_as_one_string_and_read_back_exactly() {
         let content = ModelSourceContent {
             path: PathBuf::from("models/opamp.lib"),
-            bytes: b".model D1 D (IS=1e-14) * 1 \xb5A\n".to_vec(),
+            bytes: b".model D1 D (IS=1e-14) * 1 \xb5A\n".to_vec().into(),
         };
         let saved = serde_json::to_string_pretty(&content).expect("the content saves");
         assert_eq!(saved.lines().count(), 4, "{saved}");
@@ -852,7 +808,7 @@ mod tests {
 
         let older = r#"{"path": "models/opamp.lib", "bytes": [46, 101, 110, 100, 181]}"#;
         let read: ModelSourceContent = serde_json::from_str(older).expect("the older form reads");
-        assert_eq!(read.bytes, b".end\xb5");
+        assert_eq!(read.bytes[..], *b".end\xb5");
     }
 
     #[test]
@@ -966,8 +922,8 @@ mod tests {
         );
         let source_id = ModelSourceId::new();
         let root = project_owned_source_path(source_id);
-        let bytes = b".model nch NMOS (LEVEL=1)\n".to_vec();
-        let digest = ContentDigest::from_bytes(Sha256::digest(&bytes).into());
+        let bytes = SourceBytes::from(b".model nch NMOS (LEVEL=1)\n".to_vec());
+        let digest = bytes.digest();
         library.root_path = Some(root.clone());
         library.source_authority = ModelSourceAuthority::ProjectOwned {
             source_id,
@@ -987,7 +943,8 @@ mod tests {
             .expect("authenticated root");
 
         let mut tampered = library.clone();
-        tampered.source_contents[0].bytes.push(b' ');
+        let bytes = &mut tampered.source_contents[0].bytes;
+        *bytes = [&bytes[..], b" "].concat().into();
         assert!(
             tampered
                 .validate_project_owned_retained_closure()

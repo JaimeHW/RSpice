@@ -7,11 +7,10 @@
 //! different text, the run would hold two definitions of one name, which
 //! Spectre refuses as a redefined model; the run check refuses it too.
 
-use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::path::Path;
 
-use super::{DeviceModel, ModelLibrary, ModelSourceContent, ModelSubcircuitInterface};
+use super::{DeviceModel, ModelLibrary, ModelSubcircuitInterface};
 
 /// A card as one section defines it.
 #[derive(Clone, Copy)]
@@ -55,7 +54,7 @@ impl ModelLibrary {
         let contents = self
             .source_contents
             .iter()
-            .map(|content| (content.path.as_path(), (content, OnceCell::new())))
+            .map(|content| (content.path.as_path(), content.text()))
             .collect();
         let mut texts = SourceLines {
             contents: &contents,
@@ -148,10 +147,9 @@ impl ModelLibrary {
     }
 }
 
-/// The lines of each file the library holds the text of, decoded and split
-/// once.
+/// The lines of each file the library holds the text of, split once.
 struct SourceLines<'a> {
-    contents: &'a HashMap<&'a Path, (&'a ModelSourceContent, OnceCell<String>)>,
+    contents: &'a HashMap<&'a Path, &'a str>,
     files: HashMap<&'a Path, Vec<&'a str>>,
 }
 
@@ -161,8 +159,7 @@ impl<'a> SourceLines<'a> {
     fn of(&mut self, library: &'a ModelLibrary, file: Option<&'a Path>) -> Option<&[&'a str]> {
         let file = file.or(library.root_path.as_deref())?;
         if !self.files.contains_key(file) {
-            let (content, text) = self.contents.get(file)?;
-            let text = text.get_or_init(|| content.text());
+            let text = self.contents.get(file)?;
             self.files.insert(file, text.lines().collect());
         }
         self.files.get(file).map(Vec::as_slice)

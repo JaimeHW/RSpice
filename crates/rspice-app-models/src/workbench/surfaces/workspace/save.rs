@@ -372,7 +372,7 @@ fn write_in_place(
                     .source_contents
                     .iter()
                     .find(|content| content.path == *member)
-                    .map(|content| content.bytes.clone())
+                    .map(|content| content.bytes.to_vec())
                     .unwrap_or_default();
                 files.push(FileSave {
                     path: member.clone(),

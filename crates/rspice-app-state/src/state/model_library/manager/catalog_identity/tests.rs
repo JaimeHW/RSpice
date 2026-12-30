@@ -194,12 +194,10 @@ fn design_inspection_catalog_key_moves_with_every_catalogue_input_the_deck_reads
         (
             "retained bytes changed length",
             Box::new(|manager, name| {
-                manager
-                    .get_library_mut(name)
-                    .expect("retained")
-                    .source_contents[0]
-                    .bytes
-                    .extend_from_slice(b"\n.model extra NMOS (LEVEL=1)\n");
+                let retained = manager.get_library_mut(name).expect("retained");
+                let bytes = &mut retained.source_contents[0].bytes;
+                let more = b"\n.model extra NMOS (LEVEL=1)\n";
+                *bytes = [&bytes[..], more].concat().into();
             }),
         ),
         (

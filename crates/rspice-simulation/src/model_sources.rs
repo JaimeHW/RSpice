@@ -22,7 +22,7 @@ use rspice_model_library::shipped::{KeptDevice, RSPICE_LIBRARY};
 use rspice_model_library::source_paths::{portable_dependency_target_key, portable_path_key};
 use rspice_model_library::{
     CornerModelBinding, MaterializedPlanBinding, ModelExecutionPlan, ModelLibrary,
-    ModelSourceAuthority, NamedModelSources, ProcessCorner, first_unreachable_source,
+    ModelSourceAuthority, NamedModelSources, ProcessCorner, SourceBytes, first_unreachable_source,
     is_portable_absolute_path, resolve_materialized_definition_namespace,
 };
 use rspice_vocabulary::product::{ContentDigest, ModelSections};
@@ -660,7 +660,7 @@ where
     // two authorities across libraries.
     let mut expected_sources =
         BTreeMap::<PathBuf, (Option<ContentDigest>, Vec<String>, bool)>::new();
-    let mut retained_sources = BTreeMap::<PathBuf, Vec<u8>>::new();
+    let mut retained_sources = BTreeMap::<PathBuf, SourceBytes>::new();
     let mut expected_edges = BTreeMap::<(PathBuf, String), PathBuf>::new();
     let mut sealed_libraries = Vec::with_capacity(libraries.len());
     for (library, section_chosen) in libraries {
@@ -814,8 +814,7 @@ where
                         pin.path.display()
                     ));
                 }
-                let actual = ContentDigest::from_bytes(Sha256::digest(&content.bytes).into());
-                if actual != pin.digest {
+                if content.bytes.digest() != pin.digest {
                     return Err(format!(
                         "The text model file '{}' keeps of '{}' is damaged; add the file again",
                         library.name,
@@ -930,15 +929,15 @@ where
                 )
             })?
         } else {
-            read_external(&path).map_err(|error| {
+            SourceBytes::from(read_external(&path).map_err(|error| {
                 format!(
                     "The model file '{}' (used by {}) cannot be read: {error}",
                     path.display(),
                     owners.join(", ")
                 )
-            })?
+            })?)
         };
-        let actual_digest = ContentDigest::from_bytes(Sha256::digest(&bytes).into());
+        let actual_digest = bytes.digest();
         if let Some(expected_digest) = expected_digest
             && actual_digest != expected_digest
         {
@@ -952,13 +951,13 @@ where
                 ));
             }
         }
-        let content = rspice_core::netlist::decode_source_bytes(&bytes).map_err(|error| {
+        let content = bytes.read().map_err(|error| {
             format!(
                 "The model file '{}' is not text RSpice can read: {error}",
                 path.display(),
             )
         })?;
-        authenticated_sources.push((path, content));
+        authenticated_sources.push((path, content.to_owned()));
     }
 
     let edges = expected_edges

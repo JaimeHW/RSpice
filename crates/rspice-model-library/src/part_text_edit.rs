@@ -21,7 +21,7 @@ use sha2::{Digest as _, Sha256};
 use crate::catalog::refuse_unimportable_parse;
 use crate::{
     ModelCatalog, ModelLibrary, ModelSourceAuthority, ModelSourceContent, ModelSourcePin,
-    project_owned_source_path,
+    SourceBytes, project_owned_source_path,
 };
 
 /// The exact member and definition selected when the editor was opened.
@@ -373,15 +373,15 @@ impl ModelLibrary {
                 self.name
             ));
         }
-        let decoded =
-            rspice_core_netlist::netlist::decode_source_bytes(&bytes).map_err(|error| {
-                format!(
-                    "'{}' would not be text RSpice can read: {error}",
-                    display_source_path(member)
-                )
-            })?;
-        ModelCatalog::validate_model_source_dialect(member, &decoded)?;
-        let digest = digest_of(&bytes);
+        let bytes = SourceBytes::from(bytes);
+        let decoded = bytes.read().map_err(|error| {
+            format!(
+                "'{}' would not be text RSpice can read: {error}",
+                display_source_path(member)
+            )
+        })?;
+        ModelCatalog::validate_model_source_dialect(member, decoded)?;
+        let digest = bytes.digest();
         let mut after = self.clone();
         let kept = || {
             format!(
@@ -446,7 +446,8 @@ impl ModelLibrary {
             .as_bytes()
             .to_vec();
         bytes.push(b'\n');
-        let digest = digest_of(&bytes);
+        let bytes = SourceBytes::from(bytes);
+        let digest = bytes.digest();
         let mut library = Self::new(name);
         library.root_path = Some(root.clone());
         library.source_authority = ModelSourceAuthority::ProjectOwned {
@@ -473,7 +474,7 @@ impl ModelLibrary {
         let sources = self
             .source_contents
             .iter()
-            .map(|content| (content.path.clone(), content.bytes.clone()))
+            .map(|content| (content.path.clone(), content.bytes.to_vec()))
             .collect::<Vec<_>>();
         let dependencies = self
             .source_edges

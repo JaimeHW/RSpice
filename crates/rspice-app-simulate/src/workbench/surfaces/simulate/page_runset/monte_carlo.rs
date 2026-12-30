@@ -250,7 +250,7 @@ fn file_statistics<'p>(model: &Model, page: &'p mut MonteCarloPage) -> &'p FileS
             for source in &library.source_contents {
                 let file = file_name(Some(&source.path), &library.name);
                 if let Ok(stated) =
-                    rspice_simulation::monte_carlo::file_statistics(&source.path, &source.text())
+                    rspice_simulation::monte_carlo::file_statistics(&source.path, source.text())
                 {
                     rows.extend(stated.into_iter().map(|row| (file.clone(), row)));
                 }

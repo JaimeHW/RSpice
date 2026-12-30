@@ -613,7 +613,7 @@ fn functional_file(part: &PartRow) -> Option<rspice_model_library::ModelLibrary>
     );
     library.source_contents = vec![ModelSourceContent {
         path: "functional.lib".into(),
-        bytes: found.text.as_bytes().to_vec(),
+        bytes: found.text.as_bytes().to_vec().into(),
     }];
     Some(library)
 }

@@ -175,7 +175,7 @@ fn project_owned_library(index: usize) -> ModelLibrary {
         .expect("seed metadata")
         .clone();
 
-    let mut source = library.source_contents[0].bytes.clone();
+    let mut source = library.source_contents[0].bytes.to_vec();
     for model_index in 1..MODELS_PER_LIBRARY {
         let mut model = seed_model.clone();
         model.name = owned_model_name(index, model_index);
@@ -240,7 +240,7 @@ fn rebind_source(library: &mut ModelLibrary, root: PathBuf, source: Vec<u8>) {
     }];
     library.source_contents = vec![ModelSourceContent {
         path: root,
-        bytes: source,
+        bytes: source.into(),
     }];
 }
 
@@ -303,7 +303,10 @@ fn bound_pdk_library(index: usize) -> ModelLibrary {
         path: root.clone(),
         digest,
     }];
-    library.source_contents = vec![ModelSourceContent { path: root, bytes }];
+    library.source_contents = vec![ModelSourceContent {
+        path: root,
+        bytes: bytes.into(),
+    }];
     library
 }
 

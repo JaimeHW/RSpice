@@ -93,7 +93,7 @@ impl ModelLibrary {
         self.source_contents
             .iter()
             .find(|content| content.path == root)
-            .map(|content| content.bytes.as_slice())
+            .map(|content| &content.bytes[..])
     }
 }
 

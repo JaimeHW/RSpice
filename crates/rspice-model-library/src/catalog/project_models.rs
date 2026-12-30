@@ -7,7 +7,7 @@
 use super::ModelCatalog;
 use crate::{
     DeviceModel, ModelLibrary, ModelSourceAuthority, ModelSourceContent, ModelSourcePin,
-    ProcessCorner, ProjectModelDefinition, ProjectModelRevisionDefinition,
+    ProcessCorner, ProjectModelDefinition, ProjectModelRevisionDefinition, SourceBytes,
 };
 use rspice_core_base::source_location::display_source_path;
 use rspice_vocabulary::product::{ContentDigest, ModelSourceId, ObjectRevision};
@@ -273,9 +273,10 @@ impl ModelCatalog {
 
         let mut after = before.clone();
         let content = &mut after.source_contents[content_index].bytes;
-        content.splice(*offset..(*offset + old_source.len()), new_source.bytes());
-        let changed_member_digest =
-            ContentDigest::from_bytes(Sha256::digest(content.as_slice()).into());
+        let mut written = content.to_vec();
+        written.splice(*offset..(*offset + old_source.len()), new_source.bytes());
+        *content = written.into();
+        let changed_member_digest = content.digest();
         after.source_closure[pin_index].digest = changed_member_digest;
         let next_root_digest = if after.root_path.as_ref() == Some(source_path) {
             changed_member_digest
@@ -382,7 +383,8 @@ impl ModelCatalog {
                 .insert(bound.base.name.clone(), bound.metadata);
         }
 
-        let digest = ContentDigest::from_bytes(Sha256::digest(&bytes).into());
+        let bytes = SourceBytes::from(bytes);
+        let digest = bytes.digest();
         library.root_path = Some(root.clone());
         library.source_authority = ModelSourceAuthority::ProjectOwned {
             source_id,

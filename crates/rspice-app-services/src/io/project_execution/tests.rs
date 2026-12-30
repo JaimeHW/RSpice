@@ -511,7 +511,7 @@ fn project_model_identity_is_bound_to_its_member_digest_and_independent_revision
         .expect("project source has a root");
     let member = root.with_file_name("model-member.lib");
     let member_bytes = library.source_contents[0].bytes.clone();
-    let member_digest = ContentDigest::from_bytes(Sha256::digest(&member_bytes).into());
+    let member_digest = member_bytes.digest();
     let root_bytes = b".include \"model-member.lib\"\n".to_vec();
     let root_digest = ContentDigest::from_bytes(Sha256::digest(&root_bytes).into());
     let ModelSourceAuthority::ProjectOwned {
@@ -543,7 +543,7 @@ fn project_model_identity_is_bound_to_its_member_digest_and_independent_revision
     library.source_contents = vec![
         ModelSourceContent {
             path: root.clone(),
-            bytes: root_bytes,
+            bytes: root_bytes.into(),
         },
         ModelSourceContent {
             path: member.clone(),
