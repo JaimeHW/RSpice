@@ -291,10 +291,7 @@ impl SupplyNets {
                 DrcViolation::new(
                     0,
                     DrcViolationType::SupplyWithoutSource,
-                    format!(
-                        "Supply {0} has no source; place a voltage source on it",
-                        drawn.label
-                    ),
+                    format!("Supply {} has no source, so it runs at 0 V", drawn.label),
                     DrcLocation::NetLabel {
                         name: drawn.label.clone(),
                     },

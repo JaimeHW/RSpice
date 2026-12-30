@@ -11,7 +11,6 @@ use rspice_design::drc::{DrcLocation, DrcSeverity, DrcViolation};
 use rspice_design_model::Point;
 use rspice_design_model::design_management::{SheetCatalog, SheetId};
 use rspice_ui_kit::palette::Palette;
-use rspice_ui_kit::panels::elide_chars;
 use rspice_ui_kit::theme::{self, FontWeight};
 use rspice_ui_kit::tokens::Tokens;
 use std::collections::HashMap;
@@ -365,9 +364,12 @@ fn draw_badge(painter: &Painter, center: Pos2, fill: egui::Color32, ink: egui::C
     painter.circle_filled(center + vec2(0.0, 3.4), 0.9, ink);
 }
 
-/// The hover card: for each finding at the badge, its severity and type, the
-/// message, and the suggested fix, in an elevated box clamped to the canvas.
-/// A pin that is not wired yet, one of `open_pins`, is only named.
+/// How wide a line of the hover card runs before it wraps.
+const CARD_LINE: f32 = 340.0;
+
+/// The hover card: for each finding at the badge, its severity with the
+/// message, and what to do about it, in an elevated box clamped to the
+/// canvas. A pin that is not wired yet, one of `open_pins`, is only named.
 fn draw_hover_card(
     painter: &Painter,
     viewport: &Viewport,
@@ -377,49 +379,25 @@ fn draw_hover_card(
     palette: &Palette,
 ) {
     let (pad_x, pad_y, line_gap, finding_gap) = (9.0, 7.0, 4.0, 8.0);
-    let mut lines = Vec::with_capacity(findings.len() * 3);
+    let line = |text: String, weight, color| {
+        painter.layout(text, theme::sans(11.0, weight), color, CARD_LINE)
+    };
+    let mut lines = Vec::with_capacity(findings.len() * 2);
     for violation in findings {
         if open_pins {
-            lines.push((
-                painter.layout_no_wrap(
-                    elide_chars(&violation.message, 78),
-                    theme::sans(11.0, FontWeight::Regular),
-                    palette.text,
-                ),
-                line_gap,
-            ));
+            let named = line(violation.message.clone(), FontWeight::Regular, palette.text);
+            lines.push((named, line_gap));
             continue;
         }
-        let title = format!(
-            "{} · {}",
-            violation.severity.display_name(),
-            violation.violation_type.description()
+        let severity = violation.severity.display_name();
+        let said = line(
+            format!("{severity}: {}", violation.message),
+            FontWeight::Medium,
+            severity_color(violation.severity, palette),
         );
-        let fix = format!("Fix: {}", violation.violation_type.suggested_fix());
-        lines.push((
-            painter.layout_no_wrap(
-                title,
-                theme::mono(11.0, FontWeight::Medium),
-                severity_color(violation.severity, palette),
-            ),
-            line_gap,
-        ));
-        lines.push((
-            painter.layout_no_wrap(
-                elide_chars(&violation.message, 78),
-                theme::sans(11.0, FontWeight::Regular),
-                palette.text,
-            ),
-            line_gap,
-        ));
-        lines.push((
-            painter.layout_no_wrap(
-                elide_chars(&fix, 78),
-                theme::sans(11.0, FontWeight::Regular),
-                palette.text_faint,
-            ),
-            finding_gap,
-        ));
+        let fix = violation.violation_type.suggested_fix().to_owned();
+        lines.push((said, line_gap));
+        lines.push((line(fix, FontWeight::Regular, palette.text), finding_gap));
     }
     let width = lines
         .iter()

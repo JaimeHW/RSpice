@@ -1894,7 +1894,7 @@ fn a_supply_nothing_drives_is_said_once() {
         (said.collect::<Vec<_>>(), global)
     };
     let load = || ends(Kind::Resistor, "5V", "0");
-    let none = vec!["Supply 5V has no source; place a voltage source on it".to_owned()];
+    let none = vec!["Supply 5V has no source, so it runs at 0 V".to_owned()];
 
     let without: [Vec<Drawn>; 6] = [
         vec![load()],
