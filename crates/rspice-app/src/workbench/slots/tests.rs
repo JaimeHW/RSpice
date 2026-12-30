@@ -271,6 +271,18 @@ const DIALOG_GATE: &[DialogRow] = &[
     ("published_pages", |dialogs| {
         dialogs.cloud.windows.pages = true
     }),
+    ("open_from_cloud", |dialogs| {
+        dialogs.cloud.saves.open_from_cloud = true
+    }),
+    ("save_to_cloud", |dialogs| {
+        dialogs.cloud.saves.save_to_cloud = true
+    }),
+    ("versions_in_the_cloud", |dialogs| {
+        dialogs.cloud.saves.versions = true
+    }),
+    ("question_about_a_saved_project", |dialogs| {
+        dialogs.cloud.saves.question = true
+    }),
     ("run_details", |dialogs| {
         let run = rspice_app_state::state::SimulationRun::new(1);
         dialogs.results.run_details = Some(Box::new(RunDetailsDialogState::new(&run)));

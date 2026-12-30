@@ -76,6 +76,16 @@ pub enum Point<W, S, L> {
     Followed,
 }
 
+/// A few words beside the project's name in the title bar.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TitleNote {
+    pub words: String,
+    /// The person has to do something about it.
+    pub warns: bool,
+    /// When the words are different ones, although nothing happened by then.
+    pub changes_in: Option<std::time::Duration>,
+}
+
 /// Which inspector section answers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InspectorScope<W> {
@@ -326,6 +336,15 @@ pub trait Host: 'static {
 
     /// What the title bar names while `workspace` shows an open project.
     fn title_cell(&self, workspace: Self::WorkspaceKey) -> String;
+
+    /// What the title bar says beside the project's name of its last Save.
+    /// `None` while there is nothing to say.
+    fn title_note(&self) -> Option<TitleNote> {
+        None
+    }
+
+    /// Open what the person asked for who pressed [`Self::title_note`].
+    fn open_title_note(&mut self) {}
 
     /// Whom the title bar's account button names: the signed-in account, or
     /// `None` for no one.

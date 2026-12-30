@@ -127,12 +127,14 @@ pub(in crate::workbench) const fn application_menu_entries(
 /// File makes, opens, closes, keeps, brings in and sends out: the project,
 /// its cells and the documents open on them.
 ///
-/// Its 32 rows have 23 letters among their labels to give as access keys:
-/// New deck, Open from Web, Save a copy, Pack with results, Save deck as,
-/// Project properties, Add model folder, Published pages and Live session
-/// (whose every letter another row holds) go without. Manage source
-/// document is there only while a source editor is in front, and Add model
-/// folder only in a browser.
+/// Its 35 rows have 23 letters among their labels to give as access keys:
+/// New deck, Open from cloud, Open from Web, Save a copy, Save to cloud,
+/// Versions in the cloud, Pack with results, Save deck as, Project
+/// properties, Add model folder, Published pages and Live session (whose
+/// every letter another row holds) go without. Manage source document is
+/// there only while a source editor is in front, and Add model folder only in
+/// a browser. Versions in the cloud takes the place of Save to cloud once the
+/// project is there.
 const FILE_MENU: &[MenuEntry] = &[
     project(ProjectCommand::NewProject).access('N'),
     project(ProjectCommand::NewCell).access('W'),
@@ -149,6 +151,7 @@ const FILE_MENU: &[MenuEntry] = &[
     project(ProjectCommand::OpenProject).access('O'),
     #[cfg(target_arch = "wasm32")]
     project(ProjectCommand::OpenProjectCopy),
+    cloud(CloudCommand::OpenFromCloud),
     code(SourceCommand::OpenNetlist).access('K'),
     cloud(CloudCommand::OpenFromWeb),
     MenuEntry::submenu("Open recent", OPEN_RECENT_MENU).access('R'),
@@ -161,6 +164,8 @@ const FILE_MENU: &[MenuEntry] = &[
     project(ProjectCommand::Save).access('S'),
     project(ProjectCommand::SaveAs).access('A'),
     project(ProjectCommand::SaveCopy),
+    cloud(CloudCommand::SaveToCloud),
+    cloud(CloudCommand::CloudVersions),
     project(ProjectCommand::PackWithResults),
     code(SourceCommand::SaveDeckAs),
     code(SourceCommand::SaveNetlistAsDeck).access('T'),

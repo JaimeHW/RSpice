@@ -9,6 +9,7 @@
 
 mod facts;
 mod from_cloud;
+mod title;
 mod to_cloud;
 mod window;
 
@@ -21,10 +22,15 @@ pub use facts::{
 pub use from_cloud::{Coming, Taken};
 pub(crate) use from_cloud::{go_over, went_over};
 pub use window::OpenWindows;
+pub(crate) use window::{
+    ask_when_free, open_from_title, open_projects, open_save_to_cloud, open_versions,
+    show_open_from_cloud, show_question, show_save_to_cloud, show_versions,
+};
 
 use crate::services::saves::record::Records;
 use crate::workbench::cloud::CloudFeature;
 use crate::workbench::framework::feature::Cx;
+use crate::workbench::framework::host::TitleNote;
 
 /// Projects in the cloud, held by the application beside its state.
 #[derive(Default)]
@@ -51,6 +57,25 @@ impl Saves {
     /// Have the work carry `ask` out, with the next frame.
     pub fn ask(&mut self, ask: Ask) {
         self.asks.push(ask);
+    }
+
+    /// The project in front, when it is in the cloud.
+    fn in_cloud(&self) -> Option<&InCloud> {
+        self.facts.here.as_ref()?.cloud.as_ref()
+    }
+
+    pub(crate) fn is_in_the_cloud(&self) -> bool {
+        self.in_cloud().is_some()
+    }
+
+    /// What the title bar says beside the project's name.
+    pub fn title_note(&self) -> Option<TitleNote> {
+        let said = title::said(&self.in_cloud()?.sending)?;
+        Some(TitleNote {
+            words: said.words,
+            warns: said.warns,
+            changes_in: said.says_more_in,
+        })
     }
 }
 

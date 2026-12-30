@@ -59,7 +59,7 @@ use rspice_app_workbench::workbench::framework::command_registry::{Registry, ids
 use rspice_app_workbench::workbench::framework::feature::{CloudSessionPort, ModelsPort};
 use rspice_app_workbench::workbench::framework::host::{
     DocumentHost, Host, InspectorScope, NavigatorAction, NavigatorSection, Point, ProblemsHost,
-    RailEntry, StatusCell, ToolbarScope, ToolbarSlot,
+    RailEntry, StatusCell, TitleNote, ToolbarScope, ToolbarSlot,
 };
 use rspice_app_workbench::workbench::framework::workbench_host::{ConsoleHost, WorkbenchHost};
 use rspice_app_workbench::workbench::layout::LayoutSpec;
@@ -788,6 +788,15 @@ impl Host for RSpiceApp {
                 app.state.workbench.messages(),
             ),
         }
+    }
+
+    fn title_note(&self) -> Option<TitleNote> {
+        self.cloud.saves.title_note()
+    }
+
+    fn open_title_note(&mut self) {
+        CloudFeature::open_title_note(&mut features::cx(self));
+        self.after_contribution();
     }
 
     fn account_holder(&self) -> Option<String> {

@@ -93,6 +93,30 @@ pub(in crate::workbench) const DIALOG_ORDER: &[DialogSpec<RSpiceApp, AppState>] 
         render: |app, ctx| features::render_dialog(app, ctx, DialogKey("cloud.publish")),
     },
     DialogSpec {
+        key: DialogKey("cloud.open_from_cloud"),
+        modality: Modality::Dialog,
+        is_open: Some(|state| features::dialog_open(state, DialogKey("cloud.open_from_cloud"))),
+        render: |app, ctx| features::render_dialog(app, ctx, DialogKey("cloud.open_from_cloud")),
+    },
+    DialogSpec {
+        key: DialogKey("cloud.save_to_cloud"),
+        modality: Modality::Dialog,
+        is_open: Some(|state| features::dialog_open(state, DialogKey("cloud.save_to_cloud"))),
+        render: |app, ctx| features::render_dialog(app, ctx, DialogKey("cloud.save_to_cloud")),
+    },
+    DialogSpec {
+        key: DialogKey("cloud.versions"),
+        modality: Modality::Dialog,
+        is_open: Some(|state| features::dialog_open(state, DialogKey("cloud.versions"))),
+        render: |app, ctx| features::render_dialog(app, ctx, DialogKey("cloud.versions")),
+    },
+    DialogSpec {
+        key: DialogKey("cloud.saves_question"),
+        modality: Modality::Dialog,
+        is_open: Some(|state| features::dialog_open(state, DialogKey("cloud.saves_question"))),
+        render: |app, ctx| features::render_dialog(app, ctx, DialogKey("cloud.saves_question")),
+    },
+    DialogSpec {
         key: DialogKey("framework.command_palette"),
         modality: Modality::Dialog,
         is_open: Some(|state| state.workbench.command_palette.open),

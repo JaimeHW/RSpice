@@ -140,7 +140,7 @@ pub fn show(
                     app.contribute(Point::Presence { large_targets }, ui);
                     context_right = ui.available_rect_before_wrap().right();
                 });
-                paint_title_context(
+                let opens_note = paint_title_context(
                     ui,
                     app,
                     egui::Rect::from_x_y_ranges(
@@ -150,6 +150,9 @@ pub fn show(
                     !menu_projection.shows_title_context(),
                     title_context_is_left_aligned(viewport_width, layout.compact_shell),
                 );
+                if opens_note {
+                    app.open_title_note();
+                }
             });
         });
 }
@@ -645,15 +648,17 @@ fn known_application_popup_ids() -> Vec<Id> {
         .collect()
 }
 
+/// Paint the project's name, and beside it what is said of its last Save.
+/// Returns whether that was pressed.
 pub fn paint_title_context(
     ui: &mut Ui,
     app: &impl WorkbenchHost,
     bounds: egui::Rect,
     compact: bool,
     left_aligned: bool,
-) {
+) -> bool {
     if bounds.width() < 40.0 {
-        return;
+        return false;
     }
     let t = Tokens::get(ui.ctx());
     let dirty = app.title_has_unsaved_work();
@@ -688,8 +693,26 @@ pub fn paint_title_context(
     if dirty {
         text.push_str(UNSAVED_TITLE_MARKER);
     }
-    let galley = painter.layout_no_wrap(text, font, t.color.text);
-    let total_width = galley.size().x;
+    let is_whole = text.strip_suffix(UNSAVED_TITLE_MARKER).unwrap_or(&text) == full;
+    let galley = painter.layout_no_wrap(text, font.clone(), t.color.text);
+    let name_width = galley.size().x;
+    // The name comes first: the words beside it go before it is shortened.
+    let note = app.title_note();
+    let words = note.as_ref().map(|note| {
+        let color = if note.warns {
+            t.color.warn
+        } else {
+            t.color.text_dim
+        };
+        painter.layout_no_wrap(note.words.clone(), font, color)
+    });
+    let words = words.filter(|words| {
+        is_whole && name_width + TITLE_NOTE_GAP + words.size().x <= available_text_width
+    });
+    let total_width = name_width
+        + words
+            .as_ref()
+            .map_or(0.0, |words| TITLE_NOTE_GAP + words.size().x);
     let left = if left_aligned {
         text_origin
     } else {
@@ -722,11 +745,22 @@ pub fn paint_title_context(
             status.clone().on_hover_text(hover.join("\n"));
         }
     }
+    if let Some(changes_in) = note.as_ref().and_then(|note| note.changes_in) {
+        ui.ctx().request_repaint_after(changes_in);
+    }
+    let pressed = words.is_some_and(|words| {
+        let at = egui::pos2(
+            left + name_width + TITLE_NOTE_GAP,
+            bounds.center().y - words.size().y * 0.5,
+        );
+        title_note_button(ui, &painter, at, words, bounds)
+    });
     ui.ctx().accesskit_node_builder(status.id, |node| {
         node.set_role(egui::accesskit::Role::Status);
         if app.platform().project_lifecycle.is_open() {
+            let said = note.map_or_else(String::new, |note| format!("; {}", note.words));
             node.set_label(format!(
-                "Active project: {}; {}; {}",
+                "Active project: {}; {}; {}{said}",
                 open_project_title(app.model(), app.platform()),
                 cell,
                 if dirty {
@@ -743,10 +777,42 @@ pub fn paint_title_context(
             });
         }
     });
+    pressed
+}
+
+/// The words beside the project's name, which open what they tell of.
+fn title_note_button(
+    ui: &Ui,
+    painter: &egui::Painter,
+    at: egui::Pos2,
+    words: std::sync::Arc<egui::Galley>,
+    bounds: egui::Rect,
+) -> bool {
+    let place = egui::Rect::from_min_size(at, words.size());
+    let hit = egui::Rect::from_x_y_ranges(place.x_range(), bounds.y_range());
+    let response = ui
+        .interact(
+            hit.expand2(egui::vec2(4.0, 0.0)),
+            Id::new("workbench.title_context.note"),
+            Sense::click(),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let said = words.job.text.clone();
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &said));
+    let color = Tokens::get(ui.ctx()).color.text;
+    if response.hovered() {
+        painter.galley_with_override_text_color(at, words, color);
+    } else {
+        painter.galley(at, words, color);
+    }
+    theme::paint_focus_ring_outset(ui, &response, place.expand2(egui::vec2(4.0, 2.0)));
+    response.clicked()
 }
 
 /// What follows the title while the project has unsaved changes.
 const UNSAVED_TITLE_MARKER: &str = "*";
+/// The air between the project's name and the words beside it.
+const TITLE_NOTE_GAP: f32 = 12.0;
 
 /// The text the centred title paints.
 ///

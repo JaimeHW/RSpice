@@ -413,6 +413,8 @@ impl RSpiceApp {
         let goes_on = self.state.asked_save_goes_on();
         self.cloud.saves.note_save(goes_on);
         CloudFeature::poll_saves(&mut features::cx(self), ctx);
+        let is_free = !self.state.application_modal_open();
+        CloudFeature::ask_about_saves(&mut features::cx(self), is_free);
     }
 
     /// Have the project feature take the next project the browser finished

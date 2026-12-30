@@ -1295,6 +1295,9 @@ fn a_build_without_cloud_endpoints_leaves_out_what_needs_one() {
         CloudCommand::Publish,
         CloudCommand::PublishedPages,
         CloudCommand::OpenFromWeb,
+        CloudCommand::OpenFromCloud,
+        CloudCommand::SaveToCloud,
+        CloudCommand::CloudVersions,
         CloudCommand::AccountOrganization,
     ] {
         assert_eq!(

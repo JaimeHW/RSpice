@@ -1,5 +1,5 @@
-//! The cloud feature: live sessions, published pages, the account window and
-//! the update check.
+//! The cloud feature: live sessions, published pages, projects in the cloud,
+//! the account window and the update check.
 //!
 //! Its commands are answered and carried out in a [`Cx`] over the feature's
 //! own slot, the model, the session and the platform services' state, and
@@ -126,6 +126,18 @@ impl CloudFeature {
         saves::went_over(cx, end);
     }
 
+    /// Ask what there is to ask about the project in front, which another
+    /// computer saved or deleted, once `is_free` says that no other window is
+    /// open. Runs every frame.
+    pub fn ask_about_saves(cx: &mut Cx<'_, CloudFeature>, is_free: bool) {
+        saves::ask_when_free(cx, is_free);
+    }
+
+    /// Open what the title bar tells of beside the project's name.
+    pub fn open_title_note(cx: &mut Cx<'_, CloudFeature>) {
+        saves::open_from_title(cx);
+    }
+
     /// Open the project behind `link`, which came from outside RSpice.
     pub fn open_link(cx: &mut Cx<'_, CloudFeature>, link: String) {
         publish::open_from_web::open_link(cx, link);
@@ -155,7 +167,7 @@ fn open_sign_in_page(_ctx: &egui::Context, model: &mut Model, url: String) {
 
 /// The dialog steps the feature draws, under the keys the shell's dialog
 /// order lists them by: the update check, the windows about published pages
-/// and the account console.
+/// and about projects in the cloud, and the account console.
 const DIALOGS: &[FeatureDialog<CloudFeature>] = &[
     FeatureDialog {
         key: DialogKey("cloud.check_for_updates"),
@@ -176,6 +188,26 @@ const DIALOGS: &[FeatureDialog<CloudFeature>] = &[
         key: DialogKey("cloud.publish"),
         is_open: |cloud| cloud.windows.publish,
         render: publish::show,
+    },
+    FeatureDialog {
+        key: DialogKey("cloud.open_from_cloud"),
+        is_open: |cloud| cloud.saves.open_from_cloud,
+        render: saves::show_open_from_cloud,
+    },
+    FeatureDialog {
+        key: DialogKey("cloud.save_to_cloud"),
+        is_open: |cloud| cloud.saves.save_to_cloud,
+        render: saves::show_save_to_cloud,
+    },
+    FeatureDialog {
+        key: DialogKey("cloud.versions"),
+        is_open: |cloud| cloud.saves.versions,
+        render: saves::show_versions,
+    },
+    FeatureDialog {
+        key: DialogKey("cloud.saves_question"),
+        is_open: |cloud| cloud.saves.question,
+        render: saves::show_question,
     },
     // The console is open while its route is current. The route is the
     // shell's, and the dialog order's step asks it there; nothing in the
@@ -208,17 +240,21 @@ impl CommandSet for CloudCommand {
 
     /// A build with no cloud endpoints can never host a session, publish or
     /// sign in, whatever the reader does, so it offers none of them rather
-    /// than showing rows that are grey for good. Only the desktop application
-    /// checks for updates.
+    /// than showing rows that are grey for good. A project that is in the cloud
+    /// has versions there in place of being saved there. Only the desktop
+    /// application checks for updates.
     fn offered(self, reads: &Reads<'_, CloudFeature>) -> bool {
+        let has_cloud =
+            reads.own.account.availability() != CloudAccountAvailability::UnconfiguredBuild;
         match self {
             Self::LiveSession
             | Self::Publish
             | Self::PublishedPages
             | Self::OpenFromWeb
-            | Self::AccountOrganization => {
-                reads.own.account.availability() != CloudAccountAvailability::UnconfiguredBuild
-            }
+            | Self::OpenFromCloud
+            | Self::AccountOrganization => has_cloud,
+            Self::SaveToCloud => has_cloud && !reads.own.saves.is_in_the_cloud(),
+            Self::CloudVersions => has_cloud && reads.own.saves.is_in_the_cloud(),
             Self::CheckForUpdates => checks_for_updates(),
         }
     }
@@ -228,7 +264,13 @@ impl CommandSet for CloudCommand {
     fn availability(self, reads: &Reads<'_, CloudFeature>) -> CommandAvailability {
         let build = reads.own.account.availability();
         match self {
-            Self::LiveSession | Self::Publish | Self::PublishedPages | Self::OpenFromWeb
+            Self::LiveSession
+            | Self::Publish
+            | Self::PublishedPages
+            | Self::OpenFromWeb
+            | Self::OpenFromCloud
+            | Self::SaveToCloud
+            | Self::CloudVersions
                 if build == CloudAccountAvailability::UnconfiguredBuild =>
             {
                 CommandAvailability::Disabled("this build has no cloud endpoints pinned")
@@ -237,6 +279,9 @@ impl CommandSet for CloudCommand {
             | Self::Publish
             | Self::PublishedPages
             | Self::OpenFromWeb
+            | Self::OpenFromCloud
+            | Self::SaveToCloud
+            | Self::CloudVersions
             | Self::AccountOrganization
             | Self::CheckForUpdates => CommandAvailability::Available,
         }
@@ -248,6 +293,9 @@ impl CommandSet for CloudCommand {
             Self::Publish => publish::open(cx),
             Self::PublishedPages => publish::pages::open(cx),
             Self::OpenFromWeb => publish::open_from_web::open(cx),
+            Self::OpenFromCloud => saves::open_projects(cx),
+            Self::SaveToCloud => saves::open_save_to_cloud(cx),
+            Self::CloudVersions => saves::open_versions(cx),
             Self::AccountOrganization => {
                 cx.wb.navigate(
                     SurfaceRoute::surface(SurfaceId::AccountOrganization),
