@@ -180,15 +180,24 @@ struct GoalRow {
     id: String,
     output: Option<OutputChoice>,
     goal: OptimizationGoal,
-    best: Option<f64>,
+    best: Option<Reading>,
+}
+
+/// What a goal's output read in the last optimization.
+#[derive(Debug, Clone, Copy)]
+struct Reading {
+    /// At the best candidate.
+    best: f64,
+    /// At the first, which is the start.
+    start: f64,
 }
 
 /// What the last optimization of this test found.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Best {
     pub(super) variables: Vec<(String, f64)>,
-    /// Each goal output's reading at the best candidate, by output name.
-    pub(super) readings: Vec<(String, f64)>,
+    /// What each goal's output read, by output name.
+    readings: Vec<(String, Reading)>,
 }
 
 impl Best {
@@ -237,8 +246,9 @@ impl Best {
                 traces()
                     .filter_map(|waveform| {
                         let name = waveform.name.strip_prefix(prefix)?;
-                        let value = waveform.y.sample(index).filter(|value| value.is_finite())?;
-                        Some((name.to_owned(), value))
+                        let at = |index| waveform.y.sample(index).filter(|read| read.is_finite());
+                        let (best, start) = (at(index)?, at(0)?);
+                        Some((name.to_owned(), Reading { best, start }))
                     })
                     .collect()
             });
@@ -260,7 +270,7 @@ impl Best {
             .map(|(_, value)| *value)
     }
 
-    fn reading(&self, output: &str) -> Option<f64> {
+    fn reading(&self, output: &str) -> Option<Reading> {
         self.readings
             .iter()
             .find(|(held, _)| held == output)
@@ -668,9 +678,10 @@ fn goals(
 fn goal_cells(row: &GoalRow, digits: usize) -> Vec<Cell> {
     let unit = unit(row);
     let goal = &row.goal;
-    let met = row
-        .best
-        .and_then(|best| goal.met_by(best, OptimizationSetup::TARGET_TOLERANCE));
+    let met = row.best.and_then(|read| {
+        let scale = goal.scale(read.start);
+        goal.met_by(read.best, OptimizationSetup::TARGET_TOLERANCE, scale)
+    });
     let untargeted = goal.kind.takes_target() && goal.target.is_none();
     // Only a row that fails carries a mark, before the words that say what
     // to change; a goal met says nothing.
@@ -679,7 +690,7 @@ fn goal_cells(row: &GoalRow, digits: usize) -> Vec<Cell> {
     } else if untargeted {
         Cell::problem("Give it a target", Problem::Failure)
     } else {
-        match (met, row.best.and_then(|best| goal.shortfall(best))) {
+        match (met, row.best.and_then(|read| goal.shortfall(read.best))) {
             (Some(false), Some(miss)) => {
                 let words = match goal.kind {
                     GoalKind::AtMost => "Over by",
@@ -708,7 +719,7 @@ fn goal_cells(row: &GoalRow, digits: usize) -> Vec<Cell> {
             .sort_by(SortKey::Number(goal.weight))
             .editable(),
         row.best
-            .map_or_else(Cell::empty, |best| reading_cell(best, unit, digits)),
+            .map_or_else(Cell::empty, |read| reading_cell(read.best, unit, digits)),
         status,
     ]
 }

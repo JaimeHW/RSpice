@@ -141,17 +141,16 @@ impl OptimizationGoal {
     }
 
     /// Whether `value` meets the goal: on the right side of its target, or
-    /// at it within `tolerance` of the target's size. Minimize and Maximize
-    /// state no number, so they are never met and never fail.
+    /// at it within `tolerance` of the goal's [`scale`](Self::scale).
+    /// Minimize and Maximize state no number, so they are never met and
+    /// never fail.
     #[must_use]
-    pub fn met_by(&self, value: f64, tolerance: f64) -> Option<bool> {
+    pub fn met_by(&self, value: f64, tolerance: f64, scale: f64) -> Option<bool> {
         let target = self.target.filter(|_| self.kind.takes_target())?;
         Some(match self.kind {
             GoalKind::AtLeast => value >= target,
             GoalKind::AtMost => value <= target,
-            GoalKind::Target => {
-                (value - target).abs() <= tolerance * target.abs().max(f64::MIN_POSITIVE)
-            }
+            GoalKind::Target => (value - target).abs() <= tolerance * scale,
             GoalKind::Minimize | GoalKind::Maximize => return None,
         })
     }
@@ -245,7 +244,8 @@ impl OptimizationSetup {
     }
 
     /// How close to its number a Target goal must come to be met: a
-    /// thousandth of the number.
+    /// thousandth of the number, or for a target of 0 of the output's value
+    /// at the start.
     pub const TARGET_TOLERANCE: f64 = 1e-3;
 
     /// The first goal that no value meets, a Minimize or a Maximize: a lower
@@ -255,30 +255,33 @@ impl OptimizationSetup {
         self.goals.iter().find(|goal| !goal.kind.takes_target())
     }
 
-    /// Whether `values`, one per goal in order, meet every goal there is;
-    /// `false` where a goal has no value, where one is
+    /// Whether `values`, one per goal in order with the
+    /// [scale](OptimizationGoal::scale) of each in `scales`, meet every goal
+    /// there is; `false` where a goal has no value, where one is
     /// [endless](Self::endless_goal), and where there is none.
     #[must_use]
-    pub fn every_goal_met(&self, values: &[Option<f64>]) -> bool {
-        self.endless_goal().is_none() && self.every_limit_met(values)
+    pub fn every_goal_met(&self, values: &[Option<f64>], scales: &[f64]) -> bool {
+        self.endless_goal().is_none() && self.every_limit_met(values, scales)
     }
 
-    /// Whether `values`, one per goal in order, meet every goal that states a
-    /// number; `false` where one of them has no value and where none states
-    /// a number.
+    /// Whether `values`, one per goal in order with the
+    /// [scale](OptimizationGoal::scale) of each in `scales`, meet every goal
+    /// that states a number; `false` where one of them has no value and
+    /// where none states a number.
     #[must_use]
-    pub fn every_limit_met(&self, values: &[Option<f64>]) -> bool {
+    pub fn every_limit_met(&self, values: &[Option<f64>], scales: &[f64]) -> bool {
         let mut stated = false;
-        for (goal, value) in self.goals.iter().zip(values) {
+        for ((goal, value), &scale) in self.goals.iter().zip(values).zip(scales) {
             if !goal.kind.takes_target() {
                 continue;
             }
             stated = true;
-            if value.and_then(|value| goal.met_by(value, Self::TARGET_TOLERANCE)) != Some(true) {
+            let met = value.and_then(|value| goal.met_by(value, Self::TARGET_TOLERANCE, scale));
+            if met != Some(true) {
                 return false;
             }
         }
-        stated && values.len() == self.goals.len()
+        stated && [values.len(), scales.len()] == [self.goals.len(); 2]
     }
 
     /// Whether this setup is the one a new run set starts with.
@@ -533,22 +536,20 @@ mod tests {
             weight: 1.0,
         };
         let at_least = goal(GoalKind::AtLeast, Some(50e6));
-        assert_eq!(at_least.met_by(48.73e6, 1e-4), Some(false));
+        let met = |goal: &OptimizationGoal, value: f64| goal.met_by(value, 1e-4, goal.scale(1.0));
+        assert_eq!(met(&at_least, 48.73e6), Some(false));
         assert!((at_least.shortfall(48.73e6).unwrap() - 1.27e6).abs() < 1.0);
-        assert_eq!(at_least.met_by(50e6, 1e-4), Some(true));
-        assert_eq!(
-            goal(GoalKind::AtMost, Some(1.0)).met_by(0.5, 1e-4),
-            Some(true)
-        );
-        assert_eq!(
-            goal(GoalKind::Target, Some(2.0)).met_by(2.0001, 1e-4),
-            Some(true)
-        );
-        assert_eq!(
-            goal(GoalKind::Target, Some(2.0)).met_by(2.01, 1e-4),
-            Some(false)
-        );
-        assert_eq!(goal(GoalKind::Minimize, None).met_by(1.0, 1e-4), None);
+        assert_eq!(met(&at_least, 50e6), Some(true));
+        assert_eq!(met(&goal(GoalKind::AtMost, Some(1.0)), 0.5), Some(true));
+        let exact = goal(GoalKind::Target, Some(2.0));
+        assert_eq!(met(&exact, 2.0001), Some(true));
+        assert_eq!(met(&exact, 2.01), Some(false));
+        assert_eq!(met(&goal(GoalKind::Minimize, None), 1.0), None);
+        // Close to a target of 0 is close beside where the output started: an
+        // offset of 5 mV brought to 1 nV is there, and one of 1 uV is not.
+        let zero = goal(GoalKind::Target, Some(0.0));
+        assert_eq!(zero.met_by(1e-9, 1e-4, zero.scale(5e-3)), Some(true));
+        assert_eq!(zero.met_by(1e-6, 1e-4, zero.scale(5e-3)), Some(false));
         assert!(goal(GoalKind::Target, None).refusal("ratio").is_some());
 
         // A met At least costs nothing; a miss costs its square, measured
@@ -565,17 +566,17 @@ mod tests {
             goals: vec![at_least.clone(), minimize],
             ..OptimizationSetup::default()
         };
-        assert!(setup.every_limit_met(&[Some(51e6), None]));
-        assert!(!setup.every_limit_met(&[Some(49e6), Some(1.0)]));
-        assert!(!setup.every_limit_met(&[None, Some(1.0)]));
+        assert!(setup.every_limit_met(&[Some(51e6), None], &[50e6, 1.0]));
+        assert!(!setup.every_limit_met(&[Some(49e6), Some(1.0)], &[50e6, 1.0]));
+        assert!(!setup.every_limit_met(&[None, Some(1.0)], &[50e6, 1.0]));
 
         // A value can always be lower still, so nothing meets every goal
         // while one of them is to minimize.
         assert_eq!(setup.endless_goal(), Some(&setup.goals[1]));
-        assert!(!setup.every_goal_met(&[Some(51e6), Some(0.0)]));
+        assert!(!setup.every_goal_met(&[Some(51e6), Some(0.0)], &[50e6, 1.0]));
         setup.goals.pop();
         assert_eq!(setup.endless_goal(), None);
-        assert!(setup.every_goal_met(&[Some(51e6)]));
-        assert!(!setup.every_goal_met(&[Some(49e6)]));
+        assert!(setup.every_goal_met(&[Some(51e6)], &[50e6]));
+        assert!(!setup.every_goal_met(&[Some(49e6)], &[50e6]));
     }
 }

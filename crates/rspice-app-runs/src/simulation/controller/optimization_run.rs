@@ -402,6 +402,12 @@ impl ActiveOptimization {
         (values, cost)
     }
 
+    /// The size each goal's misses are measured against; none before a
+    /// candidate has a cost.
+    fn scales(&self) -> &[f64] {
+        self.scales.as_deref().unwrap_or_default()
+    }
+
     /// The candidate being prepared or run, as the status line says it.
     fn candidate_words(&self) -> String {
         format!(
@@ -698,7 +704,7 @@ impl SimulationController {
             (Err(_), _) => false,
         };
         let index = active.scored.len();
-        let met = active.setup.every_goal_met(&readings);
+        let met = active.setup.every_goal_met(&readings, active.scales());
         active.scored.push(ScoredCandidate { values, cost });
         active.readings.push(readings);
         let superseded = match completed_run {
@@ -739,8 +745,9 @@ impl SimulationController {
     ) {
         let count = active.scored.len();
         let best_readings = active.best.map(|(index, _)| &active.readings[index]);
-        let met = best_readings.is_some_and(|read| active.setup.every_goal_met(read));
-        let limits_met = best_readings.is_some_and(|read| active.setup.every_limit_met(read));
+        let (setup, scales) = (&active.setup, active.scales());
+        let met = best_readings.is_some_and(|read| setup.every_goal_met(read, scales));
+        let limits_met = best_readings.is_some_and(|read| setup.every_limit_met(read, scales));
         let converged = matches!(ending, Ending::Met | Ending::Settled);
         let history = active.history(converged);
         let model = state.model_mut();
