@@ -36,6 +36,7 @@ use rspice_design::schematic::nport_catalog::{
 };
 use rspice_ui_kit::arranged::Noted as _;
 
+use super::cell_menu::CellMenu;
 use crate::schematic::symbols::SymbolLibrary;
 use crate::schematic::view::SchematicShelfDragPayload;
 use crate::schematic::{
@@ -415,7 +416,7 @@ pub(super) fn component_shelf(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
             .id_salt("workbench.design.component_shelf")
             .auto_shrink([false, true])
             .show(ui, |ui| {
-                let clicked = shelf_results(ui, cx.model, &hits, symbols);
+                let clicked = shelf_results(ui, cx.model, cx.wb, &hits, symbols);
                 let _unmoved = rail::traverse(ui, keys.rows);
                 clicked
             })
@@ -443,8 +444,8 @@ pub(super) fn component_shelf(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
         .id_salt("workbench.design.component_shelf")
         .auto_shrink([false, true])
         .show(ui, |ui| {
-            let pinned = pinned_band(ui, cx.model, cx.commands, &parts, &cells, symbols);
-            band = recent_band(ui, cx.model, &parts, &cells, symbols).or(pinned);
+            let pinned = pinned_band(ui, cx.model, cx.wb, cx.commands, &parts, &cells, symbols);
+            band = recent_band(ui, cx.model, cx.wb, &parts, &cells, symbols).or(pinned);
             catalog = component_catalog(ui, cx.model, symbols);
             stimulus = stimulus_library_section(ui, cx.model);
             generated = generated_veriloga_catalog(ui, cx.model);
@@ -453,7 +454,7 @@ pub(super) fn component_shelf(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
             let in_folders =
                 library_parts_section(ui, cx.model, "Library folders", parts.folder_rows());
             requested_part = requested_part.take().or(in_folders);
-            cell = project_library(ui, cx.model, &cells, symbols);
+            cell = project_library(ui, cx.model, cx.wb, &cells, symbols);
             // Every fold position on the shelf is persisted under its own
             // group row, so the traversal moves all of them itself and has
             // nothing to hand back. Bound rather than discarded, so a row
@@ -1071,6 +1072,7 @@ fn resolve_shelf_entry(
 fn pinned_band(
     ui: &mut Ui,
     model: &mut Model,
+    wb: &mut WorkbenchSession,
     commands: &crate::workbench::framework::command_registry::Registry,
     library_parts: &LibraryParts,
     cells: &[CellCandidate],
@@ -1095,7 +1097,7 @@ fn pinned_band(
         "Pinned",
         (!shortcut.is_empty()).then_some(shortcut.as_str()),
     );
-    shelf_entry_rows(ui, model, &rows, symbols)
+    shelf_entry_rows(ui, model, wb, &rows, symbols)
 }
 
 /// The Recent band: what this reader last put on a sheet, newest first.
@@ -1106,6 +1108,7 @@ fn pinned_band(
 fn recent_band(
     ui: &mut Ui,
     model: &mut Model,
+    wb: &mut WorkbenchSession,
     library_parts: &LibraryParts,
     cells: &[CellCandidate],
     symbols: Option<&SymbolLibrary>,
@@ -1125,13 +1128,14 @@ fn recent_band(
         return None;
     }
     shelf_section_header(ui, "Recent", Some(&rows.len().to_string()));
-    shelf_entry_rows(ui, model, &rows, symbols)
+    shelf_entry_rows(ui, model, wb, &rows, symbols)
 }
 
 /// Paint one band's resolved rows on the shelf's own row contract.
 fn shelf_entry_rows(
     ui: &mut Ui,
     model: &mut Model,
+    wb: &mut WorkbenchSession,
     rows: &[ShelfEntryRow],
     symbols: Option<&SymbolLibrary>,
 ) -> Option<ShelfArm> {
@@ -1162,7 +1166,7 @@ fn shelf_entry_rows(
         if response.clicked() {
             armed = Some(row.arm.clone());
         }
-        shelf_pin_context_menu(&response, model, &row.entry);
+        shelf_cell_context_menu(&response, model, wb, &row.entry);
     }
     armed
 }
@@ -1198,9 +1202,36 @@ fn shelf_drag_payload(arm: &ShelfArm) -> Option<SchematicShelfDragPayload> {
 /// editor. Shift+F10 opens it from the keyboard, as the navigator's object
 /// menu does.
 fn shelf_pin_context_menu(response: &Response, model: &mut Model, entry: &ShelfEntry) {
+    shelf_row_menu(response, model, entry, |_, _| {});
+}
+
+/// The menu of a row that may stand for a project-library cell: its pin
+/// state, and what can be done with the cell itself.
+fn shelf_cell_context_menu(
+    response: &Response,
+    model: &mut Model,
+    wb: &mut WorkbenchSession,
+    entry: &ShelfEntry,
+) {
+    shelf_row_menu(response, model, entry, |ui, model| {
+        if let ShelfEntry::Cell { library, cell, .. } = entry
+            && let Some(items) = CellMenu::of(model, library, cell)
+        {
+            ui.separator();
+            items.show(ui, wb);
+        }
+    });
+}
+
+fn shelf_row_menu(
+    response: &Response,
+    model: &mut Model,
+    entry: &ShelfEntry,
+    items: impl FnOnce(&mut Ui, &Model),
+) {
     let (popup, _) = row_context_menu(response);
-    let pinned = is_pinned(model, entry);
     popup.show(|ui| {
+        let pinned = is_pinned(model, entry);
         if ui
             .button(if pinned { "Unpin" } else { "Pin to shelf" })
             .clicked()
@@ -1208,6 +1239,7 @@ fn shelf_pin_context_menu(response: &Response, model: &mut Model, entry: &ShelfE
             toggle_pin(model, entry);
             ui.close();
         }
+        items(ui, model);
     });
 }
 
@@ -2027,6 +2059,7 @@ fn generated_veriloga_catalog(ui: &mut Ui, model: &mut Model) -> Option<LibraryC
 fn project_library(
     ui: &mut Ui,
     model: &mut Model,
+    wb: &mut WorkbenchSession,
     cells: &[CellCandidate],
     symbols: Option<&SymbolLibrary>,
 ) -> Option<LibraryCellInstance> {
@@ -2048,7 +2081,7 @@ fn project_library(
             grouped_cells.len(),
             false,
         ) {
-            armed = cell_rows(ui, model, &grouped_cells, 2, symbols).or_else(|| armed.take());
+            armed = cell_rows(ui, model, wb, &grouped_cells, 2, symbols).or_else(|| armed.take());
         }
     }
     armed
@@ -2078,6 +2111,7 @@ fn cell_shelf_meta(candidate: &CellCandidate) -> String {
 fn cell_rows(
     ui: &mut Ui,
     model: &mut Model,
+    wb: &mut WorkbenchSession,
     cells: &[CellCandidate],
     level: usize,
     symbols: Option<&SymbolLibrary>,
@@ -2120,9 +2154,10 @@ fn cell_rows(
         if response.clicked() {
             armed = Some(candidate.binding.clone());
         }
-        shelf_pin_context_menu(
+        shelf_cell_context_menu(
             &response,
             model,
+            wb,
             &ShelfEntry::Cell {
                 library: candidate.library.clone(),
                 cell: candidate.cell.clone(),
@@ -2576,6 +2611,7 @@ fn library_hits(model: &Model, parts: &LibraryParts) -> BTreeMap<usize, ShelfHit
 fn shelf_results(
     ui: &mut Ui,
     model: &mut Model,
+    wb: &mut WorkbenchSession,
     hits: &[&ShelfHit],
     symbols: Option<&SymbolLibrary>,
 ) -> Option<ShelfArm> {
@@ -2629,7 +2665,7 @@ fn shelf_results(
             carry_to_canvas(&response, payload);
         }
         if let Some(entry) = &hit.pin {
-            shelf_pin_context_menu(&response, model, entry);
+            shelf_cell_context_menu(&response, model, wb, entry);
         }
         (drawn, response.clicked().then(|| hit.arm.clone()))
     })

@@ -51,6 +51,9 @@ use crate::workbench::docks::navigator::{
 };
 use crate::workbench::state::Workspace;
 
+use cell_menu::CellMenu;
+
+mod cell_menu;
 mod find_matches;
 pub mod hierarchy_tree;
 pub(in crate::workbench) mod sheets;
@@ -903,18 +906,21 @@ fn net_row(
     if response.clicked() {
         select_navigator_design_net(cx, &net);
     }
-    navigator_object_context_menu(
+    object_menu(
         &response,
         cx,
-        NavigatorObject::Net {
-            name: net.name,
-            wire_ids: net.wire_ids,
-            component_ids: net
-                .terminals
-                .iter()
-                .map(|terminal| terminal.component_id)
-                .collect(),
+        |_| {
+            Some(NavigatorObject::Net {
+                name: net.name,
+                wire_ids: net.wire_ids,
+                component_ids: net
+                    .terminals
+                    .iter()
+                    .map(|terminal| terminal.component_id)
+                    .collect(),
+            })
         },
+        None,
     );
 }
 
@@ -1116,14 +1122,17 @@ fn port_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) -> bool {
         if response.clicked() {
             show_navigator_component(cx, port.component_id, port.position);
         }
-        navigator_object_context_menu(
+        object_menu(
             &response,
             cx,
-            NavigatorObject::Component {
-                id: port.component_id,
-                label: port.spec.name,
-                position: port.position,
+            |_| {
+                Some(NavigatorObject::Component {
+                    id: port.component_id,
+                    label: port.spec.name,
+                    position: port.position,
+                })
             },
+            None,
         );
     }
     true
@@ -1411,7 +1420,7 @@ fn rf_port_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) -> bool {
                 if response.clicked() {
                     select_navigator_object(cx, &object);
                 }
-                navigator_object_context_menu(&response, cx, object);
+                object_menu(&response, cx, |_| Some(object), None);
             }
             None => {
                 if response.clicked() {
@@ -1649,7 +1658,7 @@ pub fn stimulus_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) -> bool {
                 if response.clicked() {
                     select_navigator_object(cx, &object);
                 }
-                navigator_object_context_menu(&response, cx, object);
+                object_menu(&response, cx, |_| Some(object), None);
             }
             None => {
                 if response.clicked() {
@@ -1814,10 +1823,11 @@ fn named_signal_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) -> bool {
         if response.clicked() {
             crate::workbench::design::saved_output::show_saved_output(cx, &name, &expression);
         }
-        navigator_object_context_menu(
+        object_menu(
             &response,
             cx,
-            NavigatorObject::SavedOutput { name, expression },
+            |_| Some(NavigatorObject::SavedOutput { name, expression }),
+            None,
         );
     }
     true
@@ -1968,75 +1978,105 @@ pub fn row_menu_may_show(ctx: &egui::Context) -> bool {
     })
 }
 
-fn navigator_object_context_menu(
+/// The menu of a row: what can be done with the object it stands for, and
+/// with the library cell a block places.
+///
+/// `object` finds the row's object on the drawing in front, where the
+/// commands act, and is asked only once the menu opens. `cell` is the
+/// library and the cell of a block, which its own items act on wherever the
+/// block stands. A row with neither opens no menu.
+fn object_menu(
     response: &Response,
     cx: &mut Cx<'_, DesignFeature>,
-    object: NavigatorObject,
+    object: impl FnOnce(&Model) -> Option<NavigatorObject>,
+    cell: Option<(&str, &str)>,
 ) {
     let (popup, keyboard_open) = row_context_menu(response);
-    if response.secondary_clicked() || keyboard_open {
-        select_navigator_object(cx, &object);
+    let opening = response.secondary_clicked() || keyboard_open;
+    let popup_id = egui::Popup::default_response_id(response);
+    if !opening && !egui::Popup::is_id_open(&response.ctx, popup_id) {
+        return;
+    }
+    let object = object(cx.model);
+    let cell = cell.and_then(|(library, cell)| CellMenu::of(cx.model, library, cell));
+    if object.is_none() && cell.is_none() {
+        return;
+    }
+    if opening && let Some(object) = &object {
+        select_navigator_object(cx, object);
     }
     popup.show(|ui| {
         // No caption and no summary: the reader right-clicked the row the
         // menu is about, and it is still under the pointer.
-        if ui.button("Open").clicked() {
-            select_navigator_object(cx, &object);
-            match &object {
-                NavigatorObject::Component { id, .. }
-                    if crate::workbench::app::hierarchy_master_for_component(cx.model, *id)
-                        .is_some() =>
-                {
-                    cx.state
-                        .navigation_parts(cx.model, cx.wb, cx.runs)
-                        .open_selected_instance_master();
-                }
-                NavigatorObject::Component { .. }
-                    if own_command_available(cx, DesignCommand::ObjectProperties) =>
-                {
-                    cx.execute(DesignCommand::ObjectProperties.key());
-                }
-                NavigatorObject::Net { .. }
-                | NavigatorObject::SavedOutput { .. }
-                | NavigatorObject::Component { .. } => {}
+        if let Some(object) = &object {
+            object_items(ui, cx, object);
+        }
+        if let Some(cell) = cell {
+            if object.is_some() {
+                ui.separator();
             }
-            ui.close();
-        }
-        let properties = ui.add_enabled(
-            own_command_available(cx, DesignCommand::ObjectProperties),
-            egui::Button::new("Properties…"),
-        );
-        if properties.clicked() {
-            cx.execute(DesignCommand::ObjectProperties.key());
-            ui.close();
-        }
-        let rename = ui.add_enabled(
-            own_command_available(cx, DesignCommand::RenameSelection),
-            egui::Button::new("Rename…"),
-        );
-        if rename.clicked() {
-            cx.execute(DesignCommand::RenameSelection.key());
-            ui.close();
-        }
-        // Only an instance emits a deck card, so the row that is not one
-        // never offers the jump rather than offering a permanently dead one.
-        if matches!(object, NavigatorObject::Component { .. }) {
-            let show_in_netlist = ui.add_enabled(
-                cx.foreign_available(ids::SHOW_IN_NETLIST),
-                egui::Button::new("Show in netlist"),
-            );
-            if show_in_netlist.clicked() {
-                cx.execute(ids::SHOW_IN_NETLIST);
-                ui.close();
-            }
-            source_verbs(ui, cx);
-        }
-        ui.separator();
-        if ui.button(format!("Filter by {}", object.name())).clicked() {
-            find_navigator_object_references(cx.state, cx.wb, &object);
-            ui.close();
+            cell.show(ui, cx.wb);
         }
     });
+}
+
+fn object_items(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>, object: &NavigatorObject) {
+    if ui.button("Open").clicked() {
+        select_navigator_object(cx, object);
+        match object {
+            NavigatorObject::Component { id, .. }
+                if crate::workbench::app::hierarchy_master_for_component(cx.model, *id)
+                    .is_some() =>
+            {
+                cx.state
+                    .navigation_parts(cx.model, cx.wb, cx.runs)
+                    .open_selected_instance_master();
+            }
+            NavigatorObject::Component { .. }
+                if own_command_available(cx, DesignCommand::ObjectProperties) =>
+            {
+                cx.execute(DesignCommand::ObjectProperties.key());
+            }
+            NavigatorObject::Net { .. }
+            | NavigatorObject::SavedOutput { .. }
+            | NavigatorObject::Component { .. } => {}
+        }
+        ui.close();
+    }
+    let properties = ui.add_enabled(
+        own_command_available(cx, DesignCommand::ObjectProperties),
+        egui::Button::new("Properties\u{2026}"),
+    );
+    if properties.clicked() {
+        cx.execute(DesignCommand::ObjectProperties.key());
+        ui.close();
+    }
+    let rename = ui.add_enabled(
+        own_command_available(cx, DesignCommand::RenameSelection),
+        egui::Button::new("Rename\u{2026}"),
+    );
+    if rename.clicked() {
+        cx.execute(DesignCommand::RenameSelection.key());
+        ui.close();
+    }
+    // Only an instance emits a deck card, so the row that is not one never
+    // offers the jump rather than offering a permanently dead one.
+    if matches!(object, NavigatorObject::Component { .. }) {
+        let show_in_netlist = ui.add_enabled(
+            cx.foreign_available(ids::SHOW_IN_NETLIST),
+            egui::Button::new("Show in netlist"),
+        );
+        if show_in_netlist.clicked() {
+            cx.execute(ids::SHOW_IN_NETLIST);
+            ui.close();
+        }
+        source_verbs(ui, cx);
+    }
+    ui.separator();
+    if ui.button(format!("Filter by {}", object.name())).clicked() {
+        find_navigator_object_references(cx.state, cx.wb, object);
+        ui.close();
+    }
 }
 
 /// The stimulus verbs of a placed source's row, as the drawing's menu offers

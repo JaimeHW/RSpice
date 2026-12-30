@@ -1162,7 +1162,7 @@ fn view_items(ui: &mut Ui, model: &Model, target: &Target) -> Option<LibraryInte
     let (reference, view_type, _) = target.view.clone()?;
     let read_only = target.read_only();
     let mut intent = None;
-    if menu_item(ui, open_view_label(view_type), None) {
+    if menu_item(ui, view_type.open_label(), None) {
         intent = Some(LibraryIntent::OpenView(reference.clone(), view_type));
     }
     if menu_item(ui, "Open read-only", read_only_open_refusal(view_type)) {
@@ -1970,24 +1970,6 @@ fn placements_table(ui: &mut Ui, report: &mut LibraryUsageReport) -> bool {
         })
         .activate
         .is_some()
-}
-
-fn open_view_label(view_type: ViewType) -> &'static str {
-    match view_type {
-        ViewType::Schematic => "Open schematic",
-        ViewType::Symbol => "Open symbol",
-        ViewType::Testbench => "Open testbench",
-        ViewType::Verilog => "Open Verilog",
-        ViewType::VerilogA => "Open Verilog-A",
-        ViewType::VerilogAms => "Open Verilog-AMS",
-        ViewType::SystemVerilog => "Open SystemVerilog",
-        ViewType::Spice => "Open SPICE source",
-        ViewType::Document => "Open document",
-        ViewType::Extracted => "Open extracted view",
-        ViewType::Abstract => "Open abstract view",
-        ViewType::Config => "Open configuration",
-        ViewType::Custom => "Open view",
-    }
 }
 
 #[cfg(test)]

@@ -729,6 +729,67 @@ fn a_row_is_pinned_and_unpinned_from_its_context_menu() {
     );
 }
 
+/// The row of a project cell offers, beside its pin, the cell's own views and
+/// its rename, copy, move and delete; a built-in part's row offers its pin
+/// alone.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_project_cells_row_offers_what_can_be_done_with_the_cell() {
+    use rspice_app_workbench::workbench::framework::requests::{
+        CellHousekeeping, CellHousekeepingAction,
+    };
+
+    let mut shelf = ShelfHarness::opened();
+    add_master(
+        &mut shelf.app.state.model,
+        "work",
+        "child",
+        rspice_app_state::state::SchematicState::default(),
+    );
+    shelf.app.state.design.placement_query = "chil".to_owned();
+    let mut shelf = shelf.settled();
+    let menu = |shelf: &mut ShelfHarness, label: &str| {
+        let (_, runs) = shelf.frame(Vec::new());
+        let row = run_rect(&runs, label).unwrap_or_else(|| panic!("the shelf lists {label}"));
+        let _ = shelf.frame(secondary_click_events(row.center()));
+        shelf.frame(Vec::new())
+    };
+
+    let (text, runs) = menu(&mut shelf, "child");
+    for item in [
+        "Pin to shelf",
+        "Open schematic",
+        "Rename cell\u{2026}",
+        "Copy cell\u{2026}",
+        "Move cell\u{2026}",
+        "Delete cell\u{2026}",
+    ] {
+        assert!(paints_line(&text, item), "the menu offers {item}: {text}");
+    }
+    let rename = run_rect(&runs, "Rename cell\u{2026}").expect("the item is painted");
+    let _ = shelf.frame(click_events(rename.center()));
+    let asked = shelf
+        .app
+        .state
+        .workbench
+        .outbox
+        .take::<CellHousekeeping>()
+        .expect("the item asks for the cell's rename");
+    assert_eq!(
+        (asked.library.as_str(), asked.cell.as_str()),
+        ("work", "child")
+    );
+    assert_eq!(asked.action, CellHousekeepingAction::Rename);
+
+    shelf.app.state.design.placement_query = "memristor".to_owned();
+    let _ = shelf.frame(Vec::new());
+    let (text, _) = menu(&mut shelf, "Memristor");
+    assert!(
+        paints_line(&text, "Pin to shelf") && !text.contains("cell\u{2026}"),
+        "a built-in part has no cell of the project: {text}"
+    );
+}
+
 /// Placement feeds Recent, newest first, with a re-place moving the part to
 /// the front instead of listing it twice.
 #[cfg(not(target_arch = "wasm32"))]

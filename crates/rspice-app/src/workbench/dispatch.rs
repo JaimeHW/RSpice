@@ -537,8 +537,8 @@ impl RSpiceApp {
     /// opens its viewer or form on, the annotations a result viewer shows on
     /// the schematic it locates something on, and the failure sites the
     /// results failure banner marks there, the close that makes room for a
-    /// live session's mirror, the cell a navigator Masters row asked to
-    /// rename, copy, move or delete, the selected model and the Verilog-A compile
+    /// live session's mirror, the cell a block's or a shelf row's menu asked
+    /// to rename, copy, move or delete, the selected model and the Verilog-A compile
     /// evidence a history step left standing on nothing, what a code command
     /// still needs of the whole application, the descent Descend into
     /// hierarchy checked, and last what the project feature hands over and

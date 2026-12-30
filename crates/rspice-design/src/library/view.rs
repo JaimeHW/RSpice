@@ -65,6 +65,25 @@ impl ViewType {
         }
     }
 
+    /// The menu item that opens a view of this type.
+    pub const fn open_label(&self) -> &'static str {
+        match self {
+            ViewType::Schematic => "Open schematic",
+            ViewType::Symbol => "Open symbol",
+            ViewType::Testbench => "Open testbench",
+            ViewType::Verilog => "Open Verilog",
+            ViewType::VerilogA => "Open Verilog-A",
+            ViewType::VerilogAms => "Open Verilog-AMS",
+            ViewType::SystemVerilog => "Open SystemVerilog",
+            ViewType::Spice => "Open SPICE source",
+            ViewType::Document => "Open document",
+            ViewType::Extracted => "Open extracted view",
+            ViewType::Abstract => "Open abstract view",
+            ViewType::Config => "Open configuration",
+            ViewType::Custom => "Open view",
+        }
+    }
+
     /// How the view type reads in product text. [`Self::display_name`] is also
     /// the default view name and the canonical word in a `lib/cell/view` path,
     /// so it stays as stored; this is only ever a caption.

@@ -817,8 +817,8 @@ pub enum CellHousekeepingAction {
 
 /// Rename, copy, move or delete cell `cell` of `library`, through the
 /// project's own reviewed transactions, which remap or count every
-/// placement. Raised by the Design navigator's Masters rows, and taken
-/// straight after the call that raised it.
+/// placement. Raised by the menu of a placed block and of a cell on the
+/// Component shelf, and taken straight after the call that raised it.
 #[derive(Clone, Debug)]
 pub struct CellHousekeeping {
     pub library: String,

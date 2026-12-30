@@ -1081,7 +1081,7 @@ fn a_flat_cell_with_several_sheets_lists_no_sheets_under_its_occurrence() {
     );
 }
 
-// ------------------------------------------------- a master cell's housekeeping
+// ------------------------------------------------- the menu of a placed cell
 
 /// One right-click at `at`.
 #[cfg(not(target_arch = "wasm32"))]
@@ -1096,13 +1096,13 @@ fn secondary_click_events(at: egui::Pos2) -> Vec<egui::Event> {
 }
 
 /// Rename, Copy, Move and Delete cell are offered where the reader is
-/// drawing: each row of a Masters cell's menu opens the project's own dialog
-/// for that cell, over the Design workspace, which stays where it was. A
-/// master no library holds has no cell to act on, so its row offers none of
-/// them.
+/// drawing: each item of a block's menu opens the project's own dialog for
+/// the cell it places, over the Design workspace, which stays where it was. A
+/// block whose cell no library holds has none to act on, so its row offers
+/// none of them.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn a_master_cells_menu_opens_that_cells_dialog_over_the_design() {
+fn a_blocks_menu_opens_its_cells_dialog_over_the_design() {
     use egui::accesskit::Role;
 
     for (choice, title) in [
@@ -1122,19 +1122,20 @@ fn a_master_cells_menu_opens_that_cells_dialog_over_the_design() {
             SchematicState::default(),
         );
         let mut panel = NavigatorPanel::open(app);
-        panel.click("work");
+        expand_occurrences(&mut panel.app, &[&InstancePath::root()]);
+        panel.pass(Vec::new());
 
-        let missing = panel.band("missing").0.center();
+        let missing = panel.band("XGONE").0.center();
         panel.pass(secondary_click_events(missing));
         panel.pass(Vec::new());
         assert!(
             !panel.painted().lines().any(|line| line == choice),
-            "a master that did not resolve offers no {choice}: {}",
+            "a block whose cell is missing offers no {choice}: {}",
             panel.painted()
         );
         panel.press(egui::Key::Escape);
 
-        let child = panel.band("child").0.center();
+        let child = panel.band("XA").0.center();
         panel.pass(secondary_click_events(child));
         panel.pass(Vec::new());
         panel.click(choice);
@@ -1150,8 +1151,34 @@ fn a_master_cells_menu_opens_that_cells_dialog_over_the_design() {
         );
         assert!(
             nodes.iter().any(|node| node.value() == Some("work/child")),
-            "{title:?} names the cell whose row was right-clicked"
+            "{title:?} names the cell the block places"
         );
         assert_eq!(app.state.workbench.workspace, Workspace::Design);
     }
+}
+
+/// A block's menu opens each view its cell has, and offers none it lacks.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_blocks_menu_opens_the_views_its_cell_has() {
+    let mut app = design_with_a_broken_master();
+    app.state.open_project_session();
+    app.state.workbench.activate(Workspace::Design);
+    expand_occurrences(&mut app, &[&InstancePath::root()]);
+    let mut panel = NavigatorPanel::open(app);
+
+    let block = panel.band("XA").0.center();
+    panel.pass(secondary_click_events(block));
+    panel.pass(Vec::new());
+    let painted = panel.painted();
+    assert!(
+        !painted.contains("Open symbol") && !painted.contains("Open Verilog-A"),
+        "the cell has neither view: {painted}"
+    );
+    panel.click("Open schematic");
+    panel.app.after_contribution();
+    assert_eq!(
+        panel.app.state.model.workspace.content.active_view,
+        CellViewRef::new("work", "child", "schematic")
+    );
 }

@@ -35,9 +35,10 @@ use crate::workbench::slots::RunsState;
 use crate::workbench::state::WorkbenchSession;
 use crate::workbench::state::{NavigatorTreeNode, NavigatorTreeState};
 
+use super::cell_menu::CellMenu;
 use super::{
     DesignNavigatorSection, NavigatorObject, WorkbenchIcon, empty_navigator_row, matches_query,
-    navigator_object_context_menu, navigator_section_header, normalized,
+    navigator_section_header, normalized, object_menu,
 };
 use crate::workbench::docks::navigator::rail::{self, RailDisclosure, RailFold};
 use crate::workbench::docks::navigator::{
@@ -862,56 +863,10 @@ fn cell_context_menu(
     library: &str,
     cell: &str,
 ) {
-    use crate::workbench::framework::requests::{CellHousekeeping, CellHousekeepingAction};
-    let Some(held) = model
-        .library_manager
-        .get_library(library)
-        .filter(|held| held.get_cell(cell).is_some())
-    else {
-        return;
-    };
-    use crate::ui::widgets::MenuRowReason as _;
-    // A read-only library's cell keeps its name and its place, saying why
-    // in the sentence each dialog would refuse with.
-    let read_only = |verb: &str| {
-        held.read_only
-            .then(|| format!("Library '{library}' is read-only; its cells cannot be {verb}."))
-    };
-    let (popup, _) = crate::workbench::docks::navigator::row_context_menu(row);
-    popup.show(|ui| {
-        for (label, action, refusal) in [
-            (
-                "Rename cell\u{2026}",
-                CellHousekeepingAction::Rename,
-                read_only("renamed"),
-            ),
-            ("Copy cell\u{2026}", CellHousekeepingAction::Copy, None),
-            (
-                "Move cell\u{2026}",
-                CellHousekeepingAction::Move,
-                read_only("moved"),
-            ),
-            (
-                "Delete cell\u{2026}",
-                CellHousekeepingAction::Delete,
-                read_only("deleted"),
-            ),
-        ] {
-            let response = ui.add_enabled(refusal.is_none(), egui::Button::new(label));
-            let response = match refusal {
-                Some(reason) => response.menu_row_reason(reason),
-                None => response,
-            };
-            if response.clicked() {
-                wb.outbox.push(CellHousekeeping {
-                    library: library.to_owned(),
-                    cell: cell.to_owned(),
-                    action,
-                });
-                ui.close();
-            }
-        }
-    });
+    if let Some(items) = CellMenu::of(model, library, cell) {
+        let (popup, _) = crate::workbench::docks::navigator::row_context_menu(row);
+        popup.show(|ui| items.show(ui, wb));
+    }
 }
 
 /// What the Occurrences band states beside its title.
@@ -1166,35 +1121,35 @@ fn resolved_projection(
     projection
 }
 
-/// The context menu of the object one occurrence row stands for.
+/// The menu of the object one occurrence row stands for, and of the cell it
+/// places.
 ///
-/// Those commands act on a selected object in the sheet on screen, so the menu
-/// is offered exactly where there is one: on a child of the occurrence being
-/// edited. A row deeper in the tree names an instance none of them can reach.
+/// The object's commands act on a selected object of the sheet on screen, so
+/// they are offered exactly where there is one: on a child of the occurrence
+/// being edited. The cell's own can act wherever the row stands.
 fn occurrence_context_menu(
     response: &Response,
     cx: &mut Cx<'_, DesignFeature>,
     row: &OccurrenceRow,
 ) {
-    if row.path.parent().as_ref() != Some(&cx.model.workspace.content.occurrence_path()) {
-        return;
-    }
-    let Some(object) = cx
-        .model
-        .schematic
-        .document()
-        .components
-        .iter()
-        .find(|component| component.name.eq_ignore_ascii_case(&row.label))
-        .map(|component| NavigatorObject::Component {
-            id: component.id,
-            label: component.name.clone(),
-            position: component.pos,
-        })
-    else {
-        return;
+    let placed_here = |model: &Model| {
+        if row.path.parent().as_ref() != Some(&model.workspace.content.occurrence_path()) {
+            return None;
+        }
+        model
+            .schematic
+            .document()
+            .components
+            .iter()
+            .find(|component| component.name.eq_ignore_ascii_case(&row.label))
+            .map(|component| NavigatorObject::Component {
+                id: component.id,
+                label: component.name.clone(),
+                position: component.pos,
+            })
     };
-    navigator_object_context_menu(response, cx, object);
+    let cell = (row.master.library.as_str(), row.master.cell.as_str());
+    object_menu(response, cx, placed_here, Some(cell));
 }
 
 /// Point the tree at the instance the canvas has selected.
