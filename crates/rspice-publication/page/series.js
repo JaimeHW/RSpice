@@ -36,7 +36,8 @@ class Column {
     this.blocks = blocks;
     this.length = length;
     this.pairs = pairs;
-    this.views = new Map();
+    /** By the bytes they look at, so a file that the store drops is really gone. */
+    this.views = new WeakMap();
   }
 
   /** Block `index` as a typed array, or null while it is not here. */
@@ -44,13 +45,15 @@ class Column {
     const { file, at = 0 } = this.blocks[index];
     const bytes = this.store.numbers(file);
     if (!bytes) return null;
-    let view = this.views.get(index);
-    if (view?.buffer !== bytes) {
+    let views = this.views.get(bytes);
+    if (!views) this.views.set(bytes, (views = new Map()));
+    let view = views.get(index);
+    if (!view) {
       const count = Math.min(BLOCK, this.length - index * BLOCK);
       view = this.pairs
         ? new Float32Array(bytes, at, count * 2)
         : new Float64Array(bytes, at, count);
-      this.views.set(index, view);
+      views.set(index, view);
     }
     return view;
   }

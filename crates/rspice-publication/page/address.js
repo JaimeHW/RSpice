@@ -62,8 +62,7 @@ export function read(text, design, view) {
     for (let k = 0; k + 2 < heights.length; k += 3) if (heights[k + 1] < heights[k + 2]) mine.y[heights[k]] = heights.slice(k + 1, k + 3);
     mine.cursors = numbers(`ab${i + 1}`, 2);
     mine.plane = numbers(`xy${i + 1}`, 4);
-    const off = asked.get(`off${i + 1}`);
-    if (off) mine.off = new Set(off.split('_'));
+    mine.off = new Set(asked.get(`off${i + 1}`)?.split('_'));
   });
   return { top, figures };
 }

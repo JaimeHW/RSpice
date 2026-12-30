@@ -77,7 +77,11 @@ async function start() {
   show();
   view.ready = true;
   list?.show(view.top, view.chosen);
-  addEventListener('hashchange', show);
+  addEventListener('hashchange', () => {
+    // A graph that is on screen keeps its zoom, and this link may ask for another.
+    view.showFigures([]);
+    show();
+  });
 
   addEventListener('keydown', (event) => {
     if (event.key === 'Escape' && !closePanel(true)) view.enlarge(null);

@@ -10,7 +10,8 @@ const REASONS = [
 ];
 
 export function reportWindow({ slug, version }) {
-  const text = h('textarea.fld', { rows: 3 });
+  // The server takes 8 KB, and a character can be three bytes of it.
+  const text = h('textarea.fld', { rows: 3, maxlength: 2700 });
   const email = h('input.fld', { type: 'email', autocomplete: 'email' });
   const reasons = REASONS.map(([reason, words], i) => h('label', null, h('input', { type: 'radio', name: 'reason', value: reason, checked: !i }), words));
   const say = h('p.say', { role: 'status' });
@@ -27,6 +28,11 @@ export function reportWindow({ slug, version }) {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ reason: new FormData(form).get('reason'), text: text.value.trim(), email: email.value.trim(), version }),
         });
+        if (response.status === 429) {
+          say.textContent = 'You have sent several reports. Try again in an hour.';
+          send.disabled = false;
+          return;
+        }
         if (!response.ok) throw new Error(response.status);
         form.replaceChildren(h('h2', null, 'Thank you'), h('p', null, 'We have your report.'), h('div', null, h('button.btn', { type: 'button', onclick: () => dialog.close() }, 'Close')));
       } catch {
