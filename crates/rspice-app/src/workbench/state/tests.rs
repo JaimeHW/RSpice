@@ -122,6 +122,27 @@ fn a_plot_the_reader_put_away_stays_away_until_they_open_it() {
     assert!(state.run_opens_plot_page());
 }
 
+/// A page with a plot of its own opens the dock on it once in a session. The
+/// reader closes it and it stays closed, and what they do with it there says
+/// nothing about where a run's plot opens under the drawing.
+#[test]
+fn a_page_with_its_own_plot_opens_the_dock_once() {
+    let mut state = WorkbenchSession::default();
+    state.activate(Workspace::Verify);
+    let before = state.dock_height(1000.0);
+    assert!(state.open_page_plot());
+    assert!(state.dock_shows(ConsolePage::Plot));
+    assert!(state.dock_height(1000.0) > before, "room for a plot");
+
+    state.choose_dock_page(ConsolePage::Console, true);
+    state.collapse_dock();
+    assert!(!state.open_page_plot());
+    assert!(!state.dock_shows(ConsolePage::Plot));
+
+    state.activate(Workspace::Design);
+    assert!(state.run_opens_plot_page(), "a run's plot was not put away");
+}
+
 /// The plot popped out into its own window follows the dock's rules there:
 /// the dock stops offering it, collapsing the dock leaves the window alone,
 /// closing the window puts the plot away until a probe or Show plot opens

@@ -185,15 +185,17 @@ fn shown_page(app: &impl WorkbenchHost) -> ConsolePage {
     }
 }
 
-/// Whether the dock offers its Plot page now.
+/// Whether the dock offers its Plot page now: for a run's plot, or for one
+/// the page in front has of its own.
 pub fn plot_offered(app: &impl WorkbenchHost) -> bool {
-    app.workbench().offers_plot_page(
-        app.platform().project_lifecycle.is_open(),
-        app.model()
-            .simulation
-            .retained
-            .has_retained_result_dataset(),
-    )
+    app.session().offers_page_plot()
+        || app.workbench().offers_plot_page(
+            app.platform().project_lifecycle.is_open(),
+            app.model()
+                .simulation
+                .retained
+                .has_retained_result_dataset(),
+        )
 }
 
 fn header(ui: &mut Ui, app: &mut impl WorkbenchHost, layout: LayoutSpec) {

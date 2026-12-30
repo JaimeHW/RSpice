@@ -150,6 +150,12 @@ pub trait ConsoleHost: ProblemsHost + ListingSource {
     /// Draw the Calculator page.
     fn calculator_page(&mut self, _ui: &mut egui::Ui) {}
 
+    /// Whether the page in front has a plot of its own for the dock's Plot
+    /// page, which then draws it in place of a run's.
+    fn offers_page_plot(&self) -> bool {
+        false
+    }
+
     /// The state of the result the Plot page draws, when it is one the
     /// reader should notice, for the page's tab to carry.
     fn plot_status(&mut self) -> Option<rspice_results_ui::operational::ResultOperationalStatus> {
@@ -157,8 +163,9 @@ pub trait ConsoleHost: ProblemsHost + ListingSource {
     }
 
     /// Draw the Plot page: its toolbar band, then the retained result's
-    /// plot, flush to the dock's sides and foot. `run_plan` is what Run plan
-    /// answers now, for the Run again the band's state offers.
+    /// plot, or the plot the page in front has of its own, flush to the
+    /// dock's sides and foot. `run_plan` is what Run plan answers now, for
+    /// the Run again the band's state offers.
     fn plot_page(
         &mut self,
         _ui: &mut egui::Ui,

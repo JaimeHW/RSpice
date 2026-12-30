@@ -702,6 +702,10 @@ pub struct WorkbenchSession {
     /// The reader's last press in the main window landed on the dock's Plot
     /// page: while the page stays in front, the window's keys are the plot's.
     pub plot_page_pressed: bool,
+    /// The dock was opened on the plot of a page that has its own, Verify's
+    /// Reference: once in a session, and from then on it stays as the reader
+    /// leaves it.
+    pub page_plot_opened: bool,
     /// The reader's last press on the drawing or the dock's Plot page landed
     /// on the plot, while the drawing held this selection. The Inspector
     /// then edits the plot's selected trace, until the reader presses the
@@ -892,6 +896,7 @@ impl Default for WorkbenchSession {
             plot_window_restore: false,
             plot_window_raised: false,
             plot_page_pressed: false,
+            page_plot_opened: false,
             plot_took_inspector: None,
             drawing_plot_window: false,
             plot_window_results: None,
@@ -1358,6 +1363,18 @@ impl WorkbenchSession {
         self.console_page = ConsolePage::Plot;
     }
 
+    /// The page in front has something for the dock's Plot page to draw that
+    /// is its own, not a run's plot: the first time in a session the dock
+    /// opens on it. Returns whether it did.
+    pub fn open_page_plot(&mut self) -> bool {
+        if std::mem::replace(&mut self.page_plot_opened, true) {
+            return false;
+        }
+        self.open_console();
+        self.console_page = ConsolePage::Plot;
+        true
+    }
+
     /// Open the dock on its Calculator page over Results, the one place the
     /// calculator stands, as the Calculator command and Send to calculator
     /// ask.
@@ -1406,9 +1423,14 @@ impl WorkbenchSession {
 
     /// The reader chose `page` from the dock's tabs. Choosing Plot brings
     /// runs back to it; choosing another page while Plot is `offered` puts it
-    /// away, and a run leaves the reader's page alone.
+    /// away, and a run leaves the reader's page alone. The plot of a page
+    /// that has its own is no run's, so choosing it, or another page over
+    /// it, says nothing about them.
     pub fn choose_dock_page(&mut self, page: ConsolePage, plot_offered: bool) {
         self.console_page = page;
+        if !self.plots_in_dock() {
+            return;
+        }
         if page == ConsolePage::Plot {
             self.plot_put_away = false;
         } else if plot_offered {
@@ -1416,12 +1438,16 @@ impl WorkbenchSession {
         }
     }
 
-    /// Whether the dock carries the plot under this workspace: it is one of
-    /// the workspaces whose dock plots, and the plot is docked. Read from
-    /// the workspace, not the route, so the palette or another page over it
-    /// never moves the dock.
+    /// Whether the dock carries a plot under this workspace: it is one of
+    /// the workspaces whose dock plots, and the plot is docked, or it is
+    /// Verify once Reference had a plot there. Read from the workspace, not
+    /// the route, so the palette or another page over it never moves the
+    /// dock.
     #[must_use]
     pub fn dock_carries_plot(&self) -> bool {
+        if self.workspace == Workspace::Verify {
+            return self.page_plot_opened;
+        }
         PLOTTING_WORKSPACES.contains(&self.workspace) && !self.plot_in_window()
     }
 
