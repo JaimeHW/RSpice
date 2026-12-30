@@ -35,7 +35,7 @@ export class Design {
         set,
         figure,
         title: many ? figure.name : set.name,
-        under: many ? set.name : figure.name === set.name ? (set.about ?? '') : figure.name,
+        under: figure.name === set.name ? (set.about ?? '') : many ? set.name : figure.name,
         values: (set.values ?? []).map((value, i) => ({ ...value, index: i })).filter((value) => (value.figure ?? 0) === index),
         note: index === (set.note_figure ?? 0) ? (set.note ?? []) : [],
       }));
