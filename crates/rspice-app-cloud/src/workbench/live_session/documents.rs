@@ -448,6 +448,8 @@ mod tests {
         let mut document = theirs.document().clone();
         document.components[0].value = "2k".to_owned();
         document.components[1].value = "22p".to_owned();
+        // Not even an app that somebody changed makes Ann's look elsewhere.
+        document.components[2].params = r"file=\\server\share\l.csv".to_owned();
         document.document_policy.wire_junctions = WireJunctionPolicy::AnyAngle;
         let pages = Pages::new();
         let between = |before, after| {
@@ -473,6 +475,7 @@ mod tests {
         assert_eq!(merged.components[0].value, "2k");
         assert_eq!(merged.components[0].params, mine.components[0].params);
         assert_eq!(merged.components[1].value, "22p");
+        assert_eq!(merged.components[2].params, "file=l.csv");
         assert_eq!(merged.waivers, mine.waivers);
 
         let back = change_for_another_person(&between(mine, merged)).unwrap();

@@ -21,7 +21,8 @@ pub(crate) fn without_other_folders(text: &str) -> Cow<'_, str> {
 fn cut(text: &str, stays: impl Fn(&str) -> bool) -> Cow<'_, str> {
     // A setting that is a path and nothing else can hold spaces.
     let whole = text.trim();
-    if starts_a_path(whole, false) && !whole.contains(['"', '\'', '\n', '=']) {
+    let on_a_server = whole.matches('/').count() > 3 && !whole.contains(char::is_whitespace);
+    if starts_a_path(whole, on_a_server) && !whole.contains(['"', '\'', '\n', '=']) {
         return match named(whole).filter(|_| !stays(whole)) {
             Some(name) => Cow::Owned(text.replacen(whole, name, 1)),
             None => Cow::Borrowed(text),
@@ -35,7 +36,9 @@ fn cut(text: &str, stays: impl Fn(&str) -> bool) -> Cow<'_, str> {
         let starts = before.is_none_or(|letter: char| {
             letter.is_whitespace() || matches!(letter, '"' | '\'' | '=' | '(' | ',' | '<')
         });
-        if at >= skip_to && starts && starts_a_path(&text[at..], matches!(before, Some('"' | '\'')))
+        if at >= skip_to
+            && starts
+            && starts_a_path(&text[at..], matches!(before, Some('"' | '\'' | '=')))
         {
             let rest = &text[at..];
             let line = rest.find(['\n', '\r']).unwrap_or(rest.len());
@@ -116,9 +119,9 @@ pub(crate) fn name_files_only(value: &mut serde_json::Value) {
     }
 }
 
-/// Two slashes start a comment, or, between quotation marks, a file of
-/// another computer.
-fn starts_a_path(text: &str, quoted: bool) -> bool {
+/// Two slashes start a comment, or, where a `value` stands, a file of another
+/// computer.
+fn starts_a_path(text: &str, value: bool) -> bool {
     let bytes = text.as_bytes();
     let drive = bytes.len() > 3
         && bytes[0].is_ascii_alphabetic()
@@ -126,7 +129,7 @@ fn starts_a_path(text: &str, quoted: bool) -> bool {
         && matches!(bytes[2], b'\\' | b'/');
     let share = text.starts_with(r"\\") && bytes.len() > 3 && bytes[2] != b'\\';
     let root =
-        bytes.first() == Some(&b'/') && bytes.get(1).is_some_and(|next| quoted || next != &b'/');
+        bytes.first() == Some(&b'/') && bytes.get(1).is_some_and(|next| value || next != &b'/');
     drive || share || root || text.starts_with("~/")
 }
 
@@ -163,6 +166,12 @@ mod tests {
                 r"V1 in 0 PWL FILE='\\server\share\step.csv' R=1",
                 "V1 in 0 PWL FILE='step.csv' R=1",
             ),
+            (
+                "V1 in 0 PWL FILE=//server/share/step.csv R=1",
+                "V1 in 0 PWL FILE=step.csv R=1",
+            ),
+            ("//server/share/step.csv", "step.csv"),
+            ("assign a =// see b/c.v", "assign a =// see b/c.v"),
             (r"C:\Users\Ann Lee\pad 2.s2p", "pad 2.s2p"),
             ("file=~/models/x.lib, next", "file=x.lib, next"),
             (

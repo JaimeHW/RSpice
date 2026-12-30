@@ -145,13 +145,18 @@ pub fn change_for_another_person(change: &Change) -> Result<Change, ProjectIoErr
 
 /// What another person did to what was shared of the drawing `mine`, as it
 /// goes into `mine`. What they left alone stays as `mine` has it, with what
-/// they do not see: the folder of a file, or who accepted a finding.
+/// they do not see: the folder of a file, or who accepted a finding. A file
+/// that they name has no folder either, so that nobody can make this computer
+/// open one that lies elsewhere.
 pub fn change_by_another_person(
     mut change: Change,
     mine: &SchematicDocument,
 ) -> Result<Change, ProjectIoError> {
     let here = change.found_in(mine);
     for one in change.objects_mut() {
+        for placed in one.before.iter_mut().chain(&mut one.after) {
+            placed.object = files_by_name(&placed.object)?;
+        }
         let Some(here) = here.get(&one.id) else {
             continue;
         };
