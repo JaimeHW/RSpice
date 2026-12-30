@@ -54,7 +54,7 @@ use crate::workbench::framework::requests::{
 use crate::workbench::slots::DesignState;
 use crate::workbench::state::{InlineEditField, WorkbenchSession, Workspace};
 use rspice_design::connectivity::summary::{DesignNet, NetClass};
-use rspice_design::connectivity::{ExtractedConnectivity, extract_drawing};
+use rspice_design::connectivity::{ExtractedConnectivity, display_net_name, extract_drawing};
 use rspice_design::drc::{DrcLocation, DrcViolation};
 use rspice_design::hierarchy::HierarchySource;
 

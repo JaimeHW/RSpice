@@ -1357,6 +1357,18 @@ pub(super) fn net_name_collision_count(model: &Model, net: &DesignNet) -> usize 
     // Which labels stand on this net is the one extraction's answer, so the
     // collision count describes the node the deck emits.
     let connectivity = drawn_nets(model);
+    // The deck writes a bus bit in a spelling of its own, and one bit reads
+    // the same on a label in either pair of delimiters.
+    let shown = display_net_name(model.schematic.document(), &net.name);
+    let bit = shown != net.name;
+    let spelled = |name: &str| {
+        let name = normalized_net_name(name);
+        if bit {
+            name.replace('<', "[").replace('>', "]")
+        } else {
+            name
+        }
+    };
     let wire_ids = net
         .wire_ids
         .iter()
@@ -1377,7 +1389,7 @@ pub(super) fn net_name_collision_count(model: &Model, net: &DesignNet) -> usize 
                 .net_at(label.pos)
                 .is_some_and(|extracted| extracted.wires.iter().any(|id| wire_ids.contains(id)))
         })
-        .map(|label| normalized_net_name(&label.name))
+        .map(|label| spelled(&label.name))
         .collect::<std::collections::HashSet<_>>();
     for terminal in &net.terminals {
         if let Some(port) = model
@@ -1388,10 +1400,10 @@ pub(super) fn net_name_collision_count(model: &Model, net: &DesignNet) -> usize 
             .find(|component| component.id == terminal.component_id)
             .and_then(Component::port_spec)
         {
-            names.insert(normalized_net_name(&port.name));
+            names.insert(spelled(&port.name));
         }
     }
-    names.insert(normalized_net_name(&net.name));
+    names.insert(spelled(&shown));
     names.len().saturating_sub(1)
 }
 

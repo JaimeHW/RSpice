@@ -472,6 +472,34 @@ fn a_label_and_a_supply_symbol_of_one_name_each_show_their_net() {
     }
 }
 
+/// A label on a bus bit that says the bit's own name is no second name,
+/// whichever delimiters it is written with, and another name is one.
+#[test]
+fn a_label_that_names_its_bus_bit_is_no_second_name() {
+    use crate::state::{Bus, BusDeclaration, BusSlice, BusTap, BusTapOrientation};
+    let names = |label: &str| {
+        let mut state = DesignTestHost::default();
+        let declared = BusDeclaration::parse("DATA[3:0]").unwrap();
+        let (from, to) = (Point::new(0, 60), Point::new(80, 60));
+        let bus = Bus::segment(5, from, to, Some(declared)).unwrap();
+        let bit = BusSlice::parse("DATA[2]").unwrap();
+        let (at, end) = (Point::new(40, 60), Point::new(40, 80));
+        let tap = BusTap::new(6, &bus, at, end, bit, BusTapOrientation::Down).unwrap();
+        let document = state.model.schematic.document_mut_for_test();
+        document.buses.push(bus);
+        document.bus_taps.push(tap);
+        let far = Point::new(40, 140);
+        document.wires.push(Wire::segment(3, end, far));
+        document.net_labels.push(NetLabel::new(4, far, label));
+        state.sync_active_schematic_to_workspace();
+        let sheet = sheet_connectivity(&state.model, &[]);
+        let net = sheet.nets.iter().find(|net| net.wire_ids.contains(&3));
+        let net = net.expect("the bit's net");
+        super::inline_instance::net_name_collision_count(&state.model, net)
+    };
+    assert_eq!(["DATA[2]", "DATA<2>", "OTHER"].map(names), [0, 0, 1]);
+}
+
 /// The panel shows one part, so one part's pins are resolved, however many
 /// the sheet holds. A selected label and the check of its net's names trace
 /// the drawing once between them, and again only when it has changed.
