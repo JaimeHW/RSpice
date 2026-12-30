@@ -297,7 +297,10 @@ mod tests {
             _: &rspice_app_state::state::SchematicState,
             _: &std::path::Path,
             _: bool,
-        ) -> Result<(), rspice_app_services::io::SchematicIoError> {
+        ) -> Result<
+            rspice_app_services::io::SavedSchematic,
+            rspice_app_services::io::SchematicIoError,
+        > {
             panic!("unexpected file I/O")
         }
     }
@@ -334,7 +337,10 @@ mod tests {
             schematic: &rspice_app_state::state::SchematicState,
             path: &std::path::Path,
             overwrite: bool,
-        ) -> Result<(), rspice_app_services::io::SchematicIoError> {
+        ) -> Result<
+            rspice_app_services::io::SavedSchematic,
+            rspice_app_services::io::SchematicIoError,
+        > {
             NoIo.save_schematic(schematic, path, overwrite)
         }
     }

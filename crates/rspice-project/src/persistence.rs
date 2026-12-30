@@ -1,7 +1,7 @@
 //! Canonical project byte identities and persisted binding receipts.
 
 mod bytes;
-pub use bytes::{ProjectBytes, ProjectRead};
+pub use bytes::{HashingReader, ProjectBytes, ProjectRead};
 
 pub mod browser;
 #[cfg(not(target_arch = "wasm32"))]

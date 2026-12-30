@@ -1323,6 +1323,9 @@ pub fn restore_dialog(
             });
             match restored {
                 Ok(mut schematic) => {
+                    // The reader chose the autosave over the file as it is
+                    // now, so that is the version its save replaces.
+                    schematic.session.file_digest = crate::io::schematic_io::digest_on_disk(&path);
                     schematic.session.current_file = Some(path.clone());
                     schematic.session.is_dirty = true;
                     Some(AutosaveRestore::Checkpoint {

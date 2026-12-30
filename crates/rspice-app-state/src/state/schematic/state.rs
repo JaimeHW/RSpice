@@ -167,6 +167,10 @@ pub struct SchematicSession {
     /// Current schematic file path (for save without dialog)
     pub current_file: Option<PathBuf>,
 
+    /// The digest of `current_file` as this window last read or wrote it:
+    /// what a save may replace without asking.
+    pub file_digest: Option<rspice_vocabulary::product::ContentDigest>,
+
     /// Flag indicating unsaved changes (runtime state, not persisted)
     pub is_dirty: bool,
 

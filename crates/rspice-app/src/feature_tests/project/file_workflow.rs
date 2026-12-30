@@ -42,8 +42,8 @@ impl FileWorkflowIo for TestFileWorkflowIo {
         _schematic: &SchematicState,
         _path: &Path,
         _keep_backup: bool,
-    ) -> Result<(), SchematicIoError> {
-        Ok(())
+    ) -> Result<rspice_app_services::io::SavedSchematic, SchematicIoError> {
+        Ok(Default::default())
     }
 
     fn saved_paths_are_reopenable(&self) -> bool {
@@ -373,6 +373,63 @@ fn download_only_schematic_save_keeps_document_dirty_without_recent_entry() {
     assert!(state.model.schematic.session.is_dirty);
     assert!(state.model.workspace.any_dirty());
     assert!(state.platform.recent_files.is_empty());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+/// A schematic opened from a file is saved over the version opened, and over
+/// no other: written by anything else since, the file is left as it is, its
+/// backup too, and Save as keeps the work under another name. The version a
+/// save wrote is the one the next replaces.
+#[test]
+fn a_schematic_file_changed_since_it_was_opened_is_not_saved_over() {
+    use rspice_app_services::io::NativeFileWorkflowIo;
+    let folder = rspice_app_services::workbench::lifecycle::recovery::unique_temp_dir(
+        "schematic-changed-on-disk",
+    );
+    let path = folder.join("amp.rsch");
+    rspice_app_services::io::save_schematic(&SchematicState::default(), &path, false).unwrap();
+    let mut state = no_project_state();
+    let io = NativeFileWorkflowIo;
+    let place = |state: &mut AppState, x: i32| {
+        state.model.schematic.with_undo("Place", |schematic| {
+            schematic.add_component(
+                rspice_app_state::state::ComponentType::Resistor,
+                rspice_app_state::state::Point::new(x, 0),
+            );
+        });
+    };
+    state.load_schematic_bypassing_autosave(&path, &io);
+    place(&mut state, 0);
+    assert!(state.save_schematic_with_io(&io), "the version opened");
+    place(&mut state, 100);
+    assert!(state.save_schematic_with_io(&io), "the version just saved");
+
+    let backup = std::fs::read(path.with_extension("rsch.bak")).unwrap();
+    let theirs = b"{\"another\": \"version\"}";
+    std::fs::write(&path, theirs).unwrap();
+    place(&mut state, 200);
+    assert!(!state.save_schematic_with_io(&io));
+    assert_eq!(std::fs::read(&path).unwrap(), theirs);
+    assert_eq!(
+        std::fs::read(path.with_extension("rsch.bak")).unwrap(),
+        backup
+    );
+    assert!(state.model.schematic.session.is_dirty);
+    assert!(state.model.log_buffer.entries().any(|entry| {
+        entry
+            .message
+            .contains("amp.rsch changed on disk after it was opened here")
+    }));
+
+    let kept = folder.join("amp-mine.rsch");
+    assert!(state.save_schematic_to_path_with_io(&kept, true, &io));
+    place(&mut state, 300);
+    assert!(
+        state.save_schematic_with_io(&io),
+        "saved under the new name"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), theirs);
+    let _ = std::fs::remove_dir_all(folder);
 }
 
 /// Projects and files ▸ Keep a backup when saving: a second save copies

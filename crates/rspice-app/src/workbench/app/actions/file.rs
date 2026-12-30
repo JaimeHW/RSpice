@@ -643,9 +643,9 @@ mod tests {
             _schematic: &SchematicState,
             path: &Path,
             _keep_backup: bool,
-        ) -> Result<(), SchematicIoError> {
+        ) -> Result<rspice_app_services::io::SavedSchematic, SchematicIoError> {
             self.saved_paths.borrow_mut().push(path.to_path_buf());
-            Ok(())
+            Ok(Default::default())
         }
 
         fn saved_paths_are_reopenable(&self) -> bool {

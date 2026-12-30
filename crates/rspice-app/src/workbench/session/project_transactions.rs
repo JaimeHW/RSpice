@@ -482,10 +482,24 @@ impl AppState {
             .preferences
             .toggle(rspice_app_state::workbench::preferences::TogglePreference::KeepSaveBackup);
         match io.save_schematic(&self.model.schematic, path, keep_backup) {
-            Ok(()) => {
+            Ok(saved) => {
                 let saved_path_is_reopenable = io.saved_paths_are_reopenable();
+                let session = &mut self.model.schematic.session;
                 if saved_path_is_reopenable && update_current_file {
-                    self.model.schematic.session.current_file = Some(path.to_path_buf());
+                    session.current_file = Some(path.to_path_buf());
+                }
+                if session.current_file.as_deref() == Some(path) {
+                    session.file_digest = saved.digest;
+                }
+                if let Some(error) = saved.backup_error {
+                    self.model.report_warning(
+                        "Backup not kept",
+                        format!(
+                            "{} was saved, but its previous version could not be kept as a \
+                             backup. {error}.",
+                            file_label(path)
+                        ),
+                    );
                 }
                 if saved_path_is_reopenable {
                     self.platform.browser_schematic_save_name = None;
@@ -536,6 +550,18 @@ impl AppState {
                     );
                 }
                 true
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            Err(SchematicIoError::ChangedOnDisk { .. }) => {
+                self.report_failure(
+                    "Schematic not saved",
+                    format!(
+                        "{} changed on disk after it was opened here, so it was left as it is. \
+                         Save the schematic under another name to keep both versions.",
+                        file_label(path)
+                    ),
+                );
+                false
             }
             Err(e) => {
                 self.report_failure(

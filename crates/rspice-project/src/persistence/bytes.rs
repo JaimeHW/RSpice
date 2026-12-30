@@ -77,13 +77,7 @@ impl ProjectRead {
     /// digest is known, and says what is wrong with it once it is decoded.
     pub fn read(reader: impl Read, source_path: Option<&Path>) -> Result<Self, ProjectIoError> {
         let folders = keep_segments_beside(source_path);
-        let mut stream = BufReader::with_capacity(
-            64 * 1024,
-            HashingReader {
-                inner: reader,
-                hasher: Sha256::new(),
-            },
-        );
+        let mut stream = BufReader::with_capacity(64 * 1024, HashingReader::new(reader));
         let mut parse = || {
             let mut deserializer = serde_json::Deserializer::from_reader(&mut stream);
             ProjectFile::deserialize(&mut deserializer)
@@ -105,7 +99,7 @@ impl ProjectRead {
         };
         // What the parser left unread is part of the file and its digest.
         io::copy(&mut stream, &mut io::sink())?;
-        let digest = ContentDigest::from_bytes(stream.into_inner().hasher.finalize().into());
+        let digest = stream.into_inner().digest();
         Ok(Self {
             digest,
             parsed,
@@ -136,9 +130,23 @@ impl ProjectRead {
 
 /// A reader that hashes what passes through it, under the buffer, so it
 /// hashes whole buffers rather than the parser's single bytes.
-struct HashingReader<R> {
+pub struct HashingReader<R> {
     inner: R,
     hasher: Sha256,
+}
+
+impl<R> HashingReader<R> {
+    pub fn new(inner: R) -> Self {
+        Self {
+            inner,
+            hasher: Sha256::new(),
+        }
+    }
+
+    /// The digest of what was read.
+    pub fn digest(self) -> ContentDigest {
+        ContentDigest::from_bytes(self.hasher.finalize().into())
+    }
 }
 
 impl<R: Read> Read for HashingReader<R> {

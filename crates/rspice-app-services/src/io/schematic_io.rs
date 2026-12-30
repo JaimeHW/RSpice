@@ -20,8 +20,6 @@
 
 use std::fs::File;
 use std::io::BufReader;
-#[cfg(not(target_arch = "wasm32"))]
-use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -30,6 +28,7 @@ use crate::state::SchematicState;
 use rspice_design::schematic::removed_parts::{
     removed_parts_message, removed_parts_refusal, removed_placements_in,
 };
+use rspice_project::persistence::HashingReader;
 
 // =============================================================================
 // File Format Version
@@ -166,6 +165,13 @@ pub enum SchematicIoError {
     /// The file places parts this RSpice no longer has: what each was and
     /// what replaces it, the whole message.
     RemovedParts(String),
+    /// The file is not the one the schematic was opened from any more:
+    /// something else wrote it since, as `found`. Nothing was written.
+    #[cfg(not(target_arch = "wasm32"))]
+    ChangedOnDisk {
+        path: PathBuf,
+        found: crate::product::ContentDigest,
+    },
 }
 
 impl std::fmt::Display for SchematicIoError {
@@ -191,6 +197,12 @@ impl std::fmt::Display for SchematicIoError {
             SchematicIoError::SerializeError(msg) => write!(f, "Serialize error: {}", msg),
             SchematicIoError::Io(msg) => write!(f, "I/O error: {}", msg),
             SchematicIoError::RemovedParts(message) => f.write_str(message),
+            #[cfg(not(target_arch = "wasm32"))]
+            SchematicIoError::ChangedOnDisk { path, .. } => write!(
+                f,
+                "{} changed on disk after it was opened here",
+                path.display()
+            ),
         }
     }
 }
@@ -269,11 +281,15 @@ pub fn show_save_dialog(default_name: Option<&str>) -> Result<PathBuf, Schematic
 ///
 /// `keep_backup` is Projects and files ▸ Keep a backup when saving: the
 /// previous file is first copied to `.rsch.bak`.
+///
+/// A schematic saved to the file it was opened from replaces that version
+/// alone: a file written by anything else since is left as it is, with
+/// [`SchematicIoError::ChangedOnDisk`].
 pub fn save_schematic(
     schematic: &SchematicState,
     path: &Path,
     keep_backup: bool,
-) -> Result<(), SchematicIoError> {
+) -> Result<SavedSchematic, SchematicIoError> {
     // Create the file structure
     let mut file = SchematicFile::new(schematic.clone());
 
@@ -286,50 +302,85 @@ pub fn save_schematic(
         file.metadata.title = Some(stem.to_string_lossy().to_string());
     }
 
-    save_schematic_file(&file, path, keep_backup)
+    let session = &schematic.session;
+    let opened = (session.current_file.as_deref() == Some(path))
+        .then_some(session.file_digest)
+        .flatten();
+    save_schematic_file(&file, path, opened, keep_backup)
 }
 
-/// Save a complete schematic file structure
+/// What a save of a schematic file did.
+#[derive(Debug, Clone, Default)]
+pub struct SavedSchematic {
+    /// The digest of the file as written; none for a browser download.
+    pub digest: Option<crate::product::ContentDigest>,
+    /// Why the previous file has no backup, when it was to be kept.
+    pub backup_error: Option<String>,
+}
+
+/// Save a complete schematic file structure over the version `opened`, or
+/// over whatever is at `path` where that is `None`: the reader picked the
+/// file then, and answered for what it holds.
 ///
 /// This is the low-level save function used by `save_schematic`.
-pub fn save_schematic_file(
+fn save_schematic_file(
     file: &SchematicFile,
     path: &Path,
+    opened: Option<crate::product::ContentDigest>,
     keep_backup: bool,
-) -> Result<(), SchematicIoError> {
+) -> Result<SavedSchematic, SchematicIoError> {
     #[cfg(target_arch = "wasm32")]
     {
         // A download has no predecessor on disk to keep.
-        let _ = keep_backup;
+        let _ = (keep_backup, opened);
         let contents = serialize_schematic_file(file)?;
         crate::workbench::browser::download::download_text_file(path, &contents)
             .map_err(SchematicIoError::Io)?;
-        Ok(())
+        Ok(SavedSchematic::default())
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     {
-        // Publish the predecessor backup transactionally as well. A failed
-        // backup never truncates an earlier backup or the primary file.
-        if keep_backup && path.exists() {
-            let backup_path = path.with_extension("rsch.bak");
-            if let Err(e) = crate::io::durable_file::atomic_copy(path, &backup_path) {
-                log::warn!("Failed to create backup: {}", e);
-                // The primary remains the authoritative predecessor until the
-                // atomic publication below succeeds.
-            }
-        }
+        use crate::io::durable_file::{self, CompareExchangeError, ExpectedContent};
+        use crate::product::ContentDigest;
 
-        crate::io::durable_file::atomic_write_with::<SchematicIoError>(path, |temp| {
-            let mut writer = BufWriter::new(temp);
-            serde_json::to_writer_pretty(&mut writer, file)
-                .map_err(|e| SchematicIoError::SerializeError(e.to_string()))?;
-            writer.flush()?;
-            Ok(())
-        })?;
+        let changed = |found: [u8; 32]| SchematicIoError::ChangedOnDisk {
+            path: path.to_path_buf(),
+            found: ContentDigest::from_bytes(found),
+        };
+        let failed = |error: CompareExchangeError| match error {
+            CompareExchangeError::Conflict {
+                actual: Some(found),
+                ..
+            } => changed(found),
+            error => SchematicIoError::Io(error.to_string()),
+        };
+        // Compared before the backup is made, so a refused save leaves the
+        // backup of this window's own last version. A file deleted since
+        // holds nothing a save could lose, and is written again.
+        let expected = durable_file::observe_expected_content(path).map_err(failed)?;
+        if let (Some(opened), ExpectedContent::Digest(found)) = (opened, expected)
+            && *opened.as_bytes() != found
+        {
+            return Err(changed(found));
+        }
+        // Publish the predecessor backup transactionally as well. A failed
+        // backup never truncates an earlier backup or the primary file, and
+        // does not keep the schematic from being saved.
+        let backup_error = (keep_backup && expected != ExpectedContent::Missing)
+            .then(|| durable_file::atomic_copy(path, &path.with_extension("rsch.bak")).err())
+            .flatten()
+            .map(|error| error.to_string());
+        let digest = durable_file::compare_exchange_with(path, expected, |writer| {
+            serde_json::to_writer_pretty(writer, file).map_err(std::io::Error::from)
+        })
+        .map_err(failed)?;
 
         log::info!("Saved schematic to: {}", path.display());
-        Ok(())
+        Ok(SavedSchematic {
+            digest: Some(ContentDigest::from_bytes(digest)),
+            backup_error,
+        })
     }
 }
 
@@ -373,8 +424,9 @@ pub fn serialize_schematic_compact(
 ///
 /// Validates version compatibility and recalculates runtime state.
 pub fn load_schematic(path: &Path) -> Result<SchematicState, SchematicIoError> {
-    let file = load_schematic_file(path)?;
-    let schematic = prepare_loaded_schematic(file, Some(path))?;
+    let (file, digest) = load_schematic_file(path)?;
+    let mut schematic = prepare_loaded_schematic(file, Some(path))?;
+    schematic.session.file_digest = Some(digest);
 
     log::info!("Loaded schematic from: {}", path.display());
     Ok(schematic)
@@ -450,14 +502,26 @@ fn prepare_loaded_schematic(
 /// Load a complete schematic file structure
 ///
 /// This is the low-level load function used by `load_schematic`.
-pub fn load_schematic_file(path: &Path) -> Result<SchematicFile, SchematicIoError> {
+/// The digest of the file at `path` as it is now; none when it cannot be
+/// read.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn digest_on_disk(path: &Path) -> Option<crate::product::ContentDigest> {
+    let mut file = HashingReader::new(File::open(path).ok()?);
+    std::io::copy(&mut file, &mut std::io::sink()).ok()?;
+    Some(file.digest())
+}
+
+fn load_schematic_file(
+    path: &Path,
+) -> Result<(SchematicFile, crate::product::ContentDigest), SchematicIoError> {
     if !path.exists() {
         return Err(SchematicIoError::NotFound(path.to_path_buf()));
     }
 
     // Parsed as it is read: the file is never held whole.
-    let file = File::open(path)?;
-    serde_json::from_reader(BufReader::new(file)).map_err(|error| {
+    let mut stream = BufReader::new(HashingReader::new(File::open(path)?));
+    // The parser reads to the end of the file, so all of it is digested.
+    let parsed = serde_json::from_reader(&mut stream).map_err(|error| {
         if error.is_io() {
             SchematicIoError::Io(error.to_string())
         } else {
@@ -471,7 +535,8 @@ pub fn load_schematic_file(path: &Path) -> Result<SchematicFile, SchematicIoErro
                     SchematicIoError::RemovedParts,
                 )
         }
-    })
+    })?;
+    Ok((parsed, stream.into_inner().digest()))
 }
 
 // =============================================================================
@@ -494,7 +559,7 @@ pub trait FileWorkflowIo {
         schematic: &SchematicState,
         path: &Path,
         keep_backup: bool,
-    ) -> Result<(), SchematicIoError>;
+    ) -> Result<SavedSchematic, SchematicIoError>;
     fn saved_paths_are_reopenable(&self) -> bool {
         true
     }
@@ -523,7 +588,7 @@ impl FileWorkflowIo for NativeFileWorkflowIo {
         schematic: &SchematicState,
         path: &Path,
         keep_backup: bool,
-    ) -> Result<(), SchematicIoError> {
+    ) -> Result<SavedSchematic, SchematicIoError> {
         crate::io::save_schematic(schematic, path, keep_backup)
     }
 
