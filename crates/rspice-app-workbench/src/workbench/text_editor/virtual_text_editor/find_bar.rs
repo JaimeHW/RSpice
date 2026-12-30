@@ -8,7 +8,7 @@
 
 use std::ops::Range;
 
-use egui::{Align, Id, Key, Layout, Sense, Stroke, Ui, UiBuilder, Vec2};
+use egui::{Align, Color32, Id, Key, Layout, Sense, Stroke, Ui, UiBuilder, Vec2};
 
 use super::super::text_document_model::{TextDocumentModel, TextSelection};
 use super::{VirtualEditorSession, VirtualEditorStyle};
@@ -31,7 +31,6 @@ const BAR_GAP: f32 = 4.0;
 const FIELD_WIDTH: f32 = 260.0;
 /// How much of the accent a match's fill keeps, and the selected match's.
 const MATCH_FILL: f32 = 0.22;
-const SELECTED_MATCH_FILL: f32 = 0.45;
 /// How strongly the stretch a find in selection searches is shaded, as a
 /// share of the selection's own wash.
 const SCOPE_FILL: f32 = 0.45;
@@ -945,7 +944,9 @@ fn replacements(
 }
 
 /// Mark the matches on `line`: each one a wash of the accent, the selected
-/// one a stronger wash with an edge.
+/// one the accent itself. What comes back is the ink each one's text reads
+/// in on that ground, by its columns in the line: the colours code is written
+/// in are made for the page's own ground.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn paint_matches(
     painter: &egui::Painter,
@@ -956,9 +957,10 @@ pub(super) fn paint_matches(
     code_origin_x: f32,
     char_width: f32,
     style: &VirtualEditorStyle<'_>,
-) {
+) -> Vec<(Range<usize>, Color32)> {
+    let mut inks = Vec::new();
     let Some(span) = model.line_content_char_range(line) else {
-        return;
+        return inks;
     };
     if let Some(scope) = bar.scope.as_ref().filter(|_| bar.open) {
         let range = &scope.range;
@@ -983,7 +985,7 @@ pub(super) fn paint_matches(
     }
     let matches = bar.matches();
     if matches.is_empty() {
-        return;
+        return inks;
     }
     let selected = model.selections().last().map(|selection| selection.range());
     let first = matches.partition_point(|found| found.end <= span.start);
@@ -1000,17 +1002,15 @@ pub(super) fn paint_matches(
             egui::pos2(x1.max(x0 + 2.0), row_rect.bottom() - 1.0),
         );
         if selected.as_ref() == Some(found) {
-            painter.rect_filled(rect, 2.0, style.accent.gamma_multiply(SELECTED_MATCH_FILL));
-            painter.rect_stroke(
-                rect,
-                2.0,
-                Stroke::new(1.0, style.accent),
-                egui::StrokeKind::Inside,
-            );
+            painter.rect_filled(rect, 2.0, style.accent);
+            let on_accent = Tokens::get(painter.ctx()).color.accent_ink;
+            inks.push((start..end, on_accent));
         } else {
             painter.rect_filled(rect, 2.0, style.accent.gamma_multiply(MATCH_FILL));
+            inks.push((start..end, style.text));
         }
     }
+    inks
 }
 
 /// Mark on the scroll bar, along `track`'s right edge, the rows the

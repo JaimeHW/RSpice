@@ -1197,7 +1197,7 @@ pub fn show_virtual_text_editor(
                         char_width,
                     );
                 }
-                find_bar::paint_matches(
+                let inks = find_bar::paint_matches(
                     &row_painter,
                     &session.model,
                     &session.find,
@@ -1220,7 +1220,7 @@ pub fn show_virtual_text_editor(
                         row_painter.vline(x, row_rect.y_range(), guide);
                     }
                 }
-                let job = layout_line(
+                let mut job = layout_line(
                     ui,
                     &LayoutRow {
                         text: &line.text,
@@ -1230,6 +1230,10 @@ pub fn show_virtual_text_editor(
                     },
                     style.font.clone(),
                 );
+                for (columns, ink) in inks {
+                    let shown = |column: usize| column.saturating_sub(line.first_column);
+                    ink_columns(&mut job, shown(columns.start)..shown(columns.end), ink);
+                }
                 let galley = ui.fonts_mut(|fonts| {
                     let job = cells::fit(job, line.first_cell, char_width, |font, character| {
                         fonts.glyph_width(font, character)
@@ -3288,6 +3292,44 @@ fn paint_selections(
             color,
         );
     }
+}
+
+/// Set the characters `columns` of the row `job` lays out in `ink`, and leave
+/// the others in their own.
+fn ink_columns(job: &mut egui::text::LayoutJob, columns: Range<usize>, ink: Color32) {
+    let byte = |column: usize| {
+        let at = job.text.char_indices().nth(column);
+        at.map_or(job.text.len(), |(at, _)| at)
+    };
+    let inked = byte(columns.start)..byte(columns.end);
+    let mut sections = Vec::with_capacity(job.sections.len() + 2);
+    for section in job.sections.drain(..) {
+        let whole = section.byte_range.start.0..section.byte_range.end.0;
+        let (from, to) = (
+            inked.start.clamp(whole.start, whole.end),
+            inked.end.clamp(whole.start, whole.end),
+        );
+        for (part, inked) in [
+            (whole.start..from, false),
+            (from..to, true),
+            (to..whole.end, false),
+        ] {
+            if part.is_empty() {
+                continue;
+            }
+            let mut piece = section.clone();
+            if part.start > whole.start {
+                piece.leading_space = 0.0;
+            }
+            piece.byte_range.start.0 = part.start;
+            piece.byte_range.end.0 = part.end;
+            if inked {
+                piece.format.color = ink;
+            }
+            sections.push(piece);
+        }
+    }
+    job.sections = sections;
 }
 
 /// Fade the end of `row` at its right edge, or its left, into `background`.

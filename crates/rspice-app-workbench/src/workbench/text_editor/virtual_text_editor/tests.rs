@@ -403,6 +403,31 @@ fn fold_all_discovers_language_regions_and_unfold_all_restores_every_line() {
     );
 }
 
+/// A match is set in its ink from its first character to its last, wherever
+/// the colours of the code change, and the text beside it keeps its own.
+#[test]
+fn a_match_takes_its_ink_over_the_colours_of_the_code() {
+    let font = FontId::monospace(12.0);
+    let mut job = egui::text::LayoutJob::default();
+    let format = |color| egui::TextFormat::simple(font.clone(), color);
+    job.append("Rà in", 0.0, format(Color32::RED));
+    job.append(" 4k入", 0.0, format(Color32::GREEN));
+    ink_columns(&mut job, 1..7, Color32::WHITE);
+    let sections = job.sections.iter().map(|section| {
+        let bytes = section.byte_range.start.0..section.byte_range.end.0;
+        (&job.text[bytes], section.format.color)
+    });
+    assert_eq!(
+        sections.collect::<Vec<_>>(),
+        [
+            ("R", Color32::RED),
+            ("à in", Color32::WHITE),
+            (" 4", Color32::WHITE),
+            ("k入", Color32::GREEN),
+        ]
+    );
+}
+
 #[test]
 fn a_word_move_takes_a_word_or_a_run_of_punctuation_and_not_both() {
     for (text, caret, forward, left) in [

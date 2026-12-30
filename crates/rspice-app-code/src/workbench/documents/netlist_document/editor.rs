@@ -353,7 +353,7 @@ pub fn show(
             background: c.bg_inset,
             hover_background: c.bg_hover,
             active_background: c.accent.gamma_multiply(0.075),
-            selection_background: c.accent.gamma_multiply(0.28),
+            selection_background: c.syntax.selection,
             text: c.text,
             text_dim: c.text_dim,
             text_faint: c.text_faint,
