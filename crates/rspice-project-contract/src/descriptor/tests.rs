@@ -126,48 +126,6 @@ fn project_copy_has_independent_identity_without_rebinding_source() {
 }
 
 #[test]
-fn cloud_publication_binding_is_revisioned_idempotent_and_validated() {
-    let mut project = ProjectDescriptor::default();
-    let initial_revision = project.revision();
-    let binding =
-        ProjectCloudPublicationBinding::new("0198c1c2-bbbb-7000-8000-000000000002".to_owned())
-            .expect("service identifier validates");
-
-    let committed = project
-        .bind_cloud_publication(binding.clone())
-        .expect("binding commits");
-    assert_eq!(committed.get(), initial_revision.get() + 1);
-    assert_eq!(project.cloud_publication(), Some(&binding));
-    project.validate().expect("bound project validates");
-    assert_eq!(
-        project
-            .bind_cloud_publication(binding.clone())
-            .expect("identical binding is a no-op"),
-        committed
-    );
-
-    let mut value = serde_json::to_value(&project).expect("descriptor serializes");
-    let restored: ProjectDescriptor =
-        serde_json::from_value(value.clone()).expect("descriptor round trips");
-    assert_eq!(restored.cloud_publication(), Some(&binding));
-    // A descriptor without the field restores to an unbound project.
-    value
-        .as_object_mut()
-        .expect("descriptor object")
-        .remove("cloud_publication");
-    let unbound: ProjectDescriptor =
-        serde_json::from_value(value).expect("unbound descriptor deserializes");
-    assert_eq!(unbound.cloud_publication(), None);
-
-    for invalid in ["", "has space"] {
-        assert!(matches!(
-            ProjectCloudPublicationBinding::new(invalid.to_owned()),
-            Err(ProjectDescriptorError::InvalidCloudPublicationBinding)
-        ));
-    }
-}
-
-#[test]
 fn library_mutation_preflight_rejects_noops_and_revision_exhaustion_atomically() {
     let project = ProjectDescriptor::default();
     let revision = project.revision();

@@ -24,7 +24,7 @@ on:
       - crates/rspice-cli/**
       - crates/rspice-engine-adapter/**
       - crates/rspice-fonts/**
-      - crates/rspice-publication-contract/**
+      - crates/rspice-publication/**
       - tools/release/**
       - tools/ci/veriloga_followup/**
       - tools/ci/veriloga_audit.py
@@ -67,7 +67,7 @@ jobs:
               case "$path" in
                 crates/rspice-engine-adapter/*|.github/actions/corpus/*|tools/release/engine-*|.github/workflows/engine-component-release.yml)
                   engine=true ;;
-                crates/rspice-publication-contract/*|crates/rspice-fonts/*|crates/rspice-app/*|crates/rspice-cli/*|.github/workflows/native-*|tools/release/*native.py|tools/release/windows_gui_smoke.ps1|tools/ci/veriloga*|assets/brand/*|LICENSE|NOTICE|README.md)
+                crates/rspice-publication/*|crates/rspice-fonts/*|crates/rspice-app/*|crates/rspice-cli/*|.github/workflows/native-*|tools/release/*native.py|tools/release/windows_gui_smoke.ps1|tools/ci/veriloga*|assets/brand/*|LICENSE|NOTICE|README.md)
                   native=true ;;
                 *) native=true engine=true ;;
               esac

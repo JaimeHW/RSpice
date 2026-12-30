@@ -228,7 +228,7 @@ pub use workspace::{
     DeckTextBody, DesignVariable, DesignVariableDefect, DesignVariableQuantity,
     DesignVariableRange, HierarchyBindingRule, MissingMeasurementPolicy,
     MonteCarloSpecificationGate, NominalFailurePolicy, OpenCellView, OutputSelectionMode,
-    PROJECT_DESCRIPTOR_SCHEMA_VERSION, PlanRootRefusal, ProjectCloudPublicationBinding,
+    PROJECT_DESCRIPTOR_SCHEMA_VERSION, PlanRootRefusal,
     ProjectDeck, ProjectDescriptor, ProjectLibraryMutation, ProjectWorkspace,
     RegressionComparisonMethod, RegressionComparisonWindow, RegressionSpecificationPolicy,
     RegressionTargetKind, RegressionTargetSelector, RegressionToleranceRule,

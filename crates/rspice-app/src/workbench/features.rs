@@ -170,17 +170,6 @@ macro_rules! cloud_session_peer {
     };
 }
 
-/// The hardcopy peer a context over `state` holds for the feature whose slot
-/// is `slot`: none for the hardcopy feature itself, whose slot it is.
-macro_rules! hardcopy_peer {
-    (hardcopy, $state:ident) => {
-        None
-    };
-    ($slot:ident, $state:ident) => {
-        Some(&*$state.hardcopy)
-    };
-}
-
 /// The models peer a context over `state` holds for the feature whose slot
 /// is `slot`: none for the models feature itself, whose slot it is.
 macro_rules! models_peer {
@@ -279,7 +268,6 @@ macro_rules! features {
                             app,
                             Peers::new(
                                 design_peer!($slot, state),
-                                hardcopy_peer!($slot, state),
                                 results_peer!($slot, state),
                                 code_peer!($slot, state),
                                 models_peer!($slot, state),

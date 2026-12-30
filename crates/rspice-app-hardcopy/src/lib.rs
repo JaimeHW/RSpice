@@ -1,7 +1,7 @@
 //! The application's hardcopy feature.
 //!
 //! Page Setup, Print and Export Active View with their workers and print
-//! backends, the retained hardcopy sources and the publication snapshot, with
+//! backends and the retained hardcopy sources, with
 //! the feature's commands, its state slot and its registration. It works on the
 //! shared model in `rspice-app-state`, uses the platform services of
 //! `rspice-app-services` and the run tier of `rspice-app-runs`, and registers
@@ -38,7 +38,7 @@
 // The model's, the services' and the framework's modules, at the paths the
 // hardcopy feature has always named them by.
 use rspice_app_services::io;
-use rspice_app_state::{diagnostics, product, quantity, results, state, time_compat};
+use rspice_app_state::{diagnostics, product, results, state, time_compat};
 use rspice_app_workbench::ui;
 
 pub mod workbench {

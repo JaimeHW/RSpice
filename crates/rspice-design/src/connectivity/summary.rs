@@ -412,32 +412,6 @@ fn parent_net_at(
         .map(super::Net::spice_name)
 }
 
-/// Resolved terminal names for every placed component, in the same order and
-/// with the same authored-symbol authority used by hierarchical netlisting.
-///
-/// Publication uses this alongside the hierarchy-aware net summary so
-/// disconnected pins remain visible without inventing names or falling back
-/// to generic pin numbers when an authored symbol is available.
-pub fn component_pin_names_with_hierarchy(
-    schematic: &impl AsRef<SchematicDocument>,
-    hierarchy: &HierarchySource<'_>,
-) -> HashMap<u64, Vec<String>> {
-    let schematic = schematic.as_ref();
-    schematic
-        .components
-        .iter()
-        .map(|component| {
-            (
-                component.id,
-                terminal_positions_with_hierarchy(component, Some(hierarchy))
-                    .into_iter()
-                    .map(|(name, _)| name)
-                    .collect(),
-            )
-        })
-        .collect()
-}
-
 /// Every net of `schematic` with what meets on it, counted through the
 /// hierarchy: a pin of a placed schematic counts what meets on its net inside
 /// that master, as the flattened deck the engine plans with does.

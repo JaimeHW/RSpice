@@ -1356,7 +1356,6 @@ const PUBLIC_MODULES: &[(&str, &[(&str, &str)])] = &[
             ),
             ("workbench/hardcopy.rs", "commands"),
             ("workbench/hardcopy_adapters.rs", "print"),
-            ("workbench/hardcopy_adapters.rs", "publication_snapshot"),
             ("workbench/hardcopy_adapters.rs", "sources"),
             ("workbench/hardcopy_adapters.rs", "tests"),
         ],

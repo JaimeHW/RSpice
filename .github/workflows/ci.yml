@@ -1058,8 +1058,8 @@ jobs:
             cargo check --locked -p rspice-formats --no-default-features --features "$features" \
               --lib --tests --target wasm32-unknown-unknown
           done
-      - name: Check rspice-publication-contract
-        run: cargo check --locked -p rspice-publication-contract --target wasm32-unknown-unknown
+      - name: Check rspice-publication
+        run: cargo check --locked -p rspice-publication --target wasm32-unknown-unknown
       - name: Check rspice-results-store
         run: cargo check --locked -p rspice-results-store --target wasm32-unknown-unknown
       - name: Qualify generated Verilog-A shard in WebAssembly

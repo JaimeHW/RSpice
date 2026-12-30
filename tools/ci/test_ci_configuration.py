@@ -723,7 +723,7 @@ class CiConfigurationTests(unittest.TestCase):
             "rspice-core-base",
             "rspice-core-netlist",
             "rspice-core-devices",
-            "rspice-publication-contract",
+            "rspice-publication",
             "rspice-fonts",
         )
         offenders = []

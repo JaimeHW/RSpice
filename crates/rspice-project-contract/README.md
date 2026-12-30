@@ -15,10 +15,8 @@ eframe, winit, wgpu and rfd in its closure.
 ## What's in here
 
 - **`descriptor`**: `ProjectDescriptor`, with the stable `ProjectId`, logical
-  revision, name, root library and top cell, include search paths and the
-  RSpice Cloud publication binding. Versioned by
-  `PROJECT_DESCRIPTOR_SCHEMA_VERSION` and
-  `PROJECT_CLOUD_PUBLICATION_BINDING_SCHEMA_VERSION`.
+  revision, name, root library, top cell and include search
+  paths. Versioned by `PROJECT_DESCRIPTOR_SCHEMA_VERSION`.
 - **`libraries`**: `ProjectLibraries`, the governed `LibraryCatalog` plus
   the persisted selection and filter fields, serialized in the project file's
   existing `libraries` layout; the initial user library.

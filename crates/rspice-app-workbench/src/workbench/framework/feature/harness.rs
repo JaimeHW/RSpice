@@ -25,7 +25,6 @@ use rspice_results_ui::histogram::HistogramState;
 use rspice_results_ui::presentation::PlotView;
 use rspice_results_ui::selection::SelectedResultTrace;
 use rspice_results_ui::session::MarkerView;
-use rspice_schematic_editor::session::visibility::SchematicParameterLabelVisibility;
 use rspice_ui_kit::plot::CursorPair;
 use rspice_vocabulary::product::ResultDocumentId;
 
@@ -43,7 +42,7 @@ use rspice_app_services::workbench::workflows::export_workflow::{
 
 use super::{
     CanvasGesturePort, CloudSessionPort, CodePort, Cx, DesignPort, Feature, FeatureCommand,
-    FeatureRegistry, HardcopyPort, LiveCursor, LowerHandles, ModelsPort, Peers, PublicationDraft,
+    FeatureRegistry, LiveCursor, LowerHandles, ModelsPort, Peers,
     Reads,
 };
 use crate::workbench::framework::ports::{
@@ -109,26 +108,6 @@ impl CloudSessionPort for NullPorts {
 
     fn live_cursors(&self, _doc: &str) -> Vec<LiveCursor> {
         Vec::new()
-    }
-}
-
-/// A feature's own test builds no publication: the snapshot is the hardcopy
-/// feature's to build, over the whole project.
-impl HardcopyPort for NullPorts {
-    fn build_publication_snapshot(
-        &self,
-        _model: &Model,
-        _workbench: &crate::workbench::state::WorkbenchSession,
-        _results: &dyn ResultsPort,
-        _runs: &RunsState,
-        _parameter_labels: SchematicParameterLabelVisibility,
-        _draft: &PublicationDraft,
-    ) -> Result<super::BuiltPublication, String> {
-        Err("a feature's own test builds no publication snapshot".to_owned())
-    }
-
-    fn publication_timestamp_utc(&self) -> String {
-        "1970-01-01T00:00:00Z".to_owned()
     }
 }
 
@@ -385,7 +364,6 @@ where
             },
             Peers::new(
                 Some(&mut self.ports),
-                Some(&NullPorts),
                 Some(&mut self.results_peer),
                 Some(&NullPorts),
                 Some(&NullPorts),

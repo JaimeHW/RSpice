@@ -228,82 +228,6 @@ pub trait DesignPeer: DesignPort + CanvasGesturePort {}
 
 impl<T: DesignPort + CanvasGesturePort> DesignPeer for T {}
 
-/// A publication snapshot as the hardcopy feature built it, and what of the
-/// open project the build had to leave off the page.
-#[derive(Debug, Clone)]
-pub struct BuiltPublication {
-    pub snapshot: rspice_publication_contract::PublicationSnapshot,
-    /// A published sheet's title block would seat the project's owner logo,
-    /// which a published page cannot carry yet, so the sheet was published
-    /// as a project without a logo letters it.
-    pub owner_logo_left_out: bool,
-}
-
-/// Everything the caller decides about a publication snapshot; the snapshot
-/// builder derives the rest from project state. `created_utc` is supplied
-/// here so the builder itself stays clock-free and deterministic. A feature
-/// that asks another to build a snapshot names it, so it sits below both.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PublicationDraft {
-    pub title: String,
-    pub description: String,
-    pub author_display: String,
-    pub created_utc: String,
-    pub license: rspice_publication_contract::ContentLicense,
-    pub overview_narrative: String,
-    pub specification_label: String,
-    pub specification_value: String,
-    pub specification_unit: String,
-    pub include_schematic: bool,
-    pub include_results: bool,
-    pub include_netlist: bool,
-    pub activate_featured: bool,
-}
-
-/// What the hardcopy feature builds that another feature reads.
-pub trait HardcopyPort {
-    /// The validated publication snapshot `draft` describes, built from the
-    /// open project in `model` as `workbench`, `results` and `runs` show it:
-    /// every printable schematic sheet, lettering the part labels
-    /// `parameter_labels` says the canvas letters, and every plot pane, the
-    /// active run's analyses, datasets and measurements, and the effective
-    /// deck; and whether a sheet's owner logo had to be left off it. A
-    /// refusal names the boundary that refused.
-    fn build_publication_snapshot(
-        &self,
-        model: &Model,
-        workbench: &WorkbenchSession,
-        results: &dyn ResultsPort,
-        runs: &RunsState,
-        parameter_labels: SchematicParameterLabelVisibility,
-        draft: &PublicationDraft,
-    ) -> Result<BuiltPublication, String>;
-
-    /// The UTC RFC 3339 stamp a publication records as its creation time,
-    /// read from the clock as the hardcopy pipeline reads it.
-    fn publication_timestamp_utc(&self) -> String;
-}
-
-impl Default for PublicationDraft {
-    fn default() -> Self {
-        Self {
-            title: String::new(),
-            description: String::new(),
-            author_display: String::new(),
-            created_utc: String::new(),
-            license: rspice_publication_contract::ContentLicense::default(),
-            overview_narrative: String::new(),
-            specification_label: String::new(),
-            specification_value: String::new(),
-            specification_unit: String::new(),
-            include_schematic: true,
-            include_results: true,
-            include_netlist: true,
-            activate_featured: false,
-        }
-    }
-}
-
 /// What the models feature shows that another part reads: whether its
 /// authoring holds unsaved work, and the model it has selected.
 pub trait ModelsPort {
@@ -323,9 +247,6 @@ pub struct Peers<'a> {
     /// `None` in design's own context, as `results` is in the results
     /// feature's.
     design: Option<&'a mut dyn DesignPeer>,
-    /// `None` in the hardcopy feature's own context, as `results` is in the
-    /// results feature's.
-    hardcopy: Option<&'a dyn HardcopyPort>,
     /// `None` in the results feature's own context: a feature reads its own
     /// state, never itself as a peer. Lent mutably, as design is, for the
     /// run tier's reports alone.
@@ -345,14 +266,12 @@ pub struct Peers<'a> {
 impl<'a> Peers<'a> {
     pub fn new(
         design: Option<&'a mut dyn DesignPeer>,
-        hardcopy: Option<&'a dyn HardcopyPort>,
         results: Option<&'a mut dyn ResultsPeer>,
         code: Option<&'a dyn CodePort>,
         models: Option<&'a dyn ModelsPort>,
     ) -> Self {
         Self {
             design,
-            hardcopy,
             results,
             code,
             models,
@@ -381,14 +300,6 @@ impl<'a> Peers<'a> {
         self.design
             .as_deref()
             .expect("design reads its own state, never itself as a peer")
-    }
-
-    /// What the hardcopy feature builds. The hardcopy feature's own context
-    /// holds no such peer, because the feature reads its own state; its code
-    /// asking for one is a fault in that code.
-    pub fn hardcopy(&self) -> &'a dyn HardcopyPort {
-        self.hardcopy
-            .expect("the hardcopy feature reads its own state, never itself as a peer")
     }
 
     /// What the results workspace shows. The results feature's own context

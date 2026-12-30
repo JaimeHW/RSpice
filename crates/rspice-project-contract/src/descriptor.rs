@@ -20,7 +20,6 @@ fn default_project_name() -> String {
     "Untitled Project".to_owned()
 }
 
-pub const PROJECT_CLOUD_PUBLICATION_BINDING_SCHEMA_VERSION: u16 = 1;
 
 /// A library membership change made ready before any live catalog state
 /// changes: the project revision it publishes and the library revision the
@@ -36,50 +35,6 @@ impl PreparedProjectLibraryMutation {
     #[must_use]
     pub const fn minimum_library_revision(&self) -> u64 {
         self.to_library_revision
-    }
-}
-
-/// Exact attachment of this project to its RSpice Cloud publication lineage:
-/// the circuit whose `/c/` page this project publishes to. Recorded on the
-/// first successful publish so every later publish seals a new version of the
-/// same page instead of minting a parallel one. Identifiers are the service's
-/// own; the binding asserts lineage, never entitlement or reachability.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ProjectCloudPublicationBinding {
-    pub(super) schema_version: u16,
-    pub(super) circuit_id: String,
-}
-
-impl ProjectCloudPublicationBinding {
-    pub fn new(circuit_id: String) -> Result<Self, ProjectDescriptorError> {
-        let binding = Self {
-            schema_version: PROJECT_CLOUD_PUBLICATION_BINDING_SCHEMA_VERSION,
-            circuit_id,
-        };
-        binding.validate()?;
-        Ok(binding)
-    }
-
-    pub fn validate(&self) -> Result<(), ProjectDescriptorError> {
-        if self.schema_version != PROJECT_CLOUD_PUBLICATION_BINDING_SCHEMA_VERSION {
-            return Err(ProjectDescriptorError::UnsupportedCloudPublicationSchema {
-                found: self.schema_version,
-                supported: PROJECT_CLOUD_PUBLICATION_BINDING_SCHEMA_VERSION,
-            });
-        }
-        if self.circuit_id.is_empty()
-            || self.circuit_id.len() > 128
-            || !self.circuit_id.chars().all(|ch| ch.is_ascii_graphic())
-        {
-            return Err(ProjectDescriptorError::InvalidCloudPublicationBinding);
-        }
-        Ok(())
-    }
-
-    #[must_use]
-    pub fn circuit_id(&self) -> &str {
-        &self.circuit_id
     }
 }
 
@@ -116,8 +71,6 @@ pub struct ProjectDescriptor {
     /// The top cell's view runs start from when no configuration is used
     /// for runs.
     pub top_view: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) cloud_publication: Option<ProjectCloudPublicationBinding>,
     /// Ordered directories the include resolver searches after the including
     /// file, the top-level deck and the execution directory, and before the
     /// conventional `lib/` and `models/` fallbacks.
@@ -148,8 +101,6 @@ impl<'de> Deserialize<'de> for ProjectDescriptor {
             top_cell: String,
             top_view: String,
             #[serde(default)]
-            cloud_publication: Option<ProjectCloudPublicationBinding>,
-            #[serde(default)]
             include_search_paths: Vec<PathBuf>,
             description: String,
         }
@@ -171,7 +122,6 @@ impl<'de> Deserialize<'de> for ProjectDescriptor {
             root_library: descriptor.root_library,
             top_cell: descriptor.top_cell,
             top_view: descriptor.top_view,
-            cloud_publication: descriptor.cloud_publication,
             include_search_paths: descriptor.include_search_paths,
             description: descriptor.description,
         })
@@ -189,7 +139,6 @@ impl Default for ProjectDescriptor {
             root_library: DEFAULT_PROJECT_LIBRARY.to_string(),
             top_cell: DEFAULT_TOP_CELL.to_string(),
             top_view: DEFAULT_SCHEMATIC_VIEW.to_string(),
-            cloud_publication: None,
             include_search_paths: Vec::new(),
             description: String::new(),
         }
@@ -303,9 +252,6 @@ impl ProjectDescriptor {
             return Err(ProjectDescriptorError::RequiredField("top_view"));
         }
         Self::validate_include_search_paths(&self.include_search_paths)?;
-        if let Some(binding) = &self.cloud_publication {
-            binding.validate()?;
-        }
         Ok(())
     }
 
@@ -349,36 +295,11 @@ impl ProjectDescriptor {
         Ok(())
     }
 
-    /// Take out the folders of this computer and the page the project is
-    /// published as, for a copy another person opens.
+    /// Take out the folders of this computer, for a copy another person opens.
     pub fn leave_this_computer(&mut self) {
         self.path = None;
-        self.cloud_publication = None;
         self.include_search_paths
             .retain(|folder| folder.is_relative() && !folder.starts_with(".."));
-    }
-
-    #[must_use]
-    pub fn cloud_publication(&self) -> Option<&ProjectCloudPublicationBinding> {
-        self.cloud_publication.as_ref()
-    }
-
-    /// Record the cloud circuit this project publishes to as one atomic
-    /// project metadata revision. Re-recording the identical binding is a
-    /// no-op; a different circuit replaces the lineage (the service keeps the
-    /// old page's history — this binding only selects future publish targets).
-    pub fn bind_cloud_publication(
-        &mut self,
-        binding: ProjectCloudPublicationBinding,
-    ) -> Result<ObjectRevision, ProjectDescriptorError> {
-        binding.validate()?;
-        if self.cloud_publication.as_ref() == Some(&binding) {
-            return Ok(self.revision);
-        }
-        let next_revision = self.revision.next()?;
-        self.cloud_publication = Some(binding);
-        self.revision = next_revision;
-        Ok(next_revision)
     }
 
     /// Preflight an exact library membership mutation, and both next
@@ -607,12 +528,6 @@ pub enum ProjectDescriptorError {
     EmptyIncludeSearchPath,
     #[error("include search path {0} is listed more than once")]
     DuplicateIncludeSearchPath(String),
-    #[error(
-        "cloud publication binding schema {found} is unsupported; this build supports {supported}"
-    )]
-    UnsupportedCloudPublicationSchema { found: u16, supported: u16 },
-    #[error("the cloud publication's circuit is not a valid service identifier")]
-    InvalidCloudPublicationBinding,
     #[error("project properties are identical to the current ones")]
     NoOpPropertiesChange,
     #[error("project library content revision is exhausted")]

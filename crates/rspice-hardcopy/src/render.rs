@@ -708,8 +708,7 @@ impl HardcopyScene {
         Ok(())
     }
 
-    /// The flat painter's-order primitive list. The publication snapshot
-    /// builder converts this directly; render backends keep using the
+    /// The flat painter's-order primitive list. Render backends use the
     /// page-sliced views.
     #[must_use]
     pub fn primitives(&self) -> &[ScenePrimitive] {

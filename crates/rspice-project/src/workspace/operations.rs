@@ -284,19 +284,6 @@ impl ProjectWorkspace {
         removed
     }
 
-    /// Record the cloud circuit this project publishes to.
-    pub fn bind_cloud_publication(
-        &mut self,
-        binding: ProjectCloudPublicationBinding,
-    ) -> Result<ObjectRevision, ProjectDescriptorError> {
-        let before = self.project.revision();
-        let revision = self.project.bind_cloud_publication(binding)?;
-        if revision != before {
-            self.project_metadata_dirty = true;
-        }
-        Ok(revision)
-    }
-
     pub fn set_decks_dirty(&mut self, dirty: bool) {
         self.decks_dirty = dirty;
     }

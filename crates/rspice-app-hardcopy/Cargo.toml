@@ -2,7 +2,7 @@
 name = "rspice-app-hardcopy"
 version.workspace = true
 edition.workspace = true
-description = "The RSpice application's hardcopy feature: Page Setup, Print and Export, hardcopy sources and the publication snapshot"
+description = "The RSpice application's hardcopy feature: Page Setup, Print, Export and hardcopy sources"
 license-file.workspace = true
 publish.workspace = true
 rust-version.workspace = true
@@ -26,7 +26,6 @@ rspice-design = { workspace = true, features = ["symbol-artwork"] }
 rspice-results = { workspace = true, features = ["engine-evidence"] }
 rspice-hardcopy-contract.workspace = true
 rspice-hardcopy.workspace = true
-rspice-publication-contract.workspace = true
 thiserror.workspace = true
 egui = { version = "0.36.2", default-features = false }
 serde = { version = "1", features = ["derive", "rc"] }
@@ -45,12 +44,6 @@ ron = { version = "0.12.2", features = ["integer128"] }
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 lopdf = { version = "0.48", default-features = false }
 
-[target.'cfg(all(not(target_arch = "wasm32"), any(target_arch = "x86_64", target_arch = "aarch64"), any(target_os = "macos", target_os = "linux", windows)))'.dependencies]
-rspice-core = { path = "../rspice-core", version = "0.1.0", default-features = false, features = ["veriloga-native"] }
-
-[target.'cfg(all(not(target_arch = "wasm32"), not(all(any(target_arch = "x86_64", target_arch = "aarch64"), any(target_os = "macos", target_os = "linux", windows)))))'.dependencies]
-rspice-core = { path = "../rspice-core", version = "0.1.0", default-features = false, features = ["veriloga"] }
-
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
@@ -60,7 +53,6 @@ windows-sys = { version = "0.101", features = [
 ] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-rspice-core = { path = "../rspice-core", version = "0.1.0", default-features = false, features = ["veriloga"] }
 wasm-bindgen = "0.2"
 serde-wasm-bindgen = "0.6"
 # uuid needs an explicit browser entropy source on wasm32-unknown-unknown

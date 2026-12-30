@@ -12,7 +12,6 @@ mod export_names;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod histogram_publication;
-mod publication_snapshot;
 mod publish;
 mod render;
 mod sources;
@@ -21,7 +20,6 @@ mod worker;
 use crate::workbench::app::RSpiceApp;
 use crate::workbench::app_state::AppState;
 use rspice_app_hardcopy::workbench::app::dialogs::hardcopy::HardcopyParts;
-use rspice_app_hardcopy::workbench::hardcopy_adapters::publication_snapshot::PublicationReads;
 use rspice_app_hardcopy::workbench::hardcopy_adapters::sources::{
     SourceReads, prepare_retained_hardcopy_resolution,
 };
@@ -37,14 +35,6 @@ pub(crate) fn source_reads(state: &AppState) -> SourceReads<'_> {
         workbench: &state.workbench,
         results: &*state.results,
         parameter_labels: state.design.schematic_visibility.parameter_labels,
-    }
-}
-
-/// The publication reads `state` holds: its source reads and its runs.
-pub(crate) fn publication_reads(state: &AppState) -> PublicationReads<'_> {
-    PublicationReads {
-        sources: source_reads(state),
-        runs: &state.runs,
     }
 }
 

@@ -441,13 +441,11 @@ fn the_console_spells_a_corner_run_as_verify_and_names_each_point() {
 }
 
 /// A run whose limit was edited after it ran: the console's Measurements
-/// table states what Verify's sheet says against the plan as it stands, and a
-/// publication of the run keeps the verdict it was sealed with. The two
-/// differ, which is the point: one is the live judgement, the other a record.
+/// table states what Verify's sheet says against the plan as it stands, and the
+/// run keeps the verdict it was sealed with. The two differ, which is the
+/// point: one is the live judgement, the other a record.
 #[test]
-fn the_console_reads_the_sheet_and_a_publication_keeps_the_sealed_verdict() {
-    use crate::feature_tests::hardcopy::publication_reads;
-    use rspice_app_hardcopy::workbench::hardcopy_adapters::publication_snapshot::build_publication_snapshot;
+fn the_console_reads_the_sheet_and_the_run_keeps_its_verdict() {
     use rspice_app_state::product::{AnalysisInstanceId, ContentDigest, ObjectRevision};
     use rspice_app_state::state::{
         AnalysisResult, AnalysisResultProvenance, AnalysisResultSourceDomain, AnalysisType,
@@ -455,7 +453,6 @@ fn the_console_reads_the_sheet_and_a_publication_keeps_the_sealed_verdict() {
         PreparedSourceCheckReceipt, SimulationRun, SpecEntry, SpecPointScope,
     };
     use rspice_app_workbench::workbench::docks::console::active_measurement_rows;
-    use rspice_app_workbench::workbench::framework::feature::PublicationDraft;
     use rspice_results::specification::{PreparedSpecification, PreparedSpecificationPolicy};
     use rspice_results::specification_verdict::{SpecificationVerdict, SpecificationVerdictStatus};
     use rspice_results::verification::{CellStatus, LimitsSinceRun};
@@ -548,33 +545,6 @@ fn the_console_reads_the_sheet_and_a_publication_keeps_the_sealed_verdict() {
         (row.status, row.failed, row.specification.as_str()),
         ("PASS", false, "≥ 35 dB"),
         "the console states the sheet's verdict against the plan's limit"
-    );
-
-    let snapshot = build_publication_snapshot(
-        publication_reads(&app.state),
-        &PublicationDraft {
-            title: "Edited limits".to_owned(),
-            author_display: "Test".to_owned(),
-            created_utc: "2026-11-16T00:00:00Z".to_owned(),
-            license: rspice_publication_contract::ContentLicense::CcBy40,
-            ..Default::default()
-        },
-    )
-    .expect("the run publishes")
-    .snapshot;
-    let results = snapshot.results.expect("the run's results");
-    let [published] = results.measurements.as_slice() else {
-        panic!("one measurement: {:?}", results.measurements);
-    };
-    assert_eq!(
-        (published.passed, published.spec_display.as_deref()),
-        (Some(false), Some("≥ 40 dB")),
-        "the publication keeps the verdict the run was sealed with"
-    );
-    assert_ne!(
-        published.passed,
-        Some(!row.failed),
-        "the two must differ here"
     );
 }
 

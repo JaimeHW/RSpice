@@ -102,15 +102,13 @@ ALLOWED: dict[str, set[str]] = {
         "rspice-simulation-contract",
     },
     # The hardcopy feature: the persisted model, the platform services, the run
-    # tier whose runs a publication records, the workbench framework it
-    # registers with, the hardcopy pipeline and its contracts, the publication
-    # contract, and the design, results and schematic crates whose documents it
-    # resolves and draws.
+    # tier, the workbench framework it registers with, the hardcopy pipeline and
+    # its contracts, and the design, results and schematic crates whose documents
+    # it resolves and draws.
     "rspice-app-hardcopy": {
         "rspice-app-state", "rspice-app-services", "rspice-app-runs", "rspice-app-workbench",
         "rspice-vocabulary", "rspice-schematic-editor", "rspice-results-ui", "rspice-design",
         "rspice-results", "rspice-hardcopy-contract", "rspice-hardcopy",
-        "rspice-publication-contract",
     },
     # The publishing tier: the persisted model, the platform services, the run
     # tier, the workbench framework whose results port gives it the views a
@@ -126,10 +124,11 @@ ALLOWED: dict[str, set[str]] = {
     },
     # The cloud feature: the persisted model, the platform services, the run
     # tier whose runs a live session reports, the workbench framework it
-    # registers with, and the run-set contract its publication sizes come from.
+    # registers with, the publishing tier that makes a page, the page's
+    # format, and what a project keeps about its page.
     "rspice-app-cloud": {
         "rspice-app-state", "rspice-app-services", "rspice-app-runs", "rspice-app-workbench",
-        "rspice-simulation-contract",
+        "rspice-app-publish", "rspice-publication", "rspice-project",
     },
     # The models feature: the persisted model, the platform services, the run
     # tier whose controller prepares the netlists it inspects, the workbench
