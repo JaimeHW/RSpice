@@ -2330,13 +2330,15 @@ impl<'a> Dialog<'a> {
         hide_close_only_footer && self.only_closes()
     }
 
-    /// Whether the footer's one button is Close: a dialog that commits
-    /// nothing, such as a report or a manager whose rows act at once.
+    /// Whether the footer's one button is Close.
     fn only_closes(&self) -> bool {
-        self.primary == CLOSE
-            && self.secondary.is_none()
-            && self.ghost.is_none()
-            && self.leading.is_empty()
+        self.commits_nothing() && self.leading.is_empty()
+    }
+
+    /// Whether Close is the only answer: a dialog that commits nothing, such
+    /// as a report or a manager whose rows act at once.
+    fn commits_nothing(&self) -> bool {
+        self.primary == CLOSE && self.secondary.is_none() && self.ghost.is_none()
     }
 
     /// The footer's primary: the accent button (or the `err` one when
@@ -2349,7 +2351,7 @@ impl<'a> Dialog<'a> {
     /// The primary as it reads when it says `label`.
     fn step_button<'l>(&self, label: &'l str) -> crate::widgets::Button<'l> {
         let button = crate::widgets::Button::new(label);
-        if self.only_closes() || self.plain_primary {
+        if self.commits_nothing() || self.plain_primary {
             button
         } else {
             button.accent().destructive(self.destructive)

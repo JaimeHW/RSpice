@@ -1,865 +1,793 @@
-//! Live session — the explicit switch onto the hosted relay.
+//! The live session's window: starting one or joining one with a code, and
+//! what the host and a guest do about it while it lasts.
 //!
-//! One dialog owns the whole lifecycle: the start review (what going live
-//! does, who can join, the host-controlled policy), the host's live
-//! controls (join code, roster, capability and policy changes), and the
-//! guest's session view (mirror adoption, run status, leaving). Every
-//! rendered fact comes from the cloud service's owned snapshot; the dialog
-//! only issues typed commands and never invents session state.
+//! The window is not the session. Closing it leaves the session as it is.
 
-use egui::Context;
+use egui::{Align, Context, Id, Layout, Ui, vec2};
+use rspice_cloud_live::{RunState, Seat, Uuid};
 
 use crate::services::cloud_account::{
-    CloudAccountAvailability, CloudAccountService, LIVE_COLLABORATION_FEATURE,
-    LiveParticipantSummary, LiveSessionPolicySummary, LiveSessionState, LiveSessionSummary,
+    CloudAccountService, CloudSessionPhase, LIVE_COLLABORATION_FEATURE,
 };
-use crate::services::live_protocol::PeerIdentity;
+use crate::services::live_sessions::{Ask, Choices, Facts, Phase, Side};
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
-use crate::ui::widgets::{Dialog, DialogChoice, DialogSize, Problem, text_field};
+use crate::ui::widgets::{
+    Button, Dialog, DialogChoice, DialogSize, FormRows, Problem, busy_mark, text_field,
+};
 use crate::workbench::app::dialogs::review_primitives::problem_note;
+use crate::workbench::app_state::Model;
+use crate::workbench::app_state::PlatformState;
 use crate::workbench::app_state::run_preflight::PreflightDialogState;
-use crate::workbench::app_state::{Model, PlatformState};
-use crate::workbench::framework::requests::Outbox;
-use crate::workbench::live_session::LiveSessionEngine;
+use crate::workbench::framework::feature::HostsResult;
+use crate::workbench::framework::requests::{CloseForHostsProject, Outbox};
+use crate::workbench::live_session::{Live, Seen, describe_run, hosts_results};
 
-/// Live-session dialog state. The session itself lives in the cloud
-/// service's snapshot; this holds only the user's in-dialog inputs.
+const TITLE: &str = "Live session";
+/// Air between two parts of the window.
+const PART_GAP: f32 = 16.0;
+
+/// What the reader has filled in.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LiveSessionDialogState {
     pub open: bool,
-    /// Join-by-code input on the start surface.
-    pub join_code_input: String,
-    /// The host's policy as edited here; applied as one command. Seeded
-    /// from the live summary, or from the conservative defaults.
-    pub policy_draft: Option<LiveSessionPolicySummary>,
+    /// The code of the session to join.
+    pub code: String,
+    /// What a new session is started with.
+    pub start_with: Choices,
+    /// What the host chose during the session, until the server has it.
+    chosen: Option<Choices>,
+    /// The server was asked again what the plan of this person includes,
+    /// since the window opened.
+    plan_asked: bool,
 }
 
-/// Fail-closed starting policy: read-only guests, every join reviewed,
-/// no forked copies. The host relaxes each knob deliberately.
-fn default_policy() -> LiveSessionPolicySummary {
-    LiveSessionPolicySummary {
-        guests_edit: false,
-        approve_joins: true,
-        allow_save_copy: false,
+impl LiveSessionDialogState {
+    pub(crate) fn show(&mut self) {
+        *self = Self {
+            open: true,
+            start_with: self.start_with,
+            ..Self::default()
+        };
     }
 }
 
-/// One deferred user action collected while the body renders; executed
-/// after the borrow of the dialog state ends.
-enum LiveDialogAction {
-    Join(String),
-    CopyCode(String),
-    RotateCode,
-    Approve(String),
-    SetEditor(String, bool),
-    Remove(String),
-    RequestHostRun,
-    ApproveHostRun(PeerIdentity),
-    DenyHostRun(PeerIdentity),
-}
-
-/// Open `dialog` against the session state `account` holds. No-op unless
-/// this build reaches the cloud and the account's plan includes it.
-pub(crate) fn open_live_session_dialog(
-    dialog: &mut LiveSessionDialogState,
-    account: &mut CloudAccountService,
-) {
-    if !matches!(
-        account.availability(),
-        CloudAccountAvailability::Native | CloudAccountAvailability::Browser
-    ) || !account
-        .snapshot()
-        .cloud_feature_enabled(LIVE_COLLABORATION_FEATURE)
-    {
-        return;
-    }
-    let policy_draft = match account.snapshot().live_session.as_ref() {
-        Some(LiveSessionState::Hosting(summary)) => Some(summary.policy),
-        _ => None,
-    };
-    *dialog = LiveSessionDialogState {
-        open: true,
-        policy_draft,
-        ..Default::default()
-    };
-    // Freshen the roster and clear any stale notice before rendering.
-    if account.snapshot().live_session.is_some() {
-        account.refresh_live_session();
-    }
-}
-
-/// What the live-session dialog reads and writes: its own inputs, the
-/// account service and the session engine the cloud runs, the model and the
-/// platform it shows, the run gate a host's approval asks, and the outbox the
-/// close that makes room for a mirror is asked through.
+/// What the window reads and writes.
 pub(crate) struct LiveSessionParts<'a> {
     pub dialog: &'a mut LiveSessionDialogState,
     pub account: &'a mut CloudAccountService,
-    pub engine: &'a mut LiveSessionEngine,
+    pub live: &'a mut Live,
     pub model: &'a Model,
     pub platform: &'a PlatformState,
     pub preflight: &'a mut PreflightDialogState,
     pub outbox: &'a mut Outbox,
 }
 
-/// Draw the live-session dialog for this frame, when it is open, and carry
-/// out what the reader chose in it.
+/// The session as the window draws it. The session itself goes on beside it.
+struct Shown {
+    phase: Phase,
+    hosting: bool,
+    connected: bool,
+    facts: Option<Facts>,
+    notice: Option<String>,
+    /// Who asks the host to run the simulation.
+    run_asks: Vec<Seat>,
+    seen: Vec<Seen>,
+    guest: Option<GuestShown>,
+}
+
+/// What only a guest's window draws.
+struct GuestShown {
+    host_connected: bool,
+    may_edit: bool,
+    opens: bool,
+    open: bool,
+    run: Option<RunState>,
+    asked_to_run: bool,
+    problem: Option<String>,
+    results: Vec<HostsResult>,
+}
+
+/// What a press in the body asks for, done once the window is drawn.
+enum Press {
+    CopyCode(String),
+    Ask(Ask),
+    AnswerRun(Seat, bool),
+    AskToRun,
+    Get(String),
+}
+
+fn shown(live: &Live) -> Option<Shown> {
+    let session = live.session()?;
+    let seen = live.seen();
+    let state = session.state();
+    let guest = live.guests().map(|project| {
+        let (host_connected, may_edit) = match &state.side {
+            Some(Side::Guest(guest)) => (
+                guest.host_connected(),
+                guest.role() == rspice_cloud_live::LiveRole::Edits,
+            ),
+            _ => (false, false),
+        };
+        GuestShown {
+            host_connected,
+            may_edit,
+            opens: project.opens(),
+            open: project.is_open(),
+            run: project.run.clone(),
+            asked_to_run: project.asked_to_run,
+            problem: project.problem.clone(),
+            results: hosts_results(&state),
+        }
+    });
+    Some(Shown {
+        phase: state.phase.clone(),
+        hosting: state.hosting,
+        connected: state.side.as_ref().is_some_and(Side::connected),
+        facts: state.facts.clone(),
+        notice: state.notice.clone(),
+        run_asks: match &state.side {
+            Some(Side::Host(host)) => host.run_asks().to_vec(),
+            _ => Vec::new(),
+        },
+        seen,
+        guest,
+    })
+}
+
+/// Draw the window while it is open, and do what was chosen in it.
 pub(crate) fn render_live_session_dialog(parts: &mut LiveSessionParts<'_>, ctx: &Context) {
     if !parts.dialog.open {
         return;
     }
-
-    let session = parts.account.snapshot().live_session.clone();
-    let mirroring = parts.model.live_write_locks.mirror;
-    let project_open = parts.platform.project_lifecycle.is_open();
-    let incompatible_peer = parts.engine.incompatible_peer_seen();
-    let host_run: Option<String> = parts.engine.guest_run_status().map(describe_run);
-    let pending_run_requests = parts.engine.pending_run_requests();
-
-    // Resolve the dialog chrome for the current lifecycle state.
-    let (title, primary, primary_enabled, secondary): (String, String, bool, Option<&str>) =
-        match &session {
-            None | Some(LiveSessionState::Failed { .. }) => (
-                "Start a live session".to_owned(),
-                "Go live".to_owned(),
-                project_open,
-                None,
-            ),
-            Some(LiveSessionState::Starting) => (
-                "Start a live session".to_owned(),
-                "Creating…".to_owned(),
-                false,
-                None,
-            ),
-            Some(LiveSessionState::Joining) => (
-                "Join a live session".to_owned(),
-                "Joining…".to_owned(),
-                false,
-                None,
-            ),
-            Some(LiveSessionState::AwaitingApproval(_)) => (
-                "Join a live session".to_owned(),
-                "Waiting for the host…".to_owned(),
-                false,
-                Some("Leave"),
-            ),
-            Some(LiveSessionState::Hosting(summary)) => {
-                let draft = parts.dialog.policy_draft.unwrap_or(summary.policy);
-                (
-                    match &summary.join_code {
-                        Some(code) => format!("Live session {code}"),
-                        None => "Live session".to_owned(),
-                    },
-                    "Apply session policy".to_owned(),
-                    draft != summary.policy,
-                    Some("End session"),
-                )
-            }
-            Some(LiveSessionState::Participating(_)) => (
-                "Live session".to_owned(),
-                if mirroring {
-                    "Close".to_owned()
-                } else {
-                    "Open the host's project".to_owned()
-                },
-                true,
-                Some("Leave session"),
-            ),
-        };
-
-    let description = match &session {
-        None | Some(LiveSessionState::Failed { .. }) => {
-            "Share this machine's working copy over the hosted relay, or join \
-             another host's session by code."
-        }
-        Some(LiveSessionState::Hosting(_)) => {
-            "Host controls: the join code, each participant's capability, and \
-             the session policy."
-        }
-        Some(LiveSessionState::Participating(_)) => {
-            "Your seat in the host's session: the mirror, your capability, and \
-             the roster."
-        }
-        _ => "The session is being established.",
+    let Some(shown) = shown(parts.live) else {
+        before(parts, ctx);
+        return;
     };
-    let mut dialog = Dialog::new(&title, &primary)
-        .description(description)
+    let host = shown
+        .facts
+        .as_ref()
+        .map_or("the host", Facts::host)
+        .to_owned();
+    match shown.phase {
+        Phase::Open if shown.hosting => hosting(parts, ctx, &shown),
+        Phase::Open => joined(parts, ctx, &shown, &host),
+        Phase::Opening if shown.hosting => waits(parts, ctx, "Starting the session\u{2026}", ""),
+        Phase::Opening => waits(parts, ctx, "Joining the session\u{2026}", ""),
+        Phase::WaitsForHost => waits(
+            parts,
+            ctx,
+            &format!("{host} has to let you in."),
+            "You can close this window meanwhile.",
+        ),
+        // The session is put away with the next frame.
+        Phase::Over(_) => {}
+    }
+}
+
+/// Without a session: what is missing for one, or the start and the code.
+fn before(parts: &mut LiveSessionParts<'_>, ctx: &Context) {
+    let account = parts.account.snapshot().clone();
+    if !account.signed_in() {
+        return sign_in(parts, ctx);
+    }
+    // Without an answer about the account, its plan is not known either.
+    let offline = account.phase == CloudSessionPhase::Offline || account.principal.is_none();
+    if account.principal.is_some() && !account.cloud_feature_enabled(LIVE_COLLABORATION_FEATURE) {
+        // The plan may have changed since the account was last read.
+        if !std::mem::replace(&mut parts.dialog.plan_asked, true) {
+            parts.account.refresh();
+        }
+        let choice = Dialog::new(TITLE, "Close")
+            .size(DialogSize::Confirmation)
+            .show(ctx, |ui| {
+                words(
+                    ui,
+                    "Your plan does not include live sessions. Everybody in a session, the host \
+                     and the guests, needs a plan that does.",
+                );
+                ui.add_space(8.0);
+                quiet(
+                    ui,
+                    "Without such a plan you can still send somebody your project file.",
+                );
+            });
+        if choice != DialogChoice::None {
+            parts.dialog.open = false;
+            parts.dialog.plan_asked = false;
+        }
+        return;
+    }
+
+    let project = (parts.platform.project_lifecycle.is_open())
+        .then(|| parts.model.workspace.content.project.id());
+    let ended = parts.live.ended().map(str::to_owned);
+    let dialog = &mut *parts.dialog;
+    let mut join = false;
+    let choice = Dialog::new(TITLE, "Start session")
         .size(DialogSize::Transaction)
         .ghost("Close")
-        .primary_enabled(primary_enabled)
-        .primary_on_enter(false);
-    if let Some(secondary) = secondary {
-        dialog = dialog.secondary(secondary);
-    }
-
-    let mut actions: Vec<LiveDialogAction> = Vec::new();
-    let dialog_state = &mut *parts.dialog;
-    let choice = dialog.show(ctx, |ui| {
-        let t = Tokens::get(ui.ctx());
-        let c = t.color;
-        if incompatible_peer {
-            problem_note(
-                ui,
-                Problem::Warning,
-                "A participant runs an incompatible RSpice build; their changes cannot \
-                 be shared.",
-            );
-            ui.add_space(tokens::SP_4);
-        }
-        match &session {
-            None => {
-                render_start(ui, dialog_state, project_open, &mut actions);
-            }
-            Some(LiveSessionState::Failed { message }) => {
-                problem_note(ui, Problem::Failure, message);
-                ui.add_space(tokens::SP_4);
-                render_start(ui, dialog_state, project_open, &mut actions);
-            }
-            Some(LiveSessionState::Starting) => {
-                busy_row(ui, "Creating the session and attaching the relay…");
-            }
-            Some(LiveSessionState::Joining) => {
-                busy_row(ui, "Joining the session…");
-            }
-            Some(LiveSessionState::AwaitingApproval(summary)) => {
-                busy_row(ui, "Waiting for the host to admit you.");
-                ui.add_space(tokens::SP_4);
-                note(
+        .primary_enabled(project.is_some() && !offline)
+        .primary_on_enter(false)
+        .show(ctx, |ui| {
+            if offline {
+                problem_note(
                     ui,
-                    "The host reviews each join under this session's policy. Leaving \
-                     withdraws nothing on the host's side; the request simply expires.",
-                    c.text_dim,
+                    Problem::Warning,
+                    "The server cannot be reached. Check the connection to the internet. RSpice \
+                     tries again by itself.",
                 );
-                if let Some(notice) = &summary.notice {
-                    ui.add_space(tokens::SP_4);
-                    problem_note(ui, Problem::Warning, notice);
-                }
+                ui.add_space(PART_GAP);
+            } else if let Some(ended) = &ended {
+                problem_note(ui, Problem::Warning, ended);
+                ui.add_space(PART_GAP);
             }
-            Some(LiveSessionState::Hosting(summary)) => {
-                render_hosting(
+            let side_by_side = ui.available_width() > 560.0;
+            let mut start = |ui: &mut Ui| {
+                let mut rows = FormRows::in_ui(ui);
+                rows.section("Start a session");
+                choices(&mut rows, &mut dialog.start_with, "Guests may");
+                ui.add_space(8.0);
+                quiet(
                     ui,
-                    dialog_state,
-                    summary,
-                    &pending_run_requests,
-                    &mut actions,
+                    if project.is_some() {
+                        "Guests see the open project and its results in their own RSpice, as you \
+                         work on it."
+                    } else {
+                        "Open a project first. It is what the others will see."
+                    },
                 );
+            };
+            let mut code = |ui: &mut Ui| {
+                FormRows::in_ui(ui).section("Join a session");
+                ui.add_space(8.0);
+                join |= code_row(ui, &mut dialog.code, !offline);
+                ui.add_space(8.0);
+                quiet(ui, "The person who started the session has the code.");
+            };
+            if side_by_side {
+                ui.columns(2, |columns| {
+                    columns[0].set_max_width(columns[0].available_width() - 8.0);
+                    columns[0].vertical(start);
+                    columns[1].vertical(code);
+                });
+            } else {
+                start(ui);
+                ui.add_space(PART_GAP);
+                code(ui);
             }
-            Some(LiveSessionState::Participating(summary)) => {
-                render_participating(ui, summary, mirroring, host_run.clone(), &mut actions);
-            }
-        }
-    });
-
-    for action in actions {
-        match action {
-            LiveDialogAction::Join(code) => parts.account.join_live_session(code),
-            LiveDialogAction::CopyCode(code) => ctx.copy_text(code),
-            LiveDialogAction::RotateCode => parts.account.regenerate_live_session_code(),
-            LiveDialogAction::Approve(principal_id) => {
-                parts.account.approve_live_session_participant(principal_id)
-            }
-            LiveDialogAction::SetEditor(principal_id, editor) => parts
-                .account
-                .set_live_session_participant_editor(principal_id, editor),
-            LiveDialogAction::Remove(principal_id) => {
-                parts.account.remove_live_session_participant(principal_id)
-            }
-            LiveDialogAction::RequestHostRun => parts.engine.request_run(),
-            LiveDialogAction::ApproveHostRun(sender) => {
-                if parts.engine.approve_run_request(sender) {
-                    // Dialogs render after the frame loop, so this request
-                    // is served on the next pass. Ask for one rather than
-                    // waiting on the next inbound relay message.
-                    parts.preflight.request_run_and_queue();
-                    ctx.request_repaint();
-                }
-            }
-            LiveDialogAction::DenyHostRun(sender) => {
-                parts.engine.deny_run_request(sender);
-            }
-        }
-    }
-
-    match choice {
-        DialogChoice::None => {}
-        DialogChoice::Cancelled | DialogChoice::Ghost => {
-            // The session (hosted or joined) keeps running; the dialog
-            // is a control surface, not the session's lifetime.
-            parts.dialog.open = false;
-        }
-        DialogChoice::Secondary => match &session {
-            Some(LiveSessionState::Hosting(_)) => parts.account.end_live_session(),
-            Some(LiveSessionState::AwaitingApproval(_))
-            | Some(LiveSessionState::Participating(_)) => {
-                parts.account.leave_live_session();
-            }
-            _ => {}
-        },
-        DialogChoice::Primary => match &session {
-            None | Some(LiveSessionState::Failed { .. }) => {
-                let policy = parts.dialog.policy_draft.unwrap_or_else(default_policy);
-                parts.account.start_live_session(policy, None);
-            }
-            Some(LiveSessionState::Hosting(_)) => {
-                if let Some(policy) = parts.dialog.policy_draft {
-                    parts.account.apply_live_session_policy(policy);
-                }
-            }
-            Some(LiveSessionState::Participating(_)) => {
-                if mirroring {
-                    parts.dialog.open = false;
-                } else {
-                    #[cfg(not(target_arch = "wasm32"))]
-                    parts
-                        .engine
-                        .request_mirror_entry(parts.platform, parts.outbox);
-                }
-            }
-            _ => {}
-        },
+        });
+    if join {
+        parts
+            .live
+            .join(parts.account, parts.dialog.code.trim().to_owned());
+    } else if choice == DialogChoice::Primary
+        && let Some(project) = project
+    {
+        (parts.live).start(parts.account, parts.dialog.start_with, project);
+    } else if matches!(choice, DialogChoice::Ghost | DialogChoice::Cancelled) {
+        parts.dialog.open = false;
+        parts.live.forget_ended();
     }
 }
 
-/// The start surface: what going live does, who can join, the policy, and
-/// the join-by-code lane.
-fn render_start(
-    ui: &mut egui::Ui,
-    dialog: &mut LiveSessionDialogState,
-    project_open: bool,
-    actions: &mut Vec<LiveDialogAction>,
-) {
-    let t = Tokens::get(ui.ctx());
-    let c = t.color;
-
-    ui.columns(2, |columns| {
-        {
-            let ui = &mut columns[0];
-            section_head(ui, "What going live does");
-            for line in [
-                "Everyone works on this machine's working copy: guests mirror it and \
-                 edits stream through the hosted relay — relayed, never stored.",
-                "You arbitrate per-document write leases; guests edit only what you \
-                 grant and hand back.",
-                "Runs on this machine stream their progress to every participant; \
-                 every seat can also run the mirrored design locally.",
-                "Ending the session disconnects everyone instantly and the join code \
-                 dies; whether participants keep a copy follows the session policy.",
-            ] {
-                bullet(ui, line);
-            }
-            if !project_open {
-                ui.add_space(tokens::SP_4);
-                note(ui, "Open a project to host a session.", c.text_dim);
-            }
-        }
-        {
-            let ui = &mut columns[1];
-            section_head(ui, "Session policy · host controlled");
-            let draft = dialog.policy_draft.get_or_insert_with(default_policy);
-            render_policy_fields(ui, draft, "live-start");
-            ui.add_space(tokens::SP_4);
-            note(
-                ui,
-                "Policy applies to guests joining by code. While the session runs you \
-                 can make any participant a viewer, or remove them, from the roster.",
-                c.text_faint,
-            );
-        }
-    });
-
-    ui.add_space(tokens::SP_4);
-    section_head(ui, "Join a session instead");
+/// The field for the code, and the button that joins with it.
+fn code_row(ui: &mut Ui, code: &mut String, enabled: bool) -> bool {
     ui.horizontal(|ui| {
-        text_field(
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let button = Button::new("Join").enabled(enabled && !code.trim().is_empty());
+        let width = (ui.available_width() - button.measured_width(ui) - 8.0).max(1.0);
+        let field = text_field(
             ui,
-            egui::TextEdit::singleline(&mut dialog.join_code_input)
+            egui::TextEdit::singleline(code)
+                .id(Id::new("live-session.code"))
                 .font(theme::field_mono())
-                .hint_text("join code from the host"),
-            180.0,
+                .hint_text("Code")
+                .margin(egui::Margin::symmetric(8, 4)),
+            width,
         );
-        let code = dialog.join_code_input.trim().to_owned();
-        if ui
-            .add_enabled(!code.is_empty(), egui::Button::new("Join"))
-            .clicked()
-        {
-            actions.push(LiveDialogAction::Join(code));
-        }
-    });
-    note(
-        ui,
-        "Joining mirrors the host's project on this install; your open project \
-         closes first through the usual save review.",
-        c.text_faint,
-    );
-
-    ui.add_space(tokens::SP_4);
-    plan_banner(ui);
+        crate::ui::widgets::name_control(ui, &field, "Code");
+        let entered = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+        let pressed = Button::new("Join")
+            .enabled(enabled && !code.trim().is_empty())
+            .show(ui)
+            .clicked();
+        pressed || (entered && enabled && !code.trim().is_empty())
+    })
+    .inner
 }
 
-/// The host's live controls: code, roster, and policy.
-fn render_hosting(
-    ui: &mut egui::Ui,
-    dialog: &mut LiveSessionDialogState,
-    summary: &LiveSessionSummary,
-    pending_run_requests: &[(PeerIdentity, String)],
-    actions: &mut Vec<LiveDialogAction>,
-) {
-    let t = Tokens::get(ui.ctx());
-    let c = t.color;
-
-    if let Some(notice) = &summary.notice {
-        problem_note(ui, Problem::Warning, notice);
-        ui.add_space(tokens::SP_4);
-    }
-
-    if !pending_run_requests.is_empty() {
-        section_head(ui, "Run requests · host approval required");
-        for (sender, name) in pending_run_requests {
-            ui.horizontal(|ui| {
-                ui.label(format!("{name} requested a simulation run."));
-                if ui.button("Run").clicked() {
-                    actions.push(LiveDialogAction::ApproveHostRun(*sender));
-                }
-                if ui.button("Deny").clicked() {
-                    actions.push(LiveDialogAction::DenyHostRun(*sender));
-                }
-            });
+fn sign_in(parts: &mut LiveSessionParts<'_>, ctx: &Context) {
+    let (waits, problem) = match &parts.account.snapshot().phase {
+        CloudSessionPhase::SignedOut { last_error } => (false, last_error.clone()),
+        _ => (true, None),
+    };
+    let choice = Dialog::new(
+        TITLE,
+        if waits {
+            "Open the page again"
+        } else {
+            "Sign in\u{2026}"
+        },
+    )
+    .size(DialogSize::Confirmation)
+    .ghost("Close")
+    .show(ctx, |ui| {
+        if waits {
+            words(ui, "Finish signing in, in the browser that RSpice opened.");
+        } else {
+            words(
+                ui,
+                "Sign in to start or join a live session. Everybody in a session needs an \
+                     account whose plan includes live sessions.",
+            );
         }
-        ui.add_space(tokens::SP_4);
+        if let Some(problem) = &problem {
+            ui.add_space(8.0);
+            problem_note(ui, Problem::Failure, problem);
+        }
+    });
+    match choice {
+        DialogChoice::Primary if waits => parts.account.reopen_sign_in_page(),
+        DialogChoice::Primary => parts.account.sign_in(),
+        DialogChoice::None => {}
+        _ => parts.dialog.open = false,
     }
+}
 
-    ui.columns(2, |columns| {
-        {
-            let ui = &mut columns[0];
-            section_head(ui, "Join code");
+/// The session is being opened, or the host has to let this person in.
+fn waits(parts: &mut LiveSessionParts<'_>, ctx: &Context, what: &str, more: &str) {
+    let mut cancel = false;
+    let choice = Dialog::new(TITLE, "Close")
+        .size(DialogSize::Confirmation)
+        .leading("Cancel", &mut cancel)
+        .show(ctx, |ui| {
             ui.horizontal(|ui| {
-                match &summary.join_code {
-                    Some(code) => {
-                        ui.label(
-                            egui::RichText::new(code)
-                                .font(theme::mono(tokens::FS_2, FontWeight::Medium))
-                                .color(c.text),
+                busy_mark(ui, 14.0);
+                words(ui, what);
+            });
+            if !more.is_empty() {
+                ui.add_space(8.0);
+                quiet(ui, more);
+            }
+        });
+    if cancel {
+        parts.live.finish();
+    } else if choice != DialogChoice::None {
+        parts.dialog.open = false;
+    }
+}
+
+fn hosting(parts: &mut LiveSessionParts<'_>, ctx: &Context, shown: &Shown) {
+    let Some(facts) = &shown.facts else {
+        return;
+    };
+    let mut press = None;
+    let dialog = &mut *parts.dialog;
+    if dialog.chosen == Some(facts.choices) || shown.notice.is_some() {
+        dialog.chosen = None;
+    }
+    let mut chosen = dialog.chosen.unwrap_or(facts.choices);
+    let mut end = false;
+    let choice = Dialog::new(TITLE, "Close")
+        .size(DialogSize::AccountManager)
+        .leading("End session", &mut end)
+        .show(ctx, |ui| {
+            troubles(ui, shown, None);
+            if let Some(code) = &facts.code {
+                code_line(ui, code, &mut press);
+                ui.add_space(4.0);
+                quiet(ui, "Give this code to the people who should join.");
+                ui.add_space(PART_GAP);
+            }
+            asks(ui, shown, facts, &mut press);
+            FormRows::in_ui(ui).section("People");
+            ui.add_space(4.0);
+            for person in facts.people.iter().filter(|person| !person.waits) {
+                let looks = looks_at(person.account, person.me, &shown.seen);
+                person_line(ui, &person.name, person.me, &looks, |ui, may| match may {
+                    May::Say if person.host => quiet(ui, "Host"),
+                    May::Say => {
+                        let options = ["Look".to_owned(), "Look and edit".to_owned()];
+                        let picked = crate::ui::widgets::select(
+                            ui,
+                            &format!("live-may-{}", person.account),
+                            &format!("What {} may do", person.name),
+                            &options[usize::from(person.may_edit)],
+                            &options,
+                            MAY_WIDTH,
                         );
-                        if ui.button("Copy").clicked() {
-                            actions.push(LiveDialogAction::CopyCode(code.clone()));
+                        if let Some(picked) = picked
+                            && (picked == 1) != person.may_edit
+                        {
+                            press = Some(Press::Ask(Ask::MayEdit(person.account, picked == 1)));
                         }
                     }
-                    None => {
-                        // The server returns the code exactly once; after a
-                        // restart only a rotation can mint a presentable one.
-                        note(ui, "held by participants only", c.text_faint);
+                    May::Act if !person.host => {
+                        if Button::new("Remove").show(ui).clicked() {
+                            press = Some(Press::Ask(Ask::Remove(person.account)));
+                        }
                     }
-                }
-                if ui.button("New code").clicked() {
-                    actions.push(LiveDialogAction::RotateCode);
-                }
-            });
-            note(
-                ui,
-                "Rotating kills the old code for anyone who has not joined; current \
-                 participants stay connected.",
-                c.text_faint,
-            );
-            ui.add_space(tokens::SP_4);
-            section_head(
-                ui,
-                &format!("Participants · {}", summary.participants.len()),
-            );
-            for participant in &summary.participants {
-                render_participant_row(ui, participant, actions);
+                    May::Act => {}
+                });
             }
-        }
-        {
-            let ui = &mut columns[1];
-            section_head(ui, "Session policy · host controlled");
-            let draft = dialog.policy_draft.get_or_insert(summary.policy);
-            render_policy_fields(ui, draft, "live-host");
-            ui.add_space(tokens::SP_4);
-            kv_row(
+            if facts
+                .people
+                .iter()
+                .all(|person| person.host || person.waits)
+            {
+                ui.add_space(4.0);
+                quiet(ui, "Nobody has joined yet.");
+            }
+            ui.add_space(PART_GAP);
+            let mut rows = FormRows::in_ui(ui);
+            rows.section("Settings");
+            if choices(&mut rows, &mut chosen, "New guests may") {
+                press = Some(Press::Ask(Ask::Choose(chosen)));
+            }
+        });
+    if let Some(Press::Ask(Ask::Choose(choices))) = &press {
+        parts.dialog.chosen = Some(*choices);
+    }
+    act(parts, ctx, press);
+    if end {
+        parts.live.finish();
+    } else if choice != DialogChoice::None {
+        parts.dialog.open = false;
+    }
+}
+
+fn joined(parts: &mut LiveSessionParts<'_>, ctx: &Context, shown: &Shown, host: &str) {
+    let (Some(facts), Some(guest)) = (&shown.facts, &shown.guest) else {
+        return;
+    };
+    let mut press = None;
+    let dialog = if guest.open {
+        Dialog::new(TITLE, "Close")
+    } else {
+        Dialog::new(TITLE, "Open the project")
+            .ghost("Close")
+            .primary_enabled(!guest.opens)
+    };
+    let mut leave = false;
+    let choice = dialog
+        .size(DialogSize::AccountManager)
+        .leading("Leave", &mut leave)
+        .show(ctx, |ui| {
+            troubles(ui, shown, Some((guest, host)));
+            words(ui, &format!("This is {host}\u{2019}s project."));
+            ui.add_space(4.0);
+            quiet(
                 ui,
-                "Relay",
-                if summary.relay_connected {
-                    "Connected"
-                } else {
-                    "Reconnecting"
+                match (guest.may_edit, facts.choices.guests_keep_copy) {
+                    (true, true) => {
+                        "You may look at it and edit it. When the session ends, it stays open here \
+                         as a copy of your own."
+                    }
+                    (true, false) => {
+                        "You may look at it and edit it. When the session ends, it closes here."
+                    }
+                    (false, true) => {
+                        "You may look at it. When the session ends, it stays open here as a copy \
+                         of your own."
+                    }
+                    (false, false) => "You may look at it. When the session ends, it closes here.",
                 },
             );
-            kv_row(ui, "Live since", &summary.started_at);
-            kv_row(ui, "Stored on the service", "nothing");
-        }
-    });
-
-    ui.add_space(tokens::SP_4);
-    plan_banner(ui);
-}
-
-/// The guest's session view: mirror adoption, facts, roster, run status.
-fn render_participating(
-    ui: &mut egui::Ui,
-    summary: &LiveSessionSummary,
-    mirroring: bool,
-    host_run: Option<String>,
-    actions: &mut Vec<LiveDialogAction>,
-) {
-    let t = Tokens::get(ui.ctx());
-    let c = t.color;
-
-    if let Some(notice) = &summary.notice {
-        problem_note(ui, Problem::Warning, notice);
-        ui.add_space(tokens::SP_4);
-    }
-    let host = summary
-        .participants
-        .iter()
-        .find(|participant| participant.is_host)
-        .map(|participant| participant.display_name.as_str())
-        .unwrap_or("the host");
-    if mirroring {
-        note(
-            ui,
-            &format!("This workbench mirrors {host}'s working copy."),
-            c.text,
-        );
-    } else {
-        note(
-            ui,
-            &format!(
-                "You are in the session, but {host}'s project has not been opened \
-                 here yet. Opening it closes your current project first through the \
-                 usual save review."
-            ),
-            c.text,
-        );
-    }
-    ui.add_space(tokens::SP_4);
-    kv_row(
-        ui,
-        "Your capability",
-        if summary.editor {
-            "editor · request write leases, propose runs"
-        } else {
-            "viewer · read-only with live updates"
-        },
-    );
-    kv_row(
-        ui,
-        "Save a copy",
-        if summary.policy.allow_save_copy {
-            "allowed · the mirror stays yours to save when the session ends"
-        } else {
-            "not allowed · work stays in the session"
-        },
-    );
-    kv_row(
-        ui,
-        "Relay",
-        if summary.relay_connected {
-            "Connected"
-        } else {
-            "Reconnecting"
-        },
-    );
-    if let Some(line) = host_run {
-        kv_row(ui, "Host run", &line);
-    }
-    if mirroring {
-        note(
-            ui,
-            "Host result datasets are not transmitted in this protocol. Run the synchronized project locally to inspect results on this device.",
-            c.text_faint,
-        );
-    }
-    if mirroring && summary.editor {
-        ui.add_space(tokens::SP_4);
-        if ui
-            .button("Request a run on the host · status only")
-            .clicked()
-        {
-            actions.push(LiveDialogAction::RequestHostRun);
-        }
-    }
-
-    ui.add_space(tokens::SP_4);
-    section_head(
-        ui,
-        &format!("Participants · {}", summary.participants.len()),
-    );
-    for participant in &summary.participants {
-        let role = if participant.is_host {
-            "host"
-        } else if participant.pending {
-            "pending approval"
-        } else if participant.editor {
-            "editor"
-        } else {
-            "viewer"
-        };
-        let name = if participant.is_self {
-            format!("{} · you", participant.display_name)
-        } else {
-            participant.display_name.clone()
-        };
-        kv_row(ui, &name, role);
-    }
-
-    ui.add_space(tokens::SP_4);
-    plan_banner(ui);
-}
-
-/// One host-side roster row: identity, admission, capability controls.
-fn render_participant_row(
-    ui: &mut egui::Ui,
-    participant: &LiveParticipantSummary,
-    actions: &mut Vec<LiveDialogAction>,
-) {
-    let t = Tokens::get(ui.ctx());
-    let c = t.color;
-    ui.horizontal(|ui| {
-        let name = if participant.is_self {
-            format!("{} · you", participant.display_name)
-        } else {
-            participant.display_name.clone()
-        };
-        ui.label(
-            egui::RichText::new(name)
-                .font(theme::sans(tokens::FS_1, FontWeight::Regular))
-                .color(c.text),
-        );
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if participant.is_host {
-                ui.label(
-                    egui::RichText::new("host")
-                        .font(theme::mono(tokens::FS_0, FontWeight::Regular))
-                        .color(c.text_faint),
-                );
-                return;
+            if guest.opens {
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    busy_mark(ui, 14.0);
+                    words(ui, "The project opens as soon as all of it is here.");
+                });
             }
-            if participant.pending {
-                if ui.button("Admit").clicked() {
-                    actions.push(LiveDialogAction::Approve(participant.principal_id.clone()));
-                }
-                if ui.button("Refuse").clicked() {
-                    actions.push(LiveDialogAction::Remove(participant.principal_id.clone()));
-                }
-                ui.label(
-                    egui::RichText::new("pending")
-                        .font(theme::mono(tokens::FS_0, FontWeight::Regular))
-                        .color(c.text_dim),
-                );
-                return;
-            }
-            let current = if participant.editor {
-                "Editor"
-            } else {
-                "Viewer"
+            ui.add_space(PART_GAP);
+            FormRows::in_ui(ui).section("Simulation");
+            ui.add_space(4.0);
+            let says = match (&guest.run, guest.asked_to_run) {
+                (_, true) => format!("You asked {host} to run the simulation."),
+                (Some(run), _) => describe_run(run, host),
+                (None, _) => format!("Simulations run on {host}\u{2019}s computer."),
             };
-            crate::ui::widgets::Combo::from_id_salt((
-                "live-session-capability",
-                &participant.principal_id,
-            ))
-            .selected_text(current)
-            .show_ui(ui, |ui| {
-                if ui.selectable_label(participant.editor, "Editor").clicked() {
-                    actions.push(LiveDialogAction::SetEditor(
-                        participant.principal_id.clone(),
-                        true,
-                    ));
+            let runs = guest.run.as_ref().is_some_and(|run| !run.is_over());
+            let free = guest.host_connected && !guest.asked_to_run && !runs;
+            if answer_line(ui, &says, &[("Ask the host to run", free)]).is_some() {
+                press = Some(Press::AskToRun);
+            }
+            if let Some(
+                RunState::Failed { reason }
+                | RunState::NotStarted {
+                    reason: Some(reason),
+                },
+            ) = guest.run.as_ref().filter(|_| !guest.asked_to_run)
+            {
+                quiet(ui, reason);
+                ui.add_space(8.0);
+            }
+            for result in &guest.results {
+                let get = [("Get it", true)];
+                let buttons = if result.arrives.is_none() {
+                    &get[..]
+                } else {
+                    &[]
+                };
+                if answer_line(ui, &result.says(), buttons).is_some() {
+                    press = Some(Press::Get(result.document.clone()));
                 }
-                if ui.selectable_label(!participant.editor, "Viewer").clicked() {
-                    actions.push(LiveDialogAction::SetEditor(
-                        participant.principal_id.clone(),
-                        false,
-                    ));
-                }
-                if ui.selectable_label(false, "Remove from session").clicked() {
-                    actions.push(LiveDialogAction::Remove(participant.principal_id.clone()));
+            }
+            ui.add_space(PART_GAP);
+            FormRows::in_ui(ui).section("People");
+            ui.add_space(4.0);
+            for person in facts.people.iter().filter(|person| !person.waits) {
+                let looks = looks_at(person.account, person.me, &shown.seen);
+                person_line(ui, &person.name, person.me, &looks, |ui, may| {
+                    if matches!(may, May::Say) {
+                        quiet(
+                            ui,
+                            match (person.host, person.may_edit) {
+                                (true, _) => "Host",
+                                (_, true) => "Looks and edits",
+                                (_, false) => "Looks",
+                            },
+                        );
+                    }
+                });
+            }
+        });
+    act(parts, ctx, press);
+    match choice {
+        _ if leave => parts.live.finish(),
+        DialogChoice::Primary if !guest.open => {
+            // What this person has open goes first, with the questions that
+            // closing it always asks.
+            parts.outbox.push(CloseForHostsProject);
+            parts.dialog.open = false;
+        }
+        DialogChoice::None => {}
+        _ => parts.dialog.open = false,
+    }
+}
+
+fn act(parts: &mut LiveSessionParts<'_>, ctx: &Context, press: Option<Press>) {
+    match press {
+        None => {}
+        Some(Press::CopyCode(code)) => ctx.copy_text(code),
+        Some(Press::Ask(ask)) => parts.live.ask(ask),
+        Some(Press::AnswerRun(seat, yes)) => {
+            parts.live.answer_run(seat, yes, parts.model);
+            if yes {
+                parts.preflight.request_run_and_queue();
+                // The run is taken up with the next frame.
+                ctx.request_repaint();
+            }
+        }
+        Some(Press::AskToRun) => parts.live.ask_to_run(),
+        Some(Press::Get(document)) => parts.live.get(&document),
+    }
+}
+
+/// What is wrong now, and what happens about it.
+fn troubles(ui: &mut Ui, shown: &Shown, guest: Option<(&GuestShown, &str)>) {
+    let mut say = |problem, text: &str| {
+        problem_note(ui, problem, text);
+        ui.add_space(8.0);
+    };
+    if !shown.connected {
+        say(
+            Problem::Warning,
+            "The connection was lost. RSpice connects again by itself, and nothing you do \
+             meanwhile is lost.",
+        );
+    } else if let Some((guest, host)) = guest
+        && !guest.host_connected
+    {
+        say(
+            Problem::Warning,
+            &format!("{host} is not connected. Waiting for them to come back."),
+        );
+    }
+    if let Some(notice) = &shown.notice {
+        say(Problem::Failure, notice);
+    }
+    if let Some((guest, _)) = guest
+        && let Some(problem) = &guest.problem
+    {
+        say(Problem::Failure, problem);
+    }
+}
+
+/// People and requests that wait for the host's answer.
+fn asks(ui: &mut Ui, shown: &Shown, facts: &Facts, press: &mut Option<Press>) {
+    let waiting: Vec<_> = facts.people.iter().filter(|person| person.waits).collect();
+    if waiting.is_empty() && shown.run_asks.is_empty() {
+        return;
+    }
+    FormRows::in_ui(ui).section("Waiting for your answer");
+    ui.add_space(4.0);
+    for person in waiting {
+        let says = format!("{} wants to join.", person.name);
+        match answer_line(ui, &says, &[("Let in", true), ("Refuse", true)]) {
+            Some(0) => *press = Some(Press::Ask(Ask::LetIn(person.account))),
+            Some(_) => *press = Some(Press::Ask(Ask::Remove(person.account))),
+            None => {}
+        }
+    }
+    for seat in &shown.run_asks {
+        let name = facts.name(seat.account).unwrap_or("Somebody");
+        let says = format!("{name} asks you to run the simulation.");
+        if let Some(at) = answer_line(ui, &says, &[("Run", true), ("Refuse", true)]) {
+            *press = Some(Press::AnswerRun(*seat, at == 0));
+        }
+    }
+    ui.add_space(PART_GAP);
+}
+
+fn code_line(ui: &mut Ui, code: &str, press: &mut Option<Press>) {
+    let t = Tokens::get(ui.ctx());
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(code)
+                    .font(theme::mono(tokens::FS_3, FontWeight::Medium))
+                    .color(t.color.text),
+            )
+            .selectable(true),
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let new = Button::new("New code").show(ui);
+            if new
+                .on_hover_text("The old code stops working. The people in the session stay.")
+                .clicked()
+            {
+                *press = Some(Press::Ask(Ask::NewCode));
+            }
+            if Button::new("Copy").show(ui).clicked() {
+                *press = Some(Press::CopyCode(code.to_owned()));
+            }
+        });
+    });
+}
+
+/// Who can join, what they may do and whether they may keep a copy. Whether
+/// any of it was changed.
+fn choices(rows: &mut FormRows<'_>, choices: &mut Choices, may: &str) -> bool {
+    let mut joins = usize::from(choices.host_lets_in);
+    let mut edits = usize::from(choices.guests_edit);
+    let mut changed = rows.stacked_choice(
+        "Who can join",
+        &["Anyone with the code", "People I let in"],
+        &mut joins,
+    );
+    changed |= rows.stacked_choice(may, &["Look", "Look and edit"], &mut edits);
+    changed |= rows.checks(
+        "Afterwards",
+        &mut [("Guests may keep a copy", &mut choices.guests_keep_copy)],
+    );
+    choices.host_lets_in = joins == 1;
+    choices.guests_edit = edits == 1;
+    changed
+}
+
+/// The parts of a person's line that differ from window to window.
+#[derive(Clone, Copy)]
+enum May {
+    /// What they may do.
+    Say,
+    /// What can be done about them, at the line's end.
+    Act,
+}
+
+/// The width of the column that says what a person may do.
+const MAY_WIDTH: f32 = 128.0;
+
+fn person_line(ui: &mut Ui, name: &str, me: bool, looks: &str, mut part: impl FnMut(&mut Ui, May)) {
+    let height = Tokens::get(ui.ctx()).metrics.ctl_h;
+    let width = ui.available_width();
+    let left = |ui: &mut Ui, width: f32, add: &mut dyn FnMut(&mut Ui)| {
+        ui.allocate_ui_with_layout(
+            vec2(width, height),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                ui.set_width(width);
+                add(ui);
+            },
+        );
+    };
+    ui.allocate_ui_with_layout(
+        vec2(width, height),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 12.0;
+            left(ui, width * 0.32, &mut |ui| {
+                if me {
+                    line(ui, &format!("{name} (you)"), true);
+                } else {
+                    line(ui, name, true);
                 }
             });
-            ui.label(
-                egui::RichText::new(&participant.joined_at)
-                    .font(theme::mono(tokens::FS_0, FontWeight::Regular))
-                    .color(c.text_faint),
-            );
-        });
-    });
-}
-
-/// The three host-controlled policy selects, mockup labels verbatim.
-fn render_policy_fields(ui: &mut egui::Ui, draft: &mut LiveSessionPolicySummary, id_salt: &str) {
-    field_label(ui, "Guests join as");
-    crate::ui::widgets::Combo::from_id_salt((id_salt, "guests"))
-        .width(ui.available_width())
-        .selected_text(if draft.guests_edit {
-            "Editors · edit and trigger runs"
-        } else {
-            "Viewers · read-only with live updates"
-        })
-        .show_ui(ui, |ui| {
-            ui.selectable_value(
-                &mut draft.guests_edit,
-                false,
-                "Viewers · read-only with live updates",
-            );
-            ui.selectable_value(
-                &mut draft.guests_edit,
-                true,
-                "Editors · edit and trigger runs",
-            );
-        });
-    field_label(ui, "Joining");
-    crate::ui::widgets::Combo::from_id_salt((id_salt, "joining"))
-        .width(ui.available_width())
-        .selected_text(if draft.approve_joins {
-            "Approve each join"
-        } else {
-            "Anyone with the code joins instantly"
-        })
-        .show_ui(ui, |ui| {
-            ui.selectable_value(&mut draft.approve_joins, true, "Approve each join");
-            ui.selectable_value(
-                &mut draft.approve_joins,
-                false,
-                "Anyone with the code joins instantly",
-            );
-        });
-    field_label(ui, "Save a copy");
-    crate::ui::widgets::Combo::from_id_salt((id_salt, "save-copy"))
-        .width(ui.available_width())
-        .selected_text(if draft.allow_save_copy {
-            "Allowed · participants may fork"
-        } else {
-            "Not allowed · work stays in the session"
-        })
-        .show_ui(ui, |ui| {
-            ui.selectable_value(
-                &mut draft.allow_save_copy,
-                false,
-                "Not allowed · work stays in the session",
-            );
-            ui.selectable_value(
-                &mut draft.allow_save_copy,
-                true,
-                "Allowed · participants may fork",
-            );
-        });
-}
-
-fn plan_banner(ui: &mut egui::Ui) {
-    let t = Tokens::get(ui.ctx());
-    note(
-        ui,
-        "Everyone in a live session, the host included, needs an account whose \
-         plan includes live collaboration. A join code does not let in a free \
-         account. Free users can read published pages instead.",
-        t.color.text_faint,
-    );
-}
-
-/// One presentation line for the host's freshest run report.
-fn describe_run(status: &crate::services::live_protocol::RunStatusPayload) -> String {
-    let phase = match &status.phase {
-        crate::services::live_protocol::RunPhase::Started => "started",
-        crate::services::live_protocol::RunPhase::Progress => "running",
-        crate::services::live_protocol::RunPhase::Finished => "finished",
-        crate::services::live_protocol::RunPhase::Failed { message } => {
-            return format!("failed — {message}");
-        }
-    };
-    match status
-        .progress
-        .as_ref()
-        .and_then(|progress| progress.get("fraction"))
-        .and_then(serde_json::Value::as_f64)
-    {
-        Some(fraction) => format!("{phase} · {:.0}%", fraction * 100.0),
-        None => phase.to_owned(),
-    }
-}
-
-fn busy_row(ui: &mut egui::Ui, label: &str) {
-    let t = Tokens::get(ui.ctx());
-    ui.horizontal(|ui| {
-        crate::ui::widgets::busy_mark(ui, 14.0);
-        ui.label(
-            egui::RichText::new(label)
-                .font(theme::sans(tokens::FS_1, FontWeight::Regular))
-                .color(t.color.text),
-        );
-    });
-}
-
-fn note(ui: &mut egui::Ui, text: &str, color: egui::Color32) {
-    ui.label(
-        egui::RichText::new(text)
-            .font(theme::sans(tokens::FS_0, FontWeight::Regular))
-            .color(color),
-    );
-}
-
-fn bullet(ui: &mut egui::Ui, text: &str) {
-    let t = Tokens::get(ui.ctx());
-    ui.horizontal_wrapped(|ui| {
-        ui.label(
-            egui::RichText::new("·")
-                .font(theme::sans(tokens::FS_1, FontWeight::SemiBold))
-                .color(t.color.text_dim),
-        );
-        ui.label(
-            egui::RichText::new(text)
-                .font(theme::sans(tokens::FS_0, FontWeight::Regular))
-                .color(t.color.text),
-        );
-    });
-}
-
-pub(super) fn section_head(ui: &mut egui::Ui, label: &str) {
-    let t = Tokens::get(ui.ctx());
-    ui.label(
-        egui::RichText::new(label)
-            .font(theme::sans(tokens::FS_0, FontWeight::SemiBold))
-            .color(t.color.text_dim),
+            left(ui, MAY_WIDTH, &mut |ui| part(ui, May::Say));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                part(ui, May::Act);
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    line(ui, looks, false);
+                });
+            });
+        },
     );
     ui.add_space(4.0);
 }
 
-pub(super) fn field_label(ui: &mut egui::Ui, label: &str) {
+/// What a person looks at now, or that they are not here.
+fn looks_at(account: Uuid, me: bool, seen: &[Seen]) -> String {
+    let mut here = me;
+    let mut sheets: Vec<&str> = Vec::new();
+    for app in seen.iter().filter(|app| app.seat.account == account) {
+        here = true;
+        if let Some(sheet) = app.shows.as_deref()
+            && !sheets.contains(&sheet)
+        {
+            sheets.push(sheet);
+        }
+    }
+    match (here, sheets.is_empty()) {
+        (false, _) => "Not connected".to_owned(),
+        (true, true) => String::new(),
+        (true, false) => format!("Looks at {}", sheets.join(", ")),
+    }
+}
+
+/// A sentence, and at the line's end what can be done about it.
+fn answer_line(ui: &mut Ui, says: &str, buttons: &[(&str, bool)]) -> Option<usize> {
+    let height = Tokens::get(ui.ctx()).metrics.ctl_h;
+    let mut pressed = None;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let taken: f32 = (buttons.iter())
+            .map(|(label, _)| Button::new(label).measured_width(ui) + 8.0)
+            .sum();
+        let text = vec2((ui.available_width() - taken).max(1.0), height);
+        ui.allocate_ui_with_layout(text, Layout::left_to_right(Align::Center), |ui| {
+            ui.set_min_width(text.x);
+            line(ui, says, true);
+        });
+        for (at, (label, enabled)) in buttons.iter().enumerate() {
+            if Button::new(label).enabled(*enabled).show(ui).clicked() {
+                pressed = Some(at);
+            }
+        }
+    });
+    ui.add_space(4.0);
+    pressed
+}
+
+fn line(ui: &mut Ui, text: &str, strong: bool) {
     let t = Tokens::get(ui.ctx());
-    ui.add_space(6.0);
+    let color = if strong {
+        t.color.text
+    } else {
+        t.color.text_dim
+    };
+    let text = egui::RichText::new(text)
+        .font(theme::sans(tokens::FS_1, FontWeight::Regular))
+        .color(color);
+    ui.add(egui::Label::new(text).truncate());
+}
+
+fn words(ui: &mut Ui, text: &str) {
+    let t = Tokens::get(ui.ctx());
     ui.label(
-        egui::RichText::new(label)
-            .font(theme::sans(tokens::FS_0, FontWeight::Regular))
-            .color(t.color.text_dim),
+        egui::RichText::new(text)
+            .font(theme::sans(tokens::FS_1, FontWeight::Regular))
+            .color(t.color.text),
     );
 }
 
-fn kv_row(ui: &mut egui::Ui, key: &str, value: &str) {
+fn quiet(ui: &mut Ui, text: &str) {
     let t = Tokens::get(ui.ctx());
-    ui.horizontal(|ui| {
-        ui.label(
-            egui::RichText::new(key)
-                .font(theme::sans(tokens::FS_0, FontWeight::Regular))
-                .color(t.color.text_dim),
-        );
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(
-                egui::RichText::new(value)
-                    .font(theme::mono(tokens::FS_0, FontWeight::Regular))
-                    .color(t.color.text),
-            );
-        });
-    });
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_starting_policy_fails_closed_on_every_knob() {
-        let policy = default_policy();
-        assert!(!policy.guests_edit);
-        assert!(policy.approve_joins);
-        assert!(!policy.allow_save_copy);
-    }
+    ui.label(
+        egui::RichText::new(text)
+            .font(theme::sans(tokens::FS_1, FontWeight::Regular))
+            .color(t.color.text_dim),
+    );
 }
