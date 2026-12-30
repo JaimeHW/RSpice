@@ -17,7 +17,7 @@ pub use platform::{
 
 /// The extensions a SPICE deck's file goes by.
 pub const NETLIST_EXTENSIONS: &[&str] = &[
-    "cir", "sp", "spi", "spice", "net", "ckt", "cki", "scs", "lib", "inc", "txt",
+    "cir", "sp", "spi", "spice", "net", "ckt", "cki", "scs", "lib", "inc", "mod", "sub", "txt",
 ];
 
 /// `source` with the blanks at the end of each line taken off, ending with a

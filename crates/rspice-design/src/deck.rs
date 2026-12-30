@@ -89,14 +89,31 @@ pub struct StoredDeckFile {
     pub encoding: TextEncoding,
 }
 
+/// Whether a file called `name` holds models or subcircuits for decks to
+/// include, by its extension: `transistors.inc`.
+#[must_use]
+pub fn is_include_file_name(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(_, extension)| {
+        ["inc", "lib", "mod", "sub"]
+            .iter()
+            .any(|include| include.eq_ignore_ascii_case(extension))
+    })
+}
+
 impl StoredDeck {
-    /// A new deck called `name`: a title line naming it, and `.end`.
+    /// A new deck called `name`: a title line naming it, and `.end`, which a
+    /// file for decks to include goes without.
     #[must_use]
     pub fn new(name: &str) -> Self {
         let title = name.rsplit_once('.').map_or(name, |(stem, _)| stem).trim();
+        let end = if is_include_file_name(name) {
+            ""
+        } else {
+            ".end\n"
+        };
         Self {
             name: name.to_owned(),
-            text: format!("* {title}\n\n.end\n").into(),
+            text: format!("* {title}\n\n{end}").into(),
             encoding: TextEncoding::Utf8,
             files: Vec::new(),
         }

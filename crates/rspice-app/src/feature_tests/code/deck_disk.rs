@@ -727,6 +727,34 @@ fn a_new_deck_with_a_relative_and_an_absolute_include_runs() {
     );
 }
 
+/// A new file whose name says that decks include it gets no `.end`, and Run
+/// keeps the deck it ran, also when the file's tab comes back to the front.
+/// A file of such a name that holds a whole deck is one.
+#[test]
+fn a_new_file_for_decks_to_include_is_not_the_deck_run_runs() {
+    let folder = Folder::new();
+    let mut app = RSpiceApp::test_instance();
+    assert!(app.state.new_deck_at(&folder.0.join("amp.cir"), true));
+    let run_deck = |app: &RSpiceApp| {
+        let deck = app.state.code.netlist.run_deck();
+        deck.map(|deck| deck.root.name()).unwrap_or_default()
+    };
+    assert_eq!(run_deck(&app), "amp.cir");
+    for name in ["transistors.inc", "corners.lib", "npn.mod", "opamp.sub"] {
+        let path = folder.0.join(name);
+        assert!(app.state.new_deck_at(&path, false), "{name}");
+        frame(&themed_context(), &mut app, DESKTOP);
+        let text = std::fs::read_to_string(&path).expect("the file");
+        assert_eq!(text, format!("* {}\n\n", &name[..name.len() - 4]));
+        let front = app.state.code.netlist.front_deck();
+        assert_eq!(front.map(|deck| deck.root.name()).as_deref(), Some(name));
+        assert_eq!(run_deck(&app), "amp.cir", "{name}");
+    }
+    let whole = folder.write("whole.inc", "whole\nV1 a 0 1\nR1 a 0 1k\n.op\n.end\n");
+    assert!(app.state.open_deck_at(&whole, false));
+    assert_eq!(run_deck(&app), "whole.inc");
+}
+
 /// A project saved to another folder keeps its deck where it is: by its
 /// path from the new folder when the deck is under it, else by its whole
 /// path; and the session reads the deck from the same file.

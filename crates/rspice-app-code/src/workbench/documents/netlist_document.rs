@@ -1469,10 +1469,12 @@ impl NetlistDocumentState {
     /// Netlist page Run runs the netlist in front: a deck's tab, or the tab
     /// of an include read in a deck's context, makes Run run that deck, and
     /// the generated netlist's, or an include it reads, makes Run run the
-    /// test. A comparison or a run's input leaves Run as it was.
+    /// test. A comparison, a run's input or a file of the project that decks
+    /// include leaves Run as it was.
     pub fn set_front(&mut self, tab: NetlistTab) {
         use super::netlist_tabs::RunTarget;
         match &tab {
+            NetlistTab::Deck(id) if self.is_include_file(*id) => {}
             NetlistTab::Deck(id) | NetlistTab::Include { deck: Some(id), .. } => {
                 self.run_target = RunTarget::Deck(*id);
             }
@@ -1524,6 +1526,27 @@ impl NetlistDocumentState {
             super::netlist_tabs::RunTarget::Deck(id) => self.decks.get(id),
             super::netlist_tabs::RunTarget::Plan => None,
         }
+    }
+
+    /// Whether the deck `id` holds models or subcircuits for decks to
+    /// include rather than a circuit to run: its file is called as one, and
+    /// it has no `.end`.
+    #[must_use]
+    pub(crate) fn is_include_file(&self, id: crate::state::DeckId) -> bool {
+        use rspice_design::deck::is_include_file_name;
+        let Some(deck) = self.decks.get(id) else {
+            return self
+                .reading_decks
+                .iter()
+                .any(|reading| reading.id == id && is_include_file_name(&reading.name));
+        };
+        is_include_file_name(&deck.root.name())
+            && !deck
+                .root
+                .text
+                .as_str()
+                .lines()
+                .any(|line| line.trim().eq_ignore_ascii_case(".end"))
     }
 
     /// What Run runs: the deck it was last pointed at while that deck is

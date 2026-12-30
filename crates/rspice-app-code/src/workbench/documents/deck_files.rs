@@ -3664,8 +3664,8 @@ pub fn show_this_project_deck(
 /// The deck Run runs away from the Netlist workspace, while the project's
 /// simulation is its deck (a project with decks whose top cell draws
 /// nothing): the deck [`show_project_deck`] brings to the front, which Run
-/// opens first when it is not open yet. `None` for a project whose top cell
-/// is drawn, whose Run runs the plan.
+/// opens first when it is not open yet, and before a file decks include.
+/// `None` for a project whose top cell is drawn, whose Run runs the plan.
 #[must_use]
 pub fn project_run_deck(
     model: &Model,
@@ -3676,7 +3676,15 @@ pub fn project_run_deck(
     if !model.runs_its_deck() {
         return None;
     }
-    if let Some(deck) = netlist.run_deck().or_else(|| netlist.decks.iter().next()) {
+    let circuit = || {
+        let mut open = netlist.decks.iter();
+        open.find(|deck| !netlist.is_include_file(deck.id))
+    };
+    if let Some(deck) = netlist
+        .run_deck()
+        .or_else(circuit)
+        .or_else(|| netlist.decks.iter().next())
+    {
         return Some(ProjectRunDeck {
             id: deck.id,
             missing: false,
@@ -3820,6 +3828,8 @@ fn reads_away() -> bool {
 pub struct DeckRead {
     /// The deck read.
     pub id: DeckId,
+    /// Its file's name.
+    pub(crate) name: String,
     /// Whether the page says why, should the deck not read, as it does for a
     /// deck the reader opened; else the log does.
     prompt: bool,
@@ -3914,6 +3924,7 @@ impl DeckRead {
     /// in proportion to it.
     fn start(
         id: DeckId,
+        name: String,
         (prompt, located): (bool, Option<PathBuf>),
         read: impl FnOnce() -> Result<OpenDeck, String> + Send + 'static,
     ) -> std::io::Result<Self> {
@@ -3921,6 +3932,7 @@ impl DeckRead {
             ReadAway::start(move || read().inspect(|deck| deck.root.text.ready_for_editor()))?;
         Ok(Self {
             id,
+            name,
             prompt,
             located,
             from_disk: None,
@@ -3986,7 +3998,7 @@ pub fn read_deck_file_away(
         }
     };
     let file = path.clone();
-    let mut reading = DeckRead::start(id, (true, None), move || {
+    let mut reading = DeckRead::start(id, file_name(&path), (true, None), move || {
         read_file(&file, messages).map(|root| OpenDeck {
             id,
             root,
@@ -4043,8 +4055,9 @@ fn start_reading(
     messages: MessageCatalog,
     read: impl FnOnce() -> Result<OpenDeck, String> + Send + 'static,
 ) -> Result<(), String> {
-    let reading = DeckRead::start(id, said, read)
-        .map_err(|error| unreadable(messages, &deck_name(model, id), &error))?;
+    let name = deck_name(model, id);
+    let reading = DeckRead::start(id, name.clone(), said, read)
+        .map_err(|error| unreadable(messages, &name, &error))?;
     hold_reading(netlist, reading);
     show_deck_being_read(netlist, id);
     Ok(())
