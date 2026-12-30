@@ -758,6 +758,26 @@ impl<V: Clone + PartialEq, P: PartialEq> ViewHistory<V, P> {
         parked.find(|parked| parked.page == *page)?.shown.as_ref()
     }
 
+    /// Call the page kept as `from` by another name, `to`. The page shown
+    /// takes its views along; one put away leaves a page already kept as `to`
+    /// what it has, for that one was shown later.
+    pub fn rename_page(&mut self, from: &P, to: P) {
+        if self.page.as_ref() == Some(from) {
+            self.parked.retain(|parked| parked.page != to);
+            self.page = Some(to);
+            return;
+        }
+        let kept = self.left_at(&to).is_some();
+        let Some(index) = self.parked.iter().position(|parked| parked.page == *from) else {
+            return;
+        };
+        if kept {
+            self.parked.swap_remove(index);
+        } else {
+            self.parked[index].page = to;
+        }
+    }
+
     /// Note that a frame showing page `page` ended on `view`. A page other
     /// than the one noted last puts the views kept so far away with their
     /// page and takes up `page`'s own, as it was left.

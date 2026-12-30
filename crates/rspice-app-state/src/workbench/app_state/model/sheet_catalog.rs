@@ -185,7 +185,15 @@ impl Model {
     /// as it was left, or what is drawn on it where it has not been shown yet.
     pub fn enter_active_sheet(&mut self) {
         let sheet = self.active_sheet_id();
+        let sheets = self.active_sheet_catalog();
+        let first = sheets.and_then(|sheets| sheets.sheets().first());
+        let first = first.map(|first| first.id());
         let editor = &mut self.schematic.session.editor;
+        if first.is_some() {
+            // A drawing without a catalog was shown as the one page it is,
+            // and that page is its first sheet once it has several.
+            editor.view_history.rename_page(&None, first);
+        }
         editor.selection.clear();
         editor.net_highlight.clear();
         let left = editor.view_history.left_at(&sheet).copied();

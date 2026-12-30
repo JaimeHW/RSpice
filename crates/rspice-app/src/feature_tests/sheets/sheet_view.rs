@@ -5,7 +5,9 @@
 
 use egui::{Rect, Vec2};
 use rspice_app_design::workbench::design::commands::DesignCommand;
-use rspice_app_sheets::workbench::app::actions::sheets::activate_sheet;
+use rspice_app_sheets::workbench::app::actions::sheets::{
+    activate_sheet, duplicate_sheet, new_sheet,
+};
 use rspice_ui_kit::raster::HeadlessContext as _;
 
 use crate::workbench::RSpiceApp;
@@ -249,6 +251,45 @@ fn zoom_previous_steps_back_through_its_own_sheet() {
         opened,
         "and has the view it opened with"
     );
+}
+
+/// The first sheet comes back as it was left also when it was the only one: a
+/// second sheet, new or a copy of it, is made while it is in front.
+#[test]
+fn the_only_sheet_keeps_its_view_when_a_second_is_made() {
+    for copied in [false, true] {
+        let mut app = RSpiceApp::test_instance();
+        app.state.open_project_session();
+        app.state.workbench.activate(Workspace::Design);
+        app.state.model.schematic.document_mut_for_test().components = vec![Component::new(
+            10,
+            ComponentType::Resistor,
+            Point::new(200, 150),
+        )];
+        draw_canvas(&mut app.state, 0.0);
+        let left_at = (1.41, (-30.0, -10.0));
+        let editor = &mut app.state.model.schematic.session.editor;
+        (editor.zoom, editor.pan) = left_at;
+        draw_canvas(&mut app.state, 2.0);
+
+        let state = &mut app.state;
+        let (model, workbench) = (&mut state.model, &mut state.workbench);
+        let made = if copied {
+            duplicate_sheet(model, workbench, &mut *state.design, None)
+        } else {
+            new_sheet(model, workbench, &mut *state.design)
+        };
+        made.expect("a second sheet");
+        draw_canvas(&mut app.state, 4.0);
+        assert_ne!(camera(&app.state), left_at, "the new sheet is framed");
+
+        let sheets = app.state.model.active_sheet_catalog().expect("two sheets");
+        let first = sheets.sheets()[0].id();
+        assert_ne!(sheets.active_sheet_id(), Some(first));
+        open_sheet(&mut app, first);
+        draw_canvas(&mut app.state, 6.0);
+        assert_eq!(camera(&app.state), left_at, "copied: {copied}");
+    }
 }
 
 /// Two drawings in two tabs, one with a strip over its canvas, each come back
