@@ -27,7 +27,7 @@ impl PropertyCatalog {
                 .with_default(PropertyValue::expression(""))
                 .with_default_hint(FROM_THE_MODEL)
                 .with_unit("H")
-                .with_range(0.0, 1e6)
+                .with_min(0.0, false)
                 .with_order(10)
                 .with_category("Electrical"),
         );

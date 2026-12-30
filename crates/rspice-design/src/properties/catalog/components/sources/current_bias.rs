@@ -89,7 +89,7 @@ impl PropertyCatalog {
                 .with_type(PropertyType::Expression)
                 .with_default(PropertyValue::number(0.0))
                 .with_unit("F")
-                .with_range(0.0, 1e3)
+                .with_min(0.0, false)
                 .with_order(41)
                 .with_category("Parasitics"),
         );
@@ -196,7 +196,7 @@ impl PropertyCatalog {
                 .with_type(PropertyType::Expression)
                 .with_default(PropertyValue::number(0.0))
                 .with_unit("F")
-                .with_range(0.0, 1e3)
+                .with_min(0.0, false)
                 .with_order(41)
                 .with_category("Parasitics"),
         );

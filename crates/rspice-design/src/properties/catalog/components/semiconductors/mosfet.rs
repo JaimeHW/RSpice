@@ -213,7 +213,7 @@ impl PropertyCatalog {
                 .with_description(description)
                 .with_type(PropertyType::Expression)
                 .with_unit("m")
-                .with_range(1e-9, 1e-3)
+                .with_min(0.0, true)
                 .with_order(order)
                 .with_category("Geometry");
             // An SOI line always states its size, since the size its model

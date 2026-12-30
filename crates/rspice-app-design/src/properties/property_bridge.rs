@@ -58,7 +58,7 @@ pub fn validate_component_properties(
     let mut validator =
         rspice_schematic_editor::component_properties::ComponentPropertyDraft::default();
     validator.reset(component.kind, sheet, values);
-    validator.validate_all(sheet);
+    validator.validate_stored(sheet);
     let mut errors = validator.validation_errors.into_iter().collect::<Vec<_>>();
     errors.sort_by(|left, right| left.0.cmp(&right.0));
     errors

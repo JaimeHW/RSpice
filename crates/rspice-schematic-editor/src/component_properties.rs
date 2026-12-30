@@ -573,13 +573,13 @@ impl ComponentPropertyDraft {
         }
     }
 
-    /// What a load's contract refuses in the draft, by field: a resistance,
+    /// What a load's contract refuses in `values`, by field: a resistance,
     /// knee, slope or limit at or below zero. Each stands under its field.
-    fn load_refusals(&self) -> Vec<(String, String)> {
+    fn load_refusals(values: &HashMap<String, PropertyValue>) -> Vec<(String, String)> {
         use rspice_design::properties::{ContractStrength, load_findings};
         // An expression field holds its text bare; an empty one is unset.
         let text = |field: &str| {
-            self.values
+            values
                 .get(field)
                 .filter(|value| !is_blank(value))
                 .map(|value| match value {
@@ -588,7 +588,7 @@ impl ComponentPropertyDraft {
                 })
         };
         let number = |field: &str| {
-            self.values.get(field).and_then(|value| {
+            values.get(field).and_then(|value| {
                 value.as_number().or_else(|| {
                     text(field).and_then(|text| {
                         rspice_vocabulary::quantity::parse_engineering_value(&text).ok()
@@ -682,17 +682,32 @@ impl ComponentPropertyDraft {
         self.has_modifications() && self.validation_errors.is_empty()
     }
 
-    /// Validate all properties against the sheet definitions.
+    /// Validate what the draft changes against the sheet definitions. A
+    /// value the part already held blocks no edit of another.
     ///
     /// Returns true if all validations pass.
     pub fn validate_all(&mut self, sheet: &PropertySheet) -> bool {
+        self.validate_fields(sheet, false)
+    }
+
+    /// [`Self::validate_all`] of every field, those the draft leaves alone
+    /// among them.
+    pub fn validate_stored(&mut self, sheet: &PropertySheet) -> bool {
+        self.validate_fields(sheet, true)
+    }
+
+    fn validate_fields(&mut self, sheet: &PropertySheet, stored: bool) -> bool {
+        // A part that takes another function starts empty.
+        let every = stored || self.changes_kind();
         self.settle_hidden_fields(sheet, None);
         self.validation_errors.clear();
         self.conflicts.clear();
         self.global_error = None;
 
         for def in sheet.iter() {
-            if !form::row_is_shown(def, sheet, self.form_values(), None) {
+            if !(every || self.modified.contains(&def.name))
+                || !form::row_is_shown(def, sheet, self.form_values(), None)
+            {
                 continue;
             }
             let value = self.values.get(&def.name).unwrap_or(&def.default_value);
@@ -718,8 +733,15 @@ impl ComponentPropertyDraft {
             );
         }
         if self.component_type == Some(ComponentType::ElectronicLoad) {
-            for (field, message) in self.load_refusals() {
-                self.hold_conflict(field, message);
+            let held = if every {
+                Vec::new()
+            } else {
+                Self::load_refusals(&self.original_values)
+            };
+            for refusal in Self::load_refusals(&self.values) {
+                if self.modified.contains(&refusal.0) || !held.contains(&refusal) {
+                    self.hold_conflict(refusal.0, refusal.1);
+                }
             }
         }
         // An Apply refused over an advanced field opens the section, so the
@@ -1033,14 +1055,19 @@ mod tests {
         let kind = ComponentType::ElectronicLoad;
         let mut component = Component::new(1, kind, Point::origin());
         component.name = "LOAD1".to_owned();
-        component.params = "mode=CR cr=0".to_owned();
+        component.params = "mode=CR cr=5".to_owned();
         let sheet = registry.get(kind).expect("the load's sheet");
         let values = collect_properties_with_sheet(&component, Some(sheet));
         let mut draft = ComponentPropertyDraft::default();
         draft.reset(kind, sheet, values);
-        // The field's editor reports its text on every frame it draws.
+        // The field's editor reports its text on every frame it draws, and a
+        // value when that was typed.
         let frame = |draft: &mut ComponentPropertyDraft, text: &str| {
+            let typed = draft.numeric_text_draft("cr") != Some(text);
             draft.update_numeric_text_draft("cr", text.to_owned(), None);
+            if typed {
+                draft.set_value("cr", PropertyValue::Expression(text.to_owned()));
+            }
         };
 
         frame(&mut draft, "0");
@@ -1125,6 +1152,65 @@ mod tests {
             assert_eq!(sizes(&draft), ["l", "w"], "it went from under the typing");
             assert!(draft.prepare_commit(sheet));
             assert_eq!(draft.take_prepared_commit(), [FieldEdit::new("l", "")]);
+        }
+    }
+
+    /// A transistor is as wide and as long as it is: a power device is
+    /// metres wide, and only a size that is not above zero is refused. A
+    /// value the part already held, however wrong, blocks no other edit.
+    #[test]
+    fn a_wide_transistor_is_taken_and_an_untouched_value_blocks_nothing() {
+        let registry = PropertyCatalog::new();
+        let kind = ComponentType::Nmos;
+        let sheet = registry.get(kind).expect("the transistor's sheet");
+        let opened = |params: &str| {
+            let mut component = Component::new(1, kind, Point::origin());
+            component.params = params.to_owned();
+            let values = collect_properties_with_sheet(&component, Some(sheet));
+            let mut draft = ComponentPropertyDraft::default();
+            draft.reset(kind, sheet, values);
+            draft
+        };
+        for (field, text, taken) in [
+            ("w", "10m", true),
+            ("w", "1.4", true),
+            ("l", "0.5n", true),
+            ("w", "0", false),
+            ("l", "-1u", false),
+        ] {
+            let mut draft = opened("w=1u l=180n");
+            draft.set_value(field, PropertyValue::Expression(text.to_owned()));
+            assert_eq!(draft.prepare_commit(sheet), taken, "{field}={text}");
+        }
+        let mut draft = opened("w=0 l=180n");
+        draft.set_value("l", PropertyValue::Expression("1u".to_owned()));
+        assert!(draft.prepare_commit(sheet), "{:?}", draft.validation_errors);
+        assert!(!draft.validate_stored(sheet), "its own check still says it");
+        assert!(draft.validation_errors.contains_key("w"));
+    }
+
+    /// The passives take what the engine and the other simulators take: a
+    /// resistance below zero, and no ceiling on any of them.
+    #[test]
+    fn a_passive_takes_a_negative_resistance_and_has_no_ceiling() {
+        let registry = PropertyCatalog::new();
+        for (kind, field, text) in [
+            (ComponentType::Resistor, "r", "-50"),
+            (ComponentType::Resistor, "r", "1e16"),
+            (ComponentType::Capacitor, "c", "3k"),
+            (ComponentType::Inductor, "l", "2Meg"),
+            (ComponentType::VoltageSource, "cpar", "10m"),
+        ] {
+            let sheet = registry.get(kind).expect("the part's sheet");
+            let mut draft = ComponentPropertyDraft::default();
+            draft.reset(kind, sheet, HashMap::new());
+            draft.set_value(field, PropertyValue::Expression(text.to_owned()));
+            draft.validate_all(sheet);
+            assert!(
+                draft.validation_errors.is_empty(),
+                "{field}={text}: {:?}",
+                draft.validation_errors
+            );
         }
     }
 
