@@ -23,7 +23,7 @@ use crate::workbench::app_state::Model;
 
 use crate::ui::widgets::table::{
     Cell, Column, DataTable, Group, RowKey, Sort, SortKey, TableResponse, TableState, Tone,
-    fitted_standard_width, group_band_width, scroll_room,
+    fitted_standard_width,
 };
 
 /// The columns of `heads` some row of `rows` states, each with its longest
@@ -85,9 +85,6 @@ pub struct PartsList {
     sections: bool,
     /// Whether the design uses some row.
     used: bool,
-    /// The rows the table's widths are measured from: in each column of
-    /// words, every row whose words could stand widest.
-    widest: Vec<usize>,
 }
 
 impl PartsList {
@@ -129,7 +126,6 @@ impl PartsList {
         }
         let ratings = rating_columns(rating_heads(class), rows());
         Self {
-            widest: widest_rows(rows()),
             keys: rows().map(|part| RowKey::Text(part.key.clone())).collect(),
             makers: rows().any(|part| part.record.is_some()),
             sections: rows().any(|part| part.section.is_some()),
@@ -219,46 +215,6 @@ impl PartsList {
     /// The part on `row`.
     pub fn get(&self, row: usize) -> Option<&PartRow> {
         self.index.at(*self.places.get(row)?)
-    }
-
-    /// How wide the table stands with every column as wide as its values
-    /// and its head, and the band over each source's parts whole: what a
-    /// page that lays the table beside something else gives it first.
-    pub fn width_wanted(&self, ui: &Ui) -> f32 {
-        let rows = self
-            .widest
-            .iter()
-            .filter_map(|row| self.get(*row))
-            .collect::<Vec<_>>();
-        let columns = self
-            .shows(false)
-            .into_iter()
-            .map(|shows| {
-                let least = self.least(ui, shows);
-                if matches!(shows, Shows::Rating(_) | Shows::Used) {
-                    return least;
-                }
-                let cells = rows
-                    .iter()
-                    .map(|part| self.cell(part, shows, None))
-                    .collect::<Vec<_>>();
-                fitted_standard_width(ui, self.head(shows), &cells).max(least)
-            })
-            .sum::<f32>()
-            + scroll_room(ui);
-        let ends = self
-            .groups
-            .iter()
-            .skip(1)
-            .map(|next| next.first_row)
-            .chain([self.len()]);
-        self.groups
-            .iter()
-            .zip(ends)
-            .map(|(group, end)| {
-                group_band_width(ui, &group.label, Some(end.saturating_sub(group.first_row)))
-            })
-            .fold(columns, f32::max)
     }
 
     /// What the table's columns hold, in order: a column with nothing in any
@@ -417,63 +373,6 @@ enum Shows {
     /// The rating at this place among the list's.
     Rating(usize),
     Used,
-}
-
-/// The rows of `rows` whose words could stand widest in a column of words:
-/// for words set in code, whose letters stand equally wide, the longest of
-/// those the design runs and of those it does not; for words set in the
-/// reading face, each different one. A list of a foundry's kit runs to tens
-/// of thousands of parts, and their names are code.
-fn widest_rows<'p>(rows: impl Iterator<Item = &'p PartRow>) -> Vec<usize> {
-    use std::collections::BTreeMap;
-    let mut longest_code = BTreeMap::<(bool, u8), (usize, usize)>::new();
-    let mut words = BTreeMap::<(u8, String), usize>::new();
-    let mut keep_code = |column: u8, runs: bool, text: &str, row: usize| {
-        let chars = text.chars().count();
-        let held = longest_code.entry((runs, column)).or_insert((chars, row));
-        if chars > held.0 {
-            *held = (chars, row);
-        }
-    };
-    for (row, part) in rows.enumerate() {
-        if part.named_in_words() {
-            let named = format!("{}{}", part.name, if part.runs { "" } else { "\u{1f}" });
-            words.entry((0, named)).or_insert(row);
-        } else {
-            keep_code(0, part.runs, &part.name, row);
-        }
-        let kind = format!(
-            "{}{}{}",
-            part.kind,
-            if part.older.is_empty() { "" } else { "\u{1f}" },
-            if part.runs { "" } else { "\u{1e}" }
-        );
-        words.entry((1, kind)).or_insert(row);
-        let source = format!(
-            "{}{}",
-            part.source_name,
-            if part.in_folder.is_some() {
-                "\u{1f}"
-            } else {
-                ""
-            }
-        );
-        words.entry((2, source)).or_insert(row);
-        if let Some(section) = &part.section {
-            keep_code(3, part.runs, section, row);
-        }
-        if let Some(record) = part.record {
-            words.entry((4, record.maker.clone())).or_insert(row);
-        }
-    }
-    let mut rows = longest_code
-        .into_values()
-        .map(|(_, row)| row)
-        .chain(words.into_values())
-        .collect::<Vec<_>>();
-    rows.sort_unstable();
-    rows.dedup();
-    rows
 }
 
 /// The band over the parts of `part`'s file: its place in the order a run

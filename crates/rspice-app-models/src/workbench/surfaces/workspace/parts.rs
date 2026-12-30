@@ -7,9 +7,7 @@ use std::sync::Arc;
 use egui::{Rect, Ui, UiBuilder, pos2, vec2};
 
 use crate::ui::tokens::Tokens;
-use crate::ui::widgets::{
-    PAGE_BAR_GAP, PageBar, PageBarFilter, page_bar_kind, page_bar_width, select_width,
-};
+use crate::ui::widgets::{PageBar, PageBarFilter, page_bar_kind};
 use crate::workbench::design_system::{WorkbenchIcon, empty_state_with_actions};
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::layout::LayoutSpec;
@@ -29,7 +27,6 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Arc<Ca
     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
     let shown = shown(&mut cx.state.workspace, catalog);
     let stated = shown.stated.clone();
-    let wanted = shown.wanted;
     let shown = shown.list;
     hold_first(&mut cx.state.workspace, catalog, &shown);
     // The right of the page holds the part in hand, the file the navigator
@@ -62,14 +59,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Arc<Ca
     // small window the parts are too narrow for their bar, and it stands
     // across the page.
     let mut page = ui.available_rect_before_wrap();
-    let needs = wanted.unwrap_or_else(|| {
-        let needs = needs(ui, &cx.state.workspace, catalog, &shown, &stated);
-        if let Some(held) = cx.state.workspace.shown.as_mut() {
-            held.wanted = Some(needs);
-        }
-        needs
-    });
-    let split = (page.right() - LayoutSpec::part_in_hand_width(page.width(), needs)).round();
+    let split = (page.right() - LayoutSpec::part_in_hand_width(page.width())).round();
     let across = split - page.left() < LayoutSpec::PARTS_NARROW;
     if across {
         bar(ui, cx, catalog, shown.len(), &stated);
@@ -100,50 +90,6 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Arc<Ca
     detail_ui.set_clip_rect(right.intersect(ui.clip_rect()));
     detail::show(&mut detail_ui, cx, catalog);
     ui.allocate_rect(page, egui::Sense::hover());
-}
-
-/// How wide the parts stand with nothing in them cut: their bar with every
-/// control at its own width, or their table with every column as wide as
-/// its values and the band over each source's parts whole, whichever is
-/// wider. Measured over every part the scope and the type list, those the
-/// filter or a range hides too, so the divider holds still while the
-/// reader narrows the list: again only when the parts, their type or the
-/// scope change.
-fn needs(
-    ui: &Ui,
-    workspace: &ModelsWorkspace,
-    catalog: &Arc<Catalog>,
-    shown: &Arc<PartsList>,
-    stated: &[Rating],
-) -> f32 {
-    let unranged = RatingRanges::default();
-    let whole = if workspace.filter.is_empty() && workspace.ratings == unranged {
-        Arc::clone(shown)
-    } else {
-        Arc::new(PartsList::new(
-            catalog,
-            &workspace.scope,
-            &PartQuery::new(""),
-            workspace.class,
-            unranged.kept(),
-        ))
-    };
-    let kinds = select_width(ui, &kinds());
-    let ratings = ratings::ratings_filter_width(ui, stated);
-    let controls = if ratings > 0.0 {
-        kinds + PAGE_BAR_GAP + ratings
-    } else {
-        kinds
-    };
-    let title = title(&workspace.scope, catalog);
-    let bar = page_bar_width(
-        ui,
-        Some(&title),
-        Some(&counted(whole.len())),
-        true,
-        controls,
-    );
-    bar.max(whole.width_wanted(ui))
 }
 
 /// What the bar calls the parts the scope lists.
@@ -208,9 +154,6 @@ pub(super) struct Shown {
     ranges: RatingRanges,
     list: Arc<PartsList>,
     stated: Arc<Vec<Rating>>,
-    /// How wide every part the scope and the type list stands whole, once
-    /// measured.
-    wanted: Option<f32>,
 }
 
 /// The parts the scope, the type, the filter and the rating ranges leave,
@@ -230,12 +173,8 @@ fn shown(workspace: &mut ModelsWorkspace, catalog: &Arc<Catalog>) -> Shown {
     let held =
         last.filter(|shown| shown.scope == workspace.scope && shown.class == workspace.class);
     let held = held.and_then(|mut shown| {
-        let used = shown.list.shows_used();
         let follows = shown.list.is_of(catalog)
             || Arc::get_mut(&mut shown.list).is_some_and(|list| list.follow(catalog, &shown.scope));
-        if shown.list.shows_used() != used {
-            shown.wanted = None;
-        }
         follows.then_some(shown)
     });
     if let Some(shown) = &held
@@ -262,14 +201,11 @@ fn shown(workspace: &mut ModelsWorkspace, catalog: &Arc<Catalog>) -> Shown {
     {
         workspace.selected = list.get(0).map(|part| part.key.clone());
     }
-    // What the scope and the type state, and how wide their parts stand,
-    // hold while the filter and the ranges change.
-    let (stated, wanted) = match held {
-        Some(held) => (held.stated, held.wanted),
-        None => (
-            Arc::new(ratings::stated(catalog, &workspace.scope, class)),
-            None,
-        ),
+    // What the scope and the type state holds while the filter and the
+    // ranges change.
+    let stated = match held {
+        Some(held) => held.stated,
+        None => Arc::new(ratings::stated(catalog, &workspace.scope, class)),
     };
     let shown = Shown {
         scope: workspace.scope.clone(),
@@ -278,7 +214,6 @@ fn shown(workspace: &mut ModelsWorkspace, catalog: &Arc<Catalog>) -> Shown {
         ranges: workspace.ratings.clone(),
         list,
         stated,
-        wanted,
     };
     workspace.shown = Some(shown.clone());
     shown

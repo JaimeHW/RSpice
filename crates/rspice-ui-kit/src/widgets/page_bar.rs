@@ -576,50 +576,6 @@ impl<'a> PageBarFilter<'a> {
     }
 }
 
-/// How wide a page bar stands with its `title`, its `count`, its filter
-/// where it has one at the width it takes when the bar has room for it, and
-/// `controls` wide of controls after them, each whole: a page that sizes a
-/// pane to what it holds measures the pane's bar with it.
-#[must_use]
-pub fn page_bar_width(
-    ui: &Ui,
-    title: Option<&str>,
-    count: Option<&str>,
-    filter: bool,
-    controls: f32,
-) -> f32 {
-    let words = |text: &str, font| {
-        ui.painter()
-            .layout_no_wrap(text.to_owned(), font, egui::Color32::PLACEHOLDER)
-            .size()
-            .x
-    };
-    let mut lead = Vec::new();
-    if let Some(title) = title {
-        lead.push(words(
-            title,
-            theme::sans(tokens::FS_1, FontWeight::SemiBold),
-        ));
-    }
-    if let Some(count) = count {
-        lead.push(words(count, theme::sans(tokens::FS_0, FontWeight::Regular)));
-    }
-    let lead = lead.iter().map(|width| width + PAGE_BAR_GAP).sum::<f32>();
-    // The filter takes its width only from a room it takes no more than its
-    // share of.
-    let rest = if filter {
-        let after = if controls > 0.0 {
-            PAGE_BAR_GAP + controls
-        } else {
-            0.0
-        };
-        (FILTER_WIDTH + after).max(FILTER_WIDTH / FILTER_SHARE)
-    } else {
-        controls
-    };
-    2.0 * PANEL_INSET + lead + rest
-}
-
 /// Give the filter a page bar draws under `id_salt` the keyboard, with what it
 /// holds selected, so the next word typed starts a new filter.
 pub fn focus_page_bar_filter(ctx: &egui::Context, id_salt: impl Hash + std::fmt::Debug) {
