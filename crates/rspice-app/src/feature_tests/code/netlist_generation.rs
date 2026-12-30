@@ -906,6 +906,50 @@ fn a_build_an_edit_overtakes_is_not_shown() {
     );
 }
 
+/// A file a directive note includes by its bare name lies beside the saved
+/// project. The netlist names it by the full path, as a person writes one,
+/// and the outline holds the file as read, not as one nobody found.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn an_include_beside_the_project_is_held_as_read() {
+    let folder = super::netlist_workflow::Folder::new();
+    let file = folder.write("params.inc", ".param gain=10\n");
+    let mut app = opamp_app();
+    set_note(&mut app, 9_406, ".include params.inc");
+    assert!(
+        app.state
+            .save_project_to_path(&file.with_file_name("amp.rspiceproj")),
+        "{:?}",
+        app.state.prompt_text()
+    );
+    let page = built_page(&mut app);
+    let line = page
+        .lines()
+        .find(|line| line.starts_with(".include"))
+        .unwrap_or_else(|| panic!("the netlist reads the file: {page}"));
+    assert!(
+        line.ends_with("params.inc\"") && !line.contains(r"\\?\"),
+        "{line}"
+    );
+    let document = app
+        .state
+        .model
+        .netlist_artifacts
+        .generated_document
+        .as_ref()
+        .expect("the deck is built");
+    let read = document
+        .dependencies()
+        .iter()
+        .find(|dependency| line.contains(dependency.requested_locator()))
+        .unwrap_or_else(|| panic!("the outline holds the file: {:?}", document.dependencies()));
+    assert_eq!(
+        read.source_bytes(),
+        Some(".param gain=10\n".as_bytes()),
+        "{read:?}"
+    );
+}
+
 /// A file the netlist reads that another program changed is read again when
 /// the window takes the focus back, and a missing one that came to be ends
 /// the refusal, with nothing changed in the project. Tried again in vain, a

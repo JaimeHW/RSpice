@@ -20,10 +20,13 @@ impl<'a> NetlistGenerator<'a> {
     }
 
     /// A library path quoted as `.include`, `.lib` and `.VERILOGA` read it
-    /// back: as written, so a Windows path keeps its separators. A path that
-    /// no quote can hold is written in double quotes for the parser to refuse.
+    /// back: as a person writes it, so a Windows path keeps its separators and
+    /// goes without the prefix of a resolved one. A path that no quote can hold
+    /// is written in double quotes for the parser to refuse.
     pub(super) fn quote_path_for_netlist(path: &str) -> String {
-        rspice_core::netlist::lexer::quote_deck_path(path).unwrap_or_else(|| format!("\"{path}\""))
+        let written = rspice_design::deck::written_path(std::path::Path::new(path));
+        let path = written.to_string_lossy();
+        rspice_core::netlist::lexer::quote_deck_path(&path).unwrap_or_else(|| format!("\"{path}\""))
     }
 
     /// The reference a component's card carries, and the stem of every name

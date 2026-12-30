@@ -16,6 +16,7 @@ pub(crate) use project_provenance::prepared_project_model_sources_of;
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use rspice_core::display_source_path;
 #[cfg(not(target_arch = "wasm32"))]
 use rspice_model_library::is_foreign_platform_absolute_path;
 use rspice_model_library::shipped::{KeptDevice, RSPICE_LIBRARY};
@@ -126,7 +127,7 @@ impl SealedModelExecutionSources {
         if !is_portable_absolute_path(root_path) {
             return Err(format!(
                 "The netlist's own path is not a full path: {}",
-                root_path.display()
+                display_source_path(root_path)
             ));
         }
 
@@ -139,7 +140,7 @@ impl SealedModelExecutionSources {
         if matching_roots.len() > 1 {
             return Err(format!(
                 "Two of this run's model files are both read from '{}'",
-                root_path.display()
+                display_source_path(root_path)
             ));
         }
 
@@ -149,7 +150,7 @@ impl SealedModelExecutionSources {
             if accepted_source != root_source {
                 return Err(format!(
                     "The netlist '{}' is also one of this run's model files, with different text",
-                    root_path.display()
+                    display_source_path(root_path)
                 ));
             }
             if accepted_path != root_path {
@@ -179,7 +180,7 @@ impl SealedModelExecutionSources {
             .map_err(|error| {
                 format!(
                     "'{}' includes a file by a path that cannot be read: {error}",
-                    root_path.display()
+                    display_source_path(root_path)
                 )
             })?;
             if !root_edge_keys.insert(requested_path.clone()) {
@@ -204,14 +205,14 @@ impl SealedModelExecutionSources {
                     return Err(format!(
                         "The file '{}' that '{}' reads is not among this run's model files",
                         requested_path,
-                        root_path.display()
+                        display_source_path(root_path)
                     ));
                 }
                 _ => {
                     return Err(format!(
                         "The file '{}' that '{}' reads matches more than one of this run's model files",
                         requested_path,
-                        root_path.display()
+                        display_source_path(root_path)
                     ));
                 }
             };
@@ -256,7 +257,7 @@ impl SealedModelExecutionSources {
             .map_err(|error| {
                 format!(
                     "The files '{}' reads cannot be put together: {error}",
-                    root_path.display()
+                    display_source_path(root_path)
                 )
             })?;
         Ok((expanded, processor.resolved_dependencies().to_vec()))
@@ -290,7 +291,7 @@ impl SealedModelExecutionSources {
             .map_err(|error| {
                 format!(
                     "The files '{}' reads cannot be put together: {error}",
-                    root_path.display()
+                    display_source_path(root_path)
                 )
             })?;
         Ok((expanded, lines, processor.resolved_dependencies().to_vec()))
@@ -448,7 +449,7 @@ impl SealedModelExecutionSources {
                                 format!(
                                     "Model file '{}' cannot be read from '{}': {error}",
                                     library.name,
-                                    library.root_path.display()
+                                    display_source_path(&library.root_path)
                                 )
                             })?;
                         veriloga.extend(root_veriloga);
@@ -548,7 +549,7 @@ impl SealedModelExecutionSources {
                         section,
                         library.name,
                         corner.name,
-                        path.display()
+                        display_source_path(&path)
                     )
                 })?;
             veriloga.extend(section_veriloga);
@@ -696,7 +697,7 @@ where
             return Err(format!(
                 "The files kept for model file '{}' do not include the file itself, '{}'; add the file again",
                 library.name,
-                root_path.display()
+                display_source_path(root_path)
             ));
         }
 
@@ -712,14 +713,14 @@ where
                 return Err(format!(
                     "Model file '{}' reads '{}', a path of another operating system; locate the file on this computer before running",
                     library.name,
-                    source.path.display()
+                    display_source_path(&source.path)
                 ));
             }
             if !is_portable_absolute_path(&source.path) {
                 return Err(format!(
                     "Model file '{}' reads '{}', which is not a full path; add the file again",
                     library.name,
-                    source.path.display()
+                    display_source_path(&source.path)
                 ));
             }
             match expected_sources.entry(source.path.clone()) {
@@ -732,13 +733,13 @@ where
                     if retained && entry.get().0.is_some_and(|digest| digest != source.digest) {
                         return Err(format!(
                             "Two model files of the project keep different copies of '{}'; add them again",
-                            source.path.display()
+                            display_source_path(&source.path)
                         ));
                     }
                     if entry.get().2 != retained {
                         return Err(format!(
                             "'{}' is read by one model file that is copied into the project and by another that is linked; keep both the same way",
-                            source.path.display()
+                            display_source_path(&source.path)
                         ));
                     }
                     entry.get_mut().1.push(library.name.clone());
@@ -754,7 +755,7 @@ where
             return Err(format!(
                 "Model file '{}' was read with '{}', but does not say which of its files includes it; add the file again",
                 library.name,
-                unresolved.path.display()
+                display_source_path(&unresolved.path)
             ));
         }
         if !library.source_edges.is_empty()
@@ -764,8 +765,8 @@ where
             return Err(format!(
                 "Model file '{}' was read with '{}', which neither '{}' nor any file it reads includes; add the file again",
                 library.name,
-                unreachable.display(),
-                root_path.display()
+                display_source_path(unreachable),
+                display_source_path(root_path)
             ));
         }
         for edge in &library.source_edges {
@@ -773,8 +774,8 @@ where
                 return Err(format!(
                     "Model file '{}' says that '{}' includes '{}', and one of the two was not kept; add the file again",
                     library.name,
-                    edge.owner.display(),
-                    edge.target.display()
+                    display_source_path(&edge.owner),
+                    display_source_path(&edge.target)
                 ));
             }
             let requested_path = rspice_core::netlist::normalize_source_path_literal(
@@ -792,7 +793,7 @@ where
                     return Err(format!(
                         "Two model files read different files for '{}' in '{}'; add them again",
                         key.1,
-                        key.0.display()
+                        display_source_path(&key.0)
                     ));
                 }
             } else {
@@ -811,14 +812,14 @@ where
                     return Err(format!(
                         "The text kept for model file '{}' is not listed in the same order as its files, at '{}'; add the file again",
                         library.name,
-                        pin.path.display()
+                        display_source_path(&pin.path)
                     ));
                 }
                 if content.bytes.digest() != pin.digest {
                     return Err(format!(
                         "The text model file '{}' keeps of '{}' is damaged; add the file again",
                         library.name,
-                        pin.path.display()
+                        display_source_path(&pin.path)
                     ));
                 }
                 match retained_sources.entry(content.path.clone()) {
@@ -830,7 +831,7 @@ where
                     {
                         return Err(format!(
                             "Two model files of the project keep different copies of '{}'; add them again",
-                            content.path.display()
+                            display_source_path(&content.path)
                         ));
                     }
                     std::collections::btree_map::Entry::Occupied(_) => {}
@@ -889,7 +890,7 @@ where
                     "Model file '{}' has a corner '{}' that reads '{}', which is not one of its files",
                     library.name,
                     corner.name,
-                    source_path.display()
+                    display_source_path(source_path)
                 ));
             }
         }
@@ -910,8 +911,8 @@ where
         if !expected_sources.contains_key(owner) || !expected_sources.contains_key(target) {
             return Err(format!(
                 "'{}' includes '{}' as '{}', and one of the two files was not kept; add the model file again",
-                owner.display(),
-                target.display(),
+                display_source_path(owner),
+                display_source_path(target),
                 requested_path
             ));
         }
@@ -924,7 +925,7 @@ where
             retained_sources.remove(&path).ok_or_else(|| {
                 format!(
                     "The project keeps no text for '{}' (used by {}); add the file again",
-                    path.display(),
+                    display_source_path(&path),
                     owners.join(", ")
                 )
             })?
@@ -932,7 +933,7 @@ where
             SourceBytes::from(read_external(&path).map_err(|error| {
                 format!(
                     "The model file '{}' (used by {}) cannot be read: {error}",
-                    path.display(),
+                    display_source_path(&path),
                     owners.join(", ")
                 )
             })?)
@@ -947,14 +948,14 @@ where
             } else {
                 return Err(format!(
                     "The project's copy of '{}' is damaged; add the file again",
-                    path.display()
+                    display_source_path(&path)
                 ));
             }
         }
         let content = bytes.read().map_err(|error| {
             format!(
                 "The model file '{}' is not text RSpice can read: {error}",
-                path.display(),
+                display_source_path(&path),
             )
         })?;
         authenticated_sources.push((path, content.to_owned()));
@@ -1071,7 +1072,7 @@ impl SealedModelExecutionSources {
             let Some(owner) = include.origin.path.as_deref() else {
                 return Err(format!(
                     "No model file says where it reads the Verilog-A file '{}'",
-                    include.file_path.display()
+                    display_source_path(&include.file_path)
                 ));
             };
             let requested = rspice_core::netlist::normalize_source_path_literal(
@@ -1080,7 +1081,7 @@ impl SealedModelExecutionSources {
             .map_err(|error| {
                 format!(
                     "'{}' names a Verilog-A file that cannot be read: {error}",
-                    owner.display()
+                    display_source_path(owner)
                 )
             })?;
             let matches = self
@@ -1096,7 +1097,7 @@ impl SealedModelExecutionSources {
                 return Err(format!(
                     "The Verilog-A file '{}' that '{}' reads was found in {} places instead of one; add the model file again",
                     requested,
-                    owner.display(),
+                    display_source_path(owner),
                     matches.len()
                 ));
             };
@@ -1131,7 +1132,7 @@ impl SealedModelExecutionSources {
             {
                 return Err(format!(
                     "The Verilog-A file '{}' is included under two different model names",
-                    pair[1].path.display()
+                    display_source_path(&pair[1].path)
                 ));
             }
         }
@@ -1149,8 +1150,8 @@ impl SealedModelExecutionSources {
             {
                 return Err(format!(
                     "The model name '{alias}' stands for both '{}' and '{}' in the sections this run reads",
-                    bound.path.display(),
-                    root.path.display()
+                    display_source_path(&bound.path),
+                    display_source_path(&root.path)
                 ));
             }
         }

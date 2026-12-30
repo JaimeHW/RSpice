@@ -62,8 +62,12 @@ impl DeckDataFile {
     pub fn bytes(&self) -> Result<Vec<u8>, String> {
         match (&self.kept, &self.read_from) {
             (Some(kept), _) => Ok(kept.to_vec()),
-            (None, Some(file)) => std::fs::read(file)
-                .map_err(|error| format!("{} cannot be read: {error}", file.display())),
+            (None, Some(file)) => std::fs::read(file).map_err(|error| {
+                format!(
+                    "{} cannot be read: {error}",
+                    rspice_core::display_source_path(file)
+                )
+            }),
             (None, None) => Ok(Vec::new()),
         }
     }

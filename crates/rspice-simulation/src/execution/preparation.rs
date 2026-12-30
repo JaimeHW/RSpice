@@ -814,7 +814,7 @@ where
     advisories.extend(sealed_models.changed_model_files().iter().map(|path| {
         format!(
             "Model file {} changed since it was added; the run reads it as it is now.",
-            path.display()
+            rspice_core::display_source_path(path)
         )
     }));
     advisories.extend(

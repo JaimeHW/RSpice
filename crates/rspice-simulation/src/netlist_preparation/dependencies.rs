@@ -150,6 +150,7 @@ pub fn name_resolved_includes(
         } else {
             dependency.resolved_path()
         };
+        let path = rspice_design::deck::written_path(path);
         let path = path.to_string_lossy();
         let quoted = rspice_core::netlist::lexer::quote_deck_path(&path)
             .unwrap_or_else(|| format!("\"{path}\""));
@@ -198,7 +199,7 @@ pub fn verify_host_dependencies(
             if candidate.path().exists() != candidate.exists() {
                 return Err(format!(
                     "'{}' {} since '{}' was resolved",
-                    candidate.path().display(),
+                    rspice_core::display_source_path(candidate.path()),
                     if candidate.exists() {
                         "was removed"
                     } else {
@@ -214,7 +215,10 @@ pub fn verify_host_dependencies(
             .and_then(|bytes| rspice_core::netlist::decode_source_bytes(&bytes).ok())
             .is_some_and(|source| source == dependency.source());
         if !unchanged {
-            return Err(format!("'{}' changed since it was read", path.display()));
+            return Err(format!(
+                "'{}' changed since it was read",
+                rspice_core::display_source_path(path)
+            ));
         }
     }
     Ok(())
@@ -525,14 +529,19 @@ mod tests {
     use super::*;
 
     /// A deck whose library the run found beside its schematic and through a
-    /// library folder names both by absolute path, reads the same models
-    /// from another folder with no search chain, and leaves the include the
-    /// library itself writes as written.
+    /// library folder names both by absolute path, as a person writes one,
+    /// reads the same models from another folder with no search chain, and
+    /// leaves the include the library itself writes as written.
     #[test]
     fn a_deck_names_the_files_its_includes_resolved_to() {
         let root =
             std::env::temp_dir().join(format!("rspice_named_includes_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        // A run reads the design from its resolved path, which on Windows
+        // starts with `\\?\`.
+        let resolved = root.canonicalize().unwrap();
+        let root = rspice_design::deck::plain_path(&resolved);
         let (project, library, elsewhere) = (
             root.join("project"),
             root.join("lib"),
@@ -555,7 +564,7 @@ mod tests {
         );
         let (expanded, dependencies) = expand_generated_dependencies_with_sealed_sources(
             deck,
-            Some(&project.join("top.rsch")),
+            Some(&resolved.join("project").join("top.rsch")),
             &search,
             None,
         )

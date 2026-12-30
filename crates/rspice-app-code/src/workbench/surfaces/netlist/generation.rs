@@ -1285,8 +1285,7 @@ pub(super) fn generated_project_source_dependencies(
             locator == bound.source_key
                 || includes.iter().any(|include| {
                     include.requested_path() == bound.source_key
-                        && (include.resolved_path().to_string_lossy() == locator
-                            || include.resolution().resolved().to_string_lossy() == locator)
+                        && names_read_file(locator, include)
                 })
         };
         let bundle = &bound.bundle;
@@ -1418,6 +1417,17 @@ pub(super) fn generated_project_source_dependencies(
     Ok(dependencies)
 }
 
+/// Whether `locator` is the path the run found `include` at, as a netlist
+/// whose includes were named by those paths writes it.
+fn names_read_file(
+    locator: &str,
+    include: &rspice_core::netlist::ResolvedIncludeDependency,
+) -> bool {
+    [include.resolution().resolved(), include.resolved_path()]
+        .into_iter()
+        .any(|path| rspice_design::deck::written_path(path).to_string_lossy() == locator)
+}
+
 /// Each include directive of the deck's own lines, by the file it names
 /// (`directives`, in the deck's order), that `known` does not already cover,
 /// resolved to the file the run read for it (`includes`): the
@@ -1444,13 +1454,9 @@ fn read_includes(
         {
             continue;
         }
-        // The directive names the file as it was requested, or by the path
-        // the run found it at once its includes were named by those paths.
         let Some(include) = includes.iter().find(|include| {
             !nested.contains(include.owner_path())
-                && (include.requested_path() == locator
-                    || include.resolution().resolved().to_string_lossy() == locator
-                    || include.resolved_path().to_string_lossy() == locator)
+                && (include.requested_path() == locator || names_read_file(locator, include))
         }) else {
             continue;
         };

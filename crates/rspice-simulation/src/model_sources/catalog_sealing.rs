@@ -63,6 +63,6 @@ fn read_external_model_source(path: &Path) -> Result<Vec<u8>, String> {
 fn read_external_model_source(path: &Path) -> Result<Vec<u8>, String> {
     Err(format!(
         "a browser cannot read '{}' from your computer; add the model file to the project",
-        path.display()
+        rspice_core::display_source_path(path)
     ))
 }

@@ -541,11 +541,88 @@ pub fn plain_path(path: &Path) -> PathBuf {
     }
 }
 
+/// `path` as a person writes it, for a netlist, an export or a field: without
+/// the verbatim prefix (`\\?\C:\...`, `\\?\UNC\server\share`) Windows puts on
+/// a resolved path, which no other simulator reads. A path that has a name
+/// Windows changes when it is written plainly keeps the prefix, the only
+/// spelling that reaches the file.
+#[must_use]
+pub fn written_path(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        use std::path::Prefix;
+        let mut components = path.components();
+        let named_plainly = match components.next() {
+            Some(Component::Prefix(prefix)) => match prefix.kind() {
+                Prefix::VerbatimDisk(_) => true,
+                Prefix::VerbatimUNC(server, share) => [server, share]
+                    .into_iter()
+                    .all(|name| name.to_str().is_some_and(is_plain_name)),
+                _ => false,
+            },
+            _ => false,
+        } && components.all(|component| match component {
+            Component::RootDir => true,
+            Component::Normal(name) => name.to_str().is_some_and(is_plain_name),
+            _ => false,
+        });
+        if named_plainly {
+            return plain_path(path);
+        }
+    }
+    path.to_path_buf()
+}
+
+/// Whether Windows reads `name` as written without the verbatim prefix: no
+/// control character or `<>:"/\|?*`, no trailing dot or space (stripped
+/// there), and no device name such as `CON` or `com1.txt`.
+#[cfg(windows)]
+fn is_plain_name(name: &str) -> bool {
+    const DEVICES: [&str; 24] = [
+        "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "COM1", "COM2", "COM3", "COM4", "COM5",
+        "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7",
+        "LPT8", "LPT9",
+    ];
+    let stem = name.split('.').next().unwrap_or(name).trim_end();
+    !name.is_empty()
+        && name.encode_utf16().count() <= 255
+        && !name
+            .chars()
+            .any(|c| u32::from(c) < 32 || r#"<>:"/\|?*"#.contains(c))
+        && !name.ends_with(['.', ' '])
+        && !DEVICES
+            .iter()
+            .any(|device| stem.eq_ignore_ascii_case(device))
+}
+
 pub use rspice_core_netlist::netlist::{TextEncoding, UnencodableCharacter};
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A resolved path is written without the prefix Windows gives it, unless
+    /// the plain spelling would name another file.
+    #[test]
+    #[cfg(windows)]
+    fn a_resolved_path_is_written_as_a_person_writes_it() {
+        for (resolved, written) in [
+            (r"\\?\C:\projects\amp\load.inc", r"C:\projects\amp\load.inc"),
+            (r"\\?\UNC\server\share\load.inc", r"\\server\share\load.inc"),
+            (r"C:\projects\load.inc", r"C:\projects\load.inc"),
+            ("models/load.inc", "models/load.inc"),
+            (
+                r"\\?\C:\projects\con\load.inc",
+                r"\\?\C:\projects\con\load.inc",
+            ),
+            (
+                r"\\?\C:\projects\amp.\load.inc",
+                r"\\?\C:\projects\amp.\load.inc",
+            ),
+        ] {
+            assert_eq!(written_path(Path::new(resolved)), Path::new(written));
+        }
+    }
 
     #[test]
     fn a_deck_under_the_project_folder_is_stored_relative_with_forward_slashes() {
