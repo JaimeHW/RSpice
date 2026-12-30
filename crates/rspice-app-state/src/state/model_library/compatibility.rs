@@ -138,8 +138,9 @@ pub fn one_model_can_fit(kinds: &[ComponentType]) -> bool {
 ///
 /// The plain form wins because [`ComponentType::ALL`] lists it first — `NpnBjt`
 /// ahead of its four- and five-terminal variants, `VSwitch` ahead of the
-/// generic switch — which is the right default for a card that says nothing
-/// about how many terminals its symbol should have.
+/// expression switch, as an `SW` card means in SPICE — which is the right
+/// default for a card that says nothing about how many terminals its symbol
+/// should have.
 pub(crate) fn placement_component_for_model(model: &DeviceModel) -> Option<ComponentType> {
     let family = model_device_family(model)?;
     ComponentType::ALL
@@ -194,7 +195,11 @@ fn component_accepts_family(component: ComponentType, family: ModelDeviceFamily)
         Component::Pmesfet => family == Family::Pmesfet,
         Component::SaturableInductor => family == Family::MagneticCore,
         Component::Memristor => family == Family::Memristor,
-        Component::VSwitch => family == Family::VoltageSwitch,
+        // SPICE's own type name for the voltage-controlled switch is SW, which
+        // Xyce also gives a switch that an expression controls.
+        Component::VSwitch => {
+            matches!(family, Family::VoltageSwitch | Family::GenericSwitch)
+        }
         Component::ISwitch => family == Family::CurrentSwitch,
         Component::GenericSwitch => matches!(
             family,

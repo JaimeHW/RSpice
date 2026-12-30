@@ -2262,6 +2262,48 @@ mod tests {
         );
     }
 
+    /// A switch and an inductor given a model from the library name its card
+    /// on their lines, with no card of their own beside it, and run on it.
+    #[test]
+    fn a_placed_switch_and_core_run_on_the_card_they_were_given() {
+        let placed = |id: u64, kind: ComponentType, name: &str, model: &str| {
+            let mut part = Component::new(id, kind, Point::new(200 * id as i32, 0))
+                .with_name_value(name, kind.default_value());
+            rspice_design::properties::component::place_model(&mut part, model);
+            part
+        };
+        let netlist = netlist_for(vec![
+            placed(1, ComponentType::VSwitch, "S1", "relay"),
+            placed(2, ComponentType::SaturableInductor, "L1", "ferrite"),
+        ]);
+        let tail = |name: &str, nodes: usize| {
+            let line = netlist.lines().find(|line| line.starts_with(name));
+            let words = line.expect("the part's line").split_whitespace();
+            words.skip(1 + nodes).collect::<Vec<_>>().join(" ")
+        };
+        let (switch, core) = (tail("S1 ", 4), tail("L1 ", 2));
+        assert_eq!((switch.as_str(), core.as_str()), ("relay", "1m ferrite"));
+        assert!(
+            !netlist.to_ascii_uppercase().contains(".MODEL"),
+            "{netlist}"
+        );
+
+        // 5 V on the control closes the card's 1 ohm switch: half of 1 V.
+        let deck = rspice_core::Netlist::parse(&format!(
+            "Placed\nVC c 0 5\nV1 in 0 1\nR1 in out 1\nS1 out 0 c 0 {switch}\n\
+             V2 p 0 1\nR2 p q 1k\nL1 q 0 {core}\n\
+             .model relay SW (RON=1 ROFF=1meg VT=2.5)\n\
+             .model ferrite CORE (MS=4e5 A=26 K=18 C=0.1 AREA=1e-4 PATH=0.1)\n.op\n.end\n"
+        ))
+        .expect("the deck reads");
+        let solved = rspice_core::Engine::default()
+            .resolved_for_netlist(&deck)
+            .run_dc_op(&deck)
+            .expect("the deck runs");
+        let out = solved.try_voltage_named("out").expect("the switch's node");
+        assert!((out - 0.5).abs() < 1e-6, "{out}");
+    }
+
     /// A voltage-controlled switch's initial state follows its model on the
     /// S line, where the engine reads it; auto writes nothing.
     #[test]

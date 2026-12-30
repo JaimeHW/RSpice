@@ -1,6 +1,6 @@
 //! Place puts down every kind of part a model file holds: a diode, a
-//! bipolar transistor, a JFET, a MOSFET, a power MOSFET of either channel
-//! and a subcircuit. A binned family is placed by its name, in
+//! bipolar transistor, a JFET, a MOSFET, a power MOSFET of either channel,
+//! a switch, a magnetic core and a subcircuit. A binned family is placed by its name, in
 //! `binned_family`.
 
 #![cfg(not(target_arch = "wasm32"))]
@@ -17,6 +17,8 @@ const KINDS: &str = "\
 .model nch NMOS (LEVEL=1 VTO=0.7 KP=110u)
 .model irf540 VDMOS (RG=3 VTO=4 RD=12m KP=20)
 .model xfp9540 VDMOS (PCHAN RG=3 VTO=-3.5 RD=0.12 KP=6)
+.model relay SW (RON=1 ROFF=1meg VT=2.5)
+.model ferrite CORE (MS=4e5 A=26 K=18 C=0.1 AREA=1e-4 PATH=0.1)
 .subckt amp in out vcc vee
 r1 in out 10k
 .ends amp
@@ -46,6 +48,8 @@ fn place_puts_down_every_kind_of_part() {
         ("nch", ComponentType::Nmos),
         ("irf540", ComponentType::NVdmos),
         ("xfp9540", ComponentType::PVdmos),
+        ("relay", ComponentType::VSwitch),
+        ("ferrite", ComponentType::SaturableInductor),
     ] {
         studio.app.state.workbench.activate(Workspace::Models);
         studio.click(|label| label.starts_with(&format!("Name: {part},")));
