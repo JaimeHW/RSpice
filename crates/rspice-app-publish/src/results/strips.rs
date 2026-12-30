@@ -8,6 +8,7 @@ use rspice_publication::format::{
     Content, Data, Events, Lane, Mark, Network, NetworkParameter, Run, Strip, Strips, Trace,
     TraceStyle as Style,
 };
+use rspice_results::analysis_type::AnalysisType;
 use rspice_results::plot_axis::XScale;
 use rspice_results::result_presentation::ResultViewer;
 use rspice_results::sampling::{SampleInterpolation, sample_at_with};
@@ -168,6 +169,13 @@ impl Writing<'_, '_> {
             TraceKind::PhaseDeg => "Phase",
             TraceKind::MagnitudeDb if is_voltage(first) && traces.all(is_voltage) => "Gain",
             TraceKind::MagnitudeDb => "Magnitude",
+            _ if self.model.analysis_type == AnalysisType::Stb
+                && self.model.trace_unit(first) == "dB" =>
+            {
+                "Loop gain"
+            }
+            // A time against a frequency is a delay.
+            _ if self.model.x_unit == "Hz" && self.model.trace_unit(first) == "s" => "Group delay",
             _ => "",
         }
     }

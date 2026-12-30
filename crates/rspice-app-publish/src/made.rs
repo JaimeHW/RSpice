@@ -48,13 +48,13 @@ pub(crate) fn words(
                 }
             }
         }
+        // What a family measured is a value for each of its runs.
+        None if is_of_a_family(analysis) => {}
         None => words.covered(analysis),
     }
     words.details.extend(impedance(analysis));
-    let steps = steps(run, result);
-    let has_steps = steps.is_some();
-    words.details.extend(steps);
-    if let Some(celsius) = temperature(run, analysis).filter(|_| !has_steps) {
+    words.details.extend(steps(run, result));
+    if let Some(celsius) = temperature(run, result) {
         let said = fmt_si_significant(celsius, "\u{b0}C", DIGITS);
         match analysis.analysis_type {
             AnalysisType::DcOp => words.about.push_str(&format!(" at {said}")),
@@ -128,16 +128,24 @@ struct Words {
 
 impl Words {
     fn sentence(self, kind: &str) -> String {
-        let first = format!("{kind}{}", self.about);
-        let parts = std::iter::once(first.trim().to_owned()).chain(self.details);
-        let text = parts
+        // "DC sweep of V1", but "V1" without the kind.
+        let swept = self.about.strip_prefix(" of ");
+        let swept = swept.filter(|what| kind.is_empty() && !what.starts_with("the "));
+        let first = match swept {
+            Some(swept) => swept.to_owned(),
+            None => format!("{kind}{}", self.about).trim().to_owned(),
+        };
+        let text = std::iter::once(first)
+            .chain(self.details)
             .filter(|part| !part.is_empty())
             .collect::<Vec<_>>()
             .join(", ");
+        // A name keeps its spelling.
         let mut letters = text.chars();
-        letters.next().map_or_else(String::new, |first| {
-            first.to_uppercase().chain(letters).collect()
-        })
+        match letters.next() {
+            Some(first) if swept.is_none() => first.to_uppercase().chain(letters).collect(),
+            _ => text,
+        }
     }
 
     fn setup(&mut self, draft: &AnalysisDraft) {
@@ -525,21 +533,38 @@ fn impedance(analysis: &AnalysisResult) -> Option<String> {
         .then(|| said(first, "\u{3a9}"))
 }
 
-/// The temperature of the run, where it is one.
-fn temperature(run: &SimulationRun, analysis: &AnalysisResult) -> Option<f64> {
-    let point = analysis.provenance().and_then(|from| from.pvt_point());
-    point.map(|point| point.temperature_celsius()).or_else(|| {
-        match run.facts.as_ref()?.temperatures.as_slice() {
-            [celsius] => Some(*celsius),
-            _ => None,
-        }
-    })
+/// The temperature of the result, where every run of it had the same.
+fn temperature(run: &SimulationRun, result: &Listed) -> Option<f64> {
+    let of_runs: Vec<f64> = (result.members.iter())
+        .filter_map(|member| run.analyses.get(*member)?.provenance()?.pvt_point())
+        .map(|point| point.temperature_celsius())
+        .collect();
+    let known = match &run.facts {
+        Some(facts) if of_runs.is_empty() => &facts.temperatures,
+        _ => &of_runs,
+    };
+    let first = *known.first()?;
+    known
+        .iter()
+        .all(|celsius| *celsius == first)
+        .then_some(first)
+}
+
+/// Whether `analysis` holds what the runs of a family measured, and none of
+/// their curves.
+fn is_of_a_family(analysis: &AnalysisResult) -> bool {
+    use AnalysisResultFamilyMetadata as Family;
+    matches!(
+        analysis.family_metadata,
+        Some(Family::MonteCarlo { .. } | Family::Parametric { .. } | Family::Corner { .. })
+    )
 }
 
 /// What the runs of a family differ in.
 fn steps(run: &SimulationRun, result: &Listed) -> Option<String> {
     let analysis = &run.analyses[result.analysis];
     let said_values = |name: &str, values: &[f64], unit: &str| {
+        let (name, unit) = parameter(name, unit);
         let values: Vec<String> = values.iter().map(|value| stepped(*value, unit)).collect();
         values_of(name, &values)
     };
@@ -615,11 +640,8 @@ fn settings(from: &AnalysisResultProvenance) -> Vec<(String, String)> {
     let mut settings = Vec::new();
     if let Some(AnalysisResultFamilyMember::StepPoint { coordinate, .. }) = from.family_member() {
         settings.extend(coordinate.iter().map(|step| {
-            let name = match step.name.eq_ignore_ascii_case("temp") {
-                true => "temperature".to_owned(),
-                false => step.name.clone(),
-            };
-            (name, stepped(step.value, &step.unit))
+            let (name, unit) = parameter(&step.name, &step.unit);
+            (name.to_owned(), stepped(step.value, unit))
         }));
     }
     let Some(point) = from.pvt_point() else {
@@ -677,6 +699,15 @@ fn said(value: f64, unit: &str) -> String {
     fmt_si_significant(value, unit, DIGITS)
 }
 
+/// What a stepped parameter is called, and its unit: SPICE has a name of its
+/// own for the temperature.
+fn parameter<'a>(name: &'a str, unit: &'a str) -> (&'a str, &'a str) {
+    match name.eq_ignore_ascii_case("temp") {
+        true => ("temperature", "\u{b0}C"),
+        false => (name, unit),
+    }
+}
+
 /// A value that a parameter is stepped to, "200k", or "1 kΩ" where it has a
 /// unit.
 fn stepped(value: f64, unit: &str) -> String {
@@ -731,6 +762,16 @@ mod tests {
             words.setup(&transient);
             words.sentence(kind)
         };
+        let of = |about: &str, kind: &str| {
+            let words = Words {
+                about: about.to_owned(),
+                details: vec!["0 to 5 V".to_owned()],
+            };
+            words.sentence(kind)
+        };
+        assert_eq!(of(" of vcc", ""), "vcc, 0 to 5 V");
+        assert_eq!(of(" of vcc", "DC sweep"), "DC sweep of vcc, 0 to 5 V");
+        assert_eq!(of(" at 27 C", ""), "At 27 C, 0 to 5 V");
         assert_eq!(sentence(""), "0 to 3 ms, step 2 \u{b5}s");
         assert_eq!(
             sentence("Transient"),

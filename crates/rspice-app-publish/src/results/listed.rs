@@ -210,13 +210,14 @@ fn id(run: &SimulationRun, analysis: &AnalysisResult, place: usize, is_family: b
 fn name(run: &SimulationRun, analysis: &AnalysisResult, is_family: bool) -> String {
     let kind = analysis.kind_display_name();
     let label = analysis.label.trim();
+    // The label of a member says which one it is, and the family is all.
     let member = analysis.family_member().map(|member| member.label());
-    let label = match member {
-        Some(member) if is_family => label
-            .strip_suffix(&member)
-            .map_or(label, |base| base.trim_end_matches([' ', '\u{b7}'])),
-        _ => label,
-    };
+    let point = analysis.provenance().and_then(|from| from.pvt_point());
+    let label = (member.into_iter())
+        .chain(point.map(|point| point.label()))
+        .filter(|_| is_family)
+        .find_map(|member| label.strip_suffix(&member))
+        .map_or(label, |base| base.trim_end_matches([' ', '\u{b7}']));
     let label =
         if label.is_empty() || label.eq_ignore_ascii_case(analysis.analysis_type.short_label()) {
             kind
@@ -224,7 +225,7 @@ fn name(run: &SimulationRun, analysis: &AnalysisResult, is_family: bool) -> Stri
             label
         };
     let point = (!is_family)
-        .then(|| analysis.provenance().and_then(|from| from.pvt_point()))
+        .then_some(point)
         .flatten()
         .and_then(|point| run.facts.as_ref()?.point_words(point));
     match point {
