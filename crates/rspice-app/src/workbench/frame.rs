@@ -29,7 +29,8 @@ use super::features;
 use super::*;
 use rspice_app_workbench::workbench::framework::dialogs::DialogKey;
 use rspice_app_workbench::workbench::framework::requests::{
-    self, ExportCsv, ExportResultQuantities, FullScreen, OpenProducingPlan, Outbox, WindowFrame,
+    self, ExportCsv, ExportResultQuantities, FullScreen, OpenProducingPlan, Outbox,
+    SaveCursorTable, WindowFrame,
 };
 use rspice_app_workbench::workbench::layout::{LayoutSpec, SurfaceDocks};
 use rspice_app_workbench::workbench::routing::surface_catalog::SurfaceId;
@@ -431,6 +432,13 @@ fn answer_result_requests(ctx: &Context, app: &mut RSpiceApp) {
             &mut app.state.results_parts(),
             app.export_workflow_io.as_ref(),
             &keys,
+        );
+    });
+    requests::drain(app, outbox, |app, SaveCursorTable { contents }| {
+        rspice_app_results::workbench::documents::result_document::waves::save_cursor_table_with_io(
+            &mut app.state.results_parts(),
+            app.export_workflow_io.as_ref(),
+            &contents,
         );
     });
     // "Export dataset…" asks for a format before it writes; a result

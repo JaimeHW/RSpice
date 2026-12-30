@@ -422,7 +422,7 @@ fn the_cursor_table_publishes_what_it_paints() {
     for _ in 0..2 {
         let output = ctx.run_headless(input.clone(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                cursors_page(ui, &mut state.results_parts());
+                cursors_section(ui, &mut state.results_parts());
             });
         });
         nodes = output
@@ -451,11 +451,7 @@ fn the_cursor_table_publishes_what_it_paints() {
         "the spoken rows lost the branches the painted ones show: {rows:?}"
     );
     assert!(
-        nodes.iter().any(|(_, label)| label.contains("2 branches")),
-        "the spoken table did not state the shape of the sweep: {nodes:?}"
-    );
-    assert!(
-        rows.iter().any(|row| row.contains("Slope: ")),
+        rows.iter().any(|row| row.contains("B\u{2212}A (V): ")),
         "the spoken rows read no cell under its head: {rows:?}"
     );
 }

@@ -79,10 +79,9 @@ fn whole_frame(
     };
     let mut controller = crate::simulation::SimulationController::new();
     ctx.run_headless(input, |ctx| {
-        // The dock's Cursors page under the stage, as the shell lays them out.
-        egui::Panel::bottom("cursors-page")
+        egui::Panel::bottom("cursors-section")
             .exact_size(240.0)
-            .show(ctx, |ui| result_document::waves::cursors_page(ui, parts));
+            .show(ctx, |ui| result_document::waves::cursors_section(ui, parts));
         egui::CentralPanel::default().show(ctx, |ui| {
             result_document::show(ui, parts, &mut controller);
         });
@@ -338,10 +337,10 @@ fn fit_y_to_visible_x_needs_a_waveform_sheet() {
 /// The keys that act at the pointer act where it stands over the plot: A
 /// and B put the cursors there, A on the curve nearest it, H a horizontal
 /// cursor at its height, V a vertical marker, M a point marker and D one
-/// the Cursors table reads against the marker before it, each without its
+/// the Cursors section reads against the marker before it, each without its
 /// dialog; Q opens the nearest marker's, and L begins a note on the point
 /// under it. With the pointer off the plot, A goes where the Cursors
-/// page's pair puts it. G turns the minor grid on and off.
+/// section's pair puts it. G turns the minor grid on and off.
 /// A reading kept from the details pane is a measurement of the view that
 /// keeps the strip, read over the span it was read over.
 #[test]

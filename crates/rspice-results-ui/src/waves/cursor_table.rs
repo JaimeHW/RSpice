@@ -1,18 +1,15 @@
-//! The Cursors page's table.
+//! What the cursors and markers read, as a table.
 //!
-//! A kit table with one column per vertical cursor or marker, named in its
-//! head; the first row reads each one's X, typed in place to move it, and a
-//! right-click in a column offers its menu. A difference column follows
-//! for each other column against the base, and a pair adds its slope. Every
-//! strip on screen that shares the columns' X has a band of rows, one per
-//! trace with its swatch. A marker that rides a trace also reads that
-//! trace's Y in a row of its own, so the difference of two markers on any
-//! traces reads dx, dy, the slope and 1/dx, as a delta marker does in ADS.
-//! Cursors and markers on strips with another X make a table of their own
-//! below, as a difference across two domains is not a measurement.
+//! One column per vertical cursor or marker, then a difference column for
+//! each other column against the base, and for a pair their slope. A marker
+//! that rides a trace also reads that trace's Y in a row of its own, so the
+//! difference of two markers on any traces reads dx, dy, the slope and 1/dx,
+//! as a delta marker does in ADS.
 //!
-//! The horizontal cursors follow in a table of their own: a group per pane
-//! naming its levels, and where each of its traces crosses them.
+//! The details panel's Cursors section draws the table of the pane the
+//! reader works in ([`pane_table`]). Every strip's readings, a table for
+//! each X quantity as a difference across two is not a measurement, are what
+//! its menu copies and exports ([`cursor_tables`]).
 
 use super::cursor_values::{marker_x, slope_text, x_delta, x_reciprocal};
 use super::dock::{MarkerActions, MarkerMove, ReadoutInput, marker_color, visible_markers};
@@ -20,31 +17,19 @@ use super::readout::{
     READOUT_ABSENT, ReadingLayout, TableRow, flat_resolution, reading_difference,
     readout_branch_note, readout_traces, trace_table_rows,
 };
-use super::{StripModel, StripTrace, anchor_key};
+use super::{StripModel, StripTrace, UnitPane, anchor_key};
 use crate::session::{HorizontalCursors, MarkerSelector, ReadingColumnId, ResultViewerState};
 use egui::Ui;
-use rspice_results::number_format::typed::FieldUnit;
 use rspice_results::result_presentation::{
     AnalysisPresentationKey, MarkerKind, WavePanePresentationKey, WaveformPresentationKey,
 };
 use rspice_results::waveform::SharedWaveformValues;
 use rspice_ui_kit::plot::{CursorId, CursorPair, XScale};
-use rspice_ui_kit::theme::{self, FontWeight};
-use rspice_ui_kit::tokens::{self, Tokens};
-use rspice_ui_kit::widgets::table::{
-    CELL_PAD, Cell, CellEditor, Column, DataTable, EditOutcome, Group, TableState,
-};
-
-/// The narrowest a value column is drawn.
-const VALUE_COLUMN_MIN_W: f32 = 72.0;
-/// The tab of a trace's colour leading its row.
-const SWATCH_W: f32 = 10.0;
-/// The widest a crossings cell is drawn; its count leads, so what the clip
-/// hides is still counted.
-const CROSSINGS_MAX_W: f32 = 420.0;
+use rspice_ui_kit::tokens::Tokens;
 
 /// One vertical reading of the table: a cursor or a marker, and where it
 /// stands.
+#[derive(Debug)]
 pub struct ReadingColumn {
     pub id: ReadingColumnId,
     /// What its head says: A, B, or the marker's id.
@@ -65,6 +50,7 @@ pub struct ReadingColumn {
 }
 
 /// One strip's rows, under the band that names the strip.
+#[derive(Debug)]
 pub struct TableBand {
     pub title: String,
     pub rows: Vec<TableRow>,
@@ -72,6 +58,7 @@ pub struct TableBand {
 
 /// The cursors and markers that read one X, and every strip on screen
 /// that has it.
+#[derive(Debug)]
 pub struct CursorTable {
     /// The X quantity, as the strip's axis names it.
     pub x_label: String,
@@ -83,13 +70,20 @@ pub struct CursorTable {
     /// Exactly two columns: their difference has a slope, and their
     /// separation a reciprocal.
     pub pair: bool,
-    /// The head's second row: each column's X, each difference's Δx, then
-    /// the pair's 1/Δx over its slope.
+    /// The first row: each column's X, each difference's Δx, then the pair's
+    /// 1/Δx over its slope.
     pub x_cells: Vec<String>,
+    /// A pair's 1/Δx, named: `1/Δx 1.00 kHz`.
+    pub reciprocal: Option<String>,
     pub bands: Vec<TableBand>,
 }
 
 impl CursorTable {
+    /// Every trace's row, whichever strip it is of.
+    pub fn rows(&self) -> impl Iterator<Item = &TableRow> {
+        self.bands.iter().flat_map(|band| &band.rows)
+    }
+
     /// The head's first row: each column's name, each difference named by
     /// the two columns it subtracts, then the pair's slope.
     pub fn heads(&self) -> Vec<String> {
@@ -145,6 +139,11 @@ fn domain(model: &StripModel) -> (String, String, bool) {
         model.x_unit.clone(),
         matches!(model.x_scale, XScale::Log10),
     )
+}
+
+/// Whether two strips read one X, so a cursor on either reads both.
+pub(super) fn same_x(a: &StripModel, b: &StripModel) -> bool {
+    domain(a) == domain(b)
 }
 
 /// The table's columns: A and B on the strip the cursors stand on, then
@@ -228,8 +227,8 @@ pub fn reading_columns(
     columns
 }
 
-/// Every table the page draws: one per X the columns read, the cursors'
-/// first.
+/// What every strip on the sheet reads: a table for each X the columns read,
+/// the cursors' first.
 pub fn cursor_tables(
     state: &mut ResultViewerState,
     source: ReadoutInput<'_>,
@@ -291,6 +290,79 @@ fn build_table(
     ctx: Option<&egui::Context>,
 ) -> CursorTable {
     let models = source.models;
+    let cursor_model = columns
+        .iter()
+        .find(|column| matches!(column.id, ReadingColumnId::Cursor(_)))
+        .map(|column| column.model);
+    let mut table = headed_table(state, source, key.0.clone(), columns);
+    for (index, model) in models.iter().enumerate() {
+        let shown =
+            source.on_screen_strips.contains(&model.analysis_key) || cursor_model == Some(index);
+        if !shown || domain(model) != *key {
+            continue;
+        }
+        let read: Vec<usize> = (0..model.traces.len()).collect();
+        let band = strip_band(state, source, model, &read, &table, ctx);
+        table.bands.push(band);
+    }
+    table
+}
+
+/// What `columns` read of `pane` of the source's model `index`: each trace it
+/// draws, the expressions among them, then the strip's logic and bus lanes.
+pub(super) fn pane_table(
+    state: &mut ResultViewerState,
+    source: ReadoutInput<'_>,
+    (index, pane): (usize, &UnitPane<'_>),
+    columns: Vec<ReadingColumn>,
+    ctx: Option<&egui::Context>,
+) -> CursorTable {
+    let model = &source.models[index];
+    let mut read: Vec<usize> = pane
+        .traces
+        .iter()
+        .chain(pane.secondary.iter().flat_map(|axis| &axis.traces))
+        .copied()
+        .filter(|&trace| {
+            model
+                .traces
+                .get(trace)
+                .is_some_and(|trace| !trace.is_expression())
+        })
+        .collect();
+    for slot in pane.all_expressions() {
+        let text = model
+            .expression_panes
+            .iter()
+            .find(|held| held.slot == slot)
+            .map(|held| held.text.as_str());
+        read.extend(
+            model
+                .traces
+                .iter()
+                .enumerate()
+                .filter(|(_, trace)| {
+                    trace.is_expression() && Some(trace.base_name.as_str()) == text
+                })
+                .map(|(index, _)| index),
+        );
+    }
+    let mut table = headed_table(state, source, model.x_label().to_owned(), columns);
+    let band = strip_band(state, source, model, &read, &table, ctx);
+    table.bands.push(band);
+    table
+}
+
+/// A table of `columns` with its X row and, where some are points on a
+/// trace, the row that reads each on its own; its strips' rows are still to
+/// come.
+fn headed_table(
+    state: &mut ResultViewerState,
+    source: ReadoutInput<'_>,
+    x_label: String,
+    columns: Vec<ReadingColumn>,
+) -> CursorTable {
+    let models = source.models;
     let presentation = source.presentation;
     let quantity_policy = source.quantity_policy;
     let digits = usize::from(presentation.displayed_significant_digits().get());
@@ -317,15 +389,19 @@ fn build_table(
             _ => READOUT_ABSENT.to_owned(),
         });
     }
+    let reciprocal = match (base_x, deltas.first().and_then(|&column| positions[column])) {
+        (Some(from), Some(to)) if pair => {
+            x_reciprocal(domain_model, from, to, digits, quantity_policy)
+        }
+        _ => None,
+    }
+    .map(|reciprocal| format!("1/\u{0394}x {reciprocal}"));
     if pair {
-        let reciprocal = match (base_x, positions[deltas[0]]) {
-            (Some(from), Some(to)) => x_reciprocal(domain_model, from, to, digits, quantity_policy),
-            _ => None,
-        };
-        x_cells.push(reciprocal.map_or_else(
-            || READOUT_ABSENT.to_owned(),
-            |reciprocal| format!("1/\u{0394}x {reciprocal}"),
-        ));
+        x_cells.push(
+            reciprocal
+                .clone()
+                .unwrap_or_else(|| READOUT_ABSENT.to_owned()),
+        );
     }
 
     let layout = ReadingLayout {
@@ -334,79 +410,85 @@ fn build_table(
         deltas: &deltas,
         pair,
     };
-    let cursor_model = columns
-        .iter()
-        .find(|column| matches!(column.id, ReadingColumnId::Cursor(_)))
-        .map(|column| column.model);
-    let mut bands: Vec<TableBand> = point_row(state, source, &columns, &layout)
+    let bands: Vec<TableBand> = point_row(state, source, &columns, &layout)
         .map(|row| TableBand {
             title: "Markers".to_owned(),
             rows: vec![row],
         })
         .into_iter()
         .collect();
-    for (index, model) in models.iter().enumerate() {
-        let shown =
-            source.on_screen_strips.contains(&model.analysis_key) || cursor_model == Some(index);
-        if !shown || domain(model) != *key {
-            continue;
-        }
-        let mut rows = Vec::new();
-        let (folded, named) = ctx.map_or_else(Default::default, |ctx| {
-            coincident_rows(ctx, model, source.display_name)
-        });
-        for trace in readout_traces(model) {
-            let trace_index = model
-                .traces
-                .iter()
-                .position(|candidate| std::ptr::eq(candidate, trace));
-            if trace_index.is_some_and(|index| folded.contains(&index)) {
-                continue;
-            }
-            let first = rows.len();
-            let extent = trace_index.and_then(|trace_index| {
-                super::stack::pane_trace_extremes(
-                    &mut state.derived,
-                    model,
-                    &[trace_index],
-                    None,
-                    |_| {},
-                )
-                .range()
-            });
-            rows.extend(trace_table_rows(
-                model,
-                trace,
-                &layout,
-                (presentation, quantity_policy, extent),
-                source.display_name,
-            ));
-            if let Some(name) = trace_index.and_then(|index| named.get(&index)) {
-                for row in &mut rows[first..] {
-                    row.name.clone_from(name);
-                }
-            }
-        }
-        rows.extend(lane_table_rows(state, source, model, &layout));
-        let mut title = if model.subtitle.is_empty() || model.subtitle == model.kind_tag {
-            model.kind_tag.clone()
-        } else {
-            format!("{} · {}", model.kind_tag, model.subtitle)
-        };
-        if let Some(note) = readout_branch_note(model) {
-            title.push_str(&format!(" · {note}"));
-        }
-        bands.push(TableBand { title, rows });
-    }
     CursorTable {
-        x_label: key.0.clone(),
+        x_label,
         columns,
         base,
         deltas,
         pair,
         x_cells,
+        reciprocal,
         bands,
     }
+}
+
+/// What `table`'s columns read of the traces `read` of `model`, by their
+/// places in it, then of its lanes.
+fn strip_band(
+    state: &mut ResultViewerState,
+    source: ReadoutInput<'_>,
+    model: &StripModel,
+    read: &[usize],
+    table: &CursorTable,
+    ctx: Option<&egui::Context>,
+) -> TableBand {
+    let positions: Vec<Option<f64>> = table
+        .columns
+        .iter()
+        .map(|column| column.x.clone().ok())
+        .collect();
+    let layout = ReadingLayout {
+        positions: &positions,
+        base: table.base,
+        deltas: &table.deltas,
+        pair: table.pair,
+    };
+    let mut rows = Vec::new();
+    let (folded, named) = ctx.map_or_else(Default::default, |ctx| {
+        coincident_rows(ctx, model, source.display_name)
+    });
+    for &index in read {
+        let Some(trace) = model
+            .traces
+            .get(index)
+            .filter(|trace| trace.visible && !folded.contains(&index))
+        else {
+            continue;
+        };
+        let first = rows.len();
+        let extent =
+            super::stack::pane_trace_extremes(&mut state.derived, model, &[index], None, |_| {})
+                .range();
+        rows.extend(trace_table_rows(
+            model,
+            trace,
+            &layout,
+            (source.presentation, source.quantity_policy, extent),
+            source.display_name,
+        ));
+        if let Some(name) = named.get(&index) {
+            for row in &mut rows[first..] {
+                row.name.clone_from(name);
+            }
+        }
+    }
+    rows.extend(lane_table_rows(state, source, model, &layout));
+    let mut title = if model.subtitle.is_empty() || model.subtitle == model.kind_tag {
+        model.kind_tag.clone()
+    } else {
+        format!("{} · {}", model.kind_tag, model.subtitle)
+    };
+    if let Some(note) = readout_branch_note(model) {
+        title.push_str(&format!(" · {note}"));
+    }
+    TableBand { title, rows }
 }
 
 /// The row that reads each point marker's Y on the trace it rides, with
@@ -656,7 +738,7 @@ fn nearest_sample_around(
         .min_by(distance)
 }
 
-/// `x`, or the retained sample nearest it while the page snaps.
+/// `x`, or the retained sample nearest it while the cursors snap.
 pub(super) fn snapped(
     state: &ResultViewerState,
     model: &StripModel,
@@ -671,7 +753,7 @@ pub(super) fn snapped(
 }
 
 /// Put A and B on the nearest retained sample of the trace A rides, while
-/// the page snaps; says whether either moved.
+/// the cursors snap; says whether either moved.
 pub fn snap_cursors(state: &mut ResultViewerState, models: &[StripModel]) -> bool {
     if !state.snap_to_samples {
         return false;
@@ -696,17 +778,26 @@ pub fn snap_cursors(state: &mut ResultViewerState, models: &[StripModel]) -> boo
     moved
 }
 
-/// The strip a reading added from the page goes on: the one the cursors
-/// stand on, else the first on screen.
+/// The strip a cursor or a marker added from the menu goes on: the one the
+/// reader works in, else the one the cursors stand on, else the first on
+/// screen.
 pub(super) fn followed_model(state: &ResultViewerState, source: ReadoutInput<'_>) -> Option<usize> {
     let models = source.models;
-    state
-        .cursor_strip
-        .filter(|_| state.cursor_readout_active())
-        .and_then(|index| {
+    super::stack::active_pane(models, state, super::stack::StripSurface::Sheet)
+        .and_then(|(active, ..)| {
             models
                 .iter()
-                .position(|model| model.analysis_index == index)
+                .position(|model| model.analysis_key == active.analysis_key)
+        })
+        .or_else(|| {
+            state
+                .cursor_strip
+                .filter(|_| state.cursor_readout_active())
+                .and_then(|index| {
+                    models
+                        .iter()
+                        .position(|model| model.analysis_index == index)
+                })
         })
         .or_else(|| {
             models
@@ -742,7 +833,7 @@ pub(super) fn window_point(model: &StripModel, (low, high): (f64, f64), fraction
     }
 }
 
-/// What the page's Add offers, in its order.
+/// What the section's Add offers, in its order.
 pub const ADD_CHOICES: [&str; 4] = [
     "Delta pair",
     "Vertical marker",
@@ -810,7 +901,7 @@ pub fn add_horizontal(state: &mut ResultViewerState, source: ReadoutInput<'_>) -
     true
 }
 
-/// Where a marker added from the page goes: on the trace A rides, else the
+/// Where a marker added from the menu goes: on the trace A rides, else the
 /// followed strip's first, at the middle of the strip's window.
 pub struct MarkerSpot {
     pub analysis: AnalysisPresentationKey,
@@ -842,285 +933,9 @@ pub fn marker_spot(state: &ResultViewerState, source: ReadoutInput<'_>) -> Optio
     })
 }
 
-/// Paint the page's tables, then its horizontal cursors, and take what the
-/// reader asks of them. Every table shares one name column, so their
-/// readings start on one edge.
-pub fn paint_page(
-    ui: &mut Ui,
-    state: &mut ResultViewerState,
-    source: ReadoutInput<'_>,
-    tables: &[CursorTable],
-) -> MarkerActions {
-    let mut requests = MarkerActions::default();
-    let horizontal =
-        horizontal_sections(source, &super::dock::horizontal_cursor_rows(state, source));
-    let name_w = name_column_width(ui, tables, &horizontal);
-    for (index, table) in tables.iter().enumerate() {
-        paint_table(ui, state, source, (index, table), name_w, &mut requests);
-    }
-    if !horizontal.is_empty() {
-        paint_horizontal(ui, state, &horizontal, name_w);
-    }
-    requests
-}
-
-/// The words a table cell prints in, for sizing a column to them.
-fn cell_font() -> egui::FontId {
-    theme::mono(tokens::FS_1, FontWeight::Regular)
-}
-
-/// The name column every table of the page draws: as wide as its widest
-/// name, within bounds.
-fn name_column_width(ui: &Ui, tables: &[CursorTable], horizontal: &[HorizontalSection]) -> f32 {
-    let font = cell_font();
-    let mut width = text_width(ui, "Trace", &font);
-    for table in tables {
-        width = width.max(text_width(ui, &table.x_label, &font));
-        for row in table.bands.iter().flat_map(|band| &band.rows) {
-            width = width.max(text_width(ui, &row.name, &font));
-        }
-    }
-    for row in horizontal.iter().flat_map(|section| &section.rows) {
-        width = width.max(text_width(ui, &row.name, &font));
-    }
-    width.clamp(96.0, 320.0) + CELL_PAD * 2.0
-}
-
-fn text_width(ui: &Ui, text: &str, font: &egui::FontId) -> f32 {
-    ui.painter()
-        .layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::WHITE)
-        .size()
-        .x
-}
-
-/// A trace's row leads with a tab of its colour, so a reader ties the row
-/// to its curve without matching names.
-fn swatch_cell(color: egui::Color32) -> Cell {
-    Cell::empty().wash(color)
-}
-
-/// A printed reading as a cell: a number, or the mark for nothing read.
-fn reading_cell(text: &str) -> Cell {
-    if text == READOUT_ABSENT {
-        Cell::absent()
-    } else {
-        Cell::quantity(text)
-    }
-}
-
-/// A column's X as the reader types it in the table's X row, and as it
-/// read when they began.
-#[derive(Clone)]
-struct XDraft {
-    table: usize,
-    /// The table's column, past its swatch and name.
-    column: usize,
-    text: String,
-    seed: String,
-    focus: bool,
-    /// The text that was not taken, and why.
-    refused: Option<(String, String)>,
-}
-
-fn x_draft_id() -> egui::Id {
-    egui::Id::new("rspice.results.cursor-table.x-draft")
-}
-
-/// The column menu a right-click in a table asked for: the table, its
-/// column and where.
-fn column_menu_id() -> egui::Id {
-    egui::Id::new("rspice.results.cursor-table.column-menu")
-}
-
-/// Columns before the readings: the swatch and the name.
-const LEAD_COLUMNS: usize = 2;
-
-fn paint_table(
-    ui: &mut Ui,
-    state: &mut ResultViewerState,
-    source: ReadoutInput<'_>,
-    (index, table): (usize, &CursorTable),
-    name_w: f32,
-    requests: &mut MarkerActions,
-) {
-    let font = cell_font();
-    let heads = table.heads();
-    let readings = table.columns.len();
-
-    // Columns as wide as what they hold, so no reading is cut short; the
-    // last column takes what is left, so the readings stand by the names.
-    let mut columns = vec![
-        Column::words("", SWATCH_W).unsortable(),
-        Column::words("Trace", name_w).unsortable(),
-    ];
-    for (column, head) in heads.iter().enumerate() {
-        let mut width = text_width(ui, head, &font);
-        if let Some(x) = table.x_cells.get(column) {
-            width = width.max(text_width(ui, x, &font));
-        }
-        for row in table.bands.iter().flat_map(|band| &band.rows) {
-            if let Some(cell) = row.cells.get(column) {
-                width = width.max(text_width(ui, cell, &font));
-            }
-        }
-        let tooltip = match table.columns.get(column) {
-            Some(reading) => reading.hover.clone(),
-            None if column < readings + table.deltas.len() => {
-                format!("{head}: each row's difference, and over it their separation")
-            }
-            None => "The pair's slope, and over it the reciprocal of their separation".to_owned(),
-        };
-        columns.push(
-            Column::number(head, (width + CELL_PAD * 2.0).max(VALUE_COLUMN_MIN_W))
-                .unsortable()
-                .tooltip(tooltip),
-        );
-    }
-    columns.push(Column::name("", 0.0).unsortable());
-
-    // The X row first, its readings' X typed in place; then each strip's
-    // rows under a group head that names it.
-    let mut rows: Vec<Vec<Cell>> = Vec::new();
-    let mut x_row = vec![Cell::empty(), Cell::text(&table.x_label)];
-    for (column, x) in table.x_cells.iter().enumerate() {
-        x_row.push(match table.columns.get(column).map(|reading| &reading.x) {
-            Some(Ok(_)) => Cell::quantity(x)
-                .editable()
-                .hint("Click to type where it stands; right-click for its menu"),
-            Some(Err(why)) => Cell::text(why),
-            None => reading_cell(x),
-        });
-    }
-    x_row.push(Cell::empty());
-    rows.push(x_row);
-    let mut groups = Vec::new();
-    for band in &table.bands {
-        groups.push(Group::new(&band.title, rows.len()));
-        for row in &band.rows {
-            let mut cells = vec![swatch_cell(row.swatch), Cell::text(&row.name)];
-            cells.extend(row.cells.iter().map(|cell| reading_cell(cell)));
-            cells.push(Cell::empty());
-            rows.push(cells);
-        }
-    }
-
-    let id = format!("rspice.results.cursor-table.{index}");
-    let state_id = egui::Id::new(&id);
-    let mut table_state = ui
-        .data(|data| data.get_temp::<TableState>(state_id))
-        .unwrap_or_default();
-    let mut draft = ui
-        .data(|data| data.get_temp::<XDraft>(x_draft_id()))
-        .filter(|draft| draft.table == index);
-    let refusal = draft.as_ref().and_then(|draft| {
-        let (text, reason) = draft.refused.as_ref()?;
-        (*text == draft.text).then(|| reason.clone())
-    });
-    let editor = draft.as_mut().map(|draft| CellEditor {
-        row: 0,
-        column: draft.column + LEAD_COLUMNS,
-        text: &mut draft.text,
-        focus: std::mem::take(&mut draft.focus),
-    });
-    let response = DataTable::new(&id, &columns, rows.len())
-        .state(&mut table_state)
-        .groups(&groups)
-        .freeze(LEAD_COLUMNS)
-        .editing(editor)
-        .editor_refusal(refusal.as_deref())
-        .show(ui, |row| rows[row].clone());
-    ui.data_mut(|data| data.insert_temp(state_id, table_state));
-
-    // Enter, or a click elsewhere, moves a reading to the X typed for it.
-    if let Some((open, outcome)) = response.take_closed(&mut draft)
-        && outcome != EditOutcome::Cancel
-        && open.text.trim() != open.seed.trim()
-        && let Some(reading) = table.columns.get(open.column)
-    {
-        // The X is read in the unit the table prints it in.
-        let unit = FieldUnit::shown(&source.models[reading.model].x_unit, source.quantity_policy);
-        match unit.read(&open.text) {
-            Ok(x) => move_column(state, source, reading, x, requests),
-            // An entry that does not read stays open to be put right.
-            Err(reason) => {
-                draft = Some(XDraft {
-                    focus: true,
-                    refused: Some((open.text.clone(), reason)),
-                    ..open
-                });
-            }
-        }
-    }
-    // A reading's X opens for entry, unless one that does not read is still
-    // open.
-    let unread = response.edited.is_some() && draft.is_some();
-    if !unread
-        && let Some((0, column)) = response.edit
-        && let Some(reading) = column
-            .checked_sub(LEAD_COLUMNS)
-            .and_then(|column| table.columns.get(column))
-        && reading.x.is_ok()
-    {
-        let seed = table.x_cells[column - LEAD_COLUMNS].clone();
-        draft = Some(XDraft {
-            table: index,
-            column: column - LEAD_COLUMNS,
-            text: seed.clone(),
-            seed,
-            focus: true,
-            refused: None,
-        });
-    }
-    ui.data_mut(|data| match draft {
-        Some(draft) => {
-            data.insert_temp(x_draft_id(), draft);
-        }
-        None => {
-            if data
-                .get_temp::<XDraft>(x_draft_id())
-                .is_some_and(|draft| draft.table == index)
-            {
-                data.remove::<XDraft>(x_draft_id());
-            }
-        }
-    });
-
-    // A right-click in a reading's column asks for its menu.
-    let ctx = ui.ctx().clone();
-    // The menu opens from the layer it is asked on: egui hides every
-    // tooltip on a layer that holds an open menu, so a menu naming its own
-    // layer would never say why a greyed row is greyed.
-    let layer = ui.layer_id();
-    if let Some(asked) = response.context_menu
-        && let Some(column) = asked
-            .cell
-            .column
-            .and_then(|column| column.checked_sub(LEAD_COLUMNS))
-            .filter(|column| *column < readings)
-    {
-        ctx.data_mut(|data| data.insert_temp(column_menu_id(), (index, column, asked.position)));
-        egui::Popup::open_id(&ctx, column_menu_id());
-    }
-    if egui::Popup::is_id_open(&ctx, column_menu_id())
-        && let Some((menu_table, column, position)) =
-            ctx.data(|data| data.get_temp::<(usize, usize, egui::Pos2)>(column_menu_id()))
-        && menu_table == index
-        && column < readings
-    {
-        rspice_ui_kit::widgets::menu_popup_at(
-            column_menu_id(),
-            ctx.clone(),
-            egui::PopupAnchor::Position(position),
-            layer,
-        )
-        .open_memory(None)
-        .show(|ui| column_menu(ui, state, source, table, column, requests));
-    }
-}
-
 /// Move a column to `x`: a cursor at once, a marker through the view
 /// that keeps it.
-fn move_column(
+pub(super) fn move_column(
     state: &mut ResultViewerState,
     source: ReadoutInput<'_>,
     reading: &ReadingColumn,
@@ -1181,7 +996,7 @@ fn offset_spot(
     })
 }
 
-fn column_menu(
+pub(super) fn column_menu(
     ui: &mut Ui,
     state: &mut ResultViewerState,
     source: ReadoutInput<'_>,
@@ -1291,201 +1106,97 @@ pub fn crossings(xs: &[f64], ys: &[f64], level: f64) -> Vec<f64> {
 
 /// One pane's horizontal cursors: its levels, and where its traces cross
 /// them.
-struct HorizontalSection {
-    pane: WavePanePresentationKey,
-    /// The pane, its levels and their difference, as its group head reads.
-    title: String,
-    rows: Vec<CrossingRow>,
+#[derive(Debug)]
+pub(super) struct HorizontalSection {
+    pub pane: WavePanePresentationKey,
+    /// Each level placed, named: `H1 2.50 V`.
+    pub levels: Vec<String>,
+    /// How far apart the two stand, when both are placed.
+    pub apart: Option<String>,
+    pub rows: Vec<CrossingRow>,
 }
 
 /// Where one trace crosses each level of its pane.
-struct CrossingRow {
-    name: String,
-    swatch: egui::Color32,
+#[derive(Debug)]
+pub(super) struct CrossingRow {
+    pub name: String,
+    pub swatch: egui::Color32,
     /// Per level, every crossing in X order, as printed.
-    crossings: Vec<Vec<String>>,
+    pub crossings: Vec<Vec<String>>,
 }
 
-fn horizontal_sections(
+/// What `cursors`, `pane`'s horizontal cursors, read.
+pub(super) fn horizontal_section(
     source: ReadoutInput<'_>,
-    panes: &[(WavePanePresentationKey, HorizontalCursors)],
-) -> Vec<HorizontalSection> {
+    pane: &WavePanePresentationKey,
+    cursors: HorizontalCursors,
+) -> HorizontalSection {
     let digits = usize::from(source.presentation.displayed_significant_digits().get());
-    let quantity_policy = source.quantity_policy;
-    let mut sections = Vec::new();
-    for (pane, cursors) in panes {
-        let model = source
-            .models
-            .iter()
-            .find(|model| model.analysis_key == pane.analysis);
-        let unit = model.map_or_else(
-            || pane.unit.clone(),
-            |model| model.pane_axis_unit(&pane.unit),
-        );
-        let format = |value: f64| rspice_ui_kit::plot::fmt_column_reading(value, &unit, digits);
-        let levels: Vec<(usize, f64)> = cursors
-            .iter()
-            .enumerate()
-            .filter_map(|(slot, level)| level.map(|level| (slot, level)))
-            .collect();
-        let mut title = vec![super::dock::horizontal_pane_name(source.models, pane)];
-        title.extend(
-            levels
-                .iter()
-                .map(|&(slot, level)| format!("H{} {}", slot + 1, format(level))),
-        );
-        if let [Some(h1), Some(h2)] = cursors {
-            title.push(format!("\u{0394}Y {}", format(h2 - h1)));
+    let model = source
+        .models
+        .iter()
+        .find(|model| model.analysis_key == pane.analysis);
+    let unit = model.map_or_else(
+        || pane.unit.clone(),
+        |model| model.pane_axis_unit(&pane.unit),
+    );
+    let format = |value: f64| rspice_ui_kit::plot::fmt_column_reading(value, &unit, digits);
+    let levels: Vec<(usize, f64)> = cursors
+        .iter()
+        .enumerate()
+        .filter_map(|(slot, level)| level.map(|level| (slot, level)))
+        .collect();
+    let mut rows = Vec::new();
+    if let Some(model) = model {
+        let traces = model
+            .unit_panes()
+            .into_iter()
+            .find(|unit_pane| unit_pane.unit == pane.unit)
+            .map(|unit_pane| unit_pane.traces)
+            .unwrap_or_default();
+        for &index in traces.iter() {
+            let Some(trace) = model.traces.get(index).filter(|trace| trace.visible) else {
+                continue;
+            };
+            let Some((xs, ys)) = trace.held() else {
+                continue;
+            };
+            rows.push(CrossingRow {
+                name: (source.display_name)(&trace.name).into_owned(),
+                swatch: trace.color,
+                crossings: levels
+                    .iter()
+                    .map(|&(_, level)| {
+                        crossings(&xs, &ys, level)
+                            .into_iter()
+                            .map(|x| model.format_x(x, digits, source.quantity_policy))
+                            .collect()
+                    })
+                    .collect(),
+            });
         }
-        let mut rows = Vec::new();
-        if let Some(model) = model {
-            let traces = model
-                .unit_panes()
-                .into_iter()
-                .find(|unit_pane| unit_pane.unit == pane.unit)
-                .map(|unit_pane| unit_pane.traces)
-                .unwrap_or_default();
-            for &index in &traces {
-                let Some(trace) = model.traces.get(index).filter(|trace| trace.visible) else {
-                    continue;
-                };
-                let Some((xs, ys)) = trace.held() else {
-                    continue;
-                };
-                rows.push(CrossingRow {
-                    name: (source.display_name)(&trace.name).into_owned(),
-                    swatch: trace.color,
-                    crossings: levels
-                        .iter()
-                        .map(|&(_, level)| {
-                            crossings(&xs, &ys, level)
-                                .into_iter()
-                                .map(|x| model.format_x(x, digits, quantity_policy))
-                                .collect()
-                        })
-                        .collect(),
-                });
-            }
-        }
-        sections.push(HorizontalSection {
-            pane: pane.clone(),
-            title: title.join("  \u{00b7}  "),
-            rows,
-        });
     }
-    sections
+    HorizontalSection {
+        pane: pane.clone(),
+        levels: levels
+            .iter()
+            .map(|&(slot, level)| format!("H{} {}", slot + 1, format(level)))
+            .collect(),
+        apart: match cursors {
+            [Some(h1), Some(h2)] => Some(format(h2 - h1)),
+            _ => None,
+        },
+        rows,
+    }
 }
 
 /// A level's crossings as one cell: their count, then each in X order.
 /// The table cuts it after a whole word, and shows it whole on hover.
-fn crossings_text(crossings: &[String]) -> String {
+pub(super) fn crossings_text(crossings: &[String]) -> String {
     if crossings.is_empty() {
         "no crossing".to_owned()
     } else {
         format!("{} \u{00b7} {}", crossings.len(), crossings.join(", "))
-    }
-}
-
-/// The horizontal cursors: a group per pane, its head naming the pane, its
-/// levels and their difference, then where each of the pane's traces
-/// crosses each level. A right-click on a row removes its pane's cursors.
-fn paint_horizontal(
-    ui: &mut Ui,
-    state: &mut ResultViewerState,
-    sections: &[HorizontalSection],
-    name_w: f32,
-) {
-    let font = cell_font();
-    let levels = sections
-        .iter()
-        .flat_map(|section| section.rows.iter().map(|row| row.crossings.len()))
-        .max()
-        .unwrap_or(0);
-    let mut columns = vec![
-        Column::words("", SWATCH_W).unsortable(),
-        Column::words("Trace", name_w).unsortable(),
-    ];
-    for level in 0..levels {
-        let width = sections
-            .iter()
-            .flat_map(|section| &section.rows)
-            .filter_map(|row| row.crossings.get(level))
-            .map(|listed| text_width(ui, &crossings_text(listed), &font) + CELL_PAD * 2.0)
-            .fold(VALUE_COLUMN_MIN_W, f32::max)
-            .min(CROSSINGS_MAX_W);
-        columns.push(
-            Column::words(format!("H{} crossings", level + 1), width)
-                .unsortable()
-                .tooltip("Where each trace crosses the level, counted, in X order"),
-        );
-    }
-    columns.push(Column::name("", 0.0).unsortable());
-
-    let mut rows: Vec<Vec<Cell>> = Vec::new();
-    let mut owners = Vec::new();
-    let mut groups = Vec::new();
-    for (index, section) in sections.iter().enumerate() {
-        groups.push(Group::new(&section.title, rows.len()));
-        if section.rows.is_empty() {
-            let mut cells = vec![Cell::empty(), Cell::text("no trace on this pane")];
-            cells.resize_with(columns.len(), Cell::empty);
-            rows.push(cells);
-            owners.push(index);
-        }
-        for row in &section.rows {
-            let mut cells = vec![swatch_cell(row.swatch), Cell::text(&row.name)];
-            cells.extend(
-                row.crossings
-                    .iter()
-                    .map(|listed| Cell::text(crossings_text(listed))),
-            );
-            cells.resize_with(columns.len(), Cell::empty);
-            rows.push(cells);
-            owners.push(index);
-        }
-    }
-
-    let id = "rspice.results.horizontal-cursors";
-    let state_id = egui::Id::new(id);
-    let mut table_state = ui
-        .data(|data| data.get_temp::<TableState>(state_id))
-        .unwrap_or_default();
-    let response = DataTable::new(id, &columns, rows.len())
-        .state(&mut table_state)
-        .groups(&groups)
-        .freeze(LEAD_COLUMNS)
-        .show(ui, |row| rows[row].clone());
-    ui.data_mut(|data| data.insert_temp(state_id, table_state));
-
-    let ctx = ui.ctx().clone();
-    // The menu opens from the layer it is asked on: egui hides every
-    // tooltip on a layer that holds an open menu, so a menu naming its own
-    // layer would never say why a greyed row is greyed.
-    let layer = ui.layer_id();
-    let menu = egui::Id::new("rspice.results.horizontal-cursors.menu");
-    if let Some(asked) = response.context_menu
-        && let Some(&owner) = owners.get(asked.cell.row)
-    {
-        ctx.data_mut(|data| data.insert_temp(menu, (owner, asked.position)));
-        egui::Popup::open_id(&ctx, menu);
-    }
-    if egui::Popup::is_id_open(&ctx, menu)
-        && let Some((owner, position)) = ctx.data(|data| data.get_temp::<(usize, egui::Pos2)>(menu))
-        && let Some(section) = sections.get(owner)
-    {
-        rspice_ui_kit::widgets::menu_popup_at(
-            menu,
-            ctx.clone(),
-            egui::PopupAnchor::Position(position),
-            layer,
-        )
-        .open_memory(None)
-        .show(|ui| {
-            if ui.button("Remove this pane's horizontal cursors").clicked() {
-                state.horizontal_cursors.remove(&section.pane);
-                ui.close();
-            }
-        });
     }
 }
 

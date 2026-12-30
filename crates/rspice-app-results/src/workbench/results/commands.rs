@@ -118,7 +118,7 @@ pub enum ResultsCommand {
     /// source with the waveform the run recorded.
     SaveTraceAsStimulus,
     /// Place or open what a key names where the pointer stands over a
-    /// strip's plot; from a menu, where the Cursors page's Add would.
+    /// strip's plot; from a menu, where the Cursors section's Add would.
     AtPointer(AtPointer),
     /// Draw or leave out the minor grid between the labelled ticks.
     ToggleMinorGrid,

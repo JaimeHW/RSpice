@@ -1,6 +1,6 @@
 //! Cursor jumps, stepping, point markers read against a reference, and
 //! horizontal cursors, each through the whole Results frame the reader sees:
-//! the document bar, the sheet and the readout dock. The keys that raise the
+//! the document bar, the sheet and the details panel's Cursors section. The keys that raise the
 //! steps are the shortcut resolver's, tested with the application's.
 
 use super::lanes::{FRAME, cursor_lines, place_cursors, strip, theme_context, verticals};
@@ -61,9 +61,9 @@ fn host_on(run: SimulationRun) -> ResultsTestHost {
     state
 }
 
-/// One frame of the whole Results centre view: the sheet and the readout
-/// dock.
-fn whole_frame(
+/// One frame of the whole Results centre view: the sheet, and the details
+/// panel's Cursors section under it.
+pub(super) fn whole_frame(
     ctx: &egui::Context,
     parts: &mut ResultsParts<'_>,
     events: Vec<egui::Event>,
@@ -75,10 +75,9 @@ fn whole_frame(
     };
     let mut controller = crate::simulation::SimulationController::new();
     ctx.run_headless(input, |ctx| {
-        // The dock's Cursors page under the stage, as the shell lays them out.
-        egui::Panel::bottom("cursors-page")
+        egui::Panel::bottom("cursors-section")
             .exact_size(240.0)
-            .show(ctx, |ui| super::super::cursors_page(ui, parts));
+            .show(ctx, |ui| super::super::cursors_section(ui, parts));
         egui::CentralPanel::default().show(ctx, |ui| {
             super::super::super::show(ui, parts, &mut controller);
         });
@@ -290,11 +289,6 @@ fn a_base_marker_reads_the_analytic_differences() {
     let digits = usize::from(presentation.displayed_significant_digits().get());
     let quantity = state.model.preferences.quantity_presentation_policy();
     for index in [1, 2] {
-        let head = format!(
-            "M{}-M{}",
-            ids[index].marker_id.get(),
-            ids[0].marker_id.get()
-        );
         let dx = rspice_results_ui::waves::cursor_values::x_delta(
             model,
             found[0],
@@ -308,9 +302,16 @@ fn a_base_marker_reads_the_analytic_differences() {
             digits,
             quantity,
         );
-        for expected in [&head, &dx, &dy] {
+        // The unit every value of the column has stands in its head.
+        let (figure, unit) = dy.rsplit_once(' ').expect("a level with its unit");
+        let head = format!(
+            "M{}\u{2212}M{} ({unit})",
+            ids[index].marker_id.get(),
+            ids[0].marker_id.get()
+        );
+        for expected in [head.as_str(), &dx, figure] {
             assert!(
-                painted.contains(expected),
+                painted.iter().any(|text| text == expected),
                 "{head} reads {expected}: {painted:?}"
             );
         }
@@ -611,7 +612,7 @@ fn an_offset_marker_three_db_below_a_low_pass_peak_reads_where_it_falls() {
     }
 }
 
-/// A cursor's X is typed in place: a click on it in the Cursors table opens
+/// A cursor's X is typed in place: a click on it in the Cursors section opens
 /// it, and the typed value is where the cursor then stands.
 #[test]
 fn a_typed_cursor_value_lands_on_that_x() {
@@ -676,11 +677,11 @@ fn a_typed_cursor_value_lands_on_that_x() {
 fn add_places_a_delta_pair_and_a_vertical_marker_the_table_reads() {
     let mut state = host_on(damped_run());
     state.quick_frame();
-    super::super::readout::add_from_cursors_page(&mut state.results_parts(), "Delta pair");
+    super::super::readout::add_named(&mut state.results_parts(), "Delta pair");
     let cursors = state.results.results.session.cursors;
     assert!((cursors.a.unwrap() - STOP / 3.0).abs() < 1e-15);
     assert!((cursors.b.unwrap() - STOP * 2.0 / 3.0).abs() < 1e-15);
-    super::super::readout::add_from_cursors_page(&mut state.results_parts(), "Vertical marker");
+    super::super::readout::add_named(&mut state.results_parts(), "Vertical marker");
     let marker = state
         .results
         .results
@@ -837,7 +838,7 @@ fn a_plotted_expression_reads_the_cursors_and_a_marker_by_name() {
     );
 }
 
-/// A plotted expression is a row of the Cursors table: it reads at A and
+/// A plotted expression is a row of the Cursors section: it reads at A and
 /// B, their difference and its slope, as its signal does, scaled.
 #[test]
 fn a_plotted_expression_is_a_row_of_the_cursor_table() {
@@ -854,8 +855,9 @@ fn a_plotted_expression_is_a_row_of_the_cursor_table() {
         .expect("the strip takes the expression");
     place_cursors(&mut state, Some(time()[400]), Some(time()[1200]));
     state.quick_frame();
-    let tables = super::super::readout::cursor_tables(&mut state.results_parts());
-    let rows = &tables[0].bands[0].rows;
+    let table = super::super::readout::section_table(&mut state.results_parts())
+        .expect("the section reads the pane");
+    let rows = &table.bands[0].rows;
     let signal = rows
         .iter()
         .find(|row| row.name == "V(out)")
@@ -918,7 +920,7 @@ fn snap_stands_a_cursor_on_the_nearest_sample() {
 
 /// With the horizontal-cursor tool, a click on the pane places H1, a second
 /// H2, and a press near H1 moves H1; the plot dimensions ΔY between them and
-/// the dock states H1, H2 and ΔY in the pane's unit.
+/// the details panel states H1, H2 and ΔY in the pane's unit.
 #[test]
 fn two_horizontal_cursors_are_placed_moved_and_read_per_pane() {
     let mut state = host_on(damped_run());
@@ -989,24 +991,21 @@ fn two_horizontal_cursors_are_placed_moved_and_read_per_pane() {
     );
     let delta = rspice_results::number_format::fmt_si_significant(kept - moved, "V", digits);
     assert!(
-        painted.contains(&format!("\u{0394}Y {delta}")),
-        "the dock reads ΔY {delta}: {painted:?}"
+        painted.contains(&"\u{0394}Y".to_owned()) && painted.contains(&delta),
+        "the panel reads ΔY {delta}: {painted:?}"
     );
-    assert_eq!(
-        painted
-            .iter()
-            .filter(|text| text.contains(&format!("\u{0394}Y {delta}")))
-            .count(),
-        2,
+    assert!(
+        painted.contains(&format!("\u{0394}Y {delta}")),
         "and the plot dimensions it on its own axis: {painted:?}"
     );
     assert!(painted.iter().any(|text| text.starts_with("H2 ")));
 }
 
-/// Horizontal cursors with no A/B pair and no marker are read on the
-/// Cursors page too, so the rows that remove them are there to right-click.
+/// Horizontal cursors with no A/B pair and no marker are read in the
+/// Cursors section too, so the rows that remove them are there to
+/// right-click.
 #[test]
-fn the_cursors_page_reads_horizontal_cursors_on_their_own() {
+fn the_cursors_section_reads_horizontal_cursors_on_their_own() {
     let mut state = host_on(damped_run());
     let ctx = theme_context();
     whole_frame(&ctx, &mut state.results_parts(), Vec::new());
@@ -1020,8 +1019,8 @@ fn the_cursors_page_reads_horizontal_cursors_on_their_own() {
 
     let painted = texts(&whole_frame(&ctx, &mut state.results_parts(), Vec::new()));
     assert!(
-        !painted.iter().any(|text| text.starts_with("No cursors")),
-        "the page reads the cursors: {painted:?}"
+        !painted.iter().any(|text| text.starts_with("No cursor")),
+        "the section reads the cursors: {painted:?}"
     );
     assert_eq!(
         painted
@@ -1029,8 +1028,59 @@ fn the_cursors_page_reads_horizontal_cursors_on_their_own() {
             .filter(|text| text.contains("\u{0394}Y"))
             .count(),
         2,
-        "the dock reads ΔY beside the plot's: {painted:?}"
+        "the panel reads ΔY beside the plot's: {painted:?}"
     );
+}
+
+/// The section reads the pane the reader works in, whichever strip the
+/// cursors were placed on; what every strip reads is still there to copy.
+#[test]
+fn the_cursors_section_reads_the_active_pane_alone() {
+    let mut run = damped_run();
+    let time = time();
+    let current: Vec<f64> = time.iter().map(|t| 1.0e-3 * damped(*t)).collect();
+    run.analyses[0]
+        .waveforms
+        .push(RetainedTrace::new("I(R1)", time, current, "#ffaa00").with_unit("A"));
+    let mut state = host_on(run);
+    place_cursors(&mut state, Some(1.0e-3), Some(2.0e-3));
+    state.quick_frame();
+    let analysis = strip(&mut state)[0].analysis_key;
+    let mut names = |unit: &str| -> Vec<String> {
+        state.results.results.session.active_wave_pane = Some(WavePanePresentationKey {
+            analysis,
+            unit: unit.to_owned(),
+        });
+        super::super::readout::section_table(&mut state.results_parts())
+            .expect("the section reads the pane")
+            .rows()
+            .map(|row| row.name.clone())
+            .collect()
+    };
+    assert_eq!(names("V"), ["V(out)"]);
+    assert_eq!(names("A"), ["I(R1)"]);
+    let every = super::super::readout::cursor_tables(&mut state.results_parts());
+    assert_eq!(every[0].rows().count(), 2);
+}
+
+fn click_at(ctx: &egui::Context, state: &mut ResultsTestHost, at: egui::Pos2) {
+    whole_frame(
+        ctx,
+        &mut state.results_parts(),
+        vec![egui::Event::PointerMoved(at)],
+    );
+    for pressed in [true, false] {
+        whole_frame(
+            ctx,
+            &mut state.results_parts(),
+            vec![egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::default(),
+            }],
+        );
+    }
 }
 
 /// On a real run — the ngspice corpus' ECL Schmitt trigger — every next

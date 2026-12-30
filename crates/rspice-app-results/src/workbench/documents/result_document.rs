@@ -2378,8 +2378,8 @@ fn show_with_chrome(
         run_controller.clear_prepared_run();
     }
 
-    // What the cursors and markers read is the dock's Cursors page, so the
-    // viewer well takes the whole stage.
+    // What the cursors and markers read stands on the plot and in the details
+    // panel, so the viewer well takes the whole stage.
     let available = ui.available_rect_before_wrap();
     ui.allocate_ui(available.size(), |ui| {
         ui.set_min_height(available.height());
@@ -3839,14 +3839,20 @@ pub fn right_panel(ui: &mut Ui, state: &mut ResultsParts<'_>) {
         ResultViewer::Waves | ResultViewer::DcSweep | ResultViewer::SParameters => {
             waves::right_panel(ui, state)
         }
-        ResultViewer::Bode => bode::right_panel(ui, state),
+        ResultViewer::Bode => {
+            waves::cursors_section(ui, state);
+            bode::right_panel(ui, state);
+        }
         ResultViewer::Fft => fft::right_panel(ui, state),
         ResultViewer::HarmonicBalance => harmonic_balance::right_panel(ui, state),
         ResultViewer::PhaseNoise => phase_noise::right_panel(ui, state),
         ResultViewer::Eye => eye::right_panel(ui, state),
         ResultViewer::Hist => hist::right_panel(ui, state),
         ResultViewer::Op => op_inspector::right_panel(ui, state),
-        ResultViewer::NoiseContrib => noise_contrib::right_panel(ui, state),
+        ResultViewer::NoiseContrib => {
+            waves::cursors_section(ui, state);
+            noise_contrib::right_panel(ui, state);
+        }
         ResultViewer::Contribution => sensitivity::right_panel(ui, state),
         ResultViewer::Nyquist => nyquist::right_panel(ui, state),
         ResultViewer::Smith => smith::right_panel(ui, state),

@@ -243,8 +243,9 @@ pub fn show(
         .session
         .drop_drafts_off_page(document_id, &panes);
 
-    // What the cursors and markers read is the dock's Cursors page, as in
-    // quick Results; panes reserve no instrument chrome of their own.
+    // What the cursors and markers read stands on the plot and in the details
+    // panel, as in quick Results; panes reserve no instrument chrome of their
+    // own.
     let available = ui.available_rect_before_wrap();
     let well_height = available.height();
     let activated_pane_id = ui

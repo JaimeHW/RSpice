@@ -1,10 +1,9 @@
 //! Source/cache selection and transactional actions for the waveform readout.
 use super::*;
 use crate::workbench::documents::result_document::{ResultsParts, ResultsReads};
-use crate::workbench::state::Workspace;
-use rspice_app_workbench::workbench::docks::console;
-use rspice_app_workbench::workbench::state::workbench_session::{ConsolePage, WorkbenchSession};
+use crate::workbench::framework::requests::SaveCursorTable;
 use rspice_results_ui::session::ResultViewerState;
+use rspice_results_ui::waves::cursor_section;
 use rspice_results_ui::waves::dock::{self, MarkerActions, ReadoutInput};
 #[cfg(test)]
 pub(super) use rspice_results_ui::waves::readout::{
@@ -88,8 +87,8 @@ pub(super) fn with_readout<R>(
 }
 
 /// The strips as the readout reads them: each with the expressions it
-/// draws as rows after its signals, so the Cursors page and the details
-/// pane read an expression at A, B and every marker, with its differences
+/// draws as rows after its signals, so the details panel reads an
+/// expression at A, B and every marker, with its differences
 /// and slope, as they read a signal. The strips are copied only when one
 /// draws an expression. With them, the digest of the evaluations the rows
 /// read, `0` when no strip draws one.
@@ -167,30 +166,7 @@ fn expression_rows(
                 .get(expr.slot)
                 .cloned()
                 .unwrap_or_else(|| expr.label.clone());
-            StripTrace {
-                waveform_index: rspice_results_ui::waves::EXPRESSION_ROW,
-                source_waveform_name: expr.label.clone(),
-                base_name: text,
-                name: expr.label,
-                unit,
-                signal_color: expr.color,
-                color: expr.color,
-                palette_slot: None,
-                x: expr.x,
-                y: expr.y,
-                shape: expr.shape,
-                kind: rspice_results_ui::waves::TraceKind::Value,
-                visible: true,
-                run_id,
-                overlay: false,
-                // Its evaluation's key, so a reading cached for one
-                // evaluation is never served for the next.
-                presentation_key: expr.cache_key.value(),
-                family_group_ordinal: (expr.presentation_key != 0).then_some(0),
-                family_style: expr.family_style,
-                family_visibility_key: None,
-                style: Default::default(),
-            }
+            StripTrace::of_expression(expr, text, unit, run_id)
         })
         .collect()
 }
@@ -243,71 +219,64 @@ pub(super) fn add_offset_marker(
     Some(selector)
 }
 
-/// Whether the dock offers its Cursors page: while Results shows a sheet
-/// that reads cursors and markers. On the pages that plot in the dock, the
-/// plot is the dock's own page, and its strips read the cursors on them.
-pub fn offers_cursors(state: ResultsReads<'_>) -> bool {
-    state.workbench.workspace == Workspace::Results
-        && super::super::sheet_has_cursors(state.results.session.viewer)
-}
-
-/// Whether the dock shows its Cursors page now.
-fn cursors_page_shown(workbench: &WorkbenchSession) -> bool {
-    workbench.dock_shows(ConsolePage::Cursors)
-}
-
-/// The dock's Cursors page: its controls on the toolbar band, then what
-/// the cursors and markers read, or how to place one.
-pub fn cursors_page(ui: &mut Ui, state: &mut ResultsParts<'_>) {
-    use rspice_results_ui::waves::cursor_table::CursorTable;
-    let shown = with_readout(state, &Tokens::get(ui.ctx()), true, |session, source| {
-        // With no strip to read the page is one line, with no band over it.
-        if source.models.is_empty() {
-            return None;
-        }
-        let tables = if dock::page_has_readings(session, source) {
-            dock::cursor_tables(session, source, &Tokens::get(ui.ctx()), Some(ui.ctx()))
-        } else {
-            Vec::new()
-        };
-        let outcome = console::toolbar(ui, |ui| cursors_toolbar(ui, session, &tables));
-        if outcome.copied {
-            ui.ctx().copy_text(
-                tables
-                    .iter()
-                    .map(CursorTable::tsv)
-                    .collect::<Vec<_>>()
-                    .join("\n\n"),
-            );
-        }
-        let placed = outcome
-            .add
-            .and_then(|choice| add_reading(session, source, choice));
-        if outcome.add.is_some() {
-            ui.ctx().request_repaint();
-        }
-        // Horizontal cursors read with no table of their own, so the page
-        // draws whenever it has anything to read, not only a table.
-        let actions = dock::cursors_page(ui, session, source, &tables);
-        Some((actions, outcome.copied, placed))
+/// The details panel's Cursors section: what each trace of the active pane
+/// reads at the cursors and markers, or how to place one.
+pub(crate) fn cursors_section(ui: &mut Ui, state: &mut ResultsParts<'_>) {
+    let requests = with_readout(state, &Tokens::get(ui.ctx()), true, |session, source| {
+        cursor_section::show(ui, session, source)
     });
-    let Some((actions, copied, placed)) = shown else {
-        empty_cursors_page(ui);
-        return;
-    };
-    if copied {
-        state.prompt("Copied the cursor table");
+    answer_section(ui, state, requests);
+}
+
+/// Carry out what the reader asked of the Cursors section.
+fn answer_section(
+    ui: &Ui,
+    state: &mut ResultsParts<'_>,
+    requests: cursor_section::SectionRequests,
+) {
+    if let Some(text) = requests.copy {
+        ui.ctx().copy_text(text);
+        state.prompt("Copied the cursor values");
     }
-    if let Some((spot, vertical)) = placed {
+    if let Some(contents) = requests.export {
+        state.workbench.outbox.push(SaveCursorTable { contents });
+    }
+    if let Some(choice) = requests.add {
+        add_from_section(state, choice);
+        ui.ctx().request_repaint();
+    }
+    apply_marker_actions(state, requests.markers);
+}
+
+/// Write the cursor values `contents` to a file the reader names.
+pub fn save_cursor_table_with_io(
+    state: &mut ResultsParts<'_>,
+    io: &(impl crate::workbench::workflows::export_workflow::ExportWorkflowIo + ?Sized),
+    contents: &str,
+) {
+    crate::workbench::menu_bar::waveform_export::publish_result_text(
+        state,
+        io,
+        "TSV",
+        "tsv",
+        "cursor-values.tsv",
+        contents,
+        "cursor values",
+    );
+}
+
+/// Add what the section's Add list names at `choice`.
+fn add_from_section(state: &mut ResultsParts<'_>, choice: usize) {
+    if let Some((spot, vertical)) =
+        with_readout(state, &Tokens::default(), true, |session, source| {
+            add_reading(session, source, choice)
+        })
+    {
         add_marker(state, spot, vertical);
     }
-    match actions {
-        Some(actions) => apply_marker_actions(state, actions),
-        None => empty_cursors_page(ui),
-    }
 }
 
-/// Add what the page's Add list names at `choice`: a cursor pair or a
+/// Add what the section's Add list names at `choice`: a cursor pair or a
 /// horizontal cursor at once, or where a marker goes, and whether it is a
 /// vertical one, for the host to place.
 fn add_reading(
@@ -330,43 +299,39 @@ fn add_reading(
     }
 }
 
-/// Add from the Cursors page, as picking `choice` in its Add list does.
+/// Add from the Cursors section, as picking `choice` in its Add list does.
 #[cfg(test)]
-pub(super) fn add_from_cursors_page(state: &mut ResultsParts<'_>, choice: &str) {
+pub(super) fn add_named(state: &mut ResultsParts<'_>, choice: &str) {
     let index = rspice_results_ui::waves::cursor_table::ADD_CHOICES
         .iter()
         .position(|name| *name == choice)
         .expect("an Add choice");
-    if let Some((spot, vertical)) =
-        with_readout(state, &Tokens::default(), true, |session, source| {
-            add_reading(session, source, index)
-        })
-    {
-        add_marker(state, spot, vertical);
-    }
+    add_from_section(state, index);
 }
 
-/// The Cursors page's tables, as it would draw them now.
+/// What every strip on the sheet reads at the cursors and markers.
 #[cfg(test)]
 pub(super) fn cursor_tables(
     state: &mut ResultsParts<'_>,
 ) -> Vec<rspice_results_ui::waves::cursor_table::CursorTable> {
     with_readout(state, &Tokens::default(), true, |session, source| {
-        dock::cursor_tables(session, source, &Tokens::default(), None)
+        rspice_results_ui::waves::cursor_table::cursor_tables(
+            session,
+            source,
+            &Tokens::default(),
+            None,
+        )
     })
 }
 
-/// The page with nothing to read: one line saying how to place a cursor.
-fn empty_cursors_page(ui: &mut Ui) {
-    ui.add_space(console::CONSOLE_BODY_PADDING_TOP);
-    if console::prose_fits(ui) {
-        console::padded(ui, |ui| {
-            console::muted(
-                ui,
-                "No cursors or markers. Add one, or switch on A|B in the sheet's bar and click a plot to place A, then B.",
-            );
-        });
-    }
+/// What the section's table reads of the active pane.
+#[cfg(test)]
+pub(super) fn section_table(
+    state: &mut ResultsParts<'_>,
+) -> Option<rspice_results_ui::waves::cursor_table::CursorTable> {
+    with_readout(state, &Tokens::default(), true, |session, source| {
+        cursor_section::readings(session, source, &Tokens::default(), None)
+    })
 }
 
 /// Place the marker Add asked for: a vertical marker as it is, a point
@@ -404,113 +369,30 @@ fn add_marker(
     }
 }
 
-/// What the reader asked of the Cursors page's toolbar this frame.
-#[derive(Default)]
-struct ToolbarOutcome {
-    copied: bool,
-    /// The Add choice picked, by its place in the list.
-    add: Option<usize>,
-}
-
-/// The Cursors page's controls: Add, the base every difference is read
-/// against and Snap, then Copy at the right.
-fn cursors_toolbar(
-    ui: &mut Ui,
-    session: &mut ResultViewerState,
-    tables: &[rspice_results_ui::waves::cursor_table::CursorTable],
-) -> ToolbarOutcome {
-    use rspice_ui_kit::widgets::{
-        chip_width, compact_chip, compact_select_mono_width, compact_select_mono_with_response,
-    };
-    let mut outcome = ToolbarOutcome::default();
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        // Add reads as its own name, and a pick places what it names.
-        let choices: Vec<String> = rspice_results_ui::waves::cursor_table::ADD_CHOICES
-            .iter()
-            .map(|choice| (*choice).to_owned())
-            .collect();
-        let width = compact_select_mono_width(ui, &choices);
-        outcome.add = compact_select_mono_with_response(
-            ui,
-            "results.cursors.add",
-            "Add a cursor or marker",
-            "Add",
-            &choices,
-            width,
-        )
-        .picked;
-        // Every column of every table can be the base; a table without it
-        // reads against its own first column.
-        let columns: Vec<_> = tables
-            .iter()
-            .flat_map(|table| table.columns.iter().map(|column| (column.id, &column.name)))
-            .collect();
-        if columns.len() > 1 {
-            let options: Vec<String> = columns
-                .iter()
-                .map(|(_, name)| format!("Base {name}"))
-                .collect();
-            let base = tables
-                .first()
-                .map(|table| table.columns[table.base].id)
-                .and_then(|id| columns.iter().position(|(column, _)| *column == id))
-                .unwrap_or(0);
-            let width = compact_select_mono_width(ui, &options);
-            let picked = compact_select_mono_with_response(
-                ui,
-                "results.cursors.base",
-                "The column the differences are read against",
-                &options[base],
-                &options,
-                width,
-            )
-            .picked;
-            if let Some(picked) = picked {
-                session.readout_base = Some(columns[picked].0);
-            }
-        }
-        if compact_chip(ui, "Snap", session.snap_to_samples, chip_width(ui, "Snap"))
-            .on_hover_text(
-                "Stand the cursors and the markers placed from here on retained samples \
-                 rather than between them",
-            )
-            .clicked()
-        {
-            session.snap_to_samples = !session.snap_to_samples;
-        }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if !tables.is_empty()
-                && compact_chip(ui, "Copy", false, chip_width(ui, "Copy"))
-                    .on_hover_text(
-                        "Copy the table as tab-separated text, as a spreadsheet pastes it",
-                    )
-                    .clicked()
-            {
-                outcome.copied = true;
-            }
-        });
-    });
-    outcome
-}
-
 pub(crate) fn inline_cursor_readout(
     state: &mut ResultsParts<'_>,
     tokens: &Tokens,
 ) -> Option<String> {
-    if cursors_page_shown(state.workbench) || !state.results.session.cursor_readout_active() {
+    if !state.results.session.cursor_readout_active() {
         return None;
     }
     with_readout(state, tokens, true, dock::inline_cursor_readout)
 }
 
-/// The details pane over a waveform sheet: what the cursors' span, or the
+/// The details pane over a waveform sheet: what its active pane reads at the
+/// cursors, where the sheet has them, then what the cursors' span, or the
 /// whole record, measures; a reading kept there becomes a measurement of
 /// the view, over the same span.
 pub fn right_panel(ui: &mut Ui, state: &mut ResultsParts<'_>) {
-    let Some(kept) = with_readout(state, &Tokens::get(ui.ctx()), true, |session, source| {
-        dock::right_panel(ui, session, source)
-    }) else {
+    let cursors = super::super::sheet_has_cursors(state.results.session.viewer);
+    let (requests, kept) = with_readout(state, &Tokens::get(ui.ctx()), true, |session, source| {
+        let requests = cursors.then(|| cursor_section::show(ui, session, source));
+        (requests, dock::right_panel(ui, session, source))
+    });
+    if let Some(requests) = requests {
+        answer_section(ui, state, requests);
+    }
+    let Some(kept) = kept else {
         return;
     };
     let window = if kept.between_cursors {
@@ -543,12 +425,14 @@ pub fn right_panel(ui: &mut Ui, state: &mut ResultsParts<'_>) {
 }
 
 #[cfg(test)]
-pub(super) fn cursors_page_reads(state: &mut ResultsTestHost) -> bool {
+pub(super) fn cursors_section_reads(state: &mut ResultsTestHost) -> bool {
     with_readout(
         &mut state.results_parts(),
         &Tokens::default(),
         true,
-        dock::page_has_readings,
+        |session, source| {
+            cursor_section::readings(session, source, &Tokens::default(), None).is_some()
+        },
     )
 }
 

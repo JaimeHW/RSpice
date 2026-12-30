@@ -125,7 +125,6 @@ pub fn show(ui: &mut Ui, app: &mut impl WorkbenchHost, layout: LayoutSpec) {
                 }
             }
             ConsolePage::Measurements => measurements(ui, app),
-            ConsolePage::Cursors => app.session_mut().cursors_page(ui),
             ConsolePage::Calculator => app.session_mut().calculator_page(ui),
             ConsolePage::Runs => runs::page(ui, app),
             ConsolePage::References => references::references(ui, app),
@@ -170,16 +169,15 @@ fn console_seen(app: &mut impl WorkbenchHost) -> bool {
 
 /// The page the dock shows: the one chosen, unless it is a page the dock
 /// does not offer now (Plot away from the pages that plot in the dock, or
-/// with nothing to plot; Measurements and Calculator away from Results;
-/// Cursors with no sheet that has them), when it is the console's. The
-/// choice itself is kept, so Results shows it again.
+/// with nothing to plot; Measurements and Calculator away from Results),
+/// when it is the console's. The choice itself is kept, so Results shows it
+/// again.
 fn shown_page(app: &impl WorkbenchHost) -> ConsolePage {
     match app.workbench().console_page {
         ConsolePage::Plot if !plot_offered(app) => ConsolePage::Console,
         ConsolePage::Measurements if !app.workbench().offers_measurements_page() => {
             ConsolePage::Console
         }
-        ConsolePage::Cursors if !app.session().offers_cursors() => ConsolePage::Console,
         ConsolePage::Calculator if !app.session().offers_calculator() => ConsolePage::Console,
         page => page,
     }
@@ -374,10 +372,9 @@ pub fn console_tabs(
     let mut expand = false;
     let mut focus = None;
     // The Plot tab leads while there is a result to plot on a page that plots
-    // in the dock; Results' own pages stand after Problems while Results is
-    // in front: Measurements, Cursors while a sheet with cursors is shown,
-    // and Calculator; the References tab stands for a list, and goes when the
-    // list does.
+    // in the dock; Results' own pages, Measurements and Calculator, stand
+    // after Problems while Results is in front; the References tab stands for
+    // a list, and goes when the list does.
     let plot = plot_offered(app);
     let plot_status = if plot {
         app.session_mut().plot_status()
@@ -389,7 +386,6 @@ pub fn console_tabs(
             ConsolePage::Measurements,
             app.workbench().offers_measurements_page(),
         ),
-        (ConsolePage::Cursors, app.session().offers_cursors()),
         (ConsolePage::Calculator, app.session().offers_calculator()),
     ]
     .into_iter()
@@ -430,7 +426,7 @@ pub fn console_tabs(
                     .unwrap_or_else(|| active_measurement_count(&app.model().simulation)),
                 ConsolePage::Runs => runs::failed_task_count(app.model()),
                 ConsolePage::Console => unseen.0 + unseen.1,
-                ConsolePage::Plot | ConsolePage::Cursors | ConsolePage::Calculator => 0,
+                ConsolePage::Plot | ConsolePage::Calculator => 0,
                 ConsolePage::References => app
                     .workbench()
                     .source_references

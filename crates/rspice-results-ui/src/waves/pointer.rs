@@ -1,7 +1,7 @@
 //! Where the keys that act at the pointer put what they place, as ViVA's
 //! bindkeys do: a cursor, a horizontal cursor, a marker or a note where the
 //! pointer stands over a strip's plot. Asked from a menu or the palette,
-//! with the pointer on no plot, they place it where the Cursors page's Add
+//! with the pointer on no plot, they place it where the Cursors section's Add
 //! does, on the strip the cursors follow.
 
 use super::cursor_table::{
@@ -38,7 +38,7 @@ pub enum AtPointer {
     HorizontalCursor,
     VerticalMarker,
     PointMarker,
-    /// A point marker the Cursors table reads against a marker before it.
+    /// A point marker the Cursors section reads against a marker before it.
     DeltaMarker,
     Note,
     /// The properties of the marker nearest the pointer.
@@ -67,7 +67,7 @@ fn followed<'a>(state: &ResultViewerState, source: ReadoutInput<'a>) -> Option<&
 /// Put cursor `id` where the pointer stands, arming the cursors; A rides
 /// the curve nearest the pointer. With the pointer on no plot, A goes a
 /// third and B two thirds across the followed strip's window, as the
-/// Cursors page's pair does. Says whether there was a strip to put it on.
+/// Cursors section's pair does. Says whether there was a strip to put it on.
 pub fn place_cursor(state: &mut ResultViewerState, source: ReadoutInput<'_>, id: CursorId) -> bool {
     let (model, x, anchor) = match pointed(state, source) {
         Some((model, pointer)) => (model, pointer.x, Some(pointer.trace)),
@@ -105,7 +105,7 @@ pub fn place_cursor(state: &mut ResultViewerState, source: ReadoutInput<'_>, id:
 
 /// Put a horizontal cursor at the pointer's height on the pane it is over:
 /// H1 while it is free, else H2. With the pointer on no plot, as the
-/// Cursors page adds one. Says whether one was placed.
+/// Cursors section adds one. Says whether one was placed.
 pub fn place_horizontal(state: &mut ResultViewerState, source: ReadoutInput<'_>) -> bool {
     let Some((model, pointer)) = pointed(state, source) else {
         return add_horizontal(state, source);
@@ -126,7 +126,7 @@ pub fn place_horizontal(state: &mut ResultViewerState, source: ReadoutInput<'_>)
 
 /// Where a marker goes: on the curve nearest the pointer at its X, else on
 /// the first curve of the pane it is over. With the pointer on no plot,
-/// where the Cursors page's Add puts one.
+/// where the Cursors section's Add puts one.
 pub fn marker_spot(state: &ResultViewerState, source: ReadoutInput<'_>) -> Option<MarkerSpot> {
     let Some((model, pointer)) = pointed(state, source) else {
         return page_marker_spot(state, source);

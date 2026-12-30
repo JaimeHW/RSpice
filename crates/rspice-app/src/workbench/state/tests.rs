@@ -86,6 +86,15 @@ fn the_plot_page_is_never_offered_without_a_project_and_a_result() {
     assert!(state.offers_plot_page(true, true));
 }
 
+/// The dock no longer has a page of cursor values: a session stored on it
+/// opens on Console.
+#[test]
+fn a_session_stored_on_the_cursors_page_opens_on_console() {
+    let page: ConsolePage = serde_json::from_str("\"Cursors\"").expect("the stored page");
+    assert_eq!(page, ConsolePage::Console);
+    assert_eq!(serde_json::to_string(&page).unwrap(), "\"Console\"");
+}
+
 /// A run opens the dock on its plot until the reader puts the plot away, by
 /// collapsing the dock or by choosing another page; opening the plot again,
 /// as a probe, Show plot or the Plot tab does, brings runs back to it.

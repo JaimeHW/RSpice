@@ -6,16 +6,12 @@
 //! Deltas and slopes are shown only when both cursors sit on the same strip,
 //! because a difference across two domains is not a measurement.
 
-use super::cursor_table::{self, CursorTable};
 use super::cursor_values::x_separation;
 use super::readout::readout_rows;
 use super::{ReadoutPolicy, StripModel};
-use crate::session::{HorizontalCursors, MarkerSelector, MarkerView, ResultViewerState};
+use crate::session::{MarkerSelector, MarkerView, ResultViewerState};
 use egui::Ui;
-use rspice_results::result_presentation::{
-    AnalysisPresentationKey, MarkerKind, WavePanePresentationKey,
-};
-use rspice_ui_kit::arranged::Noted as _;
+use rspice_results::result_presentation::{AnalysisPresentationKey, MarkerKind};
 use rspice_ui_kit::plot::CursorPair;
 use rspice_ui_kit::tokens::Tokens;
 use rspice_vocabulary::quantity::QuantityPresentationPolicy;
@@ -159,101 +155,11 @@ pub fn visible_markers<'a>(
         .collect()
 }
 
-/// Whether the cursor has a strip on this sheet to report about.
+/// The instrument bar's inline `A · B · Δ`, while the box on the plot is
+/// not drawn: closed, scrolled away with its strip, or with no room.
 ///
-/// "On this sheet" is the operative half: the retained analysis surviving is
-/// not enough, because switching viewers reprojects the stack and can leave
-/// the cursor pointing at a strip the sheet no longer draws. The band was
-/// still reserved for it, and the table it opened for drew nothing.
-fn cursor_target_available(state: &mut ResultViewerState, source: ReadoutInput<'_>) -> bool {
-    if !state.cursor_readout_active() {
-        return false;
-    }
-    let Some(index) = state.cursor_strip else {
-        return false;
-    };
-    let models = source.models;
-    models.iter().any(|model| model.analysis_index == index)
-}
-
-/// What the dock's Cursors page draws, below its toolbar band: `tables`
-/// (see [`cursor_tables`]), then the horizontal cursors, scrolled when
-/// taller than the page. `None` when there is nothing to read, no cursor on
-/// a strip of the sheet and no marker, and the page says how to place one
-/// instead.
-pub fn cursors_page(
-    ui: &mut Ui,
-    state: &mut ResultViewerState,
-    source: ReadoutInput<'_>,
-    tables: &[CursorTable],
-) -> Option<MarkerActions> {
-    if !page_has_readings(state, source) {
-        return None;
-    }
-    let mut actions = MarkerActions::default();
-    egui::ScrollArea::vertical()
-        .id_salt("rspice.results.cursors")
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            // The page scrolls, not its tables: in a kit body inside a pane
-            // that scrolls, each table shows every row, edge to edge, and
-            // lays out only the rows the page shows.
-            rspice_ui_kit::panels::panel_body(ui, |ui| {
-                actions = cursor_table::paint_page(ui, state, source, tables);
-            });
-        })
-        .noted(ui.ctx());
-    Some(actions)
-}
-
-/// The Cursors page's tables: one per X its cursors and markers read. With
-/// `ctx`, a family its pane draws as one curve is one row.
-pub fn cursor_tables(
-    state: &mut ResultViewerState,
-    source: ReadoutInput<'_>,
-    t: &Tokens,
-    ctx: Option<&egui::Context>,
-) -> Vec<CursorTable> {
-    cursor_table::cursor_tables(state, source, t, ctx)
-}
-
-/// Whether the Cursors page has anything to read: a cursor on a strip of
-/// the sheet, or a marker on a strip on screen.
-pub fn page_has_readings(state: &mut ResultViewerState, source: ReadoutInput<'_>) -> bool {
-    cursor_target_available(state, source)
-        || !visible_markers(state, source).is_empty()
-        || !horizontal_cursor_rows(state, source).is_empty()
-}
-
-/// The strip the Cursors page reads, as its header names it: the strip the
-/// cursors stand on, else the first on screen with a marker.
-pub fn followed_strip(state: &mut ResultViewerState, source: ReadoutInput<'_>) -> Option<String> {
-    let models = source.models;
-    let followed = state
-        .cursor_strip
-        .filter(|_| cursor_target_available(state, source))
-        .and_then(|index| models.iter().find(|model| model.analysis_index == index))
-        .or_else(|| {
-            models.iter().find(|model| {
-                source.on_screen_strips.contains(&model.analysis_key)
-                    && state.strip_markers(model.analysis_key).next().is_some()
-            })
-        })?;
-    Some(
-        if followed.subtitle.is_empty() || followed.subtitle == followed.kind_tag {
-            followed.kind_tag.clone()
-        } else {
-            format!("{} · {}", followed.kind_tag, followed.subtitle)
-        },
-    )
-}
-
-/// The instrument bar's inline `A · B · Δ`, while the dock's Cursors page
-/// is not shown.
-///
-/// The host asks only then: the page is the register that owns these three
-/// numbers, and the bar states them while it is away — never both at once,
-/// which is the duplication the results de-duplication pass removed.
+/// The host asks only then: the box owns these three numbers, and the bar
+/// states them while it is away, never both at once.
 pub fn inline_cursor_readout(
     state: &mut ResultViewerState,
     source: ReadoutInput<'_>,
@@ -281,64 +187,12 @@ pub fn inline_cursor_readout(
     ))
 }
 
-/// The panes of the on-screen strips that have a horizontal cursor, with
-/// their cursors, in strip and unit order.
-pub fn horizontal_cursor_rows(
-    state: &ResultViewerState,
-    source: ReadoutInput<'_>,
-) -> Vec<(WavePanePresentationKey, HorizontalCursors)> {
-    let mut rows: Vec<_> = state
-        .horizontal_cursors
-        .iter()
-        .filter(|(pane, cursors)| {
-            cursors.iter().any(Option::is_some) && source.on_screen_strips.contains(&pane.analysis)
-        })
-        .map(|(pane, cursors)| (pane.clone(), *cursors))
-        .collect();
-    rows.sort_by(|(a, _), (b, _)| {
-        let strip = |pane: &WavePanePresentationKey| {
-            source
-                .on_screen_strips
-                .iter()
-                .position(|analysis| *analysis == pane.analysis)
-        };
-        strip(a).cmp(&strip(b)).then_with(|| a.unit.cmp(&b.unit))
-    });
-    rows
-}
-
-/// How a horizontal cursor row names its pane: the unit, and the strip when
-/// more than one strip is on the sheet.
-pub(crate) fn horizontal_pane_name(
-    models: &[StripModel],
-    pane: &WavePanePresentationKey,
-) -> String {
-    let model = models
-        .iter()
-        .find(|model| model.analysis_key == pane.analysis);
-    let unit = model.map_or_else(
-        || pane.unit.clone(),
-        |model| model.pane_axis_unit(&pane.unit),
-    );
-    let unit = if unit.is_empty() {
-        crate::waves::pane::NO_UNIT
-    } else {
-        unit.as_str()
-    };
-    match model {
-        Some(model) if models.len() > 1 => format!("{} {unit}", model.kind_tag),
-        _ => format!("{unit} pane"),
-    }
-}
-
 // ---------------------------------------------------------------------------
 // right panel
 // ---------------------------------------------------------------------------
 
 /// Window statistics over the cursor span.
 ///
-/// The A/B/Δ readout itself lives in the stage's readout strip; repeating it
-/// one panel away is what the results de-duplication pass removed.
 /// A reading of the details pane's measurements the reader kept: its
 /// expression, the strip it was read on, and whether between the cursors or
 /// over the whole record.

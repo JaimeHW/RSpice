@@ -312,7 +312,7 @@ impl<'a> MarkerView<'a> {
     }
 }
 
-/// One column of the Cursors table: a vertical cursor or a marker.
+/// One column of the Cursors section: a vertical cursor or a marker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReadingColumnId {
     Cursor(CursorId),
@@ -1198,6 +1198,10 @@ pub struct ResultViewerState {
     pub cursor_strip: Option<usize>,
     /// Exact visible trace nearest cursor A when A was placed.
     pub cursor_a_anchor: Option<WaveformPresentationKey>,
+    /// What the details panel's Cursors section last read. Transient.
+    pub(crate) cursor_section: Option<Box<crate::waves::cursor_section::Kept>>,
+    /// What that section's horizontal cursors last read. Transient.
+    pub(crate) cursor_levels: Option<Box<crate::waves::cursor_section::KeptLevels>>,
     /// Unit-scoped waveform pane receiving instrument actions.
     pub active_wave_pane: Option<WavePanePresentationKey>,
     /// A waveform pane whose "Plot against" choices the command list asked
@@ -1210,11 +1214,11 @@ pub struct ResultViewerState {
     /// axis of the pane it was placed on: placing them on one pane leaves
     /// another pane's where they were.
     pub horizontal_cursors: HashMap<WavePanePresentationKey, HorizontalCursors>,
-    /// The column the Cursors table reads every other column's differences
+    /// The column the Cursors section reads every other column's differences
     /// against: the first column while `None` or once it is gone.
     pub readout_base: Option<ReadingColumnId>,
     /// Cursors and placed markers stand on retained samples rather than
-    /// between them: the Cursors page's Snap.
+    /// between them: the Cursors section's Snap.
     pub snap_to_samples: bool,
     /// Unit-scoped panes the user put on a logarithmic Y axis.
     ///

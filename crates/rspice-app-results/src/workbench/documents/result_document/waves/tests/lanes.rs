@@ -498,9 +498,9 @@ fn the_cursor_table_reads_the_lanes_at_both_cursors() {
     assert_eq!(level("EOC", a), "1", "EOC has risen at A");
 }
 
-/// The dock's Cursors page, where the A/B table is.
+/// The details panel's Cursors section, where the A/B table is.
 fn cursor_table(ui: &mut Ui, state: &mut ResultsParts<'_>) {
-    cursors_page(ui, state);
+    cursors_section(ui, state);
 }
 
 fn click_lane(ctx: &egui::Context, state: &mut ResultsTestHost, at: egui::Pos2) {

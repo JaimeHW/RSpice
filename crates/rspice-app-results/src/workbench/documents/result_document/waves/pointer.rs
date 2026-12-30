@@ -2,7 +2,7 @@
 //! ViVA's bindkeys do: A and B put a cursor there, H a horizontal cursor,
 //! V, M and D a marker, L a note, and Q opens the properties of the marker
 //! nearest it. From a menu or the palette, with the pointer on no plot,
-//! each places what it names where the Cursors page's Add would.
+//! each places what it names where the Cursors section's Add would.
 
 use super::readout::with_readout;
 use crate::ui::tokens::Tokens;

@@ -319,7 +319,10 @@ pub enum ConsolePage {
     /// solves: the drawing, the netlist and the plan. Results draws its plot
     /// as its document and has no such page.
     Plot,
+    /// A session stored while the dock had a page of cursor values opens
+    /// here: the plot and the details panel read them now.
     #[default]
+    #[serde(alias = "Cursors")]
     Console,
     Problems,
     /// What the shown result measures: the measurements its view keeps, the
@@ -327,9 +330,6 @@ pub enum ConsolePage {
     /// Its tab shows while Results is in front; elsewhere Simulate's Outputs
     /// page, the Project overview and Verify's specifications list them.
     Measurements,
-    /// What the cursors and markers of the shown sheet read. Its tab shows
-    /// while Results shows a sheet that has them.
-    Cursors,
     /// The waveform calculator over the shown result. Its tab shows while
     /// Results is in front.
     Calculator,
@@ -340,9 +340,8 @@ pub enum ConsolePage {
 }
 
 impl ConsolePage {
-    /// The pages the dock always has. Measurements, Cursors and Calculator
-    /// join them while Results is in front, and References while there is a
-    /// list.
+    /// The pages the dock always has. Measurements and Calculator join them
+    /// while Results is in front, and References while there is a list.
     pub const ALL: [Self; 3] = [Self::Console, Self::Problems, Self::Runs];
 
     pub const fn label(self) -> &'static str {
@@ -351,7 +350,6 @@ impl ConsolePage {
             Self::Console => "Console",
             Self::Problems => "Problems",
             Self::Measurements => "Measurements",
-            Self::Cursors => "Cursors",
             Self::Calculator => "Calculator",
             Self::Runs => "Runs",
             Self::References => "References",

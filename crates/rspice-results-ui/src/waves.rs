@@ -17,6 +17,7 @@ use std::sync::Arc;
 
 mod axes;
 pub mod cache;
+pub mod cursor_section;
 pub mod cursor_table;
 pub mod cursor_values;
 pub mod dock;
@@ -177,6 +178,41 @@ pub struct StripTrace {
 }
 
 impl StripTrace {
+    /// `expression`, drawn on a strip, as a row the readouts read: named as
+    /// its legend names it, in the unit of the pane it is drawn on, and kept
+    /// by its `text`, which is what a measurement of it reads.
+    pub fn of_expression(
+        expression: pane::ResolvedExpr,
+        text: String,
+        unit: Option<String>,
+        run_id: u64,
+    ) -> Self {
+        Self {
+            waveform_index: EXPRESSION_ROW,
+            source_waveform_name: expression.label.clone(),
+            base_name: text,
+            name: expression.label,
+            unit,
+            signal_color: expression.color,
+            color: expression.color,
+            palette_slot: None,
+            x: expression.x,
+            y: expression.y,
+            shape: expression.shape,
+            kind: TraceKind::Value,
+            visible: true,
+            run_id,
+            overlay: false,
+            // Its evaluation's key, so a reading cached for one evaluation
+            // is never served for the next.
+            presentation_key: expression.cache_key.value(),
+            family_group_ordinal: (expression.presentation_key != 0).then_some(0),
+            family_style: expression.family_style,
+            family_visibility_key: None,
+            style: Default::default(),
+        }
+    }
+
     /// Whether the row is a plotted expression the readout reads, which no
     /// marker anchors to: the stack draws it from the expression, not from a
     /// trace of the strip.
@@ -204,6 +240,18 @@ impl StripTrace {
     /// frame: it has places along X and no value at any of them.
     pub(crate) fn is_unread(&self) -> bool {
         self.y.is_empty() && !self.x.is_empty()
+    }
+
+    /// Whether what the trace reads at `x` may still come: its samples are
+    /// on their way from the read service. A stored window that reads its
+    /// rows by themselves has answered already.
+    pub(crate) fn awaits_samples(&self, x: f64) -> bool {
+        self.is_unread()
+            || self
+                .y
+                .value_at(&self.x, x, rspice_ui_kit::plot::SampleInterpolation::Linear)
+                .is_none()
+                && self.held().is_none()
     }
 }
 

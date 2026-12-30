@@ -158,6 +158,17 @@ impl Request for ExportCsv {
     const DRAIN: Drain = Drain::BeforeToasts;
 }
 
+/// Save what every strip on the sheet reads at the cursors and markers, tab
+/// separated. Raised by the details panel's Cursors section.
+#[derive(Clone, Debug)]
+pub struct SaveCursorTable {
+    pub contents: String,
+}
+
+impl Request for SaveCursorTable {
+    const DRAIN: Drain = Drain::BeforeToasts;
+}
+
 /// Open the plan that produced the displayed result. Raised by the result
 /// manifest and taken after the panels are drawn, so the workspace changes
 /// between frames rather than under the control that asked for it.

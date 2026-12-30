@@ -205,7 +205,6 @@ impl ShellCommand {
                 ConsolePage::Plot
                 | ConsolePage::Problems
                 | ConsolePage::Measurements
-                | ConsolePage::Cursors
                 | ConsolePage::Calculator
                 | ConsolePage::Runs
                 | ConsolePage::References => {}

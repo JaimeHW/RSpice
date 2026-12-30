@@ -860,6 +860,7 @@ pub struct ReadingLayout<'a> {
 /// One row of a cursor table: what a trace, or one branch of it, reads at
 /// every column, then each difference against the base, then the pair's
 /// slope.
+#[derive(Debug)]
 pub struct TableRow {
     pub name: String,
     pub swatch: egui::Color32,

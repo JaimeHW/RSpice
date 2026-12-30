@@ -901,14 +901,13 @@ fn a_pressed_console_tab_opens_its_page_without_taking_keyboard_focus() {
 }
 
 /// The Measurements tab stands in the strip only while Results is in front,
-/// with Cursors and Calculator after it. Under Simulate, Design and Project
+/// with Calculator after it. Under Simulate, Design and Project
 /// the Outputs page, the overview and Verify list what it would, and a dock
 /// the reader left on Measurements shows the console's page there, keeping
 /// the choice for Results.
 #[test]
 fn the_measurements_tab_shows_only_while_results_is_in_front() {
     use rspice_app_state::workbench::workspace::Workspace;
-    use rspice_app_workbench::workbench::framework::workbench_host::ConsoleHost;
 
     let mut app = RSpiceApp::test_instance();
     app.state.open_project_session();
@@ -954,13 +953,10 @@ fn the_measurements_tab_shows_only_while_results_is_in_front() {
 
     let (tabs, shown) = strip(&mut app, Workspace::Results);
     assert_eq!(shown, "Measurements", "Results shows the page left open");
-    let cursors = app.state.offers_cursors().then_some("Cursors");
-    let expected = ["Console", "Problems", "Measurements"]
-        .into_iter()
-        .chain(cursors)
-        .chain(["Calculator", "Runs"])
-        .collect::<Vec<_>>();
-    assert_eq!(tabs, expected);
+    assert_eq!(
+        tabs,
+        ["Console", "Problems", "Measurements", "Calculator", "Runs"]
+    );
 }
 
 /// A press on a tab opens its page when the frame between the press and the

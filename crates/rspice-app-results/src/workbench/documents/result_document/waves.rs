@@ -51,8 +51,8 @@ use expression_evaluation::evaluate_expression;
 use expression_evaluation::{ExpressionWork, Places, evaluate_expression_reading};
 pub(crate) use expressions::*;
 pub use expressions::{toggle_visibility, waveform_plotted};
+pub use readout::save_cursor_table_with_io;
 pub(crate) use readout::*;
-pub use readout::{cursors_page, offers_cursors};
 pub(crate) use viewport::*;
 
 use std::collections::HashSet;
@@ -660,7 +660,7 @@ fn show_strips(ui: &mut Ui, state: &mut ResultsParts<'_>, stack: Stack) {
             trace_width,
         },
     );
-    // The Cursors page's Snap stands A and B on samples however they moved.
+    // The Cursors section's Snap stands A and B on samples however they moved.
     if rspice_results_ui::waves::cursor_table::snap_cursors(&mut state.results.session, &models) {
         ui.ctx().request_repaint();
     }

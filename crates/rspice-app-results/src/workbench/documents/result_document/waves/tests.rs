@@ -31,20 +31,20 @@ mod strips;
 mod xy;
 
 #[test]
-fn the_cursors_page_reads_nothing_until_a_cursor_stands_on_a_strip() {
+fn the_cursors_section_reads_nothing_until_a_cursor_stands_on_a_strip() {
     let mut state = ResultsTestHost::default();
     assert!(
         state.results.results.session.cursor_tool.is_armed(),
         "armed by default"
     );
     assert!(!state.results.results.session.cursor_readout_active());
-    assert!(!cursors_page_reads(&mut state));
+    assert!(!cursors_section_reads(&mut state));
 
-    // An empty run has no strip for the cursor to stand on: the page says
+    // An empty run has no strip for the cursor to stand on: the section says
     // how to place one rather than drawing a table of blank rows.
     state.results.results.session.cursors.place(1.0e-3);
     assert!(state.results.results.session.cursor_readout_active());
-    assert!(!cursors_page_reads(&mut state));
+    assert!(!cursors_section_reads(&mut state));
 }
 
 #[test]
@@ -59,7 +59,7 @@ fn disarming_the_cursor_tool_clears_the_pair_and_hides_the_strip() {
     assert!(!state.results.results.session.cursor_tool.is_armed());
     assert!(!state.results.results.session.cursors.any());
     assert_eq!(state.results.results.session.cursor_strip, None);
-    assert!(!cursors_page_reads(&mut state));
+    assert!(!cursors_section_reads(&mut state));
 
     state.results.results.session.toggle_cursor_tool();
     assert!(state.results.results.session.cursor_tool.is_armed());
@@ -707,18 +707,18 @@ fn a_marker_never_migrates_to_a_different_dataset_after_a_re_run() {
 }
 
 #[test]
-fn markers_alone_give_the_cursors_page_something_to_read() {
+fn markers_alone_give_the_cursors_section_something_to_read() {
     let mut state = marker_fixture();
     let (analysis, _) = marker_identity(&state);
     state.quick_frame();
-    assert!(!cursors_page_reads(&mut state));
+    assert!(!cursors_section_reads(&mut state));
 
     state.place_marker("V(out)", 0.5).expect("a marker");
-    assert!(cursors_page_reads(&mut state), "a marker alone is read");
+    assert!(cursors_section_reads(&mut state), "a marker alone is read");
 
     // A closed strip takes its markers off screen with it.
     state.results.results.session.hidden_strips.insert(analysis);
-    assert!(!cursors_page_reads(&mut state));
+    assert!(!cursors_section_reads(&mut state));
 }
 
 #[test]
@@ -1568,13 +1568,14 @@ fn cursor_copy_uses_explicit_scientific_si_policy() {
     assert!(copied.contains("e0 nV/√Hz"));
 }
 
-/// The inline readout exists only to cover the collapsed strip. It must stay
-/// silent whenever the strip itself is showing the same three numbers.
+/// The bar states the cursors beside its tools.
 #[test]
-fn inline_readout_speaks_only_for_a_collapsed_strip() {
+fn the_inline_readout_states_the_cursors() {
     let t = Tokens::default();
     let mut state = ResultsTestHost::default();
-    state.model.simulation.start_run().add_analysis(
+    let run = state.model.simulation.start_run();
+    run.lifecycle = rspice_results::run::SimulationRunLifecycle::Completed;
+    run.add_analysis(
         AnalysisResult::new(1, AnalysisType::Transient, "TRAN").with_waveforms(vec![
             RetainedTrace::new("V(out)", vec![0.0, 1.0e-3], vec![0.0, 1.0], "#fff"),
         ]),
@@ -1586,17 +1587,8 @@ fn inline_readout_speaks_only_for_a_collapsed_strip() {
     state.results.results.session.cursors.a = Some(0.0);
     state.results.results.session.cursors.b = Some(1.0e-3);
 
-    // The dock showing its Cursors page owns the readout, so the bar says
-    // nothing.
-    state.workbench.console_visible = true;
-    state.workbench.console_page =
-        rspice_app_workbench::workbench::state::workbench_session::ConsolePage::Cursors;
-    assert_eq!(inline_cursor_readout(&mut state.results_parts(), &t), None);
-
-    state.workbench.console_page =
-        rspice_app_workbench::workbench::state::workbench_session::ConsolePage::Console;
     let readout = inline_cursor_readout(&mut state.results_parts(), &t)
-        .expect("the bar reads the cursors while the page is away");
+        .expect("the bar reads the cursors");
     assert!(readout.starts_with("A "), "{readout}");
     assert!(readout.contains(" · B "), "{readout}");
     assert!(readout.contains(" \u{0394} "), "{readout}");
