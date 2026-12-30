@@ -49,12 +49,14 @@ impl PartialEq for ShortcutPreferences {
 
 impl Eq for ShortcutPreferences {}
 
+/// Each value is read on its own, so that one that cannot be read costs only
+/// itself.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "kebab-case")]
 struct ShortcutPreferencesWire {
-    policies: ShortcutPolicies,
+    policies: Value,
     commands: BTreeMap<String, Value>,
-    protected_override_acknowledgements: BTreeSet<String>,
+    protected_override_acknowledgements: Value,
 }
 
 /// Written as a map of names, so the RON session stores the same text the
@@ -119,11 +121,17 @@ impl<'de> Deserialize<'de> for ShortcutPreferences {
                 }
             }
         }
+        let acknowledged = wire.protected_override_acknowledgements;
         Ok(Self {
-            policies: wire.policies,
+            policies: serde_json::from_value(wire.policies).unwrap_or_default(),
             command_entries,
             malformed_command_entries,
-            protected_override_acknowledgements: wire.protected_override_acknowledgements,
+            protected_override_acknowledgements: acknowledged
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|command| Some(command.as_str()?.to_owned()))
+                .collect(),
             malformed_root: None,
             acting: OnceCell::new(),
         })
@@ -917,5 +925,36 @@ impl ShortcutProfileAudit {
     #[must_use]
     pub fn issues(&self) -> &[ShortcutProfileIssue] {
         &self.issues
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A damaged policy or acknowledgement does not take the reader's keys
+    /// with it.
+    #[test]
+    fn a_damaged_value_beside_the_keys_costs_only_itself() {
+        let save = CommandKey::new("save-project");
+        let bound = r#"{"bindings":[{"slot":"primary","platforms":["desktop"],"sequence":[{"key":"F13"}]}]}"#;
+        for (policies, acknowledged) in [("5", "[]"), ("{}", "7"), ("[1]", r#"[3,"save-project"]"#)]
+        {
+            let profile: ShortcutPreferences = serde_json::from_str(&format!(
+                r#"{{"policies":{policies},"commands":{{"save-project":{bound}}},"protected-override-acknowledgements":{acknowledged}}}"#
+            ))
+            .unwrap();
+            assert!(
+                profile.malformed_root.is_none(),
+                "{policies} {acknowledged}"
+            );
+            let read = profile.command_override(save).expect("the key is kept");
+            assert_eq!(read.bindings()[0].sequence().display_label(), "F13");
+            assert_eq!(profile.policies(), &ShortcutPolicies::default());
+            assert_eq!(
+                profile.protected_override_acknowledged(save),
+                acknowledged.contains("save-project")
+            );
+        }
     }
 }
