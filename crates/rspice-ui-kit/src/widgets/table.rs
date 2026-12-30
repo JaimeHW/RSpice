@@ -2839,23 +2839,23 @@ impl<'a> DataTable<'a> {
                     .join("\n"),
             );
         }
-        let reveal_y = reveal
-            .and_then(|row| lines.iter().position(|line| *line == Line::Row(row)))
-            .and_then(|line| {
-                let (top, row_h) = (tops.top(line), tops.height(line));
-                let height = if memory.height > 0.0 {
-                    memory.height
-                } else {
-                    body_max
-                };
-                if top < memory.offset_y {
-                    Some(top)
-                } else if top + row_h > memory.offset_y + height {
-                    Some(top + row_h - height)
-                } else {
-                    None
-                }
-            });
+        let reveal_line =
+            reveal.and_then(|row| lines.iter().position(|line| *line == Line::Row(row)));
+        let reveal_y = reveal_line.and_then(|line| {
+            let (top, row_h) = (tops.top(line), tops.height(line));
+            let height = if memory.height > 0.0 {
+                memory.height
+            } else {
+                body_max
+            };
+            if top < memory.offset_y {
+                Some(top)
+            } else if top + row_h > memory.offset_y + height {
+                Some(top + row_h - height)
+            } else {
+                None
+            }
+        });
 
         // The head, painted after the body has settled the scroll. The body
         // sits flush under it; the page's own spacing follows the body.
@@ -3073,6 +3073,14 @@ impl<'a> DataTable<'a> {
         };
         memory.offset_y = output.state.offset.y;
         memory.height = output.inner_rect.height();
+        // A table that shows every row has nothing of its own to scroll: the
+        // pane around it brings the row into view.
+        if every_row && let Some(line) = reveal_line {
+            let top = output.inner_rect.top() + tops.top(line);
+            let row =
+                Rect::from_x_y_ranges(output.inner_rect.x_range(), top..=top + tops.height(line));
+            ui.scroll_to_rect(row, None);
+        }
         // The pinned lines, under the head, scrolled sideways with the body.
         if let Some(block) = pinned_block {
             let content = Rect::from_min_size(

@@ -1660,6 +1660,48 @@ fn a_pinned_first_group_stands_under_the_head_while_the_rest_sort() {
     );
 }
 
+/// A table in a panel that scrolls shows every row and scrolls nothing of its
+/// own, so the row asked for is brought into view by the panel.
+#[test]
+fn a_panel_that_scrolls_brings_the_row_asked_for_into_view() {
+    let ctx = context();
+    let columns = named_columns();
+    let mut state = TableState::default();
+    state.select(150, None);
+    let mut draw = |reveal: bool| {
+        frame(&ctx, WIDTH, Vec::new(), |ui| {
+            egui::ScrollArea::vertical()
+                .show(ui, |ui| {
+                    crate::panels::panel_body(ui, |ui| {
+                        DataTable::new("in a panel", &columns, 200)
+                            .state(&mut state)
+                            .reveal_selection(reveal)
+                            .show(ui, named_row)
+                    })
+                })
+                .inner
+        })
+        .1
+    };
+    let _ = draw(false);
+    let before = draw(false);
+    assert!(
+        before.one("table.line.150").is_none(),
+        "row 151 is far under the panel's edge"
+    );
+    let _ = draw(true);
+    // The panel moves there over a few frames.
+    let mut after = draw(false);
+    for _ in 0..60 {
+        after = draw(false);
+    }
+    let row = after.one("table.line.150").expect("row 151 is drawn");
+    assert!(
+        row.top() >= 0.0 && row.bottom() <= HEIGHT + 0.5,
+        "row 151 is in view: {row:?}"
+    );
+}
+
 /// Rows take the height the page asks, a tall row its own, and a group's
 /// band keeps a line's height.
 #[test]
