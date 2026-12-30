@@ -169,7 +169,9 @@ impl Offered {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct CompletionPopoverGeometry {
+    /// The corner `pivot` names.
     position: egui::Pos2,
+    pivot: egui::Align2,
     width: f32,
 }
 
@@ -314,6 +316,8 @@ pub struct CompletionKeys {
 /// scrolls.
 const ROW_HEIGHT: f32 = 24.0;
 const VISIBLE_ROWS: usize = 8;
+/// The air above and below the note under the rows.
+const NOTE_PADDING: f32 = 7.0;
 
 /// Take the popover's keys before the editor `editor_id` would, so ⇥ and ↑↓
 /// never reach the text while the popover is open. While the editor's
@@ -1324,19 +1328,38 @@ fn collect_candidates(
     }
 }
 
+fn popover_width(screen_rect: egui::Rect) -> f32 {
+    let max_width = (screen_rect.width() - POPOVER_SCREEN_MARGIN * 2.0).max(0.0);
+    POPOVER_DESIRED_WIDTH.min(max_width)
+}
+
+/// Where a popover `height` tall goes for a caret whose line ends
+/// [`CARET_ANCHOR_GAP`](super::value_at_caret::CARET_ANCHOR_GAP) above
+/// `anchor` and is `line_height` tall: below the line, or on top of it when
+/// it does not fit below and has more room above, so the line being typed is
+/// never covered.
 fn completion_popover_geometry(
     anchor: egui::Pos2,
+    line_height: f32,
+    height: f32,
     screen_rect: egui::Rect,
 ) -> CompletionPopoverGeometry {
-    let max_width = (screen_rect.width() - POPOVER_SCREEN_MARGIN * 2.0).max(0.0);
-    let width = POPOVER_DESIRED_WIDTH.min(max_width);
+    let gap = super::value_at_caret::CARET_ANCHOR_GAP;
+    let width = popover_width(screen_rect);
     let min_x = screen_rect.left() + POPOVER_SCREEN_MARGIN;
     let max_x = (screen_rect.right() - POPOVER_SCREEN_MARGIN - width).max(min_x);
     let min_y = screen_rect.top() + POPOVER_SCREEN_MARGIN;
     let max_y = (screen_rect.bottom() - POPOVER_SCREEN_MARGIN).max(min_y);
+    let above = anchor.y - gap - line_height - gap;
+    let (pivot, y) = if max_y - anchor.y < height && above - min_y > max_y - anchor.y {
+        (egui::Align2::LEFT_BOTTOM, above)
+    } else {
+        (egui::Align2::LEFT_TOP, anchor.y)
+    };
 
     CompletionPopoverGeometry {
-        position: egui::pos2(anchor.x.clamp(min_x, max_x), anchor.y.clamp(min_y, max_y)),
+        position: egui::pos2(anchor.x.clamp(min_x, max_x), y.clamp(min_y, max_y)),
+        pivot,
         width,
     }
 }
@@ -1381,10 +1404,40 @@ fn draw_popover(
     let c = t.color;
     let mut clicked = None;
 
-    let geometry = completion_popover_geometry(anchor, ui.ctx().content_rect());
+    let screen = ui.ctx().content_rect();
+    // The note for the selected row, laid out first: the list's height and
+    // the note's decide which side of the caret's line they go.
+    let doc = candidates
+        .row(selected)
+        .map(|candidate| candidate.doc.clone())
+        .filter(|doc| !doc.is_empty())
+        .map(|doc| {
+            // Non-breaking blanks keep the key's words together, and off the
+            // start of a line.
+            let doc = if takes_keys {
+                messages.format(MessageId::NetlistCompletionAccept, &[("note", &doc)])
+            } else {
+                doc
+            };
+            ui.painter().layout(
+                doc,
+                theme::sans(tokens::FS_0, FontWeight::Regular),
+                c.text_dim,
+                (popover_width(screen) - 20.0).max(0.0),
+            )
+        });
+    let height = ROW_HEIGHT * candidates.len().min(VISIBLE_ROWS) as f32
+        + doc
+            .as_ref()
+            .map_or(0.0, |doc| doc.size().y + NOTE_PADDING * 2.0);
+    let line_height = crate::workbench::text_editor::editor_font::line_height(
+        crate::workbench::text_editor::editor_font::text_size(ui.ctx()),
+    );
+    let geometry = completion_popover_geometry(anchor, line_height, height, screen);
 
     egui::Area::new(egui::Id::new("rspice.netlist.completion"))
         .order(egui::Order::Foreground)
+        .pivot(geometry.pivot)
         .fixed_pos(geometry.position)
         .show(ui.ctx(), |ui| {
             egui::Frame::NONE
@@ -1505,27 +1558,10 @@ fn draw_popover(
                         }
                     });
 
-                    // Doc footer for the selected item.
-                    let doc = candidates
-                        .row(selected)
-                        .map(|candidate| candidate.doc.clone())
-                        .unwrap_or_default();
-                    if !doc.is_empty() {
-                        let galley = ui.painter().layout(
-                            // Non-breaking blanks keep the key's words
-                            // together, and off the start of a line.
-                            if takes_keys {
-                                messages
-                                    .format(MessageId::NetlistCompletionAccept, &[("note", &doc)])
-                            } else {
-                                doc
-                            },
-                            theme::sans(tokens::FS_0, FontWeight::Regular),
-                            c.text_dim,
-                            (geometry.width - 20.0).max(0.0),
-                        );
+                    // The selected item's note.
+                    if let Some(galley) = doc {
                         let (rect, _) = ui.allocate_exact_size(
-                            egui::vec2(geometry.width, galley.size().y + 14.0),
+                            egui::vec2(geometry.width, galley.size().y + NOTE_PADDING * 2.0),
                             egui::Sense::hover(),
                         );
                         ui.painter().hline(
@@ -1533,8 +1569,11 @@ fn draw_popover(
                             rect.top() + 0.5,
                             egui::Stroke::new(1.0, c.border),
                         );
-                        ui.painter()
-                            .galley(rect.min + egui::vec2(10.0, 7.0), galley, c.text_dim);
+                        ui.painter().galley(
+                            rect.min + egui::vec2(10.0, NOTE_PADDING),
+                            galley,
+                            c.text_dim,
+                        );
                     }
                 });
         });
@@ -1812,6 +1851,36 @@ mod tests {
             .map(|(_, label, _)| label.as_str())
             .collect::<Vec<_>>();
         assert_eq!(labels, ["Net_A", "net_b"]);
+    }
+
+    /// The list goes below the caret's line while it fits there, and else on
+    /// top of the line, never over it; in a window too short for either it
+    /// takes the side with more room.
+    #[test]
+    fn the_list_never_covers_the_line_being_typed() {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let line_height = 18.0;
+        let covers = |anchor_y: f32, height: f32| {
+            let geometry = completion_popover_geometry(
+                egui::pos2(100.0, anchor_y),
+                line_height,
+                height,
+                screen,
+            );
+            let list = geometry
+                .pivot
+                .anchor_size(geometry.position, egui::vec2(geometry.width, height));
+            let bottom = anchor_y - super::super::value_at_caret::CARET_ANCHOR_GAP;
+            let line = egui::Rangef::new(bottom - line_height, bottom);
+            assert!(!list.y_range().intersects(line), "{list:?} over {line:?}");
+            geometry.pivot
+        };
+        assert_eq!(covers(100.0, 230.0), egui::Align2::LEFT_TOP);
+        assert_eq!(covers(362.0, 230.0), egui::Align2::LEFT_TOP, "just fits");
+        assert_eq!(covers(363.0, 230.0), egui::Align2::LEFT_BOTTOM);
+        assert_eq!(covers(590.0, 230.0), egui::Align2::LEFT_BOTTOM);
+        assert_eq!(covers(590.0, 48.0), egui::Align2::LEFT_BOTTOM);
+        assert_eq!(covers(200.0, 900.0), egui::Align2::LEFT_TOP);
     }
 
     #[test]

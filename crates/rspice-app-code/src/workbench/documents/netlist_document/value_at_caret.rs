@@ -307,7 +307,7 @@ fn ends_word(text: &str, caret: usize) -> bool {
 
 /// How far below the caret's line the editor puts the point popovers hang
 /// from.
-const CARET_ANCHOR_GAP: f32 = 4.0;
+pub(super) const CARET_ANCHOR_GAP: f32 = 4.0;
 /// The air between the card and the caret's line.
 const CARD_GAP: f32 = 2.0;
 /// The card's widest, which keeps it inside the editor at its right edge.
