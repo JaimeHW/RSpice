@@ -25,7 +25,7 @@ pub use outline::{
 pub use search::find_all_in_source_range_bounded_filter;
 pub use search::{
     BoundedFindMatches, FindDirection, FindError, FindMatch, FindOptions,
-    find_all_in_source_bounded, replace_source_ranges,
+    find_all_in_source_bounded, replace_source_ranges, replacement_refusal,
 };
 
 /// Name the configuration the test runs in generated `source`, on the line

@@ -650,6 +650,7 @@ define_messages! {
     EditorFindShowReplace => "Show replace",
     EditorFindHideReplace => "Hide replace",
     EditorFindReplace => "Replace",
+    EditorFindNoSuchGroup => "The expression has no group {group}. For a dollar sign, write $$.",
     EditorFindReplaceAll => "Replace all",
     CountOneReference => "1 reference",
     CountReferences => "{count} references",

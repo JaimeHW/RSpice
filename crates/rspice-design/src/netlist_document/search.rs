@@ -96,6 +96,8 @@ pub enum FindError {
     OffsetInsideCharacter(usize),
     #[error("invalid regular expression: {0}")]
     InvalidRegularExpression(String),
+    #[error("the regular expression has no group {0}")]
+    NoSuchGroup(String),
     #[error("the regular-expression match could not be reconstructed safely")]
     MatchReconstructionFailed,
     #[error("replace all exceeds the safe transaction limit of {limit} matches; narrow the scope")]
@@ -266,8 +268,8 @@ pub fn find_all_in_source_range_bounded_filter(
 }
 
 /// Replace the next directional match or every source-order match. Literal
-/// replacements are inserted exactly. Regular-expression replacements use
-/// the regex crate's `$1`/`$name` capture expansion semantics.
+/// replacements are inserted exactly. A regular expression's replacement
+/// names its groups: `$1`, `$name` or `${name}`, and `$$` for a dollar sign.
 #[cfg(test)]
 pub fn replace_in_source(
     source: &str,
@@ -322,7 +324,11 @@ pub fn replace_source_ranges(
 
     let expression = options
         .regular_expression
-        .then(|| build_regex(query, options.match_case))
+        .then(|| {
+            let expression = build_regex(query, options.match_case)?;
+            let template = group_template(&expression, replacement)?;
+            Ok((expression, template))
+        })
         .transpose()?;
     let mut output = String::with_capacity(source.len());
     let mut replaced_ranges = Vec::with_capacity(selected.len());
@@ -338,14 +344,14 @@ pub fn replace_source_ranges(
         }
         output.push_str(&source[predecessor_end..range.start]);
         let replacement_start = output.len();
-        if let Some(expression) = &expression {
+        if let Some((expression, template)) = &expression {
             let Some(captures) = expression
                 .captures_at(source, range.start)
                 .filter(|captures| captures.get(0).is_some_and(|found| found.range() == range))
             else {
                 return Err(FindError::MatchReconstructionFailed);
             };
-            captures.expand(replacement, &mut output);
+            captures.expand(template, &mut output);
         } else {
             let valid_literal = if options.match_case {
                 source.get(range.clone()) == Some(query)
@@ -449,12 +455,79 @@ fn candidate_ranges_bounded(
     ))
 }
 
+/// The regular expression `query`, in which `^` and `$` match at the ends of
+/// every line, as in any text editor.
 fn build_regex(query: &str, match_case: bool) -> Result<regex::Regex, FindError> {
     RegexBuilder::new(query)
         .case_insensitive(!match_case)
         .unicode(true)
+        .multi_line(true)
+        .crlf(true)
         .build()
         .map_err(|error| FindError::InvalidRegularExpression(error.to_string()))
+}
+
+/// Why `replacement` cannot be put in place of what `query` finds: it names
+/// a group the regular expression does not have.
+pub fn replacement_refusal(
+    query: &str,
+    replacement: &str,
+    options: FindOptions,
+) -> Option<FindError> {
+    if !options.regular_expression || !replacement.contains('$') {
+        return None;
+    }
+    let expression = build_regex(query, options.match_case).ok()?;
+    group_template(&expression, replacement).err()
+}
+
+/// `replacement` with each group it names in braces, which is how
+/// [`regex::Captures::expand`] reads it as written: a number ends at its last
+/// digit, so `$1k` is the first group and then a `k`, and `$10` in an
+/// expression of one group is that group and then a `0`.
+fn group_template(expression: &regex::Regex, replacement: &str) -> Result<String, FindError> {
+    let named = |name: &str| match name.parse::<usize>() {
+        Ok(number) => number < expression.captures_len(),
+        Err(_) => expression.capture_names().flatten().any(|own| own == name),
+    };
+    let mut template = String::with_capacity(replacement.len());
+    let mut rest = replacement;
+    while let Some(at) = rest.find('$') {
+        template.push_str(&rest[..at]);
+        rest = &rest[at + 1..];
+        let run = |part: fn(char) -> bool| rest.find(|c| !part(c)).unwrap_or(rest.len());
+        let (name, taken) = if rest.starts_with('$') {
+            template.push_str("$$");
+            rest = &rest[1..];
+            continue;
+        } else if let Some(braced) = rest.strip_prefix('{')
+            && let Some(end) = braced.find('}')
+        {
+            (&braced[..end], end + 2)
+        } else if rest.starts_with(|c: char| c.is_ascii_digit()) {
+            let digits = run(|c| c.is_ascii_digit());
+            let longest = (1..=digits).rev().find(|end| named(&rest[..*end]));
+            let taken = longest.unwrap_or(digits);
+            (&rest[..taken], taken)
+        } else {
+            let taken = run(|c| c.is_ascii_alphanumeric() || c == '_');
+            (&rest[..taken], taken)
+        };
+        if taken == 0 {
+            // A dollar sign before nothing a group could be called.
+            template.push_str("$$");
+            continue;
+        }
+        if !named(name) {
+            return Err(FindError::NoSuchGroup(name.to_owned()));
+        }
+        template.push_str("${");
+        template.push_str(name);
+        template.push('}');
+        rest = &rest[taken..];
+    }
+    template.push_str(rest);
+    Ok(template)
 }
 
 #[cfg(test)]
@@ -621,6 +694,77 @@ fn line_column(source: &str, offset: usize) -> (usize, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `^` and `$` are the ends of each line, whichever line ending the text
+    /// has.
+    #[test]
+    fn a_regular_expression_reads_the_ends_of_every_line() {
+        let options = FindOptions {
+            regular_expression: true,
+            ..FindOptions::default()
+        };
+        for text in [
+            "V1 in 0 1k\nR1 in 0 1k\nR2 in 0 2k\n",
+            "V1 in 0 1k\r\nR1 in 0 1k\r\nR2 in 0 2k\r\n",
+        ] {
+            let lines = |query: &str| {
+                find_all_in_source_bounded(text, query, options, 100)
+                    .expect("a valid search")
+                    .matches()
+                    .iter()
+                    .map(FindMatch::line)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(lines("^R"), [2, 3], "{text:?}");
+            assert_eq!(lines("1k$"), [1, 2], "{text:?}");
+        }
+    }
+
+    /// A group's number ends at its last digit, a dollar sign nothing follows
+    /// is one, and a group the expression lacks refuses rather than putting
+    /// nothing in the text's place.
+    #[test]
+    fn a_replacement_reads_its_groups_as_written() {
+        let options = FindOptions {
+            regular_expression: true,
+            ..FindOptions::default()
+        };
+        let replaced = |query: &str, replacement: &str| {
+            replace_in_source(
+                "R1 a 0 5000",
+                query,
+                replacement,
+                options,
+                ReplaceScope::All,
+            )
+            .map(ReplaceOutcome::into_source)
+        };
+        let query = r"(?<thousands>\d)000\b";
+        for (replacement, becomes) in [
+            ("$1k", "5k"),
+            ("${1}k", "5k"),
+            ("$10", "50"),
+            ("${thousands}k", "5k"),
+            ("$thousands", "5"),
+            ("$$1", "$1"),
+            ("5k $ was $0", "5k $ was 5000"),
+        ] {
+            assert_eq!(
+                replaced(query, replacement),
+                Ok(format!("R1 a 0 {becomes}")),
+                "{replacement}"
+            );
+        }
+        for (replacement, group) in [("$2k", "2"), ("$kilo", "kilo"), ("${1k}", "1k")] {
+            let refused = FindError::NoSuchGroup(group.to_owned());
+            assert_eq!(replaced(query, replacement), Err(refused.clone()));
+            assert_eq!(
+                replacement_refusal(query, replacement, options),
+                Some(refused)
+            );
+        }
+        assert_eq!(replacement_refusal(query, "$1k", options), None);
+    }
 
     #[test]
     fn forward_and_backward_search_wrap_deterministically() {

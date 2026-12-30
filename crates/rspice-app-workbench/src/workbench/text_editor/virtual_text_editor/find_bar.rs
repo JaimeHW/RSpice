@@ -13,7 +13,9 @@ use egui::{Align, Id, Key, Layout, Sense, Stroke, Ui, UiBuilder, Vec2};
 use super::super::text_document_model::{TextDocumentModel, TextSelection};
 use super::{VirtualEditorSession, VirtualEditorStyle};
 pub use crate::state::FindOptions;
-use crate::state::{FindError, find_all_in_source_bounded, replace_source_ranges};
+use crate::state::{
+    FindError, find_all_in_source_bounded, replace_source_ranges, replacement_refusal,
+};
 use crate::ui::tokens::Tokens;
 use crate::ui::widgets::{Button, compact_height};
 use crate::workbench::app_state::session::shortcuts::report_escape_owner;
@@ -61,6 +63,9 @@ pub(super) struct FindBar {
     /// of its files.
     files_request: Option<FindInFiles>,
     found: Found,
+    /// The group the replacement names that the expression lacks, for the
+    /// search, the options and the replacement it was looked for with.
+    group: Option<(String, FindOptions, String, Option<String>)>,
 }
 
 /// A search the owner of the editor runs over every file it holds, asked
@@ -280,6 +285,26 @@ impl FindBar {
             self.found.bytes.push(bytes);
             self.found.chars.push(start..char);
         }
+    }
+
+    /// The group the replacement names that the expression does not have.
+    fn missing_group(&mut self) -> Option<&str> {
+        let options = self.options();
+        if !self.group.as_ref().is_some_and(|(query, with, by, _)| {
+            *query == self.query && *with == options && *by == self.replacement
+        }) {
+            let missing = match replacement_refusal(&self.query, &self.replacement, options) {
+                Some(FindError::NoSuchGroup(group)) => Some(group),
+                _ => None,
+            };
+            self.group = Some((
+                self.query.clone(),
+                options,
+                self.replacement.clone(),
+                missing,
+            ));
+        }
+        self.group.as_ref()?.3.as_deref()
     }
 
     /// The match the primary selection is, if it is one.
@@ -627,7 +652,10 @@ fn bar_rows(
                     field.request_focus();
                 }
             }
-            let any = !bar.found.chars.is_empty();
+            let missing = bar.missing_group().map(|group| {
+                messages.format(MessageId::EditorFindNoSuchGroup, &[("group", group)])
+            });
+            let any = !bar.found.chars.is_empty() && missing.is_none();
             let replace = messages.text(MessageId::EditorFindReplace);
             if Button::new(&replace)
                 .compact()
@@ -645,6 +673,10 @@ fn bar_rows(
                 .clicked()
             {
                 step = Some(Step::ReplaceAll);
+            }
+            if let Some(missing) = missing {
+                let missing = egui::RichText::new(missing).color(style.error);
+                ui.add(egui::Label::new(missing).selectable(false).truncate());
             }
         });
     }
@@ -680,7 +712,11 @@ fn step_to_match(bar: &FindBar, model: &mut TextDocumentModel, forward: bool) ->
         return false;
     };
     let index = if forward {
-        let next = matches.partition_point(|found| found.start < selected.end);
+        let mut next = matches.partition_point(|found| found.start < selected.end);
+        // An expression that matches nothing at the caret is there already.
+        if matches.get(next) == Some(&selected) {
+            next += 1;
+        }
         if next == matches.len() { 0 } else { next }
     } else {
         matches
