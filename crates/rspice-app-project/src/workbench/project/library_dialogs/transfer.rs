@@ -9,6 +9,7 @@ use crate::state::CellViewRef;
 use crate::ui::widgets::{CommandForm, DialogChoice};
 use crate::workbench::app::dialogs::library::{LIBRARY_CATALOG_STALE_MESSAGE, validate_lcv_name};
 use crate::workbench::app_state::Model;
+use crate::workbench::app_state::model::free_copy_name;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::project::ProjectFeature;
 use crate::workbench::project::commands::ProjectRequest;
@@ -69,7 +70,13 @@ impl ProjectState {
         *self.library_transfer = LibraryTransferDialog {
             kind: Some(TransferKind::CopyLibrary),
             source_library: library.to_owned(),
-            name: format!("{library}_copy"),
+            name: free_copy_name(library, |name| {
+                model
+                    .library_manager
+                    .libraries_sorted()
+                    .iter()
+                    .any(|library| library.name.eq_ignore_ascii_case(name))
+            }),
             library_revision: model.library_manager.revision(),
             ..LibraryTransferDialog::default()
         };
@@ -103,9 +110,17 @@ impl ProjectState {
             source_library: reference.library.clone(),
             source_cell: reference.cell.clone(),
             source_view: reference.view.clone(),
-            target_library,
             target_cell: reference.cell.clone(),
-            name: format!("{}_copy", reference.view),
+            name: free_copy_name(&reference.view, |name| {
+                let library = model.library_manager.get_library(&target_library);
+                library
+                    .and_then(|library| library.get_cell(&reference.cell))
+                    .is_some_and(|cell| {
+                        let mut views = cell.views.values();
+                        views.any(|view| view.name.eq_ignore_ascii_case(name))
+                    })
+            }),
+            target_library,
             library_revision: model.library_manager.revision(),
             ..LibraryTransferDialog::default()
         };

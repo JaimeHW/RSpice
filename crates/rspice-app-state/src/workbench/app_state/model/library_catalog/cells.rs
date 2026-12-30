@@ -280,12 +280,7 @@ impl Model {
         if destination.read_only {
             return Err(format!("Library '{dst_library}' is read-only"));
         }
-        let requested_identity =
-            crate::state::canonical_cell_view_owner_key(dst_library, new_name, "");
-        if destination.cells.values().any(|candidate| {
-            crate::state::canonical_cell_view_owner_key(dst_library, &candidate.name, "")
-                == requested_identity
-        }) {
+        if self.cell_name_taken(dst_library, new_name) {
             return Err(format!(
                 "Cell '{new_name}' conflicts with an existing cell in library '{dst_library}' whose name differs only in case or normalization"
             ));

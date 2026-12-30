@@ -58,7 +58,7 @@ pub use generated_instance::{GeneratedInstanceLocation, GeneratedNetLocation};
 pub use in_place_layout::InPlaceLayout;
 pub use library_catalog::{
     HierarchyCopy, LibraryRemoval, PreparedLibraryOperation, SavedNameStep,
-    UnsavedLibraryOperations, WorkspacePruned,
+    UnsavedLibraryOperations, WorkspacePruned, free_copy_name,
 };
 pub use library_files::{
     CellViewStatus, FileRevision, FileSession, FileStamp, FolderPreview, LibraryFile,

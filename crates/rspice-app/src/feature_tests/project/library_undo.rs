@@ -496,6 +496,7 @@ fn copying_a_cell_with_the_cells_it_instantiates_undoes_as_one_step() {
     one_step(app_with_parts(), "copying a cell's hierarchy", |app| {
         let hierarchy = rspice_app_state::workbench::app_state::model::HierarchyCopy {
             include_children: true,
+            child_suffix: String::new(),
             repoint: true,
         };
         let (outcome, _) = app

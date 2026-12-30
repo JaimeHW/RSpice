@@ -19,7 +19,9 @@ use rspice_app_state::state::{
     Cell, CellViewRef, ComponentType, Library, LibraryCellInstance, OpenCellView, Point,
     SchematicState, View, ViewType,
 };
-use rspice_app_state::workbench::app_state::model::{HierarchyCopy, ReferenceStatus};
+use rspice_app_state::workbench::app_state::model::{
+    HierarchyCopy, ReferenceStatus, free_copy_name,
+};
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::framework::command_registry::ids;
 use rspice_design::library::folder::LibraryPathForm;
@@ -28,6 +30,7 @@ use super::with_cx;
 
 const BOTH: HierarchyCopy = HierarchyCopy {
     include_children: true,
+    child_suffix: String::new(),
     repoint: true,
 };
 
@@ -189,6 +192,7 @@ fn a_hierarchy_copied_without_repointing_places_the_originals() {
     let mut app = hierarchy();
     let hierarchy_only = HierarchyCopy {
         include_children: true,
+        child_suffix: String::new(),
         repoint: false,
     };
     let (outcome, _) =
@@ -198,6 +202,43 @@ fn a_hierarchy_copied_without_repointing_places_the_originals() {
     assert_eq!(outcome.map(|(cells, _)| cells), Ok(3));
     assert_eq!(placed(&app, "work", "amp_copy"), pair("parts", "stage"));
     assert_eq!(placed(&app, "work", "stage"), pair("parts", "leaf"));
+}
+
+/// Copied inside its own library, where every name is taken, a cell and the
+/// cells it instantiates take names that are free, the same suffix for each
+/// cell under it, and the copies place each other.
+#[test]
+fn a_hierarchy_copied_inside_its_library_takes_free_names() {
+    let mut app = hierarchy();
+    let library = "parts";
+    for suffix in ["_copy", "_copy_2"] {
+        let model = &mut app.state.model;
+        let amp = free_copy_name("amp", |name| model.cell_name_taken(library, name));
+        assert_eq!(amp, format!("amp{suffix}"));
+        let child_suffix = model
+            .copied_children_suffix(library, "amp", library)
+            .expect("the library holds the cells under it");
+        assert_eq!(child_suffix, suffix);
+        let copy = HierarchyCopy {
+            child_suffix,
+            ..BOTH
+        };
+        let (outcome, _) = model.copy_cell_hierarchy(library, "amp", library, &amp, copy);
+        assert_eq!(outcome.map(|(cells, _)| cells), Ok(3));
+        let stage = format!("stage{suffix}");
+        assert_eq!(placed(&app, library, &amp), pair(library, &stage));
+        assert_eq!(
+            placed(&app, library, &stage),
+            pair(library, &format!("leaf{suffix}"))
+        );
+    }
+    assert_eq!(
+        app.state
+            .model
+            .copied_children_suffix(library, "amp", "work"),
+        None,
+        "where no name is taken each keeps its own"
+    );
 }
 
 /// A cell the hierarchy reaches whose name the destination already holds

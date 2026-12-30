@@ -14,7 +14,7 @@ use crate::state::{
 use crate::ui::widgets::{CommandForm, DialogChoice};
 use crate::workbench::app::dialogs::library::{LIBRARY_CATALOG_STALE_MESSAGE, validate_lcv_name};
 use crate::workbench::app_state::Model;
-use crate::workbench::app_state::model::{HierarchyCopy, WorkspacePruned};
+use crate::workbench::app_state::model::{HierarchyCopy, WorkspacePruned, free_copy_name};
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::project::ProjectFeature;
 use crate::workbench::project::commands::ProjectRequest;
@@ -59,8 +59,8 @@ impl ProjectState {
         self.copy_cell_builtin_model = None;
         self.copy_cell_source_library = library.to_owned();
         self.copy_cell_source_cell = cell.to_owned();
+        self.copy_cell_name = free_copy_name(cell, |name| model.cell_name_taken(&target, name));
         self.copy_cell_target_library = target;
-        self.copy_cell_name = format!("{cell}_copy");
         self.copy_cell_include_children = false;
         self.copy_cell_repoint = true;
         self.copy_cell_error = None;
@@ -94,19 +94,16 @@ impl ProjectState {
                 .cloned()
                 .ok_or_else(|| "No writable destination library is available.".to_owned())?
         };
-        let taken = model
-            .library_manager
-            .get_library(&target)
-            .is_some_and(|library| library.get_cell(builtin.module).is_some());
+        let taken = |name: &str| model.cell_name_taken(&target, name);
+        self.copy_cell_name = if taken(builtin.module) {
+            free_copy_name(builtin.module, taken)
+        } else {
+            builtin.module.to_owned()
+        };
         self.copy_cell_builtin_model = Some(builtin.registry_name);
         self.copy_cell_source_library = BUILTIN_VERILOGA_LIBRARY.to_owned();
         self.copy_cell_source_cell = builtin.name.to_owned();
         self.copy_cell_target_library = target;
-        self.copy_cell_name = if taken {
-            format!("{}_copy", builtin.module)
-        } else {
-            builtin.module.to_owned()
-        };
         self.copy_cell_error = None;
         self.copy_cell_library_revision = model.library_manager.revision();
         self.copy_cell_dialog = true;
@@ -165,6 +162,7 @@ fn commit_copy_cell_dialog(cx: &mut Cx<'_, ProjectFeature>) -> Result<(usize, us
     let target = cx.state.copy_cell_target_library.clone();
     let hierarchy = HierarchyCopy {
         include_children: cx.state.copy_cell_include_children,
+        child_suffix: String::new(),
         repoint: cx.state.copy_cell_repoint,
     };
     let (outcome, prompt) =

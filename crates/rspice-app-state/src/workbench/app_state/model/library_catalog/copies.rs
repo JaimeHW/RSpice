@@ -7,12 +7,28 @@ use std::collections::BTreeSet;
 use super::{Model, WorkspacePruned};
 use crate::state::{Cell, CellViewRef, ProjectLibraryMutation, View};
 
+/// The first name for a copy of `stem` that is not `taken`: `amp_copy`, then
+/// `amp_copy_2`.
+pub fn free_copy_name(stem: &str, taken: impl Fn(&str) -> bool) -> String {
+    let first = format!("{stem}_copy");
+    if !taken(&first) {
+        return first;
+    }
+    (2_u32..)
+        .map(|number| format!("{first}_{number}"))
+        .find(|name| !taken(name))
+        .unwrap_or(first)
+}
+
 /// How Copy cell takes the cells the copied cell instantiates.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HierarchyCopy {
     /// Copy every cell of a writable library the cell instantiates, at any
     /// depth, into the destination library under its own name.
     pub include_children: bool,
+    /// What each of those copies takes after its name, where the destination
+    /// holds a cell of that name already.
+    pub child_suffix: String,
     /// The copies place the copies, not the cells they were copied from.
     pub repoint: bool,
 }
@@ -26,6 +42,38 @@ struct CellCopy {
 }
 
 impl Model {
+    /// Whether the library `library` holds a cell a new one called `name`
+    /// would be told apart from by nothing but case.
+    pub fn cell_name_taken(&self, library: &str, name: &str) -> bool {
+        let requested = crate::state::canonical_cell_view_owner_key(library, name, "");
+        self.library_manager
+            .get_library(library)
+            .is_some_and(|found| {
+                found.cells.values().any(|cell| {
+                    crate::state::canonical_cell_view_owner_key(library, &cell.name, "")
+                        == requested
+                })
+            })
+    }
+
+    /// What the copies of the cells `library`/`cell` instantiates take after
+    /// their names in `dst_library`: the first suffix that leaves each a free
+    /// name, or `None` where every one can keep its own.
+    pub fn copied_children_suffix(
+        &self,
+        library: &str,
+        cell: &str,
+        dst_library: &str,
+    ) -> Option<String> {
+        let children = self.cells_instantiated_by(library, cell);
+        let taken = |suffix: &str| {
+            children
+                .iter()
+                .any(|(_, child)| self.cell_name_taken(dst_library, &format!("{child}{suffix}")))
+        };
+        taken("").then(|| free_copy_name("", taken))
+    }
+
     /// Copy `cell` into `dst_library` under `new_name`, and with
     /// `hierarchy` the cells it instantiates under their own names, as one
     /// step. Returns the number of cells and of views copied, or the
@@ -50,7 +98,10 @@ impl Model {
         if hierarchy.include_children {
             for (library, child) in self.cells_instantiated_by(src_library, cell) {
                 copies.push(CellCopy {
-                    target: (dst_library.to_owned(), child.clone()),
+                    target: (
+                        dst_library.to_owned(),
+                        format!("{child}{}", hierarchy.child_suffix),
+                    ),
                     source: (library, child),
                 });
             }
