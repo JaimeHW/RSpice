@@ -39,21 +39,32 @@ impl CardPlace {
         format!("{part}{message}{used_by}")
     }
 
+    /// `text` where it ends as [`Self::words`] does: the words before that,
+    /// what reads the card, by its name in the expanded deck, and its own
+    /// card.
+    pub fn read_by(text: &str) -> Option<(&str, &str, NetlistSourceLocation)> {
+        let (before, reader) = text.strip_suffix(')')?.rsplit_once(" (used by ")?;
+        let (name, card) = reader.split_once(" at ")?;
+        let card = match card.strip_prefix("line ") {
+            Some(line) => NetlistSourceLocation::in_memory(line.parse().ok()?),
+            None => {
+                let (path, line) = card.rsplit_once(':')?;
+                NetlistSourceLocation::in_file(path, line.parse().ok()?)
+            }
+        };
+        Some((before, name, card))
+    }
+
     /// `text`, which may end as [`Self::words`] does, with the line of the
     /// card it names there said as `say` says it, or left out where that is
     /// nothing.
     pub fn with_reader_line(text: &str, say: impl Fn(usize) -> Option<String>) -> String {
-        let named = text.strip_suffix(')').and_then(|text| {
-            let (before, line) = text.rsplit_once(" at line ")?;
-            before.contains(" (used by ").then_some(())?;
-            Some((before, line.parse().ok()?))
-        });
-        match named {
-            Some((before, line)) => match say(line) {
-                Some(card) => format!("{before} at {card})"),
-                None => format!("{before})"),
-            },
-            None => text.to_owned(),
+        match Self::read_by(text) {
+            Some((before, name, card)) if card.path.is_none() => {
+                let at = say(card.line).map_or_else(String::new, |card| format!(" at {card}"));
+                format!("{before} (used by {name}{at})")
+            }
+            _ => text.to_owned(),
         }
     }
 
@@ -220,6 +231,7 @@ impl Netlist {
 #[cfg(test)]
 mod tests {
     use super::super::{Netlist, flatten_netlist_with_models};
+    use super::{CardPlace, NetlistSourceLocation};
 
     /// Each error of an expansion leads with the card that is wrong and names
     /// the part, and for a card inside a subcircuit the instance and its line.
@@ -253,6 +265,24 @@ mod tests {
             let words = error.to_string();
             assert!(words.starts_with(said), "{words}");
         }
+    }
+
+    /// What the words end with is told apart again: the reader and its card,
+    /// in a file whose name may hold anything.
+    #[test]
+    fn the_reader_of_a_card_is_told_from_the_words_that_name_it() {
+        let card = NetlistSourceLocation::in_file("C:/my (old) parts/a at b.cir", 4);
+        let place = CardPlace {
+            card: NetlistSourceLocation::in_memory(1),
+            used_by: Some(("X1".to_owned(), card.clone())),
+        };
+        let words = place.words("X1.R1", "Undefined parameter: ZZ (used by hand)");
+        assert_eq!(
+            CardPlace::read_by(&words),
+            Some(("X1.R1: Undefined parameter: ZZ (used by hand)", "X1", card))
+        );
+        assert_eq!(CardPlace::read_by("No value (used by hand)"), None);
+        assert_eq!(CardPlace::read_by("No value."), None);
     }
 
     #[test]
