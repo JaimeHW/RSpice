@@ -6,6 +6,7 @@
 use super::{
     FftData, SpectrumAnalysisAllocationStage, SpectrumAnalysisError, SpectrumNormalization,
     error::MAX_SPECTRUM_HARMONIC_ORDER,
+    record_fit::{Readings, RecordFit},
 };
 use crate::fft::binary_parts::{
     materialize_binary_parts, normalize_binary_parts, positive_binary_parts,
@@ -124,6 +125,9 @@ pub struct SpectrumAnalysis {
     pub harmonic_coverage: HarmonicCoverage,
     /// Uniquely assigned, order-labelled harmonic measurements.
     pub harmonics: Vec<HarmonicMeasurement>,
+    /// How the record fits the fundamental, and which figures that limits;
+    /// none without a fundamental or a record long enough to tell.
+    pub record_fit: Option<RecordFit>,
 }
 
 impl Default for SpectrumAnalysis {
@@ -141,6 +145,7 @@ impl Default for SpectrumAnalysis {
             signal_bins: 0,
             harmonic_coverage: HarmonicCoverage::NoFundamental { requested_order: 1 },
             harmonics: Vec::new(),
+            record_fit: None,
         }
     }
 }
@@ -170,10 +175,10 @@ impl SpectrumAnalysis {
         validate_analysis_input(fft, num_harmonics)?;
         // The bins a tone claims are the record's; a padded transform has
         // that many more of its own across the same width.
-        let guard_bins = measurement
+        let record_guard_bins = measurement
             .signal_bins
-            .unwrap_or_else(|| fft.window.signal_bins())
-            .saturating_mul(fft.padding());
+            .unwrap_or_else(|| fft.window.signal_bins());
+        let guard_bins = record_guard_bins.saturating_mul(fft.padding());
         let mut analysis = Self {
             harmonic_coverage: HarmonicCoverage::NoFundamental {
                 requested_order: num_harmonics,
@@ -313,7 +318,7 @@ impl SpectrumAnalysis {
         // SFDR includes harmonics: only DC and the selected carrier are
         // excluded from the spur search. Noise metrics separately exclude
         // each uniquely assigned harmonic region.
-        let mut largest_spur_log_rms: Option<f64> = None;
+        let mut largest_spur: Option<(usize, f64)> = None;
         let mut noise_norm = LogSumSquares::default();
         let mut band_bins = 0usize;
         let mut noise_db_bins = Vec::new();
@@ -344,9 +349,10 @@ impl SpectrumAnalysis {
             }
             let log_rms = physical_log_magnitude(fft, idx, mag)?;
 
-            if !excluded_for_spur.get(idx).copied().unwrap_or(false) {
-                largest_spur_log_rms =
-                    Some(largest_spur_log_rms.map_or(log_rms, |largest| largest.max(log_rms)));
+            if !excluded_for_spur.get(idx).copied().unwrap_or(false)
+                && largest_spur.is_none_or(|(_, largest)| log_rms > largest)
+            {
+                largest_spur = Some((idx, log_rms));
             }
 
             if !noise_bin {
@@ -379,8 +385,8 @@ impl SpectrumAnalysis {
             }
         }
 
-        analysis.sfdr_db = Some(match largest_spur_log_rms {
-            Some(spur_log_rms) => db_from_log_amplitude_ratio(fund_log_rms - spur_log_rms)?,
+        analysis.sfdr_db = Some(match largest_spur {
+            Some((_, spur_log_rms)) => db_from_log_amplitude_ratio(fund_log_rms - spur_log_rms)?,
             None => f64::INFINITY,
         });
 
@@ -436,6 +442,7 @@ impl SpectrumAnalysis {
         let noise_log_rms = noise_norm
             .log_norm()
             .map(|log_norm| log_norm - 0.5 * fft.equivalent_noise_bandwidth_bins().ln());
+        let noise_and_distortion = log_hypot(noise_log_rms, harmonic_norm.log_norm());
         // A harmonic the record cannot resolve from the carrier is summed
         // into the noise, so the noise figure is then noise and distortion:
         // SNR is withheld with THD and SINAD rather than print SINAD under
@@ -445,13 +452,24 @@ impl SpectrumAnalysis {
                 Some(noise) => db_from_log_amplitude_ratio(fund_log_rms - noise)?,
                 None => f64::INFINITY,
             });
-            analysis.sinad_db = Some(match log_hypot(noise_log_rms, harmonic_norm.log_norm()) {
+            analysis.sinad_db = Some(match noise_and_distortion {
                 Some(noise_and_distortion) => {
                     db_from_log_amplitude_ratio(fund_log_rms - noise_and_distortion)?
                 }
                 None => f64::INFINITY,
             });
         }
+        let over_fundamental = |log_rms: f64| (2.0 * (log_rms - fund_log_rms)).exp();
+        analysis.record_fit = RecordFit::of(
+            fft,
+            fund_bin,
+            record_guard_bins,
+            Readings {
+                noise: noise_log_rms.map(over_fundamental),
+                noise_and_distortion: noise_and_distortion.map(over_fundamental),
+                spur: largest_spur.map(|(idx, log_rms)| (idx, over_fundamental(log_rms))),
+            },
+        );
 
         Ok(analysis)
     }
