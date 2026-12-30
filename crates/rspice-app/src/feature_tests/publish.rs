@@ -404,7 +404,7 @@ fn a_run_of_two_hundred_steps_shows_every_step_by_name() {
     assert_eq!(members.len(), STEPS);
     for (step, (drawn, member)) in output.runs.iter().zip(&members).enumerate() {
         assert!(
-            drawn.name.contains(&format!("{}k", step + 1)),
+            drawn.name.ends_with(&format!("={}k", step + 1)),
             "step {step} is called {}",
             drawn.name
         );
@@ -508,6 +508,10 @@ fn every_analysis_a_deck_runs_is_a_result_on_the_page() {
         assert!(drawn >= ready, "{name}: {drawn} figures of {ready} views");
         if name != "temperatures" {
             assert_eq!(results.len(), kinds.len(), "{name}: {kinds:?}");
+        }
+        // The names that the simulator gives its own values are not for readers.
+        for value in page.results.iter().flat_map(|result| &result.values) {
+            assert!(!value.name.contains('_'), "{name}: {}", value.name);
         }
         if name == "low-pass" {
             check_low_pass(&built);

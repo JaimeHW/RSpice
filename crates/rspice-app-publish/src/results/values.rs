@@ -54,6 +54,35 @@ fn judged(run: &SimulationRun) -> Sheet {
     )
 }
 
+/// The margins of a loop, which its graphs list by their usual names.
+const MARGINS: [&str; 8] = [
+    "stb_gain_margin_db",
+    "stb_gain_margin_freq",
+    "stb_phase_margin_deg",
+    "stb_phase_margin_freq",
+    "stb_dc_loop_gain_db",
+    "stb_unity_gain_bandwidth",
+    "stb_crossovers",
+    "stb_multiple_unity_gain_crossovers",
+];
+
+/// What a page calls the measured value `name`. Nothing for one that the
+/// simulator adds of its own accord and that the result says elsewhere: a
+/// margin, a source's share of the noise, or how the noise run was set up.
+fn called(name: &str) -> Option<&str> {
+    match name {
+        "phase_error_rms_rad" => Some("RMS phase error"),
+        "timing_jitter_rms_s" => Some("RMS timing jitter"),
+        _ if MARGINS.contains(&name)
+            || name.starts_with("noise_share_percent(")
+            || name.starts_with("periodic_noise_") =>
+        {
+            None
+        }
+        _ => Some(name),
+    }
+}
+
 /// What the analyses measured of themselves, but for the values in `bounded`.
 /// Over steps or corners a value is a range.
 fn unlimited<'a>(
@@ -71,12 +100,12 @@ fn unlimited<'a>(
     let mut places = HashMap::new();
     for measurement in analyses.flat_map(|analysis| &analysis.measurements) {
         let name = measurement.name.to_ascii_lowercase();
-        if bounded.contains(&name) {
+        let Some(called) = called(&measurement.name).filter(|_| !bounded.contains(&name)) else {
             continue;
-        }
+        };
         let place = *places.entry(name).or_insert_with(|| {
             held.push(Held {
-                name: &measurement.name,
+                name: called,
                 unit: (measurement.units.as_ref()).and_then(|units| units.value.symbol()),
                 error: measurement.error.as_deref(),
                 range: None,
