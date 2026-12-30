@@ -150,21 +150,21 @@ fn names_cut_apart(
         .into_iter()
         .map(|(part, name)| {
             format!(
-                "{part} reads {name}, which would be inside the new cell. Select both or neither."
+                "{part} reads \u{201c}{name}\u{201d}, which would be inside the new cell. Select both or neither."
             )
         });
     let from_inside = parts_reading(inside, &left)
         .into_iter()
         .map(|(part, name)| {
             format!(
-                "{part} reads {name}, which would not be in the new cell. Select both or neither."
+                "{part} reads \u{201c}{name}\u{201d}, which would not be in the new cell. Select both or neither."
             )
         });
     // A directive stays with the drawing it is written on.
     let directives = directives_reading(&document.design_notes, &moved);
     let directives = directives.into_iter().map(|(line, name)| {
         format!(
-            "The directive \u{201c}{line}\u{201d} reads {name}, which would be inside the new \
+            "The directive \u{201c}{line}\u{201d} reads \u{201c}{name}\u{201d}, which would be inside the new \
              cell. Change the directive, or select other parts."
         )
     });

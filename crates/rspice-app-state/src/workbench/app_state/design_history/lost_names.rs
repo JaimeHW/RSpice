@@ -49,8 +49,7 @@ impl Misfit {
             Self::NotAResistor => "Not a resistor",
             Self::NotALoopProbe => "Not a loop probe",
             Self::NoSingleCurrent => "No single current",
-            Self::OldPartsValue => "Value of the old part",
-            Self::InsideTheOldPart => "Inside the old part",
+            Self::OldPartsValue | Self::InsideTheOldPart => "Not in the new part",
         }
     }
 }

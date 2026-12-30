@@ -918,7 +918,7 @@ fn a_part_replaced_by_another_kind_takes_its_readers_along() {
                 .collect::<Vec<_>>()
         }));
     }
-    for row in ["D1", "Value of the old part"] {
+    for row in ["D1", "Not in the new part"] {
         assert!(
             said.iter().any(|text| text.contains(row)),
             "{row}: {said:#?}"
@@ -992,20 +992,20 @@ fn a_new_cell_does_not_part_a_reader_from_what_it_reads() {
     let note = "* V(out) is the output";
     assert_eq!(
         refused(created(block, "", "V=2*V(OUT)", note)),
-        "B1 reads OUT, which would be inside the new cell. Select both or neither."
+        "B1 reads \u{201c}OUT\u{201d}, which would be inside the new cell. Select both or neither."
     );
     assert_eq!(
         refused(created(block, "", "V=1k*I(R1)", note)),
-        "B1 reads R1, which would be inside the new cell. Select both or neither."
+        "B1 reads \u{201c}R1\u{201d}, which would be inside the new cell. Select both or neither."
     );
     assert_eq!(
         refused(created(block, "", "V=1", &format!("{note}\n.ic V(out)=1"))),
-        "The directive \u{201c}.ic V(out)=1\u{201d} reads out, which would be inside the new \
-         cell. Change the directive, or select other parts."
+        "The directive \u{201c}.ic V(out)=1\u{201d} reads \u{201c}out\u{201d}, which would be \
+         inside the new cell. Change the directive, or select other parts."
     );
     assert_eq!(
         refused(created(&["C1"], "1n*(1+V(in))", "V=1", note)),
-        "C1 reads in, which would not be in the new cell. Select both or neither."
+        "C1 reads \u{201c}in\u{201d}, which would not be in the new cell. Select both or neither."
     );
     created(block, "", "V=2*V(in)", note).expect("the input is a pin of the new cell");
 }
