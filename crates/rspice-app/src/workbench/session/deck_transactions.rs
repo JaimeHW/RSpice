@@ -43,6 +43,10 @@ thread_local! {
     > = const { std::cell::RefCell::new(None) };
 }
 
+/// The line of a new deck its first card goes on: the empty one between its
+/// title and `.end`.
+const NEW_DECK_FIRST_LINE: usize = 2;
+
 /// Opening a deck file, over the whole application state.
 impl AppState {
     /// Import deck…, where there is no file system: ask for SPICE files, or
@@ -174,6 +178,7 @@ impl AppState {
             .workbench
             .activate(rspice_app_state::workbench::workspace::Workspace::Netlist);
         self.commit_candidate(candidate);
+        self.code.netlist.type_in_front_deck(None);
         self.record(
             rspice_app_state::diagnostics::LogSeverity::Info,
             rspice_app_state::diagnostics::LogSource::Netlist,
@@ -631,7 +636,13 @@ impl AppState {
             );
             return false;
         }
-        self.open_deck_at(path, new_project)
+        let opened = self.open_deck_at(path, new_project);
+        if opened {
+            self.code
+                .netlist
+                .type_in_front_deck(Some(NEW_DECK_FIRST_LINE));
+        }
+        opened
     }
 
     /// Add a new deck the project keeps as text and bring it to the front,
@@ -652,6 +663,7 @@ impl AppState {
             self.prompt_warning(reason);
             return false;
         }
+        let first_line = text.is_none().then_some(NEW_DECK_FIRST_LINE);
         let mut candidate = self.clone();
         if new_project {
             candidate.create_netlist_project(&rspice_app_state::state::new_stored_deck_name(
@@ -670,6 +682,7 @@ impl AppState {
             .workbench
             .activate(rspice_app_state::workbench::workspace::Workspace::Netlist);
         self.commit_candidate(candidate);
+        self.code.netlist.type_in_front_deck(first_line);
         self.record(
             rspice_app_state::diagnostics::LogSeverity::Info,
             rspice_app_state::diagnostics::LogSource::Netlist,
@@ -777,6 +790,7 @@ impl AppState {
             Ok(id) => {
                 self.workbench
                     .activate(rspice_app_state::workbench::workspace::Workspace::Netlist);
+                self.code.netlist.type_in_front_deck(None);
                 self.shell.opening_deck = Some(OpeningDeck { id, name, before });
                 true
             }
@@ -1031,6 +1045,7 @@ impl AppState {
             .workbench
             .activate(rspice_app_state::workbench::workspace::Workspace::Netlist);
         self.commit_candidate(candidate);
+        self.code.netlist.type_in_front_deck(None);
         self.record(
             LogSeverity::Info,
             LogSource::Netlist,

@@ -280,6 +280,9 @@ pub fn show(
             before + column.saturating_sub(1),
         );
     }
+    if std::mem::take(&mut netlist.keyboard_wanted) {
+        ui.memory_mut(|memory| memory.request_focus(editor_id));
+    }
     let requested_line = netlist
         .requested_line
         .take()

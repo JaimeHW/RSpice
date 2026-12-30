@@ -1269,6 +1269,9 @@ pub struct NetlistDocumentState {
     /// The one-based column, in characters, the caret takes on the line
     /// requested with it.
     pub(crate) requested_column: Option<usize>,
+    /// Whether the deck in front, just made or opened, takes the keyboard
+    /// once its text is drawn.
+    keyboard_wanted: bool,
     /// One-based line selected through the current schematic's authoritative
     /// generated source map. Unlike the caret this can remain highlighted
     /// while another editor interaction has focus.
@@ -1418,6 +1421,17 @@ impl NetlistDocumentState {
     #[must_use]
     pub fn shows_nothing(&self) -> bool {
         self.front == NetlistTab::Generated && self.generated_closed
+    }
+
+    /// Give the deck in front, just made or opened, the keyboard as its text
+    /// is first drawn, with the caret at the start of the one-based `line`,
+    /// or where it stands.
+    pub fn type_in_front_deck(&mut self, line: Option<usize>) {
+        self.keyboard_wanted = true;
+        if let Some(line) = line {
+            self.requested_line = Some(line);
+            self.requested_column = Some(1);
+        }
     }
 
     /// Close the completion popover until it is typed up again.

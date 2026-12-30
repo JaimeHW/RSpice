@@ -67,6 +67,40 @@ fn new_deck_keeps_its_text_in_the_project_and_runs_it() {
     );
 }
 
+/// New deck leaves the caret on the empty line under the title, with the
+/// keyboard in the editor, and a deck file opened takes it at its top: what
+/// is typed next is the deck's.
+#[test]
+fn a_deck_just_made_or_opened_takes_what_is_typed_next() {
+    let typed = |replay: &mut Replay, text: &str| {
+        for _ in 0..3 {
+            replay.frames(Vec::new());
+        }
+        replay.frames(vec![egui::Event::Text(text.to_owned())]);
+        replay.frames(Vec::new());
+        let source = &replay.app.state.model.simulation.source;
+        source.netlist_content.to_string()
+    };
+    let mut replay = Replay::new();
+    assert!(replay.app.state.new_stored_deck());
+    assert_eq!(
+        typed(&mut replay, "R1 in out 1k"),
+        "* deck1
+R1 in out 1k
+.end
+"
+    );
+
+    let mut replay = Replay::new();
+    assert!(
+        replay
+            .app
+            .state
+            .open_test_deck(DECK.to_owned(), None, "divider.cir")
+    );
+    assert_eq!(typed(&mut replay, "* a "), format!("* a {DECK}"));
+}
+
 /// A second New deck takes the next free name and leaves the first deck in
 /// the project.
 #[test]
