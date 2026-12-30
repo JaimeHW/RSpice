@@ -85,6 +85,73 @@ fn an_empty_expression_plots_nothing() {
     assert!(app.state.results.results.session.exprs.is_empty());
 }
 
+/// What the calculator keeps stands on the data browser's Expressions tab:
+/// a press puts it back in the field, and its menu takes it away. What was
+/// evaluated is offered again at the end of the field.
+#[test]
+fn kept_expressions_stand_on_the_expressions_tab_and_recent_ones_in_the_field() {
+    use crate::feature_tests::replay::{Replay, only};
+    use egui::accesskit::Role;
+
+    let mut replay = Replay::new();
+    let analysis = rspice_app_state::state::AnalysisResult::new(
+        1,
+        rspice_app_state::state::AnalysisType::Transient,
+        "TRAN",
+    )
+    .with_waveforms(vec![rspice_app_state::state::RetainedTrace::new(
+        "V(out)",
+        vec![0.0, 1.0],
+        vec![1.0, 3.0],
+        "#00aaff",
+    )]);
+    let mut run = rspice_app_state::state::SimulationRun::new(1);
+    run.add_analysis(analysis);
+    replay.app.state.model.simulation.retained.runs = vec![run].into();
+    assert!(replay.app.state.model.simulation.select_run(0));
+    replay.app.state.workbench.show_calculator_page();
+    let held = |replay: &Replay| replay.app.state.results.calculator_panel.expression.clone();
+    let hold = |replay: &mut Replay, text: &str| {
+        replay.app.state.results.calculator_panel.expression = text.to_owned();
+        replay.frames(Vec::new());
+    };
+
+    hold(&mut replay, "max(V(out))");
+    replay.click("Keep", Role::Button);
+    hold(&mut replay, "min(V(out))");
+    replay.click("Evaluate", Role::Button);
+    replay.click("Clear", Role::Button);
+    assert_eq!(held(&replay), "");
+
+    replay.click("Recent expressions", Role::Button);
+    replay.click("min(V(out))", Role::Button);
+    assert_eq!(held(&replay), "min(V(out))");
+
+    let kept_row = |replay: &mut Replay| {
+        let controls = replay.frames(Vec::new());
+        controls
+            .iter()
+            .find(|control| control.role == Role::Row && control.label.contains("max(V(out))"))
+            .map(|row| row.center)
+    };
+    replay.click("Expressions, 1", Role::Button);
+    let row = kept_row(&mut replay).expect("the kept expression is listed");
+    replay.press_at(row);
+    assert_eq!(held(&replay), "max(V(out))");
+
+    let row = kept_row(&mut replay).expect("it stays listed");
+    replay.press_with(row, egui::PointerButton::Secondary, egui::Modifiers::NONE);
+    replay.click("Remove", Role::Button);
+    let controls = replay.frames(Vec::new());
+    only(&controls, "Expressions, 0", Role::Button);
+    assert_eq!(kept_row(&mut replay), None);
+    assert_eq!(
+        held(&replay),
+        "max(V(out))",
+        "the field keeps what it holds"
+    );
+}
+
 /// A signal clicked in the list goes in where the caret stands and leaves it
 /// after itself, with the keyboard on the field, so an expression is built by
 /// clicking and typing in turn. A measurement's form writes its call there

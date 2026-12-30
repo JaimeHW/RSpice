@@ -854,6 +854,9 @@ pub struct ResultsParts<'a> {
     pub(crate) result_document_dialog: &'a mut Option<ResultDocumentDialog>,
     pub(crate) create_result_document: &'a mut CreateResultDocumentDialogState,
     pub(crate) result_import: &'a mut import::ResultImportDialogState,
+    /// The calculator, whose kept expressions the data browser lists.
+    pub(crate) calculator:
+        &'a mut crate::workbench::app_state::session::calculator::CalculatorPanel,
     pub(crate) model: &'a mut Model,
     pub(crate) workbench: &'a mut WorkbenchSession,
     pub(crate) platform: &'a PlatformState,

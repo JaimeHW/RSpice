@@ -199,6 +199,8 @@ pub struct CalculatorPanel {
     pub(in crate::workbench) stash: String,
     /// What the last evaluation found, read through [`Self::evaluation`].
     last: Option<Evaluation>,
+    /// The line under the field, and what it was worded for.
+    read_line: Option<ReadLine>,
     /// Signal list filter.
     pub(in crate::workbench) signal_filter: String,
     /// The function search's words.
@@ -206,13 +208,43 @@ pub struct CalculatorPanel {
     /// The catalogued measurement whose argument form is open, and its
     /// fields as typed.
     pub(in crate::workbench) form: Option<FunctionForm>,
-    /// Expressions kept under a name, the first kept first.
-    pub(in crate::workbench) kept: Vec<(String, String)>,
+    /// Expressions kept under a name, the first kept first. The data
+    /// browser's Expressions tab lists them.
+    pub(in crate::workbench) kept: Vec<KeptExpression>,
     /// Where a waveform result is plotted.
     pub(in crate::workbench) plot_into: PlotInto,
     /// The significant digits results read to: the reader's preference,
     /// which the page sets as it draws. Copying takes the exact value.
     pub(in crate::workbench) digits: Option<usize>,
+}
+
+/// The line under the field that says how the expression is read, kept while
+/// the result shown and how far the expression was evaluated stay the same:
+/// naming a member walks every analysis of the run.
+#[derive(Debug, Clone)]
+struct ReadLine {
+    shown: ShownResult,
+    read: Read,
+    words: Option<String>,
+}
+
+/// How far the expression in the field was evaluated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Read {
+    /// Not on the results shown.
+    NotYet,
+    Refused,
+    /// On the analysis shown alone.
+    Once,
+    /// On every member of a family.
+    EachMember,
+}
+
+/// An expression kept under a name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::workbench) struct KeptExpression {
+    pub(in crate::workbench) name: String,
+    pub(in crate::workbench) text: String,
 }
 
 /// A catalogued measurement's argument form: one field per argument.
@@ -334,6 +366,94 @@ impl CalculatorPanel {
             self.history.insert(0, owned);
             self.history.truncate(16);
         }
+    }
+
+    /// Keep the expression in the field under the next free name. One already
+    /// kept stays under the name it has.
+    pub(in crate::workbench) fn keep(&mut self) {
+        let text = self.expression.trim();
+        if text.is_empty() || self.keeps(text) {
+            return;
+        }
+        // Past the highest name in use, so a name taken off the list by its
+        // removal is not mistaken for the one that had it before.
+        let highest = self
+            .kept
+            .iter()
+            .filter_map(|kept| kept.name.strip_prefix('E')?.parse::<usize>().ok())
+            .max()
+            .unwrap_or(0);
+        self.kept.push(KeptExpression {
+            name: format!("E{}", highest + 1),
+            text: text.to_owned(),
+        });
+    }
+
+    /// Whether `text` is kept.
+    pub(in crate::workbench) fn keeps(&self, text: &str) -> bool {
+        self.kept.iter().any(|kept| kept.text == text)
+    }
+
+    /// Where the expression reads its signals from, when that is not what
+    /// the signal list's heads say: once on every member of a family, on the
+    /// member shown alone, or on one of the several analyses listed. `None`
+    /// when a head says it, or nothing was asked.
+    pub(in crate::workbench) fn read_otherwise(
+        &mut self,
+        simulation: &SimulationState,
+        cursors: CursorPair,
+    ) -> Option<String> {
+        if self.expression.trim().is_empty() {
+            return None;
+        }
+        let shown = ShownResult::of(simulation);
+        let read = match self.evaluation(simulation, cursors) {
+            None => Read::NotYet,
+            Some(found) if found.members.is_some() => Read::EachMember,
+            Some(found) if found.outcome.is_ok() => Read::Once,
+            Some(_) => Read::Refused,
+        };
+        let held = self
+            .read_line
+            .take()
+            .filter(|line| line.shown == shown && line.read == read);
+        let line = self.read_line.insert(held.unwrap_or_else(|| ReadLine {
+            shown,
+            read,
+            words: Self::reads_otherwise(simulation, read),
+        }));
+        line.words.clone()
+    }
+
+    fn reads_otherwise(simulation: &SimulationState, read: Read) -> Option<String> {
+        let run = simulation.active_run()?;
+        let active = simulation.view.active_analysis_idx?;
+        if let Some(family) = rspice_results_ui::waves::family_of(&run.analyses, active) {
+            let one = family.plural().trim_end_matches('s');
+            return match read {
+                Read::EachMember => Some(format!("Read once per {one}")),
+                // Which member is read is known once it was, and not of an
+                // expression that could not be.
+                Read::NotYet | Read::Refused => None,
+                Read::Once => {
+                    let label = family.members.iter().find(|(at, _)| *at == active);
+                    Some(label.map_or_else(
+                        || format!("Read at the active {one}"),
+                        |(_, label)| format!("Read at the active {one}, {label}"),
+                    ))
+                }
+            };
+        }
+        if read == Read::EachMember {
+            return Some("Read once per member".to_owned());
+        }
+        let elsewhere = run
+            .analyses
+            .iter()
+            .enumerate()
+            .any(|(at, analysis)| at != active && !analysis.waveforms.is_empty());
+        let analysis = run.analyses.get(active)?;
+        elsewhere.then(|| format!("Read from {}, the active analysis", analysis.label))
     }
 
     /// Clear the editor and what was found.
@@ -519,6 +639,102 @@ mod tests {
         let read = evaluated(&mut panel, &simulation, none).expect("read");
         assert_eq!(read.exact, 1.0);
         assert!(read.readout.ends_with(" s"), "{}", read.readout);
+    }
+
+    /// A name taken off the list is not given to the next expression kept,
+    /// and an expression is kept once.
+    #[test]
+    fn a_kept_expression_takes_a_name_of_its_own() {
+        let mut panel = CalculatorPanel::new();
+        for text in ["V(a)", "V(b)", "V(b)", "  V(c) "] {
+            panel.expression = text.to_owned();
+            panel.keep();
+        }
+        panel.kept.remove(0);
+        panel.expression = "V(d)".to_owned();
+        panel.keep();
+        let kept: Vec<(&str, &str)> = panel
+            .kept
+            .iter()
+            .map(|kept| (kept.name.as_str(), kept.text.as_str()))
+            .collect();
+        assert_eq!(kept, [("E2", "V(b)"), ("E3", "V(c)"), ("E4", "V(d)")]);
+    }
+
+    /// The line under the field speaks only when the signal list's head does
+    /// not say what the expression reads: a run of one analysis has no line,
+    /// one of two names the analysis read, and one stepped over trials says
+    /// that a number is read on each, a waveform on the one shown.
+    #[test]
+    fn the_field_says_what_it_reads_only_where_the_list_does_not() {
+        let ramp = |last: f64| {
+            vec![RetainedTrace::new(
+                "V(out)",
+                vec![0.0, 1.0],
+                vec![0.0, last],
+                "#00aaff",
+            )]
+        };
+        let shown = |analyses: Vec<AnalysisResult>| {
+            let mut run = SimulationRun::new(1);
+            for analysis in analyses {
+                run.add_analysis(analysis);
+            }
+            let mut simulation = SimulationState::default();
+            simulation.retained.runs = vec![run].into();
+            assert!(simulation.select_run(0));
+            simulation
+        };
+        let says = |simulation: &SimulationState, text: &str| {
+            let mut panel = CalculatorPanel::new();
+            panel.expression = text.to_owned();
+            panel.evaluate(simulation, CursorPair::default());
+            panel.read_otherwise(simulation, CursorPair::default())
+        };
+        let tran = |id, last| {
+            AnalysisResult::new(id, AnalysisType::Transient, "TRAN").with_waveforms(ramp(last))
+        };
+        let lone = shown(vec![tran(1, 1.0)]);
+        assert_eq!(says(&lone, "max(V(out))"), None);
+        let two = shown(vec![
+            tran(1, 1.0),
+            AnalysisResult::new(2, AnalysisType::Ac, "AC").with_waveforms(ramp(2.0)),
+        ]);
+        assert_eq!(
+            says(&two, "max(V(out))").as_deref(),
+            Some("Read from TRAN, the active analysis")
+        );
+        assert_eq!(says(&two, " "), None, "nothing was asked");
+
+        // The trials of one analysis share the instance that made them.
+        let instance = crate::product::AnalysisInstanceId::new();
+        let trial = |index: usize, last: f64| {
+            let provenance = crate::state::AnalysisResultProvenance::new(
+                instance,
+                crate::product::ObjectRevision::INITIAL,
+                crate::product::ContentDigest::from_bytes([3; 32]),
+                Vec::new(),
+            )
+            .and_then(|provenance| {
+                provenance.with_family_member(Some(
+                    rspice_results::provenance::AnalysisResultFamilyMember::MonteCarloTrial {
+                        index,
+                    },
+                ))
+            })
+            .expect("a trial's provenance");
+            tran(index as u64 + 1, last).with_provenance(provenance)
+        };
+        let trials = shown(vec![trial(0, 1.0), trial(1, 2.0)]);
+        assert_eq!(
+            says(&trials, "max(V(out))").as_deref(),
+            Some("Read once per trial")
+        );
+        let waveform = says(&trials, "V(out)*2").expect("the trial shown is named");
+        assert!(
+            waveform.starts_with("Read at the active trial, "),
+            "{waveform}"
+        );
     }
 
     #[test]

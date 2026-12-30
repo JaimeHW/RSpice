@@ -3,8 +3,8 @@
 //! A calculator over simulation results is something you keep open *while*
 //! reading the plot: you place a cursor, read a value, refine the
 //! expression. It stands in the dock under the strips, so it never covers
-//! the curves it reads and plots into, beside the Measurements and Cursors
-//! pages its Keep and Add to outputs feed.
+//! the curves it reads and plots into. What it keeps stands on the data
+//! browser's Expressions tab.
 
 mod composer;
 mod panel;
@@ -35,8 +35,9 @@ fn separator(ui: &mut Ui, height: f32, t: &Tokens) {
 }
 
 /// The calculator as the Results dock's page: the expression and the verbs
-/// on the page's bar, then the catalogue, the open form or the history, and
-/// the value per member, side by side the page's height.
+/// on the page's bar, then the catalogue beside the signals or the open form,
+/// over the page's width and height. An expression with a value on every
+/// member of a family has them listed at the page's end.
 pub fn dock_page(ui: &mut Ui, panel: &mut CalculatorPanel, state: &mut ResultsParts<'_>) {
     use rspice_app_workbench::workbench::docks::console;
     let t = Tokens::get(ui.ctx());
@@ -77,10 +78,26 @@ pub fn dock_page(ui: &mut Ui, panel: &mut CalculatorPanel, state: &mut ResultsPa
         send_to_outputs(state, &panel.expression);
     }
     let simulation = &state.model.simulation;
+    if let Some(words) = panel.read_otherwise(simulation, cursors) {
+        console::padded(ui, |ui| {
+            ui.add_space(4.0);
+            ui.add(egui::Label::new(egui::RichText::new(words).color(t.color.text_dim)).truncate());
+        });
+    }
     let height = ui.available_height();
     let page = ui.available_width();
-    let catalogue = (page * 0.28).clamp(260.0, 400.0);
-    let form = (page * 0.36).clamp(340.0, 520.0);
+    // The values are listed only while there are some; the lists have their
+    // room otherwise.
+    let listed = panel.has_members(simulation, cursors);
+    let (catalogue, form) = if listed {
+        (
+            (page * 0.28).clamp(260.0, 400.0),
+            (page * 0.36).clamp(340.0, 520.0),
+        )
+    } else {
+        let catalogue = (page * 0.5).floor();
+        (catalogue, page - catalogue - 1.0)
+    };
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
         column(ui, egui::vec2(catalogue, height), |ui| {
@@ -94,26 +111,14 @@ pub fn dock_page(ui: &mut Ui, panel: &mut CalculatorPanel, state: &mut ResultsPa
                 panel.signals(ui, simulation);
             }
         });
-        separator(ui, height, &t);
-        ui.vertical(|ui| {
-            ui.set_min_height(height);
-            ui.add_space(8.0);
-            egui::Frame::NONE
-                .inner_margin(egui::Margin::symmetric(10, 0))
-                .show(ui, |ui| {
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(panel.against(simulation, cursors))
-                                .color(t.color.text_dim),
-                        )
-                        .wrap(),
-                    );
-                });
-            ui.add_space(6.0);
-            if !panel.member_table(ui, simulation, cursors) {
-                panel.history_list(ui, height - 48.0);
-            }
-        });
+        if listed {
+            separator(ui, height, &t);
+            ui.vertical(|ui| {
+                ui.set_min_height(height);
+                ui.add_space(8.0);
+                panel.member_table(ui, simulation, cursors);
+            });
+        }
     });
 }
 

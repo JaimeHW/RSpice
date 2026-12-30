@@ -95,6 +95,7 @@ impl ResultsState {
             result_document_dialog: &mut self.result_document_dialog,
             create_result_document: &mut self.create_result_document,
             result_import: &mut self.result_import,
+            calculator: &mut self.calculator_panel,
             model,
             workbench,
             platform,

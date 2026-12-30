@@ -104,6 +104,7 @@ pub mod workbench {
             mod results_catalogue;
             mod results_datasets;
             mod results_families;
+            mod results_kept;
             pub mod results_rows;
             pub(crate) mod results_runs;
             mod results_sets;

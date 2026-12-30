@@ -173,6 +173,7 @@ pub(in crate::workbench) fn results(
         })
         .collect::<Vec<_>>();
     let expression_query_match = !query.is_empty() && !expressions.is_empty();
+    let kept_expressions = super::results_kept::matching(state, &query);
     // The members of a family that is folded are not read: the frame costs
     // what it lists, not what the runs hold.
     let folds = retained_folds(ui.ctx(), state);
@@ -438,19 +439,20 @@ pub(in crate::workbench) fn results(
         !query.is_empty(),
     );
     let visible_result_keys = signal_list.visible_keys(runs);
-    let tab = results_browser_tab_band(ui, [signal_count, runs.len(), expressions.len()]);
+    let expression_count = expressions.len() + kept_expressions.len();
+    let tab = results_browser_tab_band(ui, [signal_count, runs.len(), expression_count]);
     // How much of the tab's inventory a filter is holding back: two numbers
     // at the query's end, which is where the reader asked for less.
     let count_copy = {
         let shown = match tab {
             ResultsBrowserTab::Signals => signal_count,
             ResultsBrowserTab::Datasets => runs.len(),
-            ResultsBrowserTab::Expressions => expressions.len(),
+            ResultsBrowserTab::Expressions => expression_count,
         };
         let loaded = match tab {
             ResultsBrowserTab::Signals => model.loaded,
             ResultsBrowserTab::Datasets => state.model.simulation.retained.runs.len(),
-            ResultsBrowserTab::Expressions => expression_source.len(),
+            ResultsBrowserTab::Expressions => expression_source.len() + state.calculator.kept.len(),
         };
         // Two numbers, no noun: the tab band above already names what is being
         // counted and the scope control below already says which working set
@@ -721,6 +723,7 @@ pub(in crate::workbench) fn results(
                     || active_analysis_key.is_none()
                 {
                     muted(ui, "Select an analysis to see its expressions.");
+                    super::results_kept::show(ui, state, &kept_expressions);
                     return;
                 }
                 expression_header(ui, state);
@@ -757,6 +760,7 @@ pub(in crate::workbench) fn results(
                         Err(error) => state.workbench.prompt_warning(error),
                     }
                 }
+                super::results_kept::show(ui, state, &kept_expressions);
             }
         })
         .noted(ui.ctx());

@@ -1,7 +1,7 @@
 //! The calculator's parts, which each home lays out its own way: the
 //! expression line with its result beside it, the verbs, the function
-//! catalogue and its search, a catalogued measurement's argument form, the
-//! value per member of a family, and the history with the kept expressions.
+//! catalogue and its search, a catalogued measurement's argument form, and
+//! the value per member of a family.
 
 use std::sync::Arc;
 
@@ -24,10 +24,12 @@ use crate::workbench::documents::result_document::document_edit::measurement::{
 use rspice_results_ui::document_dialogs::measurement::{
     MeasurementDraft, MeasurementPreview, argument_rows,
 };
+use rspice_ui_kit::icons::Icon;
+use rspice_ui_kit::panels::elide_text;
 use rspice_ui_kit::widgets::table::{
     CELL_PAD, Cell, Column, DataTable, TABLE_EDGE_INSET, fitted_width,
 };
-use rspice_ui_kit::widgets::{Button, FormRows, search_field};
+use rspice_ui_kit::widgets::{Button, FormRows, IconButton, search_field};
 
 /// A list row's height and its words' inset from the pane's edges.
 const ROW: f32 = 24.0;
@@ -35,6 +37,14 @@ const INSET: f32 = 10.0;
 /// The narrowest the expression field gets beside its result: a call and
 /// its arguments in view while they are typed.
 const MIN_FIELD: f32 = 280.0;
+
+/// The room the field keeps at its end for the recent expressions' button,
+/// and that button's side.
+const RECENT_ROOM: i8 = 26;
+const RECENT_SIDE: f32 = 20.0;
+/// The widest a recent expression is listed; a longer one is cut, and reads
+/// whole on hover.
+const RECENT_MOST: f32 = 420.0;
 
 /// What a press asks of the home the calculator stands in: the parts that
 /// reach beyond the panel.
@@ -202,6 +212,12 @@ impl CalculatorPanel {
                 .id(id)
                 .font(theme::field_mono())
                 .hint_text("Type an expression, or pick a function")
+                .margin(egui::Margin {
+                    left: 4,
+                    right: RECENT_ROOM,
+                    top: 2,
+                    bottom: 2,
+                })
                 .desired_width(width - result_width - 8.0)
                 .show(ui);
             let response = output.response.response;
@@ -209,6 +225,7 @@ impl CalculatorPanel {
                 self.history_at = None;
             }
             self.handle_history_keys(ui, &response);
+            self.recent_expressions(ui, response.rect);
             if response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
                 self.evaluate(simulation, cursors);
             }
@@ -238,23 +255,58 @@ impl CalculatorPanel {
         });
     }
 
-    /// The run the expression is read against, in plain words.
-    pub(super) fn against(&self, simulation: &SimulationState, cursors: CursorPair) -> String {
-        let Some(run) = simulation.active_run() else {
-            return "Run a simulation to evaluate against its signals".to_owned();
-        };
-        let analysis = simulation
-            .active_analysis()
-            .map_or_else(String::new, |analysis| {
-                format!(" \u{b7} {}", analysis.label)
+    /// The expressions evaluated, the latest first, on a menu that opens from
+    /// the end of the field `field`. Picking one puts it in the field.
+    fn recent_expressions(&mut self, ui: &mut Ui, field: egui::Rect) {
+        let mark = egui::Rect::from_center_size(
+            egui::pos2(
+                field.right() - f32::from(RECENT_ROOM) * 0.5 - 1.0,
+                field.center().y,
+            ),
+            egui::Vec2::splat(RECENT_SIDE),
+        );
+        let mut end = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("rspice.calculator.recent")
+                .max_rect(mark)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        let button = IconButton::new(Icon::ChevronDown)
+            .side(RECENT_SIDE)
+            .plain()
+            .enabled(!self.history.is_empty())
+            .tooltip("Recent expressions")
+            .show(&mut end)
+            .on_disabled_hover_text("No expression has been evaluated yet");
+        let mut picked = None;
+        crate::ui::widgets::menu_popup(&button)
+            .align(egui::RectAlign::BOTTOM_END)
+            .show(|ui| {
+                for expression in &self.history {
+                    let shown = elide_text(ui, expression, &mono(), RECENT_MOST);
+                    let whole = shown == *expression;
+                    let row = ui.button(egui::RichText::new(shown).font(mono()));
+                    let row = if whole {
+                        row
+                    } else {
+                        row.on_hover_text(expression)
+                    };
+                    if row.clicked() {
+                        picked = Some(expression.clone());
+                        ui.close();
+                    }
+                }
             });
-        let family = self
-            .evaluation(simulation, cursors)
-            .and_then(|found| found.members.as_ref())
-            .map_or_else(String::new, |members| {
-                format!(", once per {}", members.noun.trim_end_matches('s'))
-            });
-        format!("Evaluates against run {}{analysis}{family}", run.id)
+        if let Some(expression) = picked {
+            self.take_up(ui.ctx(), expression);
+        }
+    }
+
+    /// Hold `expression` in place of what the field held, with the caret
+    /// after it and the keyboard on the field.
+    pub(in crate::workbench) fn take_up(&mut self, ctx: &egui::Context, expression: String) {
+        self.clear();
+        self.put_in(ctx, |_| after(expression));
     }
 
     /// The verbs, laid right to left from the right end of the row. `test`
@@ -319,19 +371,17 @@ impl CalculatorPanel {
             // status bar names the test.
             asks.add_to_outputs = add.clicked();
             // An expression is kept once, under its first name.
-            let kept = self
-                .kept
-                .iter()
-                .any(|(_, expression)| expression == self.expression.trim());
+            let kept = self.keeps(self.expression.trim());
             if Button::new("Keep")
                 .compact()
                 .enabled(!empty && !kept)
                 .show(ui)
-                .on_hover_text("Keeps the expression under a name")
+                .on_hover_text(
+                    "Keeps the expression under a name on the data browser's Expressions tab",
+                )
                 .clicked()
             {
-                let name = format!("E{}", self.kept.len() + 1);
-                self.kept.push((name, self.expression.trim().to_owned()));
+                self.keep();
             }
             if Button::new("Clear")
                 .compact()
@@ -585,20 +635,26 @@ impl CalculatorPanel {
         true
     }
 
+    /// Whether the expression has a value on every member of a family.
+    pub(super) fn has_members(&self, simulation: &SimulationState, cursors: CursorPair) -> bool {
+        self.evaluation(simulation, cursors)
+            .is_some_and(|found| found.members.is_some())
+    }
+
     /// The value on every member of the family, in a table, the family's
-    /// spread in one line over it. Returns whether there was one.
+    /// spread in one line over it.
     pub(super) fn member_table(
         &self,
         ui: &mut Ui,
         simulation: &SimulationState,
         cursors: CursorPair,
-    ) -> bool {
+    ) {
         let digits = self.digits();
         let Some(found) = self.evaluation(simulation, cursors) else {
-            return false;
+            return;
         };
         let Some(members) = &found.members else {
-            return false;
+            return;
         };
         let t = Tokens::get(ui.ctx());
         let unit = found.unit.as_str();
@@ -674,49 +730,6 @@ impl CalculatorPanel {
         let columns = [Column::name(head, names), Column::number("Value", figures)];
         DataTable::new("rspice.calculator.members", &columns, rows.len())
             .show(ui, |index| rows[index].clone());
-        true
-    }
-
-    /// The expressions evaluated, the latest first, then the kept ones with
-    /// their names, in one table. A press puts one back in the field.
-    pub(super) fn history_list(&mut self, ui: &mut Ui, height: f32) {
-        let mut lines: Vec<(String, String)> = self
-            .history
-            .iter()
-            .map(|expression| (expression.clone(), String::new()))
-            .collect();
-        lines.extend(
-            self.kept
-                .iter()
-                .map(|(name, expression)| (expression.clone(), name.clone())),
-        );
-        let rows: Vec<Vec<Cell>> = lines
-            .iter()
-            .map(|(expression, name)| {
-                vec![
-                    Cell::code(expression.clone()),
-                    if name.is_empty() {
-                        Cell::empty()
-                    } else {
-                        Cell::text(name.clone())
-                    },
-                ]
-            })
-            .collect();
-        let kept = fitted_width(ui, "Kept as", rows.iter().map(|row| &row[1])) + TABLE_EDGE_INSET
-            - CELL_PAD;
-        let columns = [
-            Column::name("Expression", 160.0),
-            Column::words("Kept as", kept),
-        ];
-        let response = DataTable::new("rspice.calculator.history", &columns, rows.len())
-            .max_height(height)
-            .show(ui, |index| rows[index].clone());
-        if let Some(index) = response.clicked.or(response.activate)
-            && let Some((expression, _)) = lines.get(index)
-        {
-            self.expression = expression.clone();
-        }
     }
 
     /// The run's signals, filtered as typed; a press puts the signal's name

@@ -415,7 +415,7 @@ pub(crate) fn with_table_state<R>(
 
 /// A sheet table's row menu: opened where the reader asked for it, on the
 /// row they asked on, and drawn by `items` until it closes.
-pub(crate) fn table_row_menu(
+pub fn table_row_menu(
     ui: &Ui,
     salt: &str,
     asked: Option<rspice_ui_kit::widgets::table::ContextRequest>,
