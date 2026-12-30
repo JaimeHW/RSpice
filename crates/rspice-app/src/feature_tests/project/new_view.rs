@@ -262,6 +262,147 @@ fn new_symbol_view_reflects_the_cells_current_schematic_interface() {
     );
 }
 
+/// A project kept in a folder of its own, holding `cell` in the library
+/// `parts` with the schematic `sch` on `ports`, and that folder.
+fn project_in_a_folder(name: &str, cell: Cell, ports: &[&str]) -> (RSpiceApp, std::path::PathBuf) {
+    let folder = rspice_app_services::workbench::lifecycle::recovery::unique_temp_dir(name);
+    let mut app = RSpiceApp::test_instance();
+    let mut library = Library::new("parts");
+    let mut cell = cell;
+    cell.add_view(View::new("sch", ViewType::Schematic));
+    let drawing = CellViewRef::new("parts", &cell.name, "sch");
+    library.add_cell(cell);
+    app.state.model.library_manager.add_library(library);
+    app.state
+        .model
+        .workspace
+        .insert_schematic_editor(drawing.key(), schematic_with_ports(ports));
+    assert!(
+        app.state
+            .save_project_to_path(&folder.join("parts.rspiceproj"))
+    );
+    (app, folder)
+}
+
+/// Ask New view for a `view_type` view named `view` of `parts/amp`.
+fn ask_for(app: &mut RSpiceApp, view: &str, view_type: ViewType) {
+    app.state.project.new_view_library = "parts".to_owned();
+    app.state.project.new_view_cell = "amp".to_owned();
+    app.state.project.new_view_name = view.to_owned();
+    app.state.project.new_view_type = view_type;
+    app.state.project.new_view_library_revision = app.state.model.library_manager.revision();
+}
+
+/// Every file under `folder` with this extension.
+fn files_with(folder: &std::path::Path, extension: &str) -> Vec<std::path::PathBuf> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(folder).expect("the folder is listed") {
+        let path = entry.expect("the entry is read").path();
+        if path.is_dir() {
+            found.extend(files_with(&path, extension));
+        } else if path.extension().is_some_and(|found| found == extension) {
+            found.push(path);
+        }
+    }
+    found
+}
+
+/// A source view that is refused leaves no file in the project's folder: one
+/// of a read-only project, and one whose starter could not be written.
+#[test]
+fn a_refused_source_view_leaves_no_file_behind() {
+    let (mut app, folder) = project_in_a_folder("refused-view", Cell::new("amp"), &["IN", "OUT"]);
+    app.state.model.safe_mode.active = true;
+    app.state.model.safe_mode.applied.open_project_read_only = true;
+    ask_for(&mut app, "veriloga", ViewType::VerilogA);
+    assert!(!create(&mut app));
+    assert!(app.state.project.new_view_error.is_some());
+    assert_eq!(files_with(&folder, "va"), Vec::<std::path::PathBuf>::new());
+
+    app.state.model.safe_mode.active = false;
+    app.state.model.safe_mode.applied.open_project_read_only = false;
+    assert!(create(&mut app), "{:?}", app.state.project.new_view_error);
+    assert_eq!(files_with(&folder, "va").len(), 1);
+    drop(app);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// The cell's drawing gives a new view its pins whatever the drawing is
+/// called. A symbol that holds the same pins in another order agrees with
+/// it, since instances are wired by name; one that holds others is refused
+/// with each pin that differs named.
+#[test]
+fn a_new_view_takes_the_drawings_pins_whatever_it_is_called() {
+    let pin = |name: &str, direction| PortSpec {
+        name: name.to_owned(),
+        direction,
+    };
+    let symbol_of = |app: &RSpiceApp, view: &str| {
+        let library = app
+            .state
+            .model
+            .library_manager
+            .get_library("parts")
+            .unwrap();
+        let view = library.get_cell("amp").unwrap().get_view(view).unwrap();
+        SymbolDocument::load_from_view(view)
+            .expect("the symbol reads")
+            .pins
+            .into_iter()
+            .map(|pin| pin.name)
+            .collect::<Vec<_>>()
+    };
+    let (mut app, folder) = project_in_a_folder("drawn-view", Cell::new("amp"), &["IN", "OUT"]);
+    ask_for(&mut app, "symbol", ViewType::Symbol);
+    assert!(create(&mut app), "{:?}", app.state.project.new_view_error);
+    assert_eq!(symbol_of(&app, "symbol"), ["IN", "OUT"]);
+    drop(app);
+    let _ = std::fs::remove_dir_all(folder);
+
+    let mut turned = Cell::new("amp");
+    turned.add_view(
+        seeded_symbol_view(
+            "symbol",
+            &[
+                pin("OUT", PortDirection::InOut),
+                pin("IN", PortDirection::InOut),
+            ],
+        )
+        .expect("the symbol seeds"),
+    );
+    let (mut app, folder) = project_in_a_folder("turned-view", turned, &["IN", "OUT"]);
+    ask_for(&mut app, "veriloga", ViewType::VerilogA);
+    assert!(create(&mut app), "{:?}", app.state.project.new_view_error);
+    let [source] = files_with(&folder, "va").try_into().expect("one source");
+    let source = std::fs::read_to_string(source).expect("the source reads");
+    assert!(source.contains("(IN, OUT)"), "{source}");
+    drop(app);
+    let _ = std::fs::remove_dir_all(folder);
+
+    let mut other = Cell::new("amp");
+    other.add_view(
+        seeded_symbol_view(
+            "symbol",
+            &[pin("IN", PortDirection::In), pin("EN", PortDirection::In)],
+        )
+        .expect("the symbol seeds"),
+    );
+    let (mut app, folder) = project_in_a_folder("other-view", other, &["IN", "OUT"]);
+    ask_for(&mut app, "veriloga", ViewType::VerilogA);
+    assert!(!create(&mut app));
+    let refusal = app.state.project.new_view_error.clone().unwrap_or_default();
+    for named in [
+        "IN is bidirectional in the drawing and an input on the symbol",
+        "OUT is not on the symbol",
+        "EN is only on the symbol",
+    ] {
+        assert!(refusal.contains(named), "{refusal}");
+    }
+    assert_eq!(files_with(&folder, "va"), Vec::<std::path::PathBuf>::new());
+    drop(app);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
 #[test]
 fn first_symbol_editor_commit_takes_the_view_off_the_generated_marker() {
     let mut app = RSpiceApp::test_instance();

@@ -351,11 +351,11 @@ pub fn create_new_view(cx: &mut Cx<'_, ProjectFeature>) -> bool {
     }
 
     let seeded_view = if view_type == crate::state::ViewType::Symbol {
-        let ports = schematic_ports(
-            cx.model,
-            &crate::state::CellViewRef::new(&library, &cell, "schematic"),
-        );
-        seeded_symbol_view(&view_name, &ports)
+        let drawing = drawing_interface(cx.model, &library, &cell);
+        seeded_symbol_view(
+            &view_name,
+            &drawing.map(|(ports, _)| ports).unwrap_or_default(),
+        )
     } else {
         Ok(crate::state::View::new(&view_name, view_type))
     };
@@ -434,11 +434,9 @@ fn add_created_view(
     Ok(())
 }
 
-/// Create a Verilog, Verilog-A or Verilog-AMS view: a project source seeded
-/// with a starter module for the cell's interface, compiled before anything
-/// is kept, so the view opens with the symbol its module's ports draw. All
-/// three take this one path; only the root file's extension and the
-/// starter's dialect differ.
+/// Create a Verilog, Verilog-A or Verilog-AMS view. A view refused leaves
+/// nothing in the project's folder: the source's file, when one was written,
+/// goes again.
 fn create_hdl_cell_view(
     cx: &mut Cx<'_, ProjectFeature>,
     library: &str,
@@ -446,159 +444,127 @@ fn create_hdl_cell_view(
     view_name: &str,
     view_type: crate::state::ViewType,
 ) -> bool {
+    let mut written = None;
+    let created = make_hdl_cell_view(cx, library, cell, view_name, view_type, &mut written);
+    if let (Err(_), Some(file)) = (&created, written)
+        && let Err(error) = std::fs::remove_file(&file)
+    {
+        log::warn!("{} could not be removed: {error}", file.display());
+    }
+    cx.state.new_view_error = created.err();
+    cx.state.new_view_error.is_none()
+}
+
+/// A project source seeded with a starter module for the cell's interface,
+/// compiled before anything is kept, so the view opens with the symbol its
+/// module's ports draw. All three languages take this one path; only the
+/// root file's extension and the starter's dialect differ. `written` is the
+/// file the source is kept in, once it is on the disk.
+fn make_hdl_cell_view(
+    cx: &mut Cx<'_, ProjectFeature>,
+    library: &str,
+    cell: &str,
+    view_name: &str,
+    view_type: crate::state::ViewType,
+    written: &mut Option<std::path::PathBuf>,
+) -> Result<(), String> {
     let language = view_type.caption();
     let reference = crate::state::CellViewRef::new(library, cell, view_name);
-    let ports = match derive_cell_interface(cx.model, library, cell) {
-        Ok(ports) => ports,
-        Err(error) => {
-            cx.state.new_view_error = Some(error);
-            return false;
-        }
-    };
+    let project_mutation = cx.model.preflight_project_library_mutation(
+        crate::state::ProjectLibraryMutation::CreateView {
+            library: library.to_owned(),
+            cell: cell.to_owned(),
+            view: view_name.to_owned(),
+        },
+    )?;
+    let ports = cell_interface(cx.model, library, cell)?;
     let module_name = verilog_module_name(cell);
     if let Some(invalid) = ports
         .iter()
         .find(|port| verilog_port_declaration(&port.name).is_none())
     {
-        cx.state.new_view_error = Some(format!(
+        return Err(format!(
             "Interface port '{}' is not a valid {language} identifier; rename the cell port before creating this view",
             invalid.name
         ));
-        return false;
     }
     let source = starter_hdl_source(view_type, &module_name, &ports);
     let root_path = format!(
         "{module_name}{}",
         view_type.hdl_root_extension().unwrap_or(".va")
     );
-    let mut bundle = match crate::state::ProjectSourceBundle::try_new(
+    let mut bundle = crate::state::ProjectSourceBundle::try_new(
         crate::state::ProjectSourceOwner::cell_view(reference.clone()),
         root_path,
         source,
         [],
         [],
-    ) {
-        Ok(bundle) => bundle,
-        Err(error) => {
-            cx.state.new_view_error = Some(format!(
-                "The {language} source bundle could not be created: {error}"
-            ));
-            return false;
-        }
-    };
-    // The source is kept in a file in the project's folder, written now. A
-    // library in a folder of its own keeps its sources in its own files.
+    )
+    .map_err(|error| format!("The {language} source bundle could not be created: {error}"))?;
+    // The source is kept in a file in the project's folder, written before
+    // the compile, whose record names the source as it is kept. A library in
+    // a folder of its own keeps its sources in its own files.
+    #[cfg(target_arch = "wasm32")]
+    let _ = written;
     #[cfg(not(target_arch = "wasm32"))]
-    if !cx.model.library_manager.is_referenced(library)
-        && let Err(error) = crate::state::workspace::keep_bundle_in_file(
-            &mut bundle,
-            None,
-            cx.model.workspace.content.project.data_root(),
-        )
-    {
-        cx.state.new_view_error = Some(error);
-        return false;
+    if !cx.model.library_manager.is_referenced(library) {
+        let folder = cx.model.workspace.content.project.data_root();
+        crate::state::workspace::keep_bundle_in_file(&mut bundle, None, folder)?;
+        *written = bundle.file_path(folder);
     }
-    let receipt = match crate::workbench::app_state::model::compile_project_bundle_receipt(
+    let receipt = crate::workbench::app_state::model::compile_project_bundle_receipt(
         cx.model.workspace.content.project.id(),
         &bundle,
         Some(&module_name),
-    ) {
-        Ok(receipt) => receipt,
-        Err(diagnostics) => {
-            let detail = diagnostics
-                .first()
-                .map(|diagnostic| format!("{}: {}", diagnostic.message, diagnostic.detail))
-                .unwrap_or_else(|| "the compiler returned no diagnostic".to_owned());
-            cx.state.new_view_error = Some(format!(
-                "The {language} starter module did not compile: {detail}"
-            ));
-            return false;
-        }
-    };
-    if let Err(error) = bundle.mark_validated() {
-        cx.state.new_view_error = Some(format!(
+    )
+    .map_err(|diagnostics| {
+        let detail = diagnostics
+            .first()
+            .map(|diagnostic| format!("{}: {}", diagnostic.message, diagnostic.detail))
+            .unwrap_or_else(|| "the compiler returned no diagnostic".to_owned());
+        format!("The {language} starter module did not compile: {detail}")
+    })?;
+    bundle.mark_validated().map_err(|error| {
+        format!(
             "RSpice could not record that the {language} source compiled: {error}. Create the view again."
-        ));
-        return false;
-    }
-    if let Err(error) =
-        crate::workbench::app_state::model::record_starter_compile(&mut bundle, &receipt)
-    {
-        cx.state.new_view_error = Some(format!(
-            "The {language} starter module's compile could not be kept: {error}"
-        ));
-        return false;
-    }
+        )
+    })?;
+    crate::workbench::app_state::model::record_starter_compile(&mut bundle, &receipt).map_err(
+        |error| format!("The {language} starter module's compile could not be kept: {error}"),
+    )?;
 
     // Prepare both durable stores on clones. No live project mutation is
     // visible until the complete view/source transaction has succeeded.
     let mut candidate_sources = cx.model.workspace.content.project_sources.clone();
-    if let Err(error) = candidate_sources.insert_bundle(bundle) {
-        cx.state.new_view_error = Some(format!(
+    candidate_sources.insert_bundle(bundle).map_err(|error| {
+        format!(
             "The {language} source could not be added to the project: {error}. Create the view again."
-        ));
-        return false;
-    }
+        )
+    })?;
     // The ports with their directions, as the module's compile declares
     // them: a list of names alone reads back as every port inout, and a
     // hand-drawn symbol's input and output pins then look turned.
-    let interface = match crate::workbench::app_state::model::compiled_interface_metadata(
+    let interface = crate::workbench::app_state::model::compiled_interface_metadata(
         receipt.compilation.report(),
-    ) {
-        Ok(interface) => interface,
-        Err(error) => {
-            cx.state.new_view_error = Some(format!(
-                "The {language} module's pins could not be saved with the view: {error}. Create the view again."
-            ));
-            return false;
-        }
-    };
+    )
+    .map_err(|error| {
+        format!(
+            "The {language} module's pins could not be saved with the view: {error}. Create the view again."
+        )
+    })?;
     let mut view = crate::state::View::new(view_name, view_type);
     view.metadata
-        .insert("veriloga.module".to_owned(), module_name.clone());
+        .insert("veriloga.module".to_owned(), module_name);
     for (key, value) in interface {
         view.metadata.insert(key.to_owned(), value);
     }
     let mut candidate_libraries = cx.model.library_manager.clone();
-    let Some(mut candidate_library) = candidate_libraries.edit_library(library) else {
-        cx.state.new_view_error = Some(format!("Library '{library}' not found"));
-        return false;
-    };
-    if candidate_library.library().read_only {
-        cx.state.new_view_error = Some(format!(
-            "Library '{library}' became read only before the view could be created"
-        ));
-        return false;
-    }
-    let Some(candidate_cell) = candidate_library.library().get_cell(cell) else {
-        cx.state.new_view_error = Some(format!("Cell '{cell}' not found in library '{library}'"));
-        return false;
-    };
-    let requested_identity = crate::state::canonical_cell_view_owner_key(library, cell, view_name);
-    if candidate_cell.views.values().any(|view| {
-        crate::state::canonical_cell_view_owner_key(library, cell, &view.name) == requested_identity
-    }) {
-        cx.state.new_view_error = Some(format!(
-            "View '{view_name}' clashes with an existing view in cell '{cell}' (view names ignore letter case)"
-        ));
-        return false;
-    }
-    candidate_library.add_view(cell, view);
+    candidate_libraries
+        .edit_library(library)
+        .ok_or_else(|| format!("Library '{library}' not found"))?
+        .add_view(cell, view)
+        .ok_or_else(|| format!("Cell '{cell}' not found in library '{library}'"))?;
 
-    let project_mutation = match cx.model.preflight_project_library_mutation(
-        crate::state::ProjectLibraryMutation::CreateView {
-            library: library.to_owned(),
-            cell: cell.to_owned(),
-            view: view_name.to_owned(),
-        },
-    ) {
-        Ok(prepared) => prepared,
-        Err(error) => {
-            cx.state.new_view_error = Some(error);
-            return false;
-        }
-    };
     cx.model.workspace.content.project_sources = candidate_sources;
     cx.model.workspace.content.project_sources_dirty = true;
     cx.model.library_manager = candidate_libraries;
@@ -611,8 +577,7 @@ fn create_hdl_cell_view(
             "Created {language} view '{view_name}' for cell '{cell}' and opened its source."
         ),
     });
-    cx.state.new_view_error = None;
-    true
+    Ok(())
 }
 
 /// A symbol view seeded from a cell's interface `ports`.
@@ -652,55 +617,69 @@ fn schematic_ports(
         .unwrap_or_default()
 }
 
-fn derive_cell_interface(
-    model: &Model,
-    library_name: &str,
-    cell_name: &str,
-) -> Result<Vec<crate::state::PortSpec>, String> {
-    let cell = model
+/// The cell's views, the ones that declare its interface first: a drawing
+/// before a symbol, and of each kind the one named as its type is before the
+/// others.
+fn views_by_interface<'a>(
+    model: &'a Model,
+    library: &str,
+    cell: &str,
+) -> Vec<&'a crate::state::View> {
+    let record = model
         .library_manager
-        .get_library(library_name)
-        .and_then(|library| library.get_cell(cell_name))
-        .ok_or_else(|| format!("Cell '{cell_name}' not found in library '{library_name}'"))?;
-    let mut views = cell.views.values().collect::<Vec<_>>();
+        .get_library(library)
+        .and_then(|found| found.get_cell(cell));
+    let mut views = record
+        .map(|record| record.views.values().collect::<Vec<_>>())
+        .unwrap_or_default();
     views.sort_by(|left, right| {
         interface_view_rank(left)
             .cmp(&interface_view_rank(right))
             .then_with(|| left.name.cmp(&right.name))
     });
+    views
+}
 
-    let mut contracts: Vec<(String, Vec<crate::state::PortSpec>)> = Vec::new();
-    for view in &views {
-        if !matches!(
-            view.view_type,
-            crate::state::ViewType::Schematic | crate::state::ViewType::Testbench
-        ) {
-            continue;
-        }
-        let reference = crate::state::CellViewRef::new(library_name, cell_name, &view.name);
-        let schematic = if model.workspace.content.active_view == reference {
-            Some(model.schematic.editor_ref().design)
-        } else {
-            model
-                .workspace
-                .content
-                .schematic_buffers
-                .get(&reference.key())
-        };
-        if let Some(schematic) = schematic {
-            let ports = schematic.document().interface_ports();
-            if !ports.is_empty() {
-                contracts.push((reference.display_path(), ports));
-            }
-        }
-    }
-    for view in views {
+/// The ports, in their order, of the cell's first drawing that declares any,
+/// and that drawing.
+fn drawing_interface(
+    model: &Model,
+    library: &str,
+    cell: &str,
+) -> Option<(Vec<crate::state::PortSpec>, crate::state::CellViewRef)> {
+    views_by_interface(model, library, cell)
+        .into_iter()
+        .filter(|view| {
+            matches!(
+                view.view_type,
+                crate::state::ViewType::Schematic | crate::state::ViewType::Testbench
+            )
+        })
+        .map(|view| crate::state::CellViewRef::new(library, cell, &view.name))
+        .map(|reference| (schematic_ports(model, &reference), reference))
+        .find(|(ports, _)| !ports.is_empty())
+}
+
+/// The interface a new source view of the cell takes: its drawing's; where no
+/// drawing declares one, the pins of its symbol. A cell that declares no
+/// interface yet has none, and the first compile of a module made for it is
+/// what defines the ports.
+///
+/// Instances are wired by pin name, so a symbol may hold the pins in another
+/// order than the drawing. One that holds other pins is refused, each named.
+fn cell_interface(
+    model: &Model,
+    library: &str,
+    cell: &str,
+) -> Result<Vec<crate::state::PortSpec>, String> {
+    let mut symbol = None;
+    for view in views_by_interface(model, library, cell) {
         if view.view_type != crate::state::ViewType::Symbol {
             continue;
         }
         let document = crate::state::SymbolDocument::load_from_view(view).map_err(|error| {
             format!(
-                "The symbol interface in {library_name}/{cell_name}/{} is invalid: {error}",
+                "The symbol interface in {library}/{cell}/{} is invalid: {error}",
                 view.name
             )
         })?;
@@ -715,25 +694,68 @@ fn derive_cell_interface(
                 direction: pin.direction,
             })
             .collect::<Vec<_>>();
-        contracts.push((format!("{library_name}/{cell_name}/{}", view.name), ports));
+        let reference = crate::state::CellViewRef::new(library, cell, &view.name);
+        validate_unique_ports(&reference.display_path(), &ports)?;
+        symbol = Some((ports, reference));
+        break;
     }
-
-    // A cell that declares no interface yet gets a module that declares none:
-    // its first compile is what defines the ports. Inventing a `p`/`n` pair
-    // here gave every such cell an interface nobody had asked for.
-    let Some((authority_name, authority)) = contracts.first() else {
-        return Ok(Vec::new());
+    let Some((ports, drawing)) = drawing_interface(model, library, cell) else {
+        return Ok(symbol.map(|(ports, _)| ports).unwrap_or_default());
     };
-    validate_unique_ports(authority_name, authority)?;
-    for (source_name, candidate) in contracts.iter().skip(1) {
-        validate_unique_ports(source_name, candidate)?;
-        if candidate != authority {
+    validate_unique_ports(&drawing.display_path(), &ports)?;
+    if let Some((pins, symbol)) = symbol {
+        let differing = differing_pins(&ports, &pins);
+        if !differing.is_empty() {
             return Err(format!(
-                "The existing cell interfaces disagree between '{authority_name}' and '{source_name}'. Reconcile their ordered port names and directions before creating a Verilog-A view."
+                "The pins of {} and {} differ: {}. Make them agree, then create the view.",
+                drawing.display_path(),
+                symbol.display_path(),
+                differing.join("; ")
             ));
         }
     }
-    Ok(authority.clone())
+    Ok(ports)
+}
+
+/// Each pin a drawing's `ports` and its symbol's `pins` do not share, or
+/// give another direction, in words.
+fn differing_pins(
+    ports: &[crate::state::PortSpec],
+    pins: &[crate::state::PortSpec],
+) -> Vec<String> {
+    let named = |of: &[crate::state::PortSpec], name: &str| {
+        of.iter()
+            .find(|port| port.name.eq_ignore_ascii_case(name))
+            .map(|port| port.direction)
+    };
+    let mut differing = ports
+        .iter()
+        .filter_map(|port| match named(pins, &port.name) {
+            None => Some(format!("{} is not on the symbol", port.name)),
+            Some(direction) if direction != port.direction => Some(format!(
+                "{} is {} in the drawing and {} on the symbol",
+                port.name,
+                direction_in_words(port.direction),
+                direction_in_words(direction)
+            )),
+            Some(_) => None,
+        })
+        .collect::<Vec<_>>();
+    differing.extend(
+        pins.iter()
+            .filter(|pin| named(ports, &pin.name).is_none())
+            .map(|pin| format!("{} is only on the symbol", pin.name)),
+    );
+    differing
+}
+
+const fn direction_in_words(direction: crate::state::PortDirection) -> &'static str {
+    match direction {
+        crate::state::PortDirection::In => "an input",
+        crate::state::PortDirection::Out => "an output",
+        crate::state::PortDirection::InOut => "bidirectional",
+        crate::state::PortDirection::Supply => "a supply",
+    }
 }
 
 fn interface_view_rank(view: &crate::state::View) -> (u8, u8) {
