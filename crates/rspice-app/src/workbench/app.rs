@@ -916,6 +916,42 @@ impl RSpiceApp {
         true
     }
 
+    /// Look at the monitors the host has while a window beside the main one
+    /// is open: they say where such a window opens and whether it is off
+    /// screen.
+    #[cfg_attr(target_arch = "wasm32", allow(unused_variables))]
+    fn look_at_screens(&mut self, ctx: &Context, frame: &eframe::Frame) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let workbench = &mut self.state.workbench;
+            let beside = workbench.window_session.windows().count() > 1;
+            let Some(window) = frame
+                .winit_window()
+                .filter(|_| beside || workbench.plot_window_open())
+            else {
+                return;
+            };
+            let zoom = f64::from(ctx.zoom_factor());
+            let monitors = window
+                .available_monitors()
+                .map(|monitor| {
+                    let points = |pixels: f64| (pixels / (monitor.scale_factor() * zoom)) as f32;
+                    let (corner, size) = (monitor.position(), monitor.size());
+                    egui::Rect::from_min_size(
+                        egui::pos2(points(corner.x.into()), points(corner.y.into())),
+                        egui::vec2(points(size.width.into()), points(size.height.into())),
+                    )
+                })
+                .collect();
+            workbench.window_session.set_screens(
+                rspice_app_workbench::workbench::lifecycle::window_session::Screens {
+                    monitors,
+                    main: ctx.input(|input| input.viewport().outer_rect),
+                },
+            );
+        }
+    }
+
     pub(crate) fn render_secondary_application_windows(&mut self, ctx: &Context) {
         let primary = self.state.workbench.window_session.primary();
         self.capture_application_window_projection(primary);
@@ -940,21 +976,25 @@ impl RSpiceApp {
             if !self.project_application_window(window, primary_state.layout) {
                 continue;
             }
-            let Some(presentation) = self.state.workbench.window_session.state(window).cloned()
-            else {
+            let id = window.viewport_id();
+            let opening = ctx.input(|input| !input.raw.viewports.contains_key(&id));
+            let session = &mut self.state.workbench.window_session;
+            let Some(title) = session.state(window).map(|state| state.title.clone()) else {
                 continue;
             };
-            let render_plan = presentation.render_plan(cascade_index);
-            let mut builder = egui::ViewportBuilder::default()
-                .with_title(render_plan.title.clone())
-                .with_inner_size(render_plan.inner_size)
-                .with_clamp_size_to_monitor_size(true);
-            if let Some(position) = render_plan.position {
-                builder = builder.with_position(position);
-            }
+            let Some(placement) = session.place_window(window, opening, cascade_index) else {
+                continue;
+            };
+            let builder = placement.apply(
+                ctx,
+                id,
+                egui::ViewportBuilder::default()
+                    .with_title(title)
+                    .with_clamp_size_to_monitor_size(true),
+            );
 
             let (viewport_class, viewport_info) =
-                ctx.show_viewport_immediate(window.viewport_id(), builder, |ui, class| {
+                ctx.show_viewport_immediate(id, builder, |ui, class| {
                     if class == egui::ViewportClass::EmbeddedWindow {
                         crate::workbench::show_embedded_secondary(ui, self);
                     } else {
@@ -969,10 +1009,7 @@ impl RSpiceApp {
             if viewport_class != egui::ViewportClass::EmbeddedWindow
                 && let Some(window_state) = self.state.workbench.window_session.state_mut(window)
             {
-                window_state.bounds.observe(&viewport_info);
-                if render_plan.recovering {
-                    window_state.bounds.recovery_pending = false;
-                }
+                window_state.bounds.record(&viewport_info);
             }
             if viewport_class != egui::ViewportClass::EmbeddedWindow
                 && viewport_info.close_requested()
@@ -1040,7 +1077,7 @@ impl eframe::App for RSpiceApp {
     }
 
     /// Called on each frame
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.state.assert_project_open_fact();
         let ctx = ui.ctx().clone();
         let simulation_input_before_frame = FrameSimulationInput::capture(&self.state);
@@ -1103,6 +1140,7 @@ impl eframe::App for RSpiceApp {
             &ctx,
         );
         self.render_frame_chrome(ui);
+        self.look_at_screens(&ctx, frame);
         self.render_secondary_application_windows(&ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.render_plot_window(&ctx);

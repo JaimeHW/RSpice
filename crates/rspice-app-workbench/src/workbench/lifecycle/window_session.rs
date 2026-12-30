@@ -10,6 +10,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 mod ownership;
+mod placement;
+
+pub use placement::{Opening, Screens, WindowPlacement};
 
 use crate::workbench::routing::surface_catalog::SurfaceId;
 use crate::workbench::routing::surface_route::SurfaceRoute;
@@ -19,8 +22,6 @@ const PRIMARY_WINDOW_VALUE: u64 = 1;
 const FIRST_SECONDARY_WINDOW_VALUE: u64 = 2;
 const DEFAULT_WINDOW_SIZE: [f32; 2] = [1180.0, 760.0];
 const MIN_WINDOW_SIZE: [f32; 2] = [520.0, 360.0];
-const RECOVERY_INSET: f32 = 32.0;
-const RECOVERY_CASCADE: f32 = 28.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -54,8 +55,12 @@ impl Default for ApplicationWindowId {
 #[serde(default)]
 pub struct ApplicationWindowBounds {
     pub position: Option<[f32; 2]>,
+    /// The content's size: while the window is maximized, what it goes back
+    /// to.
     pub inner_size: [f32; 2],
-    pub monitor_size: Option<[f32; 2]>,
+    pub maximized: bool,
+    /// The window was asked back on screen, which its next frame does.
+    #[serde(skip)]
     pub recovery_pending: bool,
 }
 
@@ -64,7 +69,7 @@ impl Default for ApplicationWindowBounds {
         Self {
             position: None,
             inner_size: DEFAULT_WINDOW_SIZE,
-            monitor_size: None,
+            maximized: false,
             recovery_pending: false,
         }
     }
@@ -80,56 +85,25 @@ impl ApplicationWindowBounds {
         {
             self.position = None;
         }
-        if self.monitor_size.is_some_and(|size| {
-            !size[0].is_finite() || !size[1].is_finite() || size[0] <= 0.0 || size[1] <= 0.0
-        }) {
-            self.monitor_size = None;
-        }
-    }
-
-    /// Keep where the window stands, as the host reports it, and mark it
-    /// for recovery when it stands on no monitor.
-    pub fn observe(&mut self, info: &egui::ViewportInfo) {
-        if !self.record(info) {
-            return;
-        }
-        self.normalize();
-        if self.is_off_screen() {
-            self.recovery_pending = true;
-        }
     }
 
     /// Keep where the window stands, as the host reports it: its frame's
     /// corner, where it is put back, and its content's size, the size it is
     /// given. The two are kept apart, so a window given back what was read of
     /// it stays the size it is. A minimized window stands nowhere on screen
-    /// and keeps its place. Whether the host said where the window stands.
-    pub fn record(&mut self, info: &egui::ViewportInfo) -> bool {
+    /// and keeps its place; a maximized one, and one that fills the screen,
+    /// keeps the place and size it goes back to.
+    pub fn record(&mut self, info: &egui::ViewportInfo) {
         let Some(inner) = info.inner_rect.filter(|_| info.minimized != Some(true)) else {
-            return false;
+            return;
         };
+        self.maximized = info.maximized.unwrap_or(self.maximized);
+        if info.maximized == Some(true) || info.fullscreen == Some(true) {
+            return;
+        }
         let corner = info.outer_rect.unwrap_or(inner).min;
-        self.position = Some([corner.x, corner.y]);
-        self.inner_size = [inner.width(), inner.height()];
-        self.monitor_size = info.monitor_size.map(|size| [size.x, size.y]);
-        true
-    }
-
-    /// Whether the window stands on no monitor the host has: the host found
-    /// it on none, as when the monitor it stood on was unplugged. A window
-    /// on any monitor, right of, above or left of the main one included,
-    /// stands where the reader put it.
-    pub fn is_off_screen(self) -> bool {
-        self.position.is_some() && self.monitor_size.is_none()
-    }
-
-    pub fn recovered_position(self, cascade_index: usize) -> egui::Pos2 {
-        let offset = RECOVERY_INSET + RECOVERY_CASCADE * cascade_index as f32;
-        let monitor = self.monitor_size.unwrap_or([1920.0, 1080.0]);
-        egui::pos2(
-            offset.min((monitor[0] - MIN_WINDOW_SIZE[0]).max(0.0)),
-            offset.min((monitor[1] - MIN_WINDOW_SIZE[1]).max(0.0)),
-        )
+        self.position = Some(corner.into());
+        self.inner_size = inner.size().into();
     }
 }
 
@@ -171,31 +145,6 @@ pub struct ApplicationWindowState {
     /// The window's own place in Results: analysis, sheet, cursors, zoom
     /// and selection.
     pub results: rspice_results_ui::session::WindowResultsView,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct ApplicationWindowRenderPlan {
-    pub title: String,
-    pub inner_size: egui::Vec2,
-    pub position: Option<egui::Pos2>,
-    pub recovering: bool,
-}
-
-impl ApplicationWindowState {
-    pub fn render_plan(&self, cascade_index: usize) -> ApplicationWindowRenderPlan {
-        ApplicationWindowRenderPlan {
-            title: self.title.clone(),
-            inner_size: egui::vec2(self.bounds.inner_size[0], self.bounds.inner_size[1]),
-            position: if self.bounds.recovery_pending {
-                Some(self.bounds.recovered_position(cascade_index))
-            } else {
-                self.bounds
-                    .position
-                    .map(|position| egui::pos2(position[0], position[1]))
-            },
-            recovering: self.bounds.recovery_pending,
-        }
-    }
 }
 
 impl Default for ApplicationWindowState {
@@ -275,6 +224,10 @@ pub struct WindowSessionRegistry {
     clamp_restored_windows: bool,
     #[serde(skip)]
     current: ApplicationWindowId,
+    /// The monitors the host has, looked at while a window beside the main
+    /// one is open.
+    #[serde(skip)]
+    screens: Screens,
 }
 
 impl Default for WindowSessionRegistry {
@@ -293,6 +246,7 @@ impl Default for WindowSessionRegistry {
             ownership: HashMap::new(),
             clamp_restored_windows: true,
             current: ApplicationWindowId::primary(),
+            screens: Screens::default(),
         }
     }
 }
@@ -306,12 +260,8 @@ impl WindowSessionRegistry {
                 ..ApplicationWindowState::default()
             });
         self.current = ApplicationWindowId::primary();
-        let clamp_restored_windows = self.clamp_restored_windows;
         self.windows.retain(|id, state| {
             state.bounds.normalize();
-            if clamp_restored_windows && state.bounds.is_off_screen() {
-                state.bounds.recovery_pending = true;
-            }
             id.is_primary() || state.restore_on_launch
         });
         self.ownership
@@ -385,6 +335,45 @@ impl WindowSessionRegistry {
 
     pub fn set_clamp_restored_windows(&mut self, enabled: bool) {
         self.clamp_restored_windows = enabled;
+    }
+
+    pub const fn screens(&self) -> &Screens {
+        &self.screens
+    }
+
+    pub fn set_screens(&mut self, screens: Screens) {
+        self.screens = screens;
+    }
+
+    /// Where to put `window` this frame, the `index`th of those beside the
+    /// main one; `opening` when the host has no such window yet.
+    pub fn place_window(
+        &mut self,
+        window: ApplicationWindowId,
+        opening: bool,
+        index: usize,
+    ) -> Option<WindowPlacement> {
+        let state = self.windows.get_mut(&window)?;
+        Some(
+            state
+                .bounds
+                .placement(opening, self.clamp_restored_windows, &self.screens, index),
+        )
+    }
+
+    /// Where to put the plot's own window, which stood at `bounds`: after
+    /// every application window that is put back on screen.
+    pub(crate) fn place_plot_window(
+        &self,
+        bounds: &mut ApplicationWindowBounds,
+        opening: bool,
+    ) -> WindowPlacement {
+        bounds.placement(
+            opening,
+            self.clamp_restored_windows,
+            &self.screens,
+            self.windows.len().saturating_sub(1),
+        )
     }
 
     pub fn create_window(
@@ -637,7 +626,6 @@ impl WindowSessionRegistry {
             let Some(state) = self.windows.get_mut(&id) else {
                 continue;
             };
-            state.bounds.position = None;
             state.bounds.recovery_pending = true;
             count += 1;
         }
@@ -743,142 +731,6 @@ mod tests {
             true,
         );
         assert!(created.value() >= FIRST_SECONDARY_WINDOW_VALUE);
-    }
-
-    /// The main monitor the host reports.
-    const MONITOR: egui::Vec2 = egui::vec2(1_920.0, 1_080.0);
-    /// How tall the host's title bar stands over a window's content.
-    const TITLE_BAR: f32 = 28.0;
-
-    /// What the host reports of a window whose frame's corner is `corner`,
-    /// its content `content` under the title bar, on `monitor`, or on none.
-    fn reported(
-        corner: [f32; 2],
-        content: egui::Vec2,
-        monitor: Option<egui::Vec2>,
-    ) -> egui::ViewportInfo {
-        let corner = egui::pos2(corner[0], corner[1]);
-        egui::ViewportInfo {
-            outer_rect: Some(egui::Rect::from_min_size(
-                corner,
-                content + egui::vec2(0.0, TITLE_BAR),
-            )),
-            inner_rect: Some(egui::Rect::from_min_size(
-                corner + egui::vec2(0.0, TITLE_BAR),
-                content,
-            )),
-            monitor_size: monitor,
-            ..Default::default()
-        }
-    }
-
-    /// A window the reader put on a monitor right of, left of or above the
-    /// main one stands there: the host has it on a monitor.
-    #[test]
-    fn a_window_on_a_second_monitor_stays_where_it_stands() {
-        for corner in [[2_200.0, 120.0], [-1_500.0, 80.0], [300.0, -1_000.0]] {
-            let mut window = ApplicationWindowState::default();
-            window
-                .bounds
-                .observe(&reported(corner, egui::vec2(900.0, 600.0), Some(MONITOR)));
-
-            let plan = window.render_plan(0);
-            assert!(!plan.recovering, "{corner:?} is on a monitor");
-            assert_eq!(plan.position, Some(egui::pos2(corner[0], corner[1])));
-        }
-    }
-
-    /// A window the host finds on no monitor, its monitor unplugged, goes
-    /// back inside the main monitor's corner.
-    #[test]
-    fn a_window_on_no_monitor_goes_back_onto_the_main_one() {
-        let mut window = ApplicationWindowState::default();
-        window.bounds.observe(&reported(
-            [5_000.0, 3_000.0],
-            egui::vec2(900.0, 600.0),
-            None,
-        ));
-
-        let plan = window.render_plan(0);
-        assert!(plan.recovering);
-        assert_eq!(
-            plan.position,
-            Some(egui::pos2(RECOVERY_INSET, RECOVERY_INSET))
-        );
-    }
-
-    /// A window given back, frame after frame, what was read of it stays
-    /// where it stands at the size it is: its frame's corner is where it is
-    /// put, and its content, not its frame, is the size it is given.
-    #[test]
-    fn a_window_given_back_what_was_read_of_it_keeps_its_size() {
-        let mut window = ApplicationWindowState::default();
-        let corner = [240.0, 160.0];
-        let mut content = egui::vec2(900.0, 600.0);
-        for _ in 0..5 {
-            window
-                .bounds
-                .observe(&reported(corner, content, Some(MONITOR)));
-            let plan = window.render_plan(0);
-            assert_eq!(plan.position, Some(egui::pos2(corner[0], corner[1])));
-            content = plan.inner_size;
-        }
-        assert_eq!(content, egui::vec2(900.0, 600.0));
-    }
-
-    /// A minimized window stands nowhere on screen: it keeps the place it
-    /// had, and is not taken for lost.
-    #[test]
-    fn a_minimized_window_keeps_its_place() {
-        let mut window = ApplicationWindowState::default();
-        window.bounds.observe(&reported(
-            [2_200.0, 120.0],
-            egui::vec2(900.0, 600.0),
-            Some(MONITOR),
-        ));
-        let mut minimized = reported([-32_000.0, -32_000.0], egui::vec2(160.0, 28.0), None);
-        minimized.minimized = Some(true);
-        window.bounds.observe(&minimized);
-
-        let plan = window.render_plan(0);
-        assert!(!plan.recovering);
-        assert_eq!(plan.position, Some(egui::pos2(2_200.0, 120.0)));
-        assert_eq!(plan.inner_size, egui::vec2(900.0, 600.0));
-    }
-
-    #[test]
-    fn geometry_recovery_clamps_to_visible_monitor_origin() {
-        let bounds = ApplicationWindowBounds {
-            position: Some([4_000.0, 2_000.0]),
-            inner_size: [900.0, 600.0],
-            monitor_size: None,
-            recovery_pending: true,
-        };
-        assert!(bounds.is_off_screen());
-        let recovered = bounds.recovered_position(2);
-        assert!(recovered.x >= 0.0 && recovered.x < 1_920.0);
-        assert!(recovered.y >= 0.0 && recovered.y < 1_080.0);
-    }
-
-    #[test]
-    fn viewport_render_plan_uses_recovery_position_without_losing_size_or_title() {
-        let state = ApplicationWindowState {
-            title: "Results review".to_owned(),
-            bounds: ApplicationWindowBounds {
-                position: Some([4_000.0, 2_000.0]),
-                inner_size: [1_240.0, 820.0],
-                monitor_size: Some([1_920.0, 1_080.0]),
-                recovery_pending: true,
-            },
-            ..ApplicationWindowState::default()
-        };
-
-        let plan = state.render_plan(1);
-
-        assert_eq!(plan.title, "Results review");
-        assert_eq!(plan.inner_size, egui::vec2(1_240.0, 820.0));
-        assert_eq!(plan.position, Some(egui::pos2(60.0, 60.0)));
-        assert!(plan.recovering);
     }
 
     #[test]

@@ -17,6 +17,7 @@ use super::console_views::{ConsoleView, InlineEdit};
 use super::navigator_tree::NavigatorTrees;
 use super::problems_view::ProblemsView;
 use super::retired_documents;
+use crate::workbench::lifecycle::window_session::WindowPlacement;
 use crate::workbench::localization::{MessageCatalog, UiTextLocale};
 #[cfg(any(test, feature = "test-support", target_arch = "wasm32"))]
 use crate::workbench::routing::navigation::BrowserHistoryEffect;
@@ -383,23 +384,10 @@ pub struct PlotWindow {
 const PLOTTING_WORKSPACES: [Workspace; 3] =
     [Workspace::Design, Workspace::Netlist, Workspace::Simulate];
 
-/// The plot window's least content: the band and one strip with its axes.
-const PLOT_WINDOW_MIN_SIZE: egui::Vec2 = egui::vec2(360.0, 200.0);
-/// How far inside the main window's corner a plot window found on no
-/// monitor is put back.
-const PLOT_WINDOW_RECOVERY_INSET: f32 = 32.0;
-
-/// Where the plot window's frame and content should be set this frame;
-/// `None` leaves the host's window as it stands, so the reader's own moves
-/// and resizes are never fought.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct PlotWindowPlacement {
-    pub position: Option<egui::Pos2>,
-    pub inner_size: Option<egui::Vec2>,
-    pub min_inner_size: egui::Vec2,
-}
-
 impl PlotWindow {
+    /// The plot window's least content: the band and one strip with its axes.
+    pub const MIN_SIZE: egui::Vec2 = egui::vec2(360.0, 200.0);
+
     /// The plot window's own viewport. It is not an application window: it
     /// takes no documents and is not one of Window's windows.
     #[must_use]
@@ -416,47 +404,9 @@ impl PlotWindow {
         }
         self.bounds.position = Some([rect.min.x, rect.min.y]);
         self.bounds.inner_size = [
-            rect.width().max(PLOT_WINDOW_MIN_SIZE.x),
-            rect.height().max(PLOT_WINDOW_MIN_SIZE.y),
+            rect.width().max(Self::MIN_SIZE.x),
+            rect.height().max(Self::MIN_SIZE.y),
         ];
-    }
-
-    /// Keep where the window stands, as the host reports it, which is where
-    /// and at what size it opens. A window the host finds on no monitor,
-    /// its monitor unplugged since the session was kept, goes back onto the
-    /// main window's monitor on its next frame.
-    pub fn observe(&mut self, info: &egui::ViewportInfo) {
-        if self.bounds.record(info) && self.bounds.is_off_screen() {
-            self.bounds.recovery_pending = true;
-        }
-    }
-
-    /// Where to set the window this frame. `opening` when the host has no
-    /// such window yet: it opens where it last stood, at its last size. A
-    /// window found on no monitor moves inside the corner of `main`, the
-    /// main window's frame in screen points. Otherwise nothing is set.
-    pub fn placement(&mut self, opening: bool, main: Option<egui::Rect>) -> PlotWindowPlacement {
-        let recovered = if self.bounds.recovery_pending {
-            self.bounds.recovery_pending = false;
-            main.map(|main| main.min + egui::Vec2::splat(PLOT_WINDOW_RECOVERY_INSET))
-        } else {
-            None
-        };
-        let stored = opening
-            .then(|| {
-                self.bounds
-                    .position
-                    .map(|position| egui::pos2(position[0], position[1]))
-            })
-            .flatten();
-        PlotWindowPlacement {
-            position: recovered.or(stored),
-            inner_size: opening.then(|| {
-                egui::vec2(self.bounds.inner_size[0], self.bounds.inner_size[1])
-                    .max(PLOT_WINDOW_MIN_SIZE)
-            }),
-            min_inner_size: PLOT_WINDOW_MIN_SIZE,
-        }
     }
 }
 
@@ -1310,6 +1260,17 @@ impl WorkbenchSession {
     #[must_use]
     pub fn plot_window_open(&self) -> bool {
         self.plot_in_window() && !self.plot_put_away
+    }
+
+    /// Where to put the plot's own window this frame; `opening` when the host
+    /// has no such window yet.
+    pub fn place_plot_window(&mut self, opening: bool) -> WindowPlacement {
+        let bounds = &mut self.plot_window.bounds;
+        let mut placement = self.window_session.place_plot_window(bounds, opening);
+        if let Some(opens) = &mut placement.opens {
+            opens.inner_size = opens.inner_size.max(PlotWindow::MIN_SIZE);
+        }
+        placement
     }
 
     /// Whether the plot is on screen, wherever it stands: the dock open on

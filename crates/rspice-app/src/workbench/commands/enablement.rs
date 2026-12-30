@@ -85,11 +85,11 @@ impl ShellCommand {
                     .iter()
                     .any(|document| document.open && document.active)
             }
-            Self::ConsolidateWindows | Self::MonitorRecovery => !state
-                .workbench
-                .window_session
-                .secondary_window_ids()
-                .is_empty(),
+            Self::ConsolidateWindows => state.workbench.window_session.windows().count() > 1,
+            Self::MonitorRecovery => {
+                state.workbench.window_session.windows().count() > 1
+                    || state.workbench.plot_window_open()
+            }
             // Where the plot's band offers Pop out: a page that plots in
             // the dock, holding a result, with the plot docked.
             Self::PopOutPlot => {

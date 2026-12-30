@@ -280,7 +280,7 @@ fn populate_workbench(
         bounds: ApplicationWindowBounds {
             position: Some([2_100.0, 140.0]),
             inner_size: [960.0, 420.0],
-            monitor_size: Some([2_560.0, 1_440.0]),
+            maximized: true,
             recovery_pending: false,
         },
     };

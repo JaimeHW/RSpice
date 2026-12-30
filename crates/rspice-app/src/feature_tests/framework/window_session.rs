@@ -4,7 +4,10 @@ use crate::workbench::RSpiceApp;
 use egui::Context;
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::app::dialogs::window_session::*;
-use rspice_app_workbench::workbench::state::workbench_session::WorkspaceLayoutState;
+use rspice_app_workbench::workbench::lifecycle::window_session::Screens;
+use rspice_app_workbench::workbench::state::workbench_session::{
+    PlotPlacement, WorkspaceLayoutState,
+};
 use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// Detach and New window are command forms: each fact and choice on the
@@ -146,10 +149,20 @@ fn move_document_to_new_window_opens_one_beside_another_window() {
     );
 }
 
-/// Two detached windows, the second one off screen, with `workflow` open.
+/// Two detached windows and the plot's own, the second detached one where no
+/// monitor is, with `workflow` open.
 fn app_with_detached_windows(workflow: WindowWorkflow) -> RSpiceApp {
     let mut app = RSpiceApp::test_instance();
+    app.state.workbench.plot_window.placement = PlotPlacement::Window;
+    app.state.workbench.plot_put_away = false;
     let session = &mut app.state.workbench.window_session;
+    session.set_screens(Screens {
+        monitors: vec![egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1_920.0, 1_080.0),
+        )],
+        main: None,
+    });
     for title in ["Review bench", "Plots"] {
         let id = session.create_window(
             title,
@@ -162,7 +175,7 @@ fn app_with_detached_windows(workflow: WindowWorkflow) -> RSpiceApp {
                 .state_mut(id)
                 .expect("the window just created")
                 .bounds
-                .recovery_pending = true;
+                .position = Some([2_300.0, 140.0]);
         }
     }
     open_window_workflow(&mut app, workflow);
@@ -205,13 +218,14 @@ fn consolidate_and_recovery_are_command_forms_without_explainers() {
     for (workflow, rows) in [
         (
             WindowWorkflow::ConsolidateWindows,
-            ["Windows", "Review bench, Plots", "Documents"],
+            vec!["Windows", "Review bench, Plots", "Documents"],
         ),
         (
             WindowWorkflow::MonitorRecovery,
-            [
+            vec![
                 "Review bench",
                 "Plots \u{00b7} off screen",
+                "Plot",
                 "Keep restored windows on screen",
             ],
         ),
@@ -262,6 +276,37 @@ fn consolidate_and_recovery_are_command_forms_without_explainers() {
             "Esc closes {workflow:?}"
         );
     }
+}
+
+/// Recovering puts back the windows on no monitor, the plot's own among
+/// them, and leaves the others where the reader has them.
+#[test]
+fn recovery_starts_on_the_windows_no_monitor_shows() {
+    use rspice_app_workbench::workbench::app::dialogs::window_session::RecoverableWindow;
+
+    let selected = |app: &RSpiceApp| {
+        app.state
+            .workbench
+            .window_session_dialog
+            .recovery_selected
+            .iter()
+            .copied()
+            .collect::<Vec<_>>()
+    };
+    let mut app = app_with_detached_windows(WindowWorkflow::MonitorRecovery);
+    let plots = app
+        .state
+        .workbench
+        .window_session
+        .windows()
+        .find(|(_, window)| window.title == "Plots")
+        .map(|(id, _)| RecoverableWindow::Application(id))
+        .expect("the window on no monitor");
+    assert_eq!(selected(&app), [plots]);
+
+    app.state.workbench.plot_window.bounds.position = Some([2_600.0, 200.0]);
+    open_window_workflow(&mut app, WindowWorkflow::MonitorRecovery);
+    assert_eq!(selected(&app), [plots, RecoverableWindow::Plot]);
 }
 
 /// With nothing detached there is nothing to consolidate, and the footer

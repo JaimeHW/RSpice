@@ -9,8 +9,10 @@ use egui::Context;
 
 use crate::ui::widgets::{CommandForm, DialogChoice};
 use crate::workbench::framework::workbench_host::WorkbenchHost;
-use crate::workbench::lifecycle::window_session::ApplicationWindowId;
-use crate::workbench::state::{Workspace, WorkspaceDocumentId, WorkspaceLayoutState};
+use crate::workbench::lifecycle::window_session::{ApplicationWindowBounds, ApplicationWindowId};
+use crate::workbench::state::{
+    WorkbenchSession, Workspace, WorkspaceDocumentId, WorkspaceLayoutState,
+};
 use rspice_app_state::workbench::preferences::WorkspacePreset;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,6 +41,41 @@ pub enum WindowLayoutChoice {
     PlotPresentation,
 }
 
+/// A window Recover off-screen windows puts back: one of the application's,
+/// or the plot's own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum RecoverableWindow {
+    Application(ApplicationWindowId),
+    Plot,
+}
+
+/// The windows open beside the main one, each as its title names it and
+/// whether its title bar shows on no monitor.
+fn recoverable_windows(workbench: &WorkbenchSession) -> Vec<(RecoverableWindow, String, bool)> {
+    let session = &workbench.window_session;
+    let lost = |bounds: &ApplicationWindowBounds| {
+        bounds.recovery_pending || bounds.is_off_screen(session.screens())
+    };
+    session
+        .windows()
+        .filter(|(id, _)| !id.is_primary())
+        .map(|(id, window)| {
+            (
+                RecoverableWindow::Application(id),
+                window.title.clone(),
+                lost(&window.bounds),
+            )
+        })
+        .chain(workbench.plot_window_open().then(|| {
+            (
+                RecoverableWindow::Plot,
+                "Plot".to_owned(),
+                lost(&workbench.plot_window.bounds),
+            )
+        }))
+        .collect()
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct WindowSessionDialogState {
     pub open: bool,
@@ -53,7 +90,7 @@ pub struct WindowSessionDialogState {
     pub synchronize_chrome: bool,
     pub recover_all_future_windows: bool,
     pub reattach_at_end: bool,
-    pub recovery_selected: std::collections::BTreeSet<ApplicationWindowId>,
+    pub recovery_selected: std::collections::BTreeSet<RecoverableWindow>,
     pub error: Option<String>,
 }
 
@@ -80,6 +117,7 @@ pub fn open_window_workflow(app: &mut impl WorkbenchHost, workflow: WindowWorkfl
         .into_iter()
         .find(|document| document.active && document.open);
     let workbench = app.workbench_mut();
+    let recoverable = recoverable_windows(workbench);
     workbench.window_session_dialog.open_workflow(workflow);
     let dialog = &mut workbench.window_session_dialog;
     dialog.source_window = source_window;
@@ -100,21 +138,12 @@ pub fn open_window_workflow(app: &mut impl WorkbenchHost, workflow: WindowWorkfl
         .flatten();
     if workflow == WindowWorkflow::MonitorRecovery {
         dialog.recover_all_future_windows = workbench.window_session.clamp_restored_windows();
-        dialog.recovery_selected = workbench
-            .window_session
-            .windows()
-            .filter(|(id, state)| {
-                !id.is_primary() && (state.bounds.is_off_screen() || state.bounds.recovery_pending)
-            })
-            .map(|(id, _)| id)
+        let any_lost = recoverable.iter().any(|(_, _, lost)| *lost);
+        dialog.recovery_selected = recoverable
+            .into_iter()
+            .filter(|(_, _, lost)| *lost || !any_lost)
+            .map(|(window, _, _)| window)
             .collect();
-        if dialog.recovery_selected.is_empty() {
-            dialog.recovery_selected = workbench
-                .window_session
-                .secondary_window_ids()
-                .into_iter()
-                .collect();
-        }
     }
 }
 
@@ -345,13 +374,23 @@ fn commit_window_workflow(
             if dialog.recovery_selected.is_empty() {
                 return Err("Select at least one application window to recover.".to_owned());
             }
-            app.workbench_mut()
+            let workbench = app.workbench_mut();
+            workbench
                 .window_session
                 .set_clamp_restored_windows(dialog.recover_all_future_windows);
-            let count = app
-                .workbench_mut()
-                .window_session
-                .recover_windows(dialog.recovery_selected);
+            let mut count = 0;
+            for window in dialog.recovery_selected {
+                count += match window {
+                    RecoverableWindow::Application(id) => {
+                        workbench.window_session.recover_windows([id])
+                    }
+                    RecoverableWindow::Plot if workbench.plot_window_open() => {
+                        workbench.plot_window.bounds.recovery_pending = true;
+                        1
+                    }
+                    RecoverableWindow::Plot => 0,
+                };
+            }
             if count == 0 {
                 return Err("The selected application windows are no longer open.".to_owned());
             }
@@ -579,7 +618,7 @@ fn show_window_list_workflow(
     ctx: &Context,
     workflow: WindowWorkflow,
     app: &impl WorkbenchHost,
-    selected: &mut std::collections::BTreeSet<ApplicationWindowId>,
+    selected: &mut std::collections::BTreeSet<RecoverableWindow>,
     recover_future: &mut bool,
     error: Option<&str>,
 ) -> DialogChoice {
@@ -589,17 +628,14 @@ fn show_window_list_workflow(
         .window_session
         .windows()
         .filter(|(id, _)| !id.is_primary())
-        .map(|(id, window)| {
-            let lost = window.bounds.is_off_screen() || window.bounds.recovery_pending;
-            let label = if lost && workflow == WindowWorkflow::MonitorRecovery {
-                format!("{} \u{00b7} off screen", window.title)
-            } else {
-                window.title.clone()
-            };
-            (id, label, window.documents.len())
-        })
+        .map(|(_, window)| (window.title.clone(), window.documents.len()))
         .collect::<Vec<_>>();
-    let refusal = window_list_refusal(workflow, !detached.is_empty(), !selected.is_empty());
+    let recoverable = recoverable_windows(app.workbench());
+    let any = match workflow {
+        WindowWorkflow::MonitorRecovery => !recoverable.is_empty(),
+        _ => !detached.is_empty(),
+    };
+    let refusal = window_list_refusal(workflow, any, !selected.is_empty());
     let status = match (error, refusal) {
         (Some(error), _) => Err(error),
         (None, Some(refusal)) => Err(refusal),
@@ -611,36 +647,40 @@ fn show_window_list_workflow(
         .status(status)
         .show(ctx, |rows| {
             match workflow {
-                WindowWorkflow::MonitorRecovery if !detached.is_empty() => {
-                    let mut checked = detached
+                WindowWorkflow::MonitorRecovery if any => {
+                    let mut windows = recoverable
                         .iter()
-                        .map(|(id, _, _)| selected.contains(id))
+                        .map(|(window, title, lost)| {
+                            let label = if *lost {
+                                format!("{title} \u{00b7} off screen")
+                            } else {
+                                title.clone()
+                            };
+                            (*window, label, selected.contains(window))
+                        })
                         .collect::<Vec<_>>();
-                    let mut items = detached
-                        .iter()
-                        .zip(checked.iter_mut())
-                        .map(|((_, label, _), checked)| (label.as_str(), checked))
+                    let mut items = windows
+                        .iter_mut()
+                        .map(|(_, label, checked)| (label.as_str(), checked))
                         .collect::<Vec<_>>();
                     rows.checks("Windows", &mut items);
-                    for ((id, _, _), checked) in detached.iter().zip(&checked) {
-                        if *checked {
-                            selected.insert(*id);
-                        } else {
-                            selected.remove(id);
-                        }
-                    }
+                    *selected = windows
+                        .into_iter()
+                        .filter(|(_, _, checked)| *checked)
+                        .map(|(window, _, _)| window)
+                        .collect();
                     rows.check_columns(
                         "Options",
                         &mut [("Keep restored windows on screen", recover_future)],
                     );
                 }
-                WindowWorkflow::ConsolidateWindows if !detached.is_empty() => {
+                WindowWorkflow::ConsolidateWindows if any => {
                     let titles = detached
                         .iter()
-                        .map(|(_, label, _)| label.as_str())
+                        .map(|(title, _)| title.as_str())
                         .collect::<Vec<_>>()
                         .join(", ");
-                    let documents = detached.iter().map(|(_, _, count)| count).sum::<usize>();
+                    let documents = detached.iter().map(|(_, count)| count).sum::<usize>();
                     rows.value("Windows", &titles);
                     rows.value("Documents", &documents.to_string());
                 }

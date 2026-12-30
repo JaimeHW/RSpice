@@ -194,36 +194,46 @@ fn a_plot_in_its_own_window_keeps_the_docks_rules_there() {
     assert!(!state.plot_window_restore);
 }
 
-/// The plot window opens where it last stood, at its last size, and after
-/// that is left where the reader puts it. One the host finds on no monitor,
-/// its monitor gone, goes back inside the main window's corner; one on a
-/// second monitor beside the main one stays there.
+/// The plot window opens over the plot it was popped out of, then where it
+/// last stood at its last size, and after that is left where the reader puts
+/// it. One whose monitor is gone opens inside the main window's corner.
 #[test]
 fn the_plot_window_opens_where_it_stood_and_comes_back_from_a_monitor_that_is_gone() {
-    use rspice_app_workbench::workbench::state::workbench_session::PlotWindow;
+    use rspice_app_workbench::workbench::lifecycle::window_session::{Screens, WindowPlacement};
 
     let main = egui::Rect::from_min_size(egui::pos2(100.0, 80.0), egui::vec2(1400.0, 900.0));
-    let mut window = PlotWindow::default();
-    window.open_over(egui::Rect::from_min_size(
+    let first = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1920.0, 1080.0));
+    let second = egui::Rect::from_min_size(egui::pos2(1920.0, 0.0), egui::vec2(2560.0, 1440.0));
+    let opens = |state: &mut WorkbenchSession| {
+        let opens = state
+            .place_plot_window(true)
+            .opens
+            .expect("the window opens");
+        (opens.position, opens.inner_size)
+    };
+    let mut state = WorkbenchSession::default();
+    state.window_session.set_screens(Screens {
+        monitors: vec![first, second],
+        main: Some(main),
+    });
+    state.plot_window.open_over(egui::Rect::from_min_size(
         egui::pos2(400.0, 700.0),
         egui::vec2(1000.0, 260.0),
     ));
-    let opening = window.placement(true, Some(main));
-    assert_eq!(opening.position, Some(egui::pos2(400.0, 700.0)));
-    assert_eq!(opening.inner_size, Some(egui::vec2(1000.0, 260.0)));
-    window.open_over(egui::Rect::from_min_size(
+    let over_the_plot = (Some(egui::pos2(400.0, 700.0)), egui::vec2(1000.0, 260.0));
+    assert_eq!(opens(&mut state), over_the_plot);
+    state.plot_window.open_over(egui::Rect::from_min_size(
         egui::Pos2::ZERO,
         egui::vec2(10.0, 10.0),
     ));
     assert_eq!(
-        window.placement(true, Some(main)).position,
-        Some(egui::pos2(400.0, 700.0)),
+        opens(&mut state),
+        over_the_plot,
         "a window that stood somewhere opens there"
     );
 
-    // On a second monitor right of the main one: kept, and never set again
-    // while it stays open.
-    window.observe(&egui::ViewportInfo {
+    // On the second monitor: kept, and never set again while it stays open.
+    state.plot_window.bounds.record(&egui::ViewportInfo {
         outer_rect: Some(egui::Rect::from_min_size(
             egui::pos2(2300.0, 140.0),
             egui::vec2(900.0, 448.0),
@@ -232,46 +242,24 @@ fn the_plot_window_opens_where_it_stood_and_comes_back_from_a_monitor_that_is_go
             egui::pos2(2300.0, 168.0),
             egui::vec2(900.0, 420.0),
         )),
-        monitor_size: Some(egui::vec2(2560.0, 1440.0)),
         ..Default::default()
     });
-    let open = window.placement(false, Some(main));
-    assert_eq!((open.position, open.inner_size), (None, None));
-    let reopened = window.placement(true, Some(main));
-    assert_eq!(reopened.position, Some(egui::pos2(2300.0, 140.0)));
-    assert_eq!(reopened.inner_size, Some(egui::vec2(900.0, 420.0)));
-
-    // Minimized, it is on no monitor and keeps its place.
-    window.observe(&egui::ViewportInfo {
-        inner_rect: Some(egui::Rect::from_min_size(
-            egui::Pos2::ZERO,
-            egui::vec2(1.0, 1.0),
-        )),
-        minimized: Some(true),
-        monitor_size: None,
-        ..Default::default()
-    });
-    assert_eq!(window.placement(false, Some(main)).position, None);
+    assert_eq!(state.place_plot_window(false), WindowPlacement::default());
     assert_eq!(
-        window.placement(true, Some(main)).position,
-        Some(egui::pos2(2300.0, 140.0))
+        opens(&mut state),
+        (Some(egui::pos2(2300.0, 140.0)), egui::vec2(900.0, 420.0))
     );
 
-    // Its monitor unplugged: the host finds it on none.
-    window.observe(&egui::ViewportInfo {
-        inner_rect: Some(egui::Rect::from_min_size(
-            egui::pos2(2300.0, 168.0),
-            egui::vec2(900.0, 420.0),
-        )),
-        monitor_size: None,
-        ..Default::default()
+    // Its monitor unplugged before the next session.
+    state.window_session.set_screens(Screens {
+        monitors: vec![first],
+        main: Some(main),
     });
     assert_eq!(
-        window.placement(false, Some(main)).position,
-        Some(egui::pos2(132.0, 112.0)),
+        opens(&mut state),
+        (Some(egui::pos2(132.0, 112.0)), egui::vec2(900.0, 420.0)),
         "back inside the main window's corner"
     );
-    assert_eq!(window.placement(false, Some(main)).position, None, "once");
 }
 
 #[test]

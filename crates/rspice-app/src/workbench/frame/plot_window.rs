@@ -40,26 +40,19 @@ impl RSpiceApp {
             return;
         }
         let id = PlotWindow::viewport_id();
-        let (opening, main) = ctx.input(|input| {
-            (
-                !input.raw.viewports.contains_key(&id),
-                input.viewport().outer_rect,
-            )
-        });
-        let placement = self.state.workbench.plot_window.placement(opening, main);
+        let opening = ctx.input(|input| !input.raw.viewports.contains_key(&id));
+        let placement = self.state.workbench.place_plot_window(opening);
         let cell = rspice_app_design::workbench::chrome::title_bar::design::window_title_cell(
             &self.state.model,
         );
-        let mut builder = ViewportBuilder::default()
-            .with_title(format!("Plot \u{b7} {cell}"))
-            .with_min_inner_size(placement.min_inner_size)
-            .with_active(false);
-        if let Some(position) = placement.position {
-            builder = builder.with_position(position);
-        }
-        if let Some(size) = placement.inner_size {
-            builder = builder.with_inner_size(size);
-        }
+        let builder = placement.apply(
+            ctx,
+            id,
+            ViewportBuilder::default()
+                .with_title(format!("Plot \u{b7} {cell}"))
+                .with_min_inner_size(PlotWindow::MIN_SIZE)
+                .with_active(false),
+        );
         // A probe brings a minimized window back and lifts it in front of
         // the main window for one frame, as Virtuoso's Direct Plot raises its
         // waveform window; a run updates it where it stands. Neither gives it
@@ -111,7 +104,7 @@ impl RSpiceApp {
         };
         let workbench = &mut self.state.workbench;
         if workbench.plot_in_window() {
-            workbench.plot_window.observe(&info);
+            workbench.plot_window.bounds.record(&info);
         }
         // Closing the window puts the plot away, as collapsing the dock does:
         // the next run says so in the status bar and offers Show plot, which
