@@ -389,7 +389,7 @@ fn a_drawing_that_the_circuit_does_not_use_is_named() {
     let state_of_file = |state: &AppState| {
         let contents = contents(state);
         let outline = contents.outline(&contents.choices());
-        entry(&outline, "Project file").state.clone()
+        entry(&outline, "Project file, to open in RSpice").state.clone()
     };
     assert_eq!(state_of_file(&reference.state), EntryState::Ready);
     let schematic = &mut reference.state.model.schematic;
@@ -721,7 +721,7 @@ fn a_deck_goes_with_the_files_it_reads() {
             "rectifier.cir",
             "load.inc",
             "diode.lib",
-            "Project file"
+            "Project file, to open in RSpice"
         ]
     );
     let diode = entry(&outline, "diode.lib");

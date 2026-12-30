@@ -273,9 +273,14 @@ impl Form {
                     }
                     _ => continue,
                 };
+                // The list names a schematic of one sheet, and not its sheet.
+                let name = match entry.kind {
+                    EntryKind::Schematic if entry.parts.len() == 1 => &entry.name,
+                    _ => &part.name,
+                };
                 views.push(OpeningView {
                     group: entry.name.clone(),
-                    name: part.name.clone(),
+                    name: name.clone(),
                     opens,
                 });
             }

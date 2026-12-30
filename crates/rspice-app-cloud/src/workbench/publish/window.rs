@@ -681,6 +681,10 @@ fn draw(
     let others = form.models_of_others();
     if others.is_empty() {
         form.confirmed = false;
+        rows.derived(
+            "The project file holds only what is ticked here. It has no folder names from this \
+             computer.",
+        );
     } else {
         let mut confirmed = form.confirmed;
         rows.checks(
@@ -696,10 +700,6 @@ fn draw(
             words::joined(&others)
         ));
     }
-    rows.derived(
-        "The project file holds only what is ticked here. It has no folder names from this \
-         computer.",
-    );
 
     change.any |= opens_with(&mut rows, form);
     let on = form.note_on();

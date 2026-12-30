@@ -335,8 +335,8 @@ impl Contents {
         Entry {
             id: PROJECT.to_owned(),
             kind: EntryKind::Project,
-            name: "Project file".to_owned(),
-            about: "Opens in RSpice".to_owned(),
+            name: "Project file, to open in RSpice".to_owned(),
+            about: String::new(),
             state,
             is_new: false,
             is_older: false,
