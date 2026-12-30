@@ -18,6 +18,8 @@ use crate::ui::tokens::Tokens;
 use crate::workbench::MessageId;
 use crate::workbench::app::dialogs::source_file_form::select_stem;
 use crate::workbench::code::commands::SourceCommand;
+use crate::workbench::docks::navigator::rail;
+use crate::workbench::docks::{apply_splitter_step, divider_step};
 use crate::workbench::documents::netlist_document::NetlistTab;
 use crate::workbench::state::workbench_session::DocumentStanding;
 
@@ -190,7 +192,9 @@ pub(super) fn panel(ui: &mut Ui, parts: &mut NetlistNavigator<'_>) -> NetlistNav
     // the hairline its top edge draws is the split, grabbed after the
     // header so it lies over the header's edge.
     if let Some(at) = split_at {
-        split(ui, parts, top + header, total, at);
+        let least = height;
+        let most = (total - header * 2.0 - height * 2.0).max(least);
+        split(ui, parts, top + header..=at, total, least..=most, height);
     }
     let band = match path {
         // A missing deck's header says where its file was looked for last.
@@ -239,11 +243,21 @@ fn outline_title(parts: &NetlistNavigator<'_>) -> (String, Option<String>, Optio
     )
 }
 
-/// The band over the line `at` between the list and the outline: dragged,
-/// it moves the split, which the panel keeps as the list's share of the
-/// panel's height below the list's header at `top`. The outline header's
-/// top edge draws the line; the band only lights it while held or hovered.
-fn split(ui: &mut Ui, parts: &mut NetlistNavigator<'_>, top: f32, total: f32, at: f32) {
+/// The band over the line between the list, which stands at `list`, and the
+/// outline: dragged, or moved a `step` by the up and down arrows, it moves
+/// the split, which the panel keeps as the list's share of the panel's
+/// height `total`; Home or a double click puts it back where it was at
+/// first. The outline header's top edge draws the line; the band only lights
+/// it while it is held, hovered or has the keyboard.
+fn split(
+    ui: &mut Ui,
+    parts: &mut NetlistNavigator<'_>,
+    list: std::ops::RangeInclusive<f32>,
+    total: f32,
+    range: std::ops::RangeInclusive<f32>,
+    step: f32,
+) {
+    let (top, at) = (*list.start(), *list.end());
     let rect = egui::Rect::from_x_y_ranges(
         ui.max_rect().x_range(),
         at - SPLIT_BAND * 0.5..=at + SPLIT_BAND * 0.5,
@@ -253,21 +267,30 @@ fn split(ui: &mut Ui, parts: &mut NetlistNavigator<'_>, top: f32, total: f32, at
         ui.id().with("workbench.netlist.split"),
         egui::Sense::drag(),
     );
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(
-            egui::WidgetType::Other,
-            true,
-            parts.messages.text(MessageId::NetlistNavigatorSplit),
-        )
-    });
+    let action = divider_step(
+        &response,
+        &parts.messages.text(MessageId::NetlistNavigatorSplit),
+        at - top,
+        range.clone(),
+        step,
+    );
     if response.hovered() || response.dragged() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+    }
+    if response.hovered() || response.dragged() || response.has_focus() {
         let t = Tokens::get(ui.ctx());
         ui.painter().hline(
             rect.x_range(),
             at - 0.5,
             egui::Stroke::new(1.0, t.color.accent),
         );
+    }
+    if let Some(action) = action
+        && total > 0.0
+    {
+        parts.netlist.panel.list_share = apply_splitter_step(at - top, action, step)
+            .map(|height| height.clamp(*range.start(), *range.end()) / total);
+        ui.ctx().request_repaint();
     }
     if response.dragged()
         && let Some(pointer) = response.interact_pointer_pos()
@@ -395,6 +418,7 @@ pub(super) fn rows(parts: &NetlistNavigator<'_>) -> Vec<Row> {
 
 /// The list's rows: one for the generated netlist and one for each deck; a
 /// row pressed, or Enter on one, asks for its netlist to come to the front,
+/// the arrow keys, Home and End move over the rows,
 /// and a deck's row offers Rename, Remove from project and Show in folder
 /// on its menu, Rename on F2 too. With none, the header's actions as
 /// buttons.
@@ -432,6 +456,7 @@ fn list_rows(
         rename = RenameGesture::default();
     }
     let mut pressed = None;
+    rail::open(ui.ctx());
     for row in rows {
         if let RowTarget::Deck(id) = row.target
             && rename.deck == Some(id)
@@ -506,6 +531,7 @@ fn list_rows(
                 t.color.text,
             );
         }
+        rail::row(ui, &response, 0, None);
         if response.clicked() {
             pressed = Some(row.target.clone());
         }
@@ -521,6 +547,7 @@ fn list_rows(
             }
         }
     }
+    let _ = rail::traverse(ui, false);
     ui.ctx().data_mut(|data| {
         if rename.deck.is_some() {
             data.insert_temp(rename_id(), rename);

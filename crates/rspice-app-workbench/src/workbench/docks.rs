@@ -201,10 +201,40 @@ pub fn surface_splitter(
     (response.dragged(), vertical_splitter_action(ctx, &response))
 }
 
+/// The divider `response` under a list `height` tall, which a surface lays
+/// over the rule between the list and what follows it: announced as a
+/// splitter named `label` within `range`, with the step Down, Up, Home or a
+/// double click ask of it. Down moves the divider down, which makes the
+/// list taller.
+pub fn divider_step(
+    response: &Response,
+    label: &str,
+    height: f32,
+    range: std::ops::RangeInclusive<f32>,
+    step: f32,
+) -> Option<SplitterKeyboardAction> {
+    let ctx = &response.ctx;
+    expose_splitter_accessibility(
+        ctx,
+        response,
+        label,
+        height,
+        *range.start(),
+        *range.end(),
+        step,
+    );
+    let action = horizontal_splitter_action(ctx, response, Key::ArrowDown, Key::ArrowUp);
+    if action.is_some() && response.has_focus() {
+        // egui has read the same arrow as a move to the widget beside it.
+        ctx.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
+    }
+    action
+}
+
 fn expose_splitter_accessibility(
     ctx: &Context,
     response: &Response,
-    label: &'static str,
+    label: &str,
     value: f32,
     minimum: f32,
     maximum: f32,

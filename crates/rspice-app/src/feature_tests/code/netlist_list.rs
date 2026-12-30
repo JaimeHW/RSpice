@@ -780,3 +780,115 @@ fn the_included_by_list_is_read_only_and_the_deck_navigator_selects_the_run_cont
         netlist_document::NetlistTab::Include { deck: Some(deck), .. } if *deck == second
     ));
 }
+
+/// The name of the control that holds the keyboard.
+fn focused(replay: &mut Replay) -> String {
+    let tree = replay
+        .frame(Vec::new())
+        .platform_output
+        .accesskit_update
+        .expect("a frame with AccessKit on publishes its tree");
+    tree.nodes
+        .iter()
+        .find(|(id, _)| *id == tree.focus)
+        .and_then(|(_, node)| node.label())
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// The outline and the list answer the keys the Design rails do, over the
+/// rows out of view too: Down from the filter field goes into the rows, Up,
+/// Down, Home and End move, Right and Left open and close a row and step to
+/// the row it holds or is held by, and Enter goes to the row's line. The
+/// divider moves by the arrows as it does by the pointer.
+#[test]
+fn the_keys_move_over_the_outline_and_the_list() {
+    use egui::{Key, Modifiers};
+    let folder = Folder::new();
+    let resistors = (1..=300)
+        .map(|at| format!("R{at} in 0 1k\n"))
+        .collect::<String>();
+    let deck = format!(
+        "* keys\n.subckt buf a b\nRb a b 1k\n.ends\nV1 in 0 1\nX1 in 0 buf\n{resistors}.op\n.end\n"
+    );
+    let a = folder.write("a.cir", &deck);
+    let b = folder.write("b.cir", DECK);
+    let mut app = app_with_deck(&b);
+    assert!(app.state.open_deck_at(&a, false));
+    app.state.workbench.activate(Workspace::Netlist);
+    let mut replay = Replay::of(app);
+    for _ in 0..4 {
+        replay.frames(Vec::new());
+    }
+    let press = |replay: &mut Replay, keys: &[Key]| {
+        for key in keys {
+            replay.key(*key, Modifiers::NONE);
+        }
+        focused(replay)
+    };
+    replay
+        .app
+        .state
+        .workbench
+        .outbox
+        .push(rspice_app_workbench::workbench::framework::requests::FocusNavigatorSearch);
+    replay.frames(Vec::new());
+    let first = press(&mut replay, &[Key::ArrowDown]);
+    let mut walked = vec![first.clone()];
+    while walked.last().is_some_and(|row| row != "X1") {
+        assert!(walked.len() < 12, "{walked:?}");
+        walked.push(press(&mut replay, &[Key::ArrowDown]));
+    }
+    assert!(walked.iter().any(|row| row == "Instances"), "{walked:?}");
+
+    // X1 opens to what its subcircuit writes, and closes.
+    assert_eq!(press(&mut replay, &[Key::ArrowRight]), "X1");
+    assert_eq!(press(&mut replay, &[Key::ArrowRight]), "Rb");
+    assert_eq!(press(&mut replay, &[Key::ArrowLeft]), "X1");
+    assert_eq!(press(&mut replay, &[Key::ArrowLeft]), "X1");
+    assert_eq!(press(&mut replay, &[Key::ArrowDown]), "R1");
+
+    // To the end, past three hundred rows, and back to the group's heading.
+    let last = press(&mut replay, &[Key::End]);
+    assert_ne!(last, "R1");
+    assert_eq!(press(&mut replay, &[Key::Home]), first);
+    for _ in 0..walked.len() {
+        replay.key(Key::ArrowDown, Modifiers::NONE);
+    }
+    assert_eq!(focused(&mut replay), "R1");
+    for _ in 0..40 {
+        replay.key(Key::ArrowDown, Modifiers::NONE);
+    }
+    assert_eq!(focused(&mut replay), "R41");
+    assert_eq!(press(&mut replay, &[Key::ArrowLeft]), "Instances");
+
+    // Enter goes to the row's line.
+    press(&mut replay, &[Key::ArrowDown, Key::ArrowDown, Key::Enter]);
+    assert_eq!(replay.app.state.code.netlist.cursor_line, 5);
+
+    // The divider: Down gives the list a row more, Home its first height.
+    let split = "Split between the list and the outline";
+    let at = only(&replay.frames(Vec::new()), split, Role::Splitter).center;
+    replay.press_at(at);
+    replay.app.state.code.netlist.panel.list_share = None;
+    let before = only(&replay.frames(Vec::new()), split, Role::Splitter)
+        .center
+        .y;
+    for _ in 0..200 {
+        if focused(&mut replay) == split {
+            break;
+        }
+        replay.key(Key::Tab, Modifiers::NONE);
+    }
+    assert_eq!(focused(&mut replay), split);
+    press(&mut replay, &[Key::ArrowDown]);
+    let moved = only(&replay.frames(Vec::new()), split, Role::Splitter)
+        .center
+        .y;
+    assert!(moved > before + 10.0, "{before} {moved}");
+    press(&mut replay, &[Key::Home]);
+    let home = only(&replay.frames(Vec::new()), split, Role::Splitter)
+        .center
+        .y;
+    assert!((home - before).abs() < 0.5, "{before} {home}");
+}

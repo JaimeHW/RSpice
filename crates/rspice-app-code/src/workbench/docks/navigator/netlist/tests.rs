@@ -7,6 +7,7 @@
 
 use super::*;
 use crate::workbench::code::tests::harness;
+use crate::workbench::docks::navigator::rail::visible_row_span;
 
 #[test]
 fn a_run_snapshot_and_a_comparison_report_no_include_status() {

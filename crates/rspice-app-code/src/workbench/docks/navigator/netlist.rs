@@ -24,6 +24,7 @@ use crate::state::{OutlineSection, OutlineSectionKind};
 use crate::ui::panels::{WorkbenchIcon, section_header};
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
+use crate::workbench::docks::navigator::rail::{LongRail, RowKeys};
 use crate::workbench::documents::netlist_document::language::{
     NetlistProjectIndex, ProjectSearchFile, ProjectSourceLocation,
 };
@@ -210,11 +211,13 @@ fn outline(ui: &mut Ui, parts: &mut NetlistNavigator<'_>) -> NetlistNavigatorAsk
             parts.netlist,
         );
 
+    let rail_id = egui::Id::new("workbench.netlist.navigator.rows");
     ScrollArea::vertical()
         .id_salt("workbench.netlist.navigator")
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
+            let mut rail = LongRail::open(ui, rail_id);
 
             // A search lists what it finds, file by file, the deck's first.
             if let Some(search) = &search {
@@ -224,45 +227,61 @@ fn outline(ui: &mut Ui, parts: &mut NetlistNavigator<'_>) -> NetlistNavigatorAsk
                     Some(files) => {
                         for file in files {
                             section_header(ui, &file.name, Some(&file.hits.len().to_string()));
-                            uniform_rows(ui, height, file.hits.len(), |ui, position| {
-                                let Some(hit) = file.hits.get(position) else {
-                                    return;
-                                };
-                                let here = hit.location.root == front_root
-                                    && hit.location.dependency_identity == front_include
-                                    && hit.location.line == active_line;
-                                // Under its file's heading where a
-                                // declaration sits under its group.
-                                if netlist_outline_row(
-                                    ui,
-                                    OutlineRowVisual {
-                                        label: &hit.label,
-                                        meta: (!hit.meta.is_empty()).then_some(hit.meta.as_str()),
-                                        meta_tone: None,
-                                        icon: None,
-                                        shape: NetlistOutlineRowShape::Found,
-                                        selected: here,
-                                        enabled: true,
-                                        height,
-                                        hover: None,
-                                        path: false,
-                                    },
-                                )
-                                .clicked()
-                                {
-                                    goto_project_location = Some(hit.location.clone());
-                                }
-                            });
+                            rail.rows(
+                                ui,
+                                height,
+                                file.hits.len(),
+                                |_| 0,
+                                |ui, position, _| {
+                                    let hit = &file.hits[position];
+                                    let here = hit.location.root == front_root
+                                        && hit.location.dependency_identity == front_include
+                                        && hit.location.line == active_line;
+                                    // Under its file's heading where a
+                                    // declaration sits under its group.
+                                    let response = netlist_outline_row(
+                                        ui,
+                                        OutlineRowVisual {
+                                            label: &hit.label,
+                                            meta: (!hit.meta.is_empty())
+                                                .then_some(hit.meta.as_str()),
+                                            meta_tone: None,
+                                            icon: None,
+                                            shape: NetlistOutlineRowShape::Found,
+                                            selected: here,
+                                            enabled: true,
+                                            height,
+                                            hover: None,
+                                            path: false,
+                                        },
+                                    );
+                                    if response.clicked() {
+                                        goto_project_location = Some(hit.location.clone());
+                                    }
+                                    response
+                                },
+                            );
                         }
                     }
                 }
+                rail.close(ui);
                 return;
             }
 
             for group in &projection.groups {
-                if outline_group_row(ui, group, &index, active_line, height) {
-                    toggled = Some(group.section);
-                }
+                rail.rows(
+                    ui,
+                    height,
+                    1,
+                    |_| 0,
+                    |ui, _, keys| {
+                        let response = outline_group_row(ui, group, &index, active_line, height);
+                        if response.clicked() || keys.fold(group.expanded) {
+                            toggled = Some(group.section);
+                        }
+                        response
+                    },
+                );
                 if !group.expanded {
                     continue;
                 }
@@ -271,25 +290,30 @@ fn outline(ui: &mut Ui, parts: &mut NetlistNavigator<'_>) -> NetlistNavigatorAsk
                     if instances { &opened.instances } else { &[] };
                 let count =
                     group.row_count() + beneath.iter().map(|(_, rows)| rows.len()).sum::<usize>();
-                uniform_rows(ui, height, count, |ui, position| {
+                let level = move |position| match placed(beneath, position) {
+                    Placed::Beneath(row) => row.depth + 1,
+                    Placed::Own(_) => 1,
+                };
+                rail.rows(ui, height, count, level, |ui, position, keys| {
                     let child = match placed(beneath, position) {
                         Placed::Beneath(row) => {
-                            if let Some(pressed) = nested_row(
+                            let (response, pressed) = nested_row(
                                 ui,
                                 row,
                                 front_root,
                                 front_include.as_deref(),
                                 active_line,
                                 height,
-                            ) {
-                                match pressed {
-                                    NestedPress::Caret => toggle_open = Some(row.path.clone()),
-                                    NestedPress::Row => {
-                                        goto_project_location = Some(row.location.clone());
-                                    }
+                                keys,
+                            );
+                            match pressed {
+                                Some(NestedPress::Caret) => toggle_open = Some(row.path.clone()),
+                                Some(NestedPress::Row) => {
+                                    goto_project_location = Some(row.location.clone());
                                 }
+                                None => {}
                             }
-                            return;
+                            return response;
                         }
                         // Declarations are named as they are drawn. A flat
                         // deck declares tens of thousands of devices and a
@@ -297,7 +321,10 @@ fn outline(ui: &mut Ui, parts: &mut NetlistNavigator<'_>) -> NetlistNavigatorAsk
                         Placed::Own(position) => group.child(position, &index),
                     };
                     let Some(child) = child else {
-                        return;
+                        return ui.allocate_response(
+                            egui::vec2(ui.available_width(), height),
+                            egui::Sense::hover(),
+                        );
                     };
                     // An `X` row opens into its subcircuit's instances.
                     let opening = (instances
@@ -334,11 +361,14 @@ fn outline(ui: &mut Ui, parts: &mut NetlistNavigator<'_>) -> NetlistNavigatorAsk
                             node.set_expanded(open);
                         });
                     }
-                    if opening.is_some() && pressed_caret(&response, shape) {
+                    if opening
+                        .is_some_and(|open| keys.fold(open) || pressed_caret(&response, shape))
+                    {
                         toggle_open = Some(child.label.to_ascii_lowercase());
                     } else if response.clicked() {
                         goto = Some(child.line);
                     }
+                    response
                 });
             }
 
@@ -352,53 +382,62 @@ fn outline(ui: &mut Ui, parts: &mut NetlistNavigator<'_>) -> NetlistNavigatorAsk
                     .outline_collapsed
                     .contains(&OutlineSectionKind::Dependencies);
                 let count = projection.include_rows.len().to_string();
-                let response = netlist_outline_row(
+                rail.rows(
                     ui,
-                    OutlineRowVisual {
-                        label: &messages.text(MessageId::NetlistNavigatorIncludes),
-                        meta: Some(dependency_status.as_deref().unwrap_or(&count)),
-                        meta_tone: dependency_status
-                            .as_ref()
-                            .map(|_| Tokens::get(ui.ctx()).color.warn),
-                        icon: Some(netlist_outline_icon(NetlistNavigatorRowKind::Include)),
-                        shape: NetlistOutlineRowShape::Group { expanded },
-                        selected: !expanded
-                            && projection
-                                .include_rows
-                                .iter()
-                                .any(|row| row.contains_line(active_line)),
-                        enabled: true,
-                        height,
-                        hover: None,
-                        path: false,
+                    height,
+                    1,
+                    |_| 0,
+                    |ui, _, keys| {
+                        let response = netlist_outline_row(
+                            ui,
+                            OutlineRowVisual {
+                                label: &messages.text(MessageId::NetlistNavigatorIncludes),
+                                meta: Some(dependency_status.as_deref().unwrap_or(&count)),
+                                meta_tone: dependency_status
+                                    .as_ref()
+                                    .map(|_| Tokens::get(ui.ctx()).color.warn),
+                                icon: Some(netlist_outline_icon(NetlistNavigatorRowKind::Include)),
+                                shape: NetlistOutlineRowShape::Group { expanded },
+                                selected: !expanded
+                                    && projection
+                                        .include_rows
+                                        .iter()
+                                        .any(|row| row.contains_line(active_line)),
+                                enabled: true,
+                                height,
+                                hover: None,
+                                path: false,
+                            },
+                        );
+                        ui.ctx().accesskit_node_builder(response.id, |node| {
+                            node.set_expanded(expanded);
+                        });
+                        if response.clicked() || keys.fold(expanded) {
+                            toggled = Some(OutlineSectionKind::Dependencies);
+                        }
+                        // The folders the includes are searched in are set from
+                        // their heading's menu, as from the File menu, on a deck.
+                        if crate::workbench::app::dialogs::source_document::generated_deck_refusal(
+                            parts.model,
+                            parts.netlist,
+                        )
+                        .is_none()
+                        {
+                            let (popup, _) =
+                                crate::workbench::docks::navigator::row_context_menu(&response);
+                            popup.show(|ui| {
+                                if ui
+                                    .button(messages.text(MessageId::NetlistIncludeFoldersAction))
+                                    .clicked()
+                                {
+                                    include_folders = true;
+                                    ui.close();
+                                }
+                            });
+                        }
+                        response
                     },
                 );
-                ui.ctx().accesskit_node_builder(response.id, |node| {
-                    node.set_expanded(expanded);
-                });
-                if response.clicked() {
-                    toggled = Some(OutlineSectionKind::Dependencies);
-                }
-                // The folders the includes are searched in are set from
-                // their heading's menu, as from the File menu, on a deck.
-                if crate::workbench::app::dialogs::source_document::generated_deck_refusal(
-                    parts.model,
-                    parts.netlist,
-                )
-                .is_none()
-                {
-                    let (popup, _) =
-                        crate::workbench::docks::navigator::row_context_menu(&response);
-                    popup.show(|ui| {
-                        if ui
-                            .button(messages.text(MessageId::NetlistIncludeFoldersAction))
-                            .clicked()
-                        {
-                            include_folders = true;
-                            ui.close();
-                        }
-                    });
-                }
                 for (position, row) in projection
                     .include_rows
                     .iter()
@@ -424,24 +463,33 @@ fn outline(ui: &mut Ui, parts: &mut NetlistNavigator<'_>) -> NetlistNavigatorAsk
                         );
                         let hover =
                             format!("{action}: {}\n{}", reference.display_path(), row.label);
-                        let response = netlist_outline_row(
+                        rail.rows(
                             ui,
-                            OutlineRowVisual {
-                                label: &label,
-                                meta: Some(&action),
-                                meta_tone: Some(Tokens::get(ui.ctx()).color.accent),
-                                icon: None,
-                                shape: NetlistOutlineRowShape::Child,
-                                selected: row.contains_line(active_line),
-                                enabled: true,
-                                height,
-                                hover: Some(&hover),
-                                path: false,
+                            height,
+                            1,
+                            |_| 1,
+                            |ui, _, _| {
+                                let response = netlist_outline_row(
+                                    ui,
+                                    OutlineRowVisual {
+                                        label: &label,
+                                        meta: Some(&action),
+                                        meta_tone: Some(Tokens::get(ui.ctx()).color.accent),
+                                        icon: None,
+                                        shape: NetlistOutlineRowShape::Child,
+                                        selected: row.contains_line(active_line),
+                                        enabled: true,
+                                        height,
+                                        hover: Some(&hover),
+                                        path: false,
+                                    },
+                                );
+                                if response.clicked() {
+                                    open_in_design = Some(reference.clone());
+                                }
+                                response
                             },
                         );
-                        if response.clicked() {
-                            open_in_design = Some(reference);
-                        }
                         continue;
                     }
                     // A sectioned library's row ends in its section's select,
@@ -461,52 +509,64 @@ fn outline(ui: &mut Ui, parts: &mut NetlistNavigator<'_>) -> NetlistNavigatorAsk
                             open: Some(open),
                         }
                     });
-                    let response = netlist_outline_row_beside(
-                        ui,
-                        OutlineRowVisual {
-                            label: &row.label,
-                            meta: row
-                                .meta
-                                .as_deref()
-                                .filter(|_| selector.is_none() || row.shadowed),
-                            meta_tone: row.shadowed.then(|| Tokens::get(ui.ctx()).color.warn),
-                            icon: None,
-                            shape,
-                            selected: row.contains_line(active_line),
-                            enabled: row.target_line.is_some() && row.refusal.is_none(),
-                            height,
-                            hover: row.tooltip.as_deref(),
-                            path: true,
-                        },
-                        selector.map_or(0.0, |width| width + NETLIST_OUTLINE_ICON_GAP),
-                    );
-                    if let (Some(choice), Some(width)) = (row.sections.as_ref(), selector) {
-                        section_selector(
+                    let enabled = row.target_line.is_some() && row.refusal.is_none();
+                    let mut show = |ui: &mut Ui, keys: &mut RowKeys| {
+                        let response = netlist_outline_row_beside(
                             ui,
-                            &response,
-                            width,
-                            row,
-                            source_editable,
-                            messages,
-                            &mut use_section,
+                            OutlineRowVisual {
+                                label: &row.label,
+                                meta: row
+                                    .meta
+                                    .as_deref()
+                                    .filter(|_| selector.is_none() || row.shadowed),
+                                meta_tone: row.shadowed.then(|| Tokens::get(ui.ctx()).color.warn),
+                                icon: None,
+                                shape,
+                                selected: row.contains_line(active_line),
+                                enabled,
+                                height,
+                                hover: row.tooltip.as_deref(),
+                                path: true,
+                            },
+                            selector.map_or(0.0, |width| width + NETLIST_OUTLINE_ICON_GAP),
                         );
-                        section_choice_menu(
-                            &response,
-                            choice,
-                            source_editable,
-                            messages,
-                            &mut use_section,
-                        );
-                    }
-                    if let Some(open) = opening {
-                        ui.ctx().accesskit_node_builder(response.id, |node| {
-                            node.set_expanded(open);
-                        });
-                    }
-                    if opening.is_some() && pressed_caret(&response, shape) {
-                        toggle_include = row.target_line;
-                    } else if response.clicked() {
-                        open_include = Some(row.label.clone());
+                        if let (Some(choice), Some(width)) = (row.sections.as_ref(), selector) {
+                            section_selector(
+                                ui,
+                                &response,
+                                width,
+                                row,
+                                source_editable,
+                                messages,
+                                &mut use_section,
+                            );
+                            section_choice_menu(
+                                &response,
+                                choice,
+                                source_editable,
+                                messages,
+                                &mut use_section,
+                            );
+                        }
+                        if let Some(open) = opening {
+                            ui.ctx().accesskit_node_builder(response.id, |node| {
+                                node.set_expanded(open);
+                            });
+                        }
+                        if opening
+                            .is_some_and(|open| keys.fold(open) || pressed_caret(&response, shape))
+                        {
+                            toggle_include = row.target_line;
+                        } else if response.clicked() {
+                            open_include = Some(row.label.clone());
+                        }
+                        response
+                    };
+                    // A row that opens nothing takes no keyboard.
+                    if enabled {
+                        rail.rows(ui, height, 1, |_| 1, |ui, _, keys| show(ui, keys));
+                    } else {
+                        let _ = show(ui, &mut RowKeys::default());
                     }
                     let beneath = opened
                         .includes
@@ -515,23 +575,26 @@ fn outline(ui: &mut Ui, parts: &mut NetlistNavigator<'_>) -> NetlistNavigatorAsk
                         .map_or(&[][..], |(_, rows)| rows.as_slice());
                     // A library defines thousands of names and a frame shows
                     // forty of them.
-                    uniform_rows(ui, height, beneath.len(), |ui, at| {
-                        let Some(nested) = beneath.get(at) else {
-                            return;
-                        };
-                        if let Some(NestedPress::Row) = nested_row(
+                    let level = move |at: usize| beneath[at].depth + 1;
+                    rail.rows(ui, height, beneath.len(), level, |ui, at, keys| {
+                        let nested = &beneath[at];
+                        let (response, pressed) = nested_row(
                             ui,
                             nested,
                             front_root,
                             front_include.as_deref(),
                             active_line,
                             height,
-                        ) {
+                            keys,
+                        );
+                        if let Some(NestedPress::Row) = pressed {
                             goto_project_location = Some(nested.location.clone());
                         }
+                        response
                     });
                 }
             }
+            rail.close(ui);
         })
         .noted(ui.ctx());
 
@@ -999,7 +1062,7 @@ enum NestedPress {
 }
 
 /// A row beneath an opened row, highlighted when it is the card under the
-/// caret of the file in front: what a press on it asked.
+/// caret of the file in front: with what a press on it asked.
 fn nested_row(
     ui: &mut Ui,
     row: &NestedRow,
@@ -1007,7 +1070,8 @@ fn nested_row(
     front_include: Option<&str>,
     active_line: usize,
     height: f32,
-) -> Option<NestedPress> {
+    keys: &mut RowKeys,
+) -> (Response, Option<NestedPress>) {
     let shape = NetlistOutlineRowShape::Nested {
         depth: row.depth,
         open: row.open,
@@ -1033,11 +1097,12 @@ fn nested_row(
         ui.ctx().accesskit_node_builder(response.id, |node| {
             node.set_expanded(open);
         });
-        if pressed_caret(&response, shape) {
-            return Some(NestedPress::Caret);
+        if keys.fold(open) || pressed_caret(&response, shape) {
+            return (response, Some(NestedPress::Caret));
         }
     }
-    response.clicked().then_some(NestedPress::Row)
+    let pressed = response.clicked().then_some(NestedPress::Row);
+    (response, pressed)
 }
 
 /// What the outline's search finds of `query` in `index`, worked out once
@@ -1091,7 +1156,7 @@ fn outline_group_row(
     index: &crate::state::NetlistSourceIndex,
     active_line: usize,
     height: f32,
-) -> bool {
+) -> Response {
     let response = netlist_outline_row(
         ui,
         OutlineRowVisual {
@@ -1116,7 +1181,7 @@ fn outline_group_row(
     ui.ctx().accesskit_node_builder(response.id, |node| {
         node.set_expanded(expanded);
     });
-    response.clicked()
+    response
 }
 
 /// Open the file an include line of the deck's file in front names, as the
@@ -1790,30 +1855,38 @@ pub(super) fn netlist_diff(ui: &mut Ui, parts: &mut NetlistNavigator<'_>) {
                 );
                 return;
             }
-            uniform_rows(ui, height, matching.len(), |ui, index| {
-                let hunk = &matching[index];
-                if netlist_outline_row(
-                    ui,
-                    OutlineRowVisual {
-                        label: &hunk.label,
-                        meta: Some(&hunk.meta),
-                        meta_tone: None,
-                        // Every row in a comparison is a comparison; an icon
-                        // repeating the section header decorates and no more.
-                        icon: None,
-                        shape: NetlistOutlineRowShape::Index,
-                        selected: hunk.contains_line(active_line),
-                        enabled: true,
-                        height,
-                        hover: None,
-                        path: false,
-                    },
-                )
-                .clicked()
-                {
-                    goto = Some(hunk.line);
-                }
-            });
+            let mut rail = LongRail::open(ui, egui::Id::new("workbench.netlist.diff.rows"));
+            rail.rows(
+                ui,
+                height,
+                matching.len(),
+                |_| 0,
+                |ui, index, _| {
+                    let hunk = &matching[index];
+                    let response = netlist_outline_row(
+                        ui,
+                        OutlineRowVisual {
+                            label: &hunk.label,
+                            meta: Some(&hunk.meta),
+                            meta_tone: None,
+                            // Every row in a comparison is a comparison; an icon
+                            // repeating the section header decorates and no more.
+                            icon: None,
+                            shape: NetlistOutlineRowShape::Index,
+                            selected: hunk.contains_line(active_line),
+                            enabled: true,
+                            height,
+                            hover: None,
+                            path: false,
+                        },
+                    );
+                    if response.clicked() {
+                        goto = Some(hunk.line);
+                    }
+                    response
+                },
+            );
+            rail.close(ui);
         })
         .noted(ui.ctx());
 
@@ -2404,39 +2477,6 @@ pub(super) fn include_entry_label(label: &str) -> String {
         .map_or(label, |(_, locator)| locator)
         .trim_matches(['\'', '"'])
         .to_owned()
-}
-
-/// Which of `count` uniform rows a viewport can show, given the offset of the
-/// first row from its top. `ScrollArea::show_rows` does this for a scroll area
-/// it owns; the outline's declarations share one with the rest of the tree, so
-/// the span is computed here and the remainder becomes space.
-pub(super) fn visible_row_span(
-    first_row_offset: f32,
-    viewport_height: f32,
-    row_height: f32,
-    count: usize,
-) -> std::ops::Range<usize> {
-    if count == 0 || row_height <= 0.0 {
-        return 0..0;
-    }
-    let first = ((-first_row_offset / row_height).floor()).max(0.0) as usize;
-    let first = first.min(count);
-    let end = (((viewport_height - first_row_offset) / row_height).ceil()).max(0.0) as usize;
-    first..end.clamp(first, count)
-}
-
-fn uniform_rows(ui: &mut Ui, height: f32, count: usize, mut row: impl FnMut(&mut Ui, usize)) {
-    let clip = ui.clip_rect();
-    let span = visible_row_span(ui.cursor().top() - clip.top(), clip.height(), height, count);
-    if span.start > 0 {
-        ui.add_space(span.start as f32 * height);
-    }
-    for index in span.clone() {
-        row(ui, index);
-    }
-    if span.end < count {
-        ui.add_space((count - span.end) as f32 * height);
-    }
 }
 
 /// How an outline row is placed: what occupies its left edge and where its

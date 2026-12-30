@@ -155,6 +155,17 @@ fn publish(
     });
 }
 
+/// What the shell's filter field above the rows leaves for the rail below it:
+/// whether Down was pressed in the field on this frame.
+#[derive(Clone, Copy, Default)]
+struct EnterRows(bool);
+
+/// Tell the rail drawn next whether Down was `pressed` in the filter field
+/// above it, which puts the keyboard on its first row.
+pub fn enter_from_filter(ctx: &egui::Context, pressed: bool) {
+    ctx.data_mut(|data| data.insert_temp(index_id(), EnterRows(pressed)));
+}
+
 /// What one press asks of the rail.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RailStep {
@@ -210,54 +221,13 @@ pub fn traverse(ui: &mut Ui, enter_rows: bool) -> Option<NavigatorTreeNode> {
     let focused = ui.memory(|memory| memory.focused())?;
     let current = rows.iter().position(|row| row.holds(focused))?;
 
-    let step = ui.input_mut(|input| {
-        if input.consume_key(Modifiers::NONE, Key::ArrowDown) {
-            Some(RailStep::Next)
-        } else if input.consume_key(Modifiers::NONE, Key::ArrowUp) {
-            Some(RailStep::Previous)
-        } else if input.consume_key(Modifiers::NONE, Key::Home) {
-            Some(RailStep::First)
-        } else if input.consume_key(Modifiers::NONE, Key::End) {
-            Some(RailStep::Last)
-        } else if input.consume_key(Modifiers::NONE, Key::ArrowRight) {
-            Some(RailStep::Into)
-        } else if input.consume_key(Modifiers::NONE, Key::ArrowLeft) {
-            Some(RailStep::Out)
-        } else {
-            None
-        }
-    })?;
-
-    let destination = match step {
-        RailStep::Next => Some((current + 1).min(last)),
-        RailStep::Previous => Some(current.saturating_sub(1)),
-        RailStep::First => Some(0),
-        RailStep::Last => Some(last),
-        // The caret's own semantics, reached from the keyboard: a folded row
-        // unfolds, an unfolded one is already showing its children and the
-        // press steps onto the first of them, and a leaf answers nothing.
-        //
-        // An unfolded row can still have nothing under it — a rail whose whole
-        // contents were filtered away is open and empty — and stepping to the
-        // row after it there would be a Down wearing the other key's name.
-        RailStep::Into => match &rows[current].disclosure {
-            Some(disclosure) if !disclosure.unfolded => {
-                return finish(ui, fold(ui, disclosure));
-            }
-            Some(_) => child_of(&rows, current),
-            None => None,
-        },
-        // And its mirror: an unfolded row folds, and anything else climbs to
-        // the row that holds it.
-        RailStep::Out => match &rows[current].disclosure {
-            Some(disclosure) if disclosure.unfolded => {
-                return finish(ui, fold(ui, disclosure));
-            }
-            _ => parent_of(&rows, current),
-        },
-    };
-
-    match destination {
+    let step = take_step(ui)?;
+    let disclosure = rows[current].disclosure.as_ref();
+    let unfolded = disclosure.map(|disclosure| disclosure.unfolded);
+    if let Some(disclosure) = disclosure.filter(|_| step.folds(unfolded)) {
+        return finish(ui, fold(ui, disclosure));
+    }
+    match step.destination(current, last, unfolded, |row| rows[row].level) {
         Some(index) => focus(ui, &rows[index]),
         // A leaf asked to unfold: the press is still the rail's, so egui does
         // not get to move the focus off the row with it.
@@ -306,17 +276,283 @@ fn finish(ui: &Ui, folded: Option<NavigatorTreeNode>) -> Option<NavigatorTreeNod
     folded
 }
 
-/// The row that holds `current`: the nearest row above it that sits shallower.
-fn parent_of(rows: &[RailRow], current: usize) -> Option<usize> {
-    let level = rows[current].level;
-    rows[..current].iter().rposition(|row| row.level < level)
+/// Take the press this frame holds, when it is one of the rail's.
+fn take_step(ui: &Ui) -> Option<RailStep> {
+    ui.input_mut(|input| {
+        [
+            (Key::ArrowDown, RailStep::Next),
+            (Key::ArrowUp, RailStep::Previous),
+            (Key::Home, RailStep::First),
+            (Key::End, RailStep::Last),
+            (Key::ArrowRight, RailStep::Into),
+            (Key::ArrowLeft, RailStep::Out),
+        ]
+        .into_iter()
+        .find_map(|(key, step)| input.consume_key(Modifiers::NONE, key).then_some(step))
+    })
 }
 
-/// The first row `current` holds, which is the row after it exactly when that
-/// row sits deeper.
-fn child_of(rows: &[RailRow], current: usize) -> Option<usize> {
-    let child = current + 1;
-    rows.get(child)
-        .is_some_and(|row| row.level > rows[current].level)
-        .then_some(child)
+impl RailStep {
+    /// Whether the press folds or unfolds a row that is `unfolded`, `None`
+    /// for one that discloses nothing: the caret's own semantics, reached
+    /// from the keyboard.
+    fn folds(self, unfolded: Option<bool>) -> bool {
+        matches!(
+            (self, unfolded),
+            (Self::Into, Some(false)) | (Self::Out, Some(true))
+        )
+    }
+
+    /// The row the press moves to from row `current` of `0..=last`, whose
+    /// levels `level` gives, once [`Self::folds`] is answered.
+    fn destination(
+        self,
+        current: usize,
+        last: usize,
+        unfolded: Option<bool>,
+        level: impl Fn(usize) -> usize,
+    ) -> Option<usize> {
+        match self {
+            Self::Next => Some((current + 1).min(last)),
+            Self::Previous => Some(current.saturating_sub(1)),
+            Self::First => Some(0),
+            Self::Last => Some(last),
+            // An unfolded row is already showing its children, and the press
+            // steps onto the first of them: the row after it exactly when
+            // that row sits deeper. An unfolded row can still have nothing
+            // under it — a rail whose whole contents were filtered away is
+            // open and empty — and stepping to the row after it there would
+            // be a Down wearing the other key's name.
+            Self::Into => {
+                (unfolded.is_some() && current < last && level(current + 1) > level(current))
+                    .then_some(current + 1)
+            }
+            // To the row that holds it: the nearest above that sits
+            // shallower.
+            Self::Out => {
+                let own = level(current);
+                (0..current).rev().find(|row| level(*row) < own)
+            }
+        }
+    }
+}
+
+/// A rail most of whose rows are out of view and not laid down: a deck's
+/// outline of a hundred thousand devices lays down the forty a frame shows.
+///
+/// Its rows are numbered from its top, drawn or not, and the keys move over
+/// the numbers as [`traverse`] moves over drawn rows. The row that holds the
+/// keyboard is laid down wherever it is, since egui takes the keyboard from
+/// a widget a frame leaves out.
+pub struct LongRail<'a> {
+    id: Id,
+    held: Option<Held>,
+    keys: RowKeys,
+    runs: Vec<Run<'a>>,
+    /// How many rows are numbered so far.
+    rows: usize,
+}
+
+/// The row that holds the keyboard, and the widget it is: none on the frame
+/// it is moved to, before it is drawn.
+#[derive(Clone, Copy)]
+struct Held {
+    row: usize,
+    widget: Option<Id>,
+}
+
+/// Rows of one height, one under the other.
+struct Run<'a> {
+    first: usize,
+    count: usize,
+    top: f32,
+    height: f32,
+    level: Box<dyn Fn(usize) -> usize + 'a>,
+}
+
+/// The press waiting for the row that holds the keyboard. A row that opens
+/// asks it whether the press opens or closes the row.
+#[derive(Default)]
+pub struct RowKeys {
+    step: Option<RailStep>,
+    unfolded: Option<bool>,
+    folded: bool,
+}
+
+impl RowKeys {
+    /// Say that the row opens and whether it is `unfolded` now; returns
+    /// whether the reader's press opens or closes it.
+    pub fn fold(&mut self, unfolded: bool) -> bool {
+        self.unfolded = Some(unfolded);
+        self.folded = self.step.is_some_and(|step| step.folds(self.unfolded));
+        self.folded
+    }
+}
+
+/// Which of `count` uniform rows a viewport can show, given the offset of the
+/// first row from its top. `ScrollArea::show_rows` does this for a scroll area
+/// it owns; the rows of a long rail share one with the rows above and below
+/// them, so the span is computed here and the remainder becomes space.
+#[must_use]
+pub fn visible_row_span(
+    first_row_offset: f32,
+    viewport_height: f32,
+    row_height: f32,
+    count: usize,
+) -> std::ops::Range<usize> {
+    if count == 0 || row_height <= 0.0 {
+        return 0..0;
+    }
+    let first = ((-first_row_offset / row_height).floor()).max(0.0) as usize;
+    let first = first.min(count);
+    let end = (((viewport_height - first_row_offset) / row_height).ceil()).max(0.0) as usize;
+    first..end.clamp(first, count)
+}
+
+impl<'a> LongRail<'a> {
+    /// Begin the rail `id`, above its first row and inside its own
+    /// `ScrollArea`, and take this frame's press when one of its rows holds
+    /// the keyboard.
+    #[must_use]
+    pub fn open(ui: &Ui, id: Id) -> Self {
+        let entered = ui
+            .data_mut(|data| data.remove_temp::<EnterRows>(index_id()))
+            .is_some_and(|entered| entered.0);
+        let held = if entered {
+            Some(Held {
+                row: 0,
+                widget: None,
+            })
+        } else {
+            ui.data(|data| data.get_temp::<Held>(id)).filter(|held| {
+                held.widget
+                    .is_none_or(|widget| ui.memory(|memory| memory.has_focus(widget)))
+            })
+        };
+        // While a menu raised from a row is open, the arrows are the menu's.
+        let step = (held.is_some() && !entered && !egui::Popup::is_any_open(ui.ctx()))
+            .then(|| take_step(ui))
+            .flatten();
+        Self {
+            id,
+            held,
+            keys: RowKeys {
+                step,
+                ..RowKeys::default()
+            },
+            runs: Vec::new(),
+            rows: 0,
+        }
+    }
+
+    /// Lay down the next `count` rows, each `height` tall and as deep in the
+    /// rail as `level` says: `row` draws those in view, and the one that
+    /// holds the keyboard.
+    pub fn rows(
+        &mut self,
+        ui: &mut Ui,
+        height: f32,
+        count: usize,
+        level: impl Fn(usize) -> usize + 'a,
+        mut row: impl FnMut(&mut Ui, usize, &mut RowKeys) -> Response,
+    ) {
+        let first = self.rows;
+        let top = ui.cursor().top();
+        self.rows += count;
+        self.runs.push(Run {
+            first,
+            count,
+            top,
+            height,
+            level: Box::new(level),
+        });
+        let clip = ui.clip_rect();
+        let span = visible_row_span(top - clip.top(), clip.height(), height, count);
+        let held = self
+            .held
+            .and_then(|held| held.row.checked_sub(first))
+            .filter(|at| *at < count && !span.contains(at));
+        let mut next = 0;
+        for at in held
+            .filter(|at| *at < span.start)
+            .into_iter()
+            .chain(span.clone())
+            .chain(held.filter(|at| *at >= span.end))
+        {
+            if at > next {
+                ui.add_space((at - next) as f32 * height);
+            }
+            next = at + 1;
+            let number = first + at;
+            let holds = self.held.is_some_and(|held| held.row == number);
+            let mut idle = RowKeys::default();
+            let keys = if holds { &mut self.keys } else { &mut idle };
+            // The row keeps its id wherever the rail is scrolled to.
+            let response = ui
+                .scope_builder(egui::UiBuilder::new().id(self.id.with(number)), |ui| {
+                    row(ui, at, keys)
+                })
+                .inner;
+            // Until the row a press moved to is drawn, the row above it that
+            // gives the keyboard up still has it, and holds the rail no more.
+            let waits = self.held.is_some_and(|held| held.widget.is_none());
+            if holds && waits {
+                response.request_focus();
+                ui.ctx().request_repaint();
+            } else if waits || !response.has_focus() {
+                continue;
+            }
+            self.held = Some(Held {
+                row: number,
+                widget: Some(response.id),
+            });
+        }
+        if next < count {
+            ui.add_space((count - next) as f32 * height);
+        }
+    }
+
+    /// Answer the press over the rows laid down, below the last of them and
+    /// still inside their `ScrollArea`, which scrolls to the row it lands on.
+    pub fn close(self, ui: &mut Ui) {
+        // A row moved to that is no longer there holds nothing.
+        let held = self.held.filter(|held| held.widget.is_some());
+        let mut keeps = held;
+        if let (Some(held), Some(step)) = (held, self.keys.step) {
+            cancel_spatial_move(ui);
+            let run_of = |row: usize| {
+                self.runs
+                    .iter()
+                    .find(|run| (run.first..run.first + run.count).contains(&row))
+            };
+            let destination = if self.keys.folded {
+                None
+            } else {
+                step.destination(
+                    held.row,
+                    self.rows.saturating_sub(1),
+                    self.keys.unfolded,
+                    |row| run_of(row).map_or(0, |run| (run.level)(row - run.first)),
+                )
+            };
+            if let Some((row, run)) = destination
+                .filter(|row| *row != held.row)
+                .and_then(|row| Some((row, run_of(row)?)))
+            {
+                let top = run.top + (row - run.first) as f32 * run.height;
+                let rect = Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=top + run.height);
+                ui.scroll_to_rect(rect, None);
+                ui.ctx().request_repaint();
+                keeps = Some(Held { row, widget: None });
+            }
+        }
+        ui.data_mut(|data| match keeps {
+            Some(held) => {
+                data.insert_temp(self.id, held);
+            }
+            None => {
+                data.remove::<Held>(self.id);
+            }
+        });
+    }
 }

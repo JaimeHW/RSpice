@@ -71,7 +71,8 @@ pub fn show(ui: &mut Ui, app: &mut impl WorkbenchHost, header_height: f32) {
     // navigator, which may lead with tabs of its own.
     header(ui, app, header_height);
     if section.container_draws_search {
-        workspace_search(ui, app, workspace, &section.placeholder);
+        let into_rows = workspace_search(ui, app, workspace, &section.placeholder);
+        rail::enter_from_filter(ui.ctx(), into_rows);
     }
     if let Some(requires_scroll) = section.pins_scroll_bar {
         // The salt the verification flows, the one section that scrolls,
