@@ -22,6 +22,7 @@ use tokio::sync::{mpsc, watch};
 use super::socket::{self, Incoming};
 use super::{Ask, Choices, Facts, Person, Phase, Shared, Side};
 use crate::services::access::SignedIn;
+use crate::services::pause::pause;
 
 /// How long a connection may take before it is tried again.
 const CONNECTING: Duration = Duration::from_secs(15);
@@ -33,8 +34,7 @@ const TICK: Duration = Duration::from_millis(100);
 /// How long the server is waited for when the session is ended or left.
 const FINISHING: Duration = Duration::from_secs(10);
 
-const NOT_REACHED: &str =
-    "RSpice Cloud could not be reached. Check your connection and try again.";
+const NOT_REACHED: &str = "RSpice Cloud could not be reached. Check your connection and try again.";
 
 pub(super) enum Opening {
     Host { choices: Choices, highest_id: u64 },
@@ -175,7 +175,7 @@ impl Driver {
                         Break::Over(why) => return why,
                         Break::Again { at_once } => {
                             attempts = if was_connected { 0 } else { attempts + 1 };
-                            connect_at = self.shared.now() + pause(attempts, at_once);
+                            connect_at = self.shared.now() + until_next(attempts, at_once);
                             // Whether the session is still there shows when it is read.
                             read_at = self.shared.now();
                         }
@@ -248,7 +248,7 @@ impl Driver {
                     }
                 }
                 () = self.shared.people.notified() => read_at = Duration::ZERO,
-                () = socket::sleep(wake.saturating_sub(now)) => {}
+                () = pause(wake.saturating_sub(now)) => {}
             }
         }
     }
@@ -287,9 +287,9 @@ impl Driver {
     }
 }
 
-/// The pause before the connection is made again. It differs from app to app,
+/// How long to wait before the connection is made again. It differs from app to app,
 /// so that not everybody comes back in the same moment.
-fn pause(attempts: u32, at_once: bool) -> Duration {
+fn until_next(attempts: u32, at_once: bool) -> Duration {
     let base = match attempts {
         _ if at_once && attempts < 2 => 200,
         0 | 1 => 500,
@@ -592,7 +592,7 @@ async fn finish(
             };
             match cloud.end_live_session(&token, held.id).await {
                 Err(CloudError::Transport { .. }) => {
-                    socket::sleep(Duration::from_millis(500)).await;
+                    pause(Duration::from_millis(500)).await;
                 }
                 _ => return,
             }
@@ -604,7 +604,7 @@ async fn finish(
         }
     };
     let both = std::pin::pin!(futures_util::future::join(ended, closed));
-    select(both, std::pin::pin!(socket::sleep(FINISHING))).await;
+    select(both, std::pin::pin!(pause(FINISHING))).await;
 }
 
 /// Connect to the session and carry messages until the connection is gone.
@@ -637,7 +637,7 @@ async fn carry(
         &ticket.websocket_endpoint,
         &ticket.ticket_protocol,
     ));
-    let limit = std::pin::pin!(socket::sleep(CONNECTING));
+    let limit = std::pin::pin!(pause(CONNECTING));
     let (mut writer, mut reader) = match select(connecting, limit).await {
         Either::Left((Some(connection), _)) => connection,
         _ => return AGAIN,
@@ -645,7 +645,7 @@ async fn carry(
 
     let reads = async {
         loop {
-            let silence = std::pin::pin!(socket::sleep(SILENCE));
+            let silence = std::pin::pin!(pause(SILENCE));
             let Either::Left((heard, _)) = select(std::pin::pin!(reader.next()), silence).await
             else {
                 return AGAIN;
@@ -700,7 +700,7 @@ async fn carry(
                 }
                 None => {
                     let more = std::pin::pin!(shared.to_send.notified());
-                    select(more, std::pin::pin!(socket::sleep(TICK))).await;
+                    select(more, std::pin::pin!(pause(TICK))).await;
                 }
             }
         }

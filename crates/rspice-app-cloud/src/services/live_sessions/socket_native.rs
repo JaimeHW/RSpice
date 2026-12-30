@@ -4,7 +4,6 @@
 //! there is one, and trusting the certificates that the system trusts.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt as _, StreamExt as _};
@@ -35,10 +34,6 @@ pub(super) struct Reader(SplitStream<Socket>);
 pub(super) enum Incoming {
     Message(Bytes),
     Closed { code: Option<u16>, reason: String },
-}
-
-pub(super) async fn sleep(time: Duration) {
-    tokio::time::sleep(time).await;
 }
 
 pub(super) async fn connect(

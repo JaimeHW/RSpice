@@ -8,6 +8,8 @@ use wasm_bindgen::JsCast as _;
 use wasm_bindgen::closure::Closure;
 use web_sys::{CloseEvent, Event, MessageEvent, WebSocket};
 
+use crate::services::pause::pause;
+
 /// What the browser may hold of what it was given to send. It says nothing
 /// when it has room again, so it is asked every few milliseconds.
 const HELD_BY_BROWSER: u32 = 1024 * 1024;
@@ -47,11 +49,6 @@ pub(super) struct Writer(WebSocket);
 pub(super) struct Reader {
     socket: Socket,
     heard: mpsc::UnboundedReceiver<Heard>,
-}
-
-pub(super) async fn sleep(time: Duration) {
-    let milliseconds = u32::try_from(time.as_millis()).unwrap_or(i32::MAX as u32);
-    gloo_timers::future::TimeoutFuture::new(milliseconds).await;
 }
 
 pub(super) async fn connect(
@@ -108,7 +105,7 @@ impl Writer {
             if self.0.ready_state() != WebSocket::OPEN {
                 return false;
             }
-            sleep(ASK_AGAIN).await;
+            pause(ASK_AGAIN).await;
         }
         self.0.ready_state() == WebSocket::OPEN && self.0.send_with_u8_array(&message).is_ok()
     }
