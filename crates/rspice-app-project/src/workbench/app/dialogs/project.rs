@@ -84,6 +84,9 @@ pub struct DependencyPageState {
     /// The table had the keyboard last frame, so Alt+Up and Alt+Down move
     /// the selected include search path.
     pub(crate) focused: bool,
+    /// Refresh was pressed, and the status line is still to say what it
+    /// found once every file is read.
+    pub(crate) refreshing: bool,
     /// A model library's files being read again, off the frame.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) read: Option<ModelLibraryRead>,

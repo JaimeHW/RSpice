@@ -70,7 +70,7 @@ pub use model_file_edits::CopiedPart;
 pub use model_file_status::{ModelFileMark, ModelFileState, ModelFileStatus, SharedName};
 #[cfg(any(test, feature = "test-support"))]
 pub use model_files_on_disk::MODEL_FILE_HASHES;
-pub use model_files_on_disk::ModelFilesOnDisk;
+pub use model_files_on_disk::{ModelFilesLook, ModelFilesOnDisk};
 pub(crate) use part_definition::model_library_chosen;
 pub use part_definition::{PartDefinition, definitions_on_sheet};
 pub use plan_model_files::PlanModelOrigin;

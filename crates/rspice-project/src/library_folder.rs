@@ -142,7 +142,7 @@ pub fn read_library_folder(folder: &Path) -> Result<FolderRead, FolderProblem> {
             }
         }
     }
-    let stamps = |relative: &str| file_stamp_at(&folder.join(relative));
+    let stamps = |relative: &str| file_stamp(&folder.join(relative));
     read_library_files_with(files, &stamps)
 }
 
@@ -248,7 +248,7 @@ pub fn read_library_file(
 ) -> Result<(Vec<u8>, Option<FileStamp>), FileProblem> {
     let path = folder.join(file.relative_path());
     match std::fs::read(&path) {
-        Ok(bytes) => Ok((bytes, file_stamp_at(&path))),
+        Ok(bytes) => Ok((bytes, file_stamp(&path))),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Err(FileProblem::Missing),
         Err(error) => Err(FileProblem::Unreadable(error.to_string())),
     }
@@ -256,10 +256,11 @@ pub fn read_library_file(
 
 /// One file's size and modification time, when it is there.
 pub fn library_file_stamp(folder: &Path, file: &LibraryFile) -> Option<FileStamp> {
-    file_stamp_at(&folder.join(file.relative_path()))
+    file_stamp(&folder.join(file.relative_path()))
 }
 
-fn file_stamp_at(path: &Path) -> Option<FileStamp> {
+/// The size and modification time of the file at `path`, when it is there.
+pub fn file_stamp(path: &Path) -> Option<FileStamp> {
     let metadata = std::fs::metadata(path).ok()?;
     Some(FileStamp {
         len: metadata.len(),
@@ -294,7 +295,7 @@ pub fn write_library_file(
         let _ = std::fs::remove_file(&staging);
     }
     written?;
-    Ok(file_stamp_at(&path))
+    Ok(file_stamp(&path))
 }
 
 /// Remove one cellview's file, and its view folder once empty, for a view

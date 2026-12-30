@@ -37,7 +37,7 @@ use crate::simulation::execution::{
 };
 use crate::state::PreflightReport;
 use rspice_app_state::workbench::app_state::design_checks::WorkedOutDesignCheck;
-use rspice_app_state::workbench::app_state::model::SlotFacts;
+use rspice_app_state::workbench::app_state::model::{ModelFilesOnDisk, SlotFacts};
 use rspice_simulation::project_veriloga::receipt::ProjectCompileReceipt;
 
 /// Which stage a pipeline is in, and how far it has got.
@@ -59,6 +59,9 @@ pub struct LocalChecks {
     /// The report as those checks leave it: the revisions they inspected and
     /// what they found.
     pub report: PreflightReport,
+    /// What the project's linked model files held on disk, which they were
+    /// decided from, for the session to hold.
+    pub model_files: ModelFilesOnDisk,
     /// The design check run on the way, for the session to publish.
     pub design_check: DesignCheckRun,
 }
@@ -72,8 +75,8 @@ pub type DesignCheckRun = Option<Result<WorkedOutDesignCheck, String>>;
 /// model its press took and what the session's features stated then.
 #[derive(Clone, Copy)]
 pub struct LocalCheckRun {
-    /// Check the design, unless a current check already describes it, and
-    /// publish the check into the copy.
+    /// Look at the model files on disk, then check the design, unless a
+    /// current check already describes it, and publish both into the copy.
     pub check_design: fn(&mut Model, SlotFacts) -> DesignCheckRun,
     /// Collect what stops the run, from the copy as the check left it.
     /// `None` once the worker has been told to stop.
@@ -94,9 +97,9 @@ enum WorkerVerdict {
 
 /// What the worker sends when it ends with a verdict.
 struct WorkerReport {
-    /// The report the checks before preparation collected, for a pass that
-    /// ran them.
-    local: Option<PreflightReport>,
+    /// The report the checks before preparation collected, and what they read
+    /// of the model files on disk, for a pass that ran them.
+    local: Option<(PreflightReport, ModelFilesOnDisk)>,
     verdict: WorkerVerdict,
 }
 
@@ -257,17 +260,18 @@ impl SimulationController {
                             }
                             if !report.blockers.is_empty() {
                                 let _ = sender.send(WorkerReport {
-                                    local: Some(report),
+                                    local: Some((report, model.model_files_on_disk.clone())),
                                     verdict: WorkerVerdict::Blocked,
                                 });
                                 return;
                             }
+                            let model_files = model.model_files_on_disk.clone();
                             let frozen = FrozenRunPreparation::freeze_model(
                                 &model,
                                 compilation,
                                 machine_memory,
                             );
-                            (Some(report), frozen)
+                            (Some((report, model_files)), frozen)
                         }
                     };
                     let frozen = match frozen {
@@ -447,8 +451,9 @@ impl SimulationController {
             }
         };
         Some(PreflightOutcome {
-            local: local.map(|report| LocalChecks {
+            local: local.map(|(report, model_files)| LocalChecks {
                 report,
+                model_files,
                 design_check,
             }),
             verdict,

@@ -60,7 +60,7 @@ pub mod workbench {
         #[cfg(test)]
         pub(crate) use rspice_app_state::workbench::app_state::model;
         pub(crate) use rspice_app_state::workbench::app_state::model::{
-            Model, SizeBinEdit, UnsavedModelEdit,
+            Model, ModelFilesLook, SizeBinEdit, UnsavedModelEdit,
         };
         pub(crate) use rspice_app_workbench::workbench::app_state::session::shortcuts::{
             escape_owner_was_let_go, report_escape_owner,

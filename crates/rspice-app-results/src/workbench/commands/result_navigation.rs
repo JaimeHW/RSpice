@@ -207,7 +207,9 @@ pub(crate) fn follow_notification_action(
         // The first file missing now: one located since the notice was
         // raised is not asked about again.
         NotificationAction::LocateModelFile => {
-            model.keep_model_files_looked_at();
+            if model.model_files_need_looking_at() {
+                model.look_at_model_files();
+            }
             match model.missing_model_files().into_iter().next() {
                 Some(library) => workbench
                     .outbox

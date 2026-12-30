@@ -498,6 +498,10 @@ impl RSpiceApp {
         // The cellview in front shows who else is editing it before an edit
         // is made, and the first edit here takes its lock.
         self.state.model.watch_library_edits();
+        // So is a look at the linked model files, until it is done.
+        if self.state.model.follow_model_files_look() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        }
 
         #[cfg(target_arch = "wasm32")]
         synchronize_browser_surface_navigation(&mut self.state);

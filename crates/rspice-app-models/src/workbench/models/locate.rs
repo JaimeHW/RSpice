@@ -25,7 +25,7 @@ use crate::state::model_library::{ModelLibraryManager, ModelSourceAuthority};
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::{Dialog, DialogChoice, DialogSize};
-use crate::workbench::app_state::Model;
+use crate::workbench::app_state::{Model, ModelFilesLook};
 use crate::workbench::app_state::design_history::publish_model_library_set_candidate;
 use crate::workbench::design_system::{Fact, fact_rows};
 use crate::workbench::framework::feature::Cx;
@@ -251,9 +251,10 @@ fn take_read(cx: &mut Cx<'_, ModelsFeature>, ctx: &Context) {
     cx.model
         .record(LogSeverity::Info, LogSource::Studio, said.clone());
     cx.wb.prompt(said);
-    // Locating is an event: what the files hold on disk is looked at again
-    // now, so every place that lists them says where they stand.
-    cx.model.look_at_model_files();
+    // Locating is an event: what the files hold on disk is looked at again,
+    // so every place that lists them says where they stand.
+    cx.model
+        .start_looking_at_model_files(ModelFilesLook::WhatMoved);
     if !reading.followed
         && let [one] = reading.moves.as_slice()
         && let Some(from) = &one.from

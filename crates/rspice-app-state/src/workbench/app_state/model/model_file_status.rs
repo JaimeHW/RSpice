@@ -24,7 +24,7 @@ use crate::state::model_library::{ModelLibrary, ModelSourceAuthority};
 use crate::state::notices::{NoticeKind, NoticeOffer};
 
 use super::Model;
-use super::model_files_on_disk::OnDisk;
+use super::model_files_on_disk::{ModelFilesLook, OnDisk};
 
 /// Where one model file stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -223,16 +223,21 @@ impl Model {
             .collect()
     }
 
+    /// Look at the model files of the project just opened, and once that is
+    /// done say those that are not where the project expects them. A browser
+    /// says what it cannot read of a project its own way when the project
+    /// opens.
+    pub fn report_missing_model_files(&mut self) {
+        if !cfg!(target_arch = "wasm32") {
+            self.start_look(ModelFilesLook::WhatMoved, true);
+        }
+    }
+
     /// Say once that the project's model files are not where the project
     /// expects them, when any is not: one notice for all of them, never one
     /// for each, offering Locate… for the first when it can be located. The
-    /// Console line names every file not found. A browser says what it
-    /// cannot read of a project its own way when the project opens.
-    pub fn report_missing_model_files(&mut self) {
-        if cfg!(target_arch = "wasm32") {
-            return;
-        }
-        self.keep_model_files_looked_at();
+    /// Console line names every file not found.
+    pub(super) fn say_missing_model_files(&mut self) {
         let missing = self.missing_model_files();
         let Some(first) = missing.first() else {
             return;

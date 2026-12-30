@@ -729,24 +729,6 @@ fn nonempty_or_unset(value: &str) -> String {
     }
 }
 
-/// Look at the model files on disk again when the model catalogue or the
-/// project's revision has moved since they were last looked at. Looking
-/// rehashes every file a linked file reads, which is why it is asked here,
-/// on a change, and never inside a status.
-pub fn keep_model_files_looked_at(ctx: &egui::Context, model: &mut Model) {
-    let key = (
-        model.model_library_manager.content_stamp(),
-        model.workspace.content.project.revision().get(),
-    );
-    derived(ctx, "dependencies.on-disk", key, || {
-        if model.model_files_need_looking_at() {
-            model.look_at_model_files();
-            // Whatever drew a status before this frame's look draws it again.
-            ctx.request_repaint();
-        }
-    });
-}
-
 /// What the Dependencies page has selected: kept while it names a
 /// dependency of the project, else nothing, which the inspector reads as
 /// the project itself.

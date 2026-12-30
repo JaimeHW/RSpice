@@ -393,11 +393,7 @@ fn look_at_model_files(ctx: &egui::Context, model: &mut Model) {
         data.insert_temp(drawn, frame);
         last.is_none_or(|last| last + 1 < frame)
     });
-    if opened {
-        model.look_at_model_files();
-    } else {
-        model.keep_model_files_looked_at();
-    }
+    model.keep_model_files_looked_at(opened);
 }
 
 /// How tall the page's top bars stand: the dock headers beside them do, so

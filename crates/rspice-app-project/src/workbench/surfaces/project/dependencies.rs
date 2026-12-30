@@ -27,11 +27,10 @@ pub(crate) use include_paths::{IncludePathEdit, edit_include_paths};
 use super::*;
 use crate::state::model_library::ModelSourceAuthority;
 use crate::ui::widgets::table::{Cell, Column, DataTable, RowKey, SortKey, fitted_width};
-use crate::workbench::app_state::model::LibraryMode;
+use crate::workbench::app_state::model::{LibraryMode, ModelFilesLook};
 use crate::workbench::project::dependency_status::{
     DependencyKind, DependencyLibrary, DependencyRow, DependencyStatusKey, UNSET, dependency_rows,
-    dependency_status_key, keep_model_files_looked_at, reread_files, settle_selection,
-    visible_dependency_rows,
+    dependency_status_key, reread_files, settle_selection, visible_dependency_rows,
 };
 use crate::workbench::project::library_dialogs::library_files::{
     LibraryFileIntent, library_file_blocker, library_file_label, pick_folder,
@@ -106,7 +105,8 @@ pub fn dependencies(ui: &mut Ui, cx: &mut Cx<'_, ProjectFeature>) {
     // Read from folder… is offered here too; what the browser read for it
     // goes in before the page draws.
     take_browser_folder(cx);
-    keep_model_files_looked_at(ui.ctx(), cx.model);
+    cx.model.keep_model_files_looked_at(false);
+    say_refreshed(ui.ctx(), cx);
     let filter = cx.state.dependencies.filter.trim().to_owned();
     // A kind the project no longer has a row of lists everything again,
     // as the kind select then says.
@@ -1131,11 +1131,23 @@ fn edit_include_path(cx: &mut Cx<'_, ProjectFeature>, edit: IncludePathEdit) -> 
 /// Read everything the page states from the disk again: each library
 /// folder, each attached model file's bytes, the include search paths and
 /// the decks with their includes. What changed outside RSpice shows in the
-/// rows; the status line says where the project stands.
+/// rows; once the model files are read, [`say_refreshed`] says where the
+/// project stands.
 fn refresh(ctx: &Context, cx: &mut Cx<'_, ProjectFeature>) {
     cx.model.check_library_files();
-    cx.model.look_at_model_files();
+    cx.model
+        .start_looking_at_model_files(ModelFilesLook::EveryByte);
     reread_files(ctx);
+    cx.state.dependencies.refreshing = true;
+    cx.wb.prompt("Reading every dependency again.");
+}
+
+/// Say on the status line what Refresh found, once every file is read.
+fn say_refreshed(ctx: &Context, cx: &mut Cx<'_, ProjectFeature>) {
+    if !cx.state.dependencies.refreshing || cx.model.follow_model_files_look() {
+        return;
+    }
+    cx.state.dependencies.refreshing = false;
     let rows = crate::workbench::project::dependency_status::dependency_rows(ctx, cx.model);
     let problems = rows
         .iter()

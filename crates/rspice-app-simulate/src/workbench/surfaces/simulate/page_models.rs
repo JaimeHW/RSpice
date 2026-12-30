@@ -321,11 +321,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         data.insert_temp(drawn, frame);
         last.is_none_or(|last| last + 1 < frame)
     });
-    if opened {
-        cx.model.look_at_model_files();
-    } else {
-        cx.model.keep_model_files_looked_at();
-    }
+    cx.model.keep_model_files_looked_at(opened);
 
     let pressed = std::mem::take(&mut cx.state.models.pressed);
     let rows = rows(cx.model);

@@ -164,9 +164,9 @@ pub fn run_design_check(
 /// listed; a clean one leaves them where they were. Either way the outcome is a
 /// Console line.
 ///
-/// The press syncs the drawing, reads the model files' standing on disk and
-/// copies the session's model. One worker then checks the design, collects
-/// what stops the run, prepares the run and has the engine build its decks;
+/// The press syncs the drawing and copies the session's model. One worker
+/// then looks at the model files on disk, checks the design, collects what
+/// stops the run, prepares the run and has the engine build its decks;
 /// [`poll`] finishes the pass and publishes the design check it ran.
 ///
 /// `queue` is Run's press: the same governed pass the explicit Preflight
@@ -249,8 +249,6 @@ pub fn start(state: &mut impl RunHost, controller: &mut SimulationController, qu
     // checks, unless it has moved since.
     publish_stopped_design_checks(state, controller);
     state.sync_active_schematic_to_workspace();
-    // The model files are judged as they are on disk at the press.
-    state.model_mut().look_at_model_files();
     // Everything else the pass does is the worker's, over a copy of the
     // session's model taken here: on a design of tens of thousands of parts,
     // checking it and collecting what stops the run cost far more than a
@@ -277,14 +275,17 @@ pub fn start(state: &mut impl RunHost, controller: &mut SimulationController, qu
 }
 
 /// The design check a pass runs first on its worker, over the copy of the
-/// session's model its press took: Check Design over the configured design,
-/// unless a check of it still describes the design as it stands. The check
+/// session's model its press took, once it has looked at the model files on
+/// disk: Check Design over the configured design, unless a check of it still
+/// describes the design as it stands. The check
 /// is published into the copy, so the collection that follows decides the
 /// design rules from its receipt, and is handed back for [`poll`] to publish
 /// into the session, so the page lists what the pass decided from, even
 /// when the pass is stopped after it. The open view is not checked: it is
 /// not what the run executes.
 fn check_configured_design(model: &mut Model, facts: SlotFacts) -> DesignCheckRun {
+    // The model files are judged as they are on disk at the press.
+    model.look_at_model_files();
     let root = model.plan_root_reference();
     model
         .current_design_check(&root, CheckScope::Design, facts)
@@ -622,8 +623,12 @@ pub fn poll(state: &mut impl RunHost, controller: &mut SimulationController) {
     let (mut report, design_stands) = match local {
         Some(LocalChecks {
             report,
+            model_files,
             design_check,
-        }) => (report, publish_design_check(state, design_check)),
+        }) => {
+            state.model_mut().hold_model_files_looked_at(model_files);
+            (report, publish_design_check(state, design_check))
+        }
         None => (pressed, true),
     };
     let design_stands = design_stands && moved.is_none();

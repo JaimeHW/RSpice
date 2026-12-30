@@ -569,13 +569,7 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
     }
     let manager = &cx.model.model_library_manager;
     if edit {
-        super::editor::open_part(
-            &mut cx.state.workspace,
-            catalog,
-            manager,
-            part,
-            !writable,
-        );
+        super::editor::open_part(&mut cx.state.workspace, catalog, manager, part, !writable);
     }
     if edit_copy {
         super::editor::copy_part(&mut cx.state.workspace, catalog, manager, part);
