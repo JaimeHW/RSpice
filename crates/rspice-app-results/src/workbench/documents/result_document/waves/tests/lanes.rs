@@ -597,7 +597,10 @@ fn clicking_a_bus_places_b_and_respects_a_full_pair_and_a_disarmed_tool() {
 }
 
 /// One frame of the active project result document.
-fn document_frame(state: &mut ResultsTestHost, document: crate::product::ResultDocumentId) {
+pub(super) fn document_frame(
+    state: &mut ResultsTestHost,
+    document: crate::product::ResultDocumentId,
+) {
     let ctx = theme_context();
     let input = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, FRAME)),

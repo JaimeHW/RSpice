@@ -1910,7 +1910,13 @@ impl ResultViewerState {
         if self.persistent_pane_context.is_none() && self.document_presentation.is_none() {
             return;
         }
-        self.persistent_pane_context = None;
+        if self.persistent_pane_context.take().is_some() {
+            // The pair standing is the pane's, which its document keeps. A
+            // run's tab stands its own, or none.
+            self.cursors.clear();
+            self.cursor_strip = None;
+            self.cursor_a_anchor = None;
+        }
         self.document_markers.clear();
         self.document_notes.clear();
         self.document_presentation = None;

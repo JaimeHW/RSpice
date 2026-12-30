@@ -3,7 +3,9 @@
 //! the document bar, the sheet and the details panel's Cursors section. The keys that raise the
 //! steps are the shortcut resolver's, tested with the application's.
 
-use super::lanes::{FRAME, cursor_lines, place_cursors, strip, theme_context, verticals};
+use super::lanes::{
+    FRAME, cursor_lines, document_frame, place_cursors, strip, theme_context, verticals,
+};
 use super::*;
 use crate::state::{AnalysisResult, AnalysisType, RetainedTrace, SimulationRun};
 use crate::workbench::results::commands::ResultsCommand;
@@ -1640,4 +1642,60 @@ fn dragging_a_full_view_handle_inward_zooms_in() {
         (until - STOP).abs() < 1e-9 * STOP,
         "the record's end holds: {until}"
     );
+}
+
+/// A run's tab and a saved document each stand the cursors set on them. A
+/// look at the document leaves the run's where they were, and gives a run
+/// that has none no cursors either.
+#[test]
+fn a_run_and_a_saved_document_each_keep_their_own_cursors() {
+    use crate::workbench::documents::result_document::create_document;
+    use rspice_results::document_creation::ResultDocumentLayout;
+
+    fn set(state: &mut ResultsTestHost, a: f64, b: f64) {
+        let session = &mut state.results.results.session;
+        session.cursor_strip = Some(0);
+        session.cursors.a = Some(a);
+        session.cursors.b = Some(b);
+    }
+    fn standing(state: &ResultsTestHost) -> (Option<f64>, Option<f64>) {
+        let cursors = &state.results.results.session.cursors;
+        (cursors.a, cursors.b)
+    }
+
+    let mut state = host_on(damped_run());
+    state.quick_frame();
+    let dataset = state.model.simulation.active_run().unwrap().dataset_id;
+    let draft = create_document::draft_over(
+        state.results_parts().results_reads(),
+        "Review".to_owned(),
+        Some(dataset),
+        "viewer-waveform".to_owned(),
+        ResultDocumentLayout::SinglePane,
+    );
+    state.results.create_result_document = draft;
+    let document = create_document::commit(&mut state.results_parts()).expect("a document");
+    let content = &state.model.workspace.content;
+    let held = content.visualization_document(document).expect("held");
+    let edits = super::super::super::document_edit::links::cursor_pair_edits(
+        held,
+        held.panes()[0].id,
+        (Some(1.0e-3), Some(2.0e-3)),
+    )
+    .expect("its pane keeps cursors");
+    let revision = held.revision();
+    super::super::super::view_edits::apply(&mut state.results_parts(), document, revision, edits)
+        .expect("the document takes them");
+
+    document_frame(&mut state, document);
+    assert_eq!(standing(&state), (Some(1.0e-3), Some(2.0e-3)));
+    state.quick_frame();
+    assert_eq!(standing(&state), (None, None), "none were set on the run");
+
+    set(&mut state, 3.0e-3, 4.0e-3);
+    state.quick_frame();
+    document_frame(&mut state, document);
+    assert_eq!(standing(&state), (Some(1.0e-3), Some(2.0e-3)));
+    state.quick_frame();
+    assert_eq!(standing(&state), (Some(3.0e-3), Some(4.0e-3)));
 }
