@@ -576,7 +576,7 @@ fn mask_rows(
             eye.data
                 .traces
                 .iter()
-                .map(|trace| (trace.time.as_slice(), trace.amplitude.as_slice()))
+                .map(|trace| (&trace.time[..], trace.amplitude.as_slice()))
         };
         if ui
             .add_enabled(!eye.data.traces.is_empty(), egui::Button::new("Fit to eye"))

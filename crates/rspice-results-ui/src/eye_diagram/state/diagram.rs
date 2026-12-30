@@ -128,7 +128,7 @@ impl EyeDiagramState {
             self.data
                 .traces
                 .iter()
-                .map(|trace| (trace.time.as_slice(), trace.amplitude.as_slice())),
+                .map(|trace| (&trace.time[..], trace.amplitude.as_slice())),
         );
     }
 

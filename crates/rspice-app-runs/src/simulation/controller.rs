@@ -662,6 +662,7 @@ impl SimulationController {
         // selection changes that happened during the previous frame.
         state.apply_run_event(RunEvent::CompletionsCollected);
         self.sync_transient_post_views(state);
+        self.release_unshown_eye(state, crate::time_compat::Instant::now());
 
         // Update running state
         let preparing_candidate = self.is_preparing_candidate();

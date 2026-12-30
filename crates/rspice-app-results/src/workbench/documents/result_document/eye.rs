@@ -232,6 +232,56 @@ mod tests {
     use rspice_results_ui::eye_diagram::{EyeData, EyeTrace};
     use rspice_ui_kit::raster::HeadlessContext as _;
 
+    /// An eye stays while its sheet is drawn, and for a reader who looks
+    /// away and comes back; one that no sheet shows any more is let go, and
+    /// folded again when its sheet is opened.
+    #[test]
+    fn an_eye_no_sheet_shows_is_let_go() {
+        use crate::simulation::SimulationController;
+        use crate::simulation::controller::DerivedViewerLoadState;
+        use crate::state::{ActiveViewer, AnalysisResult, AnalysisType, RetainedTrace};
+        use std::time::{Duration, Instant};
+
+        let time: Vec<f64> = (0..4000).map(|index| f64::from(index) * 1.0e-11).collect();
+        let bits = time.iter().map(|t| ((t / 1.0e-9) as u32 * 7 / 3) % 2);
+        let values: Vec<f64> = bits.map(f64::from).collect();
+        let mut state = ResultsTestHost::default();
+        state.model.simulation.start_run().add_analysis(
+            AnalysisResult::new(1, AnalysisType::Transient, "TRAN")
+                .with_waveforms(vec![RetainedTrace::new("V(out)", time, values, "#fff")]),
+        );
+        state.model.simulation.complete_run();
+        state.quick_frame();
+        let mut controller = SimulationController::new();
+        let open = |controller: &mut SimulationController, state: &mut ResultsTestHost| {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while controller
+                .ensure_transient_viewer_data(&mut state.results_parts(), ActiveViewer::EyeDiagram)
+                != DerivedViewerLoadState::Ready
+            {
+                assert!(Instant::now() < deadline, "the eye was never folded");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            state.results.analysis.eye_diagram_state.trace_count()
+        };
+        let folded = open(&mut controller, &mut state);
+        assert!(folded > 0, "the eye holds the bits it folded");
+
+        let held = |controller: &mut SimulationController, state: &mut ResultsTestHost, now| {
+            controller.release_unshown_eye(&mut state.results_parts(), now);
+            state.results.analysis.eye_diagram_state.trace_count()
+        };
+        let start = Instant::now();
+        assert_eq!(held(&mut controller, &mut state, start), folded, "drawn");
+        let away = start + Duration::from_secs(60);
+        assert_eq!(held(&mut controller, &mut state, away), folded, "just left");
+        let back = away + Duration::from_secs(1);
+        assert_eq!(held(&mut controller, &mut state, back), folded);
+        let gone = away + Duration::from_secs(10);
+        assert_eq!(held(&mut controller, &mut state, gone), 0, "let go");
+        assert_eq!(open(&mut controller, &mut state), folded, "folded again");
+    }
+
     /// Panning and zooming must not rebake. The bake walks every acquisition,
     /// and a drag is exactly when the reader can least afford it.
     #[test]

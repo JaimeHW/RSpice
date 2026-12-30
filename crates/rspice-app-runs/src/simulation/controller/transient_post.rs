@@ -9,12 +9,14 @@ use crate::simulation::ViewerHost;
 use crate::state::{
     ActiveViewer, AnalysisType, RunEvent, SharedWaveformValues, SpecializedViewerCacheProvenance,
 };
+use crate::time_compat::Instant;
 use rspice_app_services::workbench::results_job::{JobOutcome, JobStop, ResultsJob};
 use rspice_results::calculator::retained::operand_unit;
 use rspice_results::eye_fold::{ClockColumns, clock_of, fold_eye};
 use rspice_results::fft::source::named_signal;
 use rspice_results_ui::eye_diagram::{EyeData, EyeFold, EyeTimebase, EyeTimebaseProvenance};
 use rspice_results_ui::fft::{FftInputError, FftInputOptions, PreparedFftInput};
+use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DerivedViewerLoadState {
@@ -94,7 +96,15 @@ pub struct TransientPostCoordinator {
     fft_asked: Option<(String, FftInputOptions)>,
     /// What the eye being folded, or on screen, was asked to be folded by.
     eye_fold: Option<EyeFold>,
+    /// A sheet asked for the eye since the last frame was polled.
+    eye_shown: bool,
+    /// The first frame polled since no sheet asks for the eye.
+    eye_unshown_since: Option<Instant>,
 }
+
+/// How long an eye no sheet shows is kept, for a reader who looks at another
+/// sheet and comes back.
+const UNSHOWN_EYE_KEPT: Duration = Duration::from_secs(5);
 
 impl SimulationController {
     pub fn ensure_transient_viewer_data(
@@ -104,7 +114,10 @@ impl SimulationController {
     ) -> DerivedViewerLoadState {
         self.sync_transient_post_views(state);
         match viewer {
-            ActiveViewer::EyeDiagram => self.ensure_eye_diagram_data(state),
+            ActiveViewer::EyeDiagram => {
+                self.transient_post.eye_shown = true;
+                self.ensure_eye_diagram_data(state)
+            }
             ActiveViewer::Fft => self.ensure_fft_data(state),
             _ => DerivedViewerLoadState::Ready,
         }
@@ -168,6 +181,26 @@ impl SimulationController {
         self.drop_spectrum_asked_otherwise(state);
         self.poll_transient_task(state, DerivedViewKind::EyeDiagram, active_analysis);
         self.poll_transient_task(state, DerivedViewKind::Fft, active_analysis);
+    }
+
+    /// Let go of an eye that no sheet has shown for a while: its bits take
+    /// far more memory than the record they were cut from, and it is folded
+    /// again when a sheet asks for it. Called once for each frame, before the
+    /// sheets of that frame ask.
+    pub fn release_unshown_eye(&mut self, state: &mut impl ViewerHost, now: Instant) {
+        let post = &mut self.transient_post;
+        if std::mem::take(&mut post.eye_shown) || !state.viewer_reading().eye_has_traces {
+            post.eye_unshown_since = None;
+            return;
+        }
+        let since = *post.eye_unshown_since.get_or_insert(now);
+        if now.saturating_duration_since(since) < UNSHOWN_EYE_KEPT {
+            return;
+        }
+        post.eye_unshown_since = None;
+        post.eye_loaded = None;
+        post.eye_fold = None;
+        state.apply_run_event(RunEvent::EyeOutdated);
     }
 
     /// Let go of a spectrum still being prepared, or refused, once its sheet
