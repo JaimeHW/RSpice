@@ -36,14 +36,40 @@ impl WrittenNames {
         self.nets.insert(from.to_ascii_lowercase(), to.to_owned());
     }
 
+    #[must_use]
+    pub fn renames_net(&self, name: &str) -> bool {
+        self.nets.contains_key(&name.to_ascii_lowercase())
+    }
+
+    #[must_use]
+    pub fn renames_element(&self, name: &str) -> bool {
+        self.elements.contains_key(&name.to_ascii_lowercase())
+    }
+
     /// `expression` with every name it reads that is renamed, all at once, so
     /// that two names can trade places; `None` when it reads none.
     #[must_use]
     pub fn carried_into(&self, expression: &str) -> Option<String> {
-        let edits = probe_calls(expression)
+        let renamed = self.read_in(expression);
+        spliced(
+            expression,
+            renamed.map(|(at, to)| (at, to.clone())).collect(),
+        )
+    }
+
+    /// The first name `expression` reads that is renamed.
+    #[must_use]
+    pub fn first_read<'a>(&self, expression: &'a str) -> Option<&'a str> {
+        let (at, _) = self.read_in(expression).next()?;
+        Some(&expression[at])
+    }
+
+    /// Where `expression` reads a name that is renamed, and its new name.
+    fn read_in(&self, expression: &str) -> impl Iterator<Item = (Range<usize>, &String)> {
+        probe_calls(expression)
             .arguments
             .into_iter()
-            .filter_map(|(call, range)| {
+            .filter_map(move |(call, range)| {
                 let argument = &expression[range.clone()];
                 let (renamed, name) = match argument.find(SEPARATORS) {
                     Some(end) => (&self.elements, 0..end),
@@ -51,13 +77,11 @@ impl WrittenNames {
                     None => (&self.nets, 0..argument.len()),
                 };
                 let to = renamed.get(&argument[name.clone()].to_ascii_lowercase())?;
-                Some((range.start + name.start..range.start + name.end, to.clone()))
+                Some((range.start + name.start..range.start + name.end, to))
             })
-            .collect();
-        spliced(expression, edits)
     }
 
-    /// The first probe call of `expression` that holds a renamed name and
+    /// The first probe call of    /// The first probe call of `expression` that holds a renamed name and
     /// cannot be read: one that never closes, or that holds another call.
     #[must_use]
     pub fn unread_in<'a>(&self, expression: &'a str) -> Option<&'a str> {

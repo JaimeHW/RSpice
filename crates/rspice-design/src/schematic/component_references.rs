@@ -280,6 +280,30 @@ pub(super) fn follow_replaced_parts(before: &[Component], after: &mut [Component
     }
 }
 
+/// Each of `components` whose expression reads a name `names` renames, by its
+/// name, with the first such name.
+pub fn parts_reading<'a>(
+    components: impl IntoIterator<Item = &'a Component>,
+    names: &WrittenNames,
+) -> Vec<(String, String)> {
+    let reading = |component: &Component| {
+        let mut read = None;
+        // A setting that cannot be read names nothing.
+        let _ = rewrite_expressions(&mut component.clone(), |expression| {
+            read = read
+                .take()
+                .or_else(|| names.first_read(expression).map(str::to_owned));
+            None
+        });
+        Some((component.name.clone(), read?))
+    };
+    let components = components.into_iter();
+    components
+        .filter(|part| probes(part))
+        .filter_map(reading)
+        .collect()
+}
+
 /// Whether an expression on the sheet of `components` reads a name inside a
 /// cell it places.
 pub(super) fn reads_inside_a_cell(components: &[Component]) -> bool {

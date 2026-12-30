@@ -7,20 +7,24 @@
 
 use std::ops::Range;
 
-use rspice_core_netlist::netlist::{DeckIndex, DeckIndexSource, SourceKind};
+use rspice_core_netlist::netlist::{DeckIndex, DeckIndexSource, DeckSymbolKind, SourceKind};
 
 use super::PathMappings;
 use super::probe_rewrite::spliced;
-use super::written_names::{SEPARATORS, moved_node};
+use super::written_names::{SEPARATORS, WrittenNames, moved_node};
 use crate::schematic::design_note::{DesignNote, DesignNoteKind};
 
-/// Each net the cards of `text` name in the drawing's own scope, and where.
-fn named_nets(text: &str) -> Vec<(Range<usize>, String)> {
-    let deck = DeckIndex::build(&[DeckIndexSource::copied(
+fn index(text: &str) -> DeckIndex {
+    DeckIndex::build(&[DeckIndexSource::copied(
         "directive",
         text,
         SourceKind::Included,
-    )]);
+    )])
+}
+
+/// Each net the cards of `text` name in the drawing's own scope, and where.
+fn named_nets(text: &str) -> Vec<(Range<usize>, String)> {
+    let deck = index(text);
     let mut nets = (deck.nodes())
         .filter(|node| node.scope() == 0)
         .map(|node| (node.span(), node.name().into_owned()))
@@ -61,6 +65,27 @@ pub fn follow_nets_in_directives(
         }
     }
     Some(notes)
+}
+
+/// Each directive among `notes` that names a net or a part `names` renames,
+/// by the line it is read on, with the first such name.
+#[must_use]
+pub fn directives_reading(notes: &[DesignNote], names: &WrittenNames) -> Vec<(String, String)> {
+    let reading = |note: &DesignNote| {
+        let deck = index(&note.text);
+        let nets = (deck.nodes())
+            .filter(|node| node.scope() == 0 && names.renames_net(&node.name()))
+            .map(|node| (node.span().start, node.name().into_owned()));
+        let parts = (deck.references())
+            .filter(|read| read.kind() == DeckSymbolKind::Instance)
+            .filter(|read| names.renames_element(&read.name()))
+            .map(|read| (read.span().start, read.name().into_owned()));
+        let (at, name) = nets.chain(parts).min()?;
+        let start = note.text[..at].rfind('\n').map_or(0, |end| end + 1);
+        let line = note.text[start..].lines().next().unwrap_or_default();
+        Some((line.trim().to_owned(), name))
+    };
+    directives(notes).filter_map(reading).collect()
 }
 
 /// Whether a directive among `notes` names a net inside a cell its drawing

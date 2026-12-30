@@ -943,6 +943,73 @@ fn a_part_replaced_by_another_kind_takes_its_readers_along() {
     );
 }
 
+/// A part and a directive are not parted from what they read by the edge of a
+/// new cell, whichever side they are on: Create hierarchy says who reads
+/// what. A comment reads nothing, and a net that becomes a pin has its name
+/// on both sides.
+#[test]
+fn a_new_cell_does_not_part_a_reader_from_what_it_reads() {
+    use rspice_app_design::workbench::app::dialogs::hierarchy::create::{
+        commit_create_hierarchy, open_create_hierarchy_dialog,
+    };
+    let created = |inside: &[&str], capacitance: &str, source: &str, directive: &str| {
+        let mut app = rc();
+        let drawing = app.state.model.schematic.document_mut_for_test();
+        let parts = drawing.components.iter_mut();
+        for part in parts.filter(|part| part.name == "C1" && !capacitance.is_empty()) {
+            part.value = capacitance.to_owned();
+        }
+        drawing.components.push(
+            Component::new(900, ComponentType::BehavioralSource, Point::new(900, 900))
+                .with_name_value("B1", source),
+        );
+        let note = DesignNote::new(
+            901,
+            Point::new(900, 700),
+            DesignNoteKind::SpiceDirective,
+            directive,
+        );
+        drawing.design_notes.push(note.expect("a directive"));
+        let input = NetLabel::new(902, Point::new(150, 100), "in".to_owned());
+        drawing.net_labels.push(input);
+        app.state.sync_active_schematic_to_workspace();
+        let parts = app.state.model.schematic.document().components.iter();
+        let ids = parts.filter(|part| inside.contains(&part.name.as_str()));
+        for id in ids.map(|part| part.id).collect::<Vec<_>>() {
+            let editor = &mut app.state.model.schematic.session.editor;
+            editor.selection.select_component(id);
+        }
+        open_create_hierarchy_dialog(&mut app.state.design.create_hierarchy, &mut app.state.model);
+        commit_create_hierarchy(
+            &mut app.state.design.create_hierarchy,
+            &mut app.state.design.symbol,
+            &mut app.state.model,
+            &app.state.workbench,
+        )
+    };
+    let refused = |made: Result<String, String>| made.expect_err("the cut parts them");
+    let block: &[&str] = &["R1", "C1"];
+    let note = "* V(out) is the output";
+    assert_eq!(
+        refused(created(block, "", "V=2*V(OUT)", note)),
+        "B1 reads OUT, which would be inside the new cell. Select both or neither."
+    );
+    assert_eq!(
+        refused(created(block, "", "V=1k*I(R1)", note)),
+        "B1 reads R1, which would be inside the new cell. Select both or neither."
+    );
+    assert_eq!(
+        refused(created(block, "", "V=1", &format!("{note}\n.ic V(out)=1"))),
+        "The directive \u{201c}.ic V(out)=1\u{201d} reads out, which would be inside the new \
+         cell. Change the directive, or select other parts."
+    );
+    assert_eq!(
+        refused(created(&["C1"], "1n*(1+V(in))", "V=1", note)),
+        "C1 reads in, which would not be in the new cell. Select both or neither."
+    );
+    created(block, "", "V=2*V(in)", note).expect("the input is a pin of the new cell");
+}
+
 /// A rename made with one test open carries the names the other tests give
 /// as well: a second test's noise output follows the block. One Undo, made
 /// with the second test open, takes the name back in both.

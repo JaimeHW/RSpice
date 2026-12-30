@@ -10,7 +10,9 @@ mod changes;
 pub use changes::{CheckedConfigurationReferences, DesignReferenceChanges};
 
 mod directives;
-pub use directives::{directives_read_inside_a_cell, follow_nets_in_directives};
+pub use directives::{
+    directives_read_inside_a_cell, directives_reading, follow_nets_in_directives,
+};
 mod drawing_renames;
 pub use drawing_renames::{DrawingRenames, written_globals};
 mod parts_read;

@@ -213,6 +213,28 @@ impl HierarchyExtractionPlan {
             .filter(|net| !net.boundary && !net.global_ground)
             .map(|net| net.source_name.as_str())
     }
+
+    /// The nets of the drawing that a part inside the new cell cannot name as
+    /// it did: those that stay outside, and those the cell's pins call
+    /// something else.
+    pub fn nets_lost_inside(&self) -> HashSet<&str> {
+        let inside = (self
+            .internal_source_net_names()
+            .map(str::to_ascii_lowercase))
+        .chain(
+            (self.ports.iter())
+                .filter(|port| port.name.eq_ignore_ascii_case(&port.source_net))
+                .map(|port| port.name.to_ascii_lowercase()),
+        )
+        .collect::<HashSet<_>>();
+        (self.point_to_net.values())
+            .chain(self.elsewhere.values())
+            .map(String::as_str)
+            // A global, ground among them, is the same net everywhere.
+            .filter(|net| *net != "0" && !net.ends_with('!'))
+            .filter(|net| !inside.contains(&net.to_ascii_lowercase()))
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

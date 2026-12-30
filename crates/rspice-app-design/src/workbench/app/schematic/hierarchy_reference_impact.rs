@@ -9,6 +9,9 @@
 //!
 //! A test's stimulus choice is such a reference: it names a source on the
 //! testbench, and a source moved into the new cell is no longer there.
+//!
+//! An expression and a directive name what stands on their own drawing, so
+//! the cell's edge must not part one from what it reads.
 
 use std::collections::BTreeMap;
 
@@ -17,9 +20,13 @@ use serde_json::Value;
 use crate::product::SimulationPlanId;
 use crate::simulation::plan::{AnalysisDraft, AnalysisKind, SimulationPlan};
 use crate::state::{
-    AnalysisResultSourceDomain, HierarchyExtractionPlan, RegressionTargetKind,
+    AnalysisResultSourceDomain, Component, HierarchyExtractionPlan, RegressionTargetKind,
     RegressionTargetSelector, SavedOutput, SavedOutputCompatibility, SavedOutputKind,
 };
+use rspice_design::references::{WrittenNames, directives_reading};
+use rspice_design::schematic::component::written_cards;
+use rspice_design::schematic::component_references::parts_reading;
+use rspice_design::schematic::document::SchematicDocument;
 
 use crate::workbench::app_state::Model;
 
@@ -27,6 +34,9 @@ pub(in crate::workbench) fn validate_hierarchy_reference_impact(
     model: &Model,
     extraction: &HierarchyExtractionPlan,
 ) -> Result<(), String> {
+    if let Some(cut) = names_cut_apart(model.schematic.document(), extraction) {
+        return Err(cut);
+    }
     let affected = extraction
         .source_instance_names
         .iter()
@@ -105,6 +115,69 @@ pub(in crate::workbench) fn validate_hierarchy_reference_impact(
             }
         ))
     }
+}
+
+/// What the edge of the new cell would part from a name it reads, each in a
+/// sentence; `None` when nothing.
+fn names_cut_apart(
+    document: &SchematicDocument,
+    extraction: &HierarchyExtractionPlan,
+) -> Option<String> {
+    let moves = |part: &&Component| extraction.source_component_ids.contains(&part.id);
+    let (inside, outside): (Vec<_>, Vec<_>) = document.components.iter().partition(moves);
+    let cards = written_cards(&document.components);
+    let names = |parts: &[&Component]| {
+        let mut names = WrittenNames::default();
+        for card in parts
+            .iter()
+            .filter_map(|part| cards.get(&part.id))
+            .flatten()
+        {
+            names.rename_element(&card.name, &card.name);
+        }
+        names
+    };
+    let mut moved = names(&inside);
+    for net in extraction.internal_source_net_names() {
+        moved.rename_net(net, net);
+    }
+    let mut left = names(&outside);
+    for net in extraction.nets_lost_inside() {
+        left.rename_net(net, net);
+    }
+
+    let from_outside = parts_reading(outside, &moved)
+        .into_iter()
+        .map(|(part, name)| {
+            format!(
+                "{part} reads {name}, which would be inside the new cell. Select both or neither."
+            )
+        });
+    let from_inside = parts_reading(inside, &left)
+        .into_iter()
+        .map(|(part, name)| {
+            format!(
+                "{part} reads {name}, which would not be in the new cell. Select both or neither."
+            )
+        });
+    // A directive stays with the drawing it is written on.
+    let directives = directives_reading(&document.design_notes, &moved);
+    let directives = directives.into_iter().map(|(line, name)| {
+        format!(
+            "The directive \u{201c}{line}\u{201d} reads {name}, which would be inside the new \
+             cell. Change the directive, or select other parts."
+        )
+    });
+    const LIMIT: usize = 3;
+    let found = (from_outside.chain(from_inside).chain(directives)).collect::<Vec<_>>();
+    let mut said = found.iter().take(LIMIT).cloned().collect::<Vec<_>>();
+    if found.len() > LIMIT {
+        said.push(format!(
+            "{} more would be cut off as well.",
+            found.len() - LIMIT
+        ));
+    }
+    (!said.is_empty()).then(|| said.join(" "))
 }
 
 fn scan_plan(
