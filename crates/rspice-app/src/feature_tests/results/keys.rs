@@ -100,13 +100,8 @@ fn no_results_key_collides_with_another_command() {
                     | ShortcutProfileIssueCode::PrefixCollision
             )
         })
+        .filter(|issue| results.iter().any(|key| issue.concerns(*key)))
         .map(|issue| issue.message())
-        .filter(|message| {
-            results.iter().any(|key| {
-                message.starts_with(&format!("{} conflicts with ", key.as_str()))
-                    || message.contains(&format!(" conflicts with {} on ", key.as_str()))
-            })
-        })
         .collect();
     assert!(collisions.is_empty(), "{collisions:#?}");
 }

@@ -468,7 +468,6 @@ fn invalid_save_keeps_the_draft_open_and_focuses_the_first_issue() {
     commit_editor(&Context::default(), &mut preferences_dialogs(&mut state));
 
     assert!(state.settings.shortcut_editor.open);
-    assert!(state.settings.shortcut_editor.error_summary.is_some());
     assert!(state.settings.shortcut_editor.focus_error.is_some());
     assert!(state.settings.shortcut_editor.query.is_empty());
     assert_eq!(

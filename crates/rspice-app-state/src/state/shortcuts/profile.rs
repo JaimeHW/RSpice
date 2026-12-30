@@ -558,8 +558,8 @@ impl ShortcutPreferences {
             for right in &effective[index + 1..] {
                 if let Some(Clash { code, severity }) = self.clash(left, right) {
                     let platforms = shared_platforms(&left.binding, &right.binding);
-                    issues.push(ShortcutProfileIssue::collision(
-                        severity, code, left, right, platforms,
+                    issues.push(ShortcutProfileIssue::of_collision(
+                        catalog, severity, code, left, right, platforms,
                     ));
                 }
             }
@@ -782,6 +782,47 @@ pub enum ShortcutProfileIssueCode {
     MissingBrowserAlternate,
 }
 
+/// One command's key in the way of another's: the same key, or the start of
+/// it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShortcutCollision {
+    first: CollidingKey,
+    second: CollidingKey,
+}
+
+/// The key of one of the two commands of a [`ShortcutCollision`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CollidingKey {
+    pub command: CommandKey,
+    pub slot: ShortcutBindingSlot,
+    pub sequence: ShortcutSequence,
+}
+
+impl CollidingKey {
+    fn of(bound: &EffectiveBinding) -> Self {
+        Self {
+            command: bound.command,
+            slot: bound.binding.slot(),
+            sequence: bound.binding.sequence().clone(),
+        }
+    }
+}
+
+impl ShortcutCollision {
+    /// The key of the command `command` is in the way of; `None` where
+    /// `command` is neither of the two.
+    #[must_use]
+    pub fn against(&self, command: CommandKey) -> Option<&CollidingKey> {
+        if self.first.command == command {
+            Some(&self.second)
+        } else if self.second.command == command {
+            Some(&self.first)
+        } else {
+            None
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShortcutProfileIssue {
     severity: ShortcutProfileIssueSeverity,
@@ -791,6 +832,7 @@ pub struct ShortcutProfileIssue {
     platforms: Vec<CommandPlatform>,
     slot: Option<ShortcutBindingSlot>,
     message: String,
+    collision: Option<ShortcutCollision>,
 }
 
 impl ShortcutProfileIssue {
@@ -808,6 +850,7 @@ impl ShortcutProfileIssue {
             platforms: Vec::new(),
             slot,
             message,
+            collision: None,
         }
     }
 
@@ -841,27 +884,41 @@ impl ShortcutProfileIssue {
         Self::new(severity, code, Some(command.id()), slot, message)
     }
 
-    fn collision(
+    fn of_collision(
+        catalog: &dyn CommandCatalog,
         severity: ShortcutProfileIssueSeverity,
         code: ShortcutProfileIssueCode,
         left: &EffectiveBinding,
         right: &EffectiveBinding,
         platforms: Vec<CommandPlatform>,
     ) -> Self {
-        Self::new(
+        let mut keys = [left, right].map(|bound| {
+            let label = catalog.label(bound.command);
+            (bound.binding.sequence(), label)
+        });
+        keys.sort_by_key(|(sequence, _)| sequence.strokes().len());
+        let [(shorter, first), (longer, second)] = keys;
+        let mut message = if shorter == longer {
+            format!("{first} and {second} both use {shorter}")
+        } else {
+            format!("{first} uses {shorter}, which begins {longer}, the key of {second}")
+        };
+        if platforms.len() < CommandPlatform::ALL.len() {
+            let labels = platforms.iter().map(|platform| platform.label());
+            message = format!("{message} ({})", labels.collect::<Vec<_>>().join(", "));
+        }
+        let mut issue = Self::new(
             severity,
             code,
             Some(left.command.id()),
             Some(left.binding.slot()),
-            format!(
-                "{} conflicts with {} on {} ({})",
-                left.command.as_str(),
-                right.command.as_str(),
-                platforms[0].label(),
-                left.binding.display_label()
-            ),
-        )
-        .on(platforms)
+            message,
+        );
+        issue.collision = Some(ShortcutCollision {
+            first: CollidingKey::of(left),
+            second: CollidingKey::of(right),
+        });
+        issue.on(platforms)
     }
 
     #[must_use]
@@ -887,6 +944,30 @@ impl ShortcutProfileIssue {
     #[must_use]
     pub fn message(&self) -> &str {
         &self.message
+    }
+
+    /// The platforms it is on; none for one that is wherever the profile is.
+    #[must_use]
+    pub fn platforms(&self) -> &[CommandPlatform] {
+        &self.platforms
+    }
+
+    /// The two keys, where the issue is that they are in each other's way.
+    #[must_use]
+    pub const fn collision(&self) -> Option<&ShortcutCollision> {
+        self.collision.as_ref()
+    }
+
+    /// Whether it is about a key of `command`.
+    #[must_use]
+    pub fn concerns(&self, command: CommandKey) -> bool {
+        match &self.collision {
+            Some(collision) => collision.against(command).is_some(),
+            None => self
+                .command_id
+                .as_ref()
+                .is_some_and(|id| id.as_str() == command.as_str()),
+        }
     }
 }
 

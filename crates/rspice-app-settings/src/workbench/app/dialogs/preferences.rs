@@ -213,6 +213,7 @@ impl PreferencesDialogs<'_> {
         if actions.open_shortcut_editor {
             let profile = self.model.preferences.shortcuts().clone();
             self.shortcut_editor.open(&profile);
+            shortcut_preferences::show_first_error(ctx, self.shortcut_editor, self.commands);
         }
         if actions.import_settings_file {
             self.begin_settings_import(ctx);

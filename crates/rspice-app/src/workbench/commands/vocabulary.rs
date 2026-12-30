@@ -893,6 +893,10 @@ impl CommandCatalog for CommandRegistry {
         CommandCatalog::resolve(command_registry(), id)
     }
 
+    fn label(&self, command: CommandKey) -> &'static str {
+        command_registry().label(command)
+    }
+
     fn context(&self, command: CommandKey) -> Option<ShortcutContext> {
         command_registry().context(command)
     }

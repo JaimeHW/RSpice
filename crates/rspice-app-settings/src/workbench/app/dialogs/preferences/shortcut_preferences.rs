@@ -93,8 +93,11 @@ pub struct ShortcutEditorState {
     /// cannot close or launch a second publication until completion.
     pub persistence_pending: bool,
     pub discard_confirmation: bool,
+    /// Why the last key was not taken or the last save not made, until the
+    /// next edit.
     pub error_summary: Option<String>,
     pub repair_receipt: Option<String>,
+    /// The key to bring into view and give the keyboard in the next frame.
     pub focus_error: Option<ShortcutCaptureTarget>,
     pub body_scroll_offset: f32,
 }
@@ -352,16 +355,6 @@ fn table_text_cell(
     response
 }
 
-fn registry_status_tone(audit: &ShortcutProfileAudit, command: CommandKey) -> TableCellTone {
-    if audit_issues_for_command(audit, command)
-        .any(|issue| issue.severity() == ShortcutProfileIssueSeverity::Error)
-    {
-        TableCellTone::Error
-    } else {
-        TableCellTone::Normal
-    }
-}
-
 pub fn render_editor(ctx: &Context, state: &mut PreferencesDialogs<'_>) {
     if !state.shortcut_editor.open {
         return;
@@ -369,10 +362,9 @@ pub fn render_editor(ctx: &Context, state: &mut PreferencesDialogs<'_>) {
 
     if !state.shortcut_editor.persistence_pending {
         process_key_capture(ctx, state.shortcut_editor, state.commands);
-        synchronize_editor_validation(state.shortcut_editor, state.commands);
     }
 
-    let save_enabled = {
+    let (save_enabled, errors) = {
         let editor = &state.shortcut_editor;
         let audit = editor
             .draft
@@ -380,7 +372,8 @@ pub fn render_editor(ctx: &Context, state: &mut PreferencesDialogs<'_>) {
             .expect("open editor owns a draft")
             .audit(state.commands);
         let errors = blocking_issue_count(&audit);
-        editor.dirty && editor.recording.is_none() && errors == 0 && !editor.persistence_pending
+        let idle = editor.recording.is_none() && !editor.persistence_pending;
+        (editor.dirty && idle && errors == 0, errors)
     };
 
     let choice = {
@@ -424,6 +417,10 @@ pub fn render_editor(ctx: &Context, state: &mut PreferencesDialogs<'_>) {
             .flush_body();
         if let Some((tone, title, detail)) = transaction_state.as_ref() {
             dialog = dialog.transaction_state(*tone, *title, detail.as_str());
+        }
+        if errors > 0 {
+            let things = if errors == 1 { "problem" } else { "problems" };
+            dialog = dialog.footer_problem(format!("{errors} {things} to fix before saving"));
         }
         let choice = dialog.show(ctx, |ui| {
             ui.add_enabled_ui(!editor.persistence_pending, |ui| {
@@ -586,7 +583,7 @@ fn toolbar_controls(
             .as_mut()
             .expect("editor draft")
             .reset_command(command);
-        mark_editor_changed(editor, registry);
+        mark_editor_changed(editor);
     }
 }
 
@@ -607,6 +604,7 @@ fn editor_table(
     };
     let column_width = table_width / 6.0;
     let row_height = Tokens::get(ui.ctx()).metrics.ctl_h.max(REGISTRY_ROW_HEIGHT);
+    let mut shown = None;
     egui::ScrollArea::horizontal()
         .id_salt("shortcut-editor-table-scroll")
         .show(ui, |ui| {
@@ -637,7 +635,11 @@ fn editor_table(
                     });
                     for command in commands.iter().copied() {
                         let label = registry.label(command);
-                        ui.push_id(command.as_str(), |ui| {
+                        let shows = ui.is_enabled()
+                            && editor
+                                .focus_error
+                                .is_some_and(|target| target.command == command);
+                        let row = ui.push_id(command.as_str(), |ui| {
                             semantic_table_row(ui, label, |ui| {
                                 let selected = editor.selected_command == Some(command);
                                 let response = selectable_table_cell(
@@ -693,7 +695,7 @@ fn editor_table(
                                 );
                                 table_text_cell(
                                     ui,
-                                    editor_status(audit, command),
+                                    &editor_status(audit, command, ui.ctx().os(), registry),
                                     false,
                                     false,
                                     column_width,
@@ -702,6 +704,9 @@ fn editor_table(
                                 );
                             });
                         });
+                        if shows {
+                            shown = Some(row.response.rect);
+                        }
                     }
                 })
                 .response;
@@ -717,6 +722,11 @@ fn editor_table(
                 node.set_label("Editable command bindings");
             });
         });
+    // The table's own scroll area moves sideways only, and takes every
+    // request to scroll made inside it.
+    if let Some(row) = shown {
+        ui.scroll_to_rect(row, Some(egui::Align::Center));
+    }
 }
 
 fn selectable_table_cell(
@@ -844,15 +854,12 @@ fn capture_button(
     };
     let response = key_capture_control(ui, &label, &accessible, is_recording, empty, max_width);
     if response.clicked() {
-        editor.selected_command = Some(command);
-        editor.recording = Some(target);
-        editor.capture_strokes.clear();
-        editor.capture_last_input_at = None;
-        editor.error_summary = None;
+        begin_capture(editor, target);
         response.request_focus();
     }
     if ui.is_enabled() && editor.focus_error == Some(target) {
         response.request_focus();
+        response.scroll_to_me(Some(egui::Align::Center));
         editor.focus_error = None;
     }
     ui.ctx().accesskit_node_builder(response.id, |node| {
@@ -866,32 +873,28 @@ fn capture_button(
     response
 }
 
-fn mark_editor_changed(editor: &mut ShortcutEditorState, registry: &Registry) {
+/// The row the reader edited stays where it is, whatever the edit has put it
+/// in the way of: the row and the footer say so.
+fn mark_editor_changed(editor: &mut ShortcutEditorState) {
     editor.dirty = editor.draft != editor.original;
     editor.discard_confirmation = false;
     editor.repair_receipt = None;
-    synchronize_editor_validation(editor, registry);
+    editor.error_summary = None;
 }
 
-fn synchronize_editor_validation(editor: &mut ShortcutEditorState, registry: &Registry) {
+/// Bring the first key that keeps the profile from being saved into view. The
+/// filter stays where it shows that row.
+pub fn show_first_error(ctx: &Context, editor: &mut ShortcutEditorState, registry: &Registry) {
     let audit = editor.draft.as_ref().expect("editor draft").audit(registry);
-    let errors = blocking_issue_count(&audit);
-    if errors == 0 {
-        editor.error_summary = None;
-        editor.focus_error = None;
-    } else {
-        let summary = format!(
-            "Resolve {errors} blocking shortcut conflict(s) before saving. Focus moved to the first affected binding."
-        );
-        if editor.error_summary.as_deref() != Some(summary.as_str()) {
-            editor.error_summary = Some(summary);
-            editor.focus_error = first_error_target(&audit, registry);
-            if let Some(target) = editor.focus_error {
-                editor.query.clear();
-                editor.context = editor_context(target.command, registry);
-                editor.selected_command = Some(target.command);
-            }
-        }
+    editor.focus_error = first_error_target(&audit, registry);
+    let Some(ShortcutCaptureTarget { command, .. }) = editor.focus_error else {
+        return;
+    };
+    editor.selected_command = Some(command);
+    let here = runtime_command_platform(ctx);
+    if !filtered_commands(editor, here, ctx.os(), registry).contains(&command) {
+        editor.query.clear();
+        editor.context = editor_context(command, registry);
     }
 }
 
@@ -1045,26 +1048,47 @@ fn platform_summary(
         .join(" / ")
 }
 
-/// What is wrong with the command's keys; nothing where they work.
-fn editor_status(audit: &ShortcutProfileAudit, command: CommandKey) -> &str {
-    audit_issues_for_command(audit, command)
-        .next()
-        .map_or("", ShortcutProfileIssue::message)
+/// What is wrong with the command's keys; nothing where they work. What keeps
+/// the profile from being saved goes first.
+fn editor_status(
+    audit: &ShortcutProfileAudit,
+    command: CommandKey,
+    operating_system: egui::os::OperatingSystem,
+    registry: &Registry,
+) -> String {
+    let concerning = |severity| {
+        audit
+            .issues()
+            .iter()
+            .find(|issue| issue.severity() == severity && issue.concerns(command))
+    };
+    let Some(issue) = concerning(ShortcutProfileIssueSeverity::Error)
+        .or_else(|| concerning(ShortcutProfileIssueSeverity::Warning))
+    else {
+        return String::new();
+    };
+    match issue
+        .collision()
+        .and_then(|collision| collision.against(command))
+    {
+        Some(other) => format!(
+            "{} is used by {}",
+            other.sequence.display_label_for(operating_system),
+            registry.label(other.command)
+        ),
+        None => issue.message().to_owned(),
+    }
 }
 
 fn editor_status_tone(audit: &ShortcutProfileAudit, command: CommandKey) -> TableCellTone {
-    registry_status_tone(audit, command)
-}
-
-fn audit_issues_for_command(
-    audit: &ShortcutProfileAudit,
-    command: CommandKey,
-) -> impl Iterator<Item = &ShortcutProfileIssue> {
-    audit.issues().iter().filter(move |issue| {
-        issue
-            .command_id()
-            .is_some_and(|id| id.as_str() == command.as_str())
-    })
+    let blocks = |issue: &ShortcutProfileIssue| {
+        issue.severity() == ShortcutProfileIssueSeverity::Error && issue.concerns(command)
+    };
+    if audit.issues().iter().any(blocks) {
+        TableCellTone::Error
+    } else {
+        TableCellTone::Normal
+    }
 }
 
 fn conflict_list(
@@ -1139,7 +1163,7 @@ fn conflict_list(
                                 .as_mut()
                                 .expect("editor draft")
                                 .acknowledge_protected_override(command);
-                            mark_editor_changed(editor, registry);
+                            mark_editor_changed(editor);
                         }
                     }
                 }
@@ -1195,7 +1219,7 @@ pub fn repair_invalid_entries(editor: &mut ShortcutEditorState, registry: &Regis
         .as_mut()
         .expect("editor draft")
         .remove_blocking_invalid_entries(registry);
-    mark_editor_changed(editor, registry);
+    mark_editor_changed(editor);
     editor.repair_receipt = Some(if removed.is_empty() {
         "No incompatible shortcut profile entries were removed.".to_owned()
     } else {
@@ -1307,16 +1331,7 @@ pub fn commit_editor(ctx: &Context, state: &mut PreferencesDialogs<'_>) {
         .expect("editor draft")
         .audit(state.commands);
     if !audit.is_valid() {
-        let count = blocking_issue_count(&audit);
-        state.shortcut_editor.error_summary = Some(format!(
-            "Shortcut profile was not saved. Resolve {count} blocking conflict(s); focus moved to the first affected binding."
-        ));
-        state.shortcut_editor.focus_error = first_error_target(&audit, state.commands);
-        if let Some(target) = state.shortcut_editor.focus_error {
-            state.shortcut_editor.query.clear();
-            state.shortcut_editor.context = editor_context(target.command, state.commands);
-            state.shortcut_editor.selected_command = Some(target.command);
-        }
+        show_first_error(ctx, state.shortcut_editor, state.commands);
         return;
     }
     let draft = state

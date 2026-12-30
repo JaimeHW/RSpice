@@ -45,6 +45,9 @@ pub trait CommandCatalog {
     /// The command a stored id names; `None` for an id no command has.
     fn resolve(&self, id: &str) -> Option<CommandKey>;
 
+    /// What menus call the command.
+    fn label(&self, command: CommandKey) -> &'static str;
+
     /// The context the command's keys act in; `None` for a key the catalog
     /// does not hold.
     fn context(&self, command: CommandKey) -> Option<ShortcutContext>;

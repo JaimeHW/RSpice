@@ -120,6 +120,13 @@ pub(super) fn paint_dashed_rect(painter: &egui::Painter, rect: egui::Rect, color
     }
 }
 
+pub(super) fn begin_capture(editor: &mut ShortcutEditorState, target: ShortcutCaptureTarget) {
+    cancel_capture(editor);
+    editor.selected_command = Some(target.command);
+    editor.recording = Some(target);
+    editor.error_summary = None;
+}
+
 pub fn process_key_capture(ctx: &Context, editor: &mut ShortcutEditorState, registry: &Registry) {
     let Some(target) = editor.recording else {
         return;
@@ -219,7 +226,7 @@ pub(super) fn finish_capture(
         platforms,
         Some(sequence),
     ) {
-        Ok(()) => mark_editor_changed(editor, registry),
+        Ok(()) => mark_editor_changed(editor),
         Err(error) => {
             editor.error_summary = Some(format!(
                 "Could not record {} for {}: {error}",
@@ -252,7 +259,7 @@ pub(super) fn clear_capture(
         platforms,
         None,
     ) {
-        Ok(()) => mark_editor_changed(editor, registry),
+        Ok(()) => mark_editor_changed(editor),
         Err(error) => editor.error_summary = Some(error.to_string()),
     }
     cancel_capture(editor);

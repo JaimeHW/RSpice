@@ -269,6 +269,10 @@ impl CommandCatalog for Registry {
         Registry::resolve(self, id)
     }
 
+    fn label(&self, command: CommandKey) -> &'static str {
+        Registry::label(self, command)
+    }
+
     fn context(&self, command: CommandKey) -> Option<ShortcutContext> {
         self.spec(command).map(|spec| spec.context)
     }
