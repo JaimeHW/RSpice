@@ -121,7 +121,10 @@ impl RuntimeQualificationOptions {
 }
 
 impl RuntimeCompileReport {
-    pub(crate) fn from_artifacts(
+    /// The report of `model` and `canonical_ir`, one module's compile, with
+    /// each target `qualifications` asks for and nothing the compiler
+    /// remarked.
+    pub fn from_artifacts(
         model: CompiledModel,
         canonical_ir: CanonicalIrArtifact,
         qualifications: RuntimeQualificationOptions,
