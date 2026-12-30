@@ -10,7 +10,7 @@ use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 use rspice_core_base::builtin_lib::LIBRARY_VERSION;
-use rspice_core_base::builtin_lib::parts::{NAMED_PART_RECORDS, NAMED_PARTS, named_part};
+use rspice_core_base::builtin_lib::parts::{NAMED_PART_RECORDS, NAMED_PARTS, model_in, named_part};
 use rspice_core_netlist::library::{LibParser, ResolvedLibSource};
 use serde::{Deserialize, Serialize};
 
@@ -99,16 +99,16 @@ impl KeptDevice {
         })
     }
 
-    /// Whether this build ships the device with this text.
+    /// Whether this build ships the device with this model.
     #[must_use]
     pub fn is_this_builds(&self) -> bool {
-        named_part(&self.name).is_some_and(|part| part.text == self.text)
+        named_part(&self.name).is_some_and(|part| part.model() == model_in(&self.text))
     }
 
-    /// Whether this build ships the device with another text.
+    /// Whether this build ships the device with another model.
     #[must_use]
     pub fn has_newer(&self) -> bool {
-        named_part(&self.name).is_some_and(|part| part.text != self.text)
+        named_part(&self.name).is_some_and(|part| part.model() != model_in(&self.text))
     }
 }
 
@@ -283,6 +283,10 @@ mod tests {
             version: "0.0.9".to_owned(),
         };
         let same = ProjectDevices::keeping([kept(shipped.text.to_owned())]).expect("it reads");
+        assert_eq!(same, ProjectDevices::default());
+        let reworded = kept(format!("* Other words.\n{}\n", shipped.model()));
+        assert!(!reworded.has_newer());
+        let same = ProjectDevices::keeping([reworded]).expect("it reads");
         assert_eq!(same, ProjectDevices::default());
 
         let older = kept("* Another text.\n.model 2N7002 VDMOS(VTO=2)\n".to_owned());

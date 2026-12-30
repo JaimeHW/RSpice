@@ -36,6 +36,12 @@ impl NamedPart {
         card
     }
 
+    /// The device's model as its file has it, without the comment above it.
+    #[must_use]
+    pub fn model(&self) -> &'static str {
+        model_in(self.text)
+    }
+
     /// The type the device's model is a card of: a kind of semiconductor, or
     /// the functional part the device runs on.
     #[must_use]
@@ -46,6 +52,17 @@ impl NamedPart {
             .and_then(|card| card.split([' ', '(']).nth(2))
             .unwrap_or_default()
     }
+}
+
+/// The model in a device's `text`, without the comment above it. A device is
+/// what its model says: a new comment does not make it another one.
+#[must_use]
+pub fn model_in(text: &str) -> &str {
+    let comment = (text.split_inclusive('\n'))
+        .take_while(|line| line.starts_with('*') || line.trim().is_empty())
+        .map(str::len)
+        .sum::<usize>();
+    text[comment..].trim_end()
 }
 
 /// Compile in the two files of each device of the list.

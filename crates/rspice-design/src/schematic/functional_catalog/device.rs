@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 
 use rspice_core_base::builtin_lib::LIBRARY_VERSION;
-use rspice_core_base::builtin_lib::parts::named_part;
+use rspice_core_base::builtin_lib::parts::{model_in, named_part};
 use rspice_core_netlist::netlist::{SourceKind, comment_start};
 
 use super::super::component::{Component, KeptPartText, LibraryCellInstance};
@@ -141,7 +141,7 @@ pub fn shipped_card(descriptor: &FunctionalPartDescriptor, name: &str) -> Option
         part_of_card(part.text).is_some_and(|of| of.stable_id == descriptor.stable_id)
     })?;
     Some(KeptPartText {
-        text: part.text.to_owned(),
+        text: part.model().to_owned(),
         version: LIBRARY_VERSION.to_owned(),
     })
 }
@@ -157,7 +157,7 @@ pub fn project_card(text: &str) -> KeptPartText {
 }
 
 /// The card a placement keeps of its device, when this build ships another
-/// text of it or ships the device no more.
+/// one or ships the device no more.
 #[must_use]
 pub fn older_card(binding: &LibraryCellInstance) -> Option<&KeptPartText> {
     let name = binding.functional_device()?;
@@ -165,7 +165,7 @@ pub fn older_card(binding: &LibraryCellInstance) -> Option<&KeptPartText> {
         .device_card()
         .filter(|card| !card.version.is_empty())?;
     named_part(name)
-        .is_none_or(|part| part.text != kept.text)
+        .is_none_or(|part| part.model() != model_in(&kept.text))
         .then_some(kept)
 }
 
