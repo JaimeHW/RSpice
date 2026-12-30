@@ -110,7 +110,6 @@ pub const LAUNCHER_TOUCH_MAX_WIDTH: f32 = 820.0;
 const LAUNCHER_TOUCH_TARGET: f32 = 44.0;
 const LAUNCHER_SEARCH_MAX_WIDTH: f32 = 420.0;
 const LAUNCHER_SORT_WIDTH: f32 = 145.0;
-const LAUNCHER_SEGMENT_MIN_WIDTH: f32 = 54.0;
 
 const SAFE_MODE_OPTION_HORIZONTAL_INSET: f32 = 16.0;
 
@@ -934,7 +933,7 @@ fn launcher_toolbar(ui: &mut Ui, cx: &mut Cx<'_, ProjectFeature>, layout: Launch
                 let filter_width = if layout.compact {
                     0.0
                 } else {
-                    ProjectLauncherFilter::ALL.len() as f32 * LAUNCHER_SEGMENT_MIN_WIDTH
+                    recent_rows::filter_width(ui)
                 };
                 let sort_width = if layout.phone {
                     0.0
@@ -945,18 +944,23 @@ fn launcher_toolbar(ui: &mut Ui, cx: &mut Cx<'_, ProjectFeature>, layout: Launch
                 let gaps = (control_count.saturating_sub(1) as f32) * 8.0;
                 let search_width = (ui.available_width() - filter_width - sort_width - gaps)
                     .clamp(1.0, LAUNCHER_SEARCH_MAX_WIDTH);
-                launcher_search_field(
+                let search = recent_rows::search(
                     ui,
-                    &mut cx.state.project_launcher_query,
+                    project_search_id(),
                     search_width,
-                    cx.wb
-                        .outbox
-                        .take::<crate::workbench::framework::requests::FocusProjectLauncherSearch>()
-                        .is_some(),
+                    &mut cx.state.project_launcher_query,
                 );
+                if cx
+                    .wb
+                    .outbox
+                    .take::<crate::workbench::framework::requests::FocusProjectLauncherSearch>()
+                    .is_some()
+                {
+                    search.request_focus();
+                }
 
                 if !layout.compact {
-                    launcher_filter_segments(ui, &mut cx.state.project_launcher_filter);
+                    recent_rows::filter(ui, &mut cx.state.project_launcher_filter);
                 }
 
                 if !layout.phone {
@@ -985,101 +989,6 @@ fn launcher_toolbar(ui: &mut Ui, cx: &mut Cx<'_, ProjectFeature>, layout: Launch
         ui.cursor().top(),
         Stroke::new(1.0, t.color.border),
     );
-}
-
-fn launcher_filter_segments(ui: &mut Ui, selected: &mut ProjectLauncherFilter) {
-    let t = Tokens::get(ui.ctx());
-    let options = ProjectLauncherFilter::ALL;
-    let width = options.len() as f32 * LAUNCHER_SEGMENT_MIN_WIDTH;
-    let (rect, group_response) =
-        ui.allocate_exact_size(vec2(width, t.metrics.ctl_h), Sense::hover());
-    group_response
-        .widget_info(|| WidgetInfo::labeled(WidgetType::RadioGroup, true, "Project filter"));
-    ui.ctx().accesskit_node_builder(group_response.id, |node| {
-        node.set_role(egui::accesskit::Role::RadioGroup);
-        node.set_label("Project filter");
-    });
-    ui.painter().rect(
-        rect,
-        t.radius,
-        t.color.bg_inset,
-        Stroke::new(1.0, t.color.border),
-        egui::StrokeKind::Inside,
-    );
-    let cell_width = rect.width() / options.len() as f32;
-    for (index, option) in options.iter().copied().enumerate() {
-        let cell = Rect::from_min_max(
-            egui::pos2(rect.left() + index as f32 * cell_width, rect.top()),
-            egui::pos2(rect.left() + (index + 1) as f32 * cell_width, rect.bottom()),
-        );
-        let mut response = ui.interact(
-            cell,
-            ui.make_persistent_id(("project-launcher-filter", option.label())),
-            Sense::click(),
-        );
-        let active = *selected == option;
-        response.widget_info(|| {
-            WidgetInfo::selected(WidgetType::RadioButton, true, active, option.label())
-        });
-        if index > 0 {
-            ui.painter().vline(
-                cell.left(),
-                cell.y_range(),
-                Stroke::new(1.0, t.color.border),
-            );
-        }
-        let fill = if active {
-            t.color.bg_active
-        } else if response.hovered() {
-            t.color.bg_hover
-        } else {
-            Color32::TRANSPARENT
-        };
-        if fill != Color32::TRANSPARENT {
-            ui.painter().rect_filled(cell.shrink(1.0), 0.0, fill);
-        }
-        if active {
-            ui.painter().hline(
-                (cell.left() + 1.0)..=(cell.right() - 1.0),
-                cell.bottom() - 1.0,
-                Stroke::new(2.0, t.color.accent),
-            );
-        }
-        ui.painter().text(
-            cell.center(),
-            Align2::CENTER_CENTER,
-            option.label(),
-            theme::sans(tokens::FS_0, FontWeight::Regular),
-            if active || response.hovered() {
-                t.color.text
-            } else {
-                t.color.text_dim
-            },
-        );
-        theme::paint_focus_ring(ui, &response, cell);
-        let previous = response.has_focus()
-            && ui.input_mut(|input| input.consume_key(Modifiers::NONE, egui::Key::ArrowLeft));
-        let next = response.has_focus()
-            && ui.input_mut(|input| input.consume_key(Modifiers::NONE, egui::Key::ArrowRight));
-        let destination = if previous {
-            index.checked_sub(1)
-        } else if next {
-            (index + 1 < options.len()).then_some(index + 1)
-        } else {
-            None
-        };
-        if let Some(destination) = destination {
-            *selected = options[destination];
-            let destination_id =
-                ui.make_persistent_id(("project-launcher-filter", options[destination].label()));
-            ui.memory_mut(|memory| {
-                memory.request_focus(destination_id);
-            });
-        } else if response_activated(ui, &response) && !active {
-            *selected = option;
-            response.mark_changed();
-        }
-    }
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -1211,97 +1120,6 @@ fn empty_project_list(ui: &mut Ui, nothing: NothingListed, action: &mut Option<L
 const EMPTY_LINE_GAP: f32 = 4.0;
 /// Air between that sentence and the actions under it.
 const EMPTY_ACTIONS_GAP: f32 = 14.0;
-
-fn launcher_search_field(
-    ui: &mut Ui,
-    query: &mut String,
-    width: f32,
-    request_focus: bool,
-) -> Response {
-    let t = Tokens::get(ui.ctx());
-    // accessibility-pointer-shim: the painted frame forwards pointer focus to
-    // the semantic TextEdit returned by the union below.
-    let (rect, outer_response) =
-        ui.allocate_exact_size(vec2(width, t.metrics.ctl_h), Sense::click());
-    ui.painter().rect_filled(rect, t.radius, t.color.bg_inset);
-    // Give the glyph and text separate deterministic rectangles. TextEdit's
-    // internal margin can collapse when an outer add_sized call constrains it,
-    // which previously let the hint cover the glyph at compact breakpoints.
-    let content_rect = Rect::from_min_max(
-        egui::pos2(rect.left() + 29.0, rect.top()),
-        egui::pos2((rect.right() - 8.0).max(rect.left() + 29.0), rect.bottom()),
-    );
-    let mut edit_ui = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(content_rect)
-            .layout(egui::Layout::left_to_right(Align::Center)),
-    );
-    let edit_response = edit_ui.add_sized(
-        content_rect.size(),
-        egui::TextEdit::singleline(query)
-            .id(project_search_id())
-            .hint_text("Project or path…")
-            .font(theme::field_sans())
-            .margin(Margin::ZERO)
-            .vertical_align(Align::Center)
-            .frame(Frame::NONE),
-    );
-    if request_focus || outer_response.clicked() {
-        edit_response.request_focus();
-    }
-    let focused = request_focus || edit_response.has_focus();
-    ui.painter().rect_stroke(
-        rect,
-        t.radius,
-        Stroke::new(
-            1.0,
-            if focused {
-                launcher_search_focus_border(&t)
-            } else {
-                t.color.border
-            },
-        ),
-        egui::StrokeKind::Inside,
-    );
-    if focused {
-        ui.painter().rect_filled(
-            Rect::from_min_max(
-                rect.min + vec2(1.0, 1.0),
-                egui::pos2(rect.left() + 3.0, rect.bottom() - 1.0),
-            ),
-            0.0,
-            t.color.accent,
-        );
-    }
-    let icon_rect = Rect::from_center_size(
-        egui::pos2(rect.left() + 13.5, rect.center().y),
-        Vec2::splat(13.0),
-    );
-    WorkbenchIcon::Search.paint(ui.painter(), icon_rect, t.color.text_faint);
-    let response = outer_response.union(edit_response);
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(
-            egui::WidgetType::TextEdit,
-            ui.is_enabled(),
-            "Project or path",
-        )
-    });
-    response
-}
-
-fn launcher_search_focus_border(t: &Tokens) -> Color32 {
-    let alpha = if t.mode == crate::ui::Mode::Light {
-        97
-    } else {
-        110
-    };
-    Color32::from_rgba_unmultiplied(
-        t.color.accent.r(),
-        t.color.accent.g(),
-        t.color.accent.b(),
-        alpha,
-    )
-}
 
 fn project_search_id() -> Id {
     Id::new("workbench.project_launcher.search")

@@ -428,7 +428,7 @@ fn the_launchers_list_is_worked_from_its_search_field_and_each_row_has_its_pin()
 
     // Down twice from the search field stands on the lower row, which Enter
     // opens.
-    let field = named(&settle(&mut app, Vec::new()), "Project or path")[0];
+    let field = named(&settle(&mut app, Vec::new()), "Search recent projects")[0];
     settle(&mut app, press(field));
     settle(&mut app, key(Key::ArrowDown).to_vec());
     settle(&mut app, key(Key::ArrowDown).to_vec());
@@ -442,7 +442,7 @@ fn the_launchers_list_is_worked_from_its_search_field_and_each_row_has_its_pin()
         &mut app.state.workbench,
         &mut app.state.platform,
     );
-    let field = named(&settle(&mut app, Vec::new()), "Project or path")[0];
+    let field = named(&settle(&mut app, Vec::new()), "Search recent projects")[0];
     settle(&mut app, press(field));
     settle(&mut app, vec![egui::Event::Text("upper".to_owned())]);
     settle(&mut app, key(Key::Enter).to_vec());

@@ -4,9 +4,10 @@
 //! device-local recents and verified interrupted-session candidates, then
 //! dispatches the same file and lifecycle workflows as the application menu.
 
+use egui::emath::GuiRounding as _;
 use egui::{
-    Align, Align2, Frame, Layout, Margin, Rect, Response, ScrollArea, Sense, Stroke, Ui, UiBuilder,
-    Vec2, WidgetInfo, WidgetType, pos2, vec2,
+    Align, Align2, Frame, Layout, Margin, Rect, ScrollArea, Sense, Stroke, Ui, UiBuilder, Vec2,
+    WidgetInfo, WidgetType, pos2, vec2,
 };
 use rspice_ui_kit::arranged::Noted as _;
 
@@ -19,7 +20,6 @@ use crate::workbench::design_system::{WorkbenchIcon, action_row, centered_conten
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::lifecycle::recovery::{RecoveryCandidate, RecoveryIntegrity};
 use crate::workbench::project::ProjectFeature;
-use crate::workbench::project::workspace_state::ProjectLauncherFilter;
 use crate::workbench::slots::ProjectState;
 use crate::workbench::tools::project_launcher::recent_rows::{
     self, COMPACT_WIDTH, NothingListed, RecentPick, RecentProject, RecentRowAction,
@@ -77,7 +77,7 @@ fn landing_header(ui: &mut Ui) {
         rect.bottom() - 0.5,
         Stroke::new(1.0, t.color.border),
     );
-    let content = centered_content_rect(rect, DESKTOP_GUTTER, CONTENT_MAX_WIDTH);
+    let content = content_rect(ui, rect);
     ui.painter().text(
         content.left_center(),
         Align2::LEFT_CENTER,
@@ -89,21 +89,31 @@ fn landing_header(ui: &mut Ui) {
         .widget_info(|| WidgetInfo::labeled(WidgetType::Label, ui.is_enabled(), "No project open"));
 }
 
+/// The page's column in `rect`, on whole pixels: a column that ends within
+/// one is clipped to it, and what it holds lost its right border there.
+fn content_rect(ui: &Ui, rect: Rect) -> Rect {
+    centered_content_rect(rect, DESKTOP_GUTTER, CONTENT_MAX_WIDTH)
+        .round_to_pixels(ui.pixels_per_point())
+}
+
 fn landing_body(ui: &mut Ui, cx: &mut Cx<'_, ProjectFeature>, action: &mut Option<LandingAction>) {
     let available = ui.available_rect_before_wrap();
     ui.allocate_rect(available, Sense::hover());
-    let mut content = centered_content_rect(available, DESKTOP_GUTTER, CONTENT_MAX_WIDTH);
+    let mut content = content_rect(ui, available);
     content.min.y = (content.top() + BODY_TOP).min(content.bottom());
     content.max.y = (content.bottom() - BODY_BOTTOM).max(content.top());
+    let pixels = ui.pixels_per_point();
 
     if content.width() >= STACK_BREAKPOINT {
         let rail_width = RAIL_WIDTH.min((content.width() * 0.40).max(1.0));
         let continue_width = (content.width() - rail_width - COLUMN_GAP).max(1.0);
-        let left_rect = Rect::from_min_size(content.min, vec2(continue_width, content.height()));
+        let left_rect = Rect::from_min_size(content.min, vec2(continue_width, content.height()))
+            .round_to_pixels(pixels);
         let right_rect = Rect::from_min_max(
             pos2(left_rect.right() + COLUMN_GAP, content.top()),
             content.right_bottom(),
-        );
+        )
+        .round_to_pixels(pixels);
 
         let mut left = ui.new_child(
             UiBuilder::new()
@@ -338,19 +348,30 @@ fn recent_toolbar(ui: &mut Ui, cx: &mut Cx<'_, ProjectFeature>, shown: usize) {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 5.0;
                     recent_toolbar_title(ui, shown);
-                    ui.add_space((ui.available_width() - 98.0).max(4.0));
-                    recent_toolbar_filters(ui, cx);
+                    let filter_width = recent_rows::filter_width(ui);
+                    ui.add_space((ui.available_width() - filter_width).max(4.0));
+                    recent_rows::filter(ui, &mut cx.state.project_launcher_filter);
                 });
                 ui.add_space(4.0);
-                let search_width = ui.available_width();
-                recent_toolbar_search(ui, cx, search_width);
+                recent_rows::search(
+                    ui,
+                    recent_search_id(),
+                    ui.available_width(),
+                    &mut cx.state.project_launcher_query,
+                );
             } else {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 7.0;
                     recent_toolbar_title(ui, shown);
-                    let search_width = (ui.available_width() - 118.0).clamp(150.0, 250.0);
-                    recent_toolbar_search(ui, cx, search_width);
-                    recent_toolbar_filters(ui, cx);
+                    let gap = ui.spacing().item_spacing.x;
+                    let left = ui.available_width() - recent_rows::filter_width(ui) - gap;
+                    recent_rows::search(
+                        ui,
+                        recent_search_id(),
+                        left.clamp(150.0, 250.0),
+                        &mut cx.state.project_launcher_query,
+                    );
+                    recent_rows::filter(ui, &mut cx.state.project_launcher_filter);
                 });
             }
         });
@@ -377,90 +398,6 @@ fn recent_toolbar_title(ui: &mut Ui, shown: usize) {
 
 fn recent_search_id() -> egui::Id {
     egui::Id::new("workbench.project.landing.search")
-}
-
-fn recent_toolbar_search(ui: &mut Ui, cx: &mut Cx<'_, ProjectFeature>, width: f32) {
-    let search = ui.add_sized(
-        [width.max(1.0), 24.0],
-        egui::TextEdit::singleline(&mut cx.state.project_launcher_query)
-            .id(recent_search_id())
-            .hint_text("Project or path…"),
-    );
-    ui.ctx().accesskit_node_builder(search.id, |node| {
-        node.set_label("Search recent projects");
-    });
-}
-
-fn recent_toolbar_filters(ui: &mut Ui, cx: &mut Cx<'_, ProjectFeature>) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 0.0;
-        for filter in ProjectLauncherFilter::ALL {
-            if segment_button(
-                ui,
-                filter.label(),
-                cx.state.project_launcher_filter == filter,
-            )
-            .clicked()
-            {
-                cx.state.project_launcher_filter = filter;
-            }
-        }
-    });
-}
-
-fn segment_button(ui: &mut Ui, label: &str, selected: bool) -> Response {
-    let t = Tokens::get(ui.ctx());
-    let width = match label {
-        "Pinned" => 56.0,
-        _ => 42.0,
-    };
-    let (rect, response) =
-        ui.allocate_exact_size(vec2(width, t.metrics.grid_row_h), Sense::click());
-    ui.painter().rect_filled(
-        rect,
-        0.0,
-        if selected {
-            t.color.bg_active
-        } else if response.hovered() {
-            t.color.bg_hover
-        } else {
-            t.color.bg_inset
-        },
-    );
-    ui.painter().rect_stroke(
-        rect,
-        0.0,
-        Stroke::new(1.0, t.color.border),
-        egui::StrokeKind::Inside,
-    );
-    if selected {
-        ui.painter().rect_filled(
-            Rect::from_min_max(pos2(rect.left(), rect.bottom() - 2.0), rect.right_bottom()),
-            0.0,
-            t.color.accent,
-        );
-    }
-    ui.painter().text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        label,
-        theme::sans(tokens::FS_0, FontWeight::Regular),
-        if selected {
-            t.color.text
-        } else {
-            t.color.text_dim
-        },
-    );
-    response.widget_info(|| {
-        WidgetInfo::selected(
-            WidgetType::SelectableLabel,
-            ui.is_enabled(),
-            selected,
-            label,
-        )
-    });
-    theme::paint_focus_ring(ui, &response, rect);
-    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 fn recent_empty_state(ui: &mut Ui, nothing: NothingListed) {
@@ -604,7 +541,7 @@ mod tests {
 
     use crate::workbench::framework::feature::harness::FeatureHarness;
     use crate::workbench::project::tests::harness;
-    use crate::workbench::project::workspace_state::ProjectLauncherSort;
+    use crate::workbench::project::workspace_state::{ProjectLauncherFilter, ProjectLauncherSort};
 
     /// The rows the landing lists for `harness`, read from the parts its page
     /// draws from.

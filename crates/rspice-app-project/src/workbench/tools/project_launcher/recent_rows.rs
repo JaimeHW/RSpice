@@ -15,7 +15,10 @@ use egui::{
 use crate::services::recent_files::{RecentFile, RecentKind, listed_name};
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
-use crate::ui::widgets::{Button, Problem, paint_problem_mark};
+use crate::ui::widgets::{
+    Button, Problem, SegmentedWidth, paint_problem_mark, search_field, segmented,
+    segmented_natural_width,
+};
 use crate::workbench::design_system::{WorkbenchIcon, elide_middle, elide_text};
 use crate::workbench::project::workspace_state::{ProjectLauncherFilter, ProjectLauncherSort};
 
@@ -296,6 +299,43 @@ impl NothingListed {
             Self::NoMatch => "Search for another part of the project's name or path.",
         }
     }
+}
+
+/// The field that searches the list, `width` wide.
+pub(crate) fn search(ui: &mut Ui, id: Id, width: f32, query: &mut String) -> Response {
+    search_field(
+        ui,
+        id,
+        "Search recent projects",
+        "Project or path\u{2026}",
+        width,
+        query,
+    )
+}
+
+/// The choice of the projects the list shows.
+pub(crate) fn filter(ui: &mut Ui, chosen: &mut ProjectLauncherFilter) {
+    let mut at = ProjectLauncherFilter::ALL
+        .iter()
+        .position(|filter| filter == chosen)
+        .unwrap_or_default();
+    if segmented(
+        ui,
+        "recent-projects.filter",
+        &ProjectLauncherFilter::ALL.map(ProjectLauncherFilter::label),
+        &mut at,
+        SegmentedWidth::Natural,
+    ) {
+        *chosen = ProjectLauncherFilter::ALL[at];
+    }
+}
+
+/// How wide [`filter`] stands.
+pub(crate) fn filter_width(ui: &Ui) -> f32 {
+    segmented_natural_width(
+        ui,
+        &ProjectLauncherFilter::ALL.map(ProjectLauncherFilter::label),
+    )
 }
 
 /// What the keyboard asks of the list from its search field.
