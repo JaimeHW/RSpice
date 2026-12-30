@@ -236,6 +236,15 @@ fn what_both_take_has_whoever_was_first() {
     give_value(&mut room.max, id, "4k");
     room.agree();
     assert_eq!(value(&room.ada), "4k");
+    step(&mut room.ada, |schematic| {
+        schematic.session.editor.selection.components = [id].into_iter().collect();
+        schematic.delete_selection();
+    });
+    give_value(&mut room.max, id, "5k");
+    room.agree();
+    assert_eq!(part(&room.max, ComponentType::Resistor), None);
+    let says = format!("Ada removed {name} first, so your change was taken back.");
+    assert_eq!(said(&room.max), says);
 
     // New parts of the same kind get a name each.
     draw(&mut room.ada, ComponentType::Resistor, 20);
@@ -244,7 +253,7 @@ fn what_both_take_has_whoever_was_first() {
     let mut names: Vec<_> = drawn(&room.ada).into_iter().map(|part| part.1).collect();
     names.sort();
     names.dedup();
-    assert_eq!(names.len(), 3, "{names:?}");
+    assert_eq!(names.len(), 2, "{names:?}");
 }
 
 #[test]

@@ -49,8 +49,9 @@ pub(super) struct GuestsSheet {
     /// This window lost the thread and waits for the sheet as a whole; and
     /// whether the host took meanwhile what this window had sent.
     anew: Option<bool>,
-    /// Who changed what, while something of the guest's is without an answer.
-    others: HashMap<u64, String>,
+    /// Who changed or removed what, while something of the guest's is without
+    /// an answer.
+    others: HashMap<u64, (String, &'static str)>,
     /// The guest could draw on it the last time.
     could_edit: bool,
 }
@@ -191,8 +192,10 @@ impl GuestsSheet {
                     let answer = taken.then_some(Answer::Taken);
                     let followed = documents::to_change(&content).and_then(|change| {
                         if !taken && drawing.has_open_changes() {
-                            let changed = change.objects().iter().map(|one| one.id);
-                            self.others.extend(changed.map(|id| (id, by.clone())));
+                            self.others.extend(change.objects().iter().map(|one| {
+                                let did = one.after.as_ref().map_or("removed", |_| "changed");
+                                (one.id, (by.clone(), did))
+                            }));
                         }
                         (drawing.hear(&change, answer))
                             .map_err(|conflict| format!("it does not fit: {conflict:?}"))
@@ -278,7 +281,7 @@ impl GuestsSheet {
                 .or_else(|| change.objects().iter().find_map(|one| theirs(&one.id)))
                 .map(|(id, who)| (change, id, who.clone()))
         });
-        let Some((change, id, who)) = first else {
+        let Some((change, id, (who, did))) = first else {
             return format!(
                 "Somebody changed the same as you first, so {} has theirs.",
                 session.host()
@@ -286,7 +289,7 @@ impl GuestsSheet {
         };
         let object = sheets::name_of(change, id);
         format!(
-            "{who} changed {} first, so your change was taken back.",
+            "{who} {did} {} first, so your change was taken back.",
             object.as_deref().unwrap_or("the same as you")
         )
     }
