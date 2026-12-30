@@ -292,27 +292,43 @@ impl Orbit<'_> {
         longest * super::halved_length(bisections) >= self.guard
     }
 
-    /// The tolerance of every orbit state ([`Orbit::states`]), given each
-    /// one's largest magnitude: the run's relative tolerance of it, with the
-    /// absolute one of a voltage or of a current.
-    fn state_tolerances<'a>(
-        &'a self,
-        peaks: impl Iterator<Item = Value> + 'a,
-    ) -> impl Iterator<Item = RefinementTolerance> + 'a {
+    /// The tolerance of every orbit state ([`Accepted::state`]) over
+    /// `traversals`, the same period taken once or more: the run's relative
+    /// tolerance of its largest magnitude, with the absolute one of a voltage
+    /// or of a current. The part of a filter's output that its states hold
+    /// has the output's own, however much of it the input takes back.
+    pub(super) fn state_tolerances(&self, traversals: &[&Traversal]) -> Vec<RefinementTolerance> {
         let (reltol, vntol, abstol) = self.mesh_tolerance;
-        self.states.iter().zip(peaks).map(move |(&row, peak)| {
+        let peak = |of: &dyn Fn(&Traversal) -> Value| {
+            traversals
+                .iter()
+                .map(|traversal| of(traversal))
+                .fold(0.0, Value::max)
+        };
+        let unknowns = self.states.iter().map(|&row| {
             let floor = match self.basis.unit(row) {
                 CoordinateUnit::Ampere => abstol,
                 _ => vntol,
             };
-            RefinementTolerance::from_peak(peak, reltol, floor)
-        })
+            RefinementTolerance::from_peak(peak(&|over| over.peaks[row]), reltol, floor)
+        });
+        let filters = self.basis.filter_outputs().enumerate();
+        let filters = filters.map(|(place, (_, floor))| {
+            let output = |over: &Traversal| over.filter_peaks.outputs.get(place).copied();
+            RefinementTolerance::from_peak(peak(&|over| output(over).unwrap_or(0.0)), reltol, floor)
+        });
+        unknowns.chain(filters).collect()
     }
 
-    /// The tolerance of every orbit state over `traversal`.
-    pub(super) fn traversal_tolerances(&self, traversal: &Traversal) -> Vec<RefinementTolerance> {
-        self.state_tolerances(self.states.iter().map(|&row| traversal.peaks[row]))
-            .collect()
+    /// What a refusal calls orbit state `state`.
+    fn state_name(&self, state: usize) -> String {
+        match self.states.get(state) {
+            Some(&row) => super::plain_name(self.basis.name(row)),
+            None => {
+                let filter = self.basis.filter_outputs().nth(state - self.states.len());
+                format!("the output of {}", filter.map_or("?", |(name, _)| name))
+            }
+        }
     }
 
     /// Compare an orbit with its refinement: its state at every point of the
@@ -337,13 +353,7 @@ impl Orbit<'_> {
                 worst.worst = what();
             }
         };
-        let tolerances: Vec<RefinementTolerance> = self
-            .state_tolerances(
-                self.states
-                    .iter()
-                    .map(|&row| coarse.peaks[row].max(fine.peaks[row])),
-            )
-            .collect();
+        let tolerances = self.state_tolerances(&[coarse, fine]);
         let moved: Vec<Value> = coarse
             .events
             .iter()
@@ -378,7 +388,7 @@ impl Orbit<'_> {
                 note(tolerance.deviation(a, a.clamp(least, greatest)), &|| {
                     format!(
                         "{} at {}",
-                        super::plain_name(self.basis.name(self.states[state])),
+                        self.state_name(state),
                         super::instant(point.time)
                     )
                 });
@@ -440,7 +450,7 @@ impl Orbit<'_> {
         let mut worst: Value = 0.0;
         for _ in 0..3 {
             let direction: Vec<Value> = (0..n)
-                .map(|index| next() * self.basis.unit(index).scale(z[index]))
+                .map(|index| next() * self.basis.scale(index, z[index]))
                 .collect();
             let predicted: Vec<Value> = phi
                 .iter()

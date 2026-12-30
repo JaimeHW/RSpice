@@ -34,7 +34,7 @@
 //!   at that fundamental and is refused by its turn count.
 
 use super::Refusal;
-use super::basis::{AngleOwner, CoordinateUnit, DiscreteFingerprint, ShootingBasis};
+use super::basis::{AngleOwner, CoordinateUnit, DiscreteFingerprint, FilterPeaks, ShootingBasis};
 use super::boundary::{self, ObservedEvent};
 use crate::abort_signal::AbortSignal;
 use crate::analysis::{PssConfig, whole_turns};
@@ -113,7 +113,8 @@ pub(super) struct Accepted {
     /// Whether the step into it restarts the integration
     /// ([`AcceptedStep::restart`]).
     pub(super) restart: bool,
-    /// The orbit's states there, in [`Orbit::states`] order.
+    /// The orbit's states there: the unknowns of [`Orbit::states`], and then
+    /// the part of each `laplace_*` filter's output that its states hold.
     pub(super) state: Vec<Value>,
 }
 
@@ -136,6 +137,9 @@ pub(super) struct Traversal {
     /// in the chart of the period's start, where it does not wrap: the peak
     /// of its unwrapped integral.
     pub(super) angle_peaks: Vec<Value>,
+    /// The largest magnitudes of the `laplace_*` filters' coordinates and
+    /// outputs.
+    pub(super) filter_peaks: FilterPeaks,
     /// How far rounding may leave each `idtmod`'s own multiplier from one in
     /// the recurrence of these steps where nothing pulls its phase back
     /// ([`AngleTrack::multiplier_rounding`]); zero for a code model's angle.
@@ -451,13 +455,13 @@ impl Orbit<'_> {
             std::cell::RefCell::new(Vec::with_capacity(mesh.len() + 8));
         let observer =
             |time: Value, circuit: &CircuitData, solution: &[Value], step: Option<AcceptedStep>| {
-                let state = self.states.iter().map(|&row| solution[row]).collect();
+                let probe = super::basis::probe(time, circuit)?;
+                let states = self.states.iter().map(|&row| solution[row]);
+                let state = states.chain(self.basis.held_outputs(&probe)).collect();
                 let step = step.as_ref().filter(|step| step.step > 0.0);
                 let order = step.map(StepOrder::of);
                 let restart = step.is_some_and(|step| step.restart);
-                probes
-                    .borrow_mut()
-                    .push(super::basis::probe(time, circuit)?);
+                probes.borrow_mut().push(probe);
                 let mut accepted = accepted.borrow_mut();
                 // An instant accepted twice keeps its later state and the step
                 // that reached it.
@@ -550,6 +554,7 @@ impl Orbit<'_> {
             peaks: peaks.into_inner(),
             turns,
             angle_peaks: turning.borrow().iter().map(|track| track.peak).collect(),
+            filter_peaks: self.basis.filter_peaks(&probes),
             angle_roundings,
         })
     }
@@ -572,7 +577,8 @@ impl Orbit<'_> {
             // the period, within TOL of its 63 rad. An angle error `δ` moves
             // an output of amplitude `A` by at most `A·δ`, so nothing here
             // divides by `A`, and amplitude zero is held too.
-            CoordinateUnit::Model | CoordinateUnit::Angle => 0.0,
+            CoordinateUnit::Angle => 0.0,
+            CoordinateUnit::Model => self.basis.filter_floor(index).unwrap_or(0.0),
         };
         (self.config.tolerance * peak)
             .max(resolution)
@@ -583,15 +589,19 @@ impl Orbit<'_> {
     /// took from `z`.
     pub(super) fn tolerances(&self, z: &[Value], traversal: &Traversal) -> Vec<Value> {
         let angles = self.basis.angles();
+        let filtered = self.basis.filter_coordinates();
         z.iter()
             .zip(&traversal.z_end)
             .enumerate()
             .map(|(index, (start, end))| {
                 // An angle's peak is its unwrapped one, and its end is read in
                 // the start's chart already.
-                let over_period = match angles.iter().position(|angle| angle.index == index) {
-                    Some(place) => traversal.angle_peaks.get(place),
-                    None => traversal.peaks.get(index),
+                let angle = angles.iter().position(|angle| angle.index == index);
+                let filter = filtered.binary_search(&index).ok();
+                let over_period = match (angle, filter) {
+                    (Some(place), _) => traversal.angle_peaks.get(place),
+                    (None, Some(place)) => traversal.filter_peaks.coordinates.get(place),
+                    (None, None) => traversal.peaks.get(index),
                 };
                 let peak = over_period
                     .copied()
@@ -635,7 +645,7 @@ impl Orbit<'_> {
         let wanted = signature(&base.events);
         let mut phi = vec![vec![0.0; n]; n];
         for column in 0..n {
-            let mut step = FD_STEP * self.basis.unit(column).scale(z[column]);
+            let mut step = FD_STEP * self.basis.scale(column, z[column]);
             let mut taken = None;
             'attempts: for _ in 0..4 {
                 for sign in [1.0, -1.0] {
@@ -675,7 +685,7 @@ impl Orbit<'_> {
         let mut phi = vec![vec![0.0; n]; n];
         for column in 0..n {
             let mut direction = vec![0.0; n];
-            direction[column] = self.basis.unit(column).scale(z[column]);
+            direction[column] = self.basis.scale(column, z[column]);
             let Some((_, derivative)) =
                 self.central_difference(image, z, &direction, mesh, &base.events, FD_STEP)?
             else {
@@ -708,7 +718,7 @@ impl Orbit<'_> {
         let mut phi = vec![vec![0.0; n]; n];
         for column in 0..n {
             let mut direction = vec![0.0; n];
-            direction[column] = self.basis.unit(column).scale(z[column]);
+            direction[column] = self.basis.scale(column, z[column]);
             // A response below a millionth of the step is the traversals'
             // Newton tolerance, as the check takes it.
             let floor = 1.0e-6 * direction[column].abs();

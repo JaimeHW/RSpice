@@ -229,7 +229,7 @@ impl Orbit<'_> {
         scale: Value,
     ) -> Vec<StepLimit> {
         let accepted = &traversal.accepted;
-        let tolerances = self.traversal_tolerances(traversal);
+        let tolerances = self.state_tolerances(&[traversal]);
         let mut limits = Vec::with_capacity(accepted.len());
         let Some(first) = accepted.first() else {
             return limits;

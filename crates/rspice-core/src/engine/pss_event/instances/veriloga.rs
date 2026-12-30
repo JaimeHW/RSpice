@@ -6,7 +6,7 @@ use crate::device::veriloga::framed::{
     FramedError, FramedInstance, OutputPartials, RowTolerances, wrapped,
 };
 use crate::engine::SimulationError;
-use crate::engine::pss_event::basis::{ShootingBasis, retained_slots};
+use crate::engine::pss_event::basis::{InstanceCoordinates, ShootingBasis, retained_slots};
 use crate::engine::pss_event::instant;
 use crate::engine::pss_event::pac::instance_refusal;
 use crate::engine::transient::device_noise::processes::{
@@ -16,9 +16,13 @@ use crate::engine::transient::state_capture::{AcceptedStep, CapturedTransientSta
 use crate::identity::AnalysisKind;
 use crate::{CircuitData, Value};
 use rspice_veriloga::vm::{
-    IntegrationCoefficients, PeriodicOperatorKind, PeriodicOperatorSite, VmAcceptedCheckpoint,
+    IntegrationCoefficients, PeriodicOperatorKind, PeriodicOperatorRecord, PeriodicOperatorSite,
+    VmAcceptedCheckpoint,
 };
 use std::collections::BTreeSet;
+
+mod filter;
+use filter::Filter;
 
 /// An operator with state whose output is an unknown.
 struct Site {
@@ -27,6 +31,18 @@ struct Site {
     unknown: usize,
     /// An `idtmod`'s modulus and offset.
     wrap: Option<(Value, Value)>,
+    /// What a `laplace_*` filter has between its input and its output.
+    filter: Option<Filter>,
+}
+
+impl Site {
+    /// The row its input enters: a filter's own, and any other operator's
+    /// output's.
+    fn input_row(&self) -> usize {
+        self.filter
+            .as_ref()
+            .map_or(self.unknown, |filter| filter.input)
+    }
 }
 
 /// A variable the instance keeps from one accepted point to the next.
@@ -68,6 +84,8 @@ pub(super) struct Instance {
     kept: Vec<Kept>,
     /// Its integrator slots, in `z`'s order.
     slots: Vec<usize>,
+    /// Its filters whose states are in `z`, in the order they follow them.
+    filters: Vec<usize>,
     /// Every column of the circuit's its equations may read, sorted.
     columns: Vec<usize>,
     tolerances: RowTolerances,
@@ -117,7 +135,7 @@ impl Instance {
     pub(super) fn admits(device: &VerilogADevice) -> Result<(), Declined> {
         for operator in device.analog_operator_inventory() {
             let reason = match operator {
-                "ddt" | "idt" | "idtmod" => continue,
+                "ddt" | "idt" | "idtmod" | "laplace_*" => continue,
                 "$abstime" => "reads `$abstime`, so its equations move with time itself".to_owned(),
                 "cross" | "last_crossing" | "above" | "timer" => format!(
                     "uses `{operator}`, whose event moves with the circuit in a way the \
@@ -149,14 +167,15 @@ impl Instance {
         let mut next = unknowns;
         basis
             .instance_coordinates()
-            .map(|(device, slots, reals)| {
-                let Some(live) = start.circuit.veriloga_devices().iter().nth(device) else {
+            .map(|coordinates| {
+                let devices = start.circuit.veriloga_devices();
+                let Some(live) = devices.iter().nth(coordinates.device) else {
                     return Err(Declined(None));
                 };
                 let instance = Self::of(
                     live,
-                    (device, slots, reals),
-                    (unknowns, next),
+                    coordinates,
+                    (&start.solution, next),
                     interval,
                     tolerances,
                 )?;
@@ -166,16 +185,22 @@ impl Instance {
             .collect()
     }
 
-    /// The instance `live`, the circuit's `device`th, whose coordinates of
-    /// `z` are the integrator slots `slots` and then the variables `reals`;
-    /// the circuit has `unknowns` unknowns, and `first` is its own first.
+    /// The instance `live`, which holds `coordinates` of `z`, where the
+    /// circuit's unknowns are `solution`; `first` is its own first unknown.
     fn of(
         live: &VerilogADevice,
-        (device, slots, reals): (usize, Vec<usize>, &[usize]),
-        (unknowns, first): (usize, usize),
+        coordinates: InstanceCoordinates<'_>,
+        (solution, first): (&[Value], usize),
         interval: Value,
         tolerances: RowTolerances,
     ) -> Result<Self, Declined> {
+        let InstanceCoordinates {
+            device,
+            integrators: slots,
+            filters,
+            reals,
+        } = coordinates;
+        let unknowns = solution.len();
         let name = live.name.to_string();
         let accepted = live
             .checkpoint_state()
@@ -205,17 +230,30 @@ impl Instance {
         let sites: Vec<Site> = live
             .periodic_operator_sites()
             .into_iter()
-            .map(|site| Site {
-                site,
-                unknown: take(),
-                wrap: (site.kind == PeriodicOperatorKind::WrappedIntegral)
-                    .then(|| wraps.iter().find(|(slot, _)| *slot == site.slot)?.1)
-                    .flatten(),
+            .map(|site| {
+                let unknown = take();
+                let filter = if site.kind == PeriodicOperatorKind::Laplace {
+                    let states = filters.iter().find(|filter| filter.slot == site.slot);
+                    Some(Filter::of(live, site.slot, states, &mut take).ok_or(Declined(None))?)
+                } else {
+                    None
+                };
+                Ok(Site {
+                    site,
+                    unknown,
+                    wrap: (site.kind == PeriodicOperatorKind::WrappedIntegral)
+                        .then(|| wraps.iter().find(|(slot, _)| *slot == site.slot)?.1)
+                        .flatten(),
+                    filter,
+                })
             })
-            .collect();
+            .collect::<Result<_, Declined>>()?;
         let main = framed(&held)?;
-        // An operator that has not run holds no coordinate of `z`.
-        if let Some(idle) = sites.iter().find(|site| !slots.contains(&site.site.slot)) {
+        // An integrator that has not run holds no coordinate of `z`.
+        if let Some(idle) = sites
+            .iter()
+            .find(|site| site.filter.is_none() && !slots.contains(&site.site.slot))
+        {
             return Err(declined(
                 &name,
                 format!("has not evaluated its {} yet", main.label(idle.site)),
@@ -261,28 +299,57 @@ impl Instance {
             .filter_map(|(_, col)| col)
             .chain(main.equation_rows().iter().copied())
             .collect();
-        Ok(Self {
+        let mut instance = Self {
             name,
             device,
             framed: main,
             sites,
             kept,
             slots,
+            filters: filters.iter().map(|filter| filter.slot).collect(),
             columns: columns.into_iter().collect(),
             tolerances,
             latest: None,
-        })
+        };
+        // A branch that a parameter switches off never runs its filters.
+        if instance.sites.iter().any(|site| site.filter.is_some()) {
+            let inputs = instance.read_inputs(live, &accepted, solution)?.inputs;
+            for (site, input) in instance.sites.iter_mut().zip(inputs) {
+                if let Some(filter) = &mut site.filter {
+                    filter.runs = input.is_some();
+                }
+            }
+        }
+        Ok(instance)
     }
 
-    /// How many unknowns it adds: its operators' outputs and the variables
-    /// it keeps that are coordinates of `z`.
+    /// What its operators see where `live` accepted `solution`.
+    fn read_inputs(
+        &mut self,
+        live: &VerilogADevice,
+        accepted: &VmAcceptedCheckpoint,
+        solution: &[Value],
+    ) -> Result<PeriodicOperatorRecord, Declined> {
+        let outputs = self.outputs(live, accepted, solution)?;
+        self.framed.set_outputs(&outputs, None);
+        self.framed
+            .current(solution)
+            .and_then(|_| self.framed.record())
+            .map_err(|error| failed(&self.name, &error))
+    }
+
+    /// How many unknowns it adds: its operators' outputs, what its filters
+    /// have between their inputs and outputs, and the variables it keeps that
+    /// are coordinates of `z`.
     pub(super) fn unknowns(&self) -> usize {
-        self.own_unknowns().count()
+        let filters = self.sites.iter().filter_map(|site| site.filter.as_ref());
+        self.read_unknowns().count() + filters.map(Filter::unknowns).sum::<usize>()
     }
 
-    fn own_unknowns(&self) -> impl Iterator<Item = usize> + '_ {
+    /// Its unknowns that its equations and its operators' inputs may read.
+    fn read_unknowns(&self) -> impl Iterator<Item = usize> + '_ {
         let sites = self.sites.iter().map(|site| site.unknown);
-        sites.chain(self.constants())
+        sites.chain(self.kept_unknowns())
     }
 
     /// The `ddt` outputs that are unknowns.
@@ -294,22 +361,35 @@ impl Instance {
     }
 
     /// The variables it keeps that are unknowns.
-    pub(super) fn constants(&self) -> impl Iterator<Item = usize> + '_ {
+    fn kept_unknowns(&self) -> impl Iterator<Item = usize> + '_ {
         self.kept
             .iter()
             .filter_map(|kept| kept.moved.as_ref().map(|moved| moved.unknown))
     }
 
+    /// Its unknowns that nothing moves: the variables it keeps, and the
+    /// states of a filter it does not run.
+    pub(super) fn constants(&self) -> impl Iterator<Item = usize> + '_ {
+        self.sites
+            .iter()
+            .filter_map(|site| site.filter.as_ref())
+            .filter(|filter| !filter.runs)
+            .flat_map(Filter::states)
+            .chain(self.kept_unknowns())
+    }
+
     /// Every entry its operators may fill.
     pub(super) fn positions(&self, add: &mut dyn FnMut(usize, usize)) {
-        for &row in self.framed.equation_rows() {
-            for col in self.columns.iter().copied().chain(self.own_unknowns()) {
+        let inputs = self.sites.iter().map(Site::input_row);
+        let rows = self.framed.equation_rows().iter().copied();
+        for row in rows.chain(inputs).chain(self.kept_unknowns()) {
+            for col in self.columns.iter().copied().chain(self.read_unknowns()) {
                 add(row, col);
             }
         }
-        for row in self.own_unknowns() {
-            for col in self.columns.iter().copied().chain(self.own_unknowns()) {
-                add(row, col);
+        for site in &self.sites {
+            if let Some(filter) = &site.filter {
+                filter.positions(site.unknown, add);
             }
         }
     }
@@ -374,7 +454,7 @@ impl Instance {
             .checkpoint_state()
             .map_err(|error| declined(&self.name, format!("cannot be linearized: {error}")))?
             .accepted;
-        let outputs = self.outputs(live, &accepted)?;
+        let outputs = self.outputs(live, &accepted, solution)?;
         self.hold(time, solution, &outputs, &accepted)?;
         self.pass_wraps(time, solution, &outputs)?;
         let name = &self.name;
@@ -384,6 +464,19 @@ impl Instance {
         let current = framed.current(solution).map_err(failed)?;
         let companion = framed.companion(solution).map_err(failed)?;
         let record = framed.record().map_err(failed)?;
+        for (site, input) in self.sites.iter().zip(&record.inputs) {
+            if let Some(filter) = &site.filter
+                && filter.runs != input.is_some()
+            {
+                return Err(declined(
+                    name,
+                    format!(
+                        "runs its {} at some points of the period and not at others",
+                        framed.label(site.site)
+                    ),
+                ));
+            }
+        }
         let inputs = framed.input_partials(&record);
         let partials = framed
             .output_partials(solution, &outputs, (&current, &companion), &inputs)
@@ -401,7 +494,7 @@ impl Instance {
         // the charge a derivative differentiates.
         let mut input = |site: &Site, col: usize, partial: Value| match site.site.kind {
             PeriodicOperatorKind::Derivative => charges.push((site.unknown, col, partial)),
-            _ => stamped.g.push((site.unknown, col, -partial)),
+            _ => stamped.g.push((site.input_row(), col, -partial)),
         };
         for (site, inputs) in self.sites.iter().zip(&inputs) {
             for partial in inputs {
@@ -410,6 +503,10 @@ impl Instance {
         }
         for (site, partials) in self.sites.iter().zip(&partials) {
             let Some(OutputPartials { inputs, .. }) = partials else {
+                // The output of a filter that does not run is not read.
+                if site.filter.as_ref().is_some_and(|filter| !filter.runs) {
+                    continue;
+                }
                 return Err(declined(
                     name,
                     format!(
@@ -427,7 +524,10 @@ impl Instance {
                 PeriodicOperatorKind::Derivative => {
                     stamped.g.push((site.unknown, site.unknown, -1.0));
                 }
-                _ => stamped.integrals.push((site.unknown, site.unknown, 1.0)),
+                _ => match &site.filter {
+                    Some(filter) => filter.stamp(site.unknown, stamped),
+                    None => stamped.integrals.push((site.unknown, site.unknown, 1.0)),
+                },
             }
             let equations = partials.map_or_else(Vec::new, |partials| partials.equations);
             for (&row, (conduction, companion)) in self.framed.equation_rows().iter().zip(equations)
@@ -457,12 +557,20 @@ impl Instance {
                         PeriodicOperatorKind::Derivative => {
                             charges.push((site.unknown, moved.unknown, partial));
                         }
-                        _ => stamped.g.push((site.unknown, moved.unknown, -partial)),
+                        _ => stamped.g.push((site.input_row(), moved.unknown, -partial)),
                     }
                 }
             }
         }
-        stamped.unknowns.extend(&outputs);
+        for ((site, output), input) in self.sites.iter().zip(&outputs).zip(&record.inputs) {
+            stamped.unknowns.push(*output);
+            if let Some(filter) = &site.filter {
+                stamped.unknowns.push(input.unwrap_or(0.0));
+                let kept = accepted.laplace_filters.get(site.site.slot);
+                let kept = kept.ok_or(Declined(None))?;
+                stamped.unknowns.extend(filter.coordinates(&kept.state));
+            }
+        }
         stamped.unknowns.extend(
             self.kept
                 .iter()
@@ -487,7 +595,7 @@ impl Instance {
     /// Measure the module's noise where [`Self::stamp`] last read it, into its
     /// device's place in `measured`: every operator it reads at the output the
     /// point accepted, and what a process adds to an operator's input at the
-    /// row of the operator's output.
+    /// row that input enters.
     pub(super) fn noise(
         &self,
         circuit: &CircuitData,
@@ -540,19 +648,26 @@ impl Instance {
         }
         measured[self.device] = Some(RuntimeOrbitNoise {
             noise: measure_prepared_runtime_device(&mut probe, &self.name, solution, 1.0)?,
-            operator_rows: self.sites.iter().map(|site| site.unknown + 1).collect(),
+            operator_rows: self.sites.iter().map(|site| site.input_row() + 1).collect(),
         });
         Ok(())
     }
 
-    /// Each operator's output as `live` accepted it: an integral, an
-    /// `idtmod`'s unwrapped, or a derivative.
+    /// Each operator's output as `live` accepted it at `solution`: an
+    /// integral, an `idtmod`'s unwrapped, a derivative, or what a filter's
+    /// states and its input give.
     fn outputs(
-        &self,
+        &mut self,
         live: &VerilogADevice,
         accepted: &VmAcceptedCheckpoint,
+        solution: &[Value],
     ) -> Result<Vec<Value>, Declined> {
-        self.sites
+        let held = |filter: &Filter, slot: usize| {
+            let kept = accepted.laplace_filters.get(slot)?;
+            Some(filter.held(&kept.state))
+        };
+        let mut outputs: Vec<Value> = self
+            .sites
             .iter()
             .map(|site| {
                 let slot = site.site.slot;
@@ -562,11 +677,92 @@ impl Instance {
                     PeriodicOperatorKind::Derivative => {
                         accepted.state_derivatives_prev.get(slot).copied()
                     }
-                    PeriodicOperatorKind::Laplace | PeriodicOperatorKind::Delay => None,
+                    PeriodicOperatorKind::Laplace => {
+                        site.filter.as_ref().and_then(|filter| held(filter, slot))
+                    }
+                    PeriodicOperatorKind::Delay => None,
                 }
                 .ok_or(Declined(None))
             })
-            .collect()
+            .collect::<Result<_, _>>()?;
+        // A filter as fast as its input passes a part of it on at once, and
+        // the input may read the outputs of the operators that run before it:
+        // each pass settles one more of them.
+        let direct = |site: &Site| {
+            site.filter
+                .as_ref()
+                .is_some_and(|filter| filter.direct != 0.0)
+        };
+        if !self.sites.iter().any(direct) {
+            return Ok(outputs);
+        }
+        for _ in 0..=self.sites.len() {
+            let failed = |error: FramedError| failed(&self.name, &error);
+            self.framed.set_outputs(&outputs, None);
+            self.framed.current(solution).map_err(failed)?;
+            let inputs = self.framed.record().map_err(failed)?.inputs;
+            let mut settled = true;
+            for ((site, output), input) in self.sites.iter().zip(&mut outputs).zip(inputs) {
+                let Some(filter) = site.filter.as_ref().filter(|_| direct(site)) else {
+                    continue;
+                };
+                let held = held(filter, site.site.slot).ok_or(Declined(None))?;
+                let now = held + filter.direct * input.unwrap_or(0.0);
+                settled &= now.to_bits() == output.to_bits();
+                *output = now;
+            }
+            if settled {
+                return Ok(outputs);
+            }
+        }
+        Err(Declined(None))
+    }
+
+    /// How far the absolute tolerances of the circuit's voltages and currents
+    /// let the input of each of its filters move, where `circuit` holds it at
+    /// `solution`; zero for an input that reads neither.
+    pub(super) fn filter_inputs(
+        &mut self,
+        circuit: &CircuitData,
+        solution: &[Value],
+        inputs: &mut Vec<Value>,
+    ) -> Result<(), Declined> {
+        if self.filters.is_empty() {
+            return Ok(());
+        }
+        let Some(live) = circuit.veriloga_devices().iter().nth(self.device) else {
+            return Err(Declined(None));
+        };
+        let accepted = live
+            .checkpoint_state()
+            .map_err(|_| Declined(None))?
+            .accepted;
+        let record = self.read_inputs(live, &accepted, solution)?;
+        let partials = self.framed.input_partials(&record);
+        for &slot in &self.filters {
+            let site = self.filter_site(slot).ok_or(Declined(None))?;
+            inputs.push(
+                partials[site]
+                    .iter()
+                    .map(|partial| {
+                        partial.value.abs()
+                            * if partial.column < self.tolerances.nodes {
+                                self.tolerances.voltage
+                            } else {
+                                self.tolerances.current
+                            }
+                    })
+                    .sum(),
+            );
+        }
+        Ok(())
+    }
+
+    /// The place among [`Self::sites`] of filter `slot`.
+    fn filter_site(&self, slot: usize) -> Option<usize> {
+        self.sites
+            .iter()
+            .position(|site| site.filter.is_some() && site.site.slot == slot)
     }
 
     /// Hold every variable the module keeps to the value it started the
@@ -696,7 +892,11 @@ impl Instance {
         let Some(latest) = &self.latest else {
             return Err(Declined(None));
         };
-        let site = |slot: usize| self.sites.iter().find(|site| site.site.slot == slot);
+        let site = |slot: usize| {
+            self.sites
+                .iter()
+                .find(|site| site.filter.is_none() && site.site.slot == slot)
+        };
         let plain: Vec<usize> = self
             .slots
             .iter()
@@ -724,6 +924,11 @@ impl Instance {
                 None => charges.next().ok_or(Declined(None))?,
             });
         }
+        for &slot in &self.filters {
+            let site = self.filter_site(slot).ok_or(Declined(None))?;
+            let states = self.sites[site].filter.iter().flat_map(Filter::states);
+            slots.extend(states.map(SlotMap::Unknown));
+        }
         slots.extend(
             self.kept
                 .iter()
@@ -737,7 +942,7 @@ impl Instance {
         self.columns
             .iter()
             .copied()
-            .chain(self.own_unknowns())
+            .chain(self.read_unknowns())
             .collect()
     }
 

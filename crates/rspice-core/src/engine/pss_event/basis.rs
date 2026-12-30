@@ -6,7 +6,8 @@
 //! voltage and branch current, from which a segment takes the native
 //! reactive histories exactly as a run takes them from its starting point),
 //! followed by each runtime Verilog-A instance's integrator states (`ddt`
-//! charges, `idt` outputs) and its real-valued retained variables, and by
+//! charges, `idt` outputs), the states of its `laplace_*` filters
+//! ([`filters`]) and its real-valued retained variables, and by
 //! the real state each code model event shooting carries keeps (a logic
 //! output's slewing source). `σ`, the combinatorial state the iteration
 //! holds fixed, is everything else the image carries; it is compared through
@@ -36,6 +37,10 @@ use super::EVENT_BASIS_PREFIX;
 use crate::engine::SimulationError;
 use crate::engine::transient::state_capture::CapturedTransientState;
 use crate::{CircuitData, Value};
+
+mod filters;
+use filters::FilterReading;
+pub(super) use filters::{FilterCoordinates, FilterPeaks};
 
 /// What a coordinate measures, for its tolerances.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -176,6 +181,9 @@ pub(super) struct Probe {
     /// Every runtime Verilog-A `idtmod`'s integral since its origin was last
     /// reset: its carried model's index, its slot, and the integral.
     phases: Vec<(usize, usize, Value)>,
+    /// Every runtime Verilog-A instance's `laplace_*` filters, each instance
+    /// that has any by its carried model's index.
+    filters: Vec<(usize, Vec<FilterReading>)>,
 }
 
 #[cfg(test)]
@@ -191,6 +199,7 @@ impl Probe {
             crossings: Vec::new(),
             ramping: None,
             phases: Vec::new(),
+            filters: Vec::new(),
         }
     }
 }
@@ -212,8 +221,22 @@ struct ModelCoordinates {
     device: usize,
     /// Integrator state slots in `z`, each with an `idtmod`'s wrap.
     states: Vec<(usize, Option<Wrap>)>,
+    /// `laplace_*` filters whose states are in `z`.
+    filters: Vec<FilterCoordinates>,
     /// Real-valued retained variable slots in `z`.
     reals: Vec<usize>,
+}
+
+/// What one runtime Verilog-A instance holds of `z`, in its order there.
+#[cfg(feature = "veriloga")]
+pub(super) struct InstanceCoordinates<'a> {
+    /// Index among the circuit's runtime Verilog-A devices.
+    pub(super) device: usize,
+    /// Integrator state slots.
+    pub(super) integrators: Vec<usize>,
+    pub(super) filters: &'a [FilterCoordinates],
+    /// Slots of the real variables it keeps.
+    pub(super) reals: &'a [usize],
 }
 
 /// The coordinate layout of one orbit, fixed at its boundary image.
@@ -273,6 +296,7 @@ pub(super) fn probe(time: Value, circuit: &CircuitData) -> Result<Probe, Simulat
         crossings: Vec::new(),
         ramping: None,
         phases: Vec::new(),
+        filters: Vec::new(),
     };
     probe_models(time, circuit, &mut probe)?;
     for instance in &circuit.xspice_instances {
@@ -328,8 +352,8 @@ fn probe_models(
         host.periodic_signal_words(|_, word| probe.signals.push(word));
     }
     let states = checkpoints(circuit)?;
-    for (device, (checkpoint, live)) in states.iter().zip(models(circuit)).enumerate() {
-        let accepted = &checkpoint.accepted;
+    for (device, (checkpoint, live)) in states.into_iter().zip(models(circuit)).enumerate() {
+        let accepted = checkpoint.accepted;
         for &(slot, _) in &accepted.idtmod_origins {
             if let Some(integral) = live.idtmod_unwrapped(slot, 0.0) {
                 probe.phases.push((device, slot, integral));
@@ -362,6 +386,17 @@ fn probe_models(
             .any(|filter| filter.is_rate_limited());
         if ramping && probe.ramping.is_none() {
             probe.ramping = Some(live.name.to_string());
+        }
+        if !accepted.laplace_filters.is_empty() {
+            let readings = accepted
+                .laplace_filters
+                .into_iter()
+                .map(|filter| FilterReading {
+                    state: filter.state,
+                    rate: filter.derivative,
+                })
+                .collect();
+            probe.filters.push((device, readings));
         }
     }
     Ok(())
@@ -487,20 +522,50 @@ impl ShootingBasis {
         self.discrete_names.splice(at..at, names);
     }
 
-    /// Each runtime Verilog-A instance's place in the circuit, its integrator
-    /// slots and the variables it keeps among the coordinates, in the order
-    /// they follow the circuit's unknowns in `z`.
+    /// What each runtime Verilog-A instance holds of `z`, in the order they
+    /// follow the circuit's unknowns there.
     #[cfg(feature = "veriloga")]
-    pub(super) fn instance_coordinates(
-        &self,
-    ) -> impl Iterator<Item = (usize, Vec<usize>, &[usize])> + '_ {
-        self.models.iter().map(|model| {
-            (
-                model.device,
-                model.states.iter().map(|&(slot, _)| slot).collect(),
-                model.reals.as_slice(),
-            )
+    pub(super) fn instance_coordinates(&self) -> impl Iterator<Item = InstanceCoordinates<'_>> {
+        self.models.iter().map(|model| InstanceCoordinates {
+            device: model.device,
+            integrators: model.states.iter().map(|&(slot, _)| slot).collect(),
+            filters: &model.filters,
+            reals: &model.reals,
         })
+    }
+
+    /// The most each carried filter of `circuit` amplifies the angular
+    /// `frequencies`, in `z` order; zero where it has no gain at any.
+    #[cfg(feature = "veriloga")]
+    pub(super) fn filter_gains(&self, circuit: &CircuitData, frequencies: &[Value]) -> Vec<Value> {
+        let live: Vec<_> = models(circuit).collect();
+        self.models
+            .iter()
+            .flat_map(|model| {
+                model
+                    .filters
+                    .iter()
+                    .map(|filter| (model.device, filter.slot))
+            })
+            .map(|(device, slot)| {
+                let filter = live.get(device).and_then(|live| live.laplace_filter(slot));
+                frequencies
+                    .iter()
+                    .filter_map(|&frequency| filter?.transfer_at(frequency).ok())
+                    .map(|(re, im)| re.hypot(im))
+                    .filter(|gain| gain.is_finite())
+                    .fold(0.0, Value::max)
+            })
+            .collect()
+    }
+
+    #[cfg(not(feature = "veriloga"))]
+    pub(super) fn filter_gains(
+        &self,
+        _circuit: &CircuitData,
+        _frequencies: &[Value],
+    ) -> Vec<Value> {
+        Vec::new()
     }
 
     /// How many coordinates the runtime Verilog-A instances hold.
@@ -565,7 +630,8 @@ impl ShootingBasis {
                 }
                 index += 1;
             }
-            index += model.reals.len();
+            let filtered = model.filters.iter().map(|filter| filter.weights.len());
+            index += filtered.sum::<usize>() + model.reals.len();
         }
         angles
     }
@@ -796,6 +862,7 @@ impl ShootingBasis {
             let mut coordinates = ModelCoordinates {
                 device,
                 states: Vec::new(),
+                filters: Vec::new(),
                 reals: Vec::new(),
             };
             let wraps = if accepted.idtmod_origins.is_empty() {
@@ -826,6 +893,24 @@ impl ShootingBasis {
                         CoordinateUnit::Model
                     });
                 }
+            }
+            for slot in 0..accepted.laplace_filters.len() {
+                let Some(filter) = live.laplace_filter(slot) else {
+                    continue;
+                };
+                let written = live
+                    .analog_operator_origin("laplace", slot)
+                    .map_or("laplace_*", |origin| origin.operator.as_str());
+                let name = format!("{instance}: {written} filter {}", slot + 1);
+                let Some(filter) = FilterCoordinates::of(slot, name.clone(), filter)? else {
+                    continue;
+                };
+                for state in 1..=filter.weights.len() {
+                    self.names
+                        .push(format!("{EVENT_BASIS_PREFIX}{name}, state {state}"));
+                    self.units.push(CoordinateUnit::Model);
+                }
+                coordinates.filters.push(filter);
             }
             let variable_names: Vec<&str> = live.variables().map(|(name, _)| name).collect();
             for slot in retained_slots(live) {
@@ -980,6 +1065,19 @@ impl ShootingBasis {
             for &(slot, _) in &model.states {
                 z.push(accepted.state_values_prev.get(slot).copied().unwrap_or(0.0));
             }
+            for filter in &model.filters {
+                let kept = accepted
+                    .laplace_filters
+                    .get(filter.slot)
+                    .map_or(&[][..], |kept| kept.state.as_slice());
+                z.extend(
+                    filter
+                        .weights
+                        .iter()
+                        .zip(kept)
+                        .map(|(weight, x)| weight * x),
+                );
+            }
             for &slot in &model.reals {
                 z.push(accepted.variables.get(slot).copied().unwrap_or(0.0));
             }
@@ -1072,6 +1170,23 @@ impl ShootingBasis {
                     *origin = rspice_veriloga_runtime::arithmetic::IdtModOrigin::ZERO.checkpoint();
                 }
                 cursor += 1;
+            }
+            for filter in &model.filters {
+                let coordinates = &z[cursor..cursor + filter.weights.len()];
+                cursor += coordinates.len();
+                let Some(kept) = accepted.laplace_filters.get_mut(filter.slot) else {
+                    continue;
+                };
+                // As an integrator's, the value before the start is the
+                // start's own.
+                for history in [&mut kept.state, &mut kept.older_state] {
+                    for (x, (weight, z)) in history
+                        .iter_mut()
+                        .zip(filter.weights.iter().zip(coordinates))
+                    {
+                        *x = z / weight;
+                    }
+                }
             }
             for &slot in &model.reals {
                 if let Some(value) = accepted.variables.get_mut(slot) {

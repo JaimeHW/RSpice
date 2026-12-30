@@ -249,7 +249,7 @@ impl Orbit<'_> {
                 seed ^= seed >> 7;
                 seed ^= seed << 17;
                 let draw = (seed >> 11) as Value / (1u64 << 53) as Value * 2.0 - 1.0;
-                draw * self.basis.unit(index).scale(z[index])
+                draw * self.basis.scale(index, z[index])
             })
             .collect();
         let mut variations = recurrence.start_state(&direction, 1);

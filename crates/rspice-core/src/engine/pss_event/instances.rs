@@ -8,7 +8,9 @@
 //! with a row of its own:
 //!
 //! - an `idt` or `idtmod` of `u`: `dy/dt − u(x, y) = 0`;
-//! - a `ddt` of `u` that is no charge's derivative: `du(x, y)/dt − y = 0`.
+//! - a `ddt` of `u` that is no charge's derivative: `du(x, y)/dt − y = 0`;
+//! - a `laplace_*` filter of `u`, whose input and states `s` are unknowns
+//!   too: `u − u(x, y) = 0`, `ds/dt − A·s − B·u = 0`, `y − C·s − D·u = 0`.
 //!
 //! The companion each step integrated the circuit's charges on integrates
 //! these too, which every step is held to. An `idtmod`'s unknown is its
@@ -20,7 +22,7 @@
 //! give it and not as the solution does. So a period starts with the
 //! instance's rows charged by its slots, `W·δq`, and ends with each slot at
 //! the charge the end's unknowns give it, `D·δx`. An `idt`'s slot is its
-//! unknown.
+//! unknown, and so is each state of a filter.
 //!
 //! A real variable the instance keeps unchanged over the period (a gain an
 //! `@(initial_step)` sets) is a coordinate too: an unknown `r` with
@@ -64,7 +66,7 @@ pub(super) struct Stamped {
     pub(super) unknowns: Vec<Value>,
     pub(super) g: Vec<(usize, usize, Value)>,
     /// The part of `C` a period's start takes from its unknowns: the unit
-    /// charge of each integral.
+    /// charge of each integral and of each state of a filter.
     pub(super) integrals: Vec<(usize, usize, Value)>,
     /// The part it takes from the `ddt` slots: the charges of the equations.
     pub(super) charges: Vec<(usize, usize, Value)>,
@@ -134,6 +136,15 @@ impl Instance {
         match *self {}
     }
 
+    fn filter_inputs(
+        &mut self,
+        _circuit: &CircuitData,
+        _solution: &[Value],
+        _inputs: &mut Vec<Value>,
+    ) -> Result<(), Declined> {
+        match *self {}
+    }
+
     fn constants(&self) -> std::iter::Empty<usize> {
         match *self {}
     }
@@ -173,6 +184,46 @@ impl Instances {
         Ok(Self {
             list: Instance::all(start, basis, interval, tolerances)?,
         })
+    }
+
+    /// The absolute tolerance of each `laplace_*` filter's output, in `z`'s
+    /// order: what the absolute tolerances of the circuit's voltages and
+    /// currents leave its input, times the most it amplifies `frequencies`.
+    /// An input whose slopes are not known is taken as one voltage.
+    pub(super) fn filter_tolerances(
+        start: &CapturedTransientState,
+        basis: &ShootingBasis,
+        interval: Value,
+        tolerances: StepTolerances,
+        frequencies: &[Value],
+    ) -> Vec<Value> {
+        let count = basis.filter_outputs().count();
+        if count == 0 {
+            return Vec::new();
+        }
+        let inputs = Instance::all(start, basis, interval, tolerances)
+            .and_then(|mut list| {
+                let mut inputs = Vec::with_capacity(count);
+                for instance in &mut list {
+                    instance.filter_inputs(&start.circuit, &start.solution, &mut inputs)?;
+                }
+                Ok(inputs)
+            })
+            .ok()
+            .filter(|inputs| inputs.len() == count)
+            .unwrap_or_else(|| vec![0.0; count]);
+        inputs
+            .into_iter()
+            .zip(basis.filter_gains(&start.circuit, frequencies))
+            .map(|(input, gain)| {
+                let input = if input > 0.0 {
+                    input
+                } else {
+                    tolerances.voltage
+                };
+                input * if gain > 0.0 { gain } else { 1.0 }
+            })
+            .collect()
     }
 
     pub(super) fn is_empty(&self) -> bool {

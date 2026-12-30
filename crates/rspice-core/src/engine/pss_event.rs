@@ -903,8 +903,6 @@ fn opaque_veriloga_refusal(circuit: &CircuitData) -> Option<SimulationError> {
         let accepted = &checkpoint.accepted;
         let operator = if !accepted.delay_buffers.is_empty() {
             "absdelay"
-        } else if !accepted.laplace_filters.is_empty() {
-            "a laplace_* filter"
         } else if !accepted.zi_filters.is_empty() {
             "a zi_* filter"
         } else {
@@ -1261,6 +1259,23 @@ impl Engine {
                     "PSS stabilization recorded no idtmod phase around its boundary".to_string(),
                 ),
             })?;
+        let angular = std::f64::consts::TAU / period;
+        let floors = instances::Instances::filter_tolerances(
+            &image,
+            &basis,
+            max_step,
+            instances::StepTolerances {
+                relative: resolved.config.convergence_config.voltage_reltol,
+                current: resolved.current_abstol(),
+                voltage: resolved.voltage_abstol(),
+            },
+            &(0..=config.num_harmonics)
+                .map(|harmonic| harmonic as Value * angular)
+                .collect::<Vec<_>>(),
+        );
+        let last_period = probes.partition_point(|probe| probe.time < boundary_time - period)
+            ..probes.partition_point(|probe| probe.time <= boundary_time);
+        basis.size_filters(&probes[last_period], &floors);
         // The stabilization's own history already shows a discrete state
         // that repeats only after several periods.
         let fingerprint_at = |time: Value| {
