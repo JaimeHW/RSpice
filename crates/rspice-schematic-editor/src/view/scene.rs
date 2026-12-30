@@ -231,7 +231,7 @@ pub fn draw_content(
         symbol_context,
         view.hover,
         &overlays,
-        view.kept.map(|kept| &kept.memo.values),
+        view.kept,
     );
 
     // Presentation geometry is a background documentation layer. It remains

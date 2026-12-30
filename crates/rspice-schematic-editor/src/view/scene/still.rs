@@ -53,7 +53,7 @@ pub(super) type WorldRect = (f32, f32, f32, f32);
 
 /// The letters a paint was laid out with. The atlas they are drawn from grows,
 /// which moves them in it, and is made afresh once it is full.
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub(super) struct Letters {
     atlas: [usize; 2],
     /// Laid out again only for a new atlas.
