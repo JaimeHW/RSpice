@@ -14,9 +14,11 @@ use egui::{Context, Id};
 
 use crate::state::{BusDeclaration, Component, NetLabel, SchematicState, SheetCatalog};
 use crate::ui::widgets::{CommandForm, DialogChoice, FieldLine};
+use rspice_design::connectivity::display_net_name;
 use rspice_schematic_editor::object_properties::{bus_kinds, listed, net_kinds};
 use rspice_schematic_editor::view::design_view::object_is_on_active_sheet;
 
+use crate::workbench::app::dialogs::hierarchy::create::sentence;
 use crate::workbench::app::{bus_rename_reach, named_net_rename_reach, net_label_rename_reach};
 use crate::workbench::app_state::Model;
 use crate::workbench::state::WorkbenchSession;
@@ -257,7 +259,7 @@ pub(in crate::workbench) fn render_rename_selection_dialog(
         },
         RenameValidation::Invalid,
     );
-    let object = object_context(target);
+    let object = object_context(target, &model.schematic);
     let previous = target.current_name().to_owned();
     let reach = dialog.reach.clone();
     let validation_message = dialog
@@ -277,9 +279,8 @@ pub(in crate::workbench) fn render_rename_selection_dialog(
             // A prior publication error belongs to an older candidate;
             // the live validation now owns what is typed.
             edited = response.changed();
-            // How far the rename reaches is fixed by what it renames, so
-            // the line is there for the form's whole life or never.
-            if let Some(reach) = &reach {
+            // What follows the name is said of a name the form takes.
+            if let Some(reach) = reach.as_ref().filter(|_| validation_message.is_none()) {
                 rows.field_line(Some(field), FieldLine::Derived(reach));
             }
             Some(field)
@@ -339,13 +340,15 @@ pub(in crate::workbench) fn render_rename_selection_dialog(
 /// What the form is renaming, as its Object row: what kind of thing it is
 /// and the name it has now. No internal ID — the reader cannot act on one,
 /// and the object is the same object either way.
-pub fn object_context(target: &RenameSelectionTarget) -> String {
+pub fn object_context(target: &RenameSelectionTarget, schematic: &SchematicState) -> String {
     match target {
         RenameSelectionTarget::Component(component) => {
             format!("{} {}", component.kind_name(), component.name)
         }
         RenameSelectionTarget::NetLabel(label) => format!("Net label {}", label.name),
-        RenameSelectionTarget::NamedNet(net) => format!("Net {}", net.name),
+        RenameSelectionTarget::NamedNet(net) => {
+            format!("Net {}", display_net_name(schematic.document(), &net.name))
+        }
         RenameSelectionTarget::Bus(bus) => bus.declaration.as_ref().map_or_else(
             || "Undeclared bus".to_owned(),
             |declaration| format!("Bus {declaration}"),
@@ -544,7 +547,10 @@ pub fn validate_draft(
                 ) {
                     Ok(declaration) => declaration,
                     Err(error) => {
-                        return RenameValidation::Invalid(format!("Bus name: {error}."));
+                        return RenameValidation::Invalid(
+                            bits_after_the_name(candidate, original)
+                                .unwrap_or_else(|| sentence(&error.to_string())),
+                        );
                     }
                 },
             };
@@ -560,6 +566,19 @@ pub fn validate_draft(
             }
         }
     }
+}
+
+/// What to enter where `candidate` is a name with bits after it, as a bus is
+/// declared: a named bus, `original`, is renamed by its name alone.
+fn bits_after_the_name(candidate: &str, original: &BusDeclaration) -> Option<String> {
+    let name = candidate[..candidate.find(['[', '<', '('])?].trim_end();
+    BusDeclaration::new(name, original.msb, original.lsb, original.notation).ok()?;
+    let (open, close) = original.notation.delimiters();
+    Some(format!(
+        "Enter the name without its bits, such as {name}. The bus keeps its bits \
+         {open}{}:{}{close}.",
+        original.msb, original.lsb
+    ))
 }
 
 fn stale(message: &str) -> RenameValidation {
@@ -760,6 +779,34 @@ pub mod tests {
             bus_by_id(&state, 72).declaration.map(|d| d.to_string()),
             Some("DATA[3:0]".to_owned())
         );
+    }
+
+    /// A named bus is renamed by its name alone. Bits typed after the name are
+    /// answered with the name to enter, and a name no bus can have with what
+    /// a bus name is.
+    #[test]
+    fn a_bus_name_that_is_refused_says_what_to_enter() {
+        let mut schematic = SchematicState::default();
+        let ends = (Point::new(0, 0), Point::new(10, 0));
+        let bus = Bus::segment(72, ends.0, ends.1, Some(declaration("DATA[3:0]"))).unwrap();
+        schematic.document_mut_for_test().buses.push(bus.clone());
+        let target = RenameSelectionTarget::Bus(bus);
+        for (typed, said) in [
+            (
+                "BITS[7:0]",
+                "Enter the name without its bits, such as BITS. The bus keeps its bits [3:0].",
+            ),
+            (
+                "4BITS",
+                "A bus name begins with a letter or an underscore, and the rest is letters, \
+                 digits, underscores, periods and dollar signs.",
+            ),
+        ] {
+            match validate_draft(&schematic, &target, typed, None) {
+                RenameValidation::Invalid(message) => assert_eq!(message, said),
+                other => panic!("{typed} was not refused: {other:?}"),
+            }
+        }
     }
 
     #[cfg(test)]

@@ -314,7 +314,10 @@ impl fmt::Display for BusParseError {
         match self {
             Self::Empty => formatter.write_str("bus declaration is empty"),
             Self::InvalidSyntax => formatter.write_str("invalid bus declaration syntax"),
-            Self::InvalidIdentifier => formatter.write_str("invalid bus base name"),
+            Self::InvalidIdentifier => formatter.write_str(
+                "a bus name begins with a letter or an underscore, and the rest is letters, \
+                 digits, underscores, periods and dollar signs",
+            ),
             Self::InvalidIndex => formatter.write_str("invalid bus member index"),
             Self::IndexOutOfRange(index) => {
                 write!(

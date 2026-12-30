@@ -39,7 +39,7 @@ fn dialog_input(events: Vec<egui::Event>) -> egui::RawInput {
 fn the_object_row_names_the_object_without_its_internal_id() {
     let (app, _) = component_app();
     let target = selected_rename_target(&app.state.model).expect("one renameable object");
-    let context = object_context(&target);
+    let context = object_context(&target, &app.state.model.schematic);
     assert_eq!(context, "Resistor R1");
     assert!(!context.contains("COMPONENT-"));
     assert_eq!(

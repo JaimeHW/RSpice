@@ -702,9 +702,9 @@ fn unresolved_hierarchy(
         .collect()
 }
 
-/// What the extraction found wrong, as the footer states it: the sentence
-/// begun with a capital and ended with a stop.
-fn sentence(text: &str) -> String {
+/// What was found wrong, as a form's footer states it: the sentence begun
+/// with a capital and ended with a stop.
+pub(crate) fn sentence(text: &str) -> String {
     let text = text.trim().trim_end_matches('.');
     let mut letters = text.chars();
     letters.next().map_or_else(String::new, |first| {
