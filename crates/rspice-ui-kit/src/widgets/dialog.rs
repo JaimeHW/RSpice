@@ -1562,6 +1562,12 @@ impl<'a> Dialog<'a> {
                 .is_none_or(|previous| (previous - height).abs() * pixels_per_point >= 0.5)
             {
                 ctx.data_mut(|data| data.insert_temp(measured_height_id, height));
+                if measured_height.is_some() {
+                    // The content of an open dialog changed. Drawn now, it
+                    // would stand for a frame in the surface of the content
+                    // before it.
+                    ctx.request_discard("the dialog's content changed height");
+                }
                 ctx.request_repaint();
             }
         }
