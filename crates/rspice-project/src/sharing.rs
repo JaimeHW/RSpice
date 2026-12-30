@@ -5,6 +5,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use rspice_design::schematic::owned::Schematic;
 use rspice_formats::project_results::{
     PersistedField, ProjectAnalysisResult, ProjectSimulationRun,
 };
@@ -111,6 +112,19 @@ impl ProjectFile {
         self.result_signal_sets.clear();
         Ok(())
     }
+}
+
+/// One drawing of a project, as the project for another person holds it.
+pub fn drawing_for_another_person(drawing: &Schematic) -> Result<Schematic, ProjectIoError> {
+    let mut shared = Schematic::from_document(drawing.document().clone());
+    shared.strip_runtime_connections_for_save();
+    shared.forget_waiver_authors();
+    files_by_name(&shared)
+}
+
+/// Makes one run of a project what the project for another person holds.
+pub fn result_for_another_person(run: &mut ProjectSimulationRun) -> Result<(), ProjectIoError> {
+    leave_this_computer(run)
 }
 
 /// The run as the views of it read it.

@@ -494,9 +494,17 @@ impl ProjectDescriptor {
     /// accidentally rebind or otherwise mutate the source project.
     #[must_use]
     pub fn fork_copy_at(&self, path: PathBuf) -> Self {
+        let mut copy = self.fork_copy();
+        copy.path = Some(path);
+        copy
+    }
+
+    /// [`Self::fork_copy_at`] for a copy that no file holds yet.
+    #[must_use]
+    pub fn fork_copy(&self) -> Self {
         let mut copy = self.clone();
         copy.id = ProjectId::new();
-        copy.path = Some(path);
+        copy.path = None;
         copy
     }
 

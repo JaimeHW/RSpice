@@ -10,6 +10,7 @@ pub mod publication;
 mod sharing;
 
 pub use file_names::without_folders;
+pub use sharing::{drawing_for_another_person, result_for_another_person};
 
 pub use execution_context::{
     PROJECT_EXECUTION_CONTEXT_SCHEMA_VERSION, ProjectExecutionContext, ProjectModelLibrary,
