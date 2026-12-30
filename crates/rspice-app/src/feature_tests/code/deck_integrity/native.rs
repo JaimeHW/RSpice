@@ -201,9 +201,9 @@ fn native_recovery_preserves_conflicts_and_cannot_revive_a_discarded_checkpoint(
     let ctx = themed_context();
     let now = Instant::now();
     let period = Duration::from_secs(60);
-    deck_files::read_decks_away_here();
     edit(&mut app, &LIB.replace("1k", "3k"));
     include(&mut app, &folder, "A/models.inc", CHANGED);
+    deck_files::read_decks_away_here();
     let tick = |app: &mut RSpiceApp, time| {
         let refused = app.state.code.deck_drafts.tick(
             &app.state.model,
