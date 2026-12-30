@@ -13,7 +13,7 @@ use crate::state::{
     DesignVariableQuantity, SavedOutputCompatibility, SimulationRun, SimulationRunLifecycle,
 };
 use rspice_results::saved_output::SavedOutputMaterializationStatus;
-use rspice_results::specification::{SpecEntry, SpecificationDefinition};
+use rspice_results::specification::{SpecEntry, SpecificationComparison, SpecificationDefinition};
 use rspice_simulation_contract::design_variable::DesignVariable;
 use rspice_simulation_contract::run_set::{
     SamplingMethod, StatisticalDistribution, StatisticalParameter, Variation, VariesIn,
@@ -236,6 +236,33 @@ fn monte_carlo_runs_nominal_first_then_stops_once_the_yield_is_known() {
     run(&mut again);
     let replayed = members(&again.model.simulation.retained.runs[0]);
     assert_eq!(replayed, kept);
+}
+
+/// With no yield asked for there is nothing for a yield to be known against:
+/// the run goes through all of its trials, those that fail among them, and
+/// says why it does not stop.
+#[test]
+fn monte_carlo_with_no_yield_target_runs_every_trial() {
+    let mut state = divider_trials();
+    state.model.sim_setup.run_set.monte_carlo.trials = 6;
+    let plan = state.model.sim_setup.analysis_plan.as_ref();
+    let plan = plan.expect("a plan").id();
+    let payload = state.model.workspace.content.ensure_active_plan_data(plan);
+    payload.specification_policy.monte_carlo = MonteCarloSpecificationGate::NotGated;
+    // No trial puts out 0.9 V: each of them fails.
+    payload.specification_definitions[0].comparison =
+        SpecificationComparison::Minimum { limit: 0.9 };
+    payload.specs = vec![payload.specification_definitions[0].projected_entry()];
+    run(&mut state);
+    let kept = &state.model.simulation.retained.runs[0];
+    let lines = log_of(kept);
+    let trials: Vec<_> = members(kept).iter().filter_map(|member| member.0).collect();
+    assert_eq!(trials, (1..=6).collect::<Vec<_>>(), "{lines:#?}");
+    let said = lines
+        .iter()
+        .filter(|line| line.starts_with("Monte Carlo runs every trial: the test sets no yield"))
+        .count();
+    assert_eq!(said, 1, "{lines:#?}");
 }
 
 /// With "Save each trial's parameters" on, the run's log keeps what each

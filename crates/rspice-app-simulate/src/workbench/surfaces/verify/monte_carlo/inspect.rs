@@ -809,20 +809,19 @@ fn against_trial_count(
         rspice_results::specification::MonteCarloSpecificationGate::NotGated => None,
     };
     let unit = row.unit.as_str();
-    // An ungated plan asks every trial to pass.
-    let asked_for = target.unwrap_or(100.0);
     let (points, known) = kept(
         ui,
         digest,
         (
             "trend",
             (index, point, trend),
-            (confidence.to_bits(), asked_for.to_bits()),
+            (confidence.to_bits(), target.map(f64::to_bits)),
         ),
         || match trend {
             MonteCarloTrend::Yield => {
                 let points = yield_trend(&shown, confidence);
-                let known = yield_known_since(&shown, &points, asked_for, confidence);
+                let known = target
+                    .and_then(|target| yield_known_since(&shown, &points, target, confidence));
                 (points, known)
             }
             MonteCarloTrend::Mean => (mean_trend(&shown, confidence), None),
@@ -850,9 +849,9 @@ fn against_trial_count(
         ground,
     );
     let level = format!("{}\u{a0}%", figure_trimmed(confidence));
-    let line = match trend {
-        MonteCarloTrend::Yield => {
-            let percent = format!("{}\u{a0}%", figure_trimmed(asked_for));
+    let line = match (trend, target) {
+        (MonteCarloTrend::Yield, Some(target)) => {
+            let percent = format!("{}\u{a0}%", figure_trimmed(target));
             match known {
                 Some((YieldKnown::Above, after)) => {
                     format!(
@@ -869,15 +868,15 @@ fn against_trial_count(
                 None => "Not known yet: run more trials.".to_owned(),
             }
         }
-        MonteCarloTrend::Mean | MonteCarloTrend::StdDev => {
-            let what = if trend == MonteCarloTrend::Mean {
-                "mean"
-            } else {
-                "standard deviation"
+        _ => {
+            let what = match trend {
+                MonteCarloTrend::Yield => "yield",
+                MonteCarloTrend::Mean => "mean",
+                MonteCarloTrend::StdDev => "standard deviation",
             };
             match last.band {
                 Some((low, high)) => {
-                    let (low, high) = range_words(low, high, unit);
+                    let (low, high) = range_words(low, high, shown_unit);
                     format!(
                         "After {} trials the {what} lies between {low} and {high} at {level} \
                          confidence.",

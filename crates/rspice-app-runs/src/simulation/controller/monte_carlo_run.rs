@@ -65,8 +65,9 @@ pub(crate) struct ActiveMonteCarlo {
 #[derive(Debug)]
 struct Judged {
     specifications: Vec<PreparedSpecification>,
-    /// The pass fraction each yield is known against.
-    target: f64,
+    /// The pass fraction each yield is known against, where the plan sets
+    /// one.
+    target: Option<f64>,
 }
 
 impl ActiveMonteCarlo {
@@ -89,8 +90,7 @@ impl ActiveMonteCarlo {
 
 impl Judged {
     /// The limits sealed into `run` that a trial can answer, and the yield
-    /// target its plan's Monte Carlo gate sets: every trial, where it sets
-    /// none.
+    /// target its plan's Monte Carlo gate sets.
     fn of(run: &crate::state::SimulationRun) -> Option<Self> {
         let receipt = run.prepared_receipt()?;
         let specifications = receipt
@@ -104,13 +104,30 @@ impl Judged {
             .cloned()
             .collect();
         let target = match receipt.specification_policy().policy().monte_carlo {
-            MonteCarloSpecificationGate::NotGated => 1.0,
-            MonteCarloSpecificationGate::YieldAtLeast { percent } => percent / 100.0,
+            MonteCarloSpecificationGate::NotGated => None,
+            MonteCarloSpecificationGate::YieldAtLeast { percent } => Some(percent / 100.0),
         };
         Some(Self {
             specifications,
             target,
         })
+    }
+
+    /// Why no yield can be known before the last trial, where none can.
+    fn never_known(&self) -> Option<&'static str> {
+        if self.specifications.is_empty() {
+            Some(
+                "Monte Carlo runs every trial: no specification limits a value the trials \
+                 measure, so no yield can be known early.",
+            )
+        } else if self.target.is_none() {
+            Some(
+                "Monte Carlo runs every trial: the test sets no yield target, so no yield can be \
+                 known early. The Monte Carlo gate in Verify sets one.",
+            )
+        } else {
+            None
+        }
     }
 }
 
@@ -383,19 +400,17 @@ impl SimulationController {
         };
         if active.judged.is_none() {
             active.judged = Judged::of(run);
-            if active
-                .judged
-                .as_ref()
-                .is_some_and(|judged| judged.specifications.is_empty())
-            {
+            if let Some(line) = active.judged.as_ref().and_then(Judged::never_known) {
                 active.ended = true;
-                let line = "Monte Carlo runs every trial: no specification limits a value the \
-                            trials measure, so no yield can be known early.";
                 self.run_line(state.model_mut(), LogSeverity::Info, line);
                 return;
             }
         }
-        let Some(judged) = active.judged.as_ref() else {
+        let Some((judged, target)) = active
+            .judged
+            .as_ref()
+            .and_then(|judged| Some((judged, judged.target?)))
+        else {
             return;
         };
         let analyses = run
@@ -426,11 +441,9 @@ impl SimulationController {
             return;
         };
         let confidence = active.setup.confidence_pct;
-        let stop = active
-            .fold
-            .finish(position, verdicts, judged.target, confidence);
+        let stop = active.fold.finish(position, verdicts, target, confidence);
         let trials = active.setup.trials;
-        let target = percent(judged.target * 100.0);
+        let asked_for = percent(target * 100.0);
         if let Some(after) = stop {
             active.ended = true;
             self.clear_pending_tasks();
@@ -449,7 +462,7 @@ impl SimulationController {
                 LogSeverity::Info,
                 format!(
                     "Monte Carlo stopped after {} of {} trials: each specification's \
-                     yield is known, at {} confidence, to lie above or below {target}.",
+                     yield is known, at {} confidence, to lie above or below {asked_for}.",
                     grouped_count(after),
                     grouped_count(trials as usize),
                     percent(confidence),
@@ -457,13 +470,13 @@ impl SimulationController {
             );
         } else if self.pending_analyses.is_empty() {
             active.ended = true;
-            let unknown = active.fold.counts().unknown(judged.target, confidence);
+            let unknown = active.fold.counts().unknown(target, confidence);
             self.run_line(
                 state.model_mut(),
                 LogSeverity::Info,
                 format!(
                     "Monte Carlo ran all {} trials: at {} confidence, {unknown} {} \
-                     still not known to lie above or below {target}.",
+                     still not known to lie above or below {asked_for}.",
                     grouped_count(trials as usize),
                     percent(confidence),
                     if unknown == 1 {
