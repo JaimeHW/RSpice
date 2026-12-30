@@ -379,6 +379,7 @@ impl Engine {
                         window,
                         &drive,
                         &[branch_voltage.as_slice()],
+                        abort,
                         |_, solution| {
                             if solution.len() != pass.lifted_unknowns {
                                 return Err(AnalysisHbError::InvalidCircuit(
@@ -537,6 +538,7 @@ impl Engine {
                         },
                         &excitations,
                         &branch_excitations,
+                        abort,
                         |col, solution| {
                             if abort.is_aborted() {
                                 return Err(AnalysisHbError::Aborted);

@@ -420,6 +420,7 @@ impl PeriodicLoop<'_> {
                 window,
                 &excitations,
                 &branch_columns,
+                abort,
                 |column, solution| {
                     if abort.is_aborted() {
                         return Err(AnalysisHbError::Aborted);

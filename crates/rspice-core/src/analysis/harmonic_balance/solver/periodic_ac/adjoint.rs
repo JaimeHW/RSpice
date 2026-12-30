@@ -269,7 +269,7 @@ impl HbSolver {
         let restart =
             super::super::krylov::bounded_gmres_restart(self.config.gmres_restart, solve_size);
         let wide = try_krylov
-            .then(|| WideWindow::new(&operator, neutral.as_ref(), true, restart))
+            .then(|| WideWindow::new(&operator, neutral.as_ref(), true, &spectra.memory, restart))
             .flatten();
         let pairwise = try_krylov && wide.is_none();
         let preconditioner = if pairwise {

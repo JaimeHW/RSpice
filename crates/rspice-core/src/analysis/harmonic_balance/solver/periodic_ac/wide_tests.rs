@@ -1,7 +1,13 @@
-//! A wide window's product, on switched stages.
+//! A wide window's product, preconditioner and check, on switched stages.
 
+use super::period_steps::{PeriodSteps, SteppedPeriod};
 use super::product::ConversionProduct;
+use super::wide_window::{PeriodMemory, WideWindow};
 use super::*;
+use crate::abort_signal::NoAbort;
+use crate::numerics::krylov::KrylovPreconditioner;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const FUNDAMENTAL: Value = 1.0e6;
 
@@ -154,6 +160,12 @@ fn largest(values: impl IntoIterator<Item = Complex64>) -> Value {
     values.into_iter().map(|v| v.norm()).fold(0.0, Value::max)
 }
 
+/// `sum(left * right)` without conjugation: the pairing under which a matrix
+/// and its transpose are adjoint.
+fn paired(left: &[Complex64], right: &[Complex64]) -> Complex64 {
+    left.iter().zip(right).map(|(a, b)| a * b).sum()
+}
+
 /// The product through the time points is the one over every pair of
 /// sidebands, for the matrix and for its transpose.
 #[test]
@@ -168,6 +180,172 @@ fn the_product_through_time_points_is_the_pairwise_product() {
             let through_time = product.apply(&input, transpose);
             let apart = largest(pairwise.iter().zip(&through_time).map(|(a, b)| a - b));
             assert!(apart <= 1.0e-13 * largest(pairwise));
+        }
+    }
+}
+
+/// The transposed steps are the transpose of the forward ones: `u.(Pv)` is
+/// `(Qu).v`. With the period map found through its surviving directions the
+/// two agree to what those leave out.
+#[test]
+fn the_transposed_steps_are_the_transpose_of_the_forward_steps() {
+    for (count, sidebands, line, tolerance) in [
+        (1, 65, false, 1.0e-10),
+        (2, 70, true, 1.0e-10),
+        (12, 65, false, 1.0e-2),
+    ] {
+        let stages = Stages::new(count, sidebands, line);
+        let operator = stages.operator(sidebands, 3.1e5);
+        let product = ConversionProduct::new(&operator).expect("a wide window has a product");
+        let [forward, backward] = [false, true].map(|transpose| {
+            let period = PeriodSteps::build(&product, &operator, transpose, &NoAbort)
+                .expect("every step factors")
+                .expect("the stages have steps");
+            SteppedPeriod::new(Arc::new(period), &operator)
+        });
+        let size = operator.dimension();
+        for seed in 1..4 {
+            let (u, v) = (noise(size, seed), noise(size, seed + 10));
+            let forward = paired(&u, &forward.apply(&v));
+            let backward = paired(&backward.apply(&u), &v);
+            assert!(
+                (forward - backward).norm() <= tolerance * forward.norm().max(backward.norm()),
+                "{count} stages: {forward} against {backward}"
+            );
+        }
+    }
+}
+
+/// Stages whose switches open and close fully: the period's steps converge
+/// within one cycle where the time-averaged blocks need more than one, and
+/// the answer is the direct solve's, in both directions, also with a sideband
+/// at zero frequency and beside a harmonic.
+#[test]
+fn switched_stages_are_solved_through_the_period_steps_to_the_direct_answer() {
+    let sidebands = 129;
+    for (count, line) in [(1, false), (2, true), (12, false)] {
+        let stages = Stages::new(count, sidebands, line);
+        for transpose in [false, true] {
+            let memory = PeriodMemory::default();
+            for offset in [3.1e5, 0.0, FUNDAMENTAL * (1.0 - 1.0e-6)] {
+                let operator = stages.operator(sidebands, offset);
+                let size = operator.dimension();
+                let window = WideWindow::new(&operator, None, transpose, &memory, 30)
+                    .expect("the window is wide");
+                let mut rhs = vec![Complex64::ZERO; size];
+                rhs[stages.output * sidebands + sidebands / 2] = Complex64::new(1.0e-3, 0.0);
+                let solution = window
+                    .solve(&rhs, &NoAbort)
+                    .expect("the solve runs")
+                    .expect("the window is solved without factoring it");
+                if offset > 0.0 {
+                    let product = ConversionProduct::new(&operator).expect("the window is wide");
+                    let blocks = PeriodicPreconditioner::build(&operator, transpose)
+                        .expect("the averaged blocks factor");
+                    let period = PeriodSteps::build(&product, &operator, transpose, &NoAbort)
+                        .expect("every step factors")
+                        .expect("the stages have steps");
+                    let steps = SteppedPeriod::new(Arc::new(period), &operator);
+                    let converges = |preconditioner: &dyn KrylovPreconditioner| {
+                        crate::numerics::krylov::gmres(
+                            &|input| product.apply(input, transpose),
+                            preconditioner,
+                            &rhs,
+                            30,
+                            1,
+                        )
+                        .converged
+                    };
+                    assert!(!converges(&blocks) && converges(&steps));
+                }
+                let mut direct =
+                    HbSolver::assemble_complex_entry_system(size, transpose, |visit| {
+                        operator.visit_entries(visit);
+                    })
+                    .expect("the stages assemble");
+                let expected = HbSolver::solve_complex_entry_system(&mut direct, &rhs)
+                    .expect("the stages solve directly");
+                let scale = largest(expected.iter().copied());
+                let difference = largest(solution.iter().zip(&expected).map(|(a, b)| a - b));
+                assert!(
+                    difference <= 1.0e-9 * scale,
+                    "{count} stages, transpose {transpose}, {offset} Hz: {difference:e} of {scale:e}"
+                );
+            }
+        }
+    }
+}
+
+/// Says stop from its reading number `after` on, counted from zero.
+struct StopAfter {
+    after: usize,
+    readings: AtomicUsize,
+}
+
+impl StopAfter {
+    fn new(after: usize) -> Self {
+        Self {
+            after,
+            readings: AtomicUsize::new(0),
+        }
+    }
+}
+
+impl AbortSignal for StopAfter {
+    fn is_aborted(&self) -> bool {
+        self.readings.fetch_add(1, Ordering::Relaxed) >= self.after
+    }
+}
+
+/// A stop while the steps are factored, while the period's map is found
+/// through them, or anywhere else in the solve ends it as stopped: it is not
+/// answered some other way, and the next solve finds nothing half built.
+#[test]
+fn a_stop_anywhere_in_a_wide_solve_ends_it_as_stopped() {
+    let sidebands = 65;
+    let steps = 256;
+    // One stage's map is formed whole, twelve stages' through the directions
+    // that survive the period.
+    for count in [1, 12] {
+        let stages = Stages::new(count, sidebands, false);
+        let operator = stages.operator(sidebands, 3.1e5);
+        let product = ConversionProduct::new(&operator).expect("the window is wide");
+        let build = |stop: &StopAfter| PeriodSteps::build(&product, &operator, false, stop);
+        let undisturbed = StopAfter::new(usize::MAX);
+        build(&undisturbed).expect("nothing stops it");
+        let readings = undisturbed.readings.into_inner();
+        assert!(readings > steps, "the map reads the signal too");
+        for after in [0, steps / 2, steps, readings - 1] {
+            assert!(
+                matches!(build(&StopAfter::new(after)), Err(HbError::Aborted)),
+                "{count} stages, the steps stopped at reading {after} of {readings}"
+            );
+        }
+
+        let mut rhs = vec![Complex64::ZERO; operator.dimension()];
+        rhs[stages.output * sidebands + sidebands / 2] = Complex64::new(1.0e-3, 0.0);
+        let solve = |memory: &PeriodMemory, stop: &dyn AbortSignal| {
+            WideWindow::new(&operator, None, false, memory, 30)
+                .expect("the window is wide")
+                .solve(&rhs, stop)
+        };
+        let undisturbed = StopAfter::new(usize::MAX);
+        let answer = solve(&PeriodMemory::default(), &undisturbed).expect("nothing stops it");
+        let readings = undisturbed.readings.into_inner();
+        for part in 0..6 {
+            let after = part * (readings - 1) / 5;
+            let memory = PeriodMemory::default();
+            assert!(
+                matches!(
+                    solve(&memory, &StopAfter::new(after)),
+                    Err(HbError::Aborted)
+                ),
+                "{count} stages, the solve stopped at reading {after} of {readings}"
+            );
+            let next = solve(&memory, &NoAbort).expect("nothing stops it");
+            let (answer, next) = (answer.as_ref().unwrap(), next.expect("it is solved"));
+            let apart = largest(answer.iter().zip(&next).map(|(a, b)| a - b));
+            assert!(apart <= 1.0e-9 * largest(next.iter().copied()));
         }
     }
 }

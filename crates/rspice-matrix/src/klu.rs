@@ -269,6 +269,33 @@ impl KluNumericCheckpoint {
     }
 }
 
+/// The current factors, for a caller that keeps many factorizations of one
+/// pattern and solves with them itself.
+///
+/// With `P` the rows in `row_perm`'s order, `Q` the columns in `col_perm`'s
+/// and `S` the diagonal of `row_scale`, `P*S*A*Q = L*U`.
+#[derive(Debug, Clone, Copy)]
+pub struct KluFactors<'a> {
+    /// Original row at each pivot position.
+    pub row_perm: &'a [u32],
+    /// Original column at each pivot position.
+    pub col_perm: &'a [u32],
+    /// Row scaling indexed by original row.
+    pub row_scale: &'a [Value],
+    /// Column boundaries of the strictly lower factor.
+    pub l_col_ptr: &'a [usize],
+    /// Its pivot positions; the unit diagonal is implicit.
+    pub l_rows: &'a [u32],
+    /// Its coefficients.
+    pub l_values: &'a [Value],
+    /// Column boundaries of the upper factor.
+    pub u_col_ptr: &'a [usize],
+    /// Its pivot positions, each column's diagonal last.
+    pub u_rows: &'a [u32],
+    /// Its coefficients.
+    pub u_values: &'a [Value],
+}
+
 /// How values-only refactorizations replay the current L/U pattern.
 #[derive(Debug, Default)]
 enum Replay {
@@ -502,6 +529,21 @@ pub struct KluSolver {
 }
 
 impl KluSolver {
+    /// The current factors, once a factorization has succeeded.
+    pub fn factors(&self) -> Option<KluFactors<'_>> {
+        self.factored.then_some(KluFactors {
+            row_perm: &self.row_perm,
+            col_perm: &self.col_perm,
+            row_scale: &self.row_scale,
+            l_col_ptr: &self.l_col_ptr,
+            l_rows: &self.l_rows,
+            l_values: &self.l_vals,
+            u_col_ptr: &self.u_col_ptr,
+            u_rows: &self.u_rows,
+            u_values: &self.u_vals,
+        })
+    }
+
     pub(crate) fn capture_numeric_checkpoint(&self) -> Option<KluNumericCheckpoint> {
         self.factored.then(|| KluNumericCheckpoint {
             row_perm: self.row_perm.clone(),

@@ -392,6 +392,7 @@ impl PreparedPsp {
                     },
                     &excitations,
                     &branch_voltages,
+                    abort,
                     |column, solution| {
                         if abort.is_aborted() {
                             return Err(HbError::Aborted);

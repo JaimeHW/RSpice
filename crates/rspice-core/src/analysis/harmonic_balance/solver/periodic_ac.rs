@@ -22,6 +22,7 @@ use std::f64::consts::PI;
 mod adjoint;
 mod neutral_phase;
 mod noise_correlation;
+mod period_steps;
 mod product;
 #[cfg(test)]
 mod wide_tests;
@@ -32,7 +33,7 @@ use neutral_phase::{
 };
 pub(crate) use noise_correlation::{PeriodicNoiseOutput, PeriodicNoiseProjection};
 use product::{AffineEntry, SampledEntry};
-use wide_window::WideWindow;
+use wide_window::{PeriodMemory, WideWindow};
 
 type PeriodicSpectrum = (usize, usize, Vec<Complex64>);
 
@@ -43,6 +44,7 @@ type PeriodicSpectrum = (usize, usize, Vec<Complex64>);
 pub(super) struct SmallSignalSpectra {
     pub(super) conductance: Vec<PeriodicSpectrum>,
     pub(super) capacitance: Vec<PeriodicSpectrum>,
+    memory: PeriodMemory,
 }
 
 /// The spectra a solver last built, with the harmonic count and the steady
@@ -2002,6 +2004,7 @@ impl HbSolver {
         let spectra = std::sync::Arc::new(SmallSignalSpectra {
             conductance: self.conductance_spectra(state, harmonic_count, true)?,
             capacitance: self.capacitance_spectra(state, harmonic_count, true)?,
+            memory: PeriodMemory::default(),
         });
         #[cfg(test)]
         SMALL_SIGNAL_SPECTRA_BUILDS.with(|builds| builds.set(builds.get() + 1));
@@ -2117,6 +2120,7 @@ impl HbSolver {
             window,
             excitations,
             branch_voltages,
+            &crate::abort_signal::NoAbort,
             |_, solution| {
                 if solution.len() != expected_size {
                     return Err(HbError::InvalidCircuit(format!(
@@ -2161,7 +2165,14 @@ impl HbSolver {
         excitations: &[PeriodicAcExcitation],
         consume: impl FnMut(usize, Vec<Complex64>) -> Result<(), HbError>,
     ) -> Result<(), HbError> {
-        self.solve_periodic_ac_each_with_branch_voltages(state, window, excitations, &[], consume)
+        self.solve_periodic_ac_each_with_branch_voltages(
+            state,
+            window,
+            excitations,
+            &[],
+            &crate::abort_signal::NoAbort,
+            consume,
+        )
     }
 
     pub(crate) fn solve_periodic_ac_each_with_branch_voltages(
@@ -2170,6 +2181,7 @@ impl HbSolver {
         window: PeriodicSidebandWindow,
         excitations: &[PeriodicAcExcitation],
         branch_voltages: &[&[(usize, Complex64)]],
+        abort: &dyn AbortSignal,
         mut consume: impl FnMut(usize, Vec<Complex64>) -> Result<(), HbError>,
     ) -> Result<(), HbError> {
         let PeriodicSidebandWindow {
@@ -2237,7 +2249,7 @@ impl HbSolver {
         operator.validate("PAC")?;
         let restart = super::krylov::bounded_gmres_restart(self.config.gmres_restart, size);
         let wide = try_krylov
-            .then(|| WideWindow::new(&operator, None, false, restart))
+            .then(|| WideWindow::new(&operator, None, false, &spectra.memory, restart))
             .flatten();
         let pairwise = try_krylov && wide.is_none();
         let preconditioner = if pairwise {
@@ -2316,7 +2328,7 @@ impl HbSolver {
             }
 
             let solution = if let Some(wide) = &wide {
-                match wide.solve(&rhs, &crate::abort_signal::NoAbort)? {
+                match wide.solve(&rhs, abort)? {
                     Some(solution) => solution,
                     None => Self::solve_periodic_ac_directly(&operator, &rhs, &mut direct)?,
                 }
@@ -2338,7 +2350,7 @@ impl HbSolver {
                     reach.as_ref(),
                     outcome,
                     restart,
-                    &crate::abort_signal::NoAbort,
+                    abort,
                 )?;
                 self.qualify_periodic_ac_solution(&operator, &rhs, outcome, &mut direct)?
             } else {
@@ -4071,6 +4083,7 @@ mod matrix_free_tests {
                 },
                 &[excitation],
                 &[&branch_voltage],
+                &NoAbort,
                 |_, solution| {
                     retained = Some(solution);
                     Ok(())

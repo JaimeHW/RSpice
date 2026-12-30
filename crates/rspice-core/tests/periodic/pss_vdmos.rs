@@ -107,6 +107,61 @@ const BODY_DIODE_BUCK: &str = "body-diode buck\n\
     Cgdmin=50p A=0.5 Cjo=500p Is=1e-12 N=1.1 Rb=5m Tt=10n)\n\
     .end\n";
 
+/// A MOSFET whose gate is driven from cut-off to full conduction and back in
+/// every period.
+const HARD_DRIVEN_STAGE: &str = "hard-driven stage\n\
+    VDD vdd 0 5\n\
+    R1 vdd out 100\n\
+    Co out 0 100p\n\
+    M1 out g 0 pwr\n\
+    VG g1 0 SIN(2.5 2 1meg)\n\
+    Rg g1 g 50\n\
+    .model pwr VDMOS(Vto=2.4 Kp=0.34 Lambda=2m Rd=0.3 Rs=0.3 Rg=10 Cgs=17p \
+    Cgdmax=150p Cgdmin=3p A=2.3 Cjo=21p Is=1p Rb=0.1 Tt=40n)\n\
+    .end\n";
+
+/// The gain from the bias of a hard-driven gate to the mean output is the
+/// slope of the steady states over that bias, within the run's own RELTOL.
+/// The steady state has thousands of points, and the MOSFET's average
+/// conductance is one it has at no instant.
+#[test]
+fn pac_reads_the_slope_of_the_steady_states_of_a_gate_driven_hard() {
+    const RELTOL: f64 = 1.0e-4;
+    let deck = HARD_DRIVEN_STAGE.replace(".end\n", ".options reltol=1e-4\n.end\n");
+    let level = |bias: &str| {
+        let biased = deck.replace("SIN(2.5 ", &format!("SIN({bias} "));
+        mean(&orbit(&biased, PssConfig::new(1.0e6)), "out")
+    };
+    let slope = (level("2.504") - level("2.496")) / 0.008;
+    let engine = Engine::new(SimulationConfig::default());
+    let netlist = Netlist::parse(&deck).expect("the deck parses");
+    let point = engine
+        .run_pss_operating_point_with_abort(&netlist, PssConfig::new(1.0e6), &NoAbort)
+        .unwrap_or_else(|error| panic!("PSS solves: {error}"));
+    let points = point.analysis().result.time.len();
+    assert!(points > 1000, "the steady state has only {points} points");
+    let pac = engine
+        .run_pac_from_pss_with_abort(
+            &netlist,
+            PacConfig::new()
+                .with_fundamental(1.0e6)
+                .with_sweep(1.0, 1.0, 1)
+                .with_sweep_type(PacSweepType::Linear)
+                .with_sidebands(0, 0)
+                .with_input_source("VG")
+                .with_output_node("out"),
+            &point,
+            &NoAbort,
+        )
+        .unwrap_or_else(|error| panic!("PAC solves: {error}"));
+    let gain = (pac.result.conversion_matrix.get(0, 0, 0)).expect("PAC reads V(out) from VG");
+    eprintln!("{points} points: PAC reads {gain:.6}, the steady states {slope:.6}");
+    assert!(
+        (gain - slope).norm() <= RELTOL * slope.abs(),
+        "PAC's gain is {gain} and the steady states' slope {slope}"
+    );
+}
+
 /// PNOISE on the body-diode buck counts the VDMOS's channel noise as zero
 /// where the channel is off, and its gain from Vc to V(out) is PAC's within
 /// 0.01 dB at 1 and 10 kHz.
