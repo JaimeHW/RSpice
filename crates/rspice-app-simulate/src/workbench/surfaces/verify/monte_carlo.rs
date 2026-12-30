@@ -785,6 +785,7 @@ pub(super) fn monte_carlo(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
                 .enumerate()
                 .map(|(index, (_, _, label))| (index, label.clone()))
                 .collect(),
+            details: Vec::new(),
             selected: Some(set),
         },
         MonteCarloView::Yield => RunChoice::default(),

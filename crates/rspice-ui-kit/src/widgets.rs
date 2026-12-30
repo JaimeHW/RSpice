@@ -156,8 +156,8 @@ pub use select::{
     compact_select_mono_with_details, compact_select_mono_with_response,
     compact_select_mono_with_response_muted, compact_select_with_response, editable_select_mono,
     editable_select_mono_width, flat_select_with_response, select_mono_with_response,
-    select_value_width, select_width, select_with_details, select_with_disabled,
-    select_with_response, select_with_response_muted, select_with_switch,
+    select_named_with_details, select_value_width, select_width, select_with_details,
+    select_with_disabled, select_with_response, select_with_response_muted, select_with_switch,
 };
 pub use select::{
     SelectOutput, narrow_select, paint_select_chevron, select, select_panel, squeezing_row,

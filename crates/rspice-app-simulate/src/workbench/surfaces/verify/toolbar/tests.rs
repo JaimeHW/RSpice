@@ -30,6 +30,7 @@ fn click(pos: Pos2) -> Vec<Event> {
 fn runs() -> RunChoice {
     RunChoice {
         candidates: vec![(0, "Run 7".to_owned()), (1, "Run 8 (reference)".to_owned())],
+        details: Vec::new(),
         selected: Some(0),
         role: RunRole::Read,
     }

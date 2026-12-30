@@ -216,9 +216,68 @@ pub fn flat_select_with_response(
         &[],
         None,
         false,
-        true,
+        Well::Flat,
     )
     .0
+}
+
+/// [`select_with_details`] whose well says the chosen name alone: a detail
+/// stands in the open list only, dim at its row's end, and the list is wide
+/// enough for both. A name too long for its place is cut at its end, where
+/// a name says least, and is read whole by resting the pointer on it.
+pub fn select_named_with_details(
+    ui: &mut Ui,
+    id_salt: &str,
+    accessible_label: &str,
+    selected: &str,
+    options: &[String],
+    details: &[String],
+    width: f32,
+) -> SelectOutput {
+    select_with_look(
+        ui,
+        id_salt,
+        accessible_label,
+        selected,
+        options,
+        width,
+        theme::field_sans(),
+        false,
+        &[],
+        details,
+        None,
+        false,
+        Well::NameAlone,
+    )
+    .0
+}
+
+/// How a select's well stands on its row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Well {
+    /// A field, saying the chosen value and its detail.
+    Field,
+    /// No well: the value and the chevron alone.
+    Flat,
+    /// A field, saying the chosen name and nothing of its detail.
+    NameAlone,
+}
+
+/// `text` as it fits in `width`, for a value of a select drawn as `well`: a
+/// name is cut at its end, any other value in its middle.
+fn fitted_value(
+    ui: &Ui,
+    well: Well,
+    text: &str,
+    font: &egui::FontId,
+    ink: egui::Color32,
+    width: f32,
+) -> String {
+    if well == Well::NameAlone {
+        crate::panels::elide_text(ui, text, font, width)
+    } else {
+        super::middle_elided(ui, text, font, ink, width)
+    }
 }
 
 /// [`compact_select_with_response`] printing its choices in the chips' mono
@@ -343,6 +402,22 @@ pub fn select_value_width(ui: &Ui, selected: &str) -> f32 {
 /// The width a select printing `selected` in `font` needs to say it whole.
 fn value_width(ui: &Ui, selected: &str, font: &egui::FontId) -> f32 {
     text_width(ui, selected, font) + VALUE_INSET + CHEVRON_ROOM
+}
+
+/// The widest of `options` in `font` with its detail after it.
+fn widest_detailed(ui: &Ui, options: &[String], details: &[String], font: &egui::FontId) -> f32 {
+    options
+        .iter()
+        .enumerate()
+        .map(|(index, option)| {
+            let detail = details
+                .get(index)
+                .filter(|detail| !detail.is_empty())
+                .map_or(0.0, |detail| text_width(ui, detail, font) + DETAIL_GAP);
+            text_width(ui, option, font) + detail
+        })
+        .fold(0.0_f32, f32::max)
+        .ceil()
 }
 
 /// The widest of `options` in `font`, rounded up to a whole point.
@@ -665,6 +740,7 @@ pub fn editable_select_mono(
                 &[],
                 &[],
                 &value_font,
+                Well::Field,
             );
         });
     EditableSelectOutput { picked, field }
@@ -949,11 +1025,11 @@ fn select_with_font(
         details,
         switch,
         muted,
-        false,
+        Well::Field,
     )
 }
 
-/// [`select_with_font`], drawn `flat` with no well where it asks for one.
+/// [`select_with_font`], its well as `well` says.
 #[expect(clippy::too_many_arguments)]
 fn select_with_look(
     ui: &mut Ui,
@@ -968,7 +1044,7 @@ fn select_with_look(
     details: &[String],
     switch: Option<SelectSwitch<'_>>,
     muted: bool,
-    flat: bool,
+    well: Well,
 ) -> (SelectOutput, bool) {
     let t = Tokens::get(ui.ctx());
     let c = t.color;
@@ -995,12 +1071,14 @@ fn select_with_look(
     let selected_detail = options
         .iter()
         .position(|option| option == selected)
-        .and_then(|index| details.get(index));
+        .and_then(|index| details.get(index))
+        .filter(|_| well != Well::NameAlone);
     let selected_detail = fitting_detail(ui, selected, selected_detail, &value_font, value_room);
-    // A value wider than the well is shortened from the middle and named
-    // whole on hover: cut at the chevron, it read as complete.
-    let shown = super::middle_elided(
+    // A value wider than the well is shortened and named whole on hover: cut
+    // at the chevron, it read as complete.
+    let shown = fitted_value(
         ui,
+        well,
         selected,
         &value_font,
         ink,
@@ -1012,7 +1090,7 @@ fn select_with_look(
         response.on_hover_text(selected)
     };
     let painter = ui.painter();
-    if flat {
+    if well == Well::Flat {
         if hover > 0.0 {
             painter.rect_filled(rect, t.radius, c.bg_hover.gamma_multiply(hover));
         }
@@ -1097,7 +1175,12 @@ fn select_with_look(
     // short is told from another only by opening its hover.
     let list_width = list_width.max(response.rect.width());
     let list_width = if popup_open {
-        let whole = widest_option(ui, options, &value_font) + 2.0 * VALUE_INSET;
+        let widest = if well == Well::NameAlone {
+            widest_detailed(ui, options, details, &value_font)
+        } else {
+            widest_option(ui, options, &value_font)
+        };
+        let whole = widest + 2.0 * VALUE_INSET;
         list_width.max(whole.min(LIST_MAX_WIDTH))
     } else {
         list_width
@@ -1127,6 +1210,7 @@ fn select_with_look(
                 disabled,
                 details,
                 &value_font,
+                well,
             ) {
                 picked = Some(index);
             }
@@ -1205,6 +1289,7 @@ fn option_list(
     disabled: &[(usize, &'static str)],
     details: &[String],
     value_font: &egui::FontId,
+    well: Well,
 ) -> Option<usize> {
     let t = Tokens::get(ui.ctx());
     let c = t.color;
@@ -1235,8 +1320,9 @@ fn option_list(
                     );
                     let room = (row.width() - 2.0 * VALUE_INSET).max(1.0);
                     let detail = fitting_detail(ui, option, details.get(index), value_font, room);
-                    let shown = super::middle_elided(
+                    let shown = fitted_value(
                         ui,
+                        well,
                         option,
                         value_font,
                         c.text,

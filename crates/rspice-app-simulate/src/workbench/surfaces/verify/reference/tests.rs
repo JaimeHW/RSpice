@@ -557,7 +557,7 @@ fn choosing_a_reference_commits_it() {
         .expect("the runs were looked for")
         .runs
         .iter()
-        .map(|(index, _)| *index)
+        .map(|candidate| candidate.index)
         .collect::<Vec<_>>();
     assert_eq!(offered, [0], "only Run 3: Run 4 is the run read");
 

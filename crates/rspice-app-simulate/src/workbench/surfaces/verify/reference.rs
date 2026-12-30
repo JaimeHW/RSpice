@@ -105,10 +105,57 @@ impl PartialEq for ReferenceComparison {
 struct References {
     plan: Option<SimulationPlanId>,
     current: Option<Subject>,
-    retained: Vec<(RunId, SimulationRunLifecycle)>,
-    /// Each run by its index in the retained runs, and its label; newest
-    /// first.
-    runs: Vec<(usize, String)>,
+    /// Every retained run, and its label, which carries its name.
+    retained: Vec<(RunId, SimulationRunLifecycle, String)>,
+    /// Newest first.
+    runs: Vec<Candidate>,
+}
+
+/// A run the reference may be, as the toolbar offers it.
+#[derive(Debug, Clone, PartialEq)]
+struct Candidate {
+    /// Its index in the retained runs.
+    index: usize,
+    /// Its name; its whole label where another candidate, or the run it is
+    /// compared with, has the same name.
+    name: String,
+    /// When it started, where its name does not say it.
+    started: String,
+}
+
+impl Candidate {
+    fn all(
+        runs: &[SimulationRun],
+        indices: &[usize],
+        current: Option<&SimulationRun>,
+    ) -> Vec<Self> {
+        let alike = |run: &SimulationRun| {
+            indices
+                .iter()
+                .map(|&index| &runs[index])
+                .chain(current)
+                .filter(|other| other.name() == run.name())
+                .count()
+        };
+        indices
+            .iter()
+            .map(|&index| {
+                let run = &runs[index];
+                if alike(run) > 1 {
+                    return Self {
+                        index,
+                        name: run.label.clone(),
+                        started: String::new(),
+                    };
+                }
+                Self {
+                    index,
+                    name: run.name().to_owned(),
+                    started: run.start_stamp().unwrap_or_default(),
+                }
+            })
+            .collect()
+    }
 }
 
 /// A run as a comparison knows it: one still under way takes on results, and
@@ -272,22 +319,28 @@ impl ReferenceComparison {
             .map(crate::simulation::plan::SimulationPlan::id);
         let current = model.simulation.active_run().map(Subject::of);
         let runs = &model.simulation.retained.runs;
-        let known = |run: &SimulationRun| (run.run_id, run.lifecycle);
         if self.references.as_ref().is_some_and(|found| {
             found.plan == plan
                 && found.current == current
-                && found.retained.iter().copied().eq(runs.iter().map(known))
+                && found.retained.len() == runs.len()
+                && found
+                    .retained
+                    .iter()
+                    .zip(runs.iter())
+                    .all(|((id, lifecycle, label), run)| {
+                        *id == run.run_id && *lifecycle == run.lifecycle && *label == run.label
+                    })
         }) {
             return;
         }
         self.references = Some(References {
             plan,
             current,
-            retained: runs.iter().map(known).collect(),
-            runs: reference_runs(model)
-                .into_iter()
-                .map(|index| (index, runs[index].label.clone()))
+            retained: runs
+                .iter()
+                .map(|run| (run.run_id, run.lifecycle, run.label.clone()))
                 .collect(),
+            runs: Candidate::all(runs, &reference_runs(model), model.simulation.active_run()),
         });
     }
 
@@ -428,22 +481,19 @@ fn toolbar(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     let session = &cx.state.verification;
     let comparison = &session.reference;
     let reference = active_regression_baseline(cx.model, cx.state);
-    let current = cx.model.simulation.active_run().map(|run| run.id);
-    let named = |label: &str| match current {
-        Some(current) => format!("Run {current} against {label}"),
-        None => label.to_owned(),
+    let current = cx.model.simulation.active_run().map(|run| run.name());
+    let named = |name: &str| match current {
+        Some(current) => format!("{current} against {name}"),
+        None => name.to_owned(),
     };
-    let candidates = comparison
+    let found = comparison
         .references
         .as_ref()
-        .map(|found| {
-            found
-                .runs
-                .iter()
-                .map(|(index, label)| (*index, named(label)))
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
+        .map_or(&[][..], |found| found.runs.as_slice());
+    let candidates: Vec<(usize, String)> = found
+        .iter()
+        .map(|candidate| (candidate.index, named(&candidate.name)))
+        .collect();
     let runs = RunChoice {
         selected: reference
             .and_then(|id| {
@@ -456,6 +506,10 @@ fn toolbar(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
             })
             .filter(|index| candidates.iter().any(|(candidate, _)| candidate == index)),
         candidates,
+        details: found
+            .iter()
+            .map(|candidate| candidate.started.clone())
+            .collect(),
         role: RunRole::Reference,
     };
     let summary = comparison.tally().map(|(tally, _)| {

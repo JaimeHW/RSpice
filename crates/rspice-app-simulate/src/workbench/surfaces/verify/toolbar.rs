@@ -22,7 +22,7 @@ use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::{
     Button, MenuRow, Problem, SegmentedWidth, menu_button, paint_problem_mark, segmented,
-    segmented_natural_width, select, select_width,
+    segmented_natural_width, select, select_named_with_details, select_value_width, select_width,
 };
 use crate::workbench::design_system::elide_text;
 
@@ -311,6 +311,10 @@ pub(super) struct RunChoice {
     /// Each candidate's index (a retained run, or a point of the run) and its
     /// label.
     pub(super) candidates: Vec<(usize, String)>,
+    /// What the open list says of each candidate beside its label, dim at
+    /// the row's end; empty where the labels say it all. With details the
+    /// selector is only as wide as the label it shows.
+    pub(super) details: Vec<String>,
     pub(super) selected: Option<usize>,
     pub(super) role: RunRole,
 }
@@ -368,6 +372,8 @@ struct Wants<'w> {
     title: f32,
     /// The run selector saying each of its choices whole, when there is one.
     selector: Option<f32>,
+    /// The least the run selector takes.
+    selector_least: f32,
     /// The summary's words and mark, when there is a summary.
     summary: Option<f32>,
     actions: &'w [f32],
@@ -398,7 +404,7 @@ struct Plan {
 /// its own and the actions refit beside the title; else the title elides.
 fn plan(wants: &Wants<'_>) -> Plan {
     let room = (wants.row - 2.0 * TABLE_EDGE_INSET).max(0.0);
-    let least = wants.selector.map_or(0.0, |_| RUN_SELECT_W);
+    let least = wants.selector.map_or(0.0, |_| wants.selector_least);
     let gap = wants.selector.map_or(0.0, |_| GROUP_GAP);
     let count = wants.actions.len();
     let block = |shown: usize| {
@@ -420,7 +426,7 @@ fn plan(wants: &Wants<'_>) -> Plan {
         .map_or(0.0, |words| GROUP_GAP + words.min(SUMMARY_MIN_W));
     let whole = wants
         .selector
-        .map_or(0.0, |whole| whole.clamp(RUN_SELECT_W, RUN_SELECT_MAX_W));
+        .map_or(0.0, |whole| whole.clamp(least, RUN_SELECT_MAX_W));
     let selector = if wants.title + gap + whole + summary + block(count) <= room {
         whole
     } else {
@@ -476,10 +482,29 @@ impl PageToolbar<'_> {
         } else {
             Vec::new()
         };
+        let (name, nothing_chosen) = self.runs.role.words();
+        let chosen = self
+            .runs
+            .candidates
+            .iter()
+            .find(|(index, _)| Some(*index) == self.runs.selected)
+            .map_or(nothing_chosen, |(_, label)| label.as_str());
+        let detailed = !self.runs.details.is_empty();
+        let selector = (!options.is_empty()).then(|| {
+            if detailed {
+                select_value_width(ui, chosen)
+            } else {
+                select_width(ui, &options)
+            }
+        });
         let plan = plan(&Wants {
             row: width,
             title: title_w,
-            selector: (!options.is_empty()).then(|| select_width(ui, &options)),
+            selector,
+            selector_least: match selector {
+                Some(whole) if detailed => whole.min(RUN_SELECT_W),
+                _ => RUN_SELECT_W,
+            },
             summary: self
                 .summary
                 .as_ref()
@@ -541,26 +566,28 @@ impl PageToolbar<'_> {
             lead_right = select_rect.right();
             #[cfg(any(test, feature = "test-support"))]
             super::raster::probe(ui, "toolbar.run", select_rect);
-            let (name, nothing_chosen) = self.runs.role.words();
-            let shown = self
-                .runs
-                .candidates
-                .iter()
-                .find(|(index, _)| Some(*index) == self.runs.selected)
-                .map_or(nothing_chosen, |(_, label)| label.as_str());
             let mut child = ui.new_child(
                 egui::UiBuilder::new()
                     .max_rect(select_rect)
                     .layout(egui::Layout::left_to_right(egui::Align::Center)),
             );
-            if let Some(picked) = select(
-                &mut child,
-                "verify.toolbar.run",
-                name,
-                shown,
-                &options,
-                plan.selector,
-            ) {
+            const ID: &str = "verify.toolbar.run";
+            let picked = if detailed {
+                let details = &self.runs.details;
+                select_named_with_details(
+                    &mut child,
+                    ID,
+                    name,
+                    chosen,
+                    &options,
+                    details,
+                    plan.selector,
+                )
+                .picked
+            } else {
+                select(&mut child, ID, name, chosen, &options, plan.selector)
+            };
+            if let Some(picked) = picked {
                 output.run = self.runs.candidates.get(picked).map(|(index, _)| *index);
             }
         }
