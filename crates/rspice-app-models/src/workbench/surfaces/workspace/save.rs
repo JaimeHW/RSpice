@@ -36,7 +36,7 @@ use crate::state::model_library::{
     DeviceModel, ModelLibrary, ModelLibraryManager, ModelSourceAuthority, ProjectModelDefinition,
     ProjectModelRevisionDefinition,
 };
-use crate::workbench::app_state::design_history::publish_model_library_candidate;
+use crate::workbench::app_state::design_history::publish_model_library;
 use crate::workbench::app_state::{Model, PlatformState, SizeBinEdit};
 
 use super::ModelsWorkspace;
@@ -504,10 +504,12 @@ impl EditSaving {
             after,
             ..
         } = self;
-        let mut after = match after.get() {
-            Some(after) => after.clone()?,
-            None => return Err("The model file has not been read again yet.".to_owned()),
-        };
+        // The reading is over, so the file it read is taken rather than
+        // copied: a foundry's holds thousands of cards.
+        let read =
+            Arc::try_unwrap(after).map_or_else(|kept| kept.get().cloned(), OnceLock::into_inner);
+        let mut after =
+            read.ok_or_else(|| "The model file has not been read again yet.".to_owned())??;
         if model.model_library_manager.get_library(&held.name) != Some(&*held) {
             return Err(format!(
                 "{} changed in the project while the model was being saved, so the model was not \
@@ -524,8 +526,6 @@ impl EditSaving {
         }
         after.set_datasheet(&part, points.to_vec());
         let pins = after.source_closure.clone();
-        let mut candidate = model.model_library_manager.clone();
-        candidate.add_library(after.clone());
         if linked {
             for (at, file) in files.iter().enumerate() {
                 let read = digest_read(&held, &file.path, &file.name)?;
@@ -545,6 +545,8 @@ impl EditSaving {
         }
         let description = format!("save model {part}");
         let published = if owned {
+            let mut candidate = model.model_library_manager.clone();
+            candidate.add_library(after.clone());
             let commit = ProjectModelCommit {
                 library_name: held.name.clone(),
                 model_name: part.clone(),
@@ -554,7 +556,7 @@ impl EditSaving {
             };
             model.publish_project_model_candidate(candidate, commit, description)
         } else {
-            publish_model_library_candidate(model, candidate, &held.name, description)
+            publish_model_library(model, after, description)
         };
         if let Err(refusal) = published {
             // The project keeps the file as it was read, so the file goes
