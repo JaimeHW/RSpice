@@ -6,7 +6,10 @@ use super::OpenProject;
 
 impl OpenProject<'_> {
     /// What this person does with `document`, the one in front.
-    #[allow(clippy::unused_self, reason = "the selection comes from the open project")]
+    #[allow(
+        clippy::unused_self,
+        reason = "the selection comes from the open project"
+    )]
     pub(super) fn activity(&self, document: Option<&str>) -> Activity {
         Activity {
             looks_at: document.map(str::to_owned),
