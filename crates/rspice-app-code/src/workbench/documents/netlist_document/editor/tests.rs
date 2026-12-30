@@ -866,6 +866,19 @@ fn an_instance_with_the_wrong_number_of_nodes_is_marked_at_its_line() {
     assert!(top.contains("'X1' connects 2 node(s)"), "{top}");
 }
 
+/// Every card that does not read is marked at once, with the names the other
+/// cards ask for that the deck does not define.
+#[test]
+fn every_line_that_does_not_read_is_marked_with_the_unknown_names() {
+    let marked = marked_errors(
+        "faults\nV1 a 0 1\nR1 a\nR2 a 0 1k\nD1 a 0 dmissing\nC1 a 0 1u\nL1 b\n\
+         .subckt cell p q\nR3 p\nR4 p q 1k\n.ends\nX1 a 0 cell\n.end\n",
+    );
+    let lines = marked.iter().map(|(line, _)| *line).collect::<Vec<_>>();
+    assert_eq!(lines, [3, 5, 7, 9], "{marked:?}");
+    assert!(marked[1].1.contains("dmissing"), "{marked:?}");
+}
+
 /// What the reference lint calls an unknown model or subcircuit in `deck`.
 fn unknown_references(deck: &str) -> Vec<String> {
     validated(deck)
@@ -1270,7 +1283,7 @@ fn output_expression_diagnostic_is_localized_to_the_authored_request() {
         },
     ));
     let diagnostic = parse_error_diagnostic_at(
-        error,
+        &error,
         Some(Path::new("deck.cir")),
         crate::workbench::MessageCatalog::new(crate::workbench::UiTextLocale::EnglishUnitedStates),
     );

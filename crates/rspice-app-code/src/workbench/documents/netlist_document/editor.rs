@@ -1939,6 +1939,7 @@ fn parse_buffer_with_context(
     let options = rspice_core::netlist::NetlistParseOptions {
         resource_limits: rspice_simulation::execution::run_memory::deck_limits(machine),
         read_as_include: include,
+        read_past_refused_cards: true,
         ..Default::default()
     };
     // The name the parse reads the text under, which its findings name, and
@@ -1984,7 +1985,7 @@ fn parse_buffer_with_context(
                 Ok(bundle) => bundle,
                 Err(error) => {
                     return (
-                        parse_error_diagnostics_at(error, None, messages),
+                        parse_error_diagnostics_at(&error, None, messages),
                         None,
                         None,
                         None,
@@ -2071,6 +2072,7 @@ fn parse_stored(
     let options = rspice_core::netlist::NetlistParseOptions {
         resource_limits: rspice_simulation::execution::run_memory::deck_limits(machine),
         read_as_include: include,
+        read_past_refused_cards: true,
         ..Default::default()
     };
     let parsed = rspice_core::Netlist::parse_with_path_and_sealed_sources_and_options_and_abort(
@@ -2200,6 +2202,13 @@ fn parse_findings(
         return (vec![Diagnostic::error(words)], None, None, None, None);
     }
     match parsed {
+        Ok(netlist) if !netlist.refused_cards.is_empty() => (
+            refused_card_findings(&netlist, parse_source, buffer, given, messages),
+            None,
+            None,
+            None,
+            None,
+        ),
         Ok(netlist) => {
             let mut lines = netlist.root_reading();
             // A name in a branch no instance takes is asked for by nothing,
@@ -2208,7 +2217,7 @@ fn parse_findings(
             unread.append(&mut lines.without_instance);
             let mut diagnostics = parser_diagnostics(&netlist, buffer, parse_source, messages);
             if let Err(error) = rspice_core::netlist::validate_output_requests(&netlist) {
-                diagnostics.extend(parse_error_diagnostics_at(error, parse_source, messages));
+                diagnostics.extend(parse_error_diagnostics_at(&error, parse_source, messages));
             }
             diagnostics.extend(connection_count_findings(&netlist, parse_source));
             diagnostics.extend(unknown_reference_diagnostics(
@@ -2227,7 +2236,7 @@ fn parse_findings(
             )
         }
         Err(rspice_core::netlist::ParseWithAbortError::Parse(error)) => (
-            parse_error_diagnostics_at(error, parse_source, messages),
+            parse_error_diagnostics_at(&error, parse_source, messages),
             None,
             None,
             None,
@@ -2249,6 +2258,42 @@ fn parse_findings(
             None,
         ),
     }
+}
+
+/// The findings of `buffer`, read as `netlist` without the cards that do not
+/// read: each of those cards, and what the others get wrong whatever the
+/// missing ones say. The engine's warnings can follow from a missing card,
+/// so they wait until every card reads.
+fn refused_card_findings(
+    netlist: &rspice_core::Netlist,
+    parse_source: Option<&Path>,
+    buffer: &str,
+    given: Option<&ModelLookup>,
+    messages: MessageCatalog,
+) -> Vec<Diagnostic> {
+    let mut diagnostics = netlist
+        .refused_cards
+        .iter()
+        .flat_map(|card| refused_card_diagnostics(card, parse_source, messages))
+        .collect::<Vec<_>>();
+    diagnostics.extend(connection_count_findings(netlist, parse_source));
+    // A card refused in an included file may define a name used here.
+    let all_here = netlist
+        .refused_cards
+        .iter()
+        .all(|card| card.origin.path.is_none() || card.origin.path == netlist.source_path);
+    if all_here {
+        let mut lines = netlist.root_reading();
+        lines.unused.append(&mut lines.without_instance);
+        diagnostics.extend(unknown_reference_diagnostics(
+            buffer,
+            Some(netlist),
+            &lines.unused,
+            given,
+            messages,
+        ));
+    }
+    diagnostics
 }
 
 /// One finding at each instance whose nodes are not as many as its
@@ -2356,14 +2401,29 @@ fn first_external_dependency_line(buffer: &str) -> Option<usize> {
 #[cfg(test)]
 fn parse_error_diagnostics(error: rspice_core::netlist::ParseError) -> Vec<Diagnostic> {
     parse_error_diagnostics_at(
-        error,
+        &error,
         None,
         crate::workbench::MessageCatalog::new(crate::workbench::UiTextLocale::EnglishUnitedStates),
     )
 }
 
+/// The findings of a card that does not read, each at the place its refusal
+/// names, or at the card.
+fn refused_card_diagnostics(
+    card: &rspice_core::netlist::RefusedCard,
+    editor_source_path: Option<&Path>,
+    messages: MessageCatalog,
+) -> impl Iterator<Item = Diagnostic> {
+    parse_error_diagnostics_at(&card.error, editor_source_path, messages)
+        .into_iter()
+        .map(move |diagnostic| match diagnostic.source_line {
+            Some(_) => diagnostic,
+            None => diagnostic.with_source_location(&card.origin, editor_source_path),
+        })
+}
+
 fn parse_error_diagnostics_at(
-    error: rspice_core::netlist::ParseError,
+    error: &rspice_core::netlist::ParseError,
     editor_source_path: Option<&Path>,
     messages: MessageCatalog,
 ) -> Vec<Diagnostic> {
@@ -2371,8 +2431,14 @@ fn parse_error_diagnostics_at(
     // line that names it.
     if let rspice_core::netlist::ParseError::MissingSources(missing) = error {
         return missing
-            .into_iter()
+            .iter()
             .flat_map(|missing| parse_error_diagnostics_at(missing, editor_source_path, messages))
+            .collect();
+    }
+    if let rspice_core::netlist::ParseError::RefusedCards(cards) = error {
+        return cards
+            .iter()
+            .flat_map(|card| refused_card_diagnostics(card, editor_source_path, messages))
             .collect();
     }
     let rspice_core::netlist::ParseError::OutputSymbolValidation(validation) = error else {
@@ -2388,7 +2454,7 @@ fn parse_error_diagnostics_at(
         rspice_core::netlist::NetlistSourceLocation,
         Vec<String>,
     )>::new();
-    for unresolved in validation.unresolved {
+    for unresolved in &validation.unresolved {
         let entry = messages.format(
             MessageId::NetlistUndefinedOutput,
             &[
@@ -2403,7 +2469,7 @@ fn parse_error_diagnostics_at(
             {
                 entries.push(entry);
             }
-            _ => groups.push((unresolved.directive, unresolved.origin, vec![entry])),
+            _ => groups.push((unresolved.directive, unresolved.origin.clone(), vec![entry])),
         }
     }
 
@@ -2482,14 +2548,14 @@ fn missing_file_finding(
 #[cfg(test)]
 fn parse_error_diagnostic(error: rspice_core::netlist::ParseError) -> Diagnostic {
     parse_error_diagnostic_at(
-        error,
+        &error,
         None,
         crate::workbench::MessageCatalog::new(crate::workbench::UiTextLocale::EnglishUnitedStates),
     )
 }
 
 fn parse_error_diagnostic_at(
-    error: rspice_core::netlist::ParseError,
+    error: &rspice_core::netlist::ParseError,
     editor_source_path: Option<&Path>,
     messages: MessageCatalog,
 ) -> Diagnostic {
@@ -2498,7 +2564,8 @@ fn parse_error_diagnostic_at(
     match error {
         ParseError::Syntax { line, message } => {
             // Parser lines are 1-based; `line == 0` means "unlocated".
-            let (message, origin) = mapped_syntax_origin(message, line, editor_source_path);
+            let (message, origin) =
+                mapped_syntax_origin(message.clone(), *line, editor_source_path);
             Diagnostic::error(message).with_source_location(&origin, editor_source_path)
         }
         // The check of a deck kept as text words it from the catalogue.
@@ -2509,11 +2576,16 @@ fn parse_error_diagnostic_at(
         } => {
             let message = ParseError::SourceNotInDeck {
                 origin: None,
-                requested,
-                outside,
+                requested: requested.clone(),
+                outside: *outside,
             }
             .to_string();
-            missing_file_finding(MISSING_FROM_DECK, message, origin, editor_source_path)
+            missing_file_finding(
+                MISSING_FROM_DECK,
+                message,
+                origin.clone(),
+                editor_source_path,
+            )
         }
         ParseError::SourceNotFound {
             origin,
@@ -2522,14 +2594,16 @@ fn parse_error_diagnostic_at(
         } => {
             let message = ParseError::SourceNotFound {
                 origin: None,
-                requested,
-                looked_in,
+                requested: requested.clone(),
+                looked_in: looked_in.clone(),
             }
             .to_string();
-            let origin = origin.map(|origin| rspice_core::netlist::NetlistSourceLocation {
-                path: origin.path.map(canonical_diagnostic_source),
-                line: origin.line,
-            });
+            let origin = origin
+                .clone()
+                .map(|origin| rspice_core::netlist::NetlistSourceLocation {
+                    path: origin.path.map(canonical_diagnostic_source),
+                    line: origin.line,
+                });
             missing_file_finding(NOT_FOUND, message, origin, editor_source_path)
         }
         ParseError::MissingSubcircuitEnds(error) => Diagnostic::error(error.to_string())
@@ -2641,12 +2715,10 @@ fn parse_error_diagnostic_at(
         ))
         .with_source_location(&error.conflicting, editor_source_path),
         ParseError::DeviceInitialCondition(error) => {
-            let origin = device_initial_condition_diagnostic_origin(&error);
+            let origin = device_initial_condition_diagnostic_origin(error);
             Diagnostic::error(error.to_string()).with_source_location(origin, editor_source_path)
         }
-        ParseError::ResourceLimit(refusal) => {
-            Diagnostic::error(messages.resource_refusal(&refusal))
-        }
+        ParseError::ResourceLimit(refusal) => Diagnostic::error(messages.resource_refusal(refusal)),
         other => Diagnostic::error(other.to_string()),
     }
 }
