@@ -224,14 +224,14 @@ fn transient_refusals(tran: &TranSetup) -> Vec<FieldRefusal> {
 fn dc_sweep_refusals(dc: &DcSetup) -> Vec<FieldRefusal> {
     let mut refused = Refusals::default();
     if dc.source.trim().is_empty() {
-        refused.refuse("Source", "sweep source is empty");
+        refused.refuse("Source", "needs something to sweep");
     }
     refused.value("Start", "start", &dc.start);
     refused.value("Stop", "stop", &dc.stop);
     refused.value("Step", "step", &dc.step);
     if dc.nested {
         if dc.source2.trim().is_empty() {
-            refused.refuse("Source 2", "nested sweep source is empty");
+            refused.refuse("Source 2", "needs something to step in its second sweep");
         }
         refused.value("Start 2", "nested start", &dc.start2);
         refused.value("Stop 2", "nested stop", &dc.stop2);

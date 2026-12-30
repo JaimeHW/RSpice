@@ -658,7 +658,7 @@ fn a_required_field_left_empty_is_named_on_the_row() {
                     dc.source.clear();
                 }
             }),
-            "needs a sweep source",
+            "needs something to sweep",
         ),
         (
             add(AnalysisKind::Noise, |draft| {

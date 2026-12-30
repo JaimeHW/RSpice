@@ -22,9 +22,11 @@ use crate::workbench::app_state::design_names::DesignNames;
 use rspice_app_workbench::workbench::state::schematic_pick::PickKind;
 use rspice_simulation_contract::design_names::DesignNameKind;
 
+use crate::workbench::surfaces::simulate::drafts;
+
 use super::{
     FormNames, NameRow, QuantityPresentationPolicy, UiNumberLocale, choice_row, field_cell,
-    input_row, name_input_row, offered_name_row, quantity_input_row, switch_row,
+    input_row, name_input_row, offered_name_row, quantity_input_row, refusal_line, switch_row,
 };
 
 /// The design's names a DC sweep can step, which its name row offers.
@@ -257,6 +259,10 @@ fn stepped_rows(
     }
     if kind == SweepKind::Model {
         model_rows(ui, suffix, source, names.models, form.names);
+    }
+    // What a sweep steps is refused as its source, whatever its row calls it.
+    if let Some(reason) = drafts::take_field_refusal(ui, &format!("Source{suffix}")) {
+        refusal_line(ui, &drafts::capitalised(&reason));
     }
     (kind, kind != current)
 }

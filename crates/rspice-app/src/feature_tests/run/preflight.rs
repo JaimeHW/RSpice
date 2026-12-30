@@ -521,8 +521,8 @@ fn an_analysis_with_no_probe_or_source_is_headed_by_what_it_has_none_of() {
         report.blockers
     );
     assert_eq!(
-        change("DC sweep has no sweep source"),
-        Some("Choose the source to sweep"),
+        change("DC sweep needs something to sweep"),
+        Some("Choose what to sweep"),
         "{:?}",
         report.blockers
     );
