@@ -304,7 +304,7 @@ fn a_supply_row_places_its_global_rail_on_every_click() {
         }
         let armed = ShelfEntry::Supply(name.to_owned());
         assert!(
-            shelf_hits(&app.state.model, name, &[],)
+            shelf_hits(&app.state.model, name, &ShelfCells::default())
                 .iter()
                 .any(|hit| hit.label == name && hit.selected),
             "{name}: the armed rail's row reads as armed"
@@ -727,6 +727,41 @@ fn a_row_is_pinned_and_unpinned_from_its_context_menu() {
         !is_pinned(&shelf.app.state.model, &entry),
         "and the command takes the row back off the rail"
     );
+}
+
+/// The project's cells are read once for each change, and a change shows in
+/// the next frame: a pin drawn in a cell, a cell added to a library, and the
+/// cell that comes to the canvas, which cannot be placed in itself.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_change_to_a_project_cell_shows_in_the_shelfs_next_frame() {
+    use rspice_app_state::state::{CellViewRef, PortDirection, SchematicState};
+
+    let mut shelf = ShelfHarness::opened();
+    let model = &mut shelf.app.state.model;
+    add_master(model, "work", "child", SchematicState::default());
+    shelf.app.state.design.placement_query = "child".to_owned();
+    let mut shelf = shelf.settled();
+    let (text, _) = shelf.frame(Vec::new());
+    assert!(paints_line(&text, "schematic"), "{text}");
+    assert!(!paints_line(&text, "child_two"), "{text}");
+
+    let mut drawn = SchematicState::default();
+    let pin = port(1, "in", None, PortDirection::In, "");
+    drawn.document_mut_for_test().components.push(pin);
+    add_master(&mut shelf.app.state.model, "work", "child", drawn);
+    let (text, _) = shelf.frame(Vec::new());
+    assert!(paints_line(&text, "1 pin \u{00b7} schematic"), "{text}");
+
+    let model = &mut shelf.app.state.model;
+    add_master(model, "work", "child_two", SchematicState::default());
+    let (text, _) = shelf.frame(Vec::new());
+    assert!(paints_line(&text, "child_two"), "{text}");
+
+    let child = CellViewRef::new("work", "child", "schematic");
+    shelf.app.state.model.workspace.content.active_view = child;
+    let (text, _) = shelf.frame(Vec::new());
+    assert!(paints_line(&text, "current cell"), "{text}");
 }
 
 /// The row of a project cell offers, beside its pin, the cell's own views and

@@ -176,16 +176,32 @@ struct Rows {
     hits: Vec<ShelfHit>,
     /// Each row's place in the index, ascending.
     places: Vec<usize>,
+    /// The rows by the name of their part, and of one name in their order.
+    by_name: Vec<usize>,
 }
 
 impl Rows {
     fn of(rows: impl Iterator<Item = (usize, LibraryPartRow)>) -> Arc<Self> {
         let (places, rows): (Vec<_>, Vec<_>) = rows.unzip();
+        let mut by_name = (0..rows.len()).collect::<Vec<_>>();
+        by_name.sort_by(|a, b| rows[*a].part_id.cmp(&rows[*b].part_id));
         Arc::new(Self {
             hits: rows.iter().map(library_part_hit).collect(),
             rows,
             places,
+            by_name,
         })
+    }
+
+    /// The rows of the parts named `part`, in their order.
+    fn named(&self, part: &str) -> impl Iterator<Item = &LibraryPartRow> {
+        let first = self
+            .by_name
+            .partition_point(|row| self.rows[*row].part_id.as_str() < part);
+        self.by_name[first..]
+            .iter()
+            .map(|row| &self.rows[*row])
+            .take_while(move |row| row.part_id == part)
     }
 }
 
@@ -321,14 +337,15 @@ impl LibraryParts {
         &self.every.project.rows
     }
 
-    /// Every row a pin or a recent placement can stand for: a library
-    /// folder's part is the project's once it is placed.
-    pub(super) fn pinnable(&self) -> impl Iterator<Item = &LibraryPartRow> {
-        self.every
-            .project
-            .rows
-            .iter()
-            .chain(&self.every.devices.rows)
+    /// The row a pin or a recent placement of `part` of `library` stands
+    /// for, or of the first library that has it where none is named. A
+    /// library folder's part is the project's once it is placed.
+    pub(super) fn pinned(&self, library: &str, part: &str) -> Option<&LibraryPartRow> {
+        let every: &EveryPart = &self.every;
+        [&every.project, &every.devices].into_iter().find_map(|of| {
+            of.named(part)
+                .find(|row| library.is_empty() || row.library == library)
+        })
     }
 
     /// Every row of the library folders, likewise.
@@ -532,7 +549,7 @@ pub(super) fn library_parts_section(
 
     // A kit runs to tens of thousands of parts: only the rows in view are
     // drawn.
-    virtual_rows(ui, title, rows.len(), |ui, index| {
+    VirtualRows::flat(title, rows.len()).show(ui, |ui, index| {
         let row = &rows[index];
         let placeable = !matches!(row.action, LibraryPartAction::Refused(_));
         let (drawn, offered) = ui

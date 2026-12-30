@@ -104,7 +104,7 @@ fn a_long_list_draws_only_the_rows_in_view() {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     let output = egui::ScrollArea::vertical().show(ui, |ui| {
-                        virtual_rows::<()>(ui, "rows", 10_000, |ui, index| {
+                        rows::VirtualRows::flat("rows", 10_000).show::<()>(ui, |ui, index| {
                             drawn.push(index);
                             // accessibility-pointer-shim: a stand-in for a drawn row.
                             let (_, response) = ui

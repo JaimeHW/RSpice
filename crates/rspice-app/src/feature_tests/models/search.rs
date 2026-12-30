@@ -4,7 +4,7 @@
 use crate::feature_tests::replay::{Control, Replay, controls};
 use crate::workbench::RSpiceApp;
 use egui::accesskit::Role;
-use rspice_app_design::workbench::design::navigator::shelf::shelf_hits;
+use rspice_app_design::workbench::design::navigator::shelf::{ShelfCells, shelf_hits};
 use rspice_app_state::state::ComponentType;
 use rspice_app_state::workbench::app_state::parts_index::{Catalog, SourceKey};
 use rspice_app_state::workbench::workspace::Workspace;
@@ -80,7 +80,7 @@ fn in_the_shelf(typed: &str) -> Vec<String> {
             .in_scope(&SourceKey::All)
             .any(|(_, part)| part.library.is_some() && part.name == name)
     };
-    shelf_hits(&app.state.model, typed, &[])
+    shelf_hits(&app.state.model, typed, &ShelfCells::default())
         .into_iter()
         .map(|hit| hit.label)
         .filter(|label| of_a_file(&index, label) && device_record(label).is_none())

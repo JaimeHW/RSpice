@@ -1028,9 +1028,10 @@ pub struct ProjectSourceRegistry {
 }
 
 impl ProjectSourceRegistry {
-    /// In-memory identity for hierarchy projections. Clones share the stamp
-    /// until either registry changes, even across edits to the same revision.
-    pub(crate) fn stamp(&self) -> u64 {
+    /// The stamp of the content as it stands: equal stamps, equal sources.
+    /// Clones share the stamp until either registry changes, even across
+    /// edits to the same revision.
+    pub fn stamp(&self) -> u64 {
         self.bundles.stamp()
     }
 

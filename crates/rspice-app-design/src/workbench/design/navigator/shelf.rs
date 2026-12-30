@@ -14,9 +14,13 @@
 //! the application are the pin placement, which runs the `PlacePin` command,
 //! and the two that hand a row on to it.
 
+mod cells;
 mod hover;
 mod library_parts;
 
+pub use cells::{ShelfCells, cell_candidates};
+
+use cells::shelf_cells;
 use hover::{built_in_hover, cell_hover, row_hover};
 pub(crate) use library_parts::copy_into_project;
 pub use library_parts::{LibraryPartAction, LibraryPartRow, library_part_rows};
@@ -37,6 +41,7 @@ use rspice_design::schematic::nport_catalog::{
 use rspice_ui_kit::arranged::Noted as _;
 
 use super::cell_menu::CellMenu;
+use super::rows::VirtualRows;
 use crate::schematic::symbols::SymbolLibrary;
 use crate::schematic::view::SchematicShelfDragPayload;
 use crate::schematic::{
@@ -305,77 +310,6 @@ pub(super) fn primitive_shelf_glyph(kind: ComponentType) -> ShelfGlyph {
         kind => ShelfGlyph::Text(kind.spice_prefix()),
     }
 }
-/// Draw a list of `count` rows of one height, painting only the rows in
-/// view, and return what a row's click asked for.
-///
-/// A row is drawn by `row`, which hands back the row's response and its
-/// request. The first and last rows are always drawn, and so are the rows
-/// on either side of the one the keyboard is on, so the rail's Home, End and
-/// arrows reach past the view. Every row keeps one id wherever the view is,
-/// and so does everything drawn after the list.
-pub(super) fn virtual_rows<R>(
-    ui: &mut Ui,
-    salt: &str,
-    count: usize,
-    mut row: impl FnMut(&mut Ui, usize) -> (Response, Option<R>),
-) -> Option<R> {
-    if count == 0 {
-        return None;
-    }
-    let id = ui.make_persistent_id(salt);
-    let focus = ui.memory(|memory| memory.focused());
-    let held = ui
-        .data(|data| data.get_temp::<(usize, egui::Id)>(id))
-        .filter(|(index, row_id)| *index < count && Some(*row_id) == focus)
-        .map(|(index, _)| index);
-    let mut requested = None;
-    let mut focused = None;
-    ui.scope_builder(egui::UiBuilder::new().id(id), |ui| {
-        let mut draw = |ui: &mut Ui, index: usize| {
-            let (response, request) = ui
-                .scope_builder(egui::UiBuilder::new().id(id.with(index)), |ui| {
-                    row(ui, index)
-                })
-                .inner;
-            if response.has_focus() {
-                focused = Some((index, response.id));
-            }
-            if request.is_some() {
-                requested = request;
-            }
-        };
-        let top = ui.cursor().top();
-        draw(ui, 0);
-        let step = (ui.cursor().top() - top).max(1.0);
-        let clip = ui.clip_rect();
-        let row_at = |y: f32| ((y - top) / step).floor().max(0.0) as usize;
-        let mut drawn = (row_at(clip.top()).saturating_sub(1)
-            ..(row_at(clip.bottom()) + 2).min(count))
-            .collect::<Vec<_>>();
-        if let Some(index) = held {
-            drawn.extend([index.saturating_sub(1), index, index + 1]);
-        }
-        drawn.push(count - 1);
-        drawn.retain(|index| (1..count).contains(index));
-        drawn.sort_unstable();
-        drawn.dedup();
-        let mut next = 1;
-        for index in drawn {
-            if index > next {
-                ui.add_space((index - next) as f32 * step);
-            }
-            draw(ui, index);
-            next = index + 1;
-        }
-    });
-    ui.data_mut(|data| match focused {
-        Some(focused) => {
-            data.insert_temp(id, focused);
-        }
-        None => data.remove::<(usize, egui::Id)>(id),
-    });
-    requested
-}
 
 /// A library `part`'s row at `level`, its meta given way as
 /// [`LibraryPartRow::meta_in`] says.
@@ -408,7 +342,7 @@ pub(super) fn component_shelf(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
     );
     let parts = shelf_library_parts(ui.ctx(), cx.model, &cx.state.placement_query);
     let library_parts = parts.rows();
-    let cells = cell_candidates(cx.model);
+    let cells = shelf_cells(ui.ctx(), cx.model);
     if !query.is_empty() {
         let answers = answers(cx.model, &query, &parts, &cells);
         let hits = answers.in_rank_order(&parts);
@@ -912,7 +846,7 @@ pub enum ShelfArm {
 fn resolve_shelf_entry(
     model: &Model,
     library_parts: Option<&LibraryParts>,
-    cells: &[CellCandidate],
+    cells: &ShelfCells,
     entry: &ShelfEntry,
 ) -> Option<ShelfEntryRow> {
     let placing_cell =
@@ -948,9 +882,7 @@ fn resolve_shelf_entry(
             })
         }
         ShelfEntry::LibraryPart { library, part } => {
-            let row = library_parts?.pinnable().find(|row| {
-                row.part_id == *part && (library.is_empty() || row.library == *library)
-            })?;
+            let row = library_parts?.pinned(library, part)?;
             // A refused part has no placement to offer, so it is absent here
             // rather than pinned as a permanently disabled row.
             if matches!(row.action, LibraryPartAction::Refused(_)) {
@@ -1034,9 +966,7 @@ fn resolve_shelf_entry(
             cell,
             view,
         } => {
-            let candidate = cells.iter().find(|candidate| {
-                candidate.library == *library && candidate.cell == *cell && candidate.view == *view
-            })?;
+            let candidate = cells.find(library, cell, view)?;
             if !candidate.ready {
                 return None;
             }
@@ -1075,7 +1005,7 @@ fn pinned_band(
     wb: &mut WorkbenchSession,
     commands: &crate::workbench::framework::command_registry::Registry,
     library_parts: &LibraryParts,
-    cells: &[CellCandidate],
+    cells: &ShelfCells,
     symbols: Option<&SymbolLibrary>,
 ) -> Option<ShelfArm> {
     let rows = pinned_keys(model)
@@ -1110,7 +1040,7 @@ fn recent_band(
     model: &mut Model,
     wb: &mut WorkbenchSession,
     library_parts: &LibraryParts,
-    cells: &[CellCandidate],
+    cells: &ShelfCells,
     symbols: Option<&SymbolLibrary>,
 ) -> Option<ShelfArm> {
     let pinned = pinned_keys(model);
@@ -1840,7 +1770,7 @@ fn nport_armed(pending: Option<&LibraryCellInstance>, file: Option<&str>) -> boo
 /// The row of the S-parameter block, or of one of the project's Touchstone
 /// files, which places the block that names it.
 fn nport_row(ui: &mut Ui, model: &mut Model, entry: &ShelfEntry, level: usize) -> Option<ShelfArm> {
-    let row = resolve_shelf_entry(model, None, &[], entry)?;
+    let row = resolve_shelf_entry(model, None, &ShelfCells::default(), entry)?;
     let response = shelf_part_row(
         ui,
         row.glyph,
@@ -2060,28 +1990,21 @@ fn project_library(
     ui: &mut Ui,
     model: &mut Model,
     wb: &mut WorkbenchSession,
-    cells: &[CellCandidate],
+    cells: &ShelfCells,
     symbols: Option<&SymbolLibrary>,
 ) -> Option<LibraryCellInstance> {
-    let mut grouped = BTreeMap::<String, Vec<CellCandidate>>::new();
-    for candidate in cells.iter().cloned() {
-        grouped
-            .entry(candidate.library.clone())
-            .or_default()
-            .push(candidate);
-    }
     shelf_section_header(ui, "Project library", None);
     let mut armed = None;
-    for (library, grouped_cells) in grouped {
+    for (library, listed) in cells.libraries() {
         if catalog_group_row(
             ui,
-            ("component-shelf-library", library.as_str()),
+            ("component-shelf-library", library),
             ShelfGlyph::Icon(WorkbenchIcon::Models),
-            &library,
-            grouped_cells.len(),
+            library,
+            listed.len(),
             false,
         ) {
-            armed = cell_rows(ui, model, wb, &grouped_cells, 2, symbols).or_else(|| armed.take());
+            armed = cell_rows(ui, model, wb, library, listed, symbols).or_else(|| armed.take());
         }
     }
     armed
@@ -2108,16 +2031,18 @@ fn cell_shelf_meta(candidate: &CellCandidate) -> String {
     }
 }
 
+/// The cells of one library, only those in view drawn.
 fn cell_rows(
     ui: &mut Ui,
     model: &mut Model,
     wb: &mut WorkbenchSession,
+    library: &str,
     cells: &[CellCandidate],
-    level: usize,
     symbols: Option<&SymbolLibrary>,
 ) -> Option<LibraryCellInstance> {
-    let mut armed = None;
-    for candidate in cells {
+    let salt = format!("component-shelf-cells/{library}");
+    VirtualRows::flat(&salt, cells.len()).show(ui, |ui, index| {
+        let candidate = &cells[index];
         let editor = &model.schematic.session.editor;
         let selected = editor.tool == Tool::Place(ComponentType::CellInstance)
             && editor
@@ -2129,7 +2054,7 @@ fn cell_rows(
         } else {
             candidate.unavailable_reason.clone()
         };
-        let response = ui
+        let row = ui
             .add_enabled_ui(candidate.ready, |ui| {
                 shelf_part_row(
                     ui,
@@ -2137,23 +2062,23 @@ fn cell_rows(
                     &candidate.cell,
                     selected,
                     Some(&meta),
-                    level,
+                    2,
                 )
             })
             .inner;
         // A cell whose view cannot be drawn has no placement to pin.
         if !candidate.ready {
-            response.on_disabled_hover_text(candidate.unavailable_reason.as_str());
-            continue;
+            return (
+                row.on_disabled_hover_text(candidate.unavailable_reason.as_str()),
+                None,
+            );
         }
-        let response = cell_hover(response, model, &candidate.binding, symbols);
+        let response = cell_hover(row, model, &candidate.binding, symbols);
         carry_to_canvas(
             &response,
             SchematicShelfDragPayload::library_cell(candidate.binding.clone()),
         );
-        if response.clicked() {
-            armed = Some(candidate.binding.clone());
-        }
+        let armed = response.clicked().then(|| candidate.binding.clone());
         shelf_cell_context_menu(
             &response,
             model,
@@ -2164,8 +2089,8 @@ fn cell_rows(
                 view: candidate.view.clone(),
             },
         );
-    }
-    armed
+        (response, armed)
+    })
 }
 
 /// Mockup-native expandable tree row used by the component shelf.
@@ -2268,10 +2193,6 @@ fn catalog_group_row(
 
 type CellCandidate = LibraryCellPlacementCandidate;
 
-pub fn cell_candidates(model: &Model) -> Vec<CellCandidate> {
-    library_cell_placement_candidates(&model.library_manager, &model.workspace)
-}
-
 pub fn arm_primitive(cx: &mut Cx<'_, DesignFeature>, kind: ComponentType, ctx: &egui::Context) {
     if kind == ComponentType::Port {
         cx.execute(crate::workbench::design::commands::DesignCommand::PlacePin.key());
@@ -2353,7 +2274,7 @@ pub fn top_hit(hits: &[ShelfHit]) -> Option<&ShelfHit> {
 }
 
 /// Every placeable identity `typed` finds, best first.
-pub fn shelf_hits(model: &Model, typed: &str, cells: &[CellCandidate]) -> Vec<ShelfHit> {
+pub fn shelf_hits(model: &Model, typed: &str, cells: &ShelfCells) -> Vec<ShelfHit> {
     let parts = LibraryParts::of(model, typed);
     answers(model, &PartQuery::new(typed), &parts, cells)
         .in_rank_order(&parts)
@@ -2409,12 +2330,7 @@ fn in_rank_order<const N: usize>(lists: [Vec<(MatchRank, &ShelfHit)>; N]) -> Vec
 
 /// Everything `query` finds besides the parts of the project's model files,
 /// which `parts` holds.
-fn answers(
-    model: &Model,
-    query: &PartQuery,
-    parts: &LibraryParts,
-    cells: &[CellCandidate],
-) -> Answers {
+fn answers(model: &Model, query: &PartQuery, parts: &LibraryParts, cells: &ShelfCells) -> Answers {
     let mut devices = Vec::new();
     let mut others = Vec::new();
     let offer =
@@ -2547,7 +2463,7 @@ fn answers(
         others.push((rank, hit));
     }
     let mut found_cells = Vec::new();
-    for candidate in cells {
+    for candidate in cells.iter() {
         let rank = query.rank(&SearchTerms {
             label: &candidate.cell,
             keywords: &[],
@@ -2598,7 +2514,7 @@ fn library_hits(model: &Model, parts: &LibraryParts) -> BTreeMap<usize, ShelfHit
                 }
                 (None, None) => return None,
             };
-            let row = resolve_shelf_entry(model, None, &[], &entry)?;
+            let row = resolve_shelf_entry(model, None, &ShelfCells::default(), &entry)?;
             Some((place, ShelfHit::of(row)))
         })
         .collect()
@@ -2624,7 +2540,7 @@ fn shelf_results(
     let hover = Tokens::get(ui.ctx()).color.bg_hover;
     // A search can answer with every part of a kit: only the rows in view
     // are drawn.
-    virtual_rows(ui, "component-shelf-matches", hits.len(), |ui, index| {
+    VirtualRows::flat("component-shelf-matches", hits.len()).show(ui, |ui, index| {
         let hit = hits[index];
         let placeable = hit.refusal.is_none();
         let response = ui

@@ -1,7 +1,7 @@
 //! The Component shelf's ranked search: what a reader typing a query gets
 //! first, and what they never get at all.
 
-use super::super::shelf::shelf_hits;
+use super::super::shelf::{ShelfCells, shelf_hits};
 use rspice_app_state::workbench::app_state::model::Model;
 use rspice_app_state::workbench::app_state::parts_index::{MatchTier, PartQuery, SearchTerms};
 
@@ -69,7 +69,7 @@ fn a_use_finds_the_part_that_does_it() {
         ("phase noise", &["Phase-Domain VCO"]),
         ("digital filter", &["Sampled Filter"]),
     ] {
-        let hits = shelf_hits(&model, typed, &[]);
+        let hits = shelf_hits(&model, typed, &ShelfCells::default());
         let found = hits
             .iter()
             .map(|hit| hit.label.as_str())
