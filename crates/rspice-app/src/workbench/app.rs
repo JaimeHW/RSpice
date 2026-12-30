@@ -1437,7 +1437,8 @@ fn should_persist_application_state(state: &AppState) -> bool {
 }
 
 /// Keep the open project's results store with it, and say each run a full store stopped: one
-/// line in the log and one finding, as a run whose volume filled says.
+/// line in the log and one finding, as a run whose volume filled says, and its
+/// outcome announced again where the run had ended.
 #[cfg(target_arch = "wasm32")]
 fn follow_browser_results_store(state: &mut AppState, ctx: &Context) {
     use rspice_app_state::diagnostics::{LogSeverity, LogSource};
@@ -1458,6 +1459,14 @@ fn follow_browser_results_store(state: &mut AppState, ctx: &Context) {
         state
             .model
             .publish_results_storage_stop(&stop, run_sequence, facts);
+        let run = state
+            .model
+            .simulation
+            .retained
+            .run_by_sequence(run_sequence);
+        if let Some(run_id) = run.map(|run| run.run_id) {
+            state.runs.run_watch.outcome_changed(run_id);
+        }
     }
 }
 

@@ -920,6 +920,11 @@ pub struct RunWatch {
     /// when it was first seen, such as history opened with a project, is
     /// never in here, so it is never announced as having just finished.
     running: std::collections::HashSet<crate::product::RunId>,
+    /// The runs seen to end.
+    ended: std::collections::HashSet<crate::product::RunId>,
+    /// Runs whose outcome became another after they were seen to end, not
+    /// announced again yet.
+    changed: Vec<crate::product::RunId>,
     /// Campaign outcomes the controller reported that the shell has not
     /// announced yet, oldest first.
     campaign_outcomes: Vec<CampaignOutcome>,
@@ -963,7 +968,23 @@ impl RunWatch {
         if let Some(last) = ended.last() {
             self.last_ended = Some(*last);
         }
+        self.ended.extend(&ended);
         ended
+    }
+
+    /// The outcome of `run_id` is another than its end said, as when the
+    /// store refuses its results a moment later: the shell announces it again.
+    /// A run that has not ended yet says it as it ends, and one that was over
+    /// when it was first seen is not announced at all.
+    pub fn outcome_changed(&mut self, run_id: crate::product::RunId) {
+        if self.ended.contains(&run_id) && !self.changed.contains(&run_id) {
+            self.changed.push(run_id);
+        }
+    }
+
+    /// The runs to announce again, in the order their outcomes changed.
+    pub fn take_changed(&mut self) -> Vec<crate::product::RunId> {
+        std::mem::take(&mut self.changed)
     }
 
     /// Hold a campaign outcome until the shell announces it.

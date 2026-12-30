@@ -749,9 +749,13 @@ fn announce_run_completion(ctx: &Context, app: &mut RSpiceApp) {
         || app.state.workbench.workspace
             == rspice_app_state::workbench::workspace::Workspace::Results;
     let campaigns = app.state.runs.run_watch.take_campaign_outcomes();
-    if ended.is_empty() && campaigns.is_empty() {
+    // A run whose results were refused after it ended says so in place of
+    // what its end said.
+    let changed = app.state.runs.run_watch.take_changed();
+    if ended.is_empty() && changed.is_empty() && campaigns.is_empty() {
         return;
     }
+    let ended = changed.into_iter().chain(ended).collect::<Vec<_>>();
     // A run that ended answers what is still said of the earlier runs of its
     // deck or test, whether it says anything itself or not.
     let answered = ended
@@ -2155,6 +2159,59 @@ mod tests {
             "Not kept: the volume holding /Volumes/X/rspice-results/7-1-0 filled; \
              0 points kept, 84 MiB free"
         );
+    }
+
+    /// A browser refuses a run's results a moment after the run ended: the
+    /// notice that it is complete, its analyses saved, gives way to one that
+    /// says they are not kept.
+    #[test]
+    fn a_run_whose_results_are_refused_after_it_ended_says_so_instead() {
+        use rspice_app_state::state::{ResultsStorageStop, SimulationRunLifecycle as Lifecycle};
+
+        let ctx = Context::default();
+        let mut app = RSpiceApp::test_instance();
+        let run = app.state.model.simulation.start_run();
+        run.facts = Some(rspice_results::run_facts::RunFacts {
+            deck: "filter.cir".to_owned(),
+            ..Default::default()
+        });
+        run.lifecycle = Lifecycle::Completed;
+        let run_id = run.run_id;
+        app.state.runs.run_watch.run_started(run_id);
+        announce_run_completion(&ctx, &mut app);
+        let titles = |app: &RSpiceApp| -> Vec<String> {
+            (app.state.workbench.toasts.queued().iter())
+                .map(|toast| toast.title().to_owned())
+                .collect()
+        };
+        assert_eq!(titles(&app), ["Run 1 complete"]);
+
+        let run = &mut app.state.model.simulation.retained.runs[0];
+        run.stop_on_results_storage(ResultsStorageStop {
+            analysis: "Transient".to_owned(),
+            at: None,
+            rows: 0,
+            bytes: 0,
+            free: None,
+            folder: "this browser's storage for RSpice".to_owned(),
+            budget: None,
+            refused: None,
+        });
+        app.state.runs.run_watch.outcome_changed(run_id);
+        announce_run_completion(&ctx, &mut app);
+        assert_eq!(titles(&app), ["Run 1 results not kept: storage full"]);
+
+        announce_run_completion(&ctx, &mut app);
+        assert_eq!(titles(&app).len(), 1, "it is said once");
+
+        // The browser refuses the results of a run that came with the project
+        // too, as it is opened: that run did not just finish.
+        let older = app.state.model.simulation.start_run();
+        older.lifecycle = Lifecycle::Completed;
+        let older = older.run_id;
+        app.state.runs.run_watch.outcome_changed(older);
+        announce_run_completion(&ctx, &mut app);
+        assert_eq!(titles(&app), ["Run 1 results not kept: storage full"]);
     }
 
     /// A completion with warnings is not a clean one. Its count is the run
