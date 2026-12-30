@@ -9,6 +9,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{Read as _, Write as _};
 
+use flate2::write::DeflateEncoder;
+use rspice_app_publish::Progress;
 use rspice_cloud_live::{Content, Digest, DocumentKind};
 use rspice_design::schematic::change::{Change, Drawing, Pages};
 use rspice_design::schematic::owned::Schematic;
@@ -67,14 +69,16 @@ pub(crate) fn run_of(document: &str) -> Option<RunId> {
 }
 
 fn pack(value: &impl serde::Serialize) -> Result<Content, String> {
-    pack_with(|packed| serde_json::to_writer(packed, value).map_err(|error| error.to_string()))
+    let mut packed = packer();
+    serde_json::to_writer(&mut packed, value).map_err(|error| error.to_string())?;
+    finish(packed)
 }
 
-fn pack_with(
-    write: impl FnOnce(&mut flate2::write::DeflateEncoder<Vec<u8>>) -> Result<(), String>,
-) -> Result<Content, String> {
-    let mut packed = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
-    write(&mut packed)?;
+fn packer() -> DeflateEncoder<Vec<u8>> {
+    DeflateEncoder::new(Vec::new(), flate2::Compression::fast())
+}
+
+fn finish(packed: DeflateEncoder<Vec<u8>>) -> Result<Content, String> {
     Ok(packed.finish().map_err(|error| error.to_string())?.into())
 }
 
@@ -365,20 +369,22 @@ pub(crate) fn to_change(content: &[u8]) -> Result<Change, String> {
     unpack(content)
 }
 
-/// A result with its samples, as others get it.
-pub(crate) fn from_result(mut run: ProjectSimulationRun) -> Result<Content, String> {
+/// A result with its samples, as others get it. A browser may still be
+/// fetching them.
+pub(crate) async fn from_result(mut run: ProjectSimulationRun) -> Result<Content, String> {
     rspice_project::result_for_another_person(&mut run).map_err(|error| error.to_string())?;
     let text = TextWithSamples::of(|text| Ok(serde_json::to_writer(text, &run)?))
         .map_err(|error| error.to_string())?;
     drop(run);
-    pack_with(|packed| {
-        for piece in text.pieces() {
-            packed
-                .write_all(&piece.text()?)
-                .map_err(|error| error.to_string())?;
-        }
-        Ok(())
-    })
+    let reads = Progress::default();
+    let mut packed = packer();
+    for piece in text.pieces() {
+        let text = reads.read(|| piece.text()).await;
+        packed
+            .write_all(&text.map_err(|error| error.to_string())?)
+            .map_err(|error| error.to_string())?;
+    }
+    finish(packed)
 }
 
 pub(crate) fn to_result(content: &[u8]) -> Result<ProjectSimulationRun, String> {
@@ -392,6 +398,7 @@ mod tests {
     };
     use rspice_design::drc::DrcWaiver;
     use rspice_design::schematic::change::DrawingView;
+    use rspice_project::publication::ProjectPublication;
     use rspice_project::{change_by_another_person, change_for_another_person};
 
     use super::*;
@@ -511,6 +518,13 @@ mod tests {
         };
         let (digest, mut documents) = share(&model);
         assert!(!text(&documents[PROJECT]).contains("Ann Lee"));
+        // The page that Ann published the project as is not the guest's.
+        let page = ProjectPublication {
+            slug: Some("k7m2p9wr4tsx".to_owned()),
+            ..ProjectPublication::default()
+        };
+        model.workspace.content.set_publication(page);
+        assert_eq!(share(&model).0, digest);
 
         // Nothing opens before every sheet is there.
         assert!(to_project(&documents, HashMap::new()).unwrap().is_none());

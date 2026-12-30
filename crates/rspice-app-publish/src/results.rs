@@ -88,7 +88,7 @@ impl Progress {
     /// Reads samples with `read`, which gives the cause when it cannot. A
     /// browser keeps the samples of a long run outside the memory of the page,
     /// so there the read is made again until they are here.
-    pub(crate) async fn read<T>(
+    pub async fn read<T>(
         &self,
         mut read: impl FnMut() -> Result<T, String>,
     ) -> Result<T, BuildError> {

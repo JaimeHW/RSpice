@@ -421,13 +421,16 @@ impl HostsProject {
         if let Some(run) = next {
             self.results.insert(run.run_id, mark(run));
             let run = run.clone();
-            self.making_result = Some(Work::start(session.repaint(), move || MadeResult {
-                run: run.run_id,
-                title: run.name().to_owned(),
-                made: documents::from_result(capture_run(&run)).map(|content| {
-                    let digest = Digest::of(&content);
-                    (content, digest)
-                }),
+            self.making_result = Some(Work::waiting(session.repaint(), move || async move {
+                let made = documents::from_result(capture_run(&run)).await;
+                MadeResult {
+                    run: run.run_id,
+                    title: run.name().to_owned(),
+                    made: made.map(|content| {
+                        let digest = Digest::of(&content);
+                        (content, digest)
+                    }),
+                }
             }));
         }
     }

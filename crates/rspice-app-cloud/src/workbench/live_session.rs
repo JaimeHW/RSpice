@@ -45,6 +45,7 @@ use crate::services::cloud_account::CloudAccountService;
 #[cfg(any(test, feature = "test-support"))]
 use crate::services::live_sessions::State;
 use crate::services::live_sessions::{Ask, Choices, LiveSession, Side};
+use crate::services::publishing::beside;
 use crate::state::SheetId;
 use crate::state::write_policy::{LiveEditing, OpenedReadOnly};
 use crate::workbench::app_state::Model;
@@ -541,6 +542,21 @@ impl<T: Send + 'static> Work<T> {
         let (done, received) = mpsc::channel();
         spawn_or_inline(move || {
             let _ = done.send(work());
+            if let Some(repaint) = repaint {
+                repaint.request_repaint();
+            }
+        });
+        Self(received)
+    }
+
+    /// The same for `work` that has to wait for something on its way.
+    fn waiting<F>(repaint: Option<egui::Context>, work: impl FnOnce() -> F + Send + 'static) -> Self
+    where
+        F: Future<Output = T> + 'static,
+    {
+        let (done, received) = mpsc::channel();
+        beside(move || async move {
+            let _ = done.send(work().await);
             if let Some(repaint) = repaint {
                 repaint.request_repaint();
             }

@@ -283,29 +283,29 @@ impl<T: Send + 'static> Answer<T> {
 
 /// Run `work` on a thread of its own.
 #[cfg(not(target_arch = "wasm32"))]
-fn beside<F>(work: impl FnOnce() -> F + Send + 'static)
+pub(crate) fn beside<F>(work: impl FnOnce() -> F + Send + 'static)
 where
     F: Future<Output = ()> + 'static,
 {
     let started = std::thread::Builder::new()
-        .name("rspice-pages".to_owned())
+        .name("rspice-cloud-work".to_owned())
         .spawn(move || {
             match tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
             {
                 Ok(runtime) => runtime.block_on(work()),
-                Err(error) => log::error!("a request about a page did not start: {error}"),
+                Err(error) => log::error!("work for the cloud did not start: {error}"),
             }
         });
     if let Err(error) = started {
-        log::error!("a request about a page did not start: {error}");
+        log::error!("work for the cloud did not start: {error}");
     }
 }
 
 /// Run `work` between the page's frames.
 #[cfg(target_arch = "wasm32")]
-fn beside<F>(work: impl FnOnce() -> F + Send + 'static)
+pub(crate) fn beside<F>(work: impl FnOnce() -> F + Send + 'static)
 where
     F: Future<Output = ()> + 'static,
 {
