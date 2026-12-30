@@ -322,6 +322,7 @@ fn show_published(ctx: &Context, sent: &Sent) -> bool {
     let copied = ctx.data(|data| data.get_temp::<bool>(copied_id).unwrap_or(false));
     let mut link = sent.url.clone();
     let choice = Dialog::new("Published", if copied { "Copied" } else { "Copy link" })
+        .description("The link to the page you published.")
         .step_of("Publish")
         .size(DialogSize::Confirmation)
         .width_from_content(SMALL)
@@ -598,6 +599,7 @@ fn show_form(ctx: &Context, work: &mut Work, account: &CloudAccountService) -> (
     let mut previews = false;
     let can_preview = (form.outline.entries.iter()).any(|entry| form.is_ticked(entry));
     let mut dialog = Dialog::new("Publish", &foot.primary.0)
+        .description("What goes on the page, and who can find it.")
         .leading_enabled("Preview", can_preview, &mut previews)
         .size(DialogSize::Transaction)
         .width_from_content(WIDE)

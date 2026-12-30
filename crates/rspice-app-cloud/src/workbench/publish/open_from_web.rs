@@ -199,6 +199,7 @@ pub(crate) fn show(cx: &mut Cx<'_, CloudFeature>, ctx: &Context) {
     }
     let id = Id::new("rspice.open_from_web.link");
     let mut dialog = Dialog::new("Open from Web", "Open")
+        .description("Open the project of a published page by its link.")
         .size(DialogSize::Confirmation)
         .width_from_content(SMALL)
         .initial_focus(DialogInitialFocus::BodyControl)

@@ -12,11 +12,11 @@ use crate::services::publishing::{Answer, Failure, Page, Server};
 use crate::ui::icons::Icon;
 use crate::ui::tokens::Tokens;
 use crate::ui::widgets::table::{
-    CELL_PAD, Cell, Column, DataTable, LineHeights, RowKey, TableState, Tone,
-    fitted_standard_width,
+    CELL_PAD, Cell, Column, DataTable, LineHeights, RowKey, TableState, Tone, fitted_standard_width,
 };
 use crate::ui::widgets::{
-    DIALOG_BODY_INSET, Dialog, DialogChoice, DialogHintTone, DialogSize, FormRows, MenuRow, menu_popup_at, menu_radio_rows,
+    DIALOG_BODY_INSET, Dialog, DialogChoice, DialogHintTone, DialogSize, FormRows, MenuRow,
+    menu_popup_at, menu_radio_rows,
 };
 use crate::workbench::cloud::CloudFeature;
 use crate::workbench::framework::feature::Cx;
@@ -185,9 +185,8 @@ impl Pages {
                 }
                 // What was selected is gone. The page it was of takes its place.
                 let mut rows = self.rows().into_iter();
-                let page = rows.position(|row| {
-                    row.version.is_none() && self.pages()[row.page].slug == slug
-                });
+                let page = rows
+                    .position(|row| row.version.is_none() && self.pages()[row.page].slug == slug);
                 self.table.select(page.unwrap_or(0), None);
             }
         }
@@ -255,7 +254,7 @@ fn show_list(ctx: &Context, pages: &mut Pages, account: &mut CloudAccountService
             Failure::SignedOut => "Your sign-in ended. Sign in again in the Account window.",
             _ => "RSpice could not reach the server.",
         };
-        let choice = small("Published pages", "Try again")
+        let choice = small("Published pages", "Try again", why)
             .ghost("Close")
             .show(ctx, |ui| sentence(ui, why));
         if choice == DialogChoice::Primary {
@@ -268,7 +267,7 @@ fn show_list(ctx: &Context, pages: &mut Pages, account: &mut CloudAccountService
             Listing::Known(_) => "You have not published a page yet.",
             _ => "Asking the server for your pages",
         };
-        let choice = small("Published pages", "Close").show(ctx, |ui| sentence(ui, words));
+        let choice = small("Published pages", "Close", words).show(ctx, |ui| sentence(ui, words));
         return choice == DialogChoice::None;
     }
 
@@ -290,6 +289,7 @@ fn show_list(ctx: &Context, pages: &mut Pages, account: &mut CloudAccountService
         None => "Remove version…".to_owned(),
     };
     let mut dialog = Dialog::new("Published pages", "Close")
+        .description("The pages you published, their versions, and who can find them.")
         .size(DialogSize::Transaction)
         .width_from_content(WIDE)
         .flush_body()
@@ -359,8 +359,9 @@ fn show_list(ctx: &Context, pages: &mut Pages, account: &mut CloudAccountService
     !matches!(choice, DialogChoice::Primary | DialogChoice::Cancelled)
 }
 
-fn small(title: &str, primary: &str) -> Dialog<'static> {
+fn small(title: &str, primary: &str, says: &str) -> Dialog<'static> {
     Dialog::new(title, primary)
+        .description(says)
         .size(DialogSize::Confirmation)
         .width_from_content(SMALL)
 }
@@ -370,7 +371,7 @@ fn show_signed_out(ctx: &Context, account: &mut CloudAccountService, waits: bool
         true => ("Finish signing in in your browser.", "Cancel sign-in"),
         false => ("Sign in to see the pages you published.", "Sign in…"),
     };
-    let choice = small("Published pages", primary)
+    let choice = small("Published pages", primary, words)
         .ghost("Close")
         .show(ctx, |ui| sentence(ui, words));
     if choice == DialogChoice::Primary {
@@ -606,12 +607,13 @@ fn ask_removal(
     let title = format!("Remove version {number}?");
     let button = format!("Remove version {number}");
     let button = if failed { "Try again" } else { &button };
+    let words = format!("Its link stops working for everyone.{stay}");
     question_window(
         ctx,
-        small(&title, button),
+        small(&title, button, &words),
         (failed, is_asked),
         "The version could not be removed. It is still open to everyone.",
-        &format!("Its link stops working for everyone.{stay}"),
+        &words,
     )
 }
 
@@ -627,7 +629,7 @@ fn ask_unpublish(ctx: &Context, page: &Page, failed: bool, is_asked: bool) -> Di
     let button = if failed { "Try again" } else { "Unpublish" };
     question_window(
         ctx,
-        small("Unpublish this page?", button),
+        small("Unpublish this page?", button, &words),
         (failed, is_asked),
         "The page could not be taken down. It is still open to everyone.",
         &words,
@@ -642,7 +644,6 @@ fn question_window(
     words: &str,
 ) -> DialogChoice {
     let mut dialog = dialog
-        .description(words.to_owned())
         .ghost("Cancel")
         .destructive()
         .primary_enabled(!is_asked)
@@ -662,12 +663,13 @@ fn show_removed(ctx: &Context, page: &Page) -> DialogChoice {
     let Some(removal) = &page.removal else {
         return DialogChoice::Cancelled;
     };
-    let mut dialog = small(page.title(), "Close");
+    let why = removal_words("this page", removal);
+    let mut dialog = small(page.title(), "Close", &why);
     if !removal.answered {
         dialog = dialog.secondary("Answer…");
     }
     dialog.show(ctx, |ui| {
-        sentence(ui, &removal_words("this page", removal));
+        sentence(ui, &why);
         ui.add_space(8.0);
         sentence(
             ui,
@@ -686,6 +688,7 @@ fn ask_answer(ctx: &Context, text: &mut String, failed: bool, is_asked: bool) ->
     let mut dialog = small(
         "Answer this decision",
         if failed { "Try again" } else { "Send" },
+        "What RSpice reads before it decides about this page again.",
     )
     .ghost("Cancel")
     .primary_enabled(!is_asked && !text.trim().is_empty())
