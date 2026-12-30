@@ -16,6 +16,12 @@
 //! is written shortly after a change settles, whatever the session is doing,
 //! because preferences belong to the device rather than to the session.
 //!
+//! Every RSpice window on the machine has the same file. A write puts only
+//! the settings changed in this window on top of what the file holds, and
+//! what another window changed since is taken up here: before each write, and
+//! when the reader comes back to this window. Of two windows that change one
+//! setting, the later write stands.
+//!
 //! The keyboard shortcut library is not in it: that has its own store, which
 //! saves a change before the change goes live. A settings file, the one
 //! Import… and Export… exchange, carries both, so a person moves their whole
@@ -82,6 +88,17 @@ pub(crate) struct PersonalSettings {
     browser_spoken_feedback: bool,
     /// Every preference but the shortcut library, which keeps its own store.
     preferences: UserPreferences,
+}
+
+impl PersonalSettings {
+    fn values(&self) -> Values<'_> {
+        Values {
+            theme: self.theme,
+            autosave_minutes: self.autosave_minutes,
+            browser_spoken_feedback: self.browser_spoken_feedback,
+            preferences: &self.preferences,
+        }
+    }
 }
 
 /// The settings the file holds, borrowed from the running session. The
@@ -157,6 +174,21 @@ fn parse(bytes: &[u8], limit: usize) -> Result<Value, String> {
             error.column()
         )
     })
+}
+
+/// `mine` with what `theirs` has of every field changed there and not here
+/// since the two held `base`. A list is one field.
+fn merged(base: Option<&Value>, mine: Option<&Value>, theirs: Option<&Value>) -> Option<Value> {
+    if let (Some(Value::Object(mine)), Some(Value::Object(theirs))) = (mine, theirs) {
+        let base = base.and_then(Value::as_object);
+        let names = mine.keys().chain(theirs.keys());
+        let fields = names.filter_map(|name| {
+            let base = base.and_then(|base| base.get(name));
+            merged(base, mine.get(name), theirs.get(name)).map(|field| (name.clone(), field))
+        });
+        return Some(Value::Object(fields.collect()));
+    }
+    if mine == base { theirs } else { mine }.cloned()
 }
 
 /// Decode a preferences object, with the names of the settings in it that
@@ -367,16 +399,35 @@ impl PreferencesStore {
         }
     }
 
-    fn write(&self, bytes: &[u8]) -> Result<(), String> {
+    /// Write `bytes` over `stored`, which is what the store held when it was
+    /// last read. `false` when another window has changed it since.
+    fn replace(&self, stored: Option<&[u8]>, bytes: &[u8]) -> Result<bool, String> {
         match self {
             #[cfg(not(target_arch = "wasm32"))]
-            Self::File(path) => crate::io::durable_file::atomic_write_bytes(path, bytes)
-                .map_err(|error| error.to_string()),
+            Self::File(path) => {
+                use crate::io::durable_file::{
+                    CompareExchangeError, ExpectedContent, compare_exchange_bytes,
+                };
+                let expected = stored.map_or(ExpectedContent::Missing, |stored| {
+                    ExpectedContent::Digest(
+                        crate::workbench::shortcuts::library_persistence::sha256(stored),
+                    )
+                });
+                match compare_exchange_bytes(path, expected, bytes) {
+                    Ok(()) => Ok(true),
+                    Err(CompareExchangeError::Conflict { .. }) => Ok(false),
+                    Err(error) => Err(error.to_string()),
+                }
+            }
             #[cfg(target_arch = "wasm32")]
             Self::Browser => {
+                if self.read()?.as_deref() != stored {
+                    return Ok(false);
+                }
                 let text = std::str::from_utf8(bytes).map_err(|error| error.to_string())?;
                 browser_storage()?
                     .set_item(BROWSER_KEY, text)
+                    .map(|()| true)
                     .map_err(|error| format!("the browser refused the write ({error:?})"))
             }
         }
@@ -426,8 +477,11 @@ pub struct PreferencesFileRuntime {
     /// Set when the file exists but could not be read, so that a passing read
     /// failure never replaces it.
     write_withheld: bool,
-    /// The bytes the store holds, as far as this session knows.
-    written: Option<Vec<u8>>,
+    /// The bytes the store held when this window last read or wrote it.
+    stored: Option<Vec<u8>>,
+    /// The settings in them, as this window writes them. What differs from
+    /// these now was changed here.
+    agreed: Option<Vec<u8>>,
     observed: u64,
     observed_at: Option<Instant>,
     /// When a settled change is due to be written.
@@ -489,13 +543,8 @@ impl PreferencesFileParts<'_> {
                 match parse(&bytes, MAX_FILE_BYTES).and_then(|value| decode(value, false)) {
                     Ok((settings, unread)) => {
                         self.apply_personal_settings(settings);
-                        self.file.written = encode_bytes(&Values::of(
-                            self.workbench,
-                            self.platform,
-                            *self.browser_spoken_feedback,
-                            &self.model.preferences,
-                        ))
-                        .ok();
+                        self.file.agreed = self.encoded().ok();
+                        self.file.stored = Some(bytes);
                         if !unread.is_empty() {
                             self.model.record(
                                 LogSeverity::Warning,
@@ -525,6 +574,21 @@ impl PreferencesFileParts<'_> {
                 );
             }
         }
+        self.observe();
+    }
+
+    /// The settings this window has, as the file holds them.
+    fn encoded(&self) -> Result<Vec<u8>, String> {
+        encode_bytes(&Values::of(
+            self.workbench,
+            self.platform,
+            *self.browser_spoken_feedback,
+            &self.model.preferences,
+        ))
+    }
+
+    /// Take the settings as they are for ones that need no write.
+    fn observe(&mut self) {
         self.file.observed = fingerprint(
             self.workbench,
             self.platform,
@@ -593,7 +657,13 @@ impl PreferencesFileParts<'_> {
     /// could have changed one, while a write is pending, or once a second
     /// otherwise.
     pub fn persist_preferences_file(&mut self, ctx: &egui::Context) {
-        let had_input = ctx.input(|input| input_can_change_a_setting(&input.events));
+        let (had_input, came_back) = ctx.input(|input| {
+            let came_back = input.events.contains(&egui::Event::WindowFocused(true));
+            (input_can_change_a_setting(&input.events), came_back)
+        });
+        if came_back {
+            self.take_up_other_windows_settings();
+        }
         if let Some(wait) = self.persist_preferences_file_at(Instant::now(), had_input) {
             ctx.request_repaint_after(wait);
         }
@@ -644,41 +714,140 @@ impl PreferencesFileParts<'_> {
     /// Write any change not yet in the file now, rather than when it settles.
     pub fn flush_preferences_file(&mut self) {
         self.file.write_due = None;
-        self.file.observed = fingerprint(
-            self.workbench,
-            self.platform,
-            *self.browser_spoken_feedback,
-            &mut self.model.preferences,
-        );
+        self.observe();
         self.write_preferences_file();
     }
 
-    fn write_preferences_file(&mut self) {
-        let runtime = &mut *self.file;
-        let Some(store) = runtime.store.as_ref() else {
+    /// Take up what another window has changed in the file since this one
+    /// last read it. A setting changed here and not written yet stays, and is
+    /// written when it is due.
+    pub fn take_up_other_windows_settings(&mut self) {
+        let Some(store) = self.file.store.clone() else {
             return;
         };
-        if runtime.write_withheld {
+        if self.file.write_withheld {
             return;
         }
-        let outcome = encode_bytes(&Values::of(
-            self.workbench,
-            self.platform,
-            *self.browser_spoken_feedback,
-            &self.model.preferences,
-        ))
-        .and_then(|bytes| {
-            if runtime.written.as_deref() == Some(bytes.as_slice()) {
+        // A store that cannot be read now is reported by the next write.
+        if let Ok(stored) = store.read()
+            && stored != self.file.stored
+        {
+            self.take_up(&store, stored);
+        }
+    }
+
+    /// Put `stored`, what the store holds now, under what was changed here.
+    fn take_up(&mut self, store: &PreferencesStore, stored: Option<Vec<u8>>) {
+        let Some(bytes) = stored else {
+            // Removed while this window ran: the next write starts it anew.
+            self.file.stored = None;
+            return;
+        };
+        let theirs = match parse(&bytes, MAX_FILE_BYTES).and_then(|value| decode(value, false)) {
+            Ok((theirs, _)) => theirs,
+            Err(reason) => {
+                self.set_aside_changed_file(store, &bytes, &reason);
+                return;
+            }
+        };
+        let taken_up = (|| {
+            let theirs = encode_bytes(&theirs.values())?;
+            let read = |bytes: &[u8]| parse(bytes, MAX_FILE_BYTES);
+            let agreed = self.file.agreed.as_deref().map(read).transpose()?;
+            let both = merged(
+                agreed.as_ref(),
+                Some(&read(&self.encoded()?)?),
+                Some(&read(&theirs)?),
+            );
+            let (both, _) = decode(both.unwrap_or_default(), false)?;
+            Ok::<_, String>((both, theirs))
+        })();
+        // Settings that cannot be put together stay as they are here.
+        if let Ok((both, theirs)) = taken_up {
+            // A change not seen yet is still to be written.
+            let mine = self.file.agreed.as_deref() != self.encoded().ok().as_deref();
+            self.put_personal_settings_in_effect(both);
+            self.file.agreed = Some(theirs);
+            self.observe();
+            if mine && self.file.write_due.is_none() {
+                self.file.write_due = Some(Instant::now() + WRITE_DELAY);
+            }
+        }
+        self.file.stored = Some(bytes);
+    }
+
+    /// Another program left in the file what cannot be read: it is kept under
+    /// a dated name, and this window's settings are written anew.
+    fn set_aside_changed_file(&mut self, store: &PreferencesStore, bytes: &[u8], reason: &str) {
+        match store.set_aside(bytes) {
+            Ok(backup) => {
+                self.file.stored = None;
+                self.model.record(
+                    LogSeverity::Warning,
+                    LogSource::Studio,
+                    format!(
+                        "The preferences file was changed and can no longer be read: {reason}. \
+                         The settings in use stay, and the unreadable file was kept as {backup}."
+                    ),
+                );
+            }
+            Err(error) => {
+                self.file.write_withheld = true;
+                self.model.record(
+                    LogSeverity::Error,
+                    LogSource::Studio,
+                    format!(
+                        "The preferences file {} was changed and can no longer be read: \
+                         {reason}. It could not be moved aside either: {error}. The settings in \
+                         use stay until RSpice is closed, and that file will not be written.",
+                        store.describe()
+                    ),
+                );
+            }
+        }
+    }
+
+    /// Write what was changed here over what the file holds now.
+    fn write_changed_settings(&mut self, store: &PreferencesStore) -> Result<(), String> {
+        // Another window writes once a change of its own has settled, so a
+        // second try is rare and a third all but certain to be the last.
+        for _ in 0..3 {
+            let stored = store.read()?;
+            if stored != self.file.stored {
+                self.take_up(store, stored);
+            }
+            let bytes = self.encoded()?;
+            if self.file.agreed.as_ref() == Some(&bytes) && self.file.stored.is_some() {
                 return Ok(());
             }
-            store.write(&bytes)?;
-            runtime.written = Some(bytes);
-            #[cfg(any(test, feature = "test-support"))]
-            {
-                runtime.writes += 1;
+            if store.replace(self.file.stored.as_deref(), &bytes)? {
+                self.file.agreed = Some(bytes.clone());
+                self.file.stored = Some(bytes);
+                #[cfg(any(test, feature = "test-support"))]
+                {
+                    self.file.writes += 1;
+                }
+                return Ok(());
             }
-            Ok(())
+        }
+        Err("other RSpice windows keep changing it".to_owned())
+    }
+
+    fn write_preferences_file(&mut self) {
+        let Some(store) = self.file.store.clone() else {
+            return;
+        };
+        if self.file.write_withheld {
+            return;
+        }
+        let outcome = self.encoded().and_then(|bytes| {
+            if self.file.agreed.as_ref() == Some(&bytes) {
+                return Ok(());
+            }
+            self.write_changed_settings(&store)
         });
+        self.file.write_due = None;
+        let runtime = &mut *self.file;
         let first_failure = outcome.is_err() && !runtime.failing;
         runtime.failing = outcome.is_err();
         let location = store.describe();

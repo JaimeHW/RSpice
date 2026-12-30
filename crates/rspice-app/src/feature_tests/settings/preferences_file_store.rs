@@ -489,6 +489,82 @@ fn a_failed_write_is_reported_once_and_retried_on_the_next_change() {
     assert_eq!(read_json(&path)[AUTOSAVE], 10, "the next change is written");
 }
 
+/// Two windows on one file: each writes only what was changed in it, takes up
+/// what the other wrote, and puts it to work.
+#[test]
+fn two_windows_keep_each_others_settings() {
+    let (path, store) = temp_store("two-windows");
+    let mut one = bound(&store);
+    let mut other = bound(&store);
+    let models = [("MODELS".to_owned(), "C:/models".to_owned())];
+    one.model
+        .preferences
+        .set_path_variables(models.clone().into());
+    one.platform.autosave_minutes = 10;
+    one.preferences_file_parts().flush_preferences_file();
+
+    other.workbench.theme.canvas_contrast = 40;
+    other.platform.autosave_minutes = 30;
+    other.preferences_file_parts().flush_preferences_file();
+    assert_eq!(
+        other.model.preferences.path_variables(),
+        &models.clone().into(),
+        "the other window has what was set here"
+    );
+    assert!(
+        other
+            .workbench
+            .outbox
+            .peek::<rspice_app_workbench::workbench::framework::requests::ApplyPathVariables>()
+            .is_some(),
+        "and looks for its libraries with it"
+    );
+    assert_eq!(settings_of(&bound(&store)), settings_of(&other));
+    assert_eq!(
+        read_json(&path)[AUTOSAVE],
+        30,
+        "the later change of one setting stands"
+    );
+
+    // Back in the first window, with a change of its own not written yet.
+    one.model
+        .preferences
+        .set_toggle(TogglePreference::ReducedMotion, true);
+    one.preferences_file_parts()
+        .take_up_other_windows_settings();
+    assert_eq!(one.workbench.theme.canvas_contrast, 40);
+    assert_eq!(one.platform.autosave_minutes, 30);
+    let _ = one
+        .preferences_file_parts()
+        .persist_preferences_file_at(Instant::now() + Duration::from_secs(1), false);
+    assert_eq!(settings_of(&bound(&store)), settings_of(&one));
+    assert!(
+        one.model
+            .preferences
+            .toggle(TogglePreference::ReducedMotion)
+    );
+
+    let writes = other.settings.preferences_file.writes;
+    other.preferences_file_parts().flush_preferences_file();
+    assert_eq!(other.settings.preferences_file.writes, writes);
+}
+
+/// A file another program leaves unreadable is kept, not written over.
+#[test]
+fn a_file_broken_while_rspice_runs_is_set_aside() {
+    let (path, store) = temp_store("broken-meanwhile");
+    let mut state = bound(&store);
+    std::fs::write(&path, b"{ half a file").unwrap();
+    state.platform.autosave_minutes = 10;
+    state.preferences_file_parts().flush_preferences_file();
+    assert_eq!(read_json(&path)[AUTOSAVE], 10);
+    let kept = std::fs::read_dir(path.parent().unwrap())
+        .unwrap()
+        .filter_map(|entry| std::fs::read(entry.ok()?.path()).ok())
+        .any(|bytes| bytes == b"{ half a file");
+    assert!(kept, "the unreadable file is gone");
+}
+
 #[test]
 fn an_unbound_state_never_touches_the_disk() {
     let mut state = AppState::default();
