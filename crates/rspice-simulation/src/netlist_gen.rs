@@ -1150,7 +1150,7 @@ mod tests {
             .net_labels
             .push(NetLabel::new(5, Point::new(190, 70), "vout"));
 
-        let nets = design_nets_with_hierarchy(&schematic, &hierarchy);
+        let nets = design_nets_with_hierarchy(&schematic, None, &hierarchy);
         let pin_counts: HashMap<_, _> = nets
             .iter()
             .map(|net| (net.name.as_str(), net.pin_count()))

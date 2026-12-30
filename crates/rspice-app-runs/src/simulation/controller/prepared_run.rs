@@ -1207,6 +1207,7 @@ impl SimulationController {
             let root_nets = std::sync::Arc::new(
                 rspice_design::connectivity::summary::design_nets_with_hierarchy(
                     root_schematic,
+                    None,
                     &hierarchy,
                 ),
             );

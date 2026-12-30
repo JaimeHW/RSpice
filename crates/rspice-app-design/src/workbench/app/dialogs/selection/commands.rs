@@ -25,6 +25,7 @@ use rspice_design::connectivity::summary::{
 use rspice_design::hierarchy::HierarchySource;
 use rspice_design::schematic::clipboard::ClipboardData;
 use rspice_design::stimulus_library::exchange::{Arrival, ClashChoice};
+use rspice_schematic_editor::view::design_view::object_is_on_active_sheet;
 
 use crate::workbench::app::actions::pasting::offer_copy;
 use crate::workbench::app::actions::stimulus::exchange as stimulus_exchange;
@@ -916,6 +917,8 @@ struct DeleteCandidates {
 /// outputs, probes and specifications that name them.
 fn delete_candidates(model: &Model, selection: &Selection) -> DeleteCandidates {
     let document = model.schematic.document();
+    let sheets = model.active_sheet_catalog();
+    let on_sheet = |id| object_is_on_active_sheet(sheets, id);
     let resolved_nets = design_nets(model).ok();
     let selected_junctions = selection
         .junctions
@@ -941,6 +944,7 @@ fn delete_candidates(model: &Model, selection: &Selection) -> DeleteCandidates {
                     .any(|wire_id| selection.wires.contains(wire_id))
                 || document.wires.iter().any(|wire| {
                     net.wire_ids.contains(&wire.id)
+                        && on_sheet(wire.id)
                         && selected_junctions
                             .iter()
                             .any(|position| wire.contains_point(*position))
@@ -991,6 +995,7 @@ fn delete_candidates(model: &Model, selection: &Selection) -> DeleteCandidates {
         probes_on_deleted_wires: document
             .probes
             .iter()
+            .filter(|probe| on_sheet(probe.id))
             .filter(|probe| {
                 deleted_wires
                     .iter()
@@ -1009,6 +1014,7 @@ fn delete_candidates(model: &Model, selection: &Selection) -> DeleteCandidates {
 /// neither is anything that names it.
 fn delete_dependency_impact(model: &Model, candidates: DeleteCandidates) -> DeleteDependencyImpact {
     let document = model.schematic.document();
+    let sheets = model.active_sheet_catalog();
     let surviving_names = design_nets(model).ok().map(|nets| {
         nets.iter()
             .map(|net| net.name.to_ascii_lowercase())
@@ -1078,6 +1084,7 @@ fn delete_dependency_impact(model: &Model, candidates: DeleteCandidates) -> Dele
                 && !document
                     .wires
                     .iter()
+                    .filter(|wire| object_is_on_active_sheet(sheets, wire.id))
                     .any(|wire| wire.contains_point(probe.position));
             names_what_went || lost_its_wire
         })
@@ -1172,10 +1179,13 @@ fn cut_open_net_count(model: &Model, selection: &Selection) -> Result<usize, Str
     );
     let mut after_schematic = model.schematic.clone();
     after_schematic.session.editor.selection = selection.clone();
-    let _ = after_schematic.delete_selection();
+    let _ = with_active_wire_topology_in(&model.workspace, &mut after_schematic, |after, _| {
+        after.delete_selection()
+    });
     let hierarchy =
         HierarchySource::from_design_projection(model.library_manager.catalog(), &projection);
-    let after = design_nets_with_hierarchy(&after_schematic, &hierarchy);
+    let sheets = model.active_sheet_catalog();
+    let after = design_nets_with_hierarchy(&after_schematic, sheets, &hierarchy);
 
     Ok(before
         .iter()
@@ -1190,6 +1200,7 @@ fn cut_open_net_count(model: &Model, selection: &Selection) -> Result<usize, Str
                     .any(|wire_id| selected_wires.contains(wire_id))
                 || model.schematic.document().wires.iter().any(|wire| {
                     net.wire_ids.contains(&wire.id)
+                        && object_is_on_active_sheet(sheets, wire.id)
                         && selected_junctions
                             .iter()
                             .any(|point| wire.contains_point(*point))

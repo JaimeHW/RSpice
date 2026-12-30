@@ -54,7 +54,7 @@ use crate::workbench::framework::requests::{
 use crate::workbench::slots::DesignState;
 use crate::workbench::state::{InlineEditField, WorkbenchSession, Workspace};
 use rspice_design::connectivity::summary::{DesignNet, NetClass};
-use rspice_design::connectivity::{ExtractedConnectivity, display_net_name, extract_drawing};
+use rspice_design::connectivity::{DrawnNets, display_net_name, extract_drawing};
 use rspice_design::drc::{DrcLocation, DrcViolation};
 use rspice_design::hierarchy::HierarchySource;
 
@@ -218,10 +218,9 @@ fn selected_net_name(model: &Model, nets: &[DesignNet]) -> Option<String> {
         }
         let joined = connectivity
             .as_ref()
-            .and_then(|connectivity| connectivity.net_at(label.pos))
-            .map(|extracted| {
-                extracted
-                    .wires
+            .and_then(|drawn| Some(drawn.wires(drawn.of_label(label)?)))
+            .map(|wires| {
+                wires
                     .iter()
                     .filter_map(|wire_id| nets.iter().find(|net| net.wire_ids.contains(wire_id)))
                     .map(|net| net.name.as_str())
@@ -251,20 +250,29 @@ fn selected_net_name(model: &Model, nets: &[DesignNet]) -> Option<String> {
         // still says which net that conductor is on, so membership is never
         // re-derived here. An ambiguous crossing takes one stable seed rather
         // than joining two electrical nets.
+        let document = model.schematic.document();
+        let on_sheet = |id| sheet_visibility::object_is_on_active_sheet(model, id);
         for junction in &selection.junctions {
-            let Some(extracted) = connectivity.net_at(junction.pos).or_else(|| {
-                model
-                    .schematic
-                    .document()
-                    .wires
-                    .iter()
-                    .filter(|wire| wire.contains_point(junction.pos))
-                    .min_by_key(|wire| wire.id)
-                    .and_then(|wire| connectivity.net_of_wire(wire.id))
-            }) else {
+            let at = junction.pos;
+            let marker = document
+                .junctions
+                .iter()
+                .find(|dot| dot.pos == at && on_sheet(dot.id));
+            let net = marker
+                .and_then(|marker| connectivity.of_junction(marker))
+                .or_else(|| {
+                    document
+                        .wires
+                        .iter()
+                        .filter(|wire| wire.contains_point(at))
+                        .filter(|wire| on_sheet(wire.id))
+                        .min_by_key(|wire| wire.id)
+                        .and_then(|wire| connectivity.of_wire(wire.id))
+                });
+            let Some(net) = net else {
                 continue;
             };
-            for wire_id in &extracted.wires {
+            for wire_id in connectivity.wires(net) {
                 let Some(net) = nets.iter().find(|net| net.wire_ids.contains(wire_id)) else {
                     continue;
                 };
@@ -277,10 +285,14 @@ fn selected_net_name(model: &Model, nets: &[DesignNet]) -> Option<String> {
     resolved
 }
 
+/// What the nets of the drawing in front were traced from: the stamp of its
+/// content and, where it has several sheets, its name with the stamp of the
+/// catalogs that say what stands on each.
+type DrawnFrom = (u64, Option<(String, u64)>);
+
 thread_local! {
-    /// The nets of the drawing in front, by its content.
-    static DRAWN_NETS: RefCell<Option<(u64, Rc<ExtractedConnectivity>)>> =
-        const { RefCell::new(None) };
+    /// The nets of the drawing in front.
+    static DRAWN_NETS: RefCell<Option<(DrawnFrom, Rc<DrawnNets>)>> = const { RefCell::new(None) };
 }
 
 #[cfg(test)]
@@ -292,18 +304,26 @@ thread_local! {
 /// The nets the open drawing's own conductors make, traced once for each
 /// state of it: a selected label, a junction and the check of a net's names
 /// read the same answer, on every frame until the drawing changes.
-pub(super) fn drawn_nets(model: &Model) -> Rc<ExtractedConnectivity> {
-    let stamp = model.schematic.editor_ref().design.content_stamp();
+pub(super) fn drawn_nets(model: &Model) -> Rc<DrawnNets> {
+    let sheets = model.multi_sheet_catalog();
+    let from = (
+        model.schematic.editor_ref().design.content_stamp(),
+        sheets.map(|_| {
+            let content = &model.workspace.content;
+            let drawing = content.active_schematic_reference().key();
+            (drawing, content.design_management.stamp())
+        }),
+    );
     DRAWN_NETS.with_borrow_mut(|held| {
         if let Some((standing, nets)) = held
-            && *standing == stamp
+            && *standing == from
         {
             return Rc::clone(nets);
         }
         #[cfg(test)]
         NET_TRACES.with(|traces| traces.set(traces.get() + 1));
-        let nets = Rc::new(extract_drawing(model.schematic.document()));
-        *held = Some((stamp, Rc::clone(&nets)));
+        let nets = Rc::new(extract_drawing(model.schematic.document(), sheets));
+        *held = Some((from, Rc::clone(&nets)));
         nets
     })
 }

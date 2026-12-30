@@ -1226,7 +1226,7 @@ fn assert_nets_kept(
 ) {
     let document = schematic.design.document();
     assert_eq!(
-        &net_names_by_terminal(document),
+        &net_names_by_terminal(document, None),
         before,
         "{edit} changed the netlist"
     );
@@ -1283,7 +1283,7 @@ fn tidy_after_move(schematic: &mut SchematicState) {
 #[test]
 fn a_drag_carries_the_label_tap_and_probe_on_the_parts_pins_and_wires() {
     let mut schematic = attached_sheet();
-    let before = net_names_by_terminal(schematic.design.document());
+    let before = net_names_by_terminal(schematic.design.document(), None);
     schematic.begin_operation("drag");
     // Two frames, as a drag lays them: the second is laid from where the
     // gesture began, not from the first.
@@ -1302,7 +1302,7 @@ fn a_drag_carries_the_label_tap_and_probe_on_the_parts_pins_and_wires() {
 #[test]
 fn a_move_carries_the_label_tap_and_probe_on_the_parts_pins_and_wires() {
     let mut schematic = attached_sheet();
-    let before = net_names_by_terminal(schematic.design.document());
+    let before = net_names_by_terminal(schematic.design.document(), None);
     schematic.begin_operation("move selection");
     assert_eq!(
         schematic.move_with_mode_on_one_sheet(Point::new(40, 30), MoveSelectionMode::Connected),
@@ -1334,7 +1334,7 @@ fn a_shove_move_carries_the_label_and_tap_on_the_parts_pins() {
     let document = schematic.design.document_mut_for_test();
     document.wires.retain(|wire| wire.id != 11);
     document.junctions.clear();
-    let before = net_names_by_terminal(schematic.design.document());
+    let before = net_names_by_terminal(schematic.design.document(), None);
     schematic.begin_operation("move selection");
     assert_eq!(
         schematic.move_with_mode_on_one_sheet(Point::new(0, 30), MoveSelectionMode::Shove),
@@ -1386,7 +1386,7 @@ fn transform_on_one_sheet(
 #[test]
 fn a_turn_carries_the_label_and_tap_on_the_parts_pins() {
     let mut schematic = attached_sheet();
-    let before = net_names_by_terminal(schematic.design.document());
+    let before = net_names_by_terminal(schematic.design.document(), None);
     assert!(transform_on_one_sheet(
         &mut schematic,
         rspice_design::schematic::component_edit::SelectionTransform::RotateClockwise,
@@ -1405,7 +1405,7 @@ fn a_flip_carries_the_label_probe_tap_and_dot_on_the_flipped_pins_and_wires() {
     selection.select_component(2);
     selection.select_wire(10);
     selection.select_wire(11);
-    let before = net_names_by_terminal(schematic.design.document());
+    let before = net_names_by_terminal(schematic.design.document(), None);
     assert!(transform_on_one_sheet(
         &mut schematic,
         rspice_design::schematic::component_edit::SelectionTransform::MirrorVertical,
@@ -1457,7 +1457,7 @@ fn a_label_probe_or_dot_turned_on_its_own_stays_on_what_it_sits_on() {
         (SelectionTransform::MirrorVertical, NetLabelSide::BelowRight),
     ] {
         let mut schematic = attached_sheet();
-        let before = net_names_by_terminal(schematic.design.document());
+        let before = net_names_by_terminal(schematic.design.document(), None);
         let selection = &mut schematic.session.editor.selection;
         selection.clear();
         selection.net_labels.insert(30);
@@ -1592,7 +1592,7 @@ fn part_wired_out(kind: ComponentType) -> SchematicState {
 /// The net each pin of part 1 is on, in the pins' order.
 fn nets_of_part_1(schematic: &SchematicState) -> Vec<String> {
     let document = schematic.design.document();
-    let nets = net_names_by_terminal(document);
+    let nets = net_names_by_terminal(document, None);
     document.components[0]
         .terminal_positions()
         .into_iter()

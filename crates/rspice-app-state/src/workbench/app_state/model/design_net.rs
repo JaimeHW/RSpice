@@ -306,11 +306,13 @@ impl Model {
                 return None;
             }
         }
+        let sheets = self.active_sheet_catalog();
+        let on_sheet = |id| object_is_on_active_sheet(sheets, id);
         for junction in &selection.junctions {
             let mut names = document
                 .wires
                 .iter()
-                .filter(|wire| wire.contains_point(junction.pos))
+                .filter(|wire| wire.contains_point(junction.pos) && on_sheet(wire.id))
                 .filter_map(|wire| {
                     nets.iter()
                         .find(|net| net.wire_ids.contains(&wire.id))

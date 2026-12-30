@@ -240,7 +240,7 @@ fn a_placed_schematics_pin_reads_the_kind_of_its_net_inside() {
         ("work/blk/schematic".to_owned(), master),
         ("work/top/schematic".to_owned(), top.clone()),
     ]);
-    let nets = design_nets_with_hierarchy(&top, &HierarchySource::from_buffers(&buffers));
+    let nets = design_nets_with_hierarchy(&top, None, &HierarchySource::from_buffers(&buffers));
     assert_eq!(kind_at(&nets, &driver, "D0"), NetDomain::Logic);
 }
 

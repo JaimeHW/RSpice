@@ -13,6 +13,7 @@ use egui::{Context, Id, Pos2, Response};
 use rspice_design::connectivity::summary::projection_nets;
 use rspice_schematic_editor::requests::{EditorAction, EditorRequest};
 use rspice_schematic_editor::view::{
+    design_view::object_is_on_active_sheet,
     pick_chooser::{ChooserOutcome, ChooserRow, PickChooser},
     pointer_target::{self, PointerQuery, PointerTarget},
     tool_input::ToolPointerView,
@@ -300,6 +301,8 @@ pub(super) fn show_chooser(ctx: &Context, state: &mut CanvasParts<'_>) {
 /// name; a tap the signal it breaks out; a note its first words.
 pub(super) fn chooser_rows(model: &Model, candidates: &[PointerTarget]) -> Vec<ChooserRow> {
     let document = model.schematic.document();
+    let sheets = model.active_sheet_catalog();
+    let on_sheet = |id| object_is_on_active_sheet(sheets, id);
     let nets = candidates
         .iter()
         .any(|target| matches!(target, PointerTarget::Wire(_) | PointerTarget::Junction(_)))
@@ -371,7 +374,7 @@ pub(super) fn chooser_rows(model: &Model, candidates: &[PointerTarget]) -> Vec<C
                 PointerTarget::Junction(point) => document
                     .wires
                     .iter()
-                    .filter(|wire| wire.contains_point(point))
+                    .filter(|wire| wire.contains_point(point) && on_sheet(wire.id))
                     .find_map(|wire| net_of_wire(wire.id))
                     .map(|net| format!("on {net}"))
                     .unwrap_or_default(),

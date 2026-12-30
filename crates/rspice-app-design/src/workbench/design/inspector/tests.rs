@@ -472,6 +472,38 @@ fn a_label_and_a_supply_symbol_of_one_name_each_show_their_net() {
     }
 }
 
+/// A label on one sheet is no second name of the net another sheet draws in
+/// the same place, and a click on either label or on the dot between them
+/// shows the net of the sheet in front.
+#[test]
+fn a_net_has_no_names_from_another_sheet() {
+    let mut state = DesignTestHost::default();
+    let rail = (Point::new(300, 300), Point::new(500, 300));
+    let (tee, end) = (Point::new(400, 300), Point::new(400, 400));
+    let document = state.model.schematic.document_mut_for_test();
+    document.wires.push(Wire::segment(1, rail.0, rail.1));
+    document.wires.push(Wire::segment(2, tee, end));
+    document.net_labels.push(NetLabel::new(3, tee, "vdd"));
+    document.net_labels.push(NetLabel::new(4, tee, "sig"));
+    state.move_to_a_second_sheet(&[2, 4]);
+
+    let sheet = sheet_connectivity(&state.model, &[]);
+    let net = sheet.nets.iter().find(|net| net.name == "sig");
+    let net = net.expect("the second sheet's net");
+    assert_eq!(net.wire_ids, [2]);
+    let others = super::inline_instance::net_name_collision_count(&state.model, net);
+    assert_eq!(others, 0);
+    let shown = |state: &mut DesignTestHost, select: &dyn Fn(&mut crate::state::Selection)| {
+        let selection = &mut state.model.schematic.session.editor.selection;
+        selection.clear();
+        select(selection);
+        subject(&state.model, &sheet.nets)
+    };
+    let sig = DesignSubject::Net("sig".to_owned());
+    assert_eq!(shown(&mut state, &|it| it.select_net_label(4)), sig);
+    assert_eq!(shown(&mut state, &|it| it.select_junction(tee)), sig);
+}
+
 /// A label on a bus bit that says the bit's own name is no second name,
 /// whichever delimiters it is written with, and another name is one.
 #[test]

@@ -768,7 +768,7 @@ mod tests {
     /// Each net as the pins on it, under its name when the drawing names it.
     fn nets(state: &DesignTestHost) -> BTreeSet<(String, BTreeSet<(u64, String)>)> {
         let mut by_name = BTreeMap::<String, BTreeSet<(u64, String)>>::new();
-        for ((id, pin), name) in net_names_by_terminal(state.model.schematic.document()) {
+        for ((id, pin), name) in net_names_by_terminal(state.model.schematic.document(), None) {
             by_name.entry(name).or_default().insert((id, pin));
         }
         by_name

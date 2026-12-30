@@ -424,7 +424,7 @@ pub fn placed_sources(
     data_root: Option<&Path>,
     plan: Option<&SimulationPlan>,
 ) -> Vec<PlacedSource> {
-    let nets = || net_names_by_terminal(schematic);
+    let nets = || net_names_by_terminal(schematic, None);
     sheet_excitations(schematic, stimulus_library, data_root, nets).sources(plan)
 }
 
@@ -534,7 +534,9 @@ pub fn test_excitations<E>(
             .testbench()
             .filter(|testbench| testbench.key().eq_ignore_ascii_case(&buffer.key()));
         let sheet = sheet_excitations(active_schematic, stimulus_library, data_root, || {
-            net_names_by_terminal(active_schematic)
+            let drawing = workspace.content.active_schematic_reference().key();
+            let sheets = workspace.content.design_management.sheet_catalog(&drawing);
+            net_names_by_terminal(active_schematic, sheets)
         });
         let ports = sheet.rf_ports(plan);
         let sources = sheet

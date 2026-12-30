@@ -75,7 +75,7 @@ pub fn rf_ports(schematic: &impl AsRef<SchematicDocument>) -> Vec<RfPort> {
     {
         return Vec::new();
     }
-    let nets = net_names_by_terminal(schematic);
+    let nets = net_names_by_terminal(schematic, None);
     let mut ports: Vec<RfPort> = schematic
         .as_ref()
         .components

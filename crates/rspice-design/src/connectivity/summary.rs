@@ -11,9 +11,11 @@ use crate::library::metadata::{
 use crate::schematic::automatic_nets::AutomaticNets;
 use crate::schematic::component::{Component, LibraryCellInstance};
 use crate::schematic::document::SchematicDocument;
+use crate::schematic::owned::with_sheets_apart;
 /// What a net carries at run, and which event side a converted net has.
 pub use rspice_core_base::event_net::{EventOnlyNetKind, NetDomain};
 use rspice_core_base::event_net::{NetEndpoints, PortCarrier};
+use rspice_design_model::design_management::SheetCatalog;
 use rspice_design_model::port::PortDirection;
 use rspice_vocabulary::natural_order::natural_cmp;
 use std::any::Any;
@@ -134,13 +136,17 @@ pub fn design_nets(schematic: &impl AsRef<SchematicDocument>) -> Vec<DesignNet> 
         .collect()
 }
 
-/// Live net summary with project hierarchy/symbol resolution enabled.
+/// Live net summary with project hierarchy/symbol resolution enabled, of a
+/// drawing with these `sheets`: see [`net_names_by_terminal`].
 pub fn design_nets_with_hierarchy(
     schematic: &impl AsRef<SchematicDocument>,
+    sheets: Option<&SheetCatalog>,
     hierarchy: &HierarchySource<'_>,
 ) -> Vec<DesignNet> {
-    let schematic = schematic.as_ref();
-    collect_design_nets(schematic, Some(hierarchy), &mut Vec::new())
+    let Ok(schematic) = with_sheets_apart(schematic.as_ref(), sheets) else {
+        return Vec::new();
+    };
+    collect_design_nets(&schematic, Some(hierarchy), &mut Vec::new())
         .into_iter()
         .map(|(net, _)| net)
         .collect()
@@ -766,11 +772,16 @@ fn module_port_carriers(
     carriers
 }
 
-/// Net name for every terminal in the design, keyed by instance and pin.
+/// Net name for every terminal of a drawing with these `sheets`, keyed by
+/// instance and pin. The sheets share their coordinates, so each is traced in
+/// a place of its own; one already laid out for a run has none to give.
 pub fn net_names_by_terminal(
     schematic: &impl AsRef<SchematicDocument>,
+    sheets: Option<&SheetCatalog>,
 ) -> HashMap<(u64, String), String> {
-    keyed_by_terminal(design_nets(schematic))
+    with_sheets_apart(schematic.as_ref(), sheets)
+        .map(|drawing| keyed_by_terminal(design_nets(&drawing)))
+        .unwrap_or_default()
 }
 
 pub fn keyed_by_terminal(

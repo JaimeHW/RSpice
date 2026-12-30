@@ -9,7 +9,7 @@
 pub use crate::state::named_net::{
     NamedNetTarget, apply_named_net_rename, validate_named_net_rename,
 };
-use crate::state::named_net::{NetMembership, label_names_net, net_name_eq, port_terminal};
+use crate::state::named_net::{NetMembership, label_names_net, net_name_eq};
 use crate::state::{
     Bus, BusDeclaration, Component, ComponentType, NetLabel, Point, SchematicState,
 };
@@ -73,14 +73,15 @@ pub fn selected_named_net_target(model: &Model) -> Option<NamedNetTarget> {
         return None;
     }
 
-    capture_target(&model.schematic, net, selected_port, &wire_ids)
+    capture_target(model, net, selected_port, &wire_ids)
 }
 
 /// What else takes the new name of `net`, for the form that asks for it;
 /// `None` when nothing beyond its labels and ports reads the net.
 pub(crate) fn named_net_rename_reach(model: &Model, net: &NamedNetTarget) -> Option<String> {
+    let sheets = model.active_sheet_catalog();
     rename_reach(model, &net.name, &|schematic, name| {
-        apply_named_net_rename(schematic, net.clone(), name)
+        apply_named_net_rename(schematic, sheets, net.clone(), name)
     })
 }
 
@@ -188,26 +189,28 @@ fn resolve_wire_net<'a>(nets: &'a [DesignNet], wire_ids: &[u64]) -> Option<&'a D
 }
 
 fn capture_target(
-    schematic: &SchematicState,
+    model: &Model,
     net: &DesignNet,
     selected_port: Option<&Component>,
     selected_wire_ids: &[u64],
 ) -> Option<NamedNetTarget> {
+    let schematic = &model.schematic;
     let mut wire_ids = net.wire_ids.clone();
     wire_ids.sort_unstable();
     wire_ids.dedup();
-    let seeds = selected_port
-        .and_then(port_terminal)
-        .into_iter()
-        .collect::<Vec<_>>();
-    let membership = NetMembership::resolve(schematic.document(), &wire_ids, &seeds);
+    let membership = NetMembership::resolve(
+        schematic.document(),
+        model.active_sheet_catalog(),
+        &wire_ids,
+        selected_port,
+    );
 
     let mut labels = schematic
         .document()
         .net_labels
         .iter()
         .filter(|label| {
-            membership.contains(label.pos)
+            membership.holds_label(label)
                 || (wire_ids.is_empty() && label_names_net(label, &net.name))
         })
         .cloned()
@@ -221,7 +224,7 @@ fn capture_target(
         .filter(|component| component.kind == ComponentType::Port)
         .filter(|component| {
             let selected = selected_port.is_some_and(|port| port.id == component.id);
-            let attached = port_terminal(component).is_some_and(|point| membership.contains(point));
+            let attached = membership.holds_port(component);
             let names_net = component
                 .port_spec()
                 .is_some_and(|port| net_name_eq(&port.name, &net.name));
@@ -311,8 +314,13 @@ mod tests {
         assert!(target.ports.is_empty());
 
         assert!(
-            apply_named_net_rename(&mut state.model.schematic, target, "sense_p".to_owned())
-                .unwrap()
+            apply_named_net_rename(
+                &mut state.model.schematic,
+                None,
+                target,
+                "sense_p".to_owned()
+            )
+            .unwrap()
         );
         assert_eq!(state.model.schematic.document().net_labels[0].id, 21);
         assert_eq!(
@@ -343,9 +351,43 @@ mod tests {
         let named = target.labels.iter().map(|label| label.id);
         assert_eq!(named.collect::<Vec<_>>(), [21]);
         let schematic = &mut state.model.schematic;
-        assert!(apply_named_net_rename(schematic, target, "sense".to_owned()).unwrap());
+        assert!(apply_named_net_rename(schematic, None, target, "sense".to_owned()).unwrap());
         let labels = &schematic.document().net_labels;
         assert_eq!([&labels[0].name, &labels[1].name], ["sense", "VDD"]);
+    }
+
+    /// The sheets share their coordinates: a wire of the second sheet ends
+    /// where a wire of the first runs. Renaming its net leaves the first
+    /// sheet's net alone, and the netlist keeps the two apart.
+    #[test]
+    fn a_net_is_renamed_without_what_another_sheet_draws_in_its_place() {
+        let mut state = DesignTestHost::default();
+        let rail = [Point::new(300, 300), Point::new(500, 300)];
+        let (tee, end) = (Point::new(400, 300), Point::new(400, 400));
+        let document = state.model.schematic.document_mut_for_test();
+        document.wires.push(Wire::new(11, rail.to_vec()));
+        document.wires.push(Wire::new(12, vec![tee, end]));
+        document.net_labels.push(NetLabel::new(21, rail[0], "vdd"));
+        document.net_labels.push(NetLabel::new(22, end, "sig"));
+        state.move_to_a_second_sheet(&[12, 22]);
+        let selection = &mut state.model.schematic.session.editor.selection;
+        selection.select_only_wire(12);
+
+        let target = selected_named_net_target(&state.model).expect("the net");
+        let named = target.labels.iter().map(|label| label.id);
+        assert_eq!(named.collect::<Vec<_>>(), [22]);
+        let sheets = state.model.active_sheet_catalog().cloned();
+        let schematic = &mut state.model.schematic;
+        let name = "clk".to_owned();
+        assert!(apply_named_net_rename(schematic, sheets.as_ref(), target, name).unwrap());
+        let labels = &schematic.document().net_labels;
+        assert_eq!([&labels[0].name, &labels[1].name], ["vdd", "clk"]);
+
+        // A supply's wire is not reached from a wire with no name.
+        let document = state.model.schematic.document_mut_for_test();
+        document.net_labels.retain(|label| label.id == 21);
+        state.sync_active_schematic_to_workspace();
+        assert!(selected_named_net_target(&state.model).is_none());
     }
 
     /// The form says what else takes the net's new name, and says nothing
@@ -441,8 +483,13 @@ mod tests {
         );
 
         assert!(
-            apply_named_net_rename(&mut state.model.schematic, target, "VDD_CORE".to_owned())
-                .unwrap()
+            apply_named_net_rename(
+                &mut state.model.schematic,
+                None,
+                target,
+                "VDD_CORE".to_owned()
+            )
+            .unwrap()
         );
         assert!(
             state
@@ -566,8 +613,13 @@ mod tests {
             [32]
         );
         assert!(
-            apply_named_net_rename(&mut state.model.schematic, target, "VIN_SENSE".to_owned())
-                .unwrap()
+            apply_named_net_rename(
+                &mut state.model.schematic,
+                None,
+                target,
+                "VIN_SENSE".to_owned()
+            )
+            .unwrap()
         );
         assert_eq!(state.model.schematic.document().components[0].name, "P31");
         assert_eq!(
@@ -587,8 +639,13 @@ mod tests {
         state.model.schematic.document_mut_for_test().net_labels[0].name =
             "changed_elsewhere".to_owned();
         assert!(
-            apply_named_net_rename(&mut state.model.schematic, target, "sense_p".to_owned())
-                .is_err()
+            apply_named_net_rename(
+                &mut state.model.schematic,
+                None,
+                target,
+                "sense_p".to_owned()
+            )
+            .is_err()
         );
         assert_eq!(
             state.model.schematic.document().net_labels[0].name,
@@ -613,6 +670,6 @@ mod tests {
             state
         };
         let target = selected_named_net_target(&state.model).expect("named wire target");
-        assert!(validate_named_net_rename(&state.model.schematic, &target, "taken").is_err());
+        assert!(validate_named_net_rename(&state.model.schematic, None, &target, "taken").is_err());
     }
 }

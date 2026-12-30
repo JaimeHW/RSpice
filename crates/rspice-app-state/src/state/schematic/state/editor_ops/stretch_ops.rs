@@ -527,8 +527,10 @@ mod tests {
         document
             .probes
             .push(SchematicProbe::new(72, Point::new(15, 10), "V(SENSE)", None).unwrap());
-        let nets =
-            rspice_design::connectivity::summary::net_names_by_terminal(carried.design.document());
+        let nets = rspice_design::connectivity::summary::net_names_by_terminal(
+            carried.design.document(),
+            None,
+        );
         assert_eq!(
             nets.get(&(2, "-".to_owned())).map(String::as_str),
             Some("SENSE")
@@ -547,7 +549,7 @@ mod tests {
         assert!(document.wires[0].contains_point(Point::new(10, 15)));
         assert!(document.wires[0].is_orthogonal());
         assert_eq!(
-            rspice_design::connectivity::summary::net_names_by_terminal(document),
+            rspice_design::connectivity::summary::net_names_by_terminal(document, None),
             nets
         );
 

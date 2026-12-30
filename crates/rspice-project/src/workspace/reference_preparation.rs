@@ -51,7 +51,9 @@ impl<S: ProjectionSources, F: HierarchySourceFiles> ProjectHierarchy<'_, S, F> {
         let projected = self.schematic_reference_sources();
         let mut renames = (before.iter())
             .map(|(key, source)| {
-                let renames = DrawingRenames::between(source.document(), after[key].document());
+                let sheets = self.workspace.design_management.sheet_catalog(key);
+                let after = after[key].document();
+                let renames = DrawingRenames::between(source.document(), after, sheets);
                 (key.to_ascii_lowercase(), renames)
             })
             .collect::<BTreeMap<_, _>>();

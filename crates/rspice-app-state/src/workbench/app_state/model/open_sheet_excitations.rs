@@ -36,6 +36,8 @@ struct Kept {
     drawing: u64,
     /// The projection that runs the drawing, or none.
     projection: Weak<DesignProjection>,
+    /// The stamp of the sheet catalogs, where no projection has read them.
+    sheets: Option<u64>,
     library: LibraryStamp,
     /// The data folder the sources' data files were found in, or not.
     data_root: Option<PathBuf>,
@@ -69,10 +71,12 @@ impl Model {
                     .is_some_and(|binding| *binding.resolved_reference() == content.active_view)
             });
         let run_by = projection.as_ref().map(Arc::downgrade).unwrap_or_default();
+        let sheets = (projection.is_none()).then(|| content.design_management.stamp());
         if let Some(kept) = &mut *self.kept_excitations.0.borrow_mut()
             && (kept.drawing == drawing || self.canvas_gesture_in_progress())
             && kept.view == content.active_view
             && kept.projection.ptr_eq(&run_by)
+            && kept.sheets == sheets
             && kept.data_root.as_deref() == data_root
             && kept.library.still_describes(library)
         {
@@ -97,7 +101,7 @@ impl Model {
                             &content.active_view.key(),
                         )
                     }
-                    _ => net_names_by_terminal(&self.schematic),
+                    _ => net_names_by_terminal(&self.schematic, self.active_sheet_catalog()),
                 }
             },
         ));
@@ -105,6 +109,7 @@ impl Model {
             view: content.active_view.clone(),
             drawing,
             projection: run_by,
+            sheets,
             library: LibraryStamp::of(library),
             data_root: data_root.map(PathBuf::from),
             excitations: Arc::clone(&excitations),

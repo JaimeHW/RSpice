@@ -337,6 +337,41 @@ fn cut_copies_the_selection_and_then_removes_it() {
     assert_eq!(state.model.schematic.document().components.len(), 2);
 }
 
+/// What another sheet draws in the same place joins nothing on this one: a cut
+/// that parts R1 from R2 says so although a wire of the first sheet runs
+/// between their pins, and a probe of that sheet does not lose its wire.
+#[test]
+fn a_cut_and_a_delete_look_at_the_sheet_in_front_alone() {
+    let on_the_second_sheet = || {
+        let mut state = state_with_two_resistors();
+        let ends = [Point::new(40, 30), Point::new(60, 30)];
+        let document = state.model.schematic.document_mut_for_test();
+        document.wires.push(Wire::new(51, ends.to_vec()));
+        document.wires.push(Wire::new(52, ends.to_vec()));
+        document.probes.push(probe(53, ends[0], "P1", None));
+        state.move_to_a_second_sheet(&[41, 42, 52]);
+        let selection = &mut state.model.schematic.session.editor.selection;
+        selection.select_only_wire(52);
+        state
+    };
+
+    let mut state = on_the_second_sheet();
+    assert!(cut_schematic_selection(
+        &mut state.design.schematic_clipboard,
+        &mut state.model,
+        &mut state.workbench
+    ));
+    assert_eq!(last_prompt(&state), "Cut 1 object; 1 net is now open.");
+
+    let mut state = on_the_second_sheet();
+    assert!(delete_schematic_selection(
+        &mut state.model,
+        &mut state.workbench
+    ));
+    let said = last_prompt(&state);
+    assert!(!said.contains("probe"), "{said}");
+}
+
 /// Duplicate landed everything two world units off its anchor, off every
 /// grid pitch, and the copy it carried was measured from the selection's
 /// unsnapped middle, so even a whole-grid offset left parts between grid

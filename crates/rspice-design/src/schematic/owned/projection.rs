@@ -6,7 +6,7 @@ use rspice_design_model::{
     Point,
     design_management::{DesignManagementCatalog, DesignManagementError, SheetCatalog, SheetId},
 };
-use std::collections::HashMap;
+use std::borrow::Cow;
 
 impl Schematic {
     pub fn materialize_design_management_schematic(
@@ -15,68 +15,77 @@ impl Schematic {
         cell_view_key: &str,
     ) -> Result<(SchematicDocument, DocumentRepair), DesignManagementError> {
         design_management.validate()?;
-        let source: &SchematicDocument = &self.document;
-        let mut projected = source.clone();
+        let mut projected = self.document().clone();
         let mut identity = self.identity.clone();
-
         if let Some(catalog) = design_management.sheet_catalog(cell_view_key) {
-            let offsets = catalog
-                .sheets()
-                .iter()
-                .enumerate()
-                .map(|(index, sheet)| (sheet.id(), sheet_origin(index)))
-                .collect::<HashMap<_, _>>();
-            let offset_for = |object_id: u64| {
-                design_management
-                    .sheet_for_object_or_active(cell_view_key, object_id)
-                    .and_then(|sheet_id| offsets.get(&sheet_id).copied())
-                    .unwrap_or_else(Point::origin)
-            };
-
-            for component in &mut projected.components {
-                component.pos = translated_point(component.pos, offset_for(component.id))?;
-            }
-            for wire in &mut projected.wires {
-                let delta = offset_for(wire.id);
-                for point in &mut wire.points {
-                    *point = translated_point(*point, delta)?;
-                }
-            }
-            for bus in &mut projected.buses {
-                let delta = offset_for(bus.id);
-                for point in &mut bus.points {
-                    *point = translated_point(*point, delta)?;
-                }
-            }
-            for tap in &mut projected.bus_taps {
-                let delta = offset_for(tap.id);
-                tap.bus_point = translated_point(tap.bus_point, delta)?;
-                tap.connection_point = translated_point(tap.connection_point, delta)?;
-            }
-            for junction in &mut projected.junctions {
-                junction.pos = translated_point(junction.pos, offset_for(junction.id))?;
-            }
-            for label in &mut projected.net_labels {
-                label.pos = translated_point(label.pos, offset_for(label.id))?;
-            }
-            for note in &mut projected.design_notes {
-                note.pos = translated_point(note.pos, offset_for(note.id))?;
-            }
-            for probe in &mut projected.probes {
-                probe.position = translated_point(probe.position, offset_for(probe.id))?;
-            }
-            for shape in &mut projected.documentation_shapes {
-                let delta = offset_for(shape.id);
-                let (minimum, maximum) = shape.bounds();
-                let _ = translated_point(minimum, delta)?;
-                let _ = translated_point(maximum, delta)?;
-                shape.translate(delta);
-            }
+            lay_apart(&mut projected, catalog)?;
         }
-
         let repaired = identity.repair_document(&mut projected);
         Ok((projected, repaired))
     }
+}
+
+/// `document` with each of its `sheets` in a place of its own, as the
+/// projection lays them: what the drawing's nets are traced on. The document
+/// itself where it has one sheet.
+pub(crate) fn with_sheets_apart<'a>(
+    document: &'a SchematicDocument,
+    sheets: Option<&SheetCatalog>,
+) -> Result<Cow<'a, SchematicDocument>, DesignManagementError> {
+    let Some(sheets) = sheets.filter(|sheets| sheets.sheets().len() > 1) else {
+        return Ok(Cow::Borrowed(document));
+    };
+    let mut apart = document.clone();
+    lay_apart(&mut apart, sheets)?;
+    Ok(Cow::Owned(apart))
+}
+
+/// Move every object of `document` to where the projection lays its sheet.
+fn lay_apart(
+    document: &mut SchematicDocument,
+    sheets: &SheetCatalog,
+) -> Result<(), DesignManagementError> {
+    let offset = |object_id| projected_sheet_offset(sheets, object_id);
+    for component in &mut document.components {
+        component.pos = translated_point(component.pos, offset(component.id))?;
+    }
+    for wire in &mut document.wires {
+        let delta = offset(wire.id);
+        for point in &mut wire.points {
+            *point = translated_point(*point, delta)?;
+        }
+    }
+    for bus in &mut document.buses {
+        let delta = offset(bus.id);
+        for point in &mut bus.points {
+            *point = translated_point(*point, delta)?;
+        }
+    }
+    for tap in &mut document.bus_taps {
+        let delta = offset(tap.id);
+        tap.bus_point = translated_point(tap.bus_point, delta)?;
+        tap.connection_point = translated_point(tap.connection_point, delta)?;
+    }
+    for junction in &mut document.junctions {
+        junction.pos = translated_point(junction.pos, offset(junction.id))?;
+    }
+    for label in &mut document.net_labels {
+        label.pos = translated_point(label.pos, offset(label.id))?;
+    }
+    for note in &mut document.design_notes {
+        note.pos = translated_point(note.pos, offset(note.id))?;
+    }
+    for probe in &mut document.probes {
+        probe.position = translated_point(probe.position, offset(probe.id))?;
+    }
+    for shape in &mut document.documentation_shapes {
+        let delta = offset(shape.id);
+        let (minimum, maximum) = shape.bounds();
+        let _ = translated_point(minimum, delta)?;
+        let _ = translated_point(maximum, delta)?;
+        shape.translate(delta);
+    }
+    Ok(())
 }
 
 /// How far apart the projection lays consecutive sheets along x.

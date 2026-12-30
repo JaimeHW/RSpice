@@ -1385,9 +1385,10 @@ pub(super) fn net_name_collision_count(model: &Model, net: &DesignNet) -> usize 
                 let name = declared.as_deref().unwrap_or(&label.name);
                 return name.eq_ignore_ascii_case(&net.name);
             }
-            connectivity
-                .net_at(label.pos)
-                .is_some_and(|extracted| extracted.wires.iter().any(|id| wire_ids.contains(id)))
+            connectivity.of_label(label).is_some_and(|net| {
+                let wires = connectivity.wires(net);
+                wires.iter().any(|id| wire_ids.contains(id))
+            })
         })
         .map(|label| spelled(&label.name))
         .collect::<std::collections::HashSet<_>>();

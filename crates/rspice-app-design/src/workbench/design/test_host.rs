@@ -12,9 +12,9 @@ use crate::properties::PropertyEditorSchema;
 #[cfg(test)]
 use crate::schematic::view::{CanvasFacts, canvas_facts_lent};
 use crate::schematic::view::{CanvasParts, canvas_parts_lent};
-#[cfg(test)]
-use crate::state::SchematicState;
 use crate::state::{CellViewRef, SymbolDocument, SymbolEditorMetadata};
+#[cfg(test)]
+use crate::state::{SchematicState, SheetDefinition};
 #[cfg(test)]
 use crate::workbench::app::actions::workspace::new_schematic_document;
 #[cfg(test)]
@@ -74,6 +74,33 @@ impl DesignTestHost {
     /// [`sync_active_schematic`] over the model and the session.
     pub(crate) fn sync_active_schematic_to_workspace(&mut self) {
         sync_active_schematic(&mut self.model, &mut self.workbench);
+    }
+
+    /// Give the drawing a second sheet that holds the objects `ids`, with
+    /// everything else on the first, and bring it to the front.
+    #[cfg(test)]
+    pub(crate) fn move_to_a_second_sheet(&mut self, ids: &[u64]) {
+        let content = &mut self.model.workspace.content;
+        let key = content.active_schematic_reference().key();
+        let first = content
+            .design_management
+            .bootstrap_for_cell_view(&key, "Sheet 1", [])
+            .expect("a first sheet");
+        let sheets = content.design_management.sheet_catalog_mut(&key);
+        let sheets = sheets.expect("the catalog");
+        let name = "Sheet 2".to_owned();
+        let second = sheets
+            .create_sheet(SheetDefinition { name }, Some(first))
+            .expect("a second sheet");
+        sheets.set_active(first).expect("the first in front");
+        self.sync_active_schematic_to_workspace();
+        let content = &mut self.model.workspace.content;
+        let sheets = content.design_management.sheet_catalog_mut(&key);
+        let sheets = sheets.expect("the catalog");
+        sheets
+            .assign_objects(sheets.revision(), second, ids.iter().copied())
+            .expect("on the second sheet");
+        sheets.set_active(second).expect("the second in front");
     }
 
     /// `AppState::open_workspace_view`, the same one line:

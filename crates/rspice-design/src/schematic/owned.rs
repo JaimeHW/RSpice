@@ -24,6 +24,7 @@ mod object_edits;
 mod placement;
 mod probes;
 mod projection;
+pub(crate) use projection::with_sheets_apart;
 pub use projection::{projected_point_sheet, projected_sheet_offset};
 pub mod properties;
 mod redrawn;

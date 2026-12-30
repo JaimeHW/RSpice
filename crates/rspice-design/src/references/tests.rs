@@ -32,7 +32,7 @@ fn labelled(names: &[&str]) -> SchematicDocument {
 #[test]
 fn a_label_renames_its_net_unless_another_net_keeps_or_has_the_name() {
     let renamed = |before: &[&str], after: &[&str]| {
-        DrawingRenames::between(&labelled(before), &labelled(after)).rename_a_net()
+        DrawingRenames::between(&labelled(before), &labelled(after), None).rename_a_net()
     };
     assert!(renamed(&["out", "in"], &["vout", "in"]));
     assert!(renamed(&["out", "out"], &["vout", "vout"]));
@@ -60,7 +60,7 @@ fn a_renamed_vector_renames_each_bit_in_both_spellings() {
         port.value = name.to_owned();
         with_parts(vec![port])
     };
-    let renames = DrawingRenames::between(&port("D[1:0]"), &port("Q[1:0]"));
+    let renames = DrawingRenames::between(&port("D[1:0]"), &port("Q[1:0]"), None);
     let names = (renames.nets().iter())
         .map(|(old, new)| (old.text.as_str(), new.text.as_str()))
         .collect::<Vec<_>>();
@@ -93,7 +93,11 @@ fn shared_master_renames_prepare_probes_without_mutating_sources() {
     let mut after_child = before_child.clone();
     after_child[0].name = "2".to_owned();
     let edited = |before: &[Component], after: &[Component]| {
-        DrawingRenames::between(&with_parts(before.to_vec()), &with_parts(after.to_vec()))
+        DrawingRenames::between(
+            &with_parts(before.to_vec()),
+            &with_parts(after.to_vec()),
+            None,
+        )
     };
     let top = edited(&before_top, &after_top);
     let inner = edited(&before_child, &after_child);

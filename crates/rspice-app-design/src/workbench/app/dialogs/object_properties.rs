@@ -7,12 +7,12 @@
 
 use egui::Context;
 use rspice_schematic_editor::requests::EditorRequestSource;
+use rspice_schematic_editor::view::design_view::object_is_on_active_sheet;
 
-use crate::schematic::view::sheet_visibility::object_is_on_active_sheet;
 use crate::state::{
     Bus, BusDeclaration, BusPropertyImpact, BusSlice, BusTap, BusTapOrientation, DesignNote,
     DesignNoteKind, DocumentationShape, DocumentationShapeGeometry, NetLabel, Point,
-    SchematicState, entered_text,
+    SchematicState, SheetCatalog, entered_text,
 };
 use crate::ui::widgets::{CommandForm, DialogChoice, FieldLine};
 use crate::workbench::app::{bus_rename_reach, named_net_rename_reach, net_label_rename_reach};
@@ -460,11 +460,7 @@ pub(in crate::workbench) fn render_object_properties_dialog(
                 return;
             };
             let validation = object_property_session_error(dialog, model).map_or_else(
-                || {
-                    validate_draft(&model.schematic, draft, &|id| {
-                        object_is_on_active_sheet(model, id)
-                    })
-                },
+                || validate_draft(&model.schematic, draft, model.active_sheet_catalog()),
                 |message| DraftValidation::Invalid {
                     field: None,
                     message,
@@ -477,14 +473,8 @@ pub(in crate::workbench) fn render_object_properties_dialog(
                         .design_management
                         .sheet_catalog(&content.active_schematic_reference().key())
                         .cloned();
-                    let on_sheet = |id| {
-                        rspice_schematic_editor::view::design_view::object_is_on_active_sheet(
-                            catalog.as_ref(),
-                            id,
-                        )
-                    };
                     let applied = model.edit_net_names("edit properties", &|schematic| {
-                        apply_commit(schematic, (*commit).clone(), &on_sheet)
+                        apply_commit(schematic, (*commit).clone(), catalog.as_ref())
                     });
                     match applied {
                         // Closing is the report. A line saying the edit
@@ -537,8 +527,8 @@ fn resolve_draft_for_repaint(
         return (cached.validation, cached.bus_choices);
     }
 
-    let on_sheet = |id| object_is_on_active_sheet(model, id);
-    let validation = validate_draft(&model.schematic, draft, &on_sheet);
+    let sheets = model.active_sheet_catalog();
+    let validation = validate_draft(&model.schematic, draft, sheets);
     let bus_choices = match draft {
         ObjectPropertiesDraft::Bus(_)
         | ObjectPropertiesDraft::NetLabel(_)
@@ -546,6 +536,7 @@ fn resolve_draft_for_repaint(
         | ObjectPropertiesDraft::DesignNote(_)
         | ObjectPropertiesDraft::DocumentationShape(_) => Vec::new(),
         ObjectPropertiesDraft::BusTap(draft) => {
+            let on_sheet = |id| object_is_on_active_sheet(sheets, id);
             bus_choices(&model.schematic, draft.original.bus_point, &on_sheet)
         }
     };
@@ -610,6 +601,7 @@ pub fn draft_resolution_key(model: &Model, draft: &ObjectPropertiesDraft) -> Dra
         ObjectPropertiesDraft::NamedNet(draft) => (
             crate::workbench::app::validate_named_net_rename(
                 &model.schematic,
+                model.active_sheet_catalog(),
                 &draft.original,
                 &draft.original.name,
             )
@@ -709,8 +701,9 @@ pub fn object_property_session_error(
 fn apply_commit(
     schematic: &mut SchematicState,
     commit: PropertyCommit,
-    on_sheet: &dyn Fn(u64) -> bool,
+    sheets: Option<&SheetCatalog>,
 ) -> Result<bool, String> {
+    let on_sheet = &|id| object_is_on_active_sheet(sheets, id);
     match commit {
         PropertyCommit::Bus {
             expected,
@@ -740,7 +733,7 @@ fn apply_commit(
             position,
         } => schematic.edit_net_label_properties(expected, name, position),
         PropertyCommit::NamedNet { expected, name } => {
-            crate::workbench::app::apply_named_net_rename(schematic, expected, name)
+            crate::workbench::app::apply_named_net_rename(schematic, sheets, expected, name)
         }
         PropertyCommit::DesignNote {
             expected,
@@ -756,13 +749,14 @@ fn apply_commit(
     }
 }
 
-/// `on_sheet` admits the active sheet's objects, the only ones a bus edit
-/// there can reach.
+/// `sheets` is the catalog of the drawing: a bus edit reaches only the objects
+/// of the active sheet, and a net is asked for sheet by sheet.
 fn validate_draft(
     schematic: &SchematicState,
     draft: &ObjectPropertiesDraft,
-    on_sheet: &dyn Fn(u64) -> bool,
+    sheets: Option<&SheetCatalog>,
 ) -> DraftValidation {
+    let on_sheet = &|id| object_is_on_active_sheet(sheets, id);
     if schematic.session.read_only {
         return DraftValidation::Invalid {
             field: None,
@@ -773,7 +767,9 @@ fn validate_draft(
         ObjectPropertiesDraft::Bus(draft) => validate_bus_draft(schematic, draft, on_sheet),
         ObjectPropertiesDraft::BusTap(draft) => validate_tap_draft(schematic, draft, on_sheet),
         ObjectPropertiesDraft::NetLabel(draft) => validate_net_label_draft(schematic, draft),
-        ObjectPropertiesDraft::NamedNet(draft) => validate_named_net_draft(schematic, draft),
+        ObjectPropertiesDraft::NamedNet(draft) => {
+            validate_named_net_draft(schematic, sheets, draft)
+        }
         ObjectPropertiesDraft::DesignNote(draft) => validate_design_note_draft(schematic, draft),
         ObjectPropertiesDraft::DocumentationShape(draft) => {
             validate_documentation_shape_draft(schematic, draft)
@@ -783,10 +779,12 @@ fn validate_draft(
 
 fn validate_named_net_draft(
     schematic: &SchematicState,
+    sheets: Option<&SheetCatalog>,
     draft: &NamedNetObjectPropertiesDraft,
 ) -> DraftValidation {
     let candidate = match crate::workbench::app::validate_named_net_rename(
         schematic,
+        sheets,
         &draft.original,
         draft.name.trim(),
     ) {
@@ -1188,11 +1186,12 @@ pub mod tests {
             name: "sense_filtered".to_owned(),
         };
 
-        let DraftValidation::Valid(commit, None) = validate_named_net_draft(&schematic, &draft)
+        let DraftValidation::Valid(commit, None) =
+            validate_named_net_draft(&schematic, None, &draft)
         else {
             panic!("valid named-net properties were rejected")
         };
-        assert!(apply_commit(&mut schematic, *commit, &|_| true).unwrap());
+        assert!(apply_commit(&mut schematic, *commit, None).unwrap());
         assert_eq!(schematic.document().net_labels[0].id, 92);
         assert_eq!(schematic.document().net_labels[0].name, "sense_filtered");
         assert_eq!(schematic.undo_description(), Some("rename named net"));
@@ -1269,7 +1268,7 @@ pub mod tests {
         assert_eq!(impact.connected_buses, 2);
         assert_eq!(impact.buses_changed, 2);
         assert_eq!(impact.taps_changed, 1);
-        assert!(apply_commit(&mut schematic, *commit, &|_| true).unwrap());
+        assert!(apply_commit(&mut schematic, *commit, None).unwrap());
         assert_eq!(
             schematic.document().bus_taps[0].slice,
             BusSlice::parse("ADDR<4:6>").unwrap()
@@ -1316,7 +1315,7 @@ pub mod tests {
         else {
             panic!("valid tap edit was rejected")
         };
-        assert!(apply_commit(&mut schematic, *commit, &|_| true).unwrap());
+        assert!(apply_commit(&mut schematic, *commit, None).unwrap());
         assert_eq!(schematic.document().bus_taps[0].bus_point, tap.bus_point);
         assert_eq!(
             schematic.document().bus_taps[0].connection_point,
@@ -1359,7 +1358,7 @@ pub mod tests {
         else {
             panic!("valid net-label properties were rejected")
         };
-        assert!(apply_commit(&mut schematic, *commit, &|_| true).unwrap());
+        assert!(apply_commit(&mut schematic, *commit, None).unwrap());
         assert_eq!(
             schematic.document().net_labels,
             vec![NetLabel::new(17, Point::new(-30, 45), "DATA[7]")]
@@ -1420,7 +1419,7 @@ pub mod tests {
         else {
             panic!("valid design-note properties were rejected")
         };
-        assert!(apply_commit(&mut schematic, *commit, &|_| true).unwrap());
+        assert!(apply_commit(&mut schematic, *commit, None).unwrap());
         assert_eq!(
             schematic.document().design_notes[0].text,
             "Check the updated bias path"
@@ -1482,7 +1481,7 @@ pub mod tests {
         else {
             panic!("valid documentation-shape properties were rejected")
         };
-        assert!(apply_commit(&mut schematic, *commit, &|_| true).unwrap());
+        assert!(apply_commit(&mut schematic, *commit, None).unwrap());
         assert_eq!(schematic.document().documentation_shapes[0].id, original.id);
         assert_eq!(
             schematic.document().documentation_shapes[0].layer,
@@ -1556,7 +1555,7 @@ pub mod tests {
         else {
             panic!("a new width and height were refused");
         };
-        assert!(apply_commit(&mut schematic, *commit, &|_| true).unwrap());
+        assert!(apply_commit(&mut schematic, *commit, None).unwrap());
         let edited = &schematic.document().documentation_shapes[0];
         assert_eq!(
             edited.geometry,
@@ -1594,7 +1593,7 @@ pub mod tests {
                 expected: bus.clone(),
                 declaration: Some(BusDeclaration::parse("ADDR[7:0]").unwrap()),
             },
-            &|_| true,
+            None,
         );
         assert_eq!(result, Err(BusParseError::ReadOnly.to_string()));
         assert_eq!(schematic.document().buses[0], bus);

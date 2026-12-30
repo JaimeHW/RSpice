@@ -5,7 +5,7 @@
 //! a sweep of a resistor finds a diode, and a net inside a block is gone with
 //! the block. The replacement says so before it is made.
 
-use rspice_design::references::{DrawingRenames, PartRead, PathMappings, renamed_parts_read};
+use rspice_design::references::{PartRead, PathMappings, renamed_parts_read};
 use rspice_simulation_contract::design_names::{DesignNameKind, listed_names};
 use rspice_simulation_contract::plan_model::SimulationPlan;
 use rspice_simulation_contract::run_set::{AxisTarget, RunSetState};
@@ -62,7 +62,7 @@ impl Model {
         edited: &SchematicState,
     ) -> Result<Vec<LostName>, String> {
         let before = &self.schematic;
-        if !DrawingRenames::between(before.document(), edited.document()).rename_a_part() {
+        if !self.renames_of(before, edited).rename_a_part() {
             return Ok(Vec::new());
         }
         let key = self.workspace.content.active_schematic_reference().key();

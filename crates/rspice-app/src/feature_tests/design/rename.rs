@@ -18,7 +18,7 @@ fn successful_component_rename_retains_id_and_is_exactly_one_undo_step() {
         &app.state.model
     ));
     let target = app.state.design.rename_selection.target.clone().unwrap();
-    let commit = match validate_draft(&app.state.model.schematic, &target, "R_GAIN", &|_| true) {
+    let commit = match validate_draft(&app.state.model.schematic, &target, "R_GAIN", None) {
         RenameValidation::Valid(commit) => commit,
         other => panic!("expected valid rename, got {other:?}"),
     };
@@ -111,7 +111,7 @@ fn instance_rename_remaps_configuration_paths_and_saved_outputs() {
         &app.state.model
     ));
     let target = app.state.design.rename_selection.target.clone().unwrap();
-    let commit = match validate_draft(&app.state.model.schematic, &target, "RLOAD", &|_| true) {
+    let commit = match validate_draft(&app.state.model.schematic, &target, "RLOAD", None) {
         RenameValidation::Valid(commit) => commit,
         other => panic!("expected valid rename, got {other:?}"),
     };

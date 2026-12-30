@@ -164,7 +164,7 @@ fn component_validation_enforces_prefix_and_case_insensitive_uniqueness() {
             &app.state.model.schematic,
             &RenameSelectionTarget::Component(Box::new(target.clone())),
             "C7",
-            &|_| true,
+            None,
         ),
         RenameValidation::Invalid(_)
     ));
@@ -173,7 +173,7 @@ fn component_validation_enforces_prefix_and_case_insensitive_uniqueness() {
             &app.state.model.schematic,
             &RenameSelectionTarget::Component(Box::new(target.clone())),
             "rload",
-            &|_| true,
+            None,
         ),
         RenameValidation::Invalid(_)
     ));
@@ -182,7 +182,7 @@ fn component_validation_enforces_prefix_and_case_insensitive_uniqueness() {
             &app.state.model.schematic,
             &RenameSelectionTarget::Component(Box::new(target)),
             "R_GAIN_2",
-            &|_| true,
+            None,
         ),
         RenameValidation::Valid(_)
     ));
@@ -215,15 +215,15 @@ fn stale_target_and_cancel_never_mutate() {
         &app.state.model
     ));
     let target = app.state.design.rename_selection.target.clone().unwrap();
-    let pending_commit =
-        match validate_draft(&app.state.model.schematic, &target, "R_STALE", &|_| true) {
-            RenameValidation::Valid(commit) => commit,
-            other => panic!("expected initially valid rename, got {other:?}"),
-        };
+    let pending_commit = match validate_draft(&app.state.model.schematic, &target, "R_STALE", None)
+    {
+        RenameValidation::Valid(commit) => commit,
+        other => panic!("expected initially valid rename, got {other:?}"),
+    };
     app.state.model.schematic.document_mut_for_test().components[0].value = "2k".to_owned();
     let before = app.state.model.schematic.document().components[0].clone();
     assert!(matches!(
-        validate_draft(&app.state.model.schematic, &target, "R_STALE", &|_| true),
+        validate_draft(&app.state.model.schematic, &target, "R_STALE", None),
         RenameValidation::Invalid(_)
     ));
     assert!(apply_commit(&mut app.state, *pending_commit).is_err());

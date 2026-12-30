@@ -3,9 +3,10 @@
 use std::cell::LazyCell;
 use std::collections::{BTreeMap, HashSet};
 
+use rspice_design_model::design_management::SheetCatalog;
 use rspice_vocabulary::hierarchy_path::InstancePath;
 
-use crate::connectivity::{ExtractedConnectivity, deck_bit_name, display_bit_name, extract};
+use crate::connectivity::{DrawnNets, deck_bit_name, display_bit_name, extract_drawing};
 use crate::schematic::bus::BusDeclaration;
 use crate::schematic::component::Component;
 use crate::schematic::component_type::ComponentType;
@@ -59,8 +60,13 @@ pub struct DrawingRenames {
 }
 
 impl DrawingRenames {
+    /// What an edit of a drawing with these `sheets` made of `before`.
     #[must_use]
-    pub fn between(before: &SchematicDocument, after: &SchematicDocument) -> Self {
+    pub fn between(
+        before: &SchematicDocument,
+        after: &SchematicDocument,
+        sheets: Option<&SheetCatalog>,
+    ) -> Self {
         let edited = by_id(&after.components);
         // Hierarchy resolution names placements by their authored instance
         // names. Primitive current probes instead name the elements the deck
@@ -85,7 +91,7 @@ impl DrawingRenames {
             .collect();
         Self {
             parts,
-            nets: renamed_nets(before, after),
+            nets: renamed_nets(before, after, sheets),
         }
     }
 
@@ -184,7 +190,11 @@ fn written_nets(document: &SchematicDocument) -> impl Iterator<Item = NetName> +
 /// The nets `after` calls otherwise than `before`. A name that still stands
 /// on another net, or that now stands on a net which was another's, is none:
 /// what reads it cannot follow without reading another net.
-fn renamed_nets(before: &SchematicDocument, after: &SchematicDocument) -> Vec<(NetName, NetName)> {
+fn renamed_nets(
+    before: &SchematicDocument,
+    after: &SchematicDocument,
+    sheets: Option<&SheetCatalog>,
+) -> Vec<(NetName, NetName)> {
     let mut moved = Vec::<(NetName, NetName)>::new();
     let mut record = |old: NetName, new: NetName| {
         let named = |name: &NetName| !name.text.is_empty() && !is_ground_reference(&name.text);
@@ -236,12 +246,12 @@ fn renamed_nets(before: &SchematicDocument, after: &SchematicDocument) -> Vec<(N
     let keys = |document| written_nets(document).map(|name| name.key());
     let stands = keys(after).collect::<HashSet<_>>();
     moved.retain(|(old, _)| !stands.contains(&old.key()));
-    let one_net = |nets: &ExtractedConnectivity, one: &NetName, other: &NetName| {
-        let id = |name: &NetName| nets.net_named(&name.text).map(|net| net.id);
-        id(one).is_some() && id(one) == id(other)
+    let one_net = |nets: &DrawnNets, one: &NetName, other: &NetName| {
+        let net = nets.named(&one.text);
+        net.is_some() && net == nets.named(&other.text)
     };
-    let nets_before = LazyCell::new(|| extract(before, |_| None, |_| None));
-    let nets_after = LazyCell::new(|| extract(after, |_| None, |_| None));
+    let nets_before = LazyCell::new(|| extract_drawing(before, sheets));
+    let nets_after = LazyCell::new(|| extract_drawing(after, sheets));
     let stood = keys(before).collect::<HashSet<_>>();
     moved.retain(|(old, new)| !stood.contains(&new.key()) || one_net(&nets_before, old, new));
     // One net may lose several names to one, or one name to several: Undo

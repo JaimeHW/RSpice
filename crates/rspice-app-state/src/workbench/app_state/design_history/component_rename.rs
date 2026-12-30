@@ -76,7 +76,7 @@ impl Model {
         mut edited: SchematicState,
         description: &str,
     ) -> Result<bool, String> {
-        let renames = DrawingRenames::between(self.schematic.document(), edited.document());
+        let renames = self.renames_of(&self.schematic, &edited);
         if !renames.rename_a_net() && !renames.rename_a_part() {
             self.schematic = edited;
             return Ok(true);
@@ -117,9 +117,18 @@ impl Model {
     ) -> Result<Option<(SchematicState, SchematicState)>, String> {
         let before = self.schematic.clone();
         let mut after = before.clone();
-        let renames = edit(&mut after)?
-            && DrawingRenames::between(before.document(), after.document()).rename_a_net();
+        let renames = edit(&mut after)? && self.renames_of(&before, &after).rename_a_net();
         Ok(renames.then_some((before, after)))
+    }
+
+    /// What an edit of the drawing in front renames in it.
+    pub(super) fn renames_of(
+        &self,
+        before: &SchematicState,
+        after: &SchematicState,
+    ) -> DrawingRenames {
+        let sheets = self.active_sheet_catalog();
+        DrawingRenames::between(before.document(), after.document(), sheets)
     }
 
     fn reach_of(&self, transaction: &SchematicReferenceTransaction) -> Result<RenameReach, String> {

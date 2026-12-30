@@ -5,7 +5,6 @@
 //! double-click on the field itself.
 
 use super::parts::CanvasParts;
-use super::sheet_visibility::object_is_on_active_sheet;
 use super::{SchematicSymbolContext, viewport::Viewport};
 use crate::state::{Component, ComponentType};
 use crate::ui::widgets::{CanvasEntry, CanvasEntryChoice};
@@ -157,7 +156,7 @@ fn name_refusal(state: &CanvasParts<'_>, entry: &InstanceTextEntry) -> Option<St
         &state.model.schematic,
         &RenameSelectionTarget::Component(Box::new(entry.expected.clone())),
         &entry.draft,
-        &|id| object_is_on_active_sheet(&*state.model, id),
+        state.model.active_sheet_catalog(),
     ) {
         RenameValidation::Invalid(message) => Some(message),
         RenameValidation::Valid(_) | RenameValidation::Unchanged => None,
@@ -203,7 +202,7 @@ fn commit(state: &mut CanvasParts<'_>, entry: InstanceTextEntry) {
             &state.model.schematic,
             &RenameSelectionTarget::Component(Box::new(entry.expected.clone())),
             &typed,
-            &|id| object_is_on_active_sheet(&*state.model, id),
+            state.model.active_sheet_catalog(),
         ) {
             RenameValidation::Valid(commit) => apply_commit(state.model, *commit),
             RenameValidation::Invalid(message) => Err(message),

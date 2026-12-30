@@ -5,8 +5,9 @@ use super::super::{
     net_label::NetLabel,
 };
 use super::{DocumentEdit, Schematic};
-use crate::connectivity::ExtractedConnectivity;
+use crate::connectivity::{DrawnNets, extract_drawing};
 use rspice_design_model::Point;
+use rspice_design_model::design_management::SheetCatalog;
 use std::collections::HashSet;
 
 /// Membership in the one net a rename targets, decided by the one extraction.
@@ -16,38 +17,34 @@ use std::collections::HashSet;
 /// the write both read this, so the two can never disagree about which objects
 /// name the conductor — and neither can disagree with the deck.
 pub struct NetMembership {
-    connectivity: ExtractedConnectivity,
-    net_id: Option<usize>,
+    nets: DrawnNets,
+    net: Option<usize>,
 }
 
 impl NetMembership {
-    /// Resolve the net that owns `wire_ids`, falling back to `seeds` for a net
+    /// Resolve the net that owns `wire_ids`, falling back to `ports` for a net
     /// whose only geometry is a terminal an interface port stands on.
-    pub fn resolve(schematic: &SchematicDocument, wire_ids: &[u64], seeds: &[Point]) -> Self {
-        let connectivity = crate::connectivity::extract_drawing(schematic);
-        let net_id = wire_ids
+    pub fn resolve<'a>(
+        schematic: &SchematicDocument,
+        sheets: Option<&SheetCatalog>,
+        wire_ids: &[u64],
+        ports: impl IntoIterator<Item = &'a Component>,
+    ) -> Self {
+        let nets = extract_drawing(schematic, sheets);
+        let net = wire_ids
             .iter()
-            .find_map(|wire_id| connectivity.net_of_wire(*wire_id))
-            .or_else(|| seeds.iter().find_map(|point| connectivity.net_at(*point)))
-            .map(|net| net.id);
-        Self {
-            connectivity,
-            net_id,
-        }
+            .find_map(|wire| nets.of_wire(*wire))
+            .or_else(|| ports.into_iter().find_map(|port| nets.of_port(port)));
+        Self { nets, net }
     }
 
-    pub fn contains(&self, point: Point) -> bool {
-        self.net_id
-            .is_some_and(|id| self.connectivity.point_to_net.get(&point) == Some(&id))
+    pub fn holds_label(&self, label: &NetLabel) -> bool {
+        self.net.is_some() && self.nets.of_label(label) == self.net
     }
-}
 
-/// The point an interface port's single terminal stands on.
-pub fn port_terminal(port: &Component) -> Option<Point> {
-    port.terminal_positions()
-        .into_iter()
-        .next()
-        .map(|(_, point)| point)
+    pub fn holds_port(&self, port: &Component) -> bool {
+        self.net.is_some() && self.nets.of_port(port) == self.net
+    }
 }
 
 /// Exact naming authority captured for one logical named net.
@@ -85,13 +82,14 @@ pub fn label_names_net(label: &NetLabel, name: &str) -> bool {
 /// Validate a captured target and candidate name without changing the design.
 pub fn validate_named_net_rename(
     schematic: &SchematicDocument,
+    sheets: Option<&SheetCatalog>,
     target: &NamedNetTarget,
     candidate: &str,
 ) -> Result<String, String> {
     if target.authority_count() == 0 || target.name == "0" {
         return Err("The selected conductor has no renameable named-net authority.".to_owned());
     }
-    validate_target_is_current(schematic, target)?;
+    validate_target_is_current(schematic, sheets, target)?;
 
     let candidate = candidate.trim();
     if candidate.is_empty() {
@@ -105,6 +103,7 @@ pub fn validate_named_net_rename(
 
 fn validate_target_is_current(
     schematic: &SchematicDocument,
+    sheets: Option<&SheetCatalog>,
     target: &NamedNetTarget,
 ) -> Result<(), String> {
     let label_ids = target
@@ -150,15 +149,10 @@ fn validate_target_is_current(
     {
         return Err("The selected conductor geometry changed while editing.".to_owned());
     }
-    let seeds = target
-        .ports
-        .iter()
-        .filter_map(port_terminal)
-        .collect::<Vec<_>>();
-    let membership = NetMembership::resolve(schematic, &target.wire_ids, &seeds);
+    let membership = NetMembership::resolve(schematic, sheets, &target.wire_ids, &target.ports);
     if schematic.net_labels.iter().any(|label| {
         !label_ids.contains(&label.id)
-            && (label_names_net(label, &target.name) || membership.contains(label.pos))
+            && (label_names_net(label, &target.name) || membership.holds_label(label))
     }) {
         return Err("The naming-label set for the selected net changed while editing.".to_owned());
     }
@@ -169,8 +163,7 @@ fn validate_target_is_current(
         let names_target = component
             .port_spec()
             .is_some_and(|port| net_name_eq(&port.name, &target.name));
-        let attached = port_terminal(component).is_some_and(|point| membership.contains(point));
-        names_target || attached
+        names_target || membership.holds_port(component)
     }) {
         return Err(
             "The interface-port set for the selected net changed while editing.".to_owned(),
@@ -250,10 +243,11 @@ fn reject_pin_net_collision(
 /// Publish one named-net rename while retaining every label and port ID.
 pub fn apply_named_net_rename(
     schematic: &mut Schematic,
+    sheets: Option<&SheetCatalog>,
     target: NamedNetTarget,
     candidate: String,
 ) -> Result<Option<DocumentEdit<()>>, String> {
-    let candidate = validate_named_net_rename(&schematic.document, &target, &candidate)?;
+    let candidate = validate_named_net_rename(&schematic.document, sheets, &target, &candidate)?;
     if target.labels.iter().all(|label| label.name == candidate)
         && target.ports.iter().all(|port| port.value == candidate)
     {

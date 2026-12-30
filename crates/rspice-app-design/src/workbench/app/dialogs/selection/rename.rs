@@ -12,10 +12,10 @@
 
 use egui::{Context, Id};
 
-use crate::schematic::view::sheet_visibility::object_is_on_active_sheet;
-use crate::state::{BusDeclaration, Component, NetLabel, SchematicState};
+use crate::state::{BusDeclaration, Component, NetLabel, SchematicState, SheetCatalog};
 use crate::ui::widgets::{CommandForm, DialogChoice, FieldLine};
 use rspice_schematic_editor::object_properties::clause;
+use rspice_schematic_editor::view::design_view::object_is_on_active_sheet;
 
 use crate::workbench::app::{bus_rename_reach, named_net_rename_reach, net_label_rename_reach};
 use crate::workbench::app_state::Model;
@@ -243,9 +243,12 @@ pub(in crate::workbench) fn render_rename_selection_dialog(
     let authority_error = rename_session_error(dialog, model);
     let validation = authority_error.map_or_else(
         || {
-            validate_draft(&model.schematic, target, &dialog.draft, &|id| {
-                object_is_on_active_sheet(model, id)
-            })
+            validate_draft(
+                &model.schematic,
+                target,
+                &dialog.draft,
+                model.active_sheet_catalog(),
+            )
         },
         RenameValidation::Invalid,
     );
@@ -291,9 +294,12 @@ pub(in crate::workbench) fn render_rename_selection_dialog(
             };
             let validation = rename_session_error(dialog, model).map_or_else(
                 || {
-                    validate_draft(&model.schematic, &target, &dialog.draft, &|id| {
-                        object_is_on_active_sheet(model, id)
-                    })
+                    validate_draft(
+                        &model.schematic,
+                        &target,
+                        &dialog.draft,
+                        model.active_sheet_catalog(),
+                    )
                 },
                 RenameValidation::Invalid,
             );
@@ -417,13 +423,13 @@ fn rename_session_error(dialog: &RenameSelectionDialogState, model: &Model) -> O
     })
 }
 
-/// `on_sheet` admits the active sheet's objects, the only ones a bus rename
-/// there can reach.
+/// `sheets` is the catalog of the drawing: a bus rename reaches only the
+/// objects of the active sheet, and a net is asked for sheet by sheet.
 pub fn validate_draft(
     schematic: &SchematicState,
     target: &RenameSelectionTarget,
     draft: &str,
-    on_sheet: &dyn Fn(u64) -> bool,
+    sheets: Option<&SheetCatalog>,
 ) -> RenameValidation {
     if schematic.session.read_only {
         return RenameValidation::Invalid(
@@ -493,7 +499,7 @@ pub fn validate_draft(
         }
         RenameSelectionTarget::NamedNet(expected) => {
             let candidate = match crate::workbench::app::validate_named_net_rename(
-                schematic, expected, candidate,
+                schematic, sheets, expected, candidate,
             ) {
                 Ok(candidate) => candidate,
                 Err(message) => return RenameValidation::Invalid(message),
@@ -545,6 +551,7 @@ pub fn validate_draft(
                     }
                 },
             };
+            let on_sheet = &|id| object_is_on_active_sheet(sheets, id);
             match schematic.validate_bus_properties(expected, Some(&declaration), on_sheet) {
                 Ok(_) => RenameValidation::Valid(Box::new(RenameCommit::Bus {
                     expected: expected.clone(),
@@ -574,9 +581,11 @@ pub fn apply_commit(model: &mut Model, commit: RenameCommit) -> Result<bool, Str
                 schematic.rename_net_label(expected.clone(), name.clone())
             }),
         RenameCommit::NamedNet { expected, name } => {
+            let sheets = model.active_sheet_catalog().cloned();
             model.edit_net_names("rename named net", &|schematic| {
                 crate::workbench::app::apply_named_net_rename(
                     schematic,
+                    sheets.as_ref(),
                     expected.clone(),
                     name.clone(),
                 )
@@ -586,17 +595,8 @@ pub fn apply_commit(model: &mut Model, commit: RenameCommit) -> Result<bool, Str
             expected,
             declaration,
         } => {
-            let content = &model.workspace.content;
-            let catalog = content
-                .design_management
-                .sheet_catalog(&content.active_schematic_reference().key())
-                .cloned();
-            let on_sheet = |id| {
-                rspice_schematic_editor::view::design_view::object_is_on_active_sheet(
-                    catalog.as_ref(),
-                    id,
-                )
-            };
+            let sheets = model.active_sheet_catalog().cloned();
+            let on_sheet = |id| object_is_on_active_sheet(sheets.as_ref(), id);
             model.edit_net_names("rename bus", &|schematic| {
                 schematic
                     .edit_bus_properties(&expected, Some(declaration.clone()), &on_sheet)
@@ -675,7 +675,7 @@ pub mod tests {
             &schematic,
             &RenameSelectionTarget::NetLabel(expected),
             "gain_node",
-            &|_| true,
+            None,
         ) {
             RenameValidation::Valid(commit) => commit,
             other => panic!("expected valid label rename, got {other:?}"),
@@ -707,15 +707,11 @@ pub mod tests {
         )
         .unwrap();
         schematic.document_mut_for_test().buses.push(bus.clone());
-        let commit = match validate_draft(
-            &schematic,
-            &RenameSelectionTarget::Bus(bus),
-            "ADDR",
-            &|_| true,
-        ) {
-            RenameValidation::Valid(commit) => commit,
-            other => panic!("expected valid bus rename, got {other:?}"),
-        };
+        let commit =
+            match validate_draft(&schematic, &RenameSelectionTarget::Bus(bus), "ADDR", None) {
+                RenameValidation::Valid(commit) => commit,
+                other => panic!("expected valid bus rename, got {other:?}"),
+            };
 
         let mut state = DesignTestHost::default();
         state.model.schematic = schematic;
@@ -749,13 +745,13 @@ pub mod tests {
         let bus = Bus::segment(72, Point::new(0, 0), Point::new(10, 0), None).unwrap();
         schematic.document_mut_for_test().buses.push(bus.clone());
         let target = RenameSelectionTarget::Bus(bus);
-        match validate_draft(&schematic, &target, "DATA", &|_| true) {
+        match validate_draft(&schematic, &target, "DATA", None) {
             RenameValidation::Invalid(message) => {
                 assert!(message.contains("NAME[msb:lsb]"), "{message}");
             }
             other => panic!("a bare name was not refused: {other:?}"),
         }
-        let commit = match validate_draft(&schematic, &target, "DATA[3:0]", &|_| true) {
+        let commit = match validate_draft(&schematic, &target, "DATA[3:0]", None) {
             RenameValidation::Valid(commit) => commit,
             other => panic!("expected a valid bus naming, got {other:?}"),
         };
