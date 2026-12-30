@@ -22,6 +22,7 @@ mod installed;
 pub mod kicad;
 mod ltspice;
 mod mapping;
+mod net_names;
 mod qspice;
 
 pub use directives::{ForeignCard, ForeignCardRole, defined_model_names, foreign_directive_cards};

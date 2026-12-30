@@ -27,6 +27,7 @@ use super::mapping::{
     measurement_name_end, native_mapping, plain_numbers, qspice_refusal, source_value, spice_text,
     spice_tokens,
 };
+use super::net_names;
 use super::qspice::DEVICE_TYPE;
 use super::{
     ForeignAttribute, ForeignFlagKind, ForeignLabelShape, ForeignLettering, ForeignOrientation,
@@ -335,9 +336,11 @@ pub fn import_foreign_schematic(
     library: &str,
     access: &dyn ForeignLibrary,
 ) -> ForeignImport {
+    let (held, renamed) = net_names::with_held_names(drawing);
+    let drawing = held.as_ref();
     let mut builder = Builder::new(drawing, library, access);
-    for notice in &drawing.notices {
-        builder.notice(notice.clone());
+    for notice in drawing.notices.iter().cloned().chain(renamed) {
+        builder.notice(notice);
     }
     // The model files parts read are included as a card would include
     // them, with no note on the sheet, since the drawing shows none.
@@ -3485,7 +3488,7 @@ fn unique_pin_names(slots: &[Option<&ForeignPin>]) -> Vec<PortSpec> {
         .zip(slots)
         .map(|(order, slot)| {
             let base = match slot {
-                Some(pin) if !pin.name.trim().is_empty() => pin.name.trim().to_owned(),
+                Some(pin) if !pin.name.trim().is_empty() => net_names::held_name(pin.name.trim()),
                 Some(pin) => format!("P{}", pin.spice_order),
                 None => format!("NC{order}"),
             };

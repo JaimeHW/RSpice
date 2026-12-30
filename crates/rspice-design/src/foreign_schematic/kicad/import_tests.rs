@@ -461,6 +461,48 @@ fn a_kicad_label_letters_its_name_over_the_wire_at_kicad_s_height() {
     );
 }
 
+/// KiCad letters an active-low net with a bar, `~{RESET}`, which would end
+/// the netlist line it stands on. The net takes a name a line can hold,
+/// where a directive reads it too, beside one that already has that name,
+/// and the report says so.
+#[test]
+fn a_kicad_net_name_a_netlist_cannot_hold_is_changed_and_reported() {
+    let label = |name: &str, y: f64| {
+        format!(
+            r#"(label "{name}" (at 50.8 {y} 180) (effects (font (size 1.27 1.27)) (justify right bottom)))"#
+        )
+    };
+    let imported = import(&schematic(&[
+        wire((50.8, 50.8), (63.5, 50.8)),
+        label("~{RESET}", 50.8),
+        wire((50.8, 60.96), (63.5, 60.96)),
+        label("V_{OUT}", 60.96),
+        wire((50.8, 71.12), (63.5, 71.12)),
+        label("VOUT", 71.12),
+        r#"(text ".ic V(~{RESET})=1" (at 100 100 0) (effects (font (size 1.27 1.27))))"#.to_owned(),
+    ]));
+    let mut names = (imported.document.net_labels.iter())
+        .map(|label| label.name.as_str())
+        .collect::<Vec<_>>();
+    names.sort_unstable();
+    assert_eq!(names, ["RESET_N", "VOUT", "VOUT_2"]);
+    assert!(
+        (imported.directives.iter()).any(|directive| directive.text == ".ic V(RESET_N)=1"),
+        "{:?}",
+        imported.directives
+    );
+    let said = (imported.notices.iter())
+        .map(|notice| notice.message.as_str())
+        .find(|message| message.contains("renamed"));
+    assert_eq!(
+        said,
+        Some(
+            "A netlist cannot hold every character of these net names, so the nets were \
+             renamed: V_{OUT} is VOUT_2, ~{RESET} is RESET_N."
+        )
+    );
+}
+
 /// A global label is drawn inside KiCad's outline, running from its point
 /// the way its turn says, with an input's arrow at the point and an
 /// output's at the far end, and its name inside; it joins its name as a
