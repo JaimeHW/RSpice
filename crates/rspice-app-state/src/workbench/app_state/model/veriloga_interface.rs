@@ -727,6 +727,36 @@ impl Model {
         outcome
     }
 
+    /// Give the cell of the Verilog-A view at `reference` the parameters the
+    /// module `report` compiled declares, where its ports are the ones the
+    /// cell states already. Whether the cell now states what the module
+    /// declares.
+    pub(super) fn take_in_compiled_parameters(
+        &mut self,
+        reference: &CellViewRef,
+        report: &RuntimeCompileReport,
+    ) -> bool {
+        let Ok(declared) = compiled_interface_metadata(report) else {
+            return false;
+        };
+        let ports_stand = self
+            .library_manager
+            .get_library(&reference.library)
+            .and_then(|library| library.get_cell(&reference.cell))
+            .and_then(|cell| cell.get_view(&reference.view))
+            .is_some_and(|view| {
+                declared
+                    .iter()
+                    .filter(|(key, _)| *key == VERILOGA_PORTS_KEY)
+                    .all(|(key, ports)| view.metadata.get(*key) == Some(ports))
+            });
+        ports_stand
+            && matches!(
+                self.publish_compiled_interface(reference, report, false),
+                VerilogAInterfaceOutcome::Defined(_)
+            )
+    }
+
     /// Only a port removal needs connectivity. Extract once per affected sheet
     /// against the existing library, before the candidate replaces it. A label,
     /// a bus, or a neighbouring terminal can hold a pin without a wire vertex.

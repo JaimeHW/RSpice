@@ -1,11 +1,19 @@
 //! The Verilog-A modules a run compiled.
 //!
 //! A run compiles each project Verilog-A source its design instantiates, as
-//! the source stands when the run starts. The module then reads as compiled,
-//! by the run, in the source's compile history.
+//! the source stands when the run starts. The module's cell then takes in the
+//! parameters it declares, and the module reads as compiled, by the run, in
+//! the source's compile history. A module whose ports are not its cell's any
+//! more keeps reading as edited since the last compile: its new ports would
+//! redraw the instances the run solved, which is left to a compile the reader
+//! asks for.
+
+use rspice_simulation::execution::AuthorizedRunDispatch;
+use rspice_simulation::veriloga::PreparedVerilogARuntime;
+use rspice_vocabulary::product::ContentDigest;
 
 use crate::state::{
-    ProjectSourceCompileTrigger, ProjectSourceId, ProjectSourceOwner,
+    CellViewRef, ProjectSourceCompileTrigger, ProjectSourceId, ProjectSourceOwner,
     ProjectSourceQualificationDisposition,
 };
 
@@ -28,13 +36,24 @@ fn compiled_source_keys(netlist: &str) -> Vec<&str> {
         .collect()
 }
 
+/// A module a run compiled, whose source's compile history does not have it
+/// as compiled at the text the run read.
+#[derive(Clone)]
+pub(super) struct RunCompiledModule {
+    bundle: ProjectSourceId,
+    closure_digest: ContentDigest,
+    module: String,
+    view: CellViewRef,
+    runtime: PreparedVerilogARuntime,
+}
+
 impl Model {
-    /// Keep each module a run compiles as compiled, by a run, in its source's
-    /// compile history, where the history does not have it so at that text:
-    /// read off the deck it runs, `netlist`, which names each source by the
+    /// Hold each module the run `dispatch` starts compiled, where its
+    /// source's compile history does not have it as compiled at that text,
+    /// for [`Self::take_in_run_compiles`]. The deck names each source by the
     /// text it compiles.
-    pub fn note_veriloga_run(&mut self, netlist: &str) {
-        let keys = compiled_source_keys(netlist);
+    pub fn note_veriloga_run(&mut self, dispatch: &AuthorizedRunDispatch) {
+        let keys = compiled_source_keys(dispatch.executable_netlist());
         let project = self.workspace.content.project.id();
         let mut compiled = Vec::new();
         for bundle in self.workspace.content.project_sources.iter_bundles() {
@@ -45,19 +64,16 @@ impl Model {
             // The module a cell view's source is compiled as is the one its
             // view selects, under the key the run names it by while its text
             // stands as the run read it.
-            let binding = match bundle.owner() {
-                ProjectSourceOwner::CellView { reference } => {
-                    crate::state::workspace::project_veriloga_binding_for_view(
-                        &self.workspace,
-                        &self.library_manager,
-                        reference,
-                    )
-                    .ok()
-                }
-                ProjectSourceOwner::ProjectWide => None,
-            }
-            .filter(|binding| keys.contains(&binding.source_key()));
-            let Some(binding) = binding else {
+            let ProjectSourceOwner::CellView { reference } = bundle.owner() else {
+                continue;
+            };
+            let Some(binding) = crate::state::workspace::project_veriloga_binding_for_view(
+                &self.workspace,
+                &self.library_manager,
+                reference,
+            )
+            .ok()
+            .filter(|binding| keys.contains(&binding.source_key())) else {
                 continue;
             };
             let module = binding.selected_module();
@@ -66,11 +82,55 @@ impl Model {
                 .is_some_and(|record| {
                     record.disposition == ProjectSourceQualificationDisposition::Passed
                 });
-            if !already {
-                compiled.push((bundle.id(), module.to_owned()));
+            if already {
+                continue;
+            }
+            if let Some(runtime) = dispatch.veriloga_runtime(binding.source_key()) {
+                compiled.push(RunCompiledModule {
+                    bundle: bundle.id(),
+                    closure_digest: bundle.closure_digest(),
+                    module: module.to_owned(),
+                    view: reference.clone(),
+                    runtime: runtime.clone(),
+                });
             }
         }
-        for (id, module) in compiled {
+        self.run_compiled_modules.retain(|held| {
+            !compiled
+                .iter()
+                .any(|module| (module.bundle, &module.module) == (held.bundle, &held.module))
+        });
+        self.run_compiled_modules.extend(compiled);
+    }
+
+    /// Give each cell whose module the last runs compiled the parameters the
+    /// module declares, and keep the module as compiled, by a run, in its
+    /// source's compile history. A module whose cell does not take it in, and
+    /// one whose text has moved since, is let go. A dialog over the design
+    /// may hold an instance's parameters, so this is called while none is
+    /// open.
+    pub fn take_in_run_compiles(&mut self) {
+        for compiled in std::mem::take(&mut self.run_compiled_modules) {
+            let RunCompiledModule {
+                bundle: id,
+                closure_digest,
+                module,
+                view,
+                runtime,
+            } = compiled;
+            let stands = self
+                .workspace
+                .content
+                .project_sources
+                .get_bundle(id)
+                .is_some_and(|bundle| bundle.closure_digest() == closure_digest);
+            let taken = stands
+                && runtime
+                    .compile_report()
+                    .is_ok_and(|report| self.take_in_compiled_parameters(&view, &report));
+            if !taken {
+                continue;
+            }
             let Some(bundle) = self.workspace.content.project_sources.get_bundle(id) else {
                 continue;
             };

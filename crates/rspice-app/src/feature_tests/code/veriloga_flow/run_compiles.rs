@@ -106,6 +106,104 @@ fn a_module_a_run_compiled_reads_compiled_and_its_values_go_stale_once_it_change
     );
 }
 
+/// The default the cell of `view` states for the module's `gain`.
+fn stated_gain(user: &User, view: &CellViewRef) -> Option<String> {
+    let cell = user
+        .app
+        .state
+        .model
+        .library_manager
+        .get_library(&view.library)
+        .and_then(|library| library.get_cell(&view.cell))
+        .expect("the module's cell");
+    rspice_design::library::metadata::cell_parameter_contract(cell, cell.get_view(&view.view))
+        .expect("the module's parameters")
+        .into_iter()
+        .find(|parameter| parameter.name == "gain")
+        .and_then(|parameter| parameter.default_value)
+}
+
+/// Press Run and frame until the run is done and nothing more is moving.
+#[cfg(not(target_arch = "wasm32"))]
+fn run_to_the_end(user: &mut User) {
+    let before = user.app.state.model.simulation.retained.runs.len();
+    user.app.execute_command_key(SimulateCommand::Run.key());
+    user.frame(Vec::new());
+    user.wait_for("the run", |app| {
+        let simulation = &app.state.model.simulation;
+        simulation.retained.runs.len() > before && !simulation.execution.has_active_execution()
+    });
+    user.settle();
+}
+
+/// A default edited in the source and run without a Compile is the one the
+/// module's instances state from then on, and the run stays current. While a
+/// dialog is open over the design the cell keeps what it stated, and the
+/// module reads as edited; it is taken in once the dialog closes.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_default_a_run_compiled_is_the_cells_once_no_dialog_is_open() {
+    let (mut user, device) = wired_device();
+    let top = user
+        .app
+        .state
+        .model
+        .workspace
+        .content
+        .simulation_root_reference();
+    open(&mut user, &device.view);
+    let stated = stated_gain(&user, &device.view);
+    edit_source(&mut user.app, &MODULE.replace("gain = 10", "gain = 20"));
+    user.settle();
+    open(&mut user, &top);
+
+    let before = user.app.state.model.simulation.retained.runs.len();
+    user.app.execute_command_key(SimulateCommand::Run.key());
+    user.app.state.shell.about = true;
+    user.wait_for("the run", |app| {
+        let simulation = &app.state.model.simulation;
+        simulation.retained.runs.len() > before && !simulation.execution.has_active_execution()
+    });
+    assert_eq!(stated_gain(&user, &device.view), stated);
+
+    user.app.state.shell.about = false;
+    user.settle();
+    let taken = stated_gain(&user, &device.view).expect("the new default");
+    assert_eq!(taken.parse::<f64>().ok(), Some(20.0), "{taken}");
+    assert!(!user.app.state.model.veriloga_changed_since_shown_run());
+    open(&mut user, &device.view);
+    assert!(
+        matches!(standing(&user), VerilogAModuleStanding::Compiled { .. }),
+        "{:?}",
+        standing(&user)
+    );
+}
+
+/// A module whose ports an edit turned is run as it stands, and keeps
+/// reading as edited: its cell has not taken the ports in.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_module_whose_ports_a_run_met_changed_keeps_reading_edited() {
+    let (mut user, device) = wired_device();
+    let top = user
+        .app
+        .state
+        .model
+        .workspace
+        .content
+        .simulation_root_reference();
+    open(&mut user, &device.view);
+    let turned = MODULE.replace("  input inp, inn;\n", "  inout inp, inn;\n");
+    assert_ne!(turned, MODULE);
+    edit_source(&mut user.app, &turned);
+    user.settle();
+    open(&mut user, &top);
+    run_to_the_end(&mut user);
+
+    open(&mut user, &device.view);
+    assert_eq!(standing(&user), VerilogAModuleStanding::Edited);
+}
+
 /// Press Run and frame until its check has refused the design. Returns what
 /// Problems lists as errors, each with its subject and the place it names.
 #[cfg(not(target_arch = "wasm32"))]

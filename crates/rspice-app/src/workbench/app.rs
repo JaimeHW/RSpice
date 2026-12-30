@@ -562,6 +562,11 @@ impl RSpiceApp {
         if self.state.models.workspace.is_saving() {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
+        // What a run compiled becomes its cell's interface, which a dialog
+        // over the design may be showing.
+        if !self.state.application_modal_open() {
+            self.state.model.take_in_run_compiles();
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(event) = self.state.poll_results_save(ctx) {
             self.handle_save_continuation_event(event);

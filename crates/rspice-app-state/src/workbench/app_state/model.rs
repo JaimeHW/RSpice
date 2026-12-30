@@ -190,6 +190,9 @@ pub struct Model {
     /// The Console's Compile channel, read from the compile history each
     /// Verilog-A source keeps. Runtime only.
     pub veriloga_compile_log: VerilogACompileLog,
+    /// The modules the last runs compiled, until each module's cell has
+    /// taken it in. Runtime only.
+    run_compiled_modules: Vec<veriloga_run_sources::RunCompiledModule>,
     /// The section each ticked model file of the open test runs, as last
     /// read, and what it was read from. Runtime only.
     sections_in_effect_memo: sections_in_effect::SectionsInEffectMemo,

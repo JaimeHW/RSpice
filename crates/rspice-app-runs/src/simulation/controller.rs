@@ -939,7 +939,7 @@ impl SimulationController {
         self.running_task = None;
         self.cached_netlist = Some(std::sync::Arc::clone(dispatch.shared_executable_netlist()));
         // The Verilog-A modules the run compiled, as their text stands now.
-        model.note_veriloga_run(dispatch.shared_executable_netlist());
+        model.note_veriloga_run(&dispatch);
 
         // The design a schematic run solves is the cell its cross-probe map
         // was read off; a typed deck is its file.

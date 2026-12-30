@@ -876,6 +876,18 @@ impl AuthorizedRunDispatch {
         &self.executable_netlist
     }
 
+    /// The runtime the run holds of the Verilog-A source its deck names by
+    /// `source_key`.
+    pub fn veriloga_runtime(
+        &self,
+        source_key: &str,
+    ) -> Option<&crate::veriloga::PreparedVerilogARuntime> {
+        self.tasks
+            .iter()
+            .flat_map(|task| task.project_veriloga_runtimes.device_runtimes())
+            .find(|runtime| runtime.source_key() == source_key)
+    }
+
     /// [`Self::executable_netlist`], shared rather than copied.
     pub fn shared_executable_netlist(&self) -> &Arc<str> {
         &self.executable_netlist

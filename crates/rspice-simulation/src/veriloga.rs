@@ -478,6 +478,18 @@ impl PreparedVerilogARuntime {
         }
     }
 
+    /// The module's compile, read back from the sealed artifact: what its
+    /// cell's interface is read from. It qualifies no further target and
+    /// holds none of the compiler's remarks.
+    pub fn compile_report(&self) -> Result<rspice_veriloga::RuntimeCompileReport, String> {
+        let (model, canonical_ir) = self.parsed()?;
+        Ok(rspice_veriloga::RuntimeCompileReport::from_artifacts(
+            model,
+            canonical_ir,
+            Default::default(),
+        ))
+    }
+
     pub fn terminal_names(&self) -> Result<Vec<String>, String> {
         let (model, _) = self.parsed()?;
         Ok(model
