@@ -678,6 +678,7 @@ pub(in crate::workbench) fn results(
         show_virtualized_result_signals(
             ui,
             state,
+            run_details,
             shown_document,
             runs,
             &signal_list,

@@ -1096,7 +1096,8 @@ fn a_new_run_of_the_plan_shown_shows_unless_an_older_run_was_picked() {
 
 /// A saved document that moves to each new run of its test keeps the run it
 /// shows in view from that run's menu in the data browser, and moves on again
-/// the same way. No other run offers it.
+/// the same way. No other run offers it. A right-click on the mark a run's
+/// row carries opens the menu as one beside it does.
 #[test]
 fn a_documents_run_is_kept_in_view_from_its_menu() {
     use rspice_app_state::results::visualization_document::ResultDocumentTrackingMode;
@@ -1125,7 +1126,9 @@ fn a_documents_run_is_kept_in_view_from_its_menu() {
             (bounds.y0 + bounds.y1) as f32 * 0.5,
         );
         desk.right_click(middle);
-        desk.menu_item("Show");
+        let offered = desk.nodes();
+        let show = |node: &Node| pressable(node) && node.label() == Some("Show");
+        assert!(offered.iter().any(|(_, node)| show(node)), "the menu opens");
     };
     assert_eq!(mode(&desk), ResultDocumentTrackingMode::Latest);
 

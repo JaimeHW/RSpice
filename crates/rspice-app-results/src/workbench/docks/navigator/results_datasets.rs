@@ -237,8 +237,6 @@ fn run_row(
     let unread = retained.and_then(crate::state::SimulationRun::unread_results);
     let checking = retained.and_then(crate::state::SimulationRun::checking_results);
     let pinned = retained.is_some_and(|retained| retained.retention().is_pinned());
-    let run_id = retained.map(|retained| retained.id);
-    let stable_id = retained.map(|retained| retained.run_id);
     let checking_meta;
     let run_meta = if let Some((done, total)) = checking {
         checking_meta = match done.saturating_mul(100).checked_div(total) {
@@ -280,9 +278,11 @@ fn run_row(
         }),
         mark.as_ref().map(|mark| mark.width(ui)),
     );
+    let mut on_mark = false;
     if let (Some(mark), Some(slot)) = (&mark, responses.mark) {
         let asked = mark.show_in(ui, slot, run.dataset_id);
         mark.apply(state, &asked);
+        on_mark = asked.row_menu;
     }
     if responses.selection.gained_focus() {
         responses.selection.scroll_to_me(None);
@@ -331,60 +331,7 @@ fn run_row(
             run.label
         ));
     }
-    let mut details = false;
-    let mut log = false;
-    let mut locate = false;
-    let mut setup = false;
-    crate::ui::widgets::context_menu_popup(&responses.selection).show(|ui| {
-        super::results_runs::run_menu(ui, state, run.dataset_id);
-        ui.separator();
-        if unread.is_some() && ui.button("Locate results\u{2026}").clicked() {
-            locate = true;
-            ui.close();
-        }
-        if ui.button("Run details\u{2026}").clicked() {
-            details = true;
-            ui.close();
-        }
-        if let Some(stable_id) = stable_id {
-            let refusal = state.model.run_setup(stable_id).err();
-            let entry = ui.add_enabled(
-                refusal.is_none(),
-                egui::Button::new("Setup of this run\u{2026}"),
-            );
-            if let Some(refusal) = refusal {
-                entry.on_disabled_hover_text(refusal);
-            } else if entry.clicked() {
-                setup = true;
-                ui.close();
-            }
-        }
-        if ui.button("Open run log").clicked() {
-            log = true;
-            ui.close();
-        }
-    });
-    if setup && let Some(run) = stable_id {
-        state
-            .workbench
-            .outbox
-            .push(rspice_app_workbench::workbench::framework::requests::OpenRunSetup { run });
-    }
-    if locate {
-        locate_results(state);
-    }
-    if let Some(run_id) = run_id {
-        if details {
-            super::super::inspector::run_details::open(
-                run_details,
-                &state.model.simulation,
-                run_id,
-            );
-        }
-        if log {
-            open_run_log(state.model, state.workbench, run_id);
-        }
-    }
+    run_context_menu(&responses.selection, on_mark, state, run_details, run);
     // The glyph says what the pin did; only a refusal has words.
     if responses.pin.is_some_and(|response| response.clicked())
         && let Err(reason) = super::results_runs::set_run_pinned(state, run.dataset_id, !pinned)
@@ -401,6 +348,83 @@ fn run_row(
         } else {
             format!("Removed {} from the active result sheet.", run.label)
         });
+    }
+}
+
+/// The menu a right-click on `row`, a run's row on either tab, opens under
+/// it: what a run offers besides showing it. `on_mark` says that the click
+/// was on the mark the row carries, which lies over it.
+pub(super) fn run_context_menu(
+    row: &egui::Response,
+    on_mark: bool,
+    state: &mut ResultsParts<'_>,
+    run_details: &mut Option<Box<RunDetailsDialogState>>,
+    run: &ResultRun,
+) {
+    let mut details = false;
+    let mut log = false;
+    let mut locate = false;
+    let mut setup = None;
+    if on_mark && let Some(pointer) = row.ctx.pointer_interact_pos() {
+        let under = egui::pos2(pointer.x, row.rect.bottom());
+        crate::ui::widgets::raise_context_menu(row, under);
+    }
+    crate::ui::widgets::row_menu_popup(row).show(|ui| {
+        let retained = state.model.simulation.retained.runs.get(run.run_index);
+        let unread = retained.is_some_and(|retained| retained.unread_results().is_some());
+        let stable_id = retained.map(|retained| retained.run_id);
+        super::results_runs::run_menu(ui, state, run.dataset_id);
+        ui.separator();
+        if unread && ui.button("Locate results\u{2026}").clicked() {
+            locate = true;
+            ui.close();
+        }
+        if ui.button("Run details\u{2026}").clicked() {
+            details = true;
+            ui.close();
+        }
+        if let Some(stable_id) = stable_id {
+            let refusal = state.model.run_setup(stable_id).err();
+            let entry = ui.add_enabled(
+                refusal.is_none(),
+                egui::Button::new("Setup of this run\u{2026}"),
+            );
+            if let Some(refusal) = refusal {
+                entry.on_disabled_hover_text(refusal);
+            } else if entry.clicked() {
+                setup = Some(stable_id);
+                ui.close();
+            }
+        }
+        if ui.button("Open run log").clicked() {
+            log = true;
+            ui.close();
+        }
+    });
+    if let Some(run) = setup {
+        state
+            .workbench
+            .outbox
+            .push(rspice_app_workbench::workbench::framework::requests::OpenRunSetup { run });
+    }
+    if locate {
+        locate_results(state);
+    }
+    if !(details || log) {
+        return;
+    }
+    let retained = state.model.simulation.retained.runs.get(run.run_index);
+    if let Some(run_id) = retained.map(|retained| retained.id) {
+        if details {
+            super::super::inspector::run_details::open(
+                run_details,
+                &state.model.simulation,
+                run_id,
+            );
+        }
+        if log {
+            open_run_log(state.model, state.workbench, run_id);
+        }
     }
 }
 

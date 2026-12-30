@@ -8,6 +8,7 @@ use crate::state::{BusNotations, bus_notations};
 use crate::ui::accessibility::{counted, plural_suffix};
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
+use crate::workbench::docks::RunDetailsDialogState;
 use crate::workbench::documents::result_document::{AnalysisPresentationKey, ResultsParts};
 use crate::workbench::results::commands::ResultsCommand;
 use rspice_results::result_presentation::ResultArtifactPresentationKey;
@@ -1085,6 +1086,7 @@ fn retained_waveform<'a>(
 pub(super) fn show_virtualized_result_signals(
     ui: &mut Ui,
     state: &mut ResultsParts<'_>,
+    run_details: &mut Option<Box<RunDetailsDialogState>>,
     shown_document: Option<ResultDocumentId>,
     runs: &[ResultRun],
     list: &SignalRows<'_>,
@@ -1173,10 +1175,19 @@ pub(super) fn show_virtualized_result_signals(
                                     run.success,
                                     expanded,
                                 );
+                                let mut on_mark = false;
                                 if let (Some(mark), Some(slot)) = (mark, slot) {
                                     let asked = mark.show_in(ui, slot, run.dataset_id);
                                     mark.apply(state, &asked);
+                                    on_mark = asked.row_menu;
                                 }
+                                super::results_datasets::run_context_menu(
+                                    &head,
+                                    on_mark,
+                                    state,
+                                    run_details,
+                                    run,
+                                );
                                 if head.clicked() {
                                     set_result_browser_dataset_expanded(
                                         ui.ctx(),

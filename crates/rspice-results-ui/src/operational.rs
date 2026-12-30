@@ -322,6 +322,9 @@ pub struct OperationalResponse {
     pub dismiss: bool,
     pub highlight: bool,
     pub run_again: bool,
+    /// A right-click on the mark, which the row under it answers with its
+    /// own menu.
+    pub row_menu: bool,
 }
 
 /// Whether `status` leaves the viewer readable and says so beside it: a
@@ -410,7 +413,10 @@ pub fn show_mark<'a>(
     theme::paint_focus_ring(ui, &response, rect);
     let response = response.on_hover_text(sentence(status));
     announce_status(ui, &response, status);
-    let mut actions = OperationalResponse::default();
+    let mut actions = OperationalResponse {
+        row_menu: response.secondary_clicked(),
+        ..OperationalResponse::default()
+    };
     // The card opens on a press and closes on its ×, on Esc, or on a click
     // outside it; a click on its copy leaves it open to be read.
     rspice_ui_kit::widgets::menu_popup(&response)
