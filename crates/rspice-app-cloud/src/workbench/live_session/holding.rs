@@ -31,7 +31,8 @@ impl Holding {
         let mut held = others_hold(state);
         let front = sheets::in_front(open.model);
         let before = std::mem::take(&mut self.mine);
-        self.mine = if front.is_some() {
+        // Whoever may only look changes nothing, whatever they had begun.
+        self.mine = if front.is_some() && !open.model.drawing_in_front_read_only() {
             self.changing(open, now)
         } else {
             Vec::new()
