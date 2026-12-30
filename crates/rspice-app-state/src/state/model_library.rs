@@ -44,7 +44,6 @@ pub use rspice_model_library::is_foreign_platform_absolute_path;
 #[cfg(any(test, feature = "test-support"))]
 pub use rspice_model_library::is_portable_absolute_path;
 pub use rspice_model_library::lookup::{DefinitionKind, ModelLookup, ModelSource};
-pub use rspice_model_library::{model_file_name, same_file_name};
 /// The RSpice library's named devices, as a project has them.
 pub use rspice_model_library::shipped::ProjectDevices;
 pub use rspice_model_library::{BinFamily, BindableModel, model_bin_family};
@@ -53,10 +52,11 @@ pub use rspice_model_library::{
 };
 pub use rspice_model_library::{ModelLevel, ModelType};
 pub use rspice_model_library::{
-    ModelLibrary, ModelSourceAuthority, ModelSubcircuitInterface, NamedModelSources,
+    ModelLibrary, ModelSourceAuthority, ModelSourcePin, ModelSubcircuitInterface, NamedModelSources,
 };
 #[cfg(any(test, feature = "test-support"))]
-pub use rspice_model_library::{ModelSourceContent, ModelSourceEdge, ModelSourcePin};
+pub use rspice_model_library::{ModelSourceContent, ModelSourceEdge};
 #[cfg(any(test, feature = "test-support"))]
 pub use rspice_model_library::{StatisticalDefinition, StatisticalVariableDefinition};
+pub use rspice_model_library::{model_file_name, same_file_name};
 pub use source_label::short_digest;

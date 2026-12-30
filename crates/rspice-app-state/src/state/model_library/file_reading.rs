@@ -204,18 +204,18 @@ fn read_handed_file(
     handed: &HandedFiles,
     entry: &str,
 ) -> Result<ReadModelFile, String> {
-    let mut read = if is_veriloga(Path::new(entry)) {
-        read_handed_veriloga(handed, entry)?
-    } else {
-        handed_library(catalog, read_handed_model_file(handed, entry)?)
-    };
-    read.handed = Some(handed.naming());
-    Ok(read)
+    if is_veriloga(Path::new(entry)) {
+        return read_handed_veriloga(handed, entry);
+    }
+    let read = read_handed_model_file(handed, entry)?;
+    Ok(handed_library(catalog, handed, read))
 }
 
-/// What `read` becomes in `catalog`, under a name none of its files has.
+/// What `read`, one of the files `handed` over, becomes in `catalog`, under a
+/// name none of its files has.
 fn handed_library(
     catalog: &ModelLibraryManager,
+    handed: &HandedFiles,
     read: rspice_simulation::model_import::ReadModelFile,
 ) -> ReadModelFile {
     let mut library = read.library;
@@ -227,7 +227,7 @@ fn handed_library(
         library: Some(library),
         veriloga: None,
         handed_sources: Vec::new(),
-        handed: None,
+        handed: Some(handed.naming()),
     }
 }
 
@@ -243,6 +243,7 @@ fn read_handed_veriloga(handed: &HandedFiles, entry: &str) -> Result<ReadModelFi
             .and_then(|bytes| String::from_utf8(bytes).ok())
     })?;
     read.handed_sources = sources.into_iter().collect();
+    read.handed = Some(handed.naming());
     Ok(read)
 }
 

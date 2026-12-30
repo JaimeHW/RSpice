@@ -98,7 +98,7 @@ async fn read(
         .into_iter()
         .map(|entry| {
             let outcome = match read.remove(&entry) {
-                Some(read) => read.and_then(|read| handed_library(catalog, read)),
+                Some(read) => read.map(|read| handed_library(catalog, files, read)),
                 None => read_handed_file(catalog, files, &entry),
             };
             ModelFileRead {
