@@ -146,6 +146,7 @@ pub(super) fn hover_card_at(
     for &index in char_indices {
         match super::language::value_hover_at_in(
             ctx,
+            model,
             netlist,
             messages,
             &model.simulation.source.netlist_content,

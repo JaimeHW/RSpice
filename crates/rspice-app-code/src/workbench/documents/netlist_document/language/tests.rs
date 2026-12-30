@@ -549,6 +549,7 @@ fn value_hover_at(harness: &mut SourceHarness, deck: &str, at: usize) -> Option<
     let netlist = &mut harness.state.netlist;
     value_hover_at_in(
         &egui::Context::default(),
+        &harness.model,
         netlist,
         harness.wb.messages(),
         &RevisedText::from(deck),
@@ -954,4 +955,57 @@ fn an_instance_opens_into_its_subcircuits_own_instances_one_level() {
             .collect::<Vec<_>>(),
         ["R2"]
     );
+}
+
+/// A name an included file defines hovers with the value the engine reads:
+/// the definition read last, wherever it is, and what reads it here. One
+/// that only a run can decide says where it is and gives no number.
+#[test]
+fn value_hover_reads_a_parameter_an_include_defines() {
+    const DECK: &str = "corners\n.param w=1u\n.param area={w*2}\n.include corner.inc\n\
+                        R1 a 0 {area}\nR2 a 0 {gain*w}\nR3 a 0 {fast}\n.end\n";
+    const CORNER: &str = ".param w=2u\n.param gain=3\n.if (1)\n.param fast=4\n.endif\n";
+    let index = NetlistProjectIndex::of_generated_texts(DECK, &[("corner.inc", CORNER)]);
+    let buffer = RevisedText::from(DECK);
+    let mut values = CachedValueIndex::of(0, true, Arc::new(ValueMap::build(&buffer, None)));
+    let messages = harness().wb.messages();
+    for (at, token, value, detail) in [
+        (
+            "w=1u",
+            "w",
+            Some("2u"),
+            "w is defined in corner.inc, line 1",
+        ),
+        (
+            "area}",
+            "area",
+            Some("4u"),
+            "w is defined in corner.inc, line 1",
+        ),
+        (
+            "*w}",
+            "{gain*w}",
+            Some("6u"),
+            "gain is defined in corner.inc, line 2",
+        ),
+        (
+            "fast}",
+            "fast",
+            None,
+            "fast is defined in corner.inc, line 4",
+        ),
+    ] {
+        let hover = values
+            .resolve_across(
+                &index,
+                None,
+                &buffer,
+                DECK.find(at).expect("in the deck"),
+                messages,
+            )
+            .unwrap_or_else(|| panic!("{at}: no answer"));
+        assert_eq!(hover.token, token);
+        assert_eq!(hover.value.as_deref(), value, "{at}");
+        assert_eq!(hover.detail.as_deref(), Some(detail), "{at}");
+    }
 }

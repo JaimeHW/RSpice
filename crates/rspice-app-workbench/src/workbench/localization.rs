@@ -599,6 +599,7 @@ define_messages! {
     NetlistLibSectionAlreadyBound => "This line already reads this section.",
     NetlistLibSectionReadOnly => "This file is read-only; its .lib line cannot be changed.",
     NetlistHoverDefinedLine => "defined line {line}",
+    NetlistHoverDefinedInFile => "{name} is defined in {file}, line {line}",
     NetlistHoverEitherValue => "{values} or {last}",
     NetlistHoverDependsOnInstance => "depends on the instance",
     NetlistHoverDependsOnLines => "depends on the instance: lines {lines} and {last}",

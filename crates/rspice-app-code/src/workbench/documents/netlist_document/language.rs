@@ -1208,6 +1208,65 @@ impl NetlistProjectIndex {
             .collect()
     }
 
+    /// What `expression`, on one-based `line` of the source
+    /// `dependency_identity` names, comes to when a name it reads, itself or
+    /// through the definitions it reads, is bound in another file of the
+    /// deck; `None` when none is, and the source alone has the answer.
+    ///
+    /// `context` binds what the source alone does. The definitions bound
+    /// elsewhere, and those that read them, take their place in it.
+    fn value_across_files(
+        &self,
+        dependency_identity: Option<&str>,
+        line: usize,
+        expression: &str,
+        context: rspice_core::netlist::ParamContext,
+    ) -> Option<ValueAcrossFiles> {
+        let file = self
+            .files
+            .iter()
+            .position(|file| file.dependency_identity.as_deref() == dependency_identity)?;
+        let scope = self.deck.scope_on_line(file, line);
+        let mut across = AcrossFiles {
+            index: self,
+            file,
+            scope,
+            visible: self
+                .parameters_visible_at(dependency_identity, line)
+                .into_iter()
+                .map(|symbol| (symbol.name().to_ascii_uppercase(), symbol))
+                .collect(),
+            context,
+            moved: std::collections::HashMap::new(),
+            elsewhere: None,
+            settled: true,
+        };
+        let moved = across.settle_names(expression);
+        let elsewhere = across.elsewhere.filter(|_| moved)?;
+        let value = across
+            .settled
+            .then(|| rspice_core::netlist::expr::eval_expression(expression, &across.context).ok())
+            .flatten();
+        Some(ValueAcrossFiles { value, elsewhere })
+    }
+
+    /// Whether line `line` of file `file` stands in an `.if` block, whose
+    /// branches only a run chooses between.
+    fn in_conditional(&self, file: usize, line: usize) -> bool {
+        self.deck
+            .cards_of(file)
+            .take_while(|card| *card.lines().start() < line)
+            .filter(|card| card.kind() == rspice_core::netlist::DeckCardKind::Conditional)
+            .fold(0_usize, |open, card| {
+                match card.head().to_ascii_lowercase().as_str() {
+                    ".if" => open + 1,
+                    ".endif" => open.saturating_sub(1),
+                    _ => open,
+                }
+            })
+            > 0
+    }
+
     /// The scope a reader on one-based `line` of the source
     /// `dependency_identity` names is in: the deck's top level, or the
     /// subcircuit whose body the line is in.
@@ -1491,6 +1550,96 @@ pub(crate) struct NetlistValueHover {
     pub(crate) not_read: bool,
 }
 
+/// A value the source it is written in cannot give alone.
+struct ValueAcrossFiles {
+    /// `None` when a definition it reads cannot be evaluated here.
+    value: Option<f64>,
+    /// The parameter bound in another file it reads first, by its position
+    /// among the index's symbols.
+    elsewhere: usize,
+}
+
+/// The parameters an expression reads, followed across the deck's files.
+struct AcrossFiles<'a> {
+    index: &'a NetlistProjectIndex,
+    /// The file and the scope the expression is written in.
+    file: usize,
+    scope: usize,
+    /// What the engine binds each name to in that scope.
+    visible: std::collections::HashMap<String, DeckSymbol<'a>>,
+    context: rspice_core::netlist::ParamContext,
+    /// The names followed, and whether each is bound in another file or
+    /// reads one that is.
+    moved: std::collections::HashMap<String, bool>,
+    elsewhere: Option<usize>,
+    /// Whether each such name has its value in `context`.
+    settled: bool,
+}
+
+impl AcrossFiles<'_> {
+    /// Follow the names `expression` reads; whether one is bound in another
+    /// file, or reads one that is.
+    fn settle_names(&mut self, expression: &str) -> bool {
+        let part = |c: char| c.is_alphanumeric() || matches!(c, '_' | '.' | '$' | '#');
+        expression
+            .split(|c: char| !part(c))
+            .filter(|name| name.starts_with(|c: char| c.is_alphabetic() || c == '_'))
+            .fold(false, |moved, name| {
+                self.settle(&name.to_ascii_uppercase()) || moved
+            })
+    }
+
+    fn settle(&mut self, name: &str) -> bool {
+        if let Some(moved) = self.moved.get(name) {
+            return *moved;
+        }
+        let Some(symbol) = self.visible.get(name) else {
+            return false;
+        };
+        let (id, file, line) = (symbol.id(), symbol.file(), symbol.line());
+        let (outer, written) = (symbol.scope() != self.scope, symbol.detail().into_owned());
+        self.moved.insert(name.to_owned(), false);
+        let elsewhere = file != self.file;
+        if elsewhere {
+            self.elsewhere.get_or_insert(id);
+        }
+        let expression = written
+            .trim()
+            .trim_start_matches(['{', '\''])
+            .trim_end_matches(['}', '\'']);
+        let moved = self.settle_names(expression) || elsewhere;
+        if !moved {
+            return false;
+        }
+        self.moved.insert(name.to_owned(), true);
+        // A definition outside the subcircuit reads the names outside it,
+        // which one inside may hide.
+        let hidden = outer && self.reads_hidden(expression, id);
+        let value = (!hidden && !self.index.in_conditional(file, line))
+            .then(|| rspice_core::netlist::expr::eval_expression(expression, &self.context).ok())
+            .flatten();
+        match value {
+            Some(value) => self.context.set(name, value),
+            None => self.settled = false,
+        }
+        true
+    }
+
+    /// Whether `expression`, the value of the definition `of` outside the
+    /// reader's scope, reads a name the reader's scope defines again.
+    fn reads_hidden(&self, expression: &str, of: usize) -> bool {
+        let part = |c: char| c.is_alphanumeric() || matches!(c, '_' | '.' | '$' | '#');
+        let outside = self.index.deck.symbol(of).map(|symbol| symbol.scope());
+        expression.split(|c: char| !part(c)).any(|name| {
+            self.visible
+                .get(&name.to_ascii_uppercase())
+                .is_some_and(|symbol| {
+                    symbol.scope() == self.scope && outside != Some(symbol.scope())
+                })
+        })
+    }
+}
+
 /// The editor's value index for one buffer revision, plus the last answer it
 /// gave.
 ///
@@ -1507,8 +1656,29 @@ pub(super) struct CachedValueIndex {
     map: Arc<ValueMap>,
     /// Parameter environment last built, with the scope it is for.
     context: Option<(Option<String>, rspice_core::netlist::ParamContext)>,
-    /// Character index the last hover was resolved at, with its answer.
-    hovered: Option<(usize, Option<NetlistValueHover>)>,
+    /// Character index the last hover was resolved at and the project index
+    /// it asked, with its answer.
+    hovered: Option<(HoveredAt, Option<NetlistValueHover>)>,
+}
+
+/// Where a hover was resolved, and the project index it asked.
+#[derive(Debug, Clone)]
+struct HoveredAt {
+    char_index: usize,
+    project: Option<std::sync::Weak<NetlistProjectIndex>>,
+}
+
+impl HoveredAt {
+    fn is(&self, char_index: usize, project: Option<&Arc<NetlistProjectIndex>>) -> bool {
+        self.char_index == char_index
+            && match (&self.project, project) {
+                (Some(asked), Some(project)) => {
+                    std::sync::Weak::ptr_eq(asked, &Arc::downgrade(project))
+                }
+                (None, None) => true,
+                _ => false,
+            }
+    }
 }
 
 /// What a value hover reads of one revision of the buffer, built away from
@@ -1643,6 +1813,56 @@ impl CachedValueIndex {
             .context
             .get_or_insert_with(|| (scope.map(str::to_owned), map.param_context_in(scope)))
             .1
+    }
+
+    /// What a hover at character `char_index` of `buffer`, the source
+    /// `dependency_identity` names, says when a name there is bound in
+    /// another file of the deck, or reads one that is, as `project` binds
+    /// it: the value the engine reads, or no value, and where that is
+    /// defined. `None` when the source alone has the answer.
+    fn resolve_across(
+        &mut self,
+        project: &NetlistProjectIndex,
+        dependency_identity: Option<&str>,
+        buffer: &RevisedText,
+        char_index: usize,
+        messages: MessageCatalog,
+    ) -> Option<NetlistValueHover> {
+        let byte = buffer
+            .byte_of_char(char_index)
+            .filter(|byte| *byte < buffer.len())?;
+        let map = Arc::clone(&self.map);
+        let span = narrowest_value_span(&map, byte).filter(|span| span.unread.is_none())?;
+        let (token, expression) = match span.kind {
+            NetlistValueKind::Expression => (
+                (span.span.end <= buffer.len())
+                    .then(|| buffer.slice(span.span.clone()).into_owned())?,
+                &span.expression,
+            ),
+            NetlistValueKind::ParamDefinition | NetlistValueKind::ParamReference => {
+                (span.name.clone(), &span.name)
+            }
+        };
+        let context = self.context_for(span.scope.as_deref()).clone();
+        let found =
+            project.value_across_files(dependency_identity, span.line, expression, context)?;
+        let elsewhere = project.deck.symbol(found.elsewhere)?;
+        // An instance may give the names around it values of its own.
+        let value = found.value.filter(|_| map.instance_branches.is_empty());
+        Some(NetlistValueHover {
+            token,
+            value: value.map(format_hover_value),
+            detail: Some(messages.format(
+                MessageId::NetlistHoverDefinedInFile,
+                &[
+                    ("name", &elsewhere.name()),
+                    ("file", &project.file_name(elsewhere.file(), messages)),
+                    ("line", &elsewhere.line().to_string()),
+                ],
+            )),
+            // The answer, though it has no number.
+            not_read: value.is_none(),
+        })
     }
 
     fn resolve(
@@ -1891,9 +2111,12 @@ fn format_hover_value(value: f64) -> String {
 ///
 /// The map of the buffer's values is built away from the frame, once per
 /// revision: a pointer hovering before it is built answers nothing, and the
-/// frame its build wakes answers. `wait` waits for it, as a command does.
+/// frame its build wakes answers. `wait` waits for it, as a command does. A
+/// deck of several files answers once its index is built too, which binds a
+/// name to the file that defines it.
 pub(crate) fn value_hover_at_in(
     ctx: &egui::Context,
+    model: &Model,
     netlist: &mut NetlistDocumentState,
     messages: MessageCatalog,
     buffer: &RevisedText,
@@ -1939,14 +2162,40 @@ pub(crate) fn value_hover_at_in(
         };
         netlist.value_index = Some(CachedValueIndex::of(key.0, key.1, map));
     }
+    let project = if wait {
+        project_index_now(model, netlist)
+    } else {
+        project_index_in(ctx, model, netlist)
+    };
+    if project.is_none() && shown_root_in(model, netlist).is_some() {
+        return None;
+    }
+    let dependency = netlist.front.include().map(str::to_owned);
     let index = netlist.value_index.as_mut()?;
     if let Some((resolved_at, hover)) = &index.hovered
-        && *resolved_at == char_index
+        && resolved_at.is(char_index, project.as_ref())
     {
         return hover.clone();
     }
-    let hover = index.resolve(buffer, char_index, messages);
-    index.hovered = Some((char_index, hover.clone()));
+    let hover = match project.as_ref().filter(|project| project.files.len() > 1) {
+        // The index of the text before the last keys binds nothing here.
+        Some(project)
+            if project
+                .file_holding(dependency.as_deref(), buffer)
+                .is_none() =>
+        {
+            None
+        }
+        Some(project) => index
+            .resolve_across(project, dependency.as_deref(), buffer, char_index, messages)
+            .or_else(|| index.resolve(buffer, char_index, messages)),
+        None => index.resolve(buffer, char_index, messages),
+    };
+    let at = HoveredAt {
+        char_index,
+        project: project.as_ref().map(Arc::downgrade),
+    };
+    index.hovered = Some((at, hover.clone()));
     hover
 }
 

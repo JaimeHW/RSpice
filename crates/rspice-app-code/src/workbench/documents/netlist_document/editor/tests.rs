@@ -645,6 +645,7 @@ fn hover_on(
     let index = deck[..byte].chars().count();
     super::super::language::value_hover_at_in(
         &egui::Context::default(),
+        &harness.model,
         &mut harness.state.netlist,
         harness.wb.messages(),
         &crate::state::RevisedText::from(deck),
