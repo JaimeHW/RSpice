@@ -20,7 +20,7 @@ use super::documentation_shape::DocumentationShape;
 use super::kept::{ChangedParts, HeldStep, HeldSteps, KeptDrawing, Weighed};
 use super::net_label::{Junction, NetLabel};
 use super::probe::SchematicProbe;
-use super::wire::{Wire, WireConnection};
+use super::wire::Wire;
 
 // =============================================================================
 // Global undo sequence
@@ -142,8 +142,6 @@ pub struct SchematicSnapshot {
     pub documentation_shapes: Vec<DocumentationShape>,
     /// Durable schematic probe flags and their exact output bindings.
     pub probes: Vec<SchematicProbe>,
-    /// Wire-to-terminal connections (for rubber-banding)
-    pub connections: Vec<WireConnection>,
     /// The design-rule findings accepted as they stand. Recording or removing
     /// one is an edit like any other, and undone like one.
     pub waivers: crate::drc::DrcWaivers,
@@ -181,7 +179,6 @@ impl SchematicSnapshot {
             design_notes: state.design_notes.clone(),
             documentation_shapes: state.documentation_shapes.clone(),
             probes: state.probes.clone(),
-            connections: state.connections.clone(),
             waivers: state.waivers.clone(),
             automatic_nets: state.automatic_nets.clone(),
             sheet_assignments: BTreeMap::new(),
@@ -198,8 +195,7 @@ impl SchematicSnapshot {
             || self.buses != state.buses
             || self.bus_taps != state.bus_taps
             || self.junctions != state.junctions
-            || self.net_labels != state.net_labels
-            || self.connections != state.connections;
+            || self.net_labels != state.net_labels;
         state.document_policy = self.document_policy;
         state.grid_size = self.grid_size;
         state.components = self.components.clone();
@@ -211,7 +207,6 @@ impl SchematicSnapshot {
         state.design_notes = self.design_notes.clone();
         state.documentation_shapes = self.documentation_shapes.clone();
         state.probes = self.probes.clone();
-        state.connections = self.connections.clone();
         state.waivers = self.waivers.clone();
         state.automatic_nets.change_to(&self.automatic_nets);
 
@@ -233,7 +228,6 @@ impl SchematicSnapshot {
             && self.design_notes == other.design_notes
             && self.documentation_shapes == other.documentation_shapes
             && self.probes == other.probes
-            && self.connections == other.connections
             && self.waivers == other.waivers
     }
 
@@ -242,15 +236,6 @@ impl SchematicSnapshot {
     /// every preview frame, so an allocation-free comparison is essential for
     /// large schematics.
     pub fn is_equal_document(&self, state: &SchematicDocument) -> bool {
-        self.holds_design_of(state) && self.connections == state.connections
-    }
-
-    /// Whether `state` holds the design this snapshot holds: every undoable
-    /// field but the wire-to-pin connections. Those are derived from the
-    /// wires and the symbols' pins, rebuilt whenever an editor takes a
-    /// drawing up, and never saved, so a drawing put back and taken up again
-    /// is still the drawing it was.
-    pub fn holds_design_of(&self, state: &SchematicDocument) -> bool {
         self.document_policy == state.document_policy
             && self.grid_size == state.grid_size
             && self.components == state.components
@@ -277,8 +262,8 @@ impl SchematicSnapshot {
 
     /// The objects `document` holds otherwise than this snapshot does: each
     /// object of any kind that one of the two holds alone or with another
-    /// value. Order alone is no difference, and the document's policy, grid,
-    /// connections and waivers belong to no one object.
+    /// value. Order alone is no difference, and the document's policy, grid
+    /// and waivers belong to no one object.
     pub fn objects_differing_from(&self, document: &SchematicDocument) -> BTreeSet<u64> {
         objects_differing(self.into(), document.into())
     }
@@ -659,6 +644,12 @@ impl SchematicHistory {
         if contested(self.undo_stack.back()) || contested(self.redo_stack.last()) {
             self.drop_empty_steps(current);
         }
+    }
+
+    /// Take the pins of the parts whose symbol only a library has: what others
+    /// draw to one of those holds on to it as well.
+    pub(super) fn know_pins(&mut self, pins: super::change::object::LibraryPins) {
+        self.others.know_pins(pins);
     }
 
     /// Note what came of the step that was just undone or redone beyond what

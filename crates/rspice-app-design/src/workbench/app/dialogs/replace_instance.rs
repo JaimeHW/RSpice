@@ -1322,9 +1322,7 @@ fn ranked_replacements(
 fn another_pin_may_fit(error: &SchematicReplacementError) -> bool {
     matches!(
         error,
-        SchematicReplacementError::UnsupportedInteriorConnection { .. }
-            | SchematicReplacementError::SharedWireAnchor { .. }
-            | SchematicReplacementError::FixedElectricalAnchor { .. }
+        SchematicReplacementError::FixedElectricalAnchor { .. }
             | SchematicReplacementError::PinOnAnotherPin { .. }
             | SchematicReplacementError::DegenerateWire { .. }
             | SchematicReplacementError::OrthogonalRouteUnavailable { .. }
@@ -1521,7 +1519,7 @@ fn every_instance_authorities(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::state::{Component, ComponentType};
+    use crate::state::{Component, ComponentType, Wire};
     use crate::workbench::design::test_host::DesignTestHost;
 
     pub(crate) fn placed_source(params: &str) -> DesignTestHost {
@@ -1687,26 +1685,25 @@ pub(crate) mod tests {
         binding
     }
 
-    /// One instance of `work/blk`, whose two wires no longer end on its pins.
-    fn block_with_strayed_wires() -> DesignTestHost {
-        use crate::state::{Wire, WireConnection};
-
+    /// One instance of `work/blk`, with a wire on each of more pins than any
+    /// other part has.
+    fn block_with_more_wires_than_any_part_takes() -> DesignTestHost {
         let mut state = DesignTestHost::default();
-        let binding = add_block(&mut state, "work", &["ZQX1", "ZQX2"]);
+        let names = (0..200).map(|pin| format!("ZQX{pin}")).collect::<Vec<_>>();
+        let names = names.iter().map(String::as_str).collect::<Vec<_>>();
+        let binding = add_block(&mut state, "work", &names);
         let id = state
             .model
             .schematic
             .add_library_cell_component(Point::new(200, 200), binding);
-        for (index, terminal) in ["ZQX1", "ZQX2"].into_iter().enumerate() {
-            let wire = 900 + u64::try_from(index).unwrap_or(0);
-            let y = 400 + i32::try_from(index).unwrap_or(0) * 40;
-            let document = state.model.schematic.document_mut_for_test();
-            document
-                .wires
-                .push(Wire::segment(wire, Point::new(0, y), Point::new(60, y)));
-            document
-                .connections
-                .push(WireConnection::new(wire, 0, id, terminal));
+        let document = state.model.schematic.document_mut_for_test();
+        let part = (document.components.iter())
+            .find(|part| part.id == id)
+            .expect("the block is placed")
+            .clone();
+        for (wire, (_, at)) in (900..).zip(part.terminal_positions_resolved(None)) {
+            let far = Point::new(at.x + 40 * (at.x - part.pos.x).signum(), at.y);
+            document.wires.push(Wire::segment(wire, at, far));
         }
         state
             .model
@@ -1721,8 +1718,6 @@ pub(crate) mod tests {
     /// Draws a wire from each of `pins` of the part `id`, straight away from
     /// it.
     fn wire_pins(state: &mut DesignTestHost, id: u64, pins: &[&str]) {
-        use crate::state::{Wire, WireConnection};
-
         let document = state.model.schematic.document_mut_for_test();
         let part = (document.components.iter())
             .find(|part| part.id == id)
@@ -1742,9 +1737,6 @@ pub(crate) mod tests {
             };
             let wire = 900 + document.wires.len() as u64;
             document.wires.push(Wire::segment(wire, *at, far));
-            document
-                .connections
-                .push(WireConnection::new(wire, 0, id, name));
         }
     }
 
@@ -1783,8 +1775,8 @@ pub(crate) mod tests {
         assert!(!state.design.replace_instance.open);
     }
 
-    /// Asserts that every wire of the part `id` ends on the pin it is
-    /// connected to, and answers the pins that have one.
+    /// The pins of the part `id` that a wire ends on, in the order the wires
+    /// were drawn. No wire is left off a pin.
     fn wired_pins(state: &DesignTestHost, id: u64) -> Vec<String> {
         let document = state.model.schematic.document();
         let part = (document.components.iter())
@@ -1792,22 +1784,26 @@ pub(crate) mod tests {
             .expect("the part stays");
         let pins = part.terminal_positions_resolved(None);
         let bound = part.library_cell.as_ref().map(|cell| &cell.terminal_order);
-        (document.connections.iter())
-            .filter(|connection| connection.component_id == id)
-            .map(|connection| {
-                let wire = (document.wires.iter())
-                    .find(|wire| wire.id == connection.wire_id)
-                    .expect("the wire stays");
-                let (_, at) = pins
+        let all = (document.components.iter())
+            .flat_map(|part| part.terminal_positions_resolved(None))
+            .map(|(_, at)| at)
+            .collect::<HashSet<_>>();
+        (document.wires.iter())
+            .inspect(|wire| {
+                assert!(
+                    [wire.start(), wire.end()]
+                        .into_iter()
+                        .flatten()
+                        .any(|end| all.contains(&end)),
+                    "wire {} is on no pin",
+                    wire.id
+                );
+            })
+            .filter_map(|wire| {
+                let index = pins
                     .iter()
-                    .enumerate()
-                    .find(|(index, (name, _))| {
-                        *bound.map_or(name, |names| &names[*index]) == connection.terminal_name
-                    })
-                    .expect("the connection names a pin of the new part")
-                    .1;
-                assert_eq!(wire.points[connection.point_index], *at);
-                connection.terminal_name.clone()
+                    .position(|(_, at)| wire.start() == Some(*at) || wire.end() == Some(*at))?;
+                Some(bound.map_or(&pins[index].0, |names| &names[index]).clone())
             })
             .collect()
     }
@@ -1995,7 +1991,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_row_is_greyed_with_why_no_master_fits_rather_than_opening_nothing() {
-        let mut state = block_with_strayed_wires();
+        let mut state = block_with_more_wires_than_any_part_takes();
         assert!(
             replace_instance_available(&state.model),
             "other masters exist"
@@ -2192,7 +2188,6 @@ pub(crate) mod tests {
     /// opening choice where it keeps the wired pins.
     #[test]
     fn a_converter_is_offered_for_the_other_one() {
-        use crate::state::{Wire, WireConnection};
         use rspice_design::schematic::converter_catalog::{
             conform_converter, converter_library_binding, converter_part,
         };
@@ -2222,9 +2217,6 @@ pub(crate) mod tests {
                 document
                     .wires
                     .push(Wire::segment(900, at, Point::new(far, at.y)));
-                document
-                    .connections
-                    .push(WireConnection::new(900, 0, id, pin));
             }
             schematic.session.editor.selection.select_only_component(id);
             let (authority, ranked) = ranked(&state);

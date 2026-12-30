@@ -1,5 +1,5 @@
 //! Wire mutations and attachment rebuilding owned by the live document.
-use super::super::{terminal_connection, wire_edit};
+use super::super::wire_edit;
 use super::Schematic;
 use rspice_design_model::Point;
 
@@ -75,11 +75,5 @@ impl Schematic {
             self.invalidate_topology();
         }
         moved
-    }
-    pub fn rebuild_connections(&mut self) {
-        terminal_connection::rebuild_connections(&mut self.document);
-    }
-    pub fn rebuild_connections_from_terminals(&mut self, terminals: &[(u64, String, Point)]) {
-        terminal_connection::rebuild_connections_from_terminals(&mut self.document, terminals);
     }
 }

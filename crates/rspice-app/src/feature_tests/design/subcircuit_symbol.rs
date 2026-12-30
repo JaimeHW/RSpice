@@ -18,7 +18,7 @@ use rspice_app_state::state::model_library::{
 };
 use rspice_app_state::state::{
     CellViewRef, ComponentType, LibraryCellInstance, NetLabel, Point, SymbolGraphicTemplate,
-    SymbolParameterVisibility, SymbolPinSide, Tool, Wire, WireConnection,
+    SymbolParameterVisibility, SymbolPinSide, Tool, Wire,
 };
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_design::schematic::component::InstanceMultiplicity;
@@ -117,7 +117,7 @@ fn place_wired(replay: &mut Replay) -> String {
     state.model.schematic.cancel_tool();
     let symbol = CellViewRef::new(&binding.library, &binding.cell, "symbol");
     let document = state.model.load_symbol_document(&symbol).expect("symbol");
-    let id = state
+    state
         .model
         .schematic
         .add_library_cell_component(Point::new(0, 0), binding);
@@ -132,12 +132,6 @@ fn place_wired(replay: &mut Replay) -> String {
         };
         let wire = 900 + index as u64;
         drawing.wires.push(Wire::segment(wire, at, at + step));
-        drawing.connections.push(WireConnection {
-            wire_id: wire,
-            point_index: 0,
-            component_id: id,
-            terminal_name: pin.name.clone(),
-        });
         drawing.net_labels.push(NetLabel::new(
             950 + index as u64,
             at + step,

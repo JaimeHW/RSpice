@@ -39,8 +39,8 @@ use super::symbol_document::{
 };
 use super::waivers::restate_waived_findings;
 use super::{
-    SchematicRestoreParts, bump_active_schematic_epoch, rebuild_active_connections_from_symbols,
-    restore_active_schematic_from_workspace, sync_active_schematic,
+    SchematicRestoreParts, bump_active_schematic_epoch, restore_active_schematic_from_workspace,
+    sync_active_schematic,
 };
 
 /// What an inspector draft is bound to: the project, the document, the
@@ -654,9 +654,6 @@ fn take_document_history_step(
         return false;
     };
     *parts.design.restore.snap = parts.model.schematic.session.editor.snap_engine.clone();
-    if step.beside_others {
-        rebuild_active_connections_from_symbols(parts.model);
-    }
     if let Some(says) = says_what_stays(parts.model.schematic.document(), &step.kept) {
         parts.wb.prompt(says);
     }

@@ -6,8 +6,8 @@ use rspice_design::schematic::owned::Schematic;
 
 use crate::state::{Point, SchematicState};
 
-/// Every pin of a drawing: its part, its name and where it is.
-pub(crate) type Terminals = Vec<(u64, String, Point)>;
+/// Every pin of a drawing: its part and where it is.
+pub(crate) type Terminals = Vec<(u64, Point)>;
 
 impl SchematicState {
     /// Put in what somebody else did. See [`Schematic::take_in`].
@@ -19,7 +19,7 @@ impl SchematicState {
     ) -> Result<(), Conflict> {
         self.somebody_else(|design| {
             design.take_in(change, pages)?;
-            design.reconnect(change, pages, &terminals(design.document()));
+            design.know_pins(&terminals(design.document()));
             Ok(change.clone())
         })?;
         // Their numbers for the nets came with what they did.
@@ -39,7 +39,7 @@ impl SchematicState {
         self.somebody_else(|design| {
             design.decide_on(change, pages, |design, pages| {
                 let _ = design.repair_document();
-                design.reconnect(change, pages, &terminals(design.document()));
+                design.know_pins(&terminals(design.document()));
                 design.settle_dots(change, pages, automatic);
             })
         })

@@ -24,10 +24,8 @@ use rspice_schematic_editor::view::drawing_sheet::{DrawingSheetGeometry, WorldRe
 use rspice_schematic_editor::view::symbol_context::SchematicSymbolContext;
 
 use crate::workbench::app::SchematicEditAuthority;
+use crate::workbench::app::actions::workspace::bump_active_schematic_epoch;
 use crate::workbench::app::actions::workspace::symbol_document::SymbolUiState;
-use crate::workbench::app::actions::workspace::{
-    bump_active_schematic_epoch, rebuild_active_connections_from_symbols,
-};
 use crate::workbench::app::dialogs::design_request::DesignRequest;
 use crate::workbench::app::schematic::hierarchy_reference_impact::validate_hierarchy_reference_impact;
 use crate::workbench::app_state::Model;
@@ -524,7 +522,7 @@ pub fn commit_create_hierarchy(
     target_cell.add_view(symbol_view);
 
     let open_views_before = model.workspace.content.open_views.clone();
-    let before_parent = source_schematic_with_canonical_connections(model);
+    let before_parent = model.schematic.clone();
     let baseline_resolution = model.workspace.resolve_hierarchy_with_active(
         &model.library_manager,
         &parent_ref,
@@ -624,7 +622,6 @@ pub fn commit_create_hierarchy(
     } else {
         candidate.parent.clone()
     };
-    rebuild_active_connections_from_symbols(model);
     bump_active_schematic_epoch(symbol, model, wb);
     if descend {
         model.library_manager.select_view(
@@ -680,28 +677,6 @@ fn child_sheet_step(model: &Model, child: &SchematicDocument) -> Point {
             .default_format,
     );
     sheet.placement_step(WorldRect::from_bounds(bounds), child.grid_size)
-}
-
-fn source_schematic_with_canonical_connections(model: &Model) -> crate::state::SchematicState {
-    let symbols = schematic_symbol_context(model);
-    let terminals = model
-        .schematic
-        .document()
-        .components
-        .iter()
-        .flat_map(|component| {
-            symbols
-                .named_terminal_points(component)
-                .into_iter()
-                .map(move |(name, point)| (component.id, name, point))
-        })
-        .collect::<Vec<_>>();
-    let mut schematic = model.schematic.clone();
-    schematic.rebuild_connections_from_terminals(
-        &terminals,
-        &model.sheet_membership(&model.workspace.content.active_schematic_reference().key()),
-    );
-    schematic
 }
 
 fn unresolved_hierarchy(
@@ -1456,7 +1431,6 @@ mod tests {
             .assign_objects(catalog.revision(), second, [r4, r5, r6, to_r6, named])
             .expect("assigned");
         catalog.set_active(second).expect("in front");
-        rebuild_active_connections_from_symbols(&mut state.model);
         let selection = &mut state.model.schematic.session.editor.selection;
         selection.select_component(r4);
         selection.select_component(r5);

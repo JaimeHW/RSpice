@@ -9,7 +9,7 @@ use crate::workbench::app::veriloga_flow_tests::{self as flow, User};
 use rspice_app_design::workbench::design::commands::DesignCommand;
 use rspice_app_state::state::{
     Cell, CellViewRef, ComponentType, NetLabel, Point, PortDirection, SchematicState, SymbolPin,
-    View, ViewType, Wire, WireConnection,
+    View, ViewType, Wire,
 };
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_design_model::symbol_pin::SymbolPinSide;
@@ -1114,12 +1114,6 @@ fn a_model_bound_symbol_made_again_is_drawn_by_its_instance() {
         let document = user.app.state.model.schematic.document_mut_for_test();
         let wire = 7950 + index as u64;
         document.wires.push(Wire::segment(wire, at, at + out));
-        document.connections.push(WireConnection {
-            wire_id: wire,
-            point_index: 0,
-            component_id: x1,
-            terminal_name: name.clone(),
-        });
         document.net_labels.push(NetLabel::new(
             7980 + index as u64,
             at + out,

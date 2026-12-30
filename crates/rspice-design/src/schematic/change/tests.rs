@@ -37,7 +37,6 @@ fn wire(drawing: &mut Schematic, from: u64, to: u64) -> u64 {
     let points = vec![pin(from, 1), pin(to, 0)];
     drawing.begin_operation("wire");
     let id = drawing.add_wire(points).expect("a wire");
-    drawing.rebuild_connections();
     drawing.end_operation();
     id
 }
@@ -63,7 +62,6 @@ fn shift(drawing: &mut Schematic, id: u64, by: i32) {
             pins,
         )
         .expect("a move");
-    drawing.rebuild_connections();
     drawing.end_operation();
 }
 
@@ -99,7 +97,6 @@ fn another(drawing: &mut Schematic, edit: impl FnOnce(&mut Schematic)) {
         },
     );
     drawing.take_in(&change, &mut pages).expect("it fits");
-    drawing.rebuild_connections();
 }
 
 /// The ends of the wire are on pins of these parts.
@@ -168,7 +165,6 @@ fn each_takes_back_the_own_move_of_a_part_beside_the_other() {
     drawing.begin_operation("wire");
     let first = drawing.add_wire(vec![from, bend]).expect("a wire");
     let second = drawing.add_wire(vec![bend, to]).expect("a wire");
-    drawing.rebuild_connections();
     drawing.end_operation();
     let stood = part(&drawing, left).pos;
     shift(&mut drawing, left, -40);
@@ -195,7 +191,6 @@ fn a_wire_that_stays_keeps_its_dot() {
         drawing.begin_operation("wire");
         let id = drawing.add_wire(points).expect("a wire");
         drawing.update_wire_junctions();
-        drawing.rebuild_connections();
         drawing.end_operation();
         id
     };
@@ -240,6 +235,30 @@ fn undo_does_not_pull_a_part_off_the_wire_that_somebody_else_drew_to_it() {
     value(&mut drawing, left, "1k");
     drawing.undo().expect("the value");
     assert_eq!(part(&drawing, right).pos, place);
+}
+
+/// The drawing does not have the pins of a symbol that is in a library: it is
+/// told them, and holds the block to them wherever it was moved.
+#[test]
+fn undo_does_not_pull_a_block_off_a_wire_at_a_pin_of_its_library_symbol() {
+    let mut drawing = Schematic::default();
+    let block = place(&mut drawing, 0);
+    let pin = |drawing: &Schematic| {
+        let at = part(drawing, block).pos;
+        Point::new(at.x + 70, at.y + 30)
+    };
+    let told = [(block, pin(&drawing))];
+    drawing.know_pins(&told);
+    shift(&mut drawing, block, 40);
+    let there = pin(&drawing);
+    another(&mut drawing, |other| {
+        let end = Point::new(there.x + 100, there.y);
+        other.add_wire(vec![there, end]).expect("a wire");
+    });
+
+    let undone = drawing.undo().expect("a step");
+    assert_eq!(undone.kept, [block]);
+    assert_eq!(pin(&drawing), there);
 }
 
 #[test]

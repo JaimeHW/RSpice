@@ -671,9 +671,9 @@ impl Drawing {
         match (self, live) {
             (Self::Absent, None) => true,
             (Self::Whole(drawing), Some(live)) => {
-                SchematicSnapshot::capture(drawing.document()).holds_design_of(live)
+                SchematicSnapshot::capture(drawing.document()).is_equal_document(live)
             }
-            (Self::Content(snapshot), Some(live)) => snapshot.holds_design_of(live),
+            (Self::Content(snapshot), Some(live)) => snapshot.is_equal_document(live),
             _ => false,
         }
     }
@@ -817,7 +817,7 @@ fn sides(state: &Model, start: &LibraryOperationStart) -> (Side, Side) {
             }
             (Some(was), Some(is)) => {
                 let was = SchematicSnapshot::capture(was.document());
-                (!was.holds_design_of(is.document())).then(|| {
+                (!was.is_equal_document(is.document())).then(|| {
                     let was =
                         KeptDrawing::keep(was, state.project_design_history.kept_drawing(key));
                     let is =

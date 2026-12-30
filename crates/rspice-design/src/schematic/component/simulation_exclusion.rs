@@ -27,9 +27,9 @@ impl Component {
 }
 
 impl SchematicDocument {
-    /// Drop every part left out of simulation, with the connections that
-    /// attach it, from this execution copy of a drawing, and hand the parts
-    /// back. Wires, labels and the nets they make stay.
+    /// Drop every part left out of simulation from this execution copy of a
+    /// drawing, and hand the parts back. Wires, labels and the nets they make
+    /// stay.
     pub fn drop_parts_excluded_from_simulation(&mut self) -> Vec<Component> {
         if !self
             .components
@@ -42,12 +42,6 @@ impl SchematicDocument {
             .into_iter()
             .partition(Component::is_excluded_from_simulation);
         self.components = kept;
-        let ids = left_out
-            .iter()
-            .map(|component| component.id)
-            .collect::<std::collections::HashSet<_>>();
-        self.connections
-            .retain(|connection| !ids.contains(&connection.component_id));
         left_out
     }
 }
@@ -56,7 +50,7 @@ impl SchematicDocument {
 mod tests {
     use super::*;
     use crate::schematic::component_type::ComponentType;
-    use crate::schematic::wire::{Wire, WireConnection};
+    use crate::schematic::wire::Wire;
     use rspice_design_model::Point;
 
     fn drawing() -> SchematicDocument {
@@ -68,20 +62,15 @@ mod tests {
                     .with_name_value("R2", "2k"),
             ],
             wires: vec![Wire::new(10, vec![Point::new(40, 0), Point::new(80, 0)])],
-            connections: vec![
-                WireConnection::new(10, 0, 1, "-"),
-                WireConnection::new(10, 1, 2, "+"),
-            ],
             ..SchematicDocument::default()
         }
     }
 
     #[test]
-    fn an_excluded_part_and_its_connections_leave_the_execution_copy_and_the_wire_stays() {
+    fn an_excluded_part_leaves_the_execution_copy_and_its_wire_stays() {
         let mut document = drawing();
         assert!(document.drop_parts_excluded_from_simulation().is_empty());
         assert_eq!(document.components, drawing().components);
-        assert_eq!(document.connections, drawing().connections);
 
         document.components[1].set_excluded_from_simulation(true);
         let left_out = document.drop_parts_excluded_from_simulation();
@@ -100,7 +89,6 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["R1"]
         );
-        assert_eq!(document.connections, [WireConnection::new(10, 0, 1, "-")]);
         assert_eq!(document.wires, drawing().wires);
     }
 

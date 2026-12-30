@@ -131,7 +131,6 @@ mod tests {
     use crate::state::{
         Bus, BusDeclaration, BusSlice, BusTap, BusTapOrientation, Component, ComponentType,
         DocumentationShape, Junction, NetLabel, SchematicProbe, SchematicSnapshot, Wire,
-        WireConnection,
     };
     use rspice_design::schematic::component_edit::legacy_terminal_points;
 
@@ -441,27 +440,6 @@ mod tests {
         );
         assert!(wire.contains_point(Point::origin()));
         assert!(!wire.contains_point(Point::new(0, 1)));
-    }
-
-    #[test]
-    fn component_connection_record_blocks_a_moved_endpoint() {
-        let mut state = selected_u_wire();
-        state
-            .design
-            .document_mut_for_test()
-            .connections
-            .push(WireConnection::new(1, 1, 44, "OUT"));
-        assert!(matches!(
-            state.stretch_on_one_sheet(
-                Point::new(0, 5),
-                wire_target(1, 1),
-                StretchOrthogonalPolicy::PreserveOrthogonal,
-            ),
-            Err(StretchSelectionError::ConnectedTerminal {
-                component_id: 44,
-                ..
-            })
-        ));
     }
 
     #[test]
@@ -1044,14 +1022,8 @@ mod tests {
     }
 
     #[test]
-    fn successful_electrical_stretch_bumps_topology_once_and_preserves_connections() {
+    fn successful_electrical_stretch_bumps_topology_once() {
         let mut state = selected_u_wire();
-        state
-            .design
-            .document_mut_for_test()
-            .connections
-            .push(WireConnection::new(1, 0, 50, "IN"));
-        let connections = state.design.document().connections.clone();
         let before = state.topology_version();
         state
             .stretch_on_one_sheet(
@@ -1061,7 +1033,6 @@ mod tests {
             )
             .unwrap();
         assert_eq!(state.topology_version(), before.wrapping_add(1));
-        assert_eq!(state.design.document().connections, connections);
         assert!(state.session.is_dirty);
     }
 }

@@ -9,7 +9,7 @@ use rspice_design::schematic::owned::Schematic;
 use super::Model;
 use crate::state::{SchematicState, ViewType};
 
-type Terminals = Vec<(u64, String, crate::state::Point)>;
+type Terminals = Vec<(u64, crate::state::Point)>;
 
 impl Model {
     /// The key of the drawing in front, while one is.
@@ -139,8 +139,7 @@ impl Model {
         let symbols = self.symbol_context_of(document);
         (document.components.iter())
             .flat_map(|part| {
-                (symbols.named_terminal_points(part).into_iter())
-                    .map(move |(name, point)| (part.id, name, point))
+                (symbols.terminal_points(part).into_iter()).map(move |point| (part.id, point))
             })
             .collect()
     }

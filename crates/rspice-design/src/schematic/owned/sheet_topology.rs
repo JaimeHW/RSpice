@@ -13,7 +13,7 @@ use super::super::{
     documentation_shape::DocumentationShape,
     net_label::{Junction, NetLabel},
     probe::SchematicProbe,
-    wire::{Wire, WireConnection},
+    wire::Wire,
 };
 use super::Schematic;
 
@@ -31,9 +31,6 @@ pub struct HiddenWireTopology {
     probes: Vec<(usize, SchematicProbe)>,
     design_notes: Vec<(usize, DesignNote)>,
     documentation_shapes: Vec<(usize, DocumentationShape)>,
-    /// A pin record that names a hidden wire or a hidden part: a wire end on
-    /// another sheet's pin must not hold this sheet's wire in place.
-    connections: Vec<(usize, WireConnection)>,
 }
 
 impl HiddenWireTopology {
@@ -57,7 +54,6 @@ impl HiddenWireTopology {
             &mut document.documentation_shapes,
             self.documentation_shapes,
         );
-        restore_hidden(&mut document.connections, self.connections);
     }
 }
 
@@ -80,9 +76,6 @@ impl Schematic {
             design_notes: take_hidden(&mut document.design_notes, |note| hidden(note.id)),
             documentation_shapes: take_hidden(&mut document.documentation_shapes, |shape| {
                 hidden(shape.id)
-            }),
-            connections: take_hidden(&mut document.connections, |connection| {
-                hidden(connection.wire_id) || hidden(connection.component_id)
             }),
         }
     }

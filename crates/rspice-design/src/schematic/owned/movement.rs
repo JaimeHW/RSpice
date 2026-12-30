@@ -63,7 +63,6 @@ impl Schematic {
             .map(|snapshot| DragBaseline {
                 components: &snapshot.components,
                 wires: &snapshot.wires,
-                connections: &snapshot.connections,
                 buses: &snapshot.buses,
                 bus_taps: &snapshot.bus_taps,
                 junctions: &snapshot.junctions,

@@ -15,7 +15,7 @@ use super::component::Component;
 use super::design_note::DesignNote;
 use super::documentation_shape::DocumentationShape;
 use super::net_label::{Junction, NetLabel};
-use super::wire::{Wire, WireConnection};
+use super::wire::Wire;
 use rspice_design_model::Point;
 
 const fn unit_naming_stride() -> u64 {
@@ -851,7 +851,6 @@ pub struct SchematicArrayImpact {
     pub net_labels: usize,
     pub design_notes: usize,
     pub documentation_shapes: usize,
-    pub connections: usize,
     pub electrical: bool,
 }
 
@@ -865,7 +864,6 @@ impl SchematicArrayImpact {
             && self.net_labels == 0
             && self.design_notes == 0
             && self.documentation_shapes == 0
-            && self.connections == 0
     }
 }
 
@@ -903,7 +901,6 @@ pub struct SchematicArrayPreview {
     pub(super) net_labels: Vec<NetLabel>,
     pub(super) design_notes: Vec<DesignNote>,
     pub(super) documentation_shapes: Vec<DocumentationShape>,
-    pub(super) connections: Vec<WireConnection>,
     pub(super) object_ids: ArrayObjectIds,
 }
 
@@ -946,10 +943,6 @@ impl SchematicArrayPreview {
 
     pub fn documentation_shapes(&self) -> &[DocumentationShape] {
         &self.documentation_shapes
-    }
-
-    pub fn connections(&self) -> &[WireConnection] {
-        &self.connections
     }
 
     pub const fn object_ids(&self) -> &ArrayObjectIds {
@@ -1014,11 +1007,9 @@ pub enum SchematicArrayError {
     CoordinateOverflow,
     IdentifierExhausted,
     DuplicateIdentity(u64),
-    InvalidConnection(u64),
     InvalidComponentReference {
         reason: String,
     },
-    AmbiguousTerminalContact(Point),
     InvalidSourceName {
         name: String,
     },
@@ -1141,15 +1132,6 @@ impl fmt::Display for SchematicArrayError {
                 "Generated object identity {object_id} is already in use."
             ),
             Self::InvalidComponentReference { reason } => formatter.write_str(reason),
-            Self::InvalidConnection(connection_index) => write!(
-                formatter,
-                "Generated connection {connection_index} does not reference valid candidate objects."
-            ),
-            Self::AmbiguousTerminalContact(point) => write!(
-                formatter,
-                "More than one terminal would own the generated contact at ({}, {}).",
-                point.x, point.y
-            ),
             Self::InvalidSourceName { name } => {
                 write!(formatter, "Source name '{name}' cannot be sequenced safely.")
             }

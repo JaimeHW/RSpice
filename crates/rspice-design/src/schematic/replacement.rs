@@ -8,7 +8,6 @@
 
 use std::fmt;
 
-use super::wire::WireConnection;
 use super::{
     component::{Component, LibraryCellInstance},
     component_type::ComponentType,
@@ -382,9 +381,6 @@ pub struct SchematicReplacementWireEdit {
     pub wire_id: u64,
     pub original_points: Vec<Point>,
     pub replacement_points: Vec<Point>,
-    /// Original point index to replacement route index. Connection records
-    /// are updated through this map when orthogonal routing inserts a bend.
-    pub point_indices: Vec<usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -403,7 +399,6 @@ pub struct SchematicReplacementImpact {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SchematicReplacementPreview {
     pub component: Component,
-    pub connections: Vec<WireConnection>,
     pub wire_edits: Vec<SchematicReplacementWireEdit>,
     /// Each net label that stands on a pin that moves, by its id, and where
     /// it goes with the pin.
@@ -447,15 +442,6 @@ pub enum SchematicReplacementError {
     // Each wiring refusal names the pin whose wire stops it, and the part in
     // the way by the name the canvas shows: wire ids and points are nothing
     // the author can find.
-    StaleConnection {
-        terminal: String,
-    },
-    UnsupportedInteriorConnection {
-        terminal: String,
-    },
-    SharedWireAnchor {
-        terminal: String,
-    },
     FixedElectricalAnchor {
         terminal: String,
     },
@@ -540,21 +526,6 @@ impl fmt::Display for SchematicReplacementError {
             Self::MalformedParameterString { reason } => {
                 write!(formatter, "Component parameters are malformed: {reason}.")
             }
-            Self::StaleConnection { terminal } => write!(
-                formatter,
-                "The wire drawn to pin {terminal} no longer ends on it. Draw the wire back onto \
-                 the pin, then try again."
-            ),
-            Self::UnsupportedInteriorConnection { terminal } => write!(
-                formatter,
-                "Pin {terminal} sits on the middle of a wire, which cannot follow it. End the \
-                 wire at the pin, then try again."
-            ),
-            Self::SharedWireAnchor { terminal } => write!(
-                formatter,
-                "The wire end on pin {terminal} is shared with another pin, so it cannot follow \
-                 both. Give each pin its own wire, then try again."
-            ),
             Self::FixedElectricalAnchor { terminal } => write!(
                 formatter,
                 "Pin {terminal} cannot move: a junction, net label, bus tap or passing wire \

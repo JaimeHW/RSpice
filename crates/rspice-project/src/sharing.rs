@@ -162,7 +162,6 @@ impl ProjectFile {
 /// One drawing of a project, as the project for another person holds it.
 pub fn drawing_for_another_person(drawing: &Schematic) -> Result<Schematic, ProjectIoError> {
     let mut shared = Schematic::from_document(drawing.document().clone());
-    shared.strip_runtime_connections_for_save();
     shared.forget_waiver_authors();
     files_by_name(&shared)
 }

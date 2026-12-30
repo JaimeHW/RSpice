@@ -224,7 +224,7 @@ fn collision_and_radial_electrical_rejections_are_atomic_true_no_ops() {
 }
 
 #[test]
-fn resolved_internal_wire_connections_are_remapped_per_replica() {
+fn a_wire_between_two_copied_parts_is_copied_with_them() {
     let mut state = SchematicState::default();
     let left = state.add_component(ComponentType::Resistor, Point::new(0, 0));
     let right = state.add_component(ComponentType::Resistor, Point::new(20, 0));
@@ -259,18 +259,14 @@ fn resolved_internal_wire_connections_are_remapped_per_replica() {
         .preview_array_selection_resolved(&plan, &every_sheet, terminals, bounds)
         .unwrap();
     assert_eq!(preview.wires().len(), 1);
-    assert_eq!(preview.connections().len(), 2);
-    let generated_wire_id = preview.wires()[0].id;
-    assert!(
-        preview
-            .connections()
-            .iter()
-            .all(|connection| connection.wire_id == generated_wire_id)
+    assert_eq!(
+        preview.wires()[0].points,
+        [Point::new(100, 0), Point::new(120, 0)]
     );
     state
         .array_selection_resolved(&plan, &every_sheet, terminals, bounds)
         .unwrap();
-    assert_eq!(state.design.document().connections, preview.connections());
+    assert_eq!(state.design.document().wires[1..], *preview.wires());
 }
 
 #[test]
@@ -429,20 +425,6 @@ fn strict_source_eligibility_rejects_mixed_stale_and_malformed_objects() {
             if object_id == malformed_wire_id
     ));
 
-    malformed.design.document_mut_for_test().wires[0].points[1] = Point::new(30, 0);
-    let document = malformed.design.document_mut_for_test();
-    document.connections.push(WireConnection::new(
-        malformed_wire_id,
-        99,
-        document.components[0].id,
-        "A",
-    ));
-    assert!(matches!(
-        malformed.validate_array_source_selection(),
-        Err(SchematicArrayError::InvalidConnection(wire_id))
-            if wire_id == malformed_wire_id
-    ));
-
     let mut implicit = SchematicState::default();
     let left = implicit.add_component(ComponentType::Resistor, Point::new(0, 0));
     let right = implicit.add_component(ComponentType::Resistor, Point::new(20, 0));
@@ -453,19 +435,9 @@ fn strict_source_eligibility_rejects_mixed_stale_and_malformed_objects() {
         .wires
         .push(Wire::segment(
             implicit_wire_id,
-            Point::new(10, 0),
-            Point::new(10, 0),
+            Point::new(20, 0),
+            Point::new(20, 0),
         ));
-    implicit
-        .design
-        .document_mut_for_test()
-        .connections
-        .push(WireConnection::new(implicit_wire_id, 0, left, "A"));
-    implicit
-        .design
-        .document_mut_for_test()
-        .connections
-        .push(WireConnection::new(implicit_wire_id, 1, right, "B"));
     implicit.session.editor.selection.select_component(left);
     implicit.session.editor.selection.select_component(right);
     assert!(matches!(
@@ -726,125 +698,6 @@ fn symmetric_radial_shape_overlap_is_rejected_even_when_points_reverse() {
     );
     assert_eq!(state.session.is_dirty, before.session.is_dirty);
     assert!(!state.can_undo());
-}
-
-#[test]
-fn snapped_durable_connections_capture_implicit_wire_and_close_selection_symmetrically() {
-    let mut state = SchematicState::default();
-    let left = state.add_component(ComponentType::Resistor, Point::new(0, 0));
-    let right = state.add_component(ComponentType::Resistor, Point::new(20, 0));
-    let wire_id = state.next_id();
-    state
-        .design
-        .document_mut_for_test()
-        .wires
-        .push(Wire::segment(wire_id, Point::new(1, 0), Point::new(19, 0)));
-    state
-        .design
-        .document_mut_for_test()
-        .connections
-        .push(WireConnection::new(wire_id, 0, left, "A"));
-    state
-        .design
-        .document_mut_for_test()
-        .connections
-        .push(WireConnection::new(wire_id, 1, right, "B"));
-    state.session.editor.selection.select_component(left);
-    state.session.editor.selection.select_component(right);
-    state.clear_undo_history();
-    let count = SchematicArrayCount::new(2, 1).unwrap();
-    let plan = SchematicArrayPlan::new(
-        SchematicArrayKind::Linear,
-        count,
-        state.default_array_naming(count).unwrap(),
-        SchematicArrayPlacement::Pitch(Point::new(100, 0)),
-    )
-    .unwrap();
-    let terminals = |component: &Component| vec![("resolved".to_owned(), component.pos)];
-    let bounds = |component: &Component| {
-        (
-            component.pos.x - 2,
-            component.pos.y - 2,
-            component.pos.x + 2,
-            component.pos.y + 2,
-        )
-    };
-
-    let preview = state
-        .preview_array_selection_resolved(&plan, &every_sheet, terminals, bounds)
-        .unwrap();
-    assert_eq!(preview.wires().len(), 1);
-    assert_eq!(preview.connections().len(), 2);
-    assert_eq!(preview.connections()[0].terminal_name, "A");
-    assert_eq!(preview.connections()[1].terminal_name, "B");
-    assert!(preview.object_ids().wires.contains(&wire_id));
-    assert!(preview.object_ids().wires.contains(&preview.wires()[0].id));
-    state
-        .array_selection_resolved(&plan, &every_sheet, terminals, bounds)
-        .unwrap();
-    assert_eq!(state.design.document().connections.len(), 4);
-    assert!(state.session.editor.selection.has_wire(wire_id));
-    assert!(
-        state
-            .session
-            .editor
-            .selection
-            .has_wire(preview.wires()[0].id)
-    );
-}
-
-#[test]
-fn explicitly_selected_wire_preserves_durable_terminal_ownership_without_duplicates() {
-    let mut state = SchematicState::default();
-    let component_id = state.add_component(ComponentType::Resistor, Point::origin());
-    let wire_id = state.next_id();
-    state
-        .design
-        .document_mut_for_test()
-        .wires
-        .push(Wire::segment(wire_id, Point::origin(), Point::new(20, 0)));
-    state
-        .design
-        .document_mut_for_test()
-        .connections
-        .push(WireConnection::new(
-            wire_id,
-            0,
-            component_id,
-            "durable-terminal",
-        ));
-    state
-        .session
-        .editor
-        .selection
-        .select_component(component_id);
-    state.session.editor.selection.select_wire(wire_id);
-    state.clear_undo_history();
-    let count = SchematicArrayCount::new(2, 1).unwrap();
-    let plan = SchematicArrayPlan::new(
-        SchematicArrayKind::Linear,
-        count,
-        state.default_array_naming(count).unwrap(),
-        SchematicArrayPlacement::Pitch(Point::new(100, 0)),
-    )
-    .unwrap();
-    let terminals = |component: &Component| vec![("resolved-terminal".to_owned(), component.pos)];
-    let bounds = |component: &Component| {
-        (
-            component.pos.x - 2,
-            component.pos.y - 2,
-            component.pos.x + 2,
-            component.pos.y + 2,
-        )
-    };
-
-    let preview = state
-        .preview_array_selection_resolved(&plan, &every_sheet, terminals, bounds)
-        .unwrap();
-    assert_eq!(preview.connections().len(), 1);
-    assert_eq!(preview.connections()[0].terminal_name, "durable-terminal");
-    assert!(preview.object_ids().wires.contains(&wire_id));
-    assert!(preview.object_ids().wires.contains(&preview.wires()[0].id));
 }
 
 #[test]

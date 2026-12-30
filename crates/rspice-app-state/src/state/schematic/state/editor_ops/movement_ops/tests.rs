@@ -10,7 +10,7 @@ use crate::state::{
     DesignNote, DesignNoteKind, DocumentationShape, DocumentationShapeGeometry, Junction, Library,
     LibraryCellInstance, LibraryManager, PortDirection, PortSpec, ResolvedCellSymbol,
     SchematicProbe, SchematicSnapshot, SchematicState, SymbolDocument, SymbolPin, SymbolResolver,
-    View, ViewType, Wire, WireConnection,
+    View, ViewType, Wire,
 };
 use rspice_design::connectivity::summary::net_names_by_terminal;
 use std::collections::HashMap;
@@ -696,11 +696,6 @@ fn break_mode_moves_selected_objects_without_attached_conductors() {
         .document_mut_for_test()
         .wires
         .push(Wire::segment(2, Point::origin(), Point::new(10, 0)));
-    schematic
-        .design
-        .document_mut_for_test()
-        .connections
-        .push(WireConnection::new(2, 0, 1, "1"));
     schematic.session.editor.selection.select_only_component(1);
 
     assert_eq!(
@@ -720,7 +715,6 @@ fn break_mode_moves_selected_objects_without_attached_conductors() {
         schematic.design.document().wires[0].points,
         vec![Point::origin(), Point::new(10, 0)]
     );
-    assert!(schematic.design.document().connections.is_empty());
 }
 
 #[test]
@@ -789,11 +783,6 @@ fn shove_mode_chooses_a_deterministic_clear_orthogonal_route() {
         .document_mut_for_test()
         .wires
         .push(Wire::segment(3, Point::new(22, 5), Point::new(58, 5)));
-    schematic
-        .design
-        .document_mut_for_test()
-        .connections
-        .push(WireConnection::new(2, 0, 1, "1"));
     schematic.session.editor.selection.select_only_component(1);
 
     assert_eq!(
@@ -814,7 +803,6 @@ fn shove_mode_chooses_a_deterministic_clear_orthogonal_route() {
         vec![Point::new(20, 5), Point::new(20, 0), Point::new(60, 0)]
     );
     assert!(schematic.design.document().wires[0].is_orthogonal());
-    assert_eq!(schematic.design.document().connections[0].point_index, 0);
 }
 
 #[test]
@@ -830,11 +818,6 @@ fn shove_keeps_a_selected_wire_attached_to_an_unselected_component() {
         .document_mut_for_test()
         .wires
         .push(Wire::segment(2, Point::new(20, 0), Point::new(100, 0)));
-    schematic
-        .design
-        .document_mut_for_test()
-        .connections
-        .push(WireConnection::new(2, 0, 1, "-"));
     schematic.session.editor.selection.select_only_wire(2);
 
     assert_eq!(
@@ -855,12 +838,9 @@ fn shove_keeps_a_selected_wire_attached_to_an_unselected_component() {
         Point::new(100, 20)
     );
     assert!(schematic.design.document().wires[0].is_orthogonal());
-    assert_eq!(schematic.design.document().connections[0].point_index, 0);
     assert!(
-        component_terminal_points(&schematic.design.document().components[0]).contains(
-            &schematic.design.document().wires[0].points
-                [schematic.design.document().connections[0].point_index]
-        )
+        component_terminal_points(&schematic.design.document().components[0])
+            .contains(&schematic.design.document().wires[0].points[0])
     );
 }
 
@@ -1024,12 +1004,31 @@ fn shove_rejects_an_unrelated_conductor_at_a_moved_endpoint_atomically() {
         schematic.design.document().wires,
         original.design.document().wires
     );
-    assert_eq!(
-        schematic.design.document().connections,
-        original.design.document().connections
-    );
     assert!(!schematic.session.is_dirty);
     assert_eq!(schematic.topology_version(), original.topology_version());
+}
+
+/// R2's pin stands on the run of R1's wire. Shove lays the wire afresh, so
+/// it would leave the pin behind, as it would leave a wire that tees in.
+#[test]
+fn shove_refuses_a_wire_with_another_parts_pin_on_its_run() {
+    let mut schematic = SchematicState::default();
+    let document = schematic.design.document_mut_for_test();
+    for (id, at) in [(1, Point::origin()), (2, Point::new(80, 0))] {
+        let part = Component::new(id, ComponentType::Resistor, at);
+        document.components.push(part);
+    }
+    (document.wires).push(Wire::segment(3, Point::new(20, 0), Point::new(100, 0)));
+    schematic.session.editor.selection.select_only_component(1);
+
+    assert_eq!(
+        schematic.move_with_mode_resolved_on_one_sheet(
+            Point::new(0, 20),
+            MoveSelectionMode::Shove,
+            component_terminal_points,
+        ),
+        Err(MoveSelectionError::UnsupportedInteriorConnection { wire_id: 3 })
+    );
 }
 
 #[test]
@@ -1074,10 +1073,6 @@ fn shove_rejects_an_unrelated_component_terminal_at_a_moved_endpoint_atomically(
     assert_eq!(
         schematic.design.document().wires,
         original.design.document().wires
-    );
-    assert_eq!(
-        schematic.design.document().connections,
-        original.design.document().connections
     );
     assert!(!schematic.session.is_dirty);
     assert_eq!(schematic.topology_version(), original.topology_version());

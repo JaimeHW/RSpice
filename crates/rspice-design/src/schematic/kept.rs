@@ -21,7 +21,7 @@ use super::documentation_shape::DocumentationShape;
 use super::history::{SchematicSnapshot, UndoSequence};
 use super::net_label::{Junction, NetLabel};
 use super::probe::SchematicProbe;
-use super::wire::{Wire, WireConnection};
+use super::wire::Wire;
 use crate::drc::DrcWaivers;
 use crate::fast_hash::{FastMap, FastSet};
 
@@ -213,7 +213,6 @@ pub struct KeptDrawing {
     design_notes: Kept<DesignNote>,
     documentation_shapes: Kept<DocumentationShape>,
     probes: Kept<SchematicProbe>,
-    connections: Kept<WireConnection>,
     /// Each of these is one object.
     waivers: Kept<DrcWaivers>,
     automatic_nets: Kept<AutomaticNets>,
@@ -244,11 +243,6 @@ impl KeptDrawing {
             design_notes: keep!(design_notes, |object| object.id),
             documentation_shapes: keep!(documentation_shapes, |object| object.id),
             probes: keep!(probes, |object| object.id),
-            connections: keep!(connections, |end| (
-                end.wire_id,
-                end.point_index,
-                end.component_id
-            )),
             waivers: Kept::keep(
                 vec![drawing.waivers],
                 over.map(|over| &over.waivers),
@@ -301,7 +295,6 @@ impl KeptDrawing {
             design_notes: self.design_notes.to_vec(),
             documentation_shapes: self.documentation_shapes.to_vec(),
             probes: self.probes.to_vec(),
-            connections: self.connections.to_vec(),
             waivers: self.waivers.iter().next().cloned().unwrap_or_default(),
             automatic_nets: self
                 .automatic_nets
@@ -342,8 +335,8 @@ impl KeptDrawing {
         found
     }
 
-    /// [`SchematicSnapshot::holds_design_of`], without a copy.
-    pub fn holds_design_of(&self, document: &SchematicDocument) -> bool {
+    /// [`SchematicSnapshot::is_equal_document`], without a copy.
+    pub fn is_equal_document(&self, document: &SchematicDocument) -> bool {
         self.document_policy == document.document_policy
             && self.grid_size == document.grid_size
             && self.components.holds(&document.components)
@@ -372,7 +365,6 @@ impl Weighed for KeptDrawing {
             + self.design_notes.bytes()
             + self.documentation_shapes.bytes()
             + self.probes.bytes()
-            + self.connections.bytes()
             + self.waivers.bytes()
             + self.automatic_nets.bytes()
             + self.sheet_assignments.bytes()
@@ -390,7 +382,6 @@ impl Weighed for KeptDrawing {
                 .documentation_shapes
                 .bytes_beside(&other.documentation_shapes)
             + self.probes.bytes_beside(&other.probes)
-            + self.connections.bytes_beside(&other.connections)
             + self.waivers.bytes_beside(&other.waivers)
             + self.automatic_nets.bytes_beside(&other.automatic_nets)
             + self

@@ -115,24 +115,31 @@ impl Schematic {
         self.by_others.pages += pages;
     }
 
-    /// Record anew which wire ends on which pin, on the pages that `change`
-    /// is about. `terminals` are the pins of all parts.
-    pub fn reconnect(
-        &mut self,
-        change: &Change,
-        pages: &Pages,
-        terminals: &[(u64, String, Point)],
-    ) {
-        self.on_each_page(change, pages, |page, _| {
-            let parts: FastSet<u64> = (page.document.components.iter())
-                .map(|part| part.id)
-                .collect();
-            let there: Vec<_> = (terminals.iter())
-                .filter(|(part, ..)| parts.contains(part))
-                .cloned()
-                .collect();
-            page.rebuild_connections_from_terminals(&there);
-        });
+    /// Keep where the pins are of the parts whose symbol only a library has, so
+    /// that a step taken back leaves what somebody else drew to one of those.
+    /// `terminals` are the pins of all parts.
+    pub fn know_pins(&mut self, terminals: &[(u64, Point)]) {
+        let mut pins: FastMap<u64, Vec<Point>> = FastMap::default();
+        for &(part, pin) in terminals {
+            pins.entry(part).or_default().push(pin);
+        }
+        for part in &self.document.components {
+            let own = part.terminal_positions().into_iter().map(|(_, pin)| pin);
+            let Some(there) = pins.get_mut(&part.id) else {
+                continue;
+            };
+            if own.eq(there.iter().copied()) {
+                pins.remove(&part.id);
+                continue;
+            }
+            for pin in there {
+                *pin = part.untransform_point(Point::new(
+                    pin.x.saturating_sub(part.pos.x),
+                    pin.y.saturating_sub(part.pos.y),
+                ));
+            }
+        }
+        self.history.committed.know_pins(pins);
     }
 
     /// Take away the dots that mark no meeting of wires any more, on the pages

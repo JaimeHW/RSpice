@@ -887,7 +887,7 @@ fn terminal(document: &SymbolDocument, name: &str) -> Point {
 /// 40 to the left from its pin `pin`. The sheet is held as the project holds
 /// a sheet that is not open.
 fn place_wired_instance(replay: &mut Replay, schematic: &CellViewRef, pin: &str) -> CellViewRef {
-    use rspice_app_state::state::{Cell, LibraryCellInstance, View, Wire, WireConnection};
+    use rspice_app_state::state::{Cell, LibraryCellInstance, View, Wire};
 
     let symbol = symbol_of(schematic);
     let at = terminal(&document(&replay.app, &symbol), pin);
@@ -913,12 +913,6 @@ fn place_wired_instance(replay: &mut Replay, schematic: &CellViewRef, pin: &str)
     drawing
         .wires
         .push(Wire::segment(950, at, at - Point::new(40, 0)));
-    drawing.connections.push(WireConnection {
-        wire_id: 950,
-        point_index: 0,
-        component_id: 900,
-        terminal_name: pin.to_owned(),
-    });
     replay
         .app
         .state
@@ -944,7 +938,7 @@ fn an_instance_keeps_its_wires_as_the_schematic_redraws_its_symbol() {
     let parent = place_wired_instance(&mut replay, &schematic, "IN");
 
     let held = |replay: &Replay| {
-        let sheet = replay
+        replay
             .app
             .state
             .model
@@ -953,14 +947,9 @@ fn an_instance_keeps_its_wires_as_the_schematic_redraws_its_symbol() {
             .schematic_buffers
             .get(&parent.key())
             .expect("the parent sheet is held")
-            .document();
-        (
-            sheet.wires[0].points[0],
-            sheet
-                .connections
-                .first()
-                .map(|connection| connection.terminal_name.clone()),
-        )
+            .document()
+            .wires[0]
+            .points[0]
     };
 
     declare(&mut replay, &[("IN2", PortDirection::In)]);
@@ -972,7 +961,7 @@ fn an_instance_keeps_its_wires_as_the_schematic_redraws_its_symbol() {
     );
     assert_eq!(
         held(&replay),
-        (terminal(&redrawn, "IN"), Some("IN".to_owned())),
+        terminal(&redrawn, "IN"),
         "the wire followed IN to where it is drawn now"
     );
 
@@ -980,17 +969,22 @@ fn an_instance_keeps_its_wires_as_the_schematic_redraws_its_symbol() {
     let renamed = document(&replay.app, &symbol);
     assert_eq!(
         held(&replay),
-        (terminal(&renamed, "A_IN"), Some("A_IN".to_owned())),
+        terminal(&renamed, "A_IN"),
         "the renamed pin keeps its wire"
     );
 
-    let (end, _) = held(&replay);
+    let end = held(&replay);
     delete_port(&mut replay, "A_IN");
-    assert!(document(&replay.app, &symbol).pin("A_IN").is_none());
+    let redrawn = document(&replay.app, &symbol);
+    assert!(redrawn.pin("A_IN").is_none());
     assert_eq!(
         held(&replay),
-        (end, None),
-        "the wire of a pin that went is left where it was, attached to nothing"
+        end,
+        "the wire of a pin that went is left where it was"
+    );
+    assert!(
+        (redrawn.pins.iter()).all(|pin| terminal(&redrawn, &pin.name) != end),
+        "and no other pin stands on it"
     );
 }
 
@@ -1060,15 +1054,6 @@ fn a_wire_a_deleted_port_let_go_is_reported_on_its_sheet() {
             pin.name
         );
     }
-    assert!(
-        sheet
-            .connections
-            .iter()
-            .filter(|connection| connection.wire_id == 950)
-            .all(|connection| redrawn.pin(&connection.terminal_name).is_none()),
-        "no pin the symbol still draws holds the wire: {:?}",
-        sheet.connections
-    );
     let after = findings(&mut replay);
     let reported = after
         .iter()

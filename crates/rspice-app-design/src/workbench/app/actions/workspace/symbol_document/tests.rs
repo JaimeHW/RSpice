@@ -10,7 +10,7 @@ use crate::workbench::design::test_host::DesignTestHost;
 use crate::diagnostics::LogSeverity;
 use crate::state::{
     Cell, CellViewRef, Component, ComponentType, Library, LibraryCellInstance, Point,
-    PortDirection, SchematicState, SymbolPin, View, ViewType, Wire, WireConnection,
+    PortDirection, SchematicState, SymbolPin, View, ViewType, Wire,
 };
 
 const PARENT: &str = "work/top/schematic";
@@ -90,40 +90,18 @@ fn place_instance(schematic: &mut SchematicState, id: u64, x: i32) {
         Point::new(x, 0),
         Point::new(x + 10, 0),
     ));
-    schematic
-        .document_mut_for_test()
-        .connections
-        .push(WireConnection {
-            wire_id: id + 50,
-            point_index: 0,
-            component_id: id,
-            terminal_name: "OUT".to_owned(),
-        });
 }
 
+/// The name each placed instance gives the cell's output pin.
 fn terminal_names(state: &DesignTestHost) -> Vec<String> {
-    let mut names: Vec<String> = state
-        .model
-        .workspace
-        .content
-        .schematic_buffers
-        .get(PARENT)
-        .expect("the parent buffer exists")
-        .document()
-        .connections
-        .iter()
-        .map(|connection| connection.terminal_name.clone())
-        .collect();
-    names.extend(
-        state
-            .model
-            .schematic
-            .document()
-            .connections
-            .iter()
-            .map(|connection| connection.terminal_name.clone()),
-    );
-    names
+    let stored = &state.model.workspace.content.schematic_buffers;
+    let stored = stored.get(PARENT).expect("the parent buffer exists");
+    [stored.document(), state.model.schematic.document()]
+        .into_iter()
+        .flat_map(|document| &document.components)
+        .filter_map(|component| component.library_cell.as_ref())
+        .filter_map(|binding| binding.terminal_order.last().cloned())
+        .collect()
 }
 
 /// The interface's own generated symbol: pin order, electrical types and
@@ -409,7 +387,6 @@ fn auto_layout_refuses_to_detach_a_bus_without_recording_an_edit() {
     place_instance(&mut parent, 900, 0);
     let drawing = parent.document_mut_for_test();
     drawing.wires.clear();
-    drawing.connections.clear();
     drawing
         .buses
         .push(Bus::segment(960, offset, Point::new(offset.x + 80, offset.y), None).expect("bus"));

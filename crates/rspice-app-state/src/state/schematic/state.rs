@@ -28,7 +28,7 @@ use super::snap::SnapEngine;
 use super::tool::Tool;
 use rspice_design::schematic::automatic_nets::AutomaticNets;
 #[cfg(test)]
-use rspice_design::schematic::wire::{Wire, WireConnection};
+use rspice_design::schematic::wire::Wire;
 use rspice_design_model::Point;
 
 mod components;

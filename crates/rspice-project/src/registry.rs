@@ -339,8 +339,8 @@ fn differing_documents(
 }
 
 /// Explicit lifecycle projection of a schematic document. Runtime interaction
-/// state (selection, wire preview, clipboard, pan/zoom, caches, derived
-/// terminal connections, and undo history) is deliberately impossible to
+/// state (selection, wire preview, clipboard, pan/zoom, caches and undo
+/// history) is deliberately impossible to
 /// serialize through this type.
 #[derive(Serialize)]
 pub struct SchematicDocumentContent<'a> {
@@ -373,8 +373,6 @@ impl<'a> From<&'a SchematicDocument> for SchematicDocumentContent<'a> {
             document_policy,
             net_labels,
             junctions,
-            // Worked out again from the wires and the parts' pins.
-            connections: _,
             waivers,
             // Follows from the drawing and is no edit of its own.
             automatic_nets: _,

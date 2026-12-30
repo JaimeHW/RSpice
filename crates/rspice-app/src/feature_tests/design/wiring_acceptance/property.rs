@@ -820,9 +820,6 @@ fn sheet_alone(projected: &SchematicDocument, on_sheet: impl Fn(u64) -> bool) ->
     alone.bus_taps.retain(|object| on_sheet(object.id));
     alone.net_labels.retain(|object| on_sheet(object.id));
     alone
-        .connections
-        .retain(|record| on_sheet(record.wire_id) && on_sheet(record.component_id));
-    alone
 }
 
 /// Each sheet's nets, as its own drawing makes them.

@@ -25,7 +25,7 @@ pub struct DocumentRepair {
 }
 
 impl SchematicIdentity {
-    /// Repair persisted geometry, identities and connections, retaining the
+    /// Repair persisted geometry and identities, retaining the
     /// live-object indices needed by callers to reconcile runtime references.
     pub fn repair_document(&mut self, document: &mut SchematicDocument) -> DocumentRepair {
         let wire_count_before_repair = document.wires.len();
@@ -45,12 +45,6 @@ impl SchematicIdentity {
             .iter()
             .map(|wire| (wire.id, wire.points.len()))
             .collect();
-        document.connections.retain(|connection| {
-            component_ids.contains(&connection.component_id)
-                && wire_point_counts
-                    .get(&connection.wire_id)
-                    .is_some_and(|point_count| connection.point_index < *point_count)
-        });
         DocumentRepair {
             topology_changes,
             component_ids,

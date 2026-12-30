@@ -516,13 +516,6 @@ pub fn transform_selection(
             }
         }
     }
-    rename_traded_connections(
-        document,
-        selection,
-        &before,
-        &moved_pins,
-        &mut terminal_points_for,
-    );
 
     carried.retain(|from, to| from != to);
     let relaid = follow_with_unselected_wires(
@@ -578,60 +571,6 @@ fn pins_trading_places(
     }
     takers.retain(|pin, other| pin != other);
     takers
-}
-
-/// Give the wire connections of each traded pin the name of the pin that has
-/// them now.
-fn rename_traded_connections(
-    document: &mut SchematicDocument,
-    selection: &Selection,
-    before: &DragBaselineRecords,
-    moved_pins: &MovedPins,
-    terminal_points_for: &mut impl FnMut(&Component) -> Vec<Point>,
-) {
-    for component in document
-        .components
-        .iter()
-        .filter(|component| selection.has_component(component.id))
-    {
-        let names = component
-            .terminal_positions()
-            .into_iter()
-            .map(|(name, _)| name)
-            .collect::<Vec<_>>();
-        let points = terminal_points_for(component);
-        if names.len() != points.len() {
-            continue;
-        }
-        // The pin that stands where what pin `pin` was connected to is.
-        let holder = |pin: usize| {
-            let place = moved_pins.of_part(component.id)?.get(pin)?.after?;
-            points.iter().position(|point| *point == place)
-        };
-        let was = before
-            .baseline()
-            .connections
-            .iter()
-            .filter(|connection| connection.component_id == component.id);
-        for (index, connection) in was.enumerate() {
-            let Some(pin) = names
-                .iter()
-                .position(|name| *name == connection.terminal_name)
-            else {
-                continue;
-            };
-            if let Some(now) = holder(pin)
-                && now != pin
-                && let Some(connection) = document
-                    .connections
-                    .iter_mut()
-                    .filter(|connection| connection.component_id == component.id)
-                    .nth(index)
-            {
-                connection.terminal_name = names[now].to_owned();
-            }
-        }
-    }
 }
 
 /// Turn or flip a copy about its own origin as one rigid body, the way
@@ -728,10 +667,9 @@ fn map_shape_points(geometry: &mut DocumentationShapeGeometry, map: impl Fn(Poin
 }
 
 /// Lay every wire left out of the selection with a vertex in `carried` again,
-/// as Move lays it, and let the part connections that index its points
-/// follow. A leg at the end of an unselected wire that a turned wire lies
-/// along comes off ([`retract_legs_along`]). Returns each wire it laid again
-/// with the vertices it had.
+/// as Move lays it. A leg at the end of an unselected wire that a turned wire
+/// lies along comes off ([`retract_legs_along`]). Returns each wire it laid
+/// again with the vertices it had.
 fn follow_with_unselected_wires(
     document: &mut SchematicDocument,
     baseline: DragBaseline<'_>,
@@ -766,6 +704,11 @@ fn follow_with_unselected_wires(
         .filter(|wire| selection.has_wire(wire.id))
         .flat_map(|wire| wire.segments())
         .collect();
+    let pins = document
+        .components
+        .iter()
+        .flat_map(terminal_points_for)
+        .collect::<std::collections::HashSet<_>>();
     let mut relaid = Vec::new();
     for index in 0..document.wires.len() {
         let wire = &document.wires[index];
@@ -775,37 +718,14 @@ fn follow_with_unselected_wires(
         let wire_id = wire.id;
         // A wire nothing moved is laid again only where a turned wire came
         // to lie along its end.
-        let (mut route, mut point_indices) = laid.remove(&wire_id).map_or_else(
-            || (wire.points.clone(), (0..wire.points.len()).collect()),
-            |way| (way.points, way.indices),
-        );
-        let connections = &document.connections;
-        let pinned = |vertex: usize| {
-            connections.iter().any(|connection| {
-                connection.wire_id == wire_id
-                    && point_indices.get(connection.point_index) == Some(&vertex)
-            })
-        };
-        let kept = retract_legs_along(&route, &turned_runs, pinned);
-        if kept != (0..route.len()) {
-            route = route[kept.clone()].to_vec();
-            for moved_to in &mut point_indices {
-                *moved_to = (*moved_to).clamp(kept.start, kept.end - 1) - kept.start;
-            }
-        }
+        let mut route = laid.remove(&wire_id).unwrap_or_else(|| wire.points.clone());
+        let kept = retract_legs_along(&route, &turned_runs, |end| pins.contains(&end));
+        route.truncate(kept.end);
+        route.drain(..kept.start);
         if route == document.wires[index].points {
             continue;
         }
         relaid.push((wire_id, document.wires[index].points.clone()));
-        for connection in document
-            .connections
-            .iter_mut()
-            .filter(|connection| connection.wire_id == wire_id)
-        {
-            if let Some(&moved) = point_indices.get(connection.point_index) {
-                connection.point_index = moved;
-            }
-        }
         document.wires[index].points = route;
     }
     relaid
@@ -822,18 +742,18 @@ fn follow_with_unselected_wires(
 fn retract_legs_along(
     route: &[Point],
     runs: &[WireSegment],
-    pinned: impl Fn(usize) -> bool,
+    pinned: impl Fn(Point) -> bool,
 ) -> std::ops::Range<usize> {
     let along = |from: Point, to: Point| {
         runs.iter()
             .any(|run| run.contains_point(from) && run.contains_point(to))
     };
     let mut end = route.len();
-    while end > 2 && along(route[end - 1], route[end - 2]) && !pinned(end - 1) {
+    while end > 2 && along(route[end - 1], route[end - 2]) && !pinned(route[end - 1]) {
         end -= 1;
     }
     let mut start = 0;
-    while end - start > 2 && along(route[start], route[start + 1]) && !pinned(start) {
+    while end - start > 2 && along(route[start], route[start + 1]) && !pinned(route[start]) {
         start += 1;
     }
     start..end

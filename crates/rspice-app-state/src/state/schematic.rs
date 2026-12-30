@@ -119,8 +119,6 @@ pub use replacement::{
     SchematicReplacementTargetSpec, SchematicReplacementTerminal,
 };
 pub use rotation::Rotation;
-#[cfg(any(test, feature = "test-support"))]
-pub use rspice_design::schematic::wire::WireConnection;
 pub use rspice_design_model::Point;
 pub use selection::{
     DuplicateExternalNets, JunctionSelection, SchematicSelectionFilter, Selection,

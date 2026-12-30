@@ -15,7 +15,7 @@ use rspice_app_design::workbench::app::actions::workspace::symbol_document::{
 };
 use rspice_app_state::state::{
     Cell, CellViewRef, NetLabel, Point, PortDirection, SchematicState, SymbolDocument,
-    SymbolEditorMetadata, SymbolPin, View, ViewType, Wire, WireConnection,
+    SymbolEditorMetadata, SymbolPin, View, ViewType, Wire,
 };
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_design::symbol::edit::SymbolCommitIntent;
@@ -166,12 +166,6 @@ fn place_wired(replay: &mut Replay, cell: &CellViewRef) -> String {
         let end = at + outward(pin.side);
         let wire = 950 + index as u64;
         drawing.wires.push(Wire::segment(wire, at, end));
-        drawing.connections.push(WireConnection {
-            wire_id: wire,
-            point_index: 0,
-            component_id: id,
-            terminal_name: pin.name.clone(),
-        });
         drawing.net_labels.push(NetLabel::new(
             980 + index as u64,
             end,
@@ -492,7 +486,7 @@ fn a_subcircuits_part_follows_the_subcircuits_terminals() {
         .model
         .load_symbol_document(&symbol)
         .expect("the symbol loads");
-    let id = replay
+    replay
         .app
         .state
         .model
@@ -505,12 +499,6 @@ fn a_subcircuits_part_follows_the_subcircuits_terminals() {
             let end = at + outward(pin.side);
             let wire = 7950 + index as u64;
             sheet.wires.push(Wire::segment(wire, at, end));
-            sheet.connections.push(WireConnection {
-                wire_id: wire,
-                point_index: 0,
-                component_id: id,
-                terminal_name: pin.name.clone(),
-            });
             sheet.net_labels.push(NetLabel::new(
                 7980 + index as u64,
                 end,

@@ -21,7 +21,6 @@ use super::super::replacement_edit::{
     ReplacementContext, replacement_authority_with_spec, review_replacement,
 };
 use super::super::rotation::Rotation;
-use super::super::terminal_connection::rebuild_connections_from_terminals;
 use super::super::wire::Wire;
 use crate::connectivity::extract;
 use crate::resolved_symbol::ResolvedCellSymbol;
@@ -140,10 +139,6 @@ fn sheet(
         wire(vec![Point::new(x, -400), Point::new(x, 400)]);
     }
     document.components.push(part);
-    let placed = (pins_of(&document.components[0]).into_iter())
-        .map(|(name, at)| (1, name, at))
-        .collect::<Vec<_>>();
-    rebuild_connections_from_terminals(&mut document, &placed);
     document
 }
 
@@ -355,10 +350,6 @@ fn drawing(parts: Vec<Component>, wires: &[&[(i32, i32)]]) -> SchematicDocument 
         let points = points.iter().map(|(x, y)| Point::new(*x, *y)).collect();
         document.wires.push(Wire::new(10 + index as u64, points));
     }
-    let placed = (document.components.iter())
-        .flat_map(|part| (pins_of(part).into_iter()).map(|(name, at)| (part.id, name, at)))
-        .collect::<Vec<_>>();
-    rebuild_connections_from_terminals(&mut document, &placed);
     document
 }
 
@@ -505,7 +496,6 @@ fn a_part_that_fits_as_it_is_is_not_turned() {
 
         let mut loose = sheet(&diode, orientation, 6, false, false);
         loose.wires.clear();
-        loose.connections.clear();
         let target = primitive(ComponentType::Resistor);
         let (now, _) = replaced(&loose, &[1], &target).expect("nothing holds it");
         assert_eq!(
@@ -599,12 +589,6 @@ fn what_is_joined_along_a_wire_goes_with_it() {
     let nmos = crossed_nmos();
     let (now, was) = replace(&document, &[1], &nmos).expect("each wire goes around");
     assert_eq!(now, was);
-
-    // The wire tool records no connection to the pin a wire is drawn to.
-    let records = std::mem::take(&mut document.connections);
-    let (now, was) = replace(&document, &[1], &nmos).expect("a drawn wire follows its pin");
-    assert_eq!(now, was);
-    document.connections = records;
 
     document.junctions[0].pos = Point::new(20, -40);
     assert!(matches!(

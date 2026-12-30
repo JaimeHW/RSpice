@@ -7,7 +7,6 @@ use super::super::{
     component::{Component, LibraryCellInstance},
     deletion::{DeletionSelection, ObjectDeletion},
     find_replace::Replacement,
-    interface_repair::ReboundInstance,
     replacement::{
         SchematicReplacementAuthority, SchematicReplacementError, SchematicReplacementImpact,
         SchematicReplacementTargetSpec,
@@ -329,17 +328,5 @@ impl Schematic {
             part.clone_from(instance);
         }
         self.invalidate_topology();
-    }
-
-    /// Drop the record of each wire end on a pin the rebound instance no
-    /// longer has.
-    pub fn drop_connections_to_lost_pins(&mut self, rebound: &ReboundInstance) {
-        let kept = |name: &str| {
-            let mut pins = rebound.pins.iter();
-            pins.any(|(pin, _)| pin.eq_ignore_ascii_case(name))
-        };
-        self.document.connections.retain(|connection| {
-            connection.component_id != rebound.instance.id || kept(&connection.terminal_name)
-        });
     }
 }

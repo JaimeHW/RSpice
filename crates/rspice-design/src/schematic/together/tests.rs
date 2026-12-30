@@ -372,7 +372,6 @@ impl Person {
 
     fn settle(&mut self) {
         self.drawing.set_live_sheet_assignments(self.pages.clone());
-        self.drawing.rebuild_connections();
     }
 
     fn draw(&mut self, chance: &mut Chance) {
@@ -473,7 +472,6 @@ impl Person {
         if chance.one_in(2) {
             self.drawing.update_wire_junctions();
         }
-        self.drawing.rebuild_connections();
         self.drawing.end_operation();
         // New objects are on the page that the person looks at.
         let looks_at = page(chance.below(2));
@@ -622,7 +620,6 @@ impl Room {
         let done = host
             .drawing
             .decide_on(&change, &mut host.pages, |drawing, pages| {
-                drawing.rebuild_connections();
                 drawing.settle_dots(&change, pages, true);
             });
         let Ok(done) = done else {
@@ -798,7 +795,6 @@ fn start() -> Drawing {
             pages.entry(id).or_insert_with(|| page(at as usize / 5));
         }
     }
-    drawing.rebuild_connections();
     Drawing {
         document: drawing.into_document(),
         pages,

@@ -2166,7 +2166,7 @@ fn schematic_map_matches(state: &Model, expected: &BTreeMap<String, KeptDrawing>
     let active_key = state.workspace.content.active_schematic_reference().key();
     expected.iter().all(|(key, snapshot)| {
         if key.eq_ignore_ascii_case(&active_key) {
-            snapshot.holds_design_of(state.schematic.document())
+            snapshot.is_equal_document(state.schematic.document())
         } else {
             state
                 .workspace
@@ -2174,7 +2174,7 @@ fn schematic_map_matches(state: &Model, expected: &BTreeMap<String, KeptDrawing>
                 .schematic_buffers
                 .iter()
                 .find(|(candidate, _)| candidate.eq_ignore_ascii_case(key))
-                .is_some_and(|(_, schematic)| snapshot.holds_design_of(schematic.document()))
+                .is_some_and(|(_, schematic)| snapshot.is_equal_document(schematic.document()))
         }
     })
 }

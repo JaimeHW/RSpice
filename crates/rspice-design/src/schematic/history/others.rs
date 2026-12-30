@@ -15,10 +15,9 @@ use std::sync::Arc;
 
 use super::SchematicSnapshot;
 use crate::fast_hash::FastSet;
-use crate::schematic::change::object::{Lists, Reach};
+use crate::schematic::change::object::{LibraryPins, Lists, Reach};
 use crate::schematic::change::{Change, DrawnObject, ObjectChange, Placed};
 use crate::schematic::kept::KeptDrawing;
-use crate::schematic::wire::Wire;
 
 /// The changes of others, in their order. The steps of the history lie
 /// between them: a step remembers how many there were when its drawing was
@@ -32,6 +31,7 @@ pub(super) struct Others {
     dropped: u64,
     /// No step was taken since the last one, so what comes joins it.
     open: bool,
+    library_pins: LibraryPins,
 }
 
 /// A step's drawing with what others did in it.
@@ -45,6 +45,11 @@ pub(super) struct UpToDate {
 impl Others {
     pub fn clear(&mut self) {
         *self = Self::default();
+    }
+
+    /// Take the pins of the parts whose symbol only a library has.
+    pub fn know_pins(&mut self, pins: LibraryPins) {
+        self.library_pins = pins;
     }
 
     /// The place of a step that is taken now.
@@ -123,7 +128,8 @@ impl Others {
                 (!stood).then_some(object.id)
             }));
         }
-        let kept = keep_together(&mut drawing, current, &held, &both, placed);
+        let pins = &self.library_pins;
+        let kept = keep_together(&mut drawing, current, pins, &held, &both, placed);
         // A tap whose bus somebody took away has nothing to tap.
         if !drawing.bus_taps.is_empty() {
             let buses: FastSet<u64> = drawing.buses.iter().map(|bus| bus.id).collect();
@@ -140,6 +146,7 @@ impl Others {
 fn keep_together(
     drawing: &mut SchematicSnapshot,
     current: &SchematicSnapshot,
+    pins: &LibraryPins,
     held: &FastSet<u64>,
     both: &FastSet<u64>,
     mut placed: FastSet<u64>,
@@ -176,16 +183,15 @@ fn keep_together(
         let of_both = stays.contains(&id) && held.contains(&id);
         // The dots on a wire of the step stay with it.
         let marked = stays.contains(&id);
-        let reach = Reach::of(&object);
+        let reach = Reach::of(&object, pins);
         let mut next: Vec<u64> = (leaving.iter())
             .filter(|(leaves, object)| {
                 let dot = matches!(object, DrawnObject::Junction(_));
                 of_both || held.contains(leaves) || (marked && dot)
             })
             .filter(|(leaves, now)| {
-                let then = then.get(leaves);
-                reach.comes_off(&Reach::of(now), then.map(Reach::of).as_ref())
-                    || comes_off_the_record(current, &object, now, then)
+                let then = (then.get(leaves)).map(|then| Reach::of(then, pins));
+                reach.comes_off(&Reach::of(now, pins), then.as_ref())
             })
             .map(|(id, _)| *id)
             .collect();
@@ -217,29 +223,4 @@ fn keep_together(
     let kept = Change::of_objects(changes);
     kept.settle_into(drawing);
     kept
-}
-
-/// Whether the drawing's records have one of the two, a wire, end on the
-/// other, a part, and it no longer does once the step leaves `leaves` as
-/// `then`. The records know the pins of a symbol that only its library has.
-fn comes_off_the_record(
-    drawing: &SchematicSnapshot,
-    stays: &DrawnObject,
-    leaves: &DrawnObject,
-    then: Option<&DrawnObject>,
-) -> bool {
-    let (wire, part) = match (stays, leaves) {
-        (DrawnObject::Wire(wire), DrawnObject::Component(part))
-        | (DrawnObject::Component(part), DrawnObject::Wire(wire)) => (wire, part),
-        _ => return false,
-    };
-    (drawing.connections.iter())
-        .filter(|record| record.wire_id == wire.id && record.component_id == part.id)
-        .any(|record| {
-            let end = |wire: &Wire| match record.point_index {
-                0 => wire.start(),
-                _ => wire.end(),
-            };
-            !matches!(then, Some(DrawnObject::Wire(then)) if end(then) == end(wire))
-        })
 }

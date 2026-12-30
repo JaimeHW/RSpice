@@ -265,6 +265,10 @@ macro_rules! objects {
 }
 kinds!(objects);
 
+/// The pins of the parts whose symbol only a library has, in the symbol's own
+/// frame.
+pub(in crate::schematic) type LibraryPins = FastMap<u64, Vec<Point>>;
+
 /// Where an object can be connected: at its points, and along its line.
 pub(in crate::schematic) struct Reach<'a> {
     points: Vec<Point>,
@@ -272,7 +276,7 @@ pub(in crate::schematic) struct Reach<'a> {
 }
 
 impl<'a> Reach<'a> {
-    pub fn of(object: &'a DrawnObject) -> Self {
+    pub fn of(object: &'a DrawnObject, library: &LibraryPins) -> Self {
         let line = |points: &'a [Point]| Self {
             points: points.to_vec(),
             along: Some(points),
@@ -282,11 +286,20 @@ impl<'a> Reach<'a> {
             along: None,
         };
         match object {
-            DrawnObject::Component(part) => points(
-                (part.terminal_positions().into_iter())
+            DrawnObject::Component(part) => points(match library.get(&part.id) {
+                Some(pins) => (pins.iter())
+                    .map(|pin| {
+                        let pin = part.transform_point(*pin);
+                        Point::new(
+                            part.pos.x.saturating_add(pin.x),
+                            part.pos.y.saturating_add(pin.y),
+                        )
+                    })
+                    .collect(),
+                None => (part.terminal_positions().into_iter())
                     .map(|(_, pin)| pin)
                     .collect(),
-            ),
+            }),
             DrawnObject::Wire(wire) => line(&wire.points),
             DrawnObject::Bus(bus) => line(&bus.points),
             DrawnObject::BusTap(tap) => points(vec![tap.bus_point, tap.connection_point]),

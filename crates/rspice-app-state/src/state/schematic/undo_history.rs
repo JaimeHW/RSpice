@@ -103,7 +103,7 @@ mod tests {
     }
 
     #[test]
-    fn complete_component_properties_and_connections_participate_in_undo_equality() {
+    fn complete_component_properties_participate_in_undo_equality() {
         let mut state = SchematicState::default();
         let id = state.add_component(ComponentType::Resistor, Point::new(10, 20));
         state.clear_undo_history();

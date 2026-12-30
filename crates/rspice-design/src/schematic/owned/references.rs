@@ -49,8 +49,7 @@ impl Schematic {
     /// moves is for the caller to carry; see
     /// [`crate::schematic::redrawn_pins::redrawn_parts`].
     pub fn put_components(&mut self, components: Vec<Component>) {
-        let before = std::mem::replace(&mut self.document.components, components);
-        crate::schematic::redrawn_pins::rename_connections(&mut self.document, &before);
+        self.document.components = components;
         self.invalidate_topology();
     }
     pub fn prepare_component_transaction(

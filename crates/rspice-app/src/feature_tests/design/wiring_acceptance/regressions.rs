@@ -4,6 +4,7 @@
 use super::Bench;
 use super::property::{Drawing, Pick, Step::*, Turn, p, replay, replay_on};
 use rspice_app_design::schematic::view::selection_transform::SelectionTransform;
+use rspice_app_design::workbench::app::dialogs::replace_instance::replace_instance_refusal;
 use rspice_app_state::state::{ComponentType, MoveSelectionMode, Point, Rotation};
 use rspice_schematic_editor::view::pointer_target::PointerTarget;
 
@@ -518,6 +519,42 @@ fn a_wire_that_bypasses_a_part_stays_when_the_part_moves() {
         super::nets(&[&["R1.+", "R1.-"], &["R2.+", "R2.-"]]),
         "paste: {}",
         pasted.describe()
+    );
+}
+
+/// R1 is wired to R2 by one straight wire. Dragging R1 about lays the wire
+/// with other corners each time, and which of them stood on a pin was kept
+/// in a list that was not renumbered with them: Move then refused R1, and
+/// Replace its neighbour, until the drawing was opened again. A pin's wires
+/// are the ones that end where it stands.
+#[test]
+fn a_part_dragged_about_can_still_be_moved_and_its_neighbour_replaced() {
+    let mut bench = Bench::new(&[
+        ("R1", ComponentType::Resistor, p(100, 100), Rotation::R0),
+        ("R2", ComponentType::Resistor, p(240, 100), Rotation::R0),
+    ]);
+    bench.draw_wire(&[p(120, 100), p(220, 100)]);
+    bench.open_cell("parts");
+    bench.open_cell("top");
+    let joined = super::nets(&[&["R1.-", "R2.+"]]);
+    let [r1, r2] = [0, 1].map(|at| bench.state().model.schematic.document().components[at].id);
+
+    bench.drag_part(r1, &[p(-20, -20)]);
+    bench.drag_part(r1, &[p(20, -20)]);
+    assert_eq!(bench.nets(), joined, "{}", bench.describe());
+
+    bench.select(|selection| selection.select_only_component(r1));
+    bench.move_selection(p(0, 60), MoveSelectionMode::Connected);
+    let part = &bench.state().model.schematic.document().components[0];
+    assert_eq!(part.pos, p(100, 120), "Move takes R1");
+    assert_eq!(bench.nets(), joined, "{}", bench.describe());
+
+    bench.select(|selection| selection.select_only_component(r2));
+    let state = bench.state();
+    assert_eq!(
+        replace_instance_refusal(&state.design.property_registry, &state.model),
+        None,
+        "R2 can be replaced"
     );
 }
 

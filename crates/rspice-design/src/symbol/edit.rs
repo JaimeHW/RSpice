@@ -797,23 +797,13 @@ pub fn rebind_instance_interfaces(
         }
         rebound.push((component.id, ports));
     }
-    let before = schematic.connections.len();
-    schematic.connections.retain(|connection| {
-        rebound.iter().all(|(id, ports)| {
-            *id != connection.component_id
-                || ports
-                    .iter()
-                    .any(|port| port.name.eq_ignore_ascii_case(&connection.terminal_name))
-        })
-    });
-    !rebound.is_empty() || schematic.connections.len() != before
+    !rebound.is_empty()
 }
 
 /// Rewrite the terminal names of every instance of `reference` in one sheet.
 ///
-/// `renames` is keyed by lowercased old name; instance bindings and wire
-/// connections both match terminals case-insensitively, so both are rewritten
-/// from the same table and cannot drift apart.
+/// `renames` is keyed by lowercased old name, and a binding matches its
+/// terminals case-insensitively. Returns how many names were rewritten.
 pub fn rename_instance_terminals(
     schematic: &mut SchematicDocument,
     reference: &CellViewRef,
@@ -845,16 +835,8 @@ pub fn rename_instance_terminals(
         for terminal in &mut binding.terminal_order {
             if let Some(new_name) = renames.get(&terminal.to_ascii_lowercase()) {
                 *terminal = new_name.clone();
+                renamed += 1;
             }
-        }
-    }
-    for connection in &mut schematic.connections {
-        if !instances.contains(&connection.component_id) {
-            continue;
-        }
-        if let Some(new_name) = renames.get(&connection.terminal_name.to_ascii_lowercase()) {
-            connection.terminal_name = new_name.clone();
-            renamed += 1;
         }
     }
     renamed

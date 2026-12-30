@@ -58,7 +58,6 @@ use crate::schematic::net_label::{
     NetLabelDrawing, NetLabelKind, NetLabelSide, SupplyGlyph,
 };
 use crate::schematic::rotation::Rotation;
-use crate::schematic::terminal_connection::rebuild_connections_from_terminals;
 use crate::schematic::value_label::{own_value, value_and_parameters, value_pieces};
 use crate::schematic::wire::{Wire, WireBridge};
 use crate::symbol::{PinNamePlacement, SymbolCurve, SymbolDocument, SymbolPin, SymbolShape};
@@ -3254,7 +3253,6 @@ impl<'a> Builder<'a> {
     }
 
     fn finish(mut self) -> ForeignImport {
-        rebuild_connections_from_terminals(&mut self.document, &self.terminals);
         bind_instances_to_sources(&mut self.document, self.library, &self.cells);
         for part in &mut self.document.components {
             crate::properties::field_edit::show_numbers(part);

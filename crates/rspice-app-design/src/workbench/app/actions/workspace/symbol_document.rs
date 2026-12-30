@@ -1002,10 +1002,9 @@ fn publish_active_symbol_edit(
 /// Carry a pin rename to every placement of the cellview, and keep it
 /// among the renames Revert to saved takes back.
 ///
-/// An instance wires to a pin by name, in `WireConnection::terminal_name`
-/// and in the binding's `terminal_order`. Leaving either behind after a
-/// rename does not merely mislabel the connection — it detaches it, and
-/// the netlist emits the instance with a terminal nothing drives.
+/// An instance names its pins in the binding's `terminal_order`. Leaving a
+/// name behind after a rename does not merely mislabel the pin — it detaches
+/// it, and the netlist emits the instance with a terminal nothing drives.
 /// Returns how many terminal names were rewritten.
 fn apply_symbol_pin_renames(
     model: &mut Model,

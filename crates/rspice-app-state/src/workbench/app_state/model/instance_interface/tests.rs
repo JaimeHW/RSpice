@@ -6,7 +6,7 @@
 use super::*;
 use crate::state::{
     Cell, Component, ComponentType, Library, LibraryCellInstance, LibraryManager, NetLabel, Point,
-    SchematicState, SheetDefinition, View, ViewType, Wire, WireConnection,
+    SchematicState, SheetDefinition, View, ViewType, Wire,
 };
 use rspice_design::schematic::document::SchematicDocument;
 use rspice_design::schematic::owned::Schematic;
@@ -82,7 +82,7 @@ fn terminal_point(model: &Model, terminal: &str) -> Point {
 
 /// Draw one wire from a terminal straight out of the body, so the segment
 /// cannot pass through a sibling pin and make it look connected too, as the
-/// wire tool draws it: with no record of the pin it ends on. Its id.
+/// wire tool draws it. Its id.
 fn draw_wire(model: &mut Model, terminal: &str) -> u64 {
     let point = terminal_point(model, terminal);
     let centre = model.schematic.document().components[0].pos;
@@ -100,19 +100,6 @@ fn draw_wire(model: &mut Model, terminal: &str) -> u64 {
     model.schematic.recalculate_runtime_state();
     model.schematic.clear_undo_history();
     wire_id
-}
-
-/// [`draw_wire`], with the record that the wire's first end is the pin's.
-fn wire_terminal(model: &mut Model, terminal: &str) {
-    let wire_id = draw_wire(model, terminal);
-    let component_id = model.schematic.document().components[0].id;
-    model
-        .schematic
-        .document_mut_for_test()
-        .connections
-        .push(WireConnection::new(wire_id, 0, component_id, terminal));
-    model.schematic.recalculate_runtime_state();
-    model.schematic.clear_undo_history();
 }
 
 fn master_document(model: &mut Model) -> &mut SchematicDocument {
@@ -154,7 +141,7 @@ fn placed_interface(model: &Model) -> Vec<String> {
 #[test]
 fn a_renamed_master_port_is_repaired_in_one_undo_step() {
     let mut model = placed_instance(&["IN", "OUT"]);
-    wire_terminal(&mut model, "OUT");
+    draw_wire(&mut model, "OUT");
     rename_master_port(&mut model, "IN", "INP");
 
     assert!(model.schematic.selected_instance_interface_is_stale(
@@ -175,14 +162,8 @@ fn a_renamed_master_port_is_repaired_in_one_undo_step() {
         &model.workspace.content.schematic_buffers
     ));
     assert_eq!(
-        model
-            .schematic
-            .document()
-            .connections
-            .iter()
-            .map(|connection| connection.terminal_name.clone())
-            .collect::<Vec<_>>(),
-        ["OUT"],
+        model.schematic.document().wires[0].points[0],
+        terminal_point(&model, "OUT"),
         "the wiring of a surviving pin is carried across"
     );
     assert_eq!(
@@ -200,7 +181,7 @@ fn a_renamed_master_port_is_repaired_in_one_undo_step() {
 #[test]
 fn an_unmapped_but_connected_terminal_is_reported_by_name_and_left_disconnected() {
     let mut model = placed_instance(&["IN", "OUT"]);
-    wire_terminal(&mut model, "IN");
+    draw_wire(&mut model, "IN");
     let drawn = model.schematic.document().wires[0].points.clone();
     rename_master_port(&mut model, "IN", "INP");
 
@@ -217,11 +198,6 @@ fn an_unmapped_but_connected_terminal_is_reported_by_name_and_left_disconnected(
     let points = &model.schematic.document().wires[0].points;
     assert_eq!(points[1], drawn[1], "the far end stays: {points:?}");
     assert_ne!(points[0], drawn[0], "the wire stops short of the new pin");
-    assert!(
-        model.schematic.document().connections.is_empty(),
-        "the dropped pin's connection is not guessed onto another terminal: {:?}",
-        model.schematic.document().connections
-    );
 }
 
 #[test]
@@ -331,7 +307,7 @@ fn an_instance_of_a_verilog_a_master_is_repaired_to_the_views_interface() {
 #[test]
 fn update_all_repairs_every_stale_instance_in_one_undo_step() {
     let mut model = placed_instance(&["IN", "OUT"]);
-    wire_terminal(&mut model, "OUT");
+    draw_wire(&mut model, "OUT");
     let binding = model.schematic.document().components[0]
         .library_cell
         .clone()
@@ -393,14 +369,8 @@ fn update_all_repairs_every_stale_instance_in_one_undo_step() {
             .is_empty()
     );
     assert_eq!(
-        model
-            .schematic
-            .document()
-            .connections
-            .iter()
-            .map(|connection| connection.terminal_name.clone())
-            .collect::<Vec<_>>(),
-        ["OUT"],
+        model.schematic.document().wires[0].points[0],
+        terminal_point(&model, "OUT"),
         "the wiring of a surviving pin is carried across"
     );
     assert_eq!(
@@ -464,7 +434,6 @@ fn update_all_carries_a_wire_drawn_with_the_wire_tool() {
         "the wire stays square: {:?}",
         wire.points
     );
-    assert!(model.schematic.document().connections.is_empty());
     assert!(model.schematic.undo());
     assert_eq!(
         model.schematic.document().wires[0].points,

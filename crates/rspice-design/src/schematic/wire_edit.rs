@@ -179,27 +179,10 @@ pub fn optimize_all_wires(document: &mut SchematicDocument) -> bool {
         }
         let wire_id = wire.id;
         let mut points = wire.points.clone();
-        let mut renumbered = (0..points.len()).collect::<Vec<_>>();
-        if !retract_fold_backs(
-            document,
-            wire_id,
-            &mut points,
-            &mut renumbered,
-            FoldStretch::Carried,
-        ) {
-            continue;
+        if retract_fold_backs(document, wire_id, &mut points, FoldStretch::Carried) {
+            document.wires[index].points = points;
+            changed = true;
         }
-        document.wires[index].points = points;
-        for connection in document
-            .connections
-            .iter_mut()
-            .filter(|connection| connection.wire_id == wire_id)
-        {
-            if let Some(&moved_to) = renumbered.get(connection.point_index) {
-                connection.point_index = moved_to;
-            }
-        }
-        changed = true;
     }
     changed
 }
@@ -227,30 +210,20 @@ pub(super) enum FoldStretch {
 /// the vertex back to the nearer of its neighbours, which stays on the wire.
 /// The ends stay where they are, except an end that runs out and straight
 /// back onto the vertex before the turn: that point stays a vertex, so the
-/// wire ends at the turn instead and nothing is parted. `point_indices` says
-/// where each earlier vertex went and is renumbered to match. Returns
-/// whether a vertex went.
+/// wire ends at the turn instead and nothing is parted. Returns whether a
+/// vertex went.
 pub(super) fn retract_fold_backs(
     document: &SchematicDocument,
     wire_id: u64,
     route: &mut Vec<Point>,
-    point_indices: &mut [usize],
     may_go: FoldStretch,
 ) -> bool {
     let mut retracted = route.clone();
-    let mut renumbered = point_indices.to_vec();
     loop {
         let last = retracted.len().saturating_sub(1);
         if last >= 2 && retracted[0] == retracted[2] {
-            // The start goes; what went to it goes to its copy.
-            for moved_to in &mut renumbered {
-                *moved_to = if *moved_to == 0 { 1 } else { *moved_to - 1 };
-            }
             retracted.remove(0);
         } else if last >= 2 && retracted[last] == retracted[last - 2] {
-            for moved_to in renumbered.iter_mut().filter(|moved_to| **moved_to == last) {
-                *moved_to = last - 2;
-            }
             retracted.pop();
         } else {
             break;
@@ -275,14 +248,14 @@ pub(super) fn retract_fold_backs(
             index += 1;
             continue;
         }
-        remove_route_vertex(&mut retracted, &mut renumbered, index);
+        retracted.remove(index);
         if before == after {
             // Out and back to the same point: one of the two copies goes,
             // never an end of the wire.
             if index + 1 < retracted.len() {
-                remove_route_vertex(&mut retracted, &mut renumbered, index);
+                retracted.remove(index);
             } else if index > 1 {
-                remove_route_vertex(&mut retracted, &mut renumbered, index - 1);
+                retracted.remove(index - 1);
             }
         }
         index = index.saturating_sub(1).max(1);
@@ -294,7 +267,6 @@ pub(super) fn retract_fold_backs(
         && retracted.windows(2).all(|pair| pair[0] != pair[1]);
     if retracted_any {
         *route = retracted;
-        point_indices.copy_from_slice(&renumbered);
     }
     retracted_any
 }
@@ -374,44 +346,20 @@ pub fn split_fold_backs(
             after
         };
         let mut route = points.clone();
-        let mut renumbered = (0..route.len()).collect::<Vec<_>>();
-        remove_route_vertex(&mut route, &mut renumbered, turn);
+        route.remove(turn);
         if before == after && turn + 1 < route.len() {
-            remove_route_vertex(&mut route, &mut renumbered, turn);
+            route.remove(turn);
         }
         if route.len() < 2 || route.windows(2).any(|pair| pair[0] == pair[1]) {
             index += 1;
             continue;
         }
-        let wire_id = document.wires[index].id;
         document.wires[index].points = route;
-        for connection in document
-            .connections
-            .iter_mut()
-            .filter(|connection| connection.wire_id == wire_id)
-        {
-            if let Some(&moved_to) = renumbered.get(connection.point_index) {
-                connection.point_index = moved_to;
-            }
-        }
         let stub = identity.allocate(document);
         document.wires.push(Wire::new(stub, vec![kept, vertex]));
         changed = true;
     }
     changed
-}
-
-/// Take vertex `index` out of `route` and renumber where the old vertices
-/// went: those past it move one place back, and one that went to it goes to
-/// the vertex that takes its place.
-fn remove_route_vertex(route: &mut Vec<Point>, point_indices: &mut [usize], index: usize) {
-    route.remove(index);
-    for moved_to in point_indices
-        .iter_mut()
-        .filter(|moved_to| **moved_to > index)
-    {
-        *moved_to -= 1;
-    }
 }
 
 /// Remove degenerate segments from all wires
@@ -775,10 +723,6 @@ struct CollinearMerge<'a> {
     /// Ids the merges took out of the drawing, and ids they added to it.
     gone: HashSet<u64>,
     born: HashSet<u64>,
-    /// The connections on each wire, by position in the connection list.
-    connections: HashMap<u64, Vec<usize>>,
-    /// Each moved connection's wire and vertex now, `None` once dropped.
-    reconnected: HashMap<usize, Option<(u64, usize)>>,
     /// Positions in the drawing whose wire took part in a merge.
     merged: HashSet<usize>,
 }
@@ -815,13 +759,6 @@ impl<'a> CollinearMerge<'a> {
             .chain(document.net_labels.iter().map(|label| label.pos))
             .chain(document.bus_taps.iter().map(|tap| tap.connection_point))
             .collect();
-        let mut connections: HashMap<u64, Vec<usize>> = HashMap::new();
-        for (position, connection) in document.connections.iter().enumerate() {
-            connections
-                .entry(connection.wire_id)
-                .or_default()
-                .push(position);
-        }
         Self {
             document,
             seeds,
@@ -832,8 +769,6 @@ impl<'a> CollinearMerge<'a> {
             through: None,
             gone: HashSet::new(),
             born: HashSet::new(),
-            connections,
-            reconnected: HashMap::new(),
             merged: HashSet::new(),
         }
     }
@@ -913,8 +848,7 @@ impl<'a> CollinearMerge<'a> {
 
     /// Replace the pair at `left` and `right` on `line` with the pieces of
     /// their combined extent, broken only where something else meets a
-    /// former end. Connections on either move to the piece that keeps their
-    /// vertex.
+    /// former end.
     fn merge_pair(
         &mut self,
         identity: &mut SchematicIdentity,
@@ -923,15 +857,8 @@ impl<'a> CollinearMerge<'a> {
         right: usize,
     ) {
         let wires = &self.lines[line].1;
-        let old = [
-            (wires[left].id, wires[left].ends),
-            (wires[right].id, wires[right].ends),
-        ];
-        let (first, second) = (old[0].0, old[1].0);
-        let mut ends = old
-            .iter()
-            .flat_map(|(_, ends)| ends.iter().copied())
-            .collect::<Vec<_>>();
+        let (first, second) = (wires[left].id, wires[right].id);
+        let mut ends = [wires[left].ends, wires[right].ends].concat();
         ends.sort_by_key(|point| (point.x, point.y));
         ends.dedup();
         let (start, end) = (ends[0], ends[ends.len() - 1]);
@@ -961,32 +888,6 @@ impl<'a> CollinearMerge<'a> {
         for &id in &ids {
             if id != first && id != second && !self.gone.remove(&id) {
                 self.born.insert(id);
-            }
-        }
-        // Both wires' connections are taken before any is moved: a piece can
-        // keep the id of either wire, and a moved connection is not moved
-        // twice.
-        let moving =
-            old.map(|(wire, ends)| (ends, self.connections.remove(&wire).unwrap_or_default()));
-        for (ends, positions) in moving {
-            for position in positions {
-                let point_index = match self.reconnected.get(&position) {
-                    Some(Some((_, point_index))) => *point_index,
-                    Some(None) => continue,
-                    None => self.document.connections[position].point_index,
-                };
-                let moved = ends.get(point_index).and_then(|point| {
-                    pieces.iter().find_map(|(piece, piece_ends)| {
-                        piece_ends
-                            .iter()
-                            .position(|vertex| vertex == point)
-                            .map(|index| (*piece, index))
-                    })
-                });
-                if let Some((piece, _)) = moved {
-                    self.connections.entry(piece).or_default().push(position);
-                }
-                self.reconnected.insert(position, moved);
             }
         }
         if let Some(seeds) = self.seeds.as_mut() {
@@ -1042,10 +943,7 @@ impl<'a> CollinearMerge<'a> {
         for laid in pieces.values_mut() {
             laid.sort_by(|left, right| left.0.cmp(&right.0));
         }
-        Some(CollinearRewrite {
-            pieces,
-            reconnected: self.reconnected,
-        })
+        Some(CollinearRewrite { pieces })
     }
 }
 
@@ -1053,8 +951,6 @@ impl<'a> CollinearMerge<'a> {
 struct CollinearRewrite {
     /// The wires that stand in place of each merged wire, in drawing order.
     pieces: HashMap<usize, Vec<(Vec<usize>, Wire)>>,
-    /// Each moved connection's wire and vertex, `None` when it is dropped.
-    reconnected: HashMap<usize, Option<(u64, usize)>>,
 }
 
 impl CollinearRewrite {
@@ -1069,20 +965,6 @@ impl CollinearRewrite {
                 None => document.wires.push(wire),
             }
         }
-        let mut position = 0;
-        document.connections.retain_mut(|connection| {
-            let kept = match self.reconnected.get(&position) {
-                None => true,
-                Some(None) => false,
-                Some(Some((wire, point_index))) => {
-                    connection.wire_id = *wire;
-                    connection.point_index = *point_index;
-                    true
-                }
-            };
-            position += 1;
-            kept
-        });
     }
 }
 
@@ -1271,12 +1153,10 @@ mod tests {
         let p = Point::new;
         let mut document = SchematicDocument {
             wires: vec![Wire::new(1, vec![p(160, 120), p(200, 120), p(160, 120)])],
-            connections: vec![super::super::wire::WireConnection::new(1, 2, 7, "-")],
             ..SchematicDocument::default()
         };
         assert!(optimize_all_wires(&mut document));
         assert_eq!(document.wires[0].points, vec![p(200, 120), p(160, 120)]);
-        assert_eq!(document.connections[0].point_index, 1);
     }
 
     /// A turn that a T needs comes out of the wire, and the stretch it

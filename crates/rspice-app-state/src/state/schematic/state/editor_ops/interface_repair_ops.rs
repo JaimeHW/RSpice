@@ -154,7 +154,6 @@ impl SchematicState {
                     Err(change) => {
                         schematic.design.put_instance(&rebound.placed);
                         schematic.design.put_wiring_back(&before);
-                        // Reads each wire's connections from `before` again.
                         let unmoved = MovedPins::default();
                         schematic
                             .design
@@ -163,7 +162,6 @@ impl SchematicState {
                     }
                 };
                 schematic.tidy_moved_parts(&before, &settled.moved, now, scope);
-                schematic.design.drop_connections_to_lost_pins(&rebound);
                 Ok(RepairedInterface::of(
                     &rebound,
                     !settled.gave_way.is_empty(),

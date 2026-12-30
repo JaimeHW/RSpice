@@ -501,31 +501,6 @@ pub fn new_schematic_document(
     schematic
 }
 
-/// Rebuild the active schematic's rubber-band connections against the
-/// symbol geometry that is rendered and netlisted.
-pub(crate) fn rebuild_active_connections_from_symbols(model: &mut Model) {
-    let terminals = {
-        let symbols = model.schematic_symbol_context();
-        model
-            .schematic
-            .document()
-            .components
-            .iter()
-            .flat_map(|component| {
-                symbols
-                    .named_terminal_points(component)
-                    .into_iter()
-                    .map(move |(name, point)| (component.id, name, point))
-            })
-            .collect::<Vec<_>>()
-    };
-    let sheets =
-        model.sheet_membership(&model.workspace.content.active_schematic_reference().key());
-    model
-        .schematic
-        .rebuild_connections_from_terminals(&terminals, &sheets);
-}
-
 /// Take up the active view's schematic from the workspace's working copy,
 /// as a history step or a reload left it.
 pub fn restore_active_schematic_from_workspace(
@@ -542,10 +517,6 @@ pub fn restore_active_schematic_from_workspace(
     let schematic_reference = model.workspace.content.active_schematic_reference();
     model.schematic = schematic_for_workspace(&mut design, model, &schematic_reference);
     bump_active_schematic_epoch(design.symbol, model, wb);
-    // Project persistence stores topology, not the derived rubber-band
-    // connection cache. Rebuild against the same authored/generated
-    // symbol geometry that is rendered and netlisted.
-    rebuild_active_connections_from_symbols(model);
     model.refresh_active_design_check_projection(runs.slot_facts());
     model
         .library_manager

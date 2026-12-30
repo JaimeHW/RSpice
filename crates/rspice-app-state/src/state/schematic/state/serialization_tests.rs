@@ -26,7 +26,6 @@ fn schematic_wire_layout_and_loaded_runtime_defaults_are_stable() {
         "document_policy",
         "net_labels",
         "junctions",
-        "connections",
     ];
     let value: serde_json::Value = serde_json::from_str(&json).unwrap();
     assert_eq!(value.as_object().unwrap().len(), fields.len());
@@ -61,7 +60,6 @@ fn schematic_readers_preserve_legacy_fields_and_reject_missing_or_duplicate_data
         ("wires", "[]"),
         ("grid_size", "7"),
         ("junctions", "[]"),
-        ("connections", "[]"),
     ];
     let json = |fields: &[(&str, &str)]| {
         format!(

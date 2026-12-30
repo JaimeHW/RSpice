@@ -18,7 +18,7 @@ use super::{
     document::SchematicDocument,
     documentation_shape::{DocumentationShape, DocumentationShapeGeometry, geometry_from_points},
     net_label::{Junction, NetLabel},
-    wire::{Wire, WireConnection},
+    wire::Wire,
 };
 use super::{
     clipboard_edit::{CopySelection, capture_complete_selection},
@@ -66,18 +66,12 @@ struct ArrayAdditions {
     net_labels: Vec<NetLabel>,
     design_notes: Vec<DesignNote>,
     documentation_shapes: Vec<DocumentationShape>,
-    connections: Vec<WireConnection>,
     object_ids: ArrayObjectIds,
 }
 
 struct BuiltArray {
     preview: SchematicArrayPreview,
     next_id: u64,
-}
-
-struct CapturedArraySelection {
-    objects: ClipboardData,
-    connections: Vec<WireConnection>,
 }
 
 struct FreshIdAllocator {
@@ -396,36 +390,31 @@ impl<J: Iterator<Item = Point> + Clone> ArraySource<'_, J> {
                 .map(|(_, point)| point)
                 .collect()
         });
-        if !capture.objects.has_content() {
+        if !capture.has_content() {
             return Err(SchematicArrayError::EmptySelection);
         }
-        let references = PreparedCopyReferences::new(&capture.objects.components)
+        let references = PreparedCopyReferences::new(&capture.components)
             .map_err(|reason| SchematicArrayError::InvalidComponentReference { reason })?;
-        let electrical = capture_is_electrical(&capture.objects);
+        let electrical = capture_is_electrical(&capture);
         if plan.kind == SchematicArrayKind::RadialDocumentation && electrical {
             return Err(SchematicArrayError::RadialDocumentationOnly {
-                object_id: first_electrical_object_id(&capture.objects),
+                object_id: first_electrical_object_id(&capture),
             });
         }
         if plan.kind == SchematicArrayKind::RadialDocumentation
-            && (capture.objects.design_notes.is_empty()
-                && capture.objects.documentation_shapes.is_empty())
+            && (capture.design_notes.is_empty() && capture.documentation_shapes.is_empty())
         {
             return Err(SchematicArrayError::UnsupportedSelection);
         }
-        validate_captured_array_selection(&capture)?;
+        validate_capture(&capture)?;
         let members = plan.count.member_count();
         validate_generation_budget(&capture, members)?;
         self.validate_array_naming(&plan.naming, members)?;
-        validate_naming_coverage(
-            &capture.objects,
-            &plan.naming,
-            self.selection.objects.bus_taps,
-        )?;
+        validate_naming_coverage(&capture, &plan.naming, self.selection.objects.bus_taps)?;
 
         let mut ids = FreshIdAllocator::from_state(self);
         let mut additions = ArrayAdditions {
-            object_ids: captured_object_ids(&capture.objects),
+            object_ids: captured_object_ids(&capture),
             ..Default::default()
         };
         let on_sheet = self.selection.on_sheet;
@@ -461,14 +450,11 @@ impl<J: Iterator<Item = Point> + Clone> ArraySource<'_, J> {
 
         for member_index in 1..members {
             let transform = member_transform(plan, member_index)?;
-            let mut component_map = HashMap::new();
-            let mut wire_map = HashMap::new();
             let mut bus_map = HashMap::new();
             let mut replica = ArrayAdditions::default();
 
-            for source in &capture.objects.components {
+            for source in &capture.components {
                 let mut item = source.clone();
-                let old_id = item.id;
                 item.id = ids.allocate()?;
                 item.pos = transform_point(item.pos, transform)?;
                 if !item.name.is_empty() {
@@ -479,15 +465,13 @@ impl<J: Iterator<Item = Point> + Clone> ArraySource<'_, J> {
                             source: item.name.clone(),
                         })?;
                 }
-                component_map.insert(old_id, item.id);
                 replica.object_ids.components.insert(item.id);
                 replica.components.push(item);
             }
             references.apply(&mut replica.components);
 
-            for source in &capture.objects.wires {
+            for source in &capture.wires {
                 let mut item = source.clone();
-                let old_id = item.id;
                 item.id = ids.allocate()?;
                 item.points = item
                     .points
@@ -495,12 +479,11 @@ impl<J: Iterator<Item = Point> + Clone> ArraySource<'_, J> {
                     .copied()
                     .map(|point| transform_point(point, transform))
                     .collect::<Result<_, _>>()?;
-                wire_map.insert(old_id, item.id);
                 replica.object_ids.wires.insert(item.id);
                 replica.wires.push(item);
             }
 
-            for source in &capture.objects.buses {
+            for source in &capture.buses {
                 let mut item = source.clone();
                 let old_id = item.id;
                 item.id = ids.allocate()?;
@@ -518,7 +501,7 @@ impl<J: Iterator<Item = Point> + Clone> ArraySource<'_, J> {
                 replica.buses.push(item);
             }
 
-            for source in &capture.objects.bus_taps {
+            for source in &capture.bus_taps {
                 let mut item = source.clone();
                 let old_id = item.id;
                 item.id = ids.allocate()?;
@@ -545,7 +528,7 @@ impl<J: Iterator<Item = Point> + Clone> ArraySource<'_, J> {
                 replica.bus_taps.push(item);
             }
 
-            for source in &capture.objects.net_labels {
+            for source in &capture.net_labels {
                 let mut item = source.clone();
                 item.id = ids.allocate()?;
                 item.pos = transform_point(item.pos, transform)?;
@@ -562,14 +545,14 @@ impl<J: Iterator<Item = Point> + Clone> ArraySource<'_, J> {
                 replica.net_labels.push(item);
             }
 
-            for source in &capture.objects.junctions {
+            for source in &capture.junctions {
                 let pos = transform_point(*source, transform)?;
                 let item = Junction::new(ids.allocate()?, pos);
                 replica.object_ids.include_junction(pos);
                 replica.junctions.push(item);
             }
 
-            for source in &capture.objects.design_notes {
+            for source in &capture.design_notes {
                 let id = ids.allocate()?;
                 let pos = transform_point(source.pos, transform)?;
                 let mut item =
@@ -603,7 +586,7 @@ impl<J: Iterator<Item = Point> + Clone> ArraySource<'_, J> {
                 replica.design_notes.push(item);
             }
 
-            for source in &capture.objects.documentation_shapes {
+            for source in &capture.documentation_shapes {
                 let id = ids.allocate()?;
                 let geometry =
                     transform_documentation_geometry(&source.geometry, transform, source.id)?;
@@ -628,27 +611,6 @@ impl<J: Iterator<Item = Point> + Clone> ArraySource<'_, J> {
                 replica.object_ids.documentation_shapes.insert(id);
                 replica.documentation_shapes.push(item);
             }
-
-            replica.connections =
-                remapped_captured_connections(&capture.connections, &component_map, &wire_map)?;
-            let durable_connection_points = replica
-                .connections
-                .iter()
-                .map(|connection| (connection.wire_id, connection.point_index))
-                .collect::<HashSet<_>>();
-            replica.connections.extend(
-                resolved_replica_connections(
-                    &replica.components,
-                    &replica.wires,
-                    terminal_points_for,
-                )?
-                .into_iter()
-                .filter(|connection| {
-                    !durable_connection_points
-                        .contains(&(connection.wire_id, connection.point_index))
-                }),
-            );
-            canonicalize_connections(&mut replica.connections);
 
             let replica_geometry =
                 geometry_for_additions(&replica, terminal_points_for, component_bounds_for);
@@ -721,7 +683,6 @@ impl ArrayAdditions {
         self.design_notes.append(&mut other.design_notes);
         self.documentation_shapes
             .append(&mut other.documentation_shapes);
-        self.connections.append(&mut other.connections);
         self.object_ids
             .components
             .extend(other.object_ids.components);
@@ -752,7 +713,6 @@ impl ArrayAdditions {
             net_labels: self.net_labels.len(),
             design_notes: self.design_notes.len(),
             documentation_shapes: self.documentation_shapes.len(),
-            connections: self.connections.len(),
             electrical,
         }
     }
@@ -768,7 +728,6 @@ impl ArrayAdditions {
             net_labels: self.net_labels,
             design_notes: self.design_notes,
             documentation_shapes: self.documentation_shapes,
-            connections: self.connections,
             object_ids: self.object_ids,
         }
     }
@@ -1110,37 +1069,19 @@ fn validate_array_source_selection_direct(
         .filter(|component| state.selection.objects.components.contains(&component.id))
         .flat_map(|component| {
             component
-                .terminal_positions()
+                .terminal_positions_resolved(None)
                 .into_iter()
                 .map(|(_, point)| point)
         })
         .collect();
-    let selected_owned_wire_points: HashSet<(u64, usize)> = state
-        .document
-        .connections
-        .iter()
-        .filter(|connection| {
-            state
-                .selection
-                .objects
-                .components
-                .contains(&connection.component_id)
-        })
-        .map(|connection| (connection.wire_id, connection.point_index))
-        .collect();
-
-    let mut captured_wire_ids = HashSet::new();
     for wire in &state.document.wires {
         let explicitly_selected = state.selection.objects.wires.contains(&wire.id);
         let implicitly_selected = if wire.points.len() < 2 || !(state.selection.on_sheet)(wire.id) {
             false
         } else {
             let last = wire.points.len() - 1;
-            let geometrically_owned = selected_terminals.contains(&wire.points[0])
-                && selected_terminals.contains(&wire.points[last]);
-            let durably_owned = selected_owned_wire_points.contains(&(wire.id, 0))
-                && selected_owned_wire_points.contains(&(wire.id, last));
-            geometrically_owned || durably_owned
+            selected_terminals.contains(&wire.points[0])
+                && selected_terminals.contains(&wire.points[last])
         };
         if !explicitly_selected && !implicitly_selected {
             continue;
@@ -1148,7 +1089,6 @@ fn validate_array_source_selection_direct(
         if wire.points.len() < 2 || wire.points.windows(2).any(|pair| pair[0] == pair[1]) {
             return Err(SchematicArrayError::InvalidGeometry { object_id: wire.id });
         }
-        captured_wire_ids.insert(wire.id);
     }
 
     let selected_tap_owner_ids: HashSet<u64> = state
@@ -1202,31 +1142,6 @@ fn validate_array_source_selection_direct(
         }
     }
 
-    let mut owned_points = HashSet::new();
-    for connection in &state.document.connections {
-        if !captured_wire_ids.contains(&connection.wire_id)
-            || !state
-                .selection
-                .objects
-                .components
-                .contains(&connection.component_id)
-        {
-            continue;
-        }
-        let Some(wire) = state
-            .document
-            .wires
-            .iter()
-            .find(|wire| wire.id == connection.wire_id)
-        else {
-            return Err(SchematicArrayError::InvalidConnection(connection.wire_id));
-        };
-        if connection.point_index >= wire.points.len()
-            || !owned_points.insert((connection.wire_id, connection.point_index))
-        {
-            return Err(SchematicArrayError::InvalidConnection(connection.wire_id));
-        }
-    }
     Ok(())
 }
 
@@ -1273,34 +1188,6 @@ fn validate_capture(capture: &ClipboardData) -> Result<(), SchematicArrayError> 
     Ok(())
 }
 
-fn validate_captured_array_selection(
-    capture: &CapturedArraySelection,
-) -> Result<(), SchematicArrayError> {
-    validate_capture(&capture.objects)?;
-    let mut owned_points = HashSet::new();
-    for connection in &capture.connections {
-        let Some(wire) = capture
-            .objects
-            .wires
-            .iter()
-            .find(|wire| wire.id == connection.wire_id)
-        else {
-            return Err(SchematicArrayError::InvalidConnection(connection.wire_id));
-        };
-        if connection.point_index >= wire.points.len()
-            || !capture
-                .objects
-                .components
-                .iter()
-                .any(|component| component.id == connection.component_id)
-            || !owned_points.insert((connection.wire_id, connection.point_index))
-        {
-            return Err(SchematicArrayError::InvalidConnection(connection.wire_id));
-        }
-    }
-    Ok(())
-}
-
 fn validate_naming_coverage(
     capture: &ClipboardData,
     naming: &SchematicArrayNaming,
@@ -1340,7 +1227,7 @@ fn validate_naming_coverage(
 fn capture_array_selection(
     state: &ArraySource<'_, impl Iterator<Item = Point> + Clone>,
     terminal_points_for: impl FnMut(&Component) -> Vec<Point>,
-) -> CapturedArraySelection {
+) -> ClipboardData {
     let mut objects = capture_complete_selection(
         state.document,
         CopySelection {
@@ -1357,38 +1244,9 @@ fn capture_array_selection(
         terminal_points_for,
         state.selection.on_sheet,
     );
-    // A conductor joins the selected parts only on the sheet they are drawn
-    // on. Another sheet's wire between the same two points, or its junction
-    // on a copied wire's line, is not part of the circuit being repeated.
+    // Another sheet's dot on a copied wire's line is not part of the circuit
+    // being repeated.
     let on_sheet = state.selection.on_sheet;
-    let selected_components = &state.selection.objects.components;
-    let captured_wire_ids: HashSet<u64> = objects.wires.iter().map(|wire| wire.id).collect();
-    for wire in &state.document.wires {
-        if captured_wire_ids.contains(&wire.id) || wire.points.len() < 2 || !on_sheet(wire.id) {
-            continue;
-        }
-        let last = wire.points.len() - 1;
-        let owns_start = state.document.connections.iter().any(|connection| {
-            connection.wire_id == wire.id
-                && connection.point_index == 0
-                && selected_components.contains(&connection.component_id)
-        });
-        let owns_end = state.document.connections.iter().any(|connection| {
-            connection.wire_id == wire.id
-                && connection.point_index == last
-                && selected_components.contains(&connection.component_id)
-        });
-        if owns_start && owns_end {
-            objects.wires.push(wire.clone());
-        }
-    }
-
-    let captured_wire_ids: HashSet<u64> = objects.wires.iter().map(|wire| wire.id).collect();
-    let captured_component_ids: HashSet<u64> = objects
-        .components
-        .iter()
-        .map(|component| component.id)
-        .collect();
     let selected_junctions: Vec<Point> = state.selection.junctions.clone().collect();
     objects.junctions = state
         .document
@@ -1407,34 +1265,16 @@ fn capture_array_selection(
     objects.junctions.sort_by_key(|point| (point.x, point.y));
     objects.junctions.dedup();
 
-    let mut connections: Vec<_> = state
-        .document
-        .connections
-        .iter()
-        .filter(|connection| {
-            captured_wire_ids.contains(&connection.wire_id)
-                && captured_component_ids.contains(&connection.component_id)
-        })
-        .cloned()
-        .collect();
-    canonicalize_connections(&mut connections);
-    CapturedArraySelection {
-        objects,
-        connections,
-    }
+    objects
 }
 
 fn validate_generation_budget(
-    capture: &CapturedArraySelection,
+    capture: &ClipboardData,
     members: usize,
 ) -> Result<(), SchematicArrayError> {
     let replicas = members.saturating_sub(1);
-    let source_objects = capture
-        .objects
+    let generated_objects = capture
         .count()
-        .checked_add(capture.connections.len())
-        .ok_or(SchematicArrayError::CountOverflow)?;
-    let generated_objects = source_objects
         .checked_mul(replicas)
         .ok_or(SchematicArrayError::CountOverflow)?;
     if generated_objects > MAX_ARRAY_GENERATED_OBJECTS {
@@ -1445,22 +1285,19 @@ fn validate_generation_budget(
     }
 
     let conductor_segments = capture
-        .objects
         .wires
         .iter()
         .map(|wire| wire.points.len().saturating_sub(1))
         .chain(
             capture
-                .objects
                 .buses
                 .iter()
                 .map(|bus| bus.points.len().saturating_sub(1)),
         )
-        .chain(capture.objects.bus_taps.iter().map(|_| 1usize))
+        .chain(capture.bus_taps.iter().map(|_| 1usize))
         .try_fold(0usize, usize::checked_add)
         .ok_or(SchematicArrayError::CountOverflow)?;
     let documentation_segments = capture
-        .objects
         .documentation_shapes
         .iter()
         .map(|shape| match &shape.geometry {
@@ -1511,46 +1348,6 @@ fn captured_object_ids(capture: &ClipboardData) -> ArrayObjectIds {
         selection.documentation_shapes.insert(shape.id);
     }
     selection
-}
-
-fn remapped_captured_connections(
-    source: &[WireConnection],
-    component_map: &HashMap<u64, u64>,
-    wire_map: &HashMap<u64, u64>,
-) -> Result<Vec<WireConnection>, SchematicArrayError> {
-    source
-        .iter()
-        .map(|connection| {
-            Ok(WireConnection::new(
-                *wire_map
-                    .get(&connection.wire_id)
-                    .ok_or(SchematicArrayError::InvalidConnection(connection.wire_id))?,
-                connection.point_index,
-                *component_map
-                    .get(&connection.component_id)
-                    .ok_or(SchematicArrayError::InvalidConnection(connection.wire_id))?,
-                connection.terminal_name.clone(),
-            ))
-        })
-        .collect()
-}
-
-fn canonicalize_connections(connections: &mut Vec<WireConnection>) {
-    connections.sort_by(|left, right| {
-        (
-            left.wire_id,
-            left.point_index,
-            left.component_id,
-            &left.terminal_name,
-        )
-            .cmp(&(
-                right.wire_id,
-                right.point_index,
-                right.component_id,
-                &right.terminal_name,
-            ))
-    });
-    connections.dedup();
 }
 
 fn capture_is_electrical(capture: &ClipboardData) -> bool {
@@ -1663,59 +1460,6 @@ fn first_stale_selection_id(state: &ArraySource<'_, impl Iterator<Item = Point> 
                 .map(|_| 0)
         })
         .unwrap_or(0)
-}
-
-fn resolved_replica_connections(
-    components: &[Component],
-    wires: &[Wire],
-    terminal_points_for: &mut impl FnMut(&Component) -> Vec<(String, Point)>,
-) -> Result<Vec<WireConnection>, SchematicArrayError> {
-    let mut terminals: HashMap<Point, Vec<(u64, String)>> = HashMap::new();
-    for component in components {
-        for (name, point) in terminal_points_for(component) {
-            terminals
-                .entry(point)
-                .or_default()
-                .push((component.id, name));
-        }
-    }
-    let mut connections = Vec::new();
-    for wire in wires {
-        for point_index in [0, wire.points.len().saturating_sub(1)] {
-            let Some(point) = wire.points.get(point_index).copied() else {
-                continue;
-            };
-            let Some(matches) = terminals.get(&point) else {
-                continue;
-            };
-            if matches.len() != 1 {
-                return Err(SchematicArrayError::AmbiguousTerminalContact(point));
-            }
-            let (component_id, terminal_name) = &matches[0];
-            connections.push(WireConnection::new(
-                wire.id,
-                point_index,
-                *component_id,
-                terminal_name.clone(),
-            ));
-        }
-    }
-    connections.sort_by(|left, right| {
-        (
-            left.wire_id,
-            left.point_index,
-            left.component_id,
-            &left.terminal_name,
-        )
-            .cmp(&(
-                right.wire_id,
-                right.point_index,
-                right.component_id,
-                &right.terminal_name,
-            ))
-    });
-    connections.dedup();
-    Ok(connections)
 }
 
 /// The geometry already drawn on the selection's sheet, which the replicas
@@ -2043,30 +1787,6 @@ fn validate_candidate(
             });
         }
     }
-    for connection in &additions.connections {
-        let Some(wire) = additions
-            .wires
-            .iter()
-            .find(|wire| wire.id == connection.wire_id)
-            .or_else(|| {
-                document
-                    .wires
-                    .iter()
-                    .find(|wire| wire.id == connection.wire_id)
-            })
-        else {
-            return Err(SchematicArrayError::InvalidConnection(connection.wire_id));
-        };
-        if connection.point_index >= wire.points.len()
-            || !additions
-                .components
-                .iter()
-                .chain(document.components.iter())
-                .any(|component| component.id == connection.component_id)
-        {
-            return Err(SchematicArrayError::InvalidConnection(connection.wire_id));
-        }
-    }
     Ok(())
 }
 
@@ -2372,7 +2092,6 @@ impl<'a> ArrayEdit<'a> {
         document
             .documentation_shapes
             .extend(preview.documentation_shapes);
-        document.connections.extend(preview.connections);
         identity.commit_array(document, next_id);
         preview.object_ids
     }

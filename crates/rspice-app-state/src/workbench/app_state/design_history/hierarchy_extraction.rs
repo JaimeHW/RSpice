@@ -175,14 +175,14 @@ impl HierarchyExtractionRecord {
 /// whenever a drawing is opened.
 fn schematic_matches(state: &Model, reference: &CellViewRef, expected: &KeptDrawing) -> bool {
     if state.workspace.content.active_schematic_reference() == *reference {
-        expected.holds_design_of(state.schematic.document())
+        expected.is_equal_document(state.schematic.document())
     } else {
         state
             .workspace
             .content
             .schematic_buffers
             .get(&reference.key())
-            .is_some_and(|schematic| expected.holds_design_of(schematic.document()))
+            .is_some_and(|schematic| expected.is_equal_document(schematic.document()))
     }
 }
 

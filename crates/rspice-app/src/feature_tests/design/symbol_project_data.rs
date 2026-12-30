@@ -191,7 +191,7 @@ impl Fixture {
     /// Place an instance of the symbol on the sheet `user/top/schematic`,
     /// unturned at the origin, with a wire held at its pin `pin`.
     fn place_instance_wired_at(&mut self, pin: &str) -> CellViewRef {
-        use rspice_app_state::state::{Component, LibraryCellInstance, Wire, WireConnection};
+        use rspice_app_state::state::{Component, LibraryCellInstance, Wire};
 
         let document = self.document();
         let parent = CellViewRef::new("user", "top", "schematic");
@@ -212,15 +212,6 @@ impl Fixture {
             terminal,
             terminal + Point::new(40, 0),
         ));
-        sheet
-            .document_mut_for_test()
-            .connections
-            .push(WireConnection {
-                wire_id: 950,
-                point_index: 0,
-                component_id: 900,
-                terminal_name: pin.to_owned(),
-            });
         self.app
             .state
             .model
@@ -248,7 +239,12 @@ impl Fixture {
             .expect("the instance is bound")
             .terminal_order
             .clone();
-        (order, sheet.connections[0].terminal_name.clone())
+        let document = self.document();
+        let end = sheet.wires[0].points[0];
+        let held = (document.pins.iter())
+            .find(|pin| pin.position.map(|at| at - document.origin) == Some(end))
+            .expect("the wire ends on a pin");
+        (order, held.name.clone())
     }
 
     fn revert(&mut self) {
@@ -509,7 +505,7 @@ fn a_pin_mismatch_is_counted_by_kind() {
 /// every wire a placed instance holds following the pin back.
 #[test]
 fn reverting_the_symbol_restores_it_and_its_placed_instances() {
-    use rspice_app_state::state::{Component, LibraryCellInstance, Wire, WireConnection};
+    use rspice_app_state::state::{Component, LibraryCellInstance, Wire};
 
     let mut fixture = Fixture::new("revert", Some(&["IN", "OUT"]), &["IN", "OUT"]);
     let saved = fixture.document();
@@ -534,15 +530,6 @@ fn reverting_the_symbol_restores_it_and_its_placed_instances() {
         terminal,
         terminal + Point::new(40, 0),
     ));
-    sheet
-        .document_mut_for_test()
-        .connections
-        .push(WireConnection {
-            wire_id: 950,
-            point_index: 0,
-            component_id: 900,
-            terminal_name: "OUT".to_owned(),
-        });
     fixture
         .app
         .state

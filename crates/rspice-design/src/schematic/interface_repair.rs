@@ -65,9 +65,7 @@ pub fn rebind(
     let disconnected = stood
         .iter()
         .zip(&went)
-        .filter(|((name, at), pin)| {
-            pin.after.is_none() && is_wired(document, &others, component_id, name, *at)
-        })
+        .filter(|((_, at), pin)| pin.after.is_none() && is_wired(document, &others, *at))
         .map(|((name, _), _)| name.clone())
         .collect();
     let mut moved = MovedPins::default();
@@ -81,15 +79,8 @@ pub fn rebind(
     })
 }
 
-/// Whether anything is connected to the pin `name` of `part`, which stands
-/// at `at`.
-fn is_wired(
-    document: &SchematicDocument,
-    others: &[OtherPart<'_>],
-    part: u64,
-    name: &str,
-    at: Point,
-) -> bool {
+/// Whether anything is connected to the pin that stands at `at`.
+fn is_wired(document: &SchematicDocument, others: &[OtherPart<'_>], at: Point) -> bool {
     document.wires.iter().any(|wire| wire.contains_point(at))
         || document.net_labels.iter().any(|label| label.pos == at)
         || document
@@ -97,9 +88,6 @@ fn is_wired(
             .iter()
             .any(|tap| tap.connection_point == at)
         || others.iter().any(|other| other.pins.contains(&at))
-        || document.connections.iter().any(|connection| {
-            connection.component_id == part && connection.terminal_name.eq_ignore_ascii_case(name)
-        })
 }
 
 /// What the status line needs to say of one instance brought up to date.

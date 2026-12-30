@@ -19,7 +19,6 @@ use super::{
     net_label::{NetLabel, NetLabelKind},
     port::{PortContract, PortDirection, PortDiscipline, PortSignalType, PortSpec},
     rotation::Rotation,
-    terminal_connection,
     value_label::component_value_label,
     wire_edit,
 };
@@ -891,8 +890,6 @@ impl HierarchySource<'_> {
         let sides =
             placed_label_sides(LabelGround::of(&child.document, &|_| false), &named, symbol);
         stand_labels(&mut child.document, sides);
-        let terminals = child_terminals(&child);
-        terminal_connection::rebuild_connections_from_terminals(&mut child.document, &terminals);
 
         let child_only_nets = plan
             .nets
@@ -905,10 +902,6 @@ impl HierarchySource<'_> {
             .document
             .components
             .retain(|component| !selected.contains(&component.id));
-        parent
-            .document
-            .connections
-            .retain(|connection| !selected.contains(&connection.component_id));
         // A ground wire no part left on the sheet reaches went into the cell,
         // with what stands on it.
         let ground_wires = plan
@@ -1103,10 +1096,6 @@ impl HierarchySource<'_> {
                 .map(|(_, _, point)| *point)
                 .collect(),
             cut_in_source,
-        );
-        terminal_connection::rebuild_connections_from_terminals(
-            &mut parent.document,
-            &parent_terminals,
         );
 
         Ok(HierarchyExtractionCandidate {

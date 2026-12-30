@@ -11,7 +11,7 @@ use super::documentation_shape::DocumentationShape;
 use super::net_label::{Junction, NetLabel};
 use super::port::PortSpec;
 use super::probe::SchematicProbe;
-use super::wire::{Wire, WireConnection};
+use super::wire::Wire;
 use crate::drc::DrcWaivers;
 use rspice_design_model::Point;
 
@@ -60,9 +60,6 @@ pub struct SchematicDocument {
     /// Only wires sharing an endpoint OR joined by an explicit junction are connected
     pub junctions: Vec<Junction>,
 
-    /// Wire-to-terminal connections (for rubber-banding)
-    pub connections: Vec<WireConnection>,
-
     /// The design-rule findings this cellview's team has accepted as they
     /// stand, stored with the cellview so they travel with its library.
     ///
@@ -94,7 +91,6 @@ impl Default for SchematicDocument {
             document_policy,
             net_labels: Vec::new(),
             junctions: Vec::new(),
-            connections: Vec::new(),
             waivers: DrcWaivers::default(),
             automatic_nets: AutomaticNets::default(),
         }
@@ -198,7 +194,6 @@ impl SchematicDocument {
             || !self.probes.is_empty()
             || !self.net_labels.is_empty()
             || !self.junctions.is_empty()
-            || !self.connections.is_empty()
     }
 
     /// `true` when the schematic declares at least one interface port —

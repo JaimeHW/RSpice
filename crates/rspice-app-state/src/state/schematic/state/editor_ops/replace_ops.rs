@@ -271,12 +271,9 @@ mod tests {
         let (mut state, part, _) = sheet_with_carried_artwork();
         state.session.editor.selection.select_only_component(part);
         let document = state.design.document_mut_for_test();
-        for (wire, (pin, from, to)) in (900..).zip([("+", 100, 40), ("-", 160, 260)]) {
+        for (wire, (from, to)) in (900..).zip([(100, 40), (160, 260)]) {
             let (from, to) = (Point::new(100, from), Point::new(100, to));
             document.wires.push(Wire::segment(wire, from, to));
-            document
-                .connections
-                .push(WireConnection::new(wire, 0, part, pin));
         }
         state.recalculate_runtime_state();
 
@@ -514,11 +511,10 @@ mod tests {
         let id = state.add_component(ComponentType::Resistor, Point::new(100, 100));
         state.session.editor.selection.select_only_component(id);
         let pins = state.design.document().components[0].terminal_positions();
-        for ((name, at), end) in pins.into_iter().zip([20, 180]) {
+        for ((_, at), end) in pins.into_iter().zip([20, 180]) {
             let wire = state.next_id();
             let document = state.design.document_mut_for_test();
             (document.wires).push(Wire::segment(wire, at, Point::new(end, 100)));
-            (document.connections).push(WireConnection::new(wire, 0, id, name));
         }
         state.recalculate_runtime_state();
         state.clear_undo_history();
@@ -610,7 +606,7 @@ mod tests {
             preview.wire_edits[0].replacement_points,
             [Point::new(70, 100), Point::new(20, 100)]
         );
-        assert_eq!(preview.connections[0].terminal_name, "P");
+        assert_eq!(preview.impact.preserved_connections, 2);
         state
             .replace_selected_instance(&authority, &target, &SheetMembership::default(), &|_| None)
             .unwrap();
@@ -618,11 +614,10 @@ mod tests {
             state.design.document().wires[0].points[0],
             Point::new(70, 100)
         );
-        assert_eq!(state.design.document().connections[0].terminal_name, "P");
     }
 
     #[test]
-    fn diagonal_pin_displacement_inserts_an_orthogonal_bend_and_remaps_connections() {
+    fn diagonal_pin_displacement_inserts_an_orthogonal_bend() {
         let mut state = wired_resistor();
         let authority = state.replacement_authority(&one_sheet(&state)).unwrap();
         let mut binding = LibraryCellInstance::new("analog", "R_OFFSET", "symbol");
@@ -645,8 +640,7 @@ mod tests {
             .unwrap();
         assert!(state.design.document().wires[0].is_orthogonal());
         assert_eq!(
-            state.design.document().wires[0].points
-                [state.design.document().connections[0].point_index],
+            state.design.document().wires[0].points[0],
             Point::new(70, 90)
         );
         assert!(state.undo());
@@ -654,7 +648,6 @@ mod tests {
             state.design.document().wires[0].points,
             [Point::new(80, 100), Point::new(20, 100)]
         );
-        assert_eq!(state.design.document().connections[0].point_index, 0);
     }
 
     #[test]
@@ -683,11 +676,6 @@ mod tests {
             .document_mut_for_test()
             .wires
             .push(Wire::segment(wire_id, terminal, Point::new(0, 100)));
-        state
-            .design
-            .document_mut_for_test()
-            .connections
-            .push(WireConnection::new(wire_id, 0, id, "+"));
         state.bump_topology_version();
         let authority = state.replacement_authority(&one_sheet(&state)).unwrap();
         let mut binding = LibraryCellInstance::new("work", "one_pin", "schematic");

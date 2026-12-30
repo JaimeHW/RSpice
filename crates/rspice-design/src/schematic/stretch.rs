@@ -343,8 +343,6 @@ fn documentation_shape_stretch_candidate(
 /// their indices stable lets the usual contact checks compare each segment
 /// before and after the drag, including when returning to the straight run.
 fn pin_span(
-    document: &SchematicDocument,
-    target: ConductorTarget,
     points: &[Point],
     selected: usize,
     delta: Point,
@@ -379,17 +377,6 @@ fn pin_span(
     }
     let mut first_pin = false;
     let mut last_pin = false;
-    if let ConductorTarget::Wire(id) = target {
-        for connection in document.connections.iter().filter(|c| c.wire_id == id) {
-            if connection.point_index == 0 {
-                first_pin = true;
-            } else if connection.point_index == last {
-                last_pin = true;
-            } else {
-                return None;
-            }
-        }
-    }
     for &pin in terminals.values().flatten() {
         first_pin |= pin == a;
         last_pin |= pin == b;
@@ -407,14 +394,7 @@ fn conductor_stretch_candidate(
     component_bounds_by_component: &std::collections::HashMap<u64, (i32, i32, i32, i32)>,
 ) -> Result<SchematicDocument, StretchSelectionError> {
     let points = conductor_points(document, target).ok_or(StretchSelectionError::StaleTarget)?;
-    let flat = pin_span(
-        document,
-        target,
-        points,
-        segment_index,
-        delta,
-        terminal_points_by_component,
-    );
+    let flat = pin_span(points, segment_index, delta, terminal_points_by_component);
     let expand = flat.is_some() && points.len() == 2;
     let collapse = flat.is_some() && points.len() == 6;
     let (source_points, segment_index) = match &flat {
@@ -443,7 +423,6 @@ fn conductor_stretch_candidate(
     reject_source_anchors(
         document,
         target,
-        segment_index,
         source_segment,
         terminal_points_by_component,
         &carried,
@@ -532,13 +511,6 @@ fn conductor_stretch_candidate(
             .drain(1..5);
     }
     match target {
-        ConductorTarget::Wire(id) if expand || collapse => {
-            for connection in &mut candidate.connections {
-                if connection.wire_id == id && connection.point_index == points.len() - 1 {
-                    connection.point_index = if expand { 5 } else { 1 };
-                }
-            }
-        }
         ConductorTarget::Wire(_) => {}
         ConductorTarget::Bus(_) => {
             let bus = candidate
@@ -650,8 +622,7 @@ struct CarriedSegment {
 
 /// Move each carried end with its corner. Under Preserve orthogonal an end
 /// whose segment would slant keeps its old corner as a vertex and turns
-/// there to follow; the pin connections of a wire that gains a vertex at
-/// its start move up by one. A dot on a carried corner moves with it.
+/// there to follow. A dot on a carried corner moves with it.
 fn carry_neighbour_ends(
     candidate: &mut SchematicDocument,
     carried: &[CarriedEnd],
@@ -694,13 +665,6 @@ fn carry_neighbour_ends(
             if squares && !after.is_orthogonal() {
                 if first {
                     wire.points.insert(0, moved);
-                    for connection in candidate
-                        .connections
-                        .iter_mut()
-                        .filter(|connection| connection.wire_id == object_id)
-                    {
-                        connection.point_index += 1;
-                    }
                 } else {
                     wire.points.push(moved);
                 }
@@ -842,7 +806,6 @@ fn commit_stretch_candidate(
             // neighbours that follow its corners and their dots moved.
             document.wires = candidate.wires;
             document.junctions = candidate.junctions;
-            document.connections = candidate.connections;
             document.bus_taps = candidate.bus_taps;
             document.net_labels = candidate.net_labels;
             document.probes = candidate.probes;
@@ -1024,37 +987,10 @@ fn validate_orthogonal_policy(
 fn reject_source_anchors(
     state: &SchematicDocument,
     target: ConductorTarget,
-    segment_index: usize,
     selected: WireSegment,
     terminal_points_by_component: &std::collections::HashMap<u64, Vec<Point>>,
     carried: &[CarriedEnd],
 ) -> Result<(), StretchSelectionError> {
-    if let ConductorTarget::Wire(wire_id) = target
-        && state.connections.iter().any(|connection| {
-            connection.wire_id == wire_id
-                && (connection.point_index == segment_index
-                    || connection.point_index == segment_index + 1)
-        })
-    {
-        let connection = state
-            .connections
-            .iter()
-            .find(|connection| {
-                connection.wire_id == wire_id
-                    && (connection.point_index == segment_index
-                        || connection.point_index == segment_index + 1)
-            })
-            .expect("matching connection was just proven");
-        let point = conductor_points(state, target)
-            .and_then(|points| points.get(connection.point_index))
-            .copied()
-            .unwrap_or(selected.start);
-        return Err(StretchSelectionError::ConnectedTerminal {
-            component_id: connection.component_id,
-            point,
-        });
-    }
-
     for component in &state.components {
         if let Some(point) = terminal_points_by_component
             .get(&component.id)
@@ -1585,8 +1521,9 @@ fn documentation_shape_point_mut(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::schematic::component_type::ComponentType;
     use crate::schematic::net_label::Junction;
-    use crate::schematic::wire::{Wire, WireConnection};
+    use crate::schematic::wire::Wire;
 
     fn document(wires: Vec<Wire>) -> SchematicDocument {
         SchematicDocument {
@@ -1600,16 +1537,26 @@ mod tests {
         wire_id: u64,
         delta: Point,
     ) -> Result<bool, StretchSelectionError> {
+        stretch_segment(document, wire_id, 0, delta)
+    }
+
+    /// Each part is its one pin.
+    fn stretch_segment(
+        document: &mut SchematicDocument,
+        wire_id: u64,
+        segment_index: usize,
+        delta: Point,
+    ) -> Result<bool, StretchSelectionError> {
         stretch_target_resolved(
             document,
             delta,
             StretchTarget::WireSegment {
                 wire_id,
-                segment_index: 0,
+                segment_index,
             },
             StretchOrthogonalPolicy::PreserveOrthogonal,
-            |_| Vec::new(),
-            Component::bounding_box,
+            |part| vec![part.pos],
+            |part| (part.pos.x, part.pos.y, part.pos.x, part.pos.y),
         )
     }
 
@@ -1617,7 +1564,6 @@ mod tests {
     /// as, never by an internal number.
     #[test]
     fn a_refusal_names_parts_wires_and_labels() {
-        use crate::schematic::component_type::ComponentType;
         use crate::schematic::net_label::NetLabel;
         let mut document = document(vec![Wire::segment(7, Point::new(0, 0), Point::new(100, 0))]);
         document.components.push(
@@ -1667,25 +1613,21 @@ mod tests {
         Point::new(x, y)
     }
 
-    fn geometry(document: &SchematicDocument) -> (Vec<Wire>, Vec<Junction>, Vec<WireConnection>) {
-        (
-            document.wires.clone(),
-            document.junctions.clone(),
-            document.connections.clone(),
-        )
+    fn geometry(document: &SchematicDocument) -> (Vec<Wire>, Vec<Junction>) {
+        (document.wires.clone(), document.junctions.clone())
     }
 
     fn pinned_wire(length: i32) -> SchematicDocument {
         let mut doc = document(vec![Wire::segment(1, p(0, 0), p(length, 0))]);
-        doc.connections = vec![
-            WireConnection::new(1, 0, 11, "OUT"),
-            WireConnection::new(1, 1, 12, "IN"),
-        ];
+        for (id, at) in [(11, p(0, 0)), (12, p(length, 0))] {
+            doc.components
+                .push(Component::new(id, ComponentType::Ground, at));
+        }
         doc
     }
 
     #[test]
-    fn pinned_wire_bends_and_returns_without_losing_pin_records_or_labels() {
+    fn pinned_wire_bends_and_returns_without_losing_its_pins_or_labels() {
         use crate::schematic::net_label::NetLabel;
         let mut doc = pinned_wire(80);
         doc.net_labels.push(NetLabel::new(3, p(40, 0), "CLK"));
@@ -1703,24 +1645,9 @@ mod tests {
                 p(80, 0),
             ]
         );
-        assert_eq!(doc.connections[0].point_index, 0);
-        assert_eq!(doc.connections[1].point_index, 5);
         assert_eq!(doc.net_labels[0].pos, p(40, -20));
         assert_eq!(doc.net_labels[1].pos, p(0, 0));
-        assert_eq!(
-            stretch_target_resolved(
-                &mut doc,
-                p(0, 20),
-                StretchTarget::WireSegment {
-                    wire_id: 1,
-                    segment_index: 2
-                },
-                StretchOrthogonalPolicy::PreserveOrthogonal,
-                |_| vec![],
-                Component::bounding_box
-            ),
-            Ok(true)
-        );
+        assert_eq!(stretch_segment(&mut doc, 1, 2, p(0, 20)), Ok(true));
         assert_eq!(geometry(&doc), before);
         assert_eq!(doc.net_labels[0].pos, p(40, 0));
     }
@@ -1839,24 +1766,6 @@ mod tests {
             assert_eq!(points(&document, 3), expected, "forward: {forward}");
             assert!(document.wires.iter().all(Wire::is_orthogonal));
         }
-    }
-
-    /// A pin connection on the far end of a neighbour that gained a vertex
-    /// at its start still names that far end.
-    #[test]
-    fn a_neighbours_pin_connection_follows_its_renumbered_far_end() {
-        let mut document = document(vec![
-            Wire::segment(2, p(0, 20), p(40, 20)),
-            Wire::segment(3, p(40, 20), p(80, 20)),
-        ]);
-        document
-            .connections
-            .push(WireConnection::new(3, 1, 9, "1".to_owned()));
-
-        assert_eq!(stretch(&mut document, 2, p(0, 10)), Ok(true));
-
-        assert_eq!(points(&document, 3)[2], p(80, 20));
-        assert_eq!(document.connections[0].point_index, 2);
     }
 
     /// A T at the corner moves as one: the stem on either side follows and

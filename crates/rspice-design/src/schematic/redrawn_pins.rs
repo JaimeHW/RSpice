@@ -4,7 +4,6 @@
 
 use super::component::Component;
 use super::converter_catalog::{conform_converter, converter_block_symbol};
-use super::document::SchematicDocument;
 use super::moved_pins::{MovedPin, MovedPins};
 use super::nport_catalog::{conform_nport, nport_block_symbol};
 use rspice_design_model::Point;
@@ -137,31 +136,12 @@ pub fn redrawn_parts(before: &[Component], after: &[Component]) -> MovedPins {
     moved
 }
 
-/// Give a wire's connection to a pin that a setting renamed the pin's new
-/// name. `before` holds the parts as they stood.
-pub fn rename_connections(document: &mut SchematicDocument, before: &[Component]) {
-    if document.connections.is_empty() {
-        return;
-    }
-    for after in &document.components {
-        let Some(old) = before.iter().find(|old| old.id == after.id) else {
-            continue;
-        };
-        for (was, now) in renamed_pins(old, after) {
-            for connection in &mut document.connections {
-                if connection.component_id == after.id && connection.terminal_name == *was {
-                    connection.terminal_name.clone_from(now);
-                }
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::schematic::component_type::ComponentType;
     use crate::schematic::converter_catalog::{converter_library_binding, converter_part};
+    use crate::schematic::document::SchematicDocument;
     use crate::schematic::nport_catalog::nport_library_binding;
 
     /// Redraw the one part of `document`, `stood`, as `now`, its wiring
@@ -186,38 +166,7 @@ mod tests {
     }
 
     #[test]
-    fn a_wire_stays_connected_to_a_pin_a_setting_renames() {
-        use crate::schematic::document::SchematicDocument;
-        use crate::schematic::functional_catalog::{
-            conform_functional_inputs, functional_library_binding, functional_part,
-        };
-        use crate::schematic::wire::WireConnection;
-        let regulator = functional_part("rspice.functional.linear_regulator").expect("it ships");
-        let fixed = Component::new(1, ComponentType::CellInstance, Default::default())
-            .with_library_cell(functional_library_binding(regulator));
-        let mut adjustable = fixed.clone();
-        adjustable.params = "TYPE=Adjustable".to_owned();
-        conform_functional_inputs(&mut adjustable).expect("a setting it takes");
-        let mut document = SchematicDocument {
-            components: vec![adjustable],
-            connections: vec![
-                WireConnection::new(7, 0, 1, "GND"),
-                WireConnection::new(8, 0, 1, "OUT"),
-                WireConnection::new(9, 0, 2, "GND"),
-            ],
-            ..Default::default()
-        };
-        rename_connections(&mut document, &[fixed]);
-        let names = document
-            .connections
-            .iter()
-            .map(|connection| connection.terminal_name.as_str());
-        assert!(names.eq(["ADJ", "OUT", "GND"]));
-    }
-
-    #[test]
     fn a_redraw_takes_the_wires_on_the_pins_it_keeps_along() {
-        use crate::schematic::document::SchematicDocument;
         use crate::schematic::wire::Wire;
         let descriptor = converter_part("rspice.converter.adc").expect("the ADC");
         let mut adc = Component::new(1, ComponentType::CellInstance, Default::default())
@@ -269,7 +218,6 @@ mod tests {
     /// on the output.
     #[test]
     fn a_gate_given_other_inputs_keeps_each_signal_on_its_input() {
-        use crate::schematic::document::SchematicDocument;
         use crate::schematic::functional_catalog::{
             conform_functional_inputs, functional_library_binding, functional_part,
         };
@@ -312,7 +260,6 @@ mod tests {
     /// and when a new file gives it more ports.
     #[test]
     fn a_wire_stays_on_its_port_when_a_block_is_redrawn() {
-        use crate::schematic::document::SchematicDocument;
         use crate::schematic::wire::Wire;
         let mut block = Component::new(1, ComponentType::CellInstance, Default::default())
             .with_library_cell(nport_library_binding());

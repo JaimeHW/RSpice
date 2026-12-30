@@ -19,7 +19,8 @@ use super::movement::{
 };
 use super::replacement::{SchematicReplacementError, SchematicReplacementWireEdit};
 use super::replacement_edit::OtherPart;
-use super::wire::{WireConnection, WireSegment};
+use super::replacement_edit::WireEnd;
+use super::wire::WireSegment;
 use super::wire_edit::folds_back;
 use crate::connectivity::{extract, net_at_schematic_point};
 use crate::resolved_symbol::ResolvedCellSymbol;
@@ -115,11 +116,7 @@ struct OwnWire<'a> {
     drawn: &'a [Point],
     /// Which of its ends stand on the part.
     ends: [bool; 2],
-    /// Its vertices that a connection names, which stay vertices.
-    named: Vec<usize>,
     laid: Vec<Point>,
-    /// Where each drawn vertex went.
-    indices: Vec<usize>,
 }
 
 impl OwnWire<'_> {
@@ -134,12 +131,7 @@ impl OwnWire<'_> {
     /// next thing it is joined to, or to one of its next corners, and on from
     /// there as drawn. `stepping_out`, it first leaves the pin by a few grid
     /// steps, so it can turn between the pin and where it goes.
-    fn detours(
-        &self,
-        around: &[Shape],
-        grid: i32,
-        stepping_out: bool,
-    ) -> Vec<(Vec<Point>, Vec<usize>)> {
+    fn detours(&self, around: &[Shape], grid: i32, stepping_out: bool) -> Vec<Vec<Point>> {
         let last = self.drawn.len() - 1;
         let backwards = self.ends == [false, true];
         let mut drawn = self.drawn.to_vec();
@@ -189,30 +181,7 @@ impl OwnWire<'_> {
         routes
             .into_iter()
             .filter(|route| !doubles_back(route))
-            .filter_map(|route| {
-                let straight = simplify_orthogonal_route(route.clone());
-                [straight, route]
-                    .into_iter()
-                    .find_map(|route| self.indices_on(&route).map(|indices| (route, indices)))
-            })
-            .collect()
-    }
-
-    /// Where each drawn vertex stands on `route`, or `None` when it has lost
-    /// one that a connection names.
-    fn indices_on(&self, route: &[Point]) -> Option<Vec<usize>> {
-        let last = self.drawn.len() - 1;
-        (self.drawn.iter().enumerate())
-            .map(|(index, point)| {
-                if index == 0 {
-                    Some(0)
-                } else if index == last {
-                    Some(route.len() - 1)
-                } else {
-                    let found = route.iter().position(|vertex| vertex == point);
-                    found.or_else(|| (!self.named.contains(&index)).then_some(0))
-                }
-            })
+            .map(simplify_orthogonal_route)
             .collect()
     }
 }
@@ -231,18 +200,18 @@ fn doubles_back(route: &[Point]) -> bool {
 
 /// Lay the replaced part's wires so that each ends on the pin of `replacement`
 /// that takes its own over, from the rubber bands in `edits`, and check that
-/// no pin and no wire touches anything it did not touch before. `records`
-/// says which wires those are.
+/// no pin and no wire touches anything it did not touch before. `ends` are
+/// the wire ends on the part.
 pub(super) fn lay_wires(
     document: &SchematicDocument,
     others: &[OtherPart<'_>],
-    records: &[WireConnection],
+    ends: &[WireEnd],
     replacement: &Component,
     pins: &[MovedPin],
     label_moves: &[(u64, Point)],
     edits: &mut Vec<SchematicReplacementWireEdit>,
 ) -> Result<(), SchematicReplacementError> {
-    let own = own_wires(document, records, replacement.id, edits);
+    let own = own_wires(document, ends, edits);
     let grid = document.grid_size.max(1);
     let reach = Reach::of(
         (own.iter())
@@ -321,21 +290,18 @@ pub(super) fn lay_wires(
         let best = [false, true].into_iter().find_map(|stepping_out| {
             wire.detours(&around, grid, stepping_out)
                 .into_iter()
-                .filter(|(route, _)| {
+                .filter(|route| {
                     let shape = wire.shape(route);
                     around.iter().all(|other| shape.keeps(other))
                 })
-                .min_by_key(|(route, _)| {
-                    (entered(route), crossed(route), route.len(), length(route))
-                })
+                .min_by_key(|route| (entered(route), crossed(route), route.len(), length(route)))
         });
-        let Some((route, indices)) = best else {
+        let Some(route) = best else {
             return Err(SchematicReplacementError::FixedElectricalAnchor {
                 terminal: wire.terminal.to_owned(),
             });
         };
         wire.laid = route;
-        wire.indices = indices;
         around.push(wire.shape(&wire.laid));
         laid.push(wire);
     }
@@ -347,51 +313,38 @@ pub(super) fn lay_wires(
             wire_id: wire.id,
             original_points: wire.drawn.to_vec(),
             replacement_points: wire.laid,
-            point_indices: wire.indices,
         })
         .collect();
     Ok(())
 }
 
-/// Every wire with an end on the part `id`, laid as `edits` has it.
+/// Every wire with an end on the part, laid as `edits` has it.
 fn own_wires<'a>(
     document: &'a SchematicDocument,
-    records: &'a [WireConnection],
-    id: u64,
+    ends: &'a [WireEnd],
     edits: &[SchematicReplacementWireEdit],
 ) -> Vec<OwnWire<'a>> {
     let mut own = Vec::<OwnWire<'a>>::new();
-    for connection in records {
-        if connection.component_id != id {
-            continue;
-        }
-        let known = own.iter().position(|wire| wire.id == connection.wire_id);
+    for end in ends {
+        let known = own.iter().position(|wire| wire.id == end.wire);
         let at = known.or_else(|| {
-            let wire = (document.wires.iter()).find(|wire| wire.id == connection.wire_id)?;
+            let wire = (document.wires.iter()).find(|wire| wire.id == end.wire)?;
             let edit = edits.iter().find(|edit| edit.wire_id == wire.id);
             own.push(OwnWire {
                 id: wire.id,
-                terminal: &connection.terminal_name,
+                terminal: &end.terminal,
                 drawn: &wire.points,
                 ends: [false; 2],
-                named: (records.iter())
-                    .filter(|connection| connection.wire_id == wire.id)
-                    .map(|connection| connection.point_index)
-                    .collect(),
                 laid: edit.map_or_else(
                     || wire.points.clone(),
                     |edit| edit.replacement_points.clone(),
-                ),
-                indices: edit.map_or_else(
-                    || (0..wire.points.len()).collect(),
-                    |edit| edit.point_indices.clone(),
                 ),
             });
             Some(own.len() - 1)
         });
         if let Some(wire) = at.map(|at| &mut own[at]) {
-            wire.ends[0] |= connection.point_index == 0;
-            wire.ends[1] |= connection.point_index + 1 == wire.drawn.len();
+            wire.ends[0] |= end.vertex == 0;
+            wire.ends[1] |= end.vertex + 1 == wire.drawn.len();
         }
     }
     own.retain(|wire| wire.drawn.len() >= 2 && wire.ends != [false; 2]);

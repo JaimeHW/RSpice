@@ -112,9 +112,8 @@ impl ProjectWorkingSet<'_> {
         }
         workspace.mark_all_clean();
         sessions.mark_all_clean();
-        for (key, design) in &mut workspace.schematic_buffers {
+        for key in workspace.schematic_buffers.keys() {
             sessions.strip_schematic_runtime(key);
-            design.strip_runtime_connections_for_save();
         }
         let mut libraries = self.libraries.clone();
         libraries.sanitize_views_for_persistence();

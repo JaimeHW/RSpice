@@ -295,11 +295,6 @@ impl Schematic {
         grid_size
     }
 
-    /// Project-save candidates discard runtime conductor attachment records.
-    pub fn strip_runtime_connections_for_save(&mut self) {
-        self.document.connections.clear();
-    }
-
     pub fn initialize_history(&mut self) {
         self.history.initialize();
     }
@@ -461,7 +456,6 @@ impl Schematic {
         }
         Some(TakenStep {
             repair,
-            beside_others,
             kept: restored.kept,
         })
     }
@@ -502,9 +496,6 @@ pub struct PreparedBaseline {
 /// A step that was taken back or made again.
 pub struct TakenStep {
     pub repair: DocumentRepair,
-    /// Others drew since the step. The records of which wire ends on which pin
-    /// do not know of that, and have to be made anew.
-    pub beside_others: bool,
     /// What the step would have moved or taken away, but left because
     /// somebody else changed it or connected something to it since.
     pub kept: Vec<u64>,

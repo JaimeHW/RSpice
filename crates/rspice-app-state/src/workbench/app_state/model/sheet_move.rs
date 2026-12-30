@@ -16,7 +16,7 @@ use crate::state::{
     CellViewRef, Component, ComponentType, DesignManagementCatalog, HierarchyExtractionCandidate,
     HierarchyExtractionError, HierarchyExtractionPlan, HierarchyExtractionTerminal,
     HierarchyNetConnectivity, LibraryManager, Point, PortDirection, PortDiscipline, SchematicState,
-    SheetId, SheetMembership, hierarchy_terminal_direction, terminal_signal,
+    SheetId, hierarchy_terminal_direction, terminal_signal,
 };
 use crate::workbench::app_state::design_history::DesignManagementHistoryEntry;
 use rspice_design::hierarchy::HierarchySource;
@@ -284,7 +284,7 @@ impl Model {
 
         let nets = self.nets_laid_apart(&self.schematic, &candidate)?;
         let pins_before = self.pin_nets(&self.schematic, &candidate, &nets);
-        let (mut after_schematic, outcome) = self.with_selection_moved(nets, destination)?;
+        let (after_schematic, outcome) = self.with_selection_moved(nets, destination)?;
         let catalog = candidate
             .sheet_catalog_mut(&key)
             .ok_or_else(|| Self::NO_SHEET_CATALOG.to_owned())?;
@@ -313,20 +313,6 @@ impl Model {
             ));
         }
 
-        let terminals = {
-            let symbols = self.schematic_symbol_context();
-            let parts = &after_schematic.document().components;
-            (parts.iter())
-                .flat_map(|part| {
-                    (symbols.named_terminal_points(part).into_iter())
-                        .map(move |(name, point)| (part.id, name, point))
-                })
-                .collect::<Vec<_>>()
-        };
-        after_schematic.rebuild_connections_from_terminals(
-            &terminals,
-            &SheetMembership::of(candidate.sheet_catalog(&key)),
-        );
         self.workspace
             .content
             .replace_design_management(candidate)
