@@ -1324,11 +1324,11 @@ mod tests {
         (state, [resistor, capacitor, capacitor_ground], wires)
     }
 
-    /// Each two-terminal card of `deck` with its subcircuits written out,
-    /// by its own name, with its nodes numbered in the order they are first
-    /// met and ground kept as ground: two decks that connect the same parts
-    /// the same way read the same.
-    fn connections(deck: &str) -> Vec<(String, [String; 2])> {
+    /// Each card of `deck`, a two-terminal part or a MOSFET, with its
+    /// subcircuits written out, by its own name, with its nodes numbered in
+    /// the order they are first met and ground kept as ground: two decks that
+    /// connect the same parts the same way read the same.
+    fn connections(deck: &str) -> Vec<(String, Vec<String>)> {
         let mut subcircuits = std::collections::HashMap::<&str, (Vec<&str>, Vec<&str>)>::new();
         let mut top = Vec::new();
         let mut open = None;
@@ -1373,7 +1373,9 @@ mod tests {
                         .map(|line| (*line, inner.clone(), ports.clone())),
                 );
             } else {
-                cards.push((words[0].to_owned(), [node(words[1]), node(words[2])]));
+                let terminals = if words[0].starts_with('M') { 4 } else { 2 };
+                let nodes = words[1..=terminals].iter().map(|name| node(name));
+                cards.push((words[0].to_owned(), nodes.collect::<Vec<_>>()));
             }
         }
         cards.sort();
@@ -2073,6 +2075,208 @@ mod tests {
             Vec::<Point>::new(),
             "wire ends on the sheet touching nothing (blocked {blocked})"
         );
+    }
+
+    /// A drawing for the tests of where a new block stands: its parts, its
+    /// wires and its net labels.
+    struct Drawing {
+        parts: Vec<(ComponentType, i32, i32, Rotation)>,
+        wires: Vec<Vec<(i32, i32)>>,
+        labels: Vec<(i32, i32, &'static str)>,
+    }
+
+    impl Drawing {
+        /// The drawing once the parts `taken` became a cell. The circuit
+        /// netlists as it did, no wire ends touching nothing, and neither the
+        /// block nor a wire of it covers a label.
+        fn with_a_block_for(&self, taken: std::ops::Range<usize>) -> DesignTestHost {
+            let mut state = DesignTestHost::default();
+            let schematic = &mut state.model.schematic;
+            let mut parts = Vec::new();
+            for &(kind, x, y, rotation) in &self.parts {
+                schematic.session.editor.preview_rotation = rotation;
+                parts.push(schematic.add_component(kind, Point::new(x, y)));
+            }
+            schematic.session.editor.preview_rotation = Rotation::R0;
+            for wire in &self.wires {
+                let points = wire.iter().map(|(x, y)| Point::new(*x, *y)).collect();
+                schematic.add_wire(points).expect("wire");
+            }
+            for &(x, y, name) in &self.labels {
+                schematic.add_net_label(Point::new(x, y), name.to_owned());
+            }
+            for id in &parts[taken] {
+                schematic.session.editor.selection.select_component(*id);
+            }
+            let before = connections(&netlist(&state.model));
+            open_create_hierarchy_dialog(&mut state.design.create_hierarchy, &mut state.model);
+            state.design.create_hierarchy.cell_name = "follower".to_owned();
+            commit_create_hierarchy(
+                &mut state.design.create_hierarchy,
+                &mut state.design.symbol,
+                &mut state.model,
+                &state.workbench,
+            )
+            .unwrap_or_else(|refusal| panic!("refused: {refusal}"));
+            assert_eq!(connections(&netlist(&state.model)), before);
+
+            let sheet = state.model.schematic.document();
+            let covered = crate::workbench::app::actions::workspace::design_checks::layout_findings(
+                &state.model,
+                &state.model.schematic_symbol_context(),
+                &sheet.net_labels,
+            );
+            let covered = (covered.iter())
+                .filter(|finding| sheet.net_labels.iter().any(|label| label.id == finding.id))
+                .map(|finding| finding.message)
+                .collect::<Vec<_>>();
+            assert_eq!(covered, Vec::<&str>::new(), "{:?}", sheet.wires);
+            let open = open_wire_ends(&state.model, sheet);
+            assert_eq!(open, Vec::<Point>::new(), "{:?}", sheet.wires);
+            state
+        }
+    }
+
+    /// The middle of the new block on `model`'s sheet.
+    fn block_middle(model: &Model) -> Point {
+        let ((left, top, right, bottom), _) = placed_block(model);
+        Point::new(left.midpoint(right), top.midpoint(bottom))
+    }
+
+    /// Two dividers and a load on one rail. The second divider, its sense
+    /// resistor and its ground are parts 5 to 8.
+    fn two_dividers() -> Drawing {
+        use ComponentType::{Ground, Resistor, VoltageSource};
+        use Rotation::{R0, R90};
+        Drawing {
+            parts: vec![
+                (VoltageSource, 100, 100, R0),
+                (Ground, 100, 150, R0),
+                (Resistor, 200, 40, R90),
+                (Resistor, 200, 120, R90),
+                (Ground, 200, 170, R0),
+                (Resistor, 300, 40, R90),
+                (Resistor, 280, 80, R0),
+                (Resistor, 300, 140, R90),
+                (Ground, 300, 190, R0),
+                (Resistor, 400, 110, R0),
+                (Ground, 440, 160, R0),
+            ],
+            wires: vec![
+                vec![(100, 80), (100, 0)],
+                vec![(100, 0), (300, 0)],
+                vec![(100, 120), (100, 140)],
+                vec![(200, 0), (200, 20)],
+                vec![(200, 60), (200, 100)],
+                vec![(200, 140), (200, 160)],
+                vec![(200, 80), (260, 80)],
+                vec![(300, 0), (300, 20)],
+                vec![(300, 60), (300, 120)],
+                vec![(300, 160), (300, 180)],
+                vec![(300, 110), (380, 110)],
+                vec![(420, 110), (440, 110)],
+                vec![(440, 110), (440, 150)],
+            ],
+            labels: vec![(230, 80, "drain")],
+        }
+    }
+
+    /// A source follower, parts 5 to 7, between the stage that drives it and
+    /// its load. The one place for its block is narrow: the label of its
+    /// input above, a wire of the stage below and the load close on its right,
+    /// where a wire comes to the load's pin from the side.
+    fn follower() -> Drawing {
+        use ComponentType::{Capacitor, Ground, Nmos, Resistor, VoltageSource};
+        use Rotation::{R0, R90};
+        Drawing {
+            parts: vec![
+                (VoltageSource, 380, 320, R0),
+                (Resistor, 460, 280, R90),
+                (Resistor, 460, 420, R90),
+                (Capacitor, 530, 420, R90),
+                (Ground, 460, 480, R0),
+                (Nmos, 560, 300, R0),
+                (Resistor, 580, 380, R90),
+                (Ground, 580, 450, R0),
+                (Resistor, 640, 350, R0),
+                (Ground, 680, 450, R0),
+                (Ground, 380, 370, R0),
+            ],
+            wires: vec![
+                vec![(380, 300), (380, 260), (580, 260)],
+                vec![(380, 340), (380, 360)],
+                vec![(460, 300), (460, 400)],
+                vec![(460, 390), (530, 390), (530, 400)],
+                vec![(460, 440), (460, 470)],
+                vec![(530, 440), (530, 450), (460, 450)],
+                vec![(460, 300), (540, 300)],
+                vec![(580, 300), (600, 300), (600, 350), (580, 350)],
+                vec![(580, 340), (580, 360)],
+                vec![(580, 400), (580, 440)],
+                vec![(600, 350), (620, 350)],
+                vec![(660, 350), (680, 350), (680, 440)],
+            ],
+            labels: vec![(400, 260, "vdd"), (500, 300, "stage1")],
+        }
+    }
+
+    /// Parts and their ground, between a rail above, a labelled net on their
+    /// left and a load on their right, become a block that stands where they
+    /// stood. The stubs that led to them, and the label, sent the block off
+    /// to a free corner before, with a wire of it back through the label.
+    #[test]
+    fn a_new_block_takes_the_place_of_the_parts_it_replaces() {
+        for (drawing, taken, across, down) in [
+            (two_dividers(), 5..9, 260..=310, 20..=200),
+            (follower(), 5..8, 540..=590, 260..=460),
+        ] {
+            let state = drawing.with_a_block_for(taken);
+            let middle = block_middle(&state.model);
+            assert!(
+                across.contains(&middle.x) && down.contains(&middle.y),
+                "the block stands at {middle:?}, not where the parts stood: {:?}",
+                placed_block(&state.model).1
+            );
+        }
+    }
+
+    /// Where two parts leave the block no room among those it replaces, it
+    /// stands beside them, and the wires that led only to those parts go all
+    /// the same. Before, such a block left the cut wires where they were.
+    #[test]
+    fn a_new_block_beside_the_parts_it_replaces_leaves_no_cut_wire() {
+        let mut drawing = two_dividers();
+        for y in [60, 160] {
+            let part = (ComponentType::Resistor, 330, y, Rotation::R90);
+            drawing.parts.push(part);
+        }
+        let state = drawing.with_a_block_for(5..9);
+        let middle = block_middle(&state.model);
+        assert!(
+            !(260..=310).contains(&middle.x) || !(20..=200).contains(&middle.y),
+            "the block stands at {middle:?}, over the two parts in its way"
+        );
+        // Where the pins of the parts stood, and the wire to the load left.
+        let sheet = state.model.schematic.document();
+        for (x, y) in [
+            (300, 20),
+            (300, 60),
+            (260, 80),
+            (300, 80),
+            (300, 110),
+            (300, 120),
+            (300, 160),
+            (300, 180),
+        ] {
+            let left = Point::new(x, y);
+            assert!(
+                !(sheet.wires.iter()).any(|wire| wire
+                    .segments()
+                    .any(|segment| { segment.is_orthogonal() && segment.contains_point(left) })),
+                "a wire is left at {left:?}: {:?}",
+                sheet.wires
+            );
+        }
     }
 
     /// A pin of the new block: its name, its side and where it stands.

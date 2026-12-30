@@ -6,6 +6,7 @@
 //! project hierarchy before publishing either document.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::slice;
 
 use super::{
     component::{Component, LibraryCellInstance},
@@ -15,6 +16,7 @@ use super::{
     document::SchematicDocument,
     identity::SchematicIdentity,
     ink, junction_edit,
+    label_layout::LayoutRect,
     label_side::{LabelGround, placed_label_sides, stand_labels},
     net_label::{NetLabel, NetLabelKind},
     port::{PortContract, PortDirection, PortDiscipline, PortSignalType, PortSpec},
@@ -24,6 +26,7 @@ use super::{
 };
 use crate::pin_roles::interface_pin;
 use crate::resolved_symbol::ResolvedCellSymbol;
+use crate::symbol::generated::generated_interface_document;
 use crate::symbol_generation::{InterfacePin, is_amplifier_pin_set};
 use rspice_core_base::event_net::PortCarrier;
 use rspice_design_model::Point;
@@ -909,8 +912,11 @@ impl HierarchySource<'_> {
         });
         place_child_ports(&mut child, plan)?;
         child.repair_document();
-        let sides =
-            placed_label_sides(LabelGround::of(&child.document, &|_| false), &named, symbol);
+        let sides = placed_label_sides(
+            LabelGround::of(&child.document, &|_| false),
+            &named,
+            &symbol,
+        );
         stand_labels(&mut child.document, sides);
 
         let child_only_nets = plan
@@ -1018,8 +1024,28 @@ impl HierarchySource<'_> {
         binding.bind_interface(&ports);
         let mut drawn = binding.clone();
         drawn.terminal_roles = plan.interface_pins().iter().map(|pin| pin.role).collect();
-        let (instance_pos, parent_routes, run_moves) =
-            hierarchy_instance_position(&parent, plan, &drawn)?;
+        let cleared = self.without_cut_ends(&parent, plan, &cut_in_source);
+        let letters = sheet_letters(&parent.document, &symbol);
+        let own_symbol = ResolvedCellSymbol::from_authored_document(
+            generated_interface_document(&ports, &plan.interface_pins(), |_| None),
+            &ports,
+        );
+        let placement = hierarchy_instance_position(
+            &parent,
+            plan,
+            cleared.as_ref(),
+            (&drawn, &own_symbol),
+            &letters,
+        )?;
+        let InstancePlacement {
+            position: instance_pos,
+            routes: parent_routes,
+            moves: run_moves,
+            on_cleared,
+        } = placement;
+        if let Some((sheet, _)) = cleared.filter(|_| on_cleared) {
+            parent = sheet;
+        }
         // A kept wire the block stands in line with runs on to its pin, cut
         // back or carried on along its own line.
         for (anchor, pin) in run_moves {
@@ -1062,8 +1088,10 @@ impl HierarchySource<'_> {
             if route.len() >= 2 {
                 let end = route[route.len() - 1];
                 parent.add_wire(route);
-                // A wire that meets a kept one where it turns joins it there.
-                if wire_arms_at(&parent.document, end) >= 3 {
+                // A wire that meets a kept one where it turns, or on a pin,
+                // joins it there.
+                let pin = usize::from(kept_terminals.contains(&end));
+                if wire_arms_at(&parent.document, end) + pin >= 3 {
                     parent.add_junction(end);
                 }
             }
@@ -1128,6 +1156,51 @@ impl HierarchySource<'_> {
             binding,
             instance_pins,
         })
+    }
+
+    /// `parent` without the wire ends the extraction cut, each boundary net's
+    /// wire ending where something on the sheet still rests on it, and the
+    /// plan that joins the block's pins there. A wire that only led to a part
+    /// now in the cell gives its place to the block. None where that would
+    /// leave a net nothing to join.
+    fn without_cut_ends(
+        &self,
+        parent: &HierarchyDocument,
+        plan: &HierarchyExtractionPlan,
+        cut: &impl Fn(Point) -> bool,
+    ) -> Option<(HierarchyDocument, HierarchyExtractionPlan)> {
+        let mut sheet = HierarchyDocument {
+            document: parent.document.clone(),
+            identity: parent.identity.clone(),
+            topology_changes: parent.topology_changes,
+        };
+        let terminals = kept_terminals(parent, plan);
+        let trimmed = prune_cut_wire_ends(&mut sheet, &terminals, cut);
+        let mut plan = plan.clone();
+        for port in &mut plan.ports {
+            while let Some(end) = trimmed.get(&port.parent_anchor) {
+                port.parent_anchor = *end;
+            }
+            let anchor = port.parent_anchor;
+            if wire_arms_at(&sheet.document, anchor) == 0
+                && !rests_on_point(&sheet.document, &terminals, anchor)
+            {
+                return None;
+            }
+        }
+        let mut kept = HashMap::<String, Vec<(Point, Point)>>::new();
+        for wire in &sheet.document.wires {
+            let net = (wire.points.iter()).find_map(|point| self.net_name_at_point(*point, &plan));
+            if let Some(net) = net {
+                kept.entry(net.to_owned())
+                    .or_default()
+                    .extend(wire.points.windows(2).map(|pair| (pair[0], pair[1])));
+            }
+        }
+        for net in (plan.nets.iter_mut()).filter(|net| net.boundary || net.global_ground) {
+            net.parent_segments = kept.remove(&net.source_name).unwrap_or_default();
+        }
+        Some((sheet, plan))
     }
 
     fn net_name_at_point<'a>(
@@ -1579,11 +1652,13 @@ fn point_is_cut(document: &SchematicDocument, terminals: &HashSet<Point>, point:
 /// still rests on the wire, a pin, another wire, a tap, a label or a
 /// junction, and drop a wire that reaches nothing. `cut` says whether an
 /// open end was cut by the extraction; an end the drawing left open stays.
+/// Returns where each trimmed end now is.
 fn prune_cut_wire_ends(
     document: &mut HierarchyDocument,
     terminals: &HashSet<Point>,
     cut: impl Fn(Point) -> bool,
-) {
+) -> HashMap<Point, Point> {
+    let mut trimmed = HashMap::new();
     loop {
         let open = document
             .document
@@ -1601,7 +1676,7 @@ fn prune_cut_wire_ends(
                     .map(|(_, from_last)| (index, from_last))
             });
         let Some((index, from_last)) = open else {
-            return;
+            return trimmed;
         };
         let wire = &document.document.wires[index];
         let mut walk = wire.points.clone();
@@ -1642,6 +1717,7 @@ fn prune_cut_wire_ends(
         });
         let (removed, kept) = match rest {
             Some((segment, point)) => {
+                trimmed.insert(walk[0], point);
                 let mut removed = walk[..=segment].to_vec();
                 removed.push(point);
                 let mut kept = vec![point];
@@ -2163,6 +2239,30 @@ fn segment_touches_rect_only_at_anchor(
         || (anchor.y == rect.3 && other.y >= rect.3 && other.x == anchor.x)
 }
 
+/// Whether `segment` meets the part `rect` only on the edge its pin `anchor`
+/// stands on and passes none of the other `pins`: a wire may come to a pin
+/// along that edge as well as straight on.
+fn segment_meets_part_at_pin(
+    (from, to): (Point, Point),
+    anchor: Point,
+    rect: (i32, i32, i32, i32),
+    pins: &HashSet<Point>,
+) -> bool {
+    // The stretch of the segment on the part.
+    let low = Point::new(from.x.min(to.x).max(rect.0), from.y.min(to.y).max(rect.1));
+    let high = Point::new(from.x.max(to.x).min(rect.2), from.y.max(to.y).min(rect.3));
+    let upright =
+        low.x == anchor.x && high.x == anchor.x && (anchor.x == rect.0 || anchor.x == rect.2);
+    let level =
+        low.y == anchor.y && high.y == anchor.y && (anchor.y == rect.1 || anchor.y == rect.3);
+    let on_part = (rect.0..=rect.2).contains(&anchor.x) && (rect.1..=rect.3).contains(&anchor.y);
+    on_part
+        && (upright || level)
+        && !pins
+            .iter()
+            .any(|pin| *pin != anchor && point_on_segment(*pin, from, to))
+}
+
 /// A wire the sheet keeps, where it runs out of a cut: its end `anchor`,
 /// the way it runs from there, one unit long, and how far it runs that way
 /// before it turns or anything else rests on it.
@@ -2425,15 +2525,39 @@ fn in_line_position(
     Some((position, moves))
 }
 
-/// Where the new block stands on the parent, the wires that join its pins
-/// to their nets, and each kept wire end that moves onto a pin. No wire runs
-/// through the block's own name or caption where the sheet leaves another way.
-type InstancePlacement = (Point, Vec<Vec<Point>>, Vec<(Point, Point)>);
+/// Where the new block stands on the parent.
+struct InstancePlacement {
+    position: Point,
+    /// The wires that join its pins to their nets.
+    routes: Vec<Vec<Point>>,
+    /// Each kept wire end that moves onto a pin.
+    moves: Vec<(Point, Point)>,
+    /// Whether it stands on the sheet without the wire ends the cut left.
+    on_cleared: bool,
+}
 
+/// A sheet the block may stand on: the plan that joins its pins there, and
+/// for each pin the run its net's kept wire makes out of its cut.
+struct InstanceSheet<'a> {
+    plan: &'a HierarchyExtractionPlan,
+    runs: Vec<Option<KeptRun>>,
+    /// Whether the wire ends the cut left are gone from it.
+    cleared: bool,
+}
+
+/// Place the block, drawn with the `symbol` its cell gets: in line with the
+/// wires the parts hung on, else among the places the parts took, else beside
+/// them. `cleared` is the sheet without its cut wire ends and the plan for
+/// it; those ends stay only where the block finds no place without them.
+/// `letters` are the boxes the sheet's texts take. Neither the block nor a
+/// wire of it covers a text, its own name and caption among them, where the
+/// sheet leaves another way.
 fn hierarchy_instance_position(
     parent: &HierarchyDocument,
     plan: &HierarchyExtractionPlan,
-    binding: &LibraryCellInstance,
+    cleared: Option<&(HierarchyDocument, HierarchyExtractionPlan)>,
+    (binding, symbol): (&LibraryCellInstance, &ResolvedCellSymbol),
+    letters: &[(i32, i32, i32, i32)],
 ) -> Result<InstancePlacement, HierarchyExtractionError> {
     let grid = parent.document.grid_size.max(1);
     let step = parent.document.grid_size.max(10).saturating_mul(4);
@@ -2463,37 +2587,55 @@ fn hierarchy_instance_position(
         .collect::<Vec<_>>();
     // Best of all, the block takes the parts' place on the wires they hung
     // on, which then run straight onto its pins.
-    let terminals = kept_terminals(parent, plan);
-    if let Some((position, moves)) = in_line_position(parent, plan, binding, &terminals, &obstacles)
+    let kept_pins = kept_terminals(parent, plan);
+    if let Some((position, moves)) = in_line_position(parent, plan, binding, &kept_pins, &obstacles)
     {
-        return Ok((position, Vec::new(), moves));
+        return Ok(InstancePlacement {
+            position,
+            routes: Vec::new(),
+            moves,
+            on_cleared: false,
+        });
     }
-    // Across the run each net's kept wire makes out of its cut: the way a
-    // wire comes into the cut without running back along that wire.
-    let runs = plan
-        .ports
-        .iter()
-        .map(|port| kept_run(&parent.document, &terminals, port.parent_anchor))
-        .collect::<Vec<_>>();
+    let runs_on = |document: &SchematicDocument, plan: &HierarchyExtractionPlan| {
+        plan.ports
+            .iter()
+            .map(|port| kept_run(document, &kept_pins, port.parent_anchor))
+            .collect::<Vec<_>>()
+    };
     let name = parent
         .identity
         .clone()
         .generate_name(&parent.document, ComponentType::CellInstance);
     let caption = super::functional_catalog::placement_value(binding);
-    let routed = |position: Point, off_letters: bool| {
+    let body = symbol.document().drawn_body_bounds();
+    let body_at = |at: Point| {
+        body.and_then(|(low, high)| {
+            let (low, high) = (checked_add(at, low)?, checked_add(at, high)?);
+            Some((low.x, low.y, high.x, high.y))
+        })
+    };
+    let routed = |sheet: &InstanceSheet<'_>, position: Point, off_letters: bool| {
+        let plan = sheet.plan;
         let mut candidate = Component::new(u64::MAX, ComponentType::CellInstance, position)
             .with_library_cell(binding.clone());
         candidate.name.clone_from(&name);
         candidate.value.clone_from(&caption);
         let bounds = candidate.bounding_box();
-        let letters = if off_letters {
-            letter_bounds(&candidate)
+        let (own_letters, letters) = if off_letters {
+            (letter_bounds(&candidate, Some(symbol)), letters)
         } else {
-            Vec::new()
+            (Vec::new(), &[][..])
         };
-        if obstacles
-            .iter()
-            .any(|obstacle| rectangles_overlap(bounds, *obstacle))
+        let covers = |area: (i32, i32, i32, i32), boxes: &[(i32, i32, i32, i32)]| {
+            boxes.iter().any(|other| rectangles_overlap(area, *other))
+        };
+        if covers(bounds, &obstacles)
+            || covers(bounds, letters)
+            || own_letters
+                .iter()
+                .chain(&body_at(position))
+                .any(|own| covers(*own, letters))
         {
             return None;
         }
@@ -2522,53 +2664,69 @@ fn hierarchy_instance_position(
         {
             return None;
         }
-        let terminals = candidate
+        let pins = candidate
             .terminal_positions()
             .into_iter()
             .map(|(_, point)| point)
             .collect::<Vec<_>>();
-        if terminals.len() != plan.ports.len() {
+        if pins.len() != plan.ports.len() {
             return None;
         }
         let mut routes = Vec::<Vec<Point>>::new();
-        for (index, (port, terminal)) in plan.ports.iter().zip(terminals).enumerate() {
+        for (index, (port, terminal)) in plan.ports.iter().zip(pins).enumerate() {
             // A wire leaves its pin outward and never crosses the block it
             // leaves: where the net lies behind the pin, it steps out one
             // grid first and goes round.
             let outward = outward_step(terminal, bounds, grid);
             let fits_to = |route: &Vec<Point>, target: Point| {
                 route_clears_own_body(route, terminal, bounds)
-                    && !route
-                        .windows(2)
-                        .any(|pair| crosses_any((pair[0], pair[1]), &letters))
-                    && route_is_safe(route, target, &port.source_net, plan, &obstacles, &routes)
+                    && !route.windows(2).any(|pair| {
+                        let wire = (pair[0], pair[1]);
+                        crosses_any(wire, &own_letters)
+                            || letters.iter().any(|text| {
+                                segment_intersects_rect(wire, *text)
+                                    && !segment_touches_rect_only_at_anchor(wire, target, *text)
+                            })
+                    })
+                    && route_is_safe(
+                        route,
+                        target,
+                        &port.source_net,
+                        plan,
+                        &obstacles,
+                        &kept_pins,
+                        &routes,
+                    )
             };
             let fits = |route: &Vec<Point>| fits_to(route, port.parent_anchor);
-            let route = (0..16).find_map(|attempt| {
-                let lane = index.saturating_add(attempt * plan.ports.len().max(1));
-                let direct = orthogonal_path(terminal, port.parent_anchor, lane, grid);
-                let around = outward.map(|step| {
-                    let mut route = vec![terminal];
-                    route.extend(orthogonal_path(
-                        Point::new(
-                            terminal.x.saturating_add(step.x),
-                            terminal.y.saturating_add(step.y),
-                        ),
-                        port.parent_anchor,
-                        lane,
-                        grid,
-                    ));
-                    simplify_path(route)
-                });
-                std::iter::once(direct)
-                    .chain(around)
-                    .find(|route| fits(route))
-            });
+            let direct = |lane| orthogonal_path(terminal, port.parent_anchor, lane, grid);
+            let around = |lane| {
+                let step = outward?;
+                let start = Point::new(
+                    terminal.x.saturating_add(step.x),
+                    terminal.y.saturating_add(step.y),
+                );
+                let mut route = vec![terminal];
+                route.extend(orthogonal_path(start, port.parent_anchor, lane, grid));
+                Some(simplify_path(route))
+            };
+            // The plainest wires turn once. Each pin has lanes of its own
+            // besides, which keep the wires apart; where the ends of the cut
+            // wires still stand in the way, those come first.
+            let plain = (0..2).map(direct).chain((0..2).filter_map(around));
+            let own_lanes = (0..16)
+                .map(|attempt| index.saturating_add(attempt * plan.ports.len().max(1)))
+                .flat_map(|lane| std::iter::once(direct(lane)).chain(around(lane)));
+            let route = if sheet.cleared {
+                plain.chain(own_lanes).find(|route| fits(route))
+            } else {
+                own_lanes.chain(plain).find(|route| fits(route))
+            };
             // Where every such wire would come back along the wire its net
             // keeps, it meets that wire where it turns or ends instead, and
             // the run left between there and the cut is cut back; else it
             // comes into the cut from the side.
-            let run = runs[index].as_ref();
+            let run = sheet.runs[index].as_ref();
             let route = route.or_else(|| {
                 let end = run?.end;
                 (0..4).find_map(|lane| {
@@ -2611,75 +2769,178 @@ fn hierarchy_instance_position(
         Some(routes)
     };
 
-    // Where the geometry allows, the block stands with a pin a short
-    // straight wire from where its net was cut; of those places, the one
-    // whose wires are shortest.
     let probe = Component::new(u64::MAX, ComponentType::CellInstance, Point::origin())
         .with_library_cell(binding.clone());
     let probe_bounds = probe.bounding_box();
-    let in_line = plan
-        .ports
-        .iter()
-        .zip(probe.terminal_positions())
-        .flat_map(|(port, (_, offset))| {
-            let outward = outward_step(offset, probe_bounds, grid);
-            (1i32..=3).filter_map(move |grids| {
-                let step = outward?;
-                let reach = grids.checked_mul(2)?;
-                let pin = Point::new(
-                    port.parent_anchor
-                        .x
-                        .checked_sub(step.x.checked_mul(reach)?)?,
-                    port.parent_anchor
-                        .y
-                        .checked_sub(step.y.checked_mul(reach)?)?,
-                );
-                Some(Point::new(
-                    pin.x.checked_sub(offset.x)?,
-                    pin.y.checked_sub(offset.y)?,
-                ))
+    let vacated = vacated_places(plan, probe_bounds, grid);
+    // Where the parts stood, the place whose wires are shortest and turn
+    // least. A wire one step long is hard to see, so a place with one comes
+    // after every place without.
+    let among_the_parts = |sheet: &InstanceSheet<'_>, off_letters: bool| {
+        vacated
+            .iter()
+            .enumerate()
+            .filter_map(|(order, position)| {
+                let routes = routed(sheet, *position, off_letters)?;
+                let lengths = routes
+                    .iter()
+                    .map(|route| wire_length(slice::from_ref(route)));
+                let shortest = lengths.min().unwrap_or(i64::MAX);
+                let turns = routes.iter().map(|route| route.len() - 2).sum::<usize>();
+                let cost = wire_length(&routes) + 2 * i64::from(grid) * turns as i64;
+                let rank = (shortest < 2 * i64::from(grid), cost, order);
+                (shortest >= i64::from(grid)).then_some((rank, *position, routes))
             })
-        })
-        .collect::<Vec<_>>();
-    [true, false]
-        .into_iter()
-        .find_map(|off_letters| {
-            let shortest = in_line
-                .iter()
-                .filter_map(|position| {
-                    let routes = routed(*position, off_letters)?;
-                    Some((wire_length(&routes), *position, routes))
+            .min_by_key(|(rank, ..)| *rank)
+            .map(|(_, position, routes)| (position, routes))
+    };
+    // Beside them, a pin a short straight wire from where its net ends; of
+    // those places, the one whose wires are shortest. Else the nearest place
+    // around them.
+    let beside_them = |sheet: &InstanceSheet<'_>, off_letters: bool| {
+        sheet
+            .plan
+            .ports
+            .iter()
+            .zip(probe.terminal_positions())
+            .flat_map(|(port, (_, offset))| {
+                let outward = outward_step(offset, probe_bounds, grid);
+                (1i32..=3).filter_map(move |grids| {
+                    let step = outward?;
+                    let reach = grids.checked_mul(2)?;
+                    let pin = Point::new(
+                        port.parent_anchor
+                            .x
+                            .checked_sub(step.x.checked_mul(reach)?)?,
+                        port.parent_anchor
+                            .y
+                            .checked_sub(step.y.checked_mul(reach)?)?,
+                    );
+                    Some(Point::new(
+                        pin.x.checked_sub(offset.x)?,
+                        pin.y.checked_sub(offset.y)?,
+                    ))
                 })
-                .min_by_key(|(length, ..)| *length);
-            if let Some((_, position, routes)) = shortest {
-                return Some((position, routes, Vec::new()));
-            }
-            rings.clone().find_map(|delta| {
-                let position = checked_add(plan.origin, delta)?;
-                Some((position, routed(position, off_letters)?, Vec::new()))
             })
+            .filter_map(|position| Some((position, routed(sheet, position, off_letters)?)))
+            .min_by_key(|(_, routes)| wire_length(routes))
+            .or_else(|| {
+                rings.clone().find_map(|delta| {
+                    let position = checked_add(plan.origin, delta)?;
+                    Some((position, routed(sheet, position, off_letters)?))
+                })
+            })
+    };
+    let bare = cleared.map(|(sheet, plan)| InstanceSheet {
+        plan,
+        runs: runs_on(&sheet.document, plan),
+        cleared: true,
+    });
+    let placed = |sheet: &InstanceSheet<'_>, (position, routes): (Point, Vec<Vec<Point>>)| {
+        InstancePlacement {
+            position,
+            routes,
+            moves: Vec::new(),
+            on_cleared: sheet.cleared,
+        }
+    };
+    let on_bare = bare.as_ref().and_then(|sheet| {
+        [true, false].into_iter().find_map(|off_letters| {
+            among_the_parts(sheet, off_letters)
+                .or_else(|| beside_them(sheet, off_letters))
+                .map(|place| placed(sheet, place))
+        })
+    });
+    on_bare
+        .or_else(|| {
+            let sheet = InstanceSheet {
+                plan,
+                runs: runs_on(&parent.document, plan),
+                cleared: false,
+            };
+            [true, false]
+                .into_iter()
+                .find_map(|off_letters| beside_them(&sheet, off_letters))
+                .map(|place| placed(&sheet, place))
         })
         .ok_or(HierarchyExtractionError::NoPlacement)
 }
 
-/// The boxes the name and the caption of `block` take, in whole units.
-fn letter_bounds(block: &Component) -> Vec<(i32, i32, i32, i32)> {
+/// The places that stand the block, `body` large, with its middle in the
+/// area the parts took, the nearest to the middle of that area first.
+fn vacated_places(
+    plan: &HierarchyExtractionPlan,
+    body: (i32, i32, i32, i32),
+    grid: i32,
+) -> Vec<Point> {
+    let parts = (plan.source_component_ids.iter())
+        .filter_map(|id| plan.source_component_bounds.get(id).copied())
+        .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)));
+    let Some(area) = parts else {
+        return Vec::new();
+    };
+    // On the grid from the middle out, in coarser steps over a wide area.
+    let steps = |low: i32, high: i32, origin: i32, body: (i32, i32)| {
+        let middle = body.0.midpoint(body.1);
+        let (low, high) = (
+            low.saturating_sub(middle).saturating_sub(origin),
+            high.saturating_sub(middle).saturating_sub(origin),
+        );
+        let pitch = (high.saturating_sub(low) / grid / 32 + 1).saturating_mul(grid);
+        let steps =
+            low.div_euclid(pitch) + i32::from(low.rem_euclid(pitch) != 0)..=high.div_euclid(pitch);
+        steps
+            .map(|step| (origin + step * pitch, (step * pitch * 2 - low - high).abs()))
+            .collect::<Vec<_>>()
+    };
+    let xs = steps(area.0, area.2, plan.origin.x, (body.0, body.2));
+    let ys = steps(area.1, area.3, plan.origin.y, (body.1, body.3));
+    let mut places = (xs.iter())
+        .flat_map(|(x, dx)| ys.iter().map(move |(y, dy)| (dx + dy, Point::new(*x, *y))))
+        .collect::<Vec<_>>();
+    places.sort_by_key(|(distance, _)| *distance);
+    places.into_iter().map(|(_, place)| place).collect()
+}
+
+/// The boxes the texts of `document` take, in whole units: its parts' names
+/// and values and its net labels. `symbol` gives the authored symbol a
+/// library cell instance is drawn with.
+fn sheet_letters<'s>(
+    document: &SchematicDocument,
+    symbol: &impl Fn(&Component) -> Option<&'s ResolvedCellSymbol>,
+) -> Vec<(i32, i32, i32, i32)> {
+    let parts = document.components.iter();
+    let labels = document.net_labels.iter();
+    parts
+        .flat_map(|part| letter_bounds(part, symbol(part)))
+        .chain(labels.flat_map(ink::net_label_boxes).map(whole_units))
+        .collect()
+}
+
+/// The boxes the name and the caption of `block` take, in whole units, drawn
+/// with `symbol` where it is a cell with one of its own.
+fn letter_bounds(
+    block: &Component,
+    symbol: Option<&ResolvedCellSymbol>,
+) -> Vec<(i32, i32, i32, i32)> {
     ink::lettering_boxes(
         block,
-        ink::lettering_symbol(block, || None),
+        ink::lettering_symbol(block, || symbol),
         SchematicParameterLabelVisibility::NamesAndValues,
         |part| component_value_label(part).into_owned(),
     )
     .into_iter()
-    .map(|letters| {
-        (
-            letters.min.x.floor() as i32,
-            letters.min.y.floor() as i32,
-            letters.max.x.ceil() as i32,
-            letters.max.y.ceil() as i32,
-        )
-    })
+    .map(whole_units)
     .collect()
+}
+
+fn whole_units(area: LayoutRect) -> (i32, i32, i32, i32) {
+    (
+        area.min.x.floor() as i32,
+        area.min.y.floor() as i32,
+        area.max.x.ceil() as i32,
+        area.max.y.ceil() as i32,
+    )
 }
 
 fn crosses_any(segment: (Point, Point), boxes: &[(i32, i32, i32, i32)]) -> bool {
@@ -2732,6 +2993,7 @@ fn route_is_safe(
     source_net: &str,
     plan: &HierarchyExtractionPlan,
     obstacles: &[(i32, i32, i32, i32)],
+    pins: &HashSet<Point>,
     other_routes: &[Vec<Point>],
 ) -> bool {
     let own = plan
@@ -2747,7 +3009,7 @@ fn route_is_safe(
         }
         if obstacles.iter().any(|obstacle| {
             segment_intersects_rect(segment, *obstacle)
-                && !segment_touches_rect_only_at_anchor(segment, anchor, *obstacle)
+                && !segment_meets_part_at_pin(segment, anchor, *obstacle, pins)
         }) {
             return false;
         }
