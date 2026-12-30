@@ -25,6 +25,7 @@ use context_menu::{context_menu_id, take_menu_keys};
 pub use context_menu::{context_menu_may_show, context_menu_open};
 pub use find_bar::FindInFiles;
 pub use find_bar::queue_open as queue_find_bar;
+pub use find_bar::queue_step as queue_find_step;
 pub use view::EditorView;
 pub use view::{queue_top_line, queue_view, shown_lines};
 
@@ -676,6 +677,12 @@ pub fn show_virtual_text_editor(
         reveal = reveal.or(Some(Reveal::Nearest));
     }
     find_bar::take_open_request(ui.ctx(), editor_id, &mut session, editable);
+    if let Some(forward) = find_bar::take_step_request(ui.ctx(), editor_id) {
+        end_composition(ui, &mut session);
+        if find_bar::step(&mut session, forward) {
+            reveal = Some(Reveal::CenterIfOutside);
+        }
+    }
 
     // Keys act before the view is laid out, so the frame that moves the
     // caret is the frame that shows it.

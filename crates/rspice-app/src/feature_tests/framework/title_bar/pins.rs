@@ -745,6 +745,8 @@ const PINNED_SOURCE_EDITOR_MENUS: [(ApplicationMenu, &[&str]); 2] = [
             "---",
             "Find in document… | find-code | Ctrl+F | on",
             "Replace in document… | replace-code | Ctrl+H | on",
+            "Find next match | find-next-code | F3 | on",
+            "Find previous match | find-previous-code | Shift+F3 | on",
             "Go to line… | go-to-line | Ctrl+G | on",
             "Go to matching bracket | go-to-matching-bracket | Ctrl+Shift+\\ | on",
             "---",

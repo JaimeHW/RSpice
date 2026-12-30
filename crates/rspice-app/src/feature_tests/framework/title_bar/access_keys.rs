@@ -15,7 +15,7 @@ use rspice_ui_kit::raster::HeadlessContext as _;
 /// Rows that go without an access key, each because its menu has no letter
 /// left to give it (see the menu's own note): a command's row by its id, a
 /// submenu's by its label.
-const KEYLESS_ROWS: [&str; 23] = [
+const KEYLESS_ROWS: [&str; 24] = [
     "new-deck",
     "save-project-copy",
     "pack-project-with-results",
@@ -34,6 +34,8 @@ const KEYLESS_ROWS: [&str; 23] = [
     "Select",
     "Selection filter",
     "find-previous",
+    // Every letter of its label is taken on a source editor's Edit menu.
+    "find-next-code",
     "Standard values",
     // Every letter of its label is taken on the Design menu.
     "update-all-instances",

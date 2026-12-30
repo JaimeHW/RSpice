@@ -18,7 +18,9 @@ use crate::workbench::commands::vocabulary::{CommandRegistry, ShellCommand};
 
 use crate::workbench::app::RSpiceApp;
 use crate::workbench::app_state::AppState;
+use rspice_app_code::workbench::code::commands::SourceCommand;
 use rspice_app_design::workbench::app::actions::pasting::answer_paste;
+use rspice_app_state::state::command_catalog::{CommandCatalog as _, CommandKey, ShortcutContext};
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::app_state::session::shortcuts::{
     KeyFocus, ShortcutEnvironment, ShortcutInputSnapshot, ShortcutResolverState,
@@ -27,6 +29,7 @@ use rspice_app_workbench::workbench::app_state::session::shortcuts::{
 use rspice_app_workbench::workbench::framework::command_registry::ids;
 use rspice_app_workbench::workbench::framework::system_clipboard;
 use rspice_app_workbench::workbench::text_editor::virtual_text_editor::paste_refused_text;
+use rspice_app_workbench::workbench::text_editor::virtual_text_editor::find_field_id;
 use rspice_ui_kit::input::{CommandKeys, command_keys_claimed, paste_was_requested};
 
 fn shortcut_dispatch_blocked(state: &AppState, ctx: &Context) -> bool {
@@ -91,6 +94,14 @@ fn key_focus(
     }
 }
 
+/// Whether the search field of a source editor's find bar leaves the key of
+/// `command` to it: the editor's own keys act on its text, and only those
+/// that step through the matches act from the field too.
+fn search_field_leaves(command: CommandKey) -> bool {
+    CommandRegistry.context(command) != Some(ShortcutContext::SourceEditor)
+        || SourceCommand::from_key(command).is_some_and(SourceCommand::steps_through_matches)
+}
+
 impl RSpiceApp {
     /// Handle keyboard shortcuts
     pub(crate) fn handle_shortcuts(&mut self, ctx: &Context) {
@@ -148,13 +159,18 @@ impl RSpiceApp {
             return;
         }
         self.escape_closes_live_panel(ctx);
-        // The editor the page drew last frame, as the menus also see it.
-        let source_editor_focus = !plot
-            && self
-                .state
-                .workbench
-                .active_source_editor
-                .is_some_and(|editor| ctx.memory(|memory| memory.has_focus(editor.id)));
+        // The editor the page drew last frame, as the menus also see it. The
+        // search field of its find bar takes the keys that step through the
+        // matches, and no other key of the editor's.
+        let editor = self
+            .state
+            .workbench
+            .active_source_editor
+            .filter(|_| !plot)
+            .map(|editor| editor.id);
+        let has_focus = |id| ctx.memory(|memory| memory.has_focus(id));
+        let search_focus = editor.is_some_and(|editor| has_focus(find_field_id(editor)));
+        let source_editor_focus = search_focus || editor.is_some_and(has_focus);
         let focus = key_focus(&self.state, ctx, canvas_focus, source_editor_focus);
         let mut snapshot = ctx.input(|input| ShortcutInputSnapshot::from_input_state(input, focus));
         // Text selected in a readout is what Copy and Cut take, and a Paste
@@ -194,6 +210,7 @@ impl RSpiceApp {
                 self.command_key_answers(command)
                     && (!plot || self.plot_takes(command))
                     && !(ends_full_screen && command == ids::CANCEL)
+                    && (!search_focus || search_field_leaves(command))
             },
         );
         self.state.shortcut_resolver = resolver;

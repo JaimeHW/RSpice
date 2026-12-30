@@ -1273,6 +1273,11 @@ pub enum SourceEditorRequest {
     Find {
         replace: bool,
     },
+    /// Go to the next match of the editor's last search, or to the one
+    /// before it, with its find bar open or closed.
+    FindStep {
+        forward: bool,
+    },
 }
 
 impl SourceEditorRequest {
@@ -1282,7 +1287,7 @@ impl SourceEditorRequest {
             Self::Structural(command) => command.mutates_source(),
             Self::FormatDocument => true,
             Self::Find { replace } => replace,
-            Self::View(_) | Self::GoToLine | Self::RevealLine(_) => false,
+            Self::View(_) | Self::GoToLine | Self::RevealLine(_) | Self::FindStep { .. } => false,
         }
     }
 }

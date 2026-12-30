@@ -928,15 +928,14 @@ fn find_counts_every_match_and_enter_steps_through_them() {
     );
 
     // Each line before the tenth is 12 characters, the tenth on 14.
-    let _ = bench.key(Key::Enter, Modifiers::NONE);
     assert_eq!(
         selected_range(&bench),
         4..6,
-        "Enter selects the first match"
+        "the text shows the first match while the search is typed"
     );
     assert!(says(&bench.frame(Vec::new()), "1 of 11"));
     let _ = bench.key(Key::Enter, Modifiers::NONE);
-    assert_eq!(selected_range(&bench), 112..114, "and then the next");
+    assert_eq!(selected_range(&bench), 112..114, "Enter goes to the next");
     assert_eq!(
         bench.context.memory(|memory| memory.focused()),
         Some(find_field_id(bench.id)),
@@ -955,6 +954,81 @@ fn find_counts_every_match_and_enter_steps_through_them() {
     assert!(!bench.session().find.open, "Escape closes the bar");
     assert!(bench.focused(), "and the keyboard goes back to the text");
     assert_eq!(selected_range(&bench), 238..240, "on the match it found");
+}
+
+/// A search being typed shows its first match from where the caret stood,
+/// however the search changes, and gives the place back when nothing matches.
+#[test]
+fn a_search_being_typed_looks_from_where_the_caret_stood() {
+    let source = "rin in 0 1k\nrout out 0 2k\nrin2 in out 3k\n";
+    let mut bench = Bench::new(source, true);
+    bench.focus();
+    let _ = bench.key(Key::ArrowDown, Modifiers::NONE);
+    open_find(&mut bench, false);
+    let _ = bench.frame(vec![egui::Event::Text("r".to_owned())]);
+    assert_eq!(
+        selected_range(&bench),
+        12..13,
+        "rout's r, on the caret's line"
+    );
+    let _ = bench.frame(vec![egui::Event::Text("in".to_owned())]);
+    assert_eq!(
+        selected_range(&bench),
+        26..29,
+        "rin of rin2, after the caret"
+    );
+    let _ = bench.frame(vec![egui::Event::Text(" ".to_owned())]);
+    assert_eq!(
+        selected_range(&bench),
+        0..4,
+        "none is left below, so the first of the text"
+    );
+    let _ = bench.frame(vec![egui::Event::Text("x".to_owned())]);
+    assert_eq!(
+        selected_range(&bench),
+        12..12,
+        "with no match the caret is back where it stood"
+    );
+}
+
+/// F3 and Shift+F3 step through the last search from the text, with the bar
+/// open or closed.
+#[test]
+fn the_find_keys_step_from_the_text_with_the_bar_open_or_closed() {
+    let step = |bench: &mut Bench, forward: bool| {
+        queue_source_editor_request(
+            &bench.context,
+            bench.id,
+            crate::workbench::framework::requests::SourceEditorRequest::FindStep { forward },
+        );
+        bench.frame(Vec::new())
+    };
+    let mut bench = Bench::new(&numbered_lines(200), true);
+    bench.focus();
+    let _ = step(&mut bench, true);
+    let _ = bench.frame(Vec::new());
+    assert!(
+        bench.session().find.open && !bench.focused(),
+        "with nothing searched for yet the bar opens for a search"
+    );
+    let _ = bench.frame(vec![egui::Event::Text("x15".to_owned())]);
+    let first = selected_range(&bench);
+    bench.focus();
+    let shown = step(&mut bench, true);
+    let second = selected_range(&bench);
+    assert!(second.start > first.start, "the next match, bar open");
+    assert_caret_in_view(&shown, "the match stepped to");
+    assert!(bench.focused(), "the keyboard stays in the text");
+
+    let _ = bench.frame(Vec::new());
+    open_find(&mut bench, false);
+    let _ = bench.key(Key::Escape, Modifiers::NONE);
+    assert!(!bench.session().find.open);
+    let _ = step(&mut bench, false);
+    assert_eq!(selected_range(&bench), first, "back, bar closed");
+    let _ = step(&mut bench, true);
+    assert_eq!(selected_range(&bench), second);
+    assert!(!bench.session().find.open, "a step leaves the bar closed");
 }
 
 #[test]

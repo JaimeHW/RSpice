@@ -614,6 +614,8 @@ impl CommandSet for SourceCommand {
             | Self::GoToLine
             | Self::FindCodeDocument
             | Self::ReplaceInCodeDocument
+            | Self::FindNextInCode
+            | Self::FindPreviousInCode
             | Self::FormatDocument
             | Self::FoldSelection
             | Self::UnfoldAtCaret
@@ -675,6 +677,8 @@ impl CommandSet for SourceCommand {
             | Self::GoToLine
             | Self::FindCodeDocument
             | Self::ReplaceInCodeDocument
+            | Self::FindNextInCode
+            | Self::FindPreviousInCode
             | Self::FormatDocument
             | Self::FoldSelection
             | Self::UnfoldAtCaret

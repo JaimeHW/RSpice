@@ -612,6 +612,8 @@ static COMMAND_ORDER: &[CommandKey] = &[
     SourceCommand::PlotDeviceCurrent.key(),
     SourceCommand::FindCodeDocument.key(),
     SourceCommand::ReplaceInCodeDocument.key(),
+    SourceCommand::FindNextInCode.key(),
+    SourceCommand::FindPreviousInCode.key(),
     SourceCommand::ShowRunDeck.key(),
     SourceCommand::ManageSourceDocument.key(),
     SourceCommand::ToggleLineComment.key(),

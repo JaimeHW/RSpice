@@ -315,6 +315,39 @@ fn edit_toggle_line_comment_comments_the_caret_line_and_source_items_hide_elsewh
         "Ctrl+F in the focused editor put the keyboard in its find bar"
     );
 
+    // The key that steps through the matches acts from the search field as
+    // from the text; the editor's other keys do not act on the text from it.
+    let selected = |app: &RSpiceApp| {
+        app.state
+            .code
+            .source_editing
+            .source_carets
+            .get(&(bundle_id, "model.va".to_owned()))
+            .copied()
+    };
+    frame_with(
+        &ctx,
+        &mut app,
+        DESKTOP,
+        vec![egui::Event::Text("e".to_owned())],
+    );
+    frame(&ctx, &mut app, DESKTOP);
+    let first = selected(&app);
+    stroke(&ctx, &mut app, egui::Key::F3, egui::Modifiers::NONE);
+    let second = selected(&app);
+    assert_ne!(
+        first, second,
+        "F3 in the search field went to the next match"
+    );
+    ctx.memory_mut(|memory| memory.request_focus(editor));
+    frame(&ctx, &mut app, DESKTOP);
+    stroke(&ctx, &mut app, egui::Key::F3, egui::Modifiers::SHIFT);
+    assert_eq!(
+        selected(&app),
+        first,
+        "and Shift+F3 in the text went back to the one before"
+    );
+
     // On a drawing there is no source editor: the source commands are not
     // offered at all, rather than offered disabled.
     app.state.workbench.activate(Workspace::Project);

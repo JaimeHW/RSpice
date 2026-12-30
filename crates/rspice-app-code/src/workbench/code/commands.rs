@@ -64,6 +64,11 @@ pub enum SourceCommand {
     FindCodeDocument,
     /// Open the find bar with its replace row, where the text may change.
     ReplaceInCodeDocument,
+    /// The next match of the source editor's last search, from the caret,
+    /// with its find bar open or closed.
+    FindNextInCode,
+    /// The match before the caret, likewise.
+    FindPreviousInCode,
     /// The deck Run runs on the Netlist workspace, brought to the front.
     ShowRunDeck,
     /// Include folders: the folders the project's decks search for the
@@ -493,6 +498,15 @@ const REPLACE_IN_CODE_DOCUMENT: &[ShortcutBinding] = &[
         CommandPlatform::MAC,
     ),
 ];
+// As on a drawing, and in most editors.
+const FIND_NEXT_IN_CODE: &[ShortcutBinding] = &[primary(
+    chord(Key::F3, false, false, false, "F3"),
+    DESKTOP_BROWSER,
+)];
+const FIND_PREVIOUS_IN_CODE: &[ShortcutBinding] = &[primary(
+    chord(Key::F3, false, false, true, "Shift+F3"),
+    DESKTOP_BROWSER,
+)];
 
 /// New deck's name: on the desktop it asks where the new file goes; where
 /// there is no file system it makes the deck at once.
@@ -507,7 +521,7 @@ pub const fn new_deck_label(browser: bool) -> &'static str {
 
 impl SourceCommand {
     /// Every command the registry lists, in the feature's own order.
-    pub const ALL: [Self; 53] = [
+    pub const ALL: [Self; 55] = [
         Self::NewVerilogADevice,
         Self::OpenNetlist,
         Self::NewDeck,
@@ -527,6 +541,8 @@ impl SourceCommand {
         Self::PlotDeviceCurrent,
         Self::FindCodeDocument,
         Self::ReplaceInCodeDocument,
+        Self::FindNextInCode,
+        Self::FindPreviousInCode,
         Self::ShowRunDeck,
         Self::ManageSourceDocument,
         Self::ToggleLineComment,
@@ -585,6 +601,8 @@ impl SourceCommand {
             Self::PlotDeviceCurrent => CommandKey::new("plot-device-current"),
             Self::FindCodeDocument => CommandKey::new("find-code"),
             Self::ReplaceInCodeDocument => CommandKey::new("replace-code"),
+            Self::FindNextInCode => CommandKey::new("find-next-code"),
+            Self::FindPreviousInCode => CommandKey::new("find-previous-code"),
             Self::ShowRunDeck => ids::SHOW_RUN_DECK,
             Self::ManageSourceDocument => CommandKey::new("manage-source-document"),
             Self::ToggleLineComment => CommandKey::new("toggle-line-comment"),
@@ -652,6 +670,8 @@ impl SourceCommand {
             Self::GoToLine => SourceEditorRequest::GoToLine,
             Self::FindCodeDocument => SourceEditorRequest::Find { replace: false },
             Self::ReplaceInCodeDocument => SourceEditorRequest::Find { replace: true },
+            Self::FindNextInCode => SourceEditorRequest::FindStep { forward: true },
+            Self::FindPreviousInCode => SourceEditorRequest::FindStep { forward: false },
             Self::FormatDocument => SourceEditorRequest::FormatDocument,
             Self::FoldSelection => SourceEditorRequest::View(EditorViewCommand::FoldSelection),
             Self::UnfoldAtCaret => SourceEditorRequest::View(EditorViewCommand::UnfoldAtCaret),
@@ -670,6 +690,13 @@ impl SourceCommand {
     pub const fn source_editor_only(self) -> bool {
         matches!(self.context(), ShortcutContext::SourceEditor)
             && !matches!(self, Self::FindCodeDocument)
+    }
+
+    /// Whether the command steps through the matches of the editor's search,
+    /// which its find bar's search field takes the key of as the text does.
+    #[must_use]
+    pub const fn steps_through_matches(self) -> bool {
+        matches!(self, Self::FindNextInCode | Self::FindPreviousInCode)
     }
 
     /// The language-service group: offered only where the document's
@@ -716,7 +743,9 @@ impl SourceCommand {
             | Self::PlotNodeVoltage
             | Self::PlotDeviceCurrent
             | Self::FindCodeDocument
-            | Self::ReplaceInCodeDocument => ShortcutContext::SourceEditor,
+            | Self::ReplaceInCodeDocument
+            | Self::FindNextInCode
+            | Self::FindPreviousInCode => ShortcutContext::SourceEditor,
             Self::ShowInNetlist => ShortcutContext::DesignWorkspace,
             _ => ShortcutContext::Global,
         }
@@ -751,6 +780,8 @@ impl SourceCommand {
             Self::ShowInSchematic => SHOW_IN_SCHEMATIC,
             Self::FindCodeDocument => FIND_CODE_DOCUMENT,
             Self::ReplaceInCodeDocument => REPLACE_IN_CODE_DOCUMENT,
+            Self::FindNextInCode => FIND_NEXT_IN_CODE,
+            Self::FindPreviousInCode => FIND_PREVIOUS_IN_CODE,
             Self::CompileVerilogA => COMPILE_VERILOGA,
             _ => NONE,
         }
@@ -801,6 +832,8 @@ impl SourceCommand {
             Self::PlotDeviceCurrent => ("Plot device current", "Netlist", open),
             Self::FindCodeDocument => ("Find in document\u{2026}", "Code", palette),
             Self::ReplaceInCodeDocument => ("Replace in document\u{2026}", "Code", palette),
+            Self::FindNextInCode => ("Find next match", "Code", palette),
+            Self::FindPreviousInCode => ("Find previous match", "Code", palette),
             Self::ShowRunDeck => ("Show deck", "Simulate", navigates),
             Self::ManageSourceDocument => ("Include folders\u{2026}", "Netlist", palette),
             Self::ToggleLineComment => ("Toggle line comment", "Edit", palette),

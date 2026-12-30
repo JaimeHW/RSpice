@@ -309,6 +309,9 @@ pub fn queue_source_editor_request(
         SourceEditorRequest::Find { replace } => {
             super::virtual_text_editor::queue_find_bar(context, editor_id, replace);
         }
+        SourceEditorRequest::FindStep { forward } => {
+            super::virtual_text_editor::queue_find_step(context, editor_id, forward);
+        }
     }
     context.request_repaint();
 }

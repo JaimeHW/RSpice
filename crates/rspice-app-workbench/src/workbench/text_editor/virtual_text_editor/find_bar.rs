@@ -57,6 +57,8 @@ pub(super) struct FindBar {
     regular_expression: bool,
     /// The search field takes the keyboard on the next frame.
     focus_query: bool,
+    /// The search as it was last typed, while the text still shows it.
+    typed: Option<Typed>,
     /// Find in selection: the search is held to this stretch of the text.
     scope: Option<Scope>,
     /// Find in all files was pressed: the owner lists the matches in each
@@ -66,6 +68,15 @@ pub(super) struct FindBar {
     /// The group the replacement names that the expression lacks, for the
     /// search, the options and the replacement it was looked for with.
     group: Option<(String, FindOptions, String, Option<String>)>,
+}
+
+/// A search being typed: where in the text at `revision` it looks from, and
+/// what it selected there.
+#[derive(Clone, Debug)]
+struct Typed {
+    from: usize,
+    shown: Range<usize>,
+    revision: u64,
 }
 
 /// A search the owner of the editor runs over every file it holds, asked
@@ -321,6 +332,10 @@ fn open_request_id(editor_id: Id) -> Id {
     editor_id.with("find-bar-open")
 }
 
+fn step_request_id(editor_id: Id) -> Id {
+    editor_id.with("find-bar-step")
+}
+
 /// Open the find bar of the editor `editor_id` the next time it draws, with
 /// its replace row when `replace`.
 pub fn queue_open(context: &egui::Context, editor_id: Id, replace: bool) {
@@ -345,20 +360,57 @@ pub(super) fn take_open_request(
     bar.open = true;
     bar.replacing = replace && editable;
     bar.focus_query = true;
-    if let Some(selection) = session.model.selections().last() {
-        let selected = session.model.selected_text(*selection);
-        if !selected.is_empty()
-            && !selected.contains(['\n', '\r'])
-            && selected.chars().count() <= SEEDED_QUERY_LIMIT
-        {
-            bar.query = selected;
-        }
+    if let Some(selected) = selected_search(&session.model) {
+        bar.query = selected;
     }
+}
+
+/// The search a selection within one line makes.
+fn selected_search(model: &TextDocumentModel) -> Option<String> {
+    let selected = model.selected_text(*model.selections().last()?);
+    (!selected.is_empty()
+        && !selected.contains(['\n', '\r'])
+        && selected.chars().count() <= SEEDED_QUERY_LIMIT)
+        .then_some(selected)
+}
+
+/// Go to the next match in the editor `editor_id`, or to the one before it,
+/// the next time it draws.
+pub fn queue_step(context: &egui::Context, editor_id: Id, forward: bool) {
+    context.data_mut(|data| data.insert_temp(step_request_id(editor_id), forward));
+    context.request_repaint();
+}
+
+/// Take a step the editor was asked for: whether it goes forward.
+pub(super) fn take_step_request(context: &egui::Context, editor_id: Id) -> Option<bool> {
+    context.data_mut(|data| data.remove_temp::<bool>(step_request_id(editor_id)))
+}
+
+/// Select the next match of the last search, or the one before it, with the
+/// bar open or closed. Before any search the selected text is searched for,
+/// and with none selected the bar opens for one; it opens too to say that
+/// nothing matches. Says whether the selection moved to a match.
+pub(super) fn step(session: &mut VirtualEditorSession, forward: bool) -> bool {
+    let bar = &mut session.find;
+    if bar.query.is_empty() {
+        let Some(selected) = selected_search(&session.model) else {
+            bar.open = true;
+            bar.focus_query = true;
+            return false;
+        };
+        bar.query = selected;
+    }
+    bar.refresh(&session.model);
+    let moved = step_to_match(bar, &mut session.model, forward);
+    bar.open |= !moved;
+    moved
 }
 
 /// What a press in the bar asks of the text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Step {
+    /// The search or one of its options changed.
+    Typed,
     Next,
     Previous,
     Replace,
@@ -410,6 +462,11 @@ pub(super) fn show(
             session.find.scope = None;
             ui.memory_mut(|memory| memory.request_focus(editor_id));
             false
+        }
+        Some(Step::Typed) => {
+            // The count beside the search says which match this is.
+            ui.ctx().request_repaint();
+            show_first_match(&mut session.find, &mut session.model)
         }
         Some(Step::Next) => step_to_match(&session.find, &mut session.model, true),
         Some(Step::Previous) => step_to_match(&session.find, &mut session.model, false),
@@ -470,6 +527,9 @@ fn bar_rows(
             field.request_focus();
             select_all(ui.ctx(), query_id, &bar.query);
         }
+        if field.changed() {
+            step = Some(Step::Typed);
+        }
         report_escape_owner(&field);
         if field.lost_focus() {
             // Shift as the Enter press carried it, whatever the frame's
@@ -520,6 +580,7 @@ fn bar_rows(
                 .clicked()
             {
                 *on = !*on;
+                step = Some(Step::Typed);
             }
         }
         let label = messages.text(MessageId::EditorFindInSelection);
@@ -725,6 +786,32 @@ fn step_to_match(bar: &FindBar, model: &mut TextDocumentModel, forward: bool) ->
             .unwrap_or(matches.len() - 1)
     };
     select_match(model, matches[index].clone());
+    true
+}
+
+/// Select the first match at or after where the typing began, or the text's
+/// first when none is left there; with no match the caret goes back to where
+/// it began. Says the selection moved.
+fn show_first_match(bar: &mut FindBar, model: &mut TextDocumentModel) -> bool {
+    let Some(selected) = model.selections().last().map(|selection| selection.range()) else {
+        return false;
+    };
+    let from = match &bar.typed {
+        Some(typed) if typed.shown == selected && typed.revision == model.revision() => typed.from,
+        _ => selected.start,
+    };
+    let matches = &bar.found.chars;
+    let shown = matches
+        .get(matches.partition_point(|found| found.start < from))
+        .or_else(|| matches.first())
+        .cloned()
+        .unwrap_or(from..from);
+    select_match(model, shown.clone());
+    bar.typed = Some(Typed {
+        from,
+        shown,
+        revision: model.revision(),
+    });
     true
 }
 

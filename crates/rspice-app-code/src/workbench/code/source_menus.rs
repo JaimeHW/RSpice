@@ -45,6 +45,8 @@ const SELECT_ALL: MenuEntry = MenuEntry::command(ids::SELECT_ALL).access('A');
 const FIND: &[MenuEntry] = &[
     code(SourceCommand::FindCodeDocument).access('F'),
     code(SourceCommand::ReplaceInCodeDocument).access('M'),
+    code(SourceCommand::FindNextInCode),
+    code(SourceCommand::FindPreviousInCode).access('S'),
     code(SourceCommand::GoToLine).access('G'),
     code(SourceCommand::GoToMatchingBracket).access('B'),
 ];
