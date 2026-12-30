@@ -15,6 +15,7 @@ mod card;
 mod circuit;
 mod contents;
 mod drawing;
+mod made;
 mod netlist;
 mod outline;
 mod project;

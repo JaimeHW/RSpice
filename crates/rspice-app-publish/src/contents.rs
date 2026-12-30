@@ -13,6 +13,7 @@ use rspice_simulation_contract::run_setup::TestSetup;
 
 use crate::circuit::{Circuit, drawing_of};
 use crate::drawing;
+use crate::made;
 use crate::outline::{
     Entry, EntryKind, EntryPart, EntryState, Outline, count, part_id, shows, since_last_version,
 };
@@ -260,7 +261,7 @@ impl Contents {
         self.model.design_changed_since(run.run_id) == Some(true)
     }
 
-    /// How the result was made: "0 to 5 ms", "10 Hz to 1 MHz, 20 a decade".
+    /// How the result was made: "0 to 5 ms, step 1 µs".
     pub(crate) fn how_made(&self, result: &Listed) -> String {
         let run = &self.model.simulation.retained.runs[result.run];
         let analysis = &run.analyses[result.analysis];
@@ -269,15 +270,11 @@ impl Contents {
             .setup
             .as_ref()
             .and_then(|setup| TestSetup::read(setup).ok());
-        authored
-            .and_then(|authored| {
-                let setup = setup?;
-                let instances = setup.document.analysis_plan.instances();
-                let ran = instances.iter().find(|ran| ran.id() == authored)?;
-                Some(self.model.sim_setup.analysis_draft_summary(ran.draft()))
-            })
-            .map(|words| words.replace("->", "to"))
-            .unwrap_or_default()
+        let ran = authored.zip(setup.as_ref()).and_then(|(authored, setup)| {
+            let instances = setup.document.analysis_plan.instances();
+            instances.iter().find(|ran| ran.id() == authored)
+        });
+        made::words(run, result, ran)
     }
 
     fn project(&self, choices: &PageChoices) -> Entry {
