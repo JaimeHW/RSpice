@@ -88,6 +88,17 @@ pub enum StorageKept {
 }
 
 impl StorageKept {
+    /// What the preferences say of it.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::NotAsked | Self::Wanted => "The browser is asked after the first save",
+            Self::Asking => "Waiting for the browser's answer",
+            Self::Kept => "Kept until you clear this site's data",
+            Self::MayBeCleared => "The browser may clear it",
+            Self::Unknown => "The browser gave no answer and may clear it",
+        }
+    }
+
     /// Something worth keeping is stored.
     pub fn want(&mut self) {
         if *self == Self::NotAsked {

@@ -1361,6 +1361,16 @@ pub(super) fn value_column<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R 
         .inner
 }
 
+/// A row's value that nobody sets here, in its control column.
+pub(super) fn fixed_value(ui: &mut Ui, value: &str) {
+    let t = Tokens::get(ui.ctx());
+    ui.label(
+        egui::RichText::new(value)
+            .font(theme::sans(tokens::FS_0, FontWeight::Regular))
+            .color(t.color.text_dim),
+    );
+}
+
 /// A row's buttons, `(id, label, refusal)` each, left to right from the
 /// control column like every other value; a button with a refusal is greyed
 /// and says why. They are as tall as the page's controls, or as the

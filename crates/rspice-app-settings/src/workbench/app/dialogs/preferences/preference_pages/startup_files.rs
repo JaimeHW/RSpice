@@ -1,8 +1,10 @@
 //! Projects and files ▸ Startup and files: what RSpice opens with, how long
-//! the recent list is, whether a save keeps the file it replaces, and how
-//! much space automatic checkpoints are kept in.
+//! the recent list is, whether a save keeps the file it replaces, how much
+//! space automatic checkpoints are kept in, and in the browser whether it
+//! keeps what is stored.
 
 use egui::Ui;
+use rspice_app_services::workbench::lifecycle::durable_records;
 use rspice_app_state::workbench::preferences::CHECKPOINT_BUDGETS_MIB;
 
 use crate::ui::widgets::select;
@@ -11,7 +13,7 @@ use crate::workbench::ScalarPreference;
 use crate::workbench::{ChoicePreference, TogglePreference};
 
 use super::super::preferences_shell::{
-    control_width, searchable_row, section_heading, value_column,
+    control_width, fixed_value, searchable_row, section_heading, value_column,
 };
 use super::PreferencesDialogs;
 #[cfg(not(target_arch = "wasm32"))]
@@ -46,6 +48,20 @@ pub(super) fn section(ui: &mut Ui, state: &mut PreferencesDialogs<'_>) {
         "Keep a backup when saving a schematic file",
     );
     checkpoint_budget_row(ui, state);
+    if durable_records::browser_records().is_some() {
+        searchable_row(
+            ui,
+            "Work kept in this browser",
+            "The session, its autosaves and its results. A browser that has not agreed to \
+             keep them may clear them when space runs low or the site is not visited.",
+            &["storage", "persistent", "autosave", "site data"],
+            |ui| {
+                value_column(ui, |ui| {
+                    fixed_value(ui, state.platform.storage_kept.label());
+                });
+            },
+        );
+    }
 }
 
 /// A space in the whole units it is offered in: "512 MiB", "2 GiB".

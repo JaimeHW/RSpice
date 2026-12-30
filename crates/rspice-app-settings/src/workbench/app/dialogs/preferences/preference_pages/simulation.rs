@@ -11,18 +11,19 @@ use std::{
 
 use egui::Ui;
 
-use crate::ui::theme::{self, FontWeight};
-use crate::ui::tokens::{self, Tokens};
+use crate::ui::tokens::Tokens;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::ui::widgets::{Button, text_field};
 use crate::ui::widgets::{SizeEdit, SizeField};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::ui::{theme, tokens};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::workbench::FolderListPreference;
 use crate::workbench::{ChoicePreference, ScalarPreference};
 use rspice_app_state::workbench::preferences::MOST_RUNS_KEPT;
 
 use super::super::preferences_shell::{
-    control_width, refusable_row, searchable_row, section_heading, value_column,
+    control_width, fixed_value, refusable_row, searchable_row, section_heading, value_column,
 };
 use super::{NUMERIC_FIELD_WIDTH, PreferencesDialogs, choice_row, solver_threads_row};
 
@@ -80,12 +81,7 @@ fn simultaneous_tasks_row(ui: &mut Ui, state: &mut PreferencesDialogs<'_>) {
         |ui| {
             value_column(ui, |ui| {
                 if cfg!(target_arch = "wasm32") {
-                    let t = Tokens::get(ui.ctx());
-                    ui.label(
-                        egui::RichText::new("The browser runs one task at a time")
-                            .font(theme::sans(tokens::FS_0, FontWeight::Regular))
-                            .color(t.color.text_dim),
-                    );
+                    fixed_value(ui, "The browser runs one task at a time");
                     return;
                 }
                 let mut value = state
