@@ -379,11 +379,9 @@ fn automatic_touchstone_export_policy_captures_live_dialog_and_path_once() {
 }
 
 #[test]
-fn manual_touchstone_export_uses_imported_deck_origin_not_stale_schematic_path() {
+fn a_manual_deck_exports_nothing_by_the_open_tests_form() {
     let mut state = RunTestHost::default();
     state.model.simulation.execution.run_intent = SimulationRunIntent::ManualDeck;
-    state.model.schematic.session.current_file =
-        Some(PathBuf::from("stale").join("schematic.rsch"));
     let plan = state
         .model
         .sim_setup
@@ -398,6 +396,7 @@ fn manual_touchstone_export_uses_imported_deck_origin_not_stale_schematic_path()
             panic!("expected an S-parameter draft");
         };
         draft.touchstone_export = true;
+        draft.start_freq = "half-typed".to_owned();
     })
     .expect("the export is asked for");
     state.manual_deck = Some(crate::simulation::ManualDeckCopy::new(PathBuf::from("imported").join("rf_fixture.cir"), "deck\nV2 out 0 dc 0 ac 1 portnum 2 z0 75\nV1 in 0 dc 0 ac 1 portnum 1 z0 50\nR1 in out 100\n.sp lin 3 1Meg 3Meg\n.end\n"
@@ -419,9 +418,7 @@ fn manual_touchstone_export_uses_imported_deck_origin_not_stale_schematic_path()
         .expect("manual S-parameter task")
         .touchstone_export_policy();
 
-    let path = policy.output_path(4, 1, 2).expect("export is enabled");
-    assert!(path.ends_with("imported/rf_fixture_run0004/rf_fixture_run0004_sp01.s2p"));
-    assert!(!path.to_string_lossy().contains("schematic"));
+    assert!(policy.output_path(4, 1, 2).is_none());
 }
 
 #[test]

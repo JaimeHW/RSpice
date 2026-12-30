@@ -1259,8 +1259,7 @@ fn prepare_manual_deck_reading<R, A>(
         }
     })?;
     // A `.WAVE` file lands beside the deck, which a run in the browser does not have.
-    let output_file = manual.output_file(inputs.project);
-    let output_folder = source_directory(output_file.as_deref());
+    let output_folder = source_directory(manual.output_file(inputs.project).as_deref());
     crate::netlist_preparation::wave_files::refuse_unwritable(
         &hierarchy.parsed,
         output_folder.as_deref(),
@@ -1378,12 +1377,6 @@ fn prepare_manual_deck_reading<R, A>(
         dependency_closure_digest,
         &analysis_config_digests,
     );
-    let touchstone_export = touchstone_export_policy(
-        &plan_sparameter_draft(inputs.analysis.sim_setup),
-        inputs.analysis.testbench,
-        tasks.iter().map(PreparedTask::queued_analysis),
-        output_file.as_deref(),
-    )?;
     // What the deck its author wrote states.
     let stated = super::snapshot::stated_facts(&[source]);
 
@@ -1418,7 +1411,9 @@ fn prepare_manual_deck_reading<R, A>(
             advisories,
             manual_source: Some(source.to_owned()),
             cross_probe: None,
-            touchstone_export,
+            // A deck runs as it is written, whatever the open test's
+            // S-parameter form says. Its results are exported from Results.
+            touchstone_export: TouchstoneExportPolicy::disabled(),
             sealed_source_dependencies,
             configuration: None,
         },
