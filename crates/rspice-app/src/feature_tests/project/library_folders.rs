@@ -205,6 +205,37 @@ fn click_row(output: &egui::FullOutput, prefix: &str) -> Vec<egui::Event> {
     click_on(output, &label)
 }
 
+/// A press on the box of the table row that `prefix` starts the
+/// announcement of.
+fn click_box(output: &egui::FullOutput, prefix: &str) -> Vec<egui::Event> {
+    let nodes = &output
+        .platform_output
+        .accesskit_update
+        .as_ref()
+        .expect("the frame publishes its tree")
+        .nodes;
+    let labelled = |node: &egui::accesskit::Node| node.label()?.starts_with(prefix).then_some(());
+    let row = nodes
+        .iter()
+        .find_map(|(_, node)| labelled(node).and(node.bounds()))
+        .unwrap_or_else(|| panic!("the frame announces a row `{prefix}…`"));
+    let at = nodes
+        .iter()
+        .filter(|(_, node)| node.role() == egui::accesskit::Role::CheckBox)
+        .filter_map(|(_, node)| node.bounds())
+        .map(|area| ((area.x0 + area.x1) / 2.0, (area.y0 + area.y1) / 2.0))
+        .find(|(_, y)| (row.y0..row.y1).contains(y))
+        .map(|(x, y)| egui::pos2(x as f32, y as f32))
+        .expect("the row has a box");
+    let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::default(),
+    };
+    vec![egui::Event::PointerMoved(at), button(true), button(false)]
+}
+
 fn row(cell: &str) -> String {
     format!("Library: {LIBRARY}, Cell: {cell}, ")
 }
@@ -223,9 +254,9 @@ fn reopened(app: RSpiceApp, folders: &Folders) -> RSpiceApp {
 
 /// Spec test 6: another writer's save reads Changed on just its cellview
 /// once the window regains focus, and nothing is read again until Refresh…,
-/// which reads only the cellviews left picked.
+/// which reads only the cellviews left ticked.
 #[test]
-fn a_focus_check_marks_what_another_writer_saved_and_refresh_reads_only_the_picked() {
+fn a_focus_check_marks_what_another_writer_saved_and_refresh_reads_only_the_ticked() {
     let (mut app, folders) = kept_in_a_folder("library-focus-check");
     let mut writer = another_writer(&folders);
     saved_elsewhere(&mut writer, &folders, &["amp"], "theirs");
@@ -261,14 +292,15 @@ fn a_focus_check_marks_what_another_writer_saved_and_refresh_reads_only_the_pick
     });
     app_frame(&ctx, &mut app, Vec::new());
     let output = app_frame(&ctx, &mut app, Vec::new());
-    let press = click_row(&output, &row("amp"));
+    // Both start ticked: a press on the second row's box clears it.
+    let press = click_box(&output, &row("stage"));
     let output = app_frame(&ctx, &mut app, press);
-    let press = click_on(&output, "Reload picked");
+    let press = click_on(&output, "Reload");
     app_frame(&ctx, &mut app, press);
 
     assert!(!app.state.project.library_files.is_open(), "Refresh closes");
-    assert_eq!(note(&app, "amp").as_deref(), Some("theirs"), "the picked");
-    assert_eq!(note(&app, "stage"), None, "the one left unpicked");
+    assert_eq!(note(&app, "amp").as_deref(), Some("theirs"), "the ticked");
+    assert_eq!(note(&app, "stage"), None, "the one left unticked");
     assert!(matches!(
         status(&app, "amp"),
         Some(CellViewStatus::Found { revision: 2, .. })

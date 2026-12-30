@@ -8,13 +8,15 @@
 //! Nothing here reads the disk on a frame: a check runs when Refresh… opens,
 //! on open, when the window regains focus and on Save.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use egui::{Context, Ui};
 
-use crate::ui::widgets::table::{Cell, Column, DataTable, RowKey, TableState};
+use crate::ui::widgets::table::{CELL_PAD, Cell, Column, DataTable, RowKey, TableState};
 use crate::ui::widgets::{
-    CommandForm, Dialog, DialogChoice, DialogInitialFocus, DialogSize, Problem, TableColumn,
+    CheckState, CommandForm, DIALOG_BODY_INSET, Dialog, DialogChoice, DialogInitialFocus,
+    DialogSize, Problem, TableColumn,
 };
 use crate::workbench::app_state::Model;
 use crate::workbench::app_state::model::{
@@ -41,7 +43,7 @@ pub enum LibraryFileIntent {
     SetMode(String, LibraryMode),
     /// Point a referenced library at another folder.
     Relink(String),
-    /// List the cellviews that changed on disk and reload the picked ones.
+    /// List the cellviews that changed on disk and reload the ticked ones.
     Refresh,
     /// Drop the reference, after a review naming what it leaves unresolved.
     Detach(String),
@@ -90,12 +92,13 @@ pub enum LibraryFilesDialog {
     },
 }
 
-/// The library-file dialogs: the one open, its list's selection and the
-/// last refusal it states.
+/// The library-file dialogs: the one open, its list's selection, the
+/// cellviews Refresh reloads and the last refusal it states.
 #[derive(Debug, Clone, Default)]
 pub struct LibraryFilesDialogs {
     pub open: Option<LibraryFilesDialog>,
     pub table: TableState,
+    pub ticked: BTreeSet<(String, LibraryFile)>,
     pub error: Option<String>,
 }
 
@@ -318,7 +321,7 @@ pub fn run_library_file_intent(cx: &mut Cx<'_, ProjectFeature>, intent: LibraryF
                 cx.wb.prompt(NOTHING_TO_REFRESH);
             } else {
                 cx.state.library_files.show(LibraryFilesDialog::Refresh);
-                preselect_refresh(cx);
+                cx.state.library_files.ticked = reloadable(&cx.model.refresh_rows());
             }
         }
         LibraryFileIntent::Detach(library) => {
@@ -582,33 +585,15 @@ fn row_key(library: &str, file: &LibraryFile) -> RowKey {
     RowKey::Text(format!("{library}\u{1f}{file}"))
 }
 
-/// Pick every changed cellview Refresh can reload: those with no edits here.
-fn preselect_refresh(cx: &mut Cx<'_, ProjectFeature>) {
-    let rows = cx.model.refresh_rows();
-    let table = &mut cx.state.library_files.table;
-    let mut first = true;
-    for (index, row) in rows.iter().enumerate().filter(|(_, row)| !row.edited) {
-        let selection = crate::ui::widgets::table::Selection {
-            row: index,
-            key: Some(row_key(&row.library, &row.file)),
-            column: None,
-        };
-        if first {
-            table.selection = Some(selection.clone());
-            table.anchor = Some(selection);
-            first = false;
-        } else {
-            table.others.push(selection);
-        }
-    }
+/// A changed cellview, as a tick names it.
+fn file_of(row: &RefreshRow) -> (String, LibraryFile) {
+    (row.library.clone(), row.file.clone())
 }
 
-/// The rows a table has picked, in its order.
-fn picked<'a>(table: &TableState, rows: &'a [RefreshRow]) -> Vec<&'a RefreshRow> {
-    let keys = table.selected_keys();
-    rows.iter()
-        .filter(|row| keys.contains(&&row_key(&row.library, &row.file)))
-        .collect()
+/// Every changed cellview Refresh can reload: those with no edits here.
+fn reloadable(rows: &[RefreshRow]) -> BTreeSet<(String, LibraryFile)> {
+    let unedited = rows.iter().filter(|row| !row.edited);
+    unedited.map(file_of).collect()
 }
 
 /// A file's cell and view, as a row names them: the library's own file and
@@ -627,6 +612,9 @@ fn revision(revision: Option<u64>) -> String {
 
 /// A list of changed cellviews, flush to the dialog's edges: library, cell,
 /// view, the revision loaded and the one on disk, and where each stands.
+/// Given `ticks`, each row starts with the box that says whether it is
+/// reloaded, off for one with edits here, and the first head's box ticks
+/// them all.
 /// A dialog too narrow for six columns, on a phone, names each cellview by
 /// its path and its two revisions on one line, so where it stands is on
 /// screen without scrolling sideways.
@@ -635,39 +623,62 @@ fn cellview_table(
     id: &str,
     rows: &[RefreshRow],
     table: &mut TableState,
-    heads: (&str, &str, &str),
-    status_width: f32,
+    mut ticks: Option<&mut BTreeSet<(String, LibraryFile)>>,
+    status_head: &str,
     status: impl Fn(&RefreshRow) -> Cell,
 ) {
     let narrow = ui.available_width() < NARROW_LIST;
-    let wide = [
-        Column::name("Library", 90.0),
-        Column::name("Cell", 90.0),
-        Column::name("View", 80.0),
-        Column::number(heads.0, 64.0),
-        Column::number(heads.1, 64.0),
-        Column::words(heads.2, status_width),
-    ];
-    let compact = [
-        Column::name("Cellview", 110.0),
-        Column::number("Revision", 76.0),
-        Column::words(heads.2, status_width),
-    ];
-    let columns: &[Column] = if narrow { &compact } else { &wide };
+    let edge = DIALOG_BODY_INSET - CELL_PAD;
+    let first = |head: &str, width: f32| {
+        let column = Column::name(head, width + edge);
+        match ticks.as_deref() {
+            Some(ticked) => {
+                let on = rows.iter().filter(|row| ticked.contains(&file_of(row)));
+                let state = CheckState::of(on.count(), reloadable(rows).len());
+                column.checks(state).unsortable()
+            }
+            None => column,
+        }
+    };
+    let last = Column::reading(status_head, STATUS_LEAST + edge);
+    let columns = if narrow {
+        vec![
+            first("Cellview", 110.0),
+            Column::number("Revision", 84.0),
+            last,
+        ]
+    } else {
+        vec![
+            first("Library", 100.0),
+            Column::name("Cell", 100.0),
+            Column::name("View", 90.0),
+            Column::number("Loaded", 80.0),
+            Column::number("On disk", 80.0),
+            last,
+        ]
+    };
     let keys = rows
         .iter()
         .map(|row| row_key(&row.library, &row.file))
         .collect::<Vec<_>>();
-    let _ = DataTable::new(id, columns, rows.len())
+    let ticked = |cell: Cell, row: &RefreshRow| match ticks.as_deref() {
+        Some(ticked) => cell
+            .check(ticked.contains(&file_of(row)))
+            .check_refused(row.edited.then(|| EDITED_HERE.to_owned())),
+        None => cell,
+    };
+    let response = DataTable::new(id, &columns, rows.len())
         .state(table)
         .keys(&keys)
-        .multi_select()
+        .standard_rows()
+        .edge_inset(DIALOG_BODY_INSET)
         .show(ui, |index| {
             let row = &rows[index];
             let (cell, view) = cell_and_view(&row.file);
             if narrow {
+                let path = format!("{}/{cell}/{view}", row.library);
                 return vec![
-                    Cell::text(format!("{}/{cell}/{view}", row.library)),
+                    ticked(Cell::text(path), row),
                     Cell::number(format!(
                         "{} \u{2192} {}",
                         revision(row.loaded),
@@ -677,7 +688,7 @@ fn cellview_table(
                 ];
             }
             vec![
-                Cell::text(row.library.as_str()),
+                ticked(Cell::text(row.library.as_str()), row),
                 Cell::text(cell),
                 Cell::text(view),
                 Cell::number(revision(row.loaded)),
@@ -685,7 +696,29 @@ fn cellview_table(
                 status(row),
             ]
         });
+    let Some(ticks) = ticks.as_mut() else {
+        return;
+    };
+    if let Some((index, on)) = response.checked
+        && let Some(row) = rows.get(index).filter(|row| !row.edited)
+    {
+        if on {
+            ticks.insert(file_of(row));
+        } else {
+            ticks.remove(&file_of(row));
+        }
+    }
+    if let Some((_, on)) = response.checked_all {
+        **ticks = if on {
+            reloadable(rows)
+        } else {
+            BTreeSet::new()
+        };
+    }
 }
+
+/// Why a cellview with edits here has no tick to give.
+const EDITED_HERE: &str = "You have edited this cellview too. Use Changed on disk\u{2026} below to choose which version to keep.";
 
 /// What Refresh says when no cellview changed on disk.
 const NOTHING_TO_REFRESH: &str = "No cellview has changed on disk since this session read it.";
@@ -694,37 +727,21 @@ const NOTHING_TO_REFRESH: &str = "No cellview has changed on disk since this ses
 const NARROW_LIST: f32 = 560.0;
 
 fn changed_status(row: &RefreshRow) -> Cell {
-    let (label, problem) = changed_words(row);
-    Cell::problem(label, problem)
-}
-
-fn changed_words(row: &RefreshRow) -> (&'static str, Problem) {
     if row.edited {
-        (
+        Cell::problem(
             rspice_design::library::folder::CHANGED_SINCE_EDITING,
             Problem::Failure,
         )
     } else if row.loaded.is_none() {
-        ("New on disk", Problem::Warning)
+        Cell::problem("New on disk", Problem::Warning)
     } else {
-        ("Changed", Problem::Warning)
+        Cell::problem("Changed", Problem::Warning)
     }
 }
 
-/// The least width of the lists' last column, its head's, and the most, as
-/// a share of the dialog's body: between them it fits its widest words.
-const STATUS_LEAST: f32 = 72.0;
-const STATUS_MOST: f32 = 0.45;
-
-/// The width of a list's last column, fitted to `statuses` in `ui`.
-fn last_column_width<'a>(ui: &Ui, statuses: impl IntoIterator<Item = (&'a str, bool)>) -> f32 {
-    crate::workbench::project::dependency_status::status_column_width(
-        ui,
-        STATUS_LEAST,
-        ui.available_width() * STATUS_MOST,
-        statuses,
-    )
-}
+/// The least width of the lists' last column, which takes the width the
+/// others leave.
+const STATUS_LEAST: f32 = 120.0;
 
 impl ProjectFeature {
     /// Draw the library-file dialog that is open, if one is.
@@ -859,31 +876,30 @@ fn form_words(path: &LibraryPath, host: rspice_design::library::folder::HostPlat
 
 fn refresh_dialog(cx: &mut Cx<'_, ProjectFeature>, ctx: &Context) {
     let rows = cx.model.refresh_rows();
-    let picked_rows = picked(&cx.state.library_files.table, &rows);
-    let edited_picked = picked_rows.iter().any(|row| row.edited);
     let any_edited = rows.iter().any(|row| row.edited);
-    let refusal = cx.state.library_files.error.clone().or_else(|| {
-        edited_picked.then(|| {
-            "A picked cellview has edits here: choose Keep my version or Take the file's version for it."
-                .to_owned()
-        })
-    });
+    let refusal = cx.state.library_files.error.clone();
+    let still_reloadable = reloadable(&rows);
+    cx.state
+        .library_files
+        .ticked
+        .retain(|file| still_reloadable.contains(file));
+    let any_ticked = !cx.state.library_files.ticked.is_empty();
     // Every change went while the review was open: say so and close it.
     if rows.is_empty() {
         cx.state.library_files.close();
         cx.wb.prompt(NOTHING_TO_REFRESH);
         return;
     }
-    let mut dialog = Dialog::new("Refresh cellviews", "Reload picked")
+    let mut dialog = Dialog::new("Refresh cellviews", "Reload")
     .description(
-        "These cellviews changed on disk since this session read them. The picked ones are read again; the rest keep what is loaded.",
+        "These cellviews changed on disk since this session read them. The ticked ones are read again; the rest keep what is loaded.",
     )
     .size(DialogSize::Transaction)
     .flush_body()
     .overlay_scrollbar()
     .primary_on_enter(false)
     .initial_focus(DialogInitialFocus::BodyControl)
-    .primary_enabled(!picked_rows.is_empty() && !edited_picked)
+    .primary_enabled(any_ticked)
     .ghost("Cancel");
     if any_edited {
         dialog = dialog.secondary("Changed on disk\u{2026}");
@@ -891,26 +907,26 @@ fn refresh_dialog(cx: &mut Cx<'_, ProjectFeature>, ctx: &Context) {
     if let Some(refusal) = refusal.as_deref() {
         dialog = dialog.hint(refusal);
     }
-    let table = &mut cx.state.library_files.table;
+    let LibraryFilesDialogs { table, ticked, .. } = &mut *cx.state.library_files;
     let choice = dialog.show(ctx, |ui| {
-        let width = last_column_width(ui, rows.iter().map(|row| (changed_words(row).0, true)));
         cellview_table(
             ui,
             "workbench.project.library-files.refresh",
             &rows,
             table,
-            ("Loaded", "On disk", "Status"),
-            width,
+            Some(ticked),
+            "Status",
             changed_status,
         );
     });
     match choice {
         DialogChoice::Primary => {
-            let picked = picked(&cx.state.library_files.table, &rows)
-                .into_iter()
-                .map(|row| (row.library.clone(), row.file.clone()))
+            let ticked = rows
+                .iter()
+                .map(file_of)
+                .filter(|file| cx.state.library_files.ticked.contains(file))
                 .collect::<Vec<_>>();
-            match cx.model.refresh_library_files(&picked) {
+            match cx.model.refresh_library_files(&ticked) {
                 Ok((count, pruned)) => {
                     cx.state.library_files.close();
                     announce(
@@ -945,7 +961,10 @@ fn changed_on_disk_dialog(cx: &mut Cx<'_, ProjectFeature>, ctx: &Context) {
         let first = &rows[0];
         table.select(0, Some(row_key(&first.library, &first.file)));
     }
-    let selected = picked(table, &rows).first().map(|row| (*row).clone());
+    let selected = rows
+        .iter()
+        .find(|row| table.selected_key() == Some(&row_key(&row.library, &row.file)))
+        .cloned();
     let kept = |row: &RefreshRow| {
         cx.model
             .library_files
@@ -978,14 +997,13 @@ fn changed_on_disk_dialog(cx: &mut Cx<'_, ProjectFeature>, ctx: &Context) {
         // Every row here changed on disk since its edits began, as the
         // title says: the column states what is chosen for each, and Save
         // refuses each not yet chosen.
-        let width = last_column_width(ui, [("Not chosen", true), ("Keep my version", false)]);
         cellview_table(
             ui,
             "workbench.project.library-files.changed-on-disk",
             &rows,
             table,
-            ("Loaded", "On disk", "Choice"),
-            width,
+            None,
+            "Choice",
             |row| {
                 let index = rows.iter().position(|each| each == row).unwrap_or_default();
                 if kept_rows[index] {
