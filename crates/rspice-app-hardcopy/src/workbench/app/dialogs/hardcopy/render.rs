@@ -642,7 +642,7 @@ fn ensure_preview(ctx: &Context, draft: &mut HardcopyDialogState) {
             }
             Ok(_) => {
                 draft.preview_failed_generation = Some(ticket.generation);
-                draft.error = Some(DialogError::preview(wording::fault(
+                draft.error = Some(DialogError::preview(super::wording::fault(
                     "the preview came back without its page",
                 )));
                 draft.error_section = None;
