@@ -314,6 +314,111 @@ fn a_rename_refuses_a_name_it_cannot_follow_on_a_card_and_names_its_line() {
     }
 }
 
+/// A device is found wherever a card names it: in a current, as the source a
+/// sweep steps or an analysis takes, by the devices it couples or controls,
+/// and in a quantity of it. A node of its name is another name.
+#[test]
+fn a_device_is_found_and_renamed_where_cards_name_it() {
+    let root = format!(
+        "amp_tb\n{INCLUDE_INCLUDE}V1 V1 0 1\nR1 V1 out 1k\nF1 out 0 V1 2\nL1 out a 1u\n\
+         L2 a 0 1u\nK1 L1 L2 0.9\nB1 b 0 V={{2*i(V1)}}\nM1 out a 0 0 nm\n.dc V1 0 5 1\n\
+         .tf v(out) V1\n.noise v(V1) V1 dec 5 1 1k\n.print tran i(V1) v(V1)\n\
+         .save @m1[id] i(L1)\n.end\n"
+    );
+    let mut harness = deck(&root, ".model nm nmos\n");
+    let mut expected = root.clone();
+    for (after, old, new, renamed) in [
+        (
+            "V1 V1",
+            "V1",
+            "Vin",
+            &[
+                ("V1 V1 0", "Vin V1 0"),
+                ("0 V1 2", "0 Vin 2"),
+                ("i(V1)", "i(Vin)"),
+                (".dc V1", ".dc Vin"),
+                (") V1", ") Vin"),
+            ][..],
+        ),
+        (
+            "L1 out",
+            "L1",
+            "Lp",
+            &[("L1 out", "Lp out"), ("K1 L1", "K1 Lp"), ("i(L1)", "i(Lp)")][..],
+        ),
+        (
+            "M1 out",
+            "M1",
+            "Mn",
+            &[("M1 out", "Mn out"), ("@m1[", "@Mn[")][..],
+        ),
+    ] {
+        let mut rename = renamed_to(&mut harness, after, old, new);
+        commit_rename(&mut harness.model, &mut harness.state.netlist, &mut rename)
+            .unwrap_or_else(|refusal| panic!("{old} is renamed: {refusal}"));
+        for (before, now) in renamed {
+            expected = expected.replace(before, now);
+        }
+        assert_eq!(file_text(&harness, None), expected);
+    }
+
+    // From where it is read as from its own line.
+    caret_on(&mut harness, ".dc", "Vin");
+    let messages = harness.wb.messages();
+    let caret = name_at_caret(&harness.model, &mut harness.state.netlist, messages)
+        .expect("a device under the caret");
+    let lines = reference_rows(&caret, messages)
+        .iter()
+        .map(|row| row.line)
+        .collect::<Vec<_>>();
+    assert_eq!(lines, [3, 5, 9, 11, 12, 13, 14]);
+}
+
+/// A device keeps the letter that says what it is, takes no name another
+/// device has, and is not renamed where a longer name starts with it.
+#[test]
+fn a_device_rename_that_changes_the_circuit_is_refused() {
+    let root = format!(
+        "amp_tb\n{INCLUDE_INCLUDE}.subckt cell a b\nR1 a mid 1k\nR2 mid b 1k\n.ends cell\n\
+         V1 in 0 1\nX1 in 0 cell\nR3 in 0 1k\nR4 in 0 1k\n.print tran v(x1.mid) i(x1.r2)\n\
+         .save v1#branch\n.end\n"
+    );
+    let mut harness = deck(&root, "* models\n");
+    for (after, word, new_name, whys) in [
+        ("R3 in", "R3", "C3", &["must start with R"][..]),
+        ("R3 in", "R3", "r4", &["already a device", "line 10"][..]),
+        (
+            "X1 in",
+            "X1",
+            "Xa",
+            &["line 11", "inside a longer name"][..],
+        ),
+        (
+            "R2 mid",
+            "R2",
+            "Rb",
+            &["line 11", "inside a longer name"][..],
+        ),
+        (
+            "V1 in",
+            "V1",
+            "Vin",
+            &["line 12", "inside a longer name"][..],
+        ),
+    ] {
+        let refusal = renamed_to(&mut harness, after, word, new_name)
+            .plan()
+            .clone()
+            .err()
+            .unwrap_or_else(|| panic!("{word} was renamed to {new_name}"));
+        for why in whys {
+            assert!(refusal.contains(why), "{new_name}: {refusal}");
+        }
+    }
+    let plan = renamed_to(&mut harness, "R1 a", "R1", "Ra").plan().clone();
+    assert!(plan.is_ok(), "{plan:?}");
+}
+
 /// A new name that would change the circuit is refused: a node renamed to
 /// ground is joined to it, an expression reads `r-load` as `r` minus `load`,
 /// and a constant, a quantity or a function of the simulator's stays its own.

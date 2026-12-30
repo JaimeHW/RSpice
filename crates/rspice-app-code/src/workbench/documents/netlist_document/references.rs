@@ -93,8 +93,8 @@ pub(crate) const fn kind_words(kind: DeckSymbolKind) -> (MessageId, MessageId) {
             MessageId::NetlistKindModelLabel,
         ),
         DeckSymbolKind::Instance => (
-            MessageId::NetlistKindInstance,
-            MessageId::NetlistKindInstanceLabel,
+            MessageId::NetlistKindDevice,
+            MessageId::NetlistKindDeviceLabel,
         ),
     }
 }
@@ -204,9 +204,6 @@ pub(crate) fn name_at_caret(
     let written = match &name {
         DeckName::Symbol(symbol) => {
             let symbol = deck.symbol(*symbol).ok_or_else(place_caret)?;
-            if symbol.kind() == DeckSymbolKind::Instance {
-                return Err(place_caret());
-            }
             symbol.name().into_owned()
         }
         DeckName::Node { name, .. } => name.clone(),
@@ -221,9 +218,9 @@ pub(crate) fn name_at_caret(
 
 /// Every place `name` is written in the deck and its includes, in file and
 /// source order: a definition and the reads the index binds to it, with the
-/// `name=value` an instance of a subcircuit gives one of its parameters and
-/// a parameter written bare as a value; or every place a node of one scope is
-/// written.
+/// `name=value` an instance of a subcircuit gives one of its parameters, a
+/// parameter written bare as a value and a device whose quantity is asked
+/// for; or every place a node of one scope is written.
 fn places(deck: &DeckIndex, texts: &[String], name: &DeckName) -> Vec<DeckPlace> {
     let mut places = match name {
         DeckName::Node { name, scope } => deck
@@ -247,6 +244,7 @@ fn places(deck: &DeckIndex, texts: &[String], name: &DeckName) -> Vec<DeckPlace>
                 .collect::<Vec<_>>();
             places.extend(instance_assignments(deck, texts, *symbol));
             places.extend(bare_values(deck, texts, *symbol));
+            places.extend(device_quantities(deck, texts, *symbol));
             places
         }
     };
@@ -352,6 +350,49 @@ fn bare_values(deck: &DeckIndex, texts: &[String], symbol: usize) -> Vec<DeckPla
                 });
             }
         }
+    }
+    places
+}
+
+/// Where a card asks for a quantity of the device `symbol`: `m1` in
+/// `.save @m1[id]`.
+fn device_quantities(deck: &DeckIndex, texts: &[String], symbol: usize) -> Vec<DeckPlace> {
+    let Some(device) = deck
+        .symbol(symbol)
+        .filter(|symbol| symbol.kind() == DeckSymbolKind::Instance)
+    else {
+        return Vec::new();
+    };
+    let name = device.name();
+    let mut places = Vec::new();
+    for card in deck.cards() {
+        let file = card.file();
+        let Some(text) = texts.get(file) else {
+            continue;
+        };
+        if card.kind() == DeckCardKind::Control
+            || !text
+                .get(card.bytes())
+                .is_some_and(|written| written.contains('@'))
+            || deck.resolve(DeckSymbolKind::Instance, &name, card.scope()) != Some(symbol)
+        {
+            continue;
+        }
+        places.extend(
+            card.tokens()
+                .into_iter()
+                .filter(|token| {
+                    token.kind == DeckTokenKind::Name
+                        && text[..token.span.start].ends_with('@')
+                        && text
+                            .get(token.span.clone())
+                            .is_some_and(|written| written.eq_ignore_ascii_case(&name))
+                })
+                .map(|token| DeckPlace {
+                    file,
+                    span: token.span,
+                }),
+        );
     }
     places
 }
@@ -621,6 +662,26 @@ fn plan(
     {
         return Err(messages.format(refusal, &[("name", new_name)]));
     }
+    // SPICE knows a resistor from a capacitor by the name's first letter.
+    let first = |name: &str| {
+        name.chars()
+            .next()
+            .map(|letter| letter.to_ascii_uppercase())
+    };
+    if let DeckName::Symbol(symbol) = &caret.name
+        && let Some(device) = caret.index.deck().symbol(*symbol)
+        && device.kind() == DeckSymbolKind::Instance
+        && let Some(letter) = first(old).filter(|letter| Some(*letter) != first(new_name))
+        && !caret
+            .index
+            .deck()
+            .reads_spectre(device.file(), device.location().line)
+    {
+        return Err(messages.format(
+            MessageId::NetlistRenameDeviceLetter,
+            &[("old", old), ("letter", &letter.to_string())],
+        ));
+    }
     if let Some(collision) = collision(caret, new_name, places) {
         let (file, byte, kind) = collision;
         return Err(messages.format(
@@ -713,7 +774,7 @@ fn collision(
                 }
                 DeckSymbolKind::Parameter => &[DeckSymbolKind::Parameter],
                 DeckSymbolKind::Function => &[DeckSymbolKind::Function],
-                DeckSymbolKind::Instance => &[],
+                DeckSymbolKind::Instance => &[DeckSymbolKind::Instance],
             };
             let scopes = std::iter::once(definition.scope())
                 .chain(deck.references_to(*symbol).map(|read| read.scope()))
@@ -747,6 +808,10 @@ fn unbound_read(caret: &NameAtCaret, places: &[DeckPlace]) -> Option<(usize, usi
             let symbol = deck.symbol(*symbol)?;
             (Some(symbol.kind()), symbol.scope())
         }
+    };
+    let device = match caret.name {
+        DeckName::Symbol(symbol) if kind == Some(DeckSymbolKind::Instance) => Some(symbol),
+        _ => None,
     };
     // A word starts at `byte`, so a name the index knows covers it when one
     // is written over it at all.
@@ -819,7 +884,11 @@ fn unbound_read(caret: &NameAtCaret, places: &[DeckPlace]) -> Option<(usize, usi
                                 })
                             })
                             .flatten()
-                            .map(|(at, _)| (at, MessageId::NetlistInsideLongerName))
+                            .map(|(at, _)| at)
+                            .or_else(|| {
+                                starts_longer_name(deck, device?, written, name, card.scope())
+                            })
+                            .map(|at| (at, MessageId::NetlistInsideLongerName))
                     });
                     if let Some((at, inside)) = found {
                         return Some((file, start + at, inside));
@@ -833,8 +902,8 @@ fn unbound_read(caret: &NameAtCaret, places: &[DeckPlace]) -> Option<(usize, usi
 
 /// Whether the word `tokens[at]` of `card`, written as the name `name` of
 /// something of `kind` (a node for `None`) and bound to nothing the index
-/// knows, may name it: it is no word of the card's own, and no device has
-/// the name.
+/// knows, may name it: it is no word of the card's own, and nothing else of
+/// the name is read there, a device or, for a device, a parameter.
 fn may_name(
     deck: &DeckIndex,
     kind: Option<DeckSymbolKind>,
@@ -851,6 +920,8 @@ fn may_name(
     let form_fits = match kind {
         Some(DeckSymbolKind::Function) => called,
         None | Some(DeckSymbolKind::Parameter) => !called,
+        // An element reads the devices it names by their place.
+        Some(DeckSymbolKind::Instance) => card.kind() != DeckCardKind::Instance,
         Some(_) => true,
     };
     let of_the_card = match card.kind() {
@@ -880,7 +951,15 @@ fn may_name(
             .iter()
             .any(|word| word.eq_ignore_ascii_case(name))
         && deck
-            .resolve(DeckSymbolKind::Instance, name, card.scope())
+            .resolve(
+                if kind == Some(DeckSymbolKind::Instance) {
+                    DeckSymbolKind::Parameter
+                } else {
+                    DeckSymbolKind::Instance
+                },
+                name,
+                card.scope(),
+            )
             .is_none()
 }
 
@@ -932,6 +1011,43 @@ fn scope_through(deck: &DeckIndex, path: &str, scope: usize) -> Option<usize> {
         let of = deck.symbol(instance)?.target()?;
         deck.symbol(of)?.opens()
     })
+}
+
+/// Where `text`, on a card in `scope`, holds a longer name the device
+/// `device`, called `name`, opens or stands inside: `x1` in `x1.mid` and
+/// `v(x2.x1.mid)`, `v1` in `v1#branch` and `m1` in `m1:id`.
+fn starts_longer_name(
+    deck: &DeckIndex,
+    device: usize,
+    text: &str,
+    name: &str,
+    scope: usize,
+) -> Option<usize> {
+    let part = |c: char| c.is_alphanumeric() || matches!(c, '_' | '.' | ':' | '#');
+    let of = deck.symbol(device)?.scope();
+    let lower = text.to_ascii_lowercase();
+    lower
+        .match_indices(&name.to_ascii_lowercase())
+        .map(|(at, _)| at)
+        .find(|at| {
+            let mut after = text[at + name.len()..].chars();
+            if !after
+                .next()
+                .is_some_and(|next| matches!(next, '.' | ':' | '#'))
+                || !after.next().is_some_and(part)
+            {
+                return false;
+            }
+            let start = text[..*at].rfind(|c: char| !part(c)).map_or(0, |last| {
+                last + text[last..].chars().next().map_or(1, char::len_utf8)
+            });
+            match &text[start..*at] {
+                "" => deck.resolve(DeckSymbolKind::Instance, name, scope) == Some(device),
+                path => path
+                    .strip_suffix(['.', ':'])
+                    .is_some_and(|path| scope_through(deck, path, scope) == Some(of)),
+            }
+        })
 }
 
 /// Each longer name in `text` that ends in `name`, as `x1.mid` ends in
