@@ -1551,7 +1551,8 @@ pub fn selection_summary(state: &CanvasFacts<'_>, target: ContextTarget) -> Stri
             .find(|component| component.id == id)
             .map(|component| {
                 let kind = component.kind_name();
-                let value = if component.value.trim().is_empty() {
+                let own = rspice_design::schematic::value_label::own_value(component);
+                let value = if own.trim().is_empty() {
                     component.library_cell.as_ref().map_or_else(
                         || kind.as_ref(),
                         |binding| {
@@ -1562,7 +1563,7 @@ pub fn selection_summary(state: &CanvasFacts<'_>, target: ContextTarget) -> Stri
                         },
                     )
                 } else {
-                    component.value.trim()
+                    own.trim()
                 };
                 format!("{} · {value} · {path}", component.name)
             })

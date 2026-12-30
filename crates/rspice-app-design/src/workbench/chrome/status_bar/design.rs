@@ -11,6 +11,7 @@ use crate::workbench::app::in_place_session;
 use crate::workbench::app_state::{Model, PlatformState};
 use crate::workbench::slots::DesignState;
 use crate::workbench::state::{WorkbenchSession, Workspace};
+use rspice_design::schematic::value_label::own_value;
 use rspice_schematic_editor::session::EditorSession;
 use rspice_schematic_editor::symbol_editor::session::{label_name, shape_kind};
 
@@ -109,10 +110,11 @@ pub fn selection_summary(
                 } else {
                     component.name.as_str()
                 };
-                if component.value.trim().is_empty() {
+                let value = own_value(component);
+                if value.trim().is_empty() {
                     name.to_owned()
                 } else {
-                    format!("{name} · {}", component.value)
+                    format!("{name} · {value}")
                 }
             })
             .unwrap_or_else(|| "Selected object unavailable".to_owned())

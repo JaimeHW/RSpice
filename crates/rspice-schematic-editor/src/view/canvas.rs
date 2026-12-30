@@ -160,7 +160,8 @@ pub fn selection_accessibility_status(view: &CanvasAccessibilityView<'_>) -> Str
     }) {
         let name = component.name.trim();
         let name = if name.is_empty() { "unnamed" } else { name };
-        let value = component.value.trim();
+        let own = rspice_design::schematic::value_label::own_value(component);
+        let value = own.trim();
         let kind = component.kind_name();
         let value = if !value.is_empty() {
             value
