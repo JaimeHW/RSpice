@@ -45,6 +45,18 @@ impl IncludeSearchEntry {
     }
 }
 
+/// The folder a stored `entry` names: from `folder` when it is relative, `\`
+/// being read as a separator on every system, since a project written on
+/// Windows can be opened on another; itself when it is a whole path.
+#[must_use]
+pub fn include_folder_from(folder: &Path, entry: &Path) -> PathBuf {
+    if entry.is_absolute() {
+        return entry.to_path_buf();
+    }
+    let entry = entry.to_string_lossy();
+    folder.join(entry.replace(['\\', '/'], std::path::MAIN_SEPARATOR_STR))
+}
+
 /// The project's ordered include search chain, resolved to host directories.
 ///
 /// A relative entry is relative to the project's data root, so a moved project
@@ -79,8 +91,8 @@ impl IncludeSearchChain {
                 .map(|entry| {
                     let placed = entry.is_absolute() || data_root.is_some();
                     let resolved = match data_root {
-                        Some(root) if !entry.is_absolute() => root.join(entry),
-                        _ => entry.clone(),
+                        Some(root) => include_folder_from(root, entry),
+                        None => entry.clone(),
                     };
                     IncludeSearchEntry {
                         authored: entry.clone(),

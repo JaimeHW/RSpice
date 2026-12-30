@@ -17,12 +17,14 @@ pub use plan_configuration::{
 mod reference_preparation;
 mod replaced_files;
 pub use replaced_files::{ReplacedFile, write_replaced_files};
+mod include_folders;
 mod schematic_buffers;
 mod veriloga_cells;
 mod veriloga_copy;
 #[cfg(not(target_arch = "wasm32"))]
 mod veriloga_disk;
 mod veriloga_starter;
+pub use include_folders::{stored_include_path, stored_source_include_path};
 pub use veriloga_cells::{
     DeclaredModule, ImportClosure, ImportClosureFile, ImportedInclude, VERILOGA_VIEW,
     declared_cell_interface, hdl_cell_for_module, hdl_view, place_veriloga_view,
@@ -37,7 +39,8 @@ pub use veriloga_disk::{
     ChangedSourceFile, DiskClosure, DiskInclude, DiskIncludeLine, SourceFilesRead,
     disk_include_folders, keep_bundle_in_file, keep_source_file_as_utf8, read_disk_closure,
     read_source_file, read_source_files, reload_source_file, source_files_changed_on_disk,
-    source_files_outside_encoding, write_new_source_file, write_source_files,
+    source_files_outside_encoding, store_include_folders_from, write_new_source_file,
+    write_source_files,
 };
 
 pub use veriloga_starter::{

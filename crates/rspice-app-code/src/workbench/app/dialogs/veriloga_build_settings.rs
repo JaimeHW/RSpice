@@ -286,7 +286,9 @@ impl PreprocessingDraft {
         missing_folder: Option<&str>,
     ) -> bool {
         let refusals = FieldRefusals::of(self, messages);
-        render_preprocessing_fields(rows, self, &refusals, messages, missing_folder)
+        // The import stores the folders once it knows where the source goes.
+        let whole = |folder: &std::path::Path| folder.to_path_buf();
+        render_preprocessing_fields(rows, self, &refusals, messages, missing_folder, &whole)
     }
 
     fn include_refusal(&self, messages: &MessageCatalog) -> Option<String> {
@@ -410,7 +412,10 @@ fn missing_folder(paths: &[String], root: Option<PathBuf>) -> Option<String> {
     let root = root.filter(|path| path.is_absolute() && !cfg!(target_arch = "wasm32"))?;
     let parent = root.parent()?;
     paths.iter().find_map(|path| {
-        let folder = parent.join(path);
+        let folder = rspice_simulation::netlist_preparation::include_folder_from(
+            parent,
+            std::path::Path::new(path),
+        );
         let missing = match folder.metadata() {
             Ok(info) => !info.is_dir(),
             Err(error) => error.kind() == std::io::ErrorKind::NotFound,
@@ -724,6 +729,15 @@ pub(in crate::workbench) fn render_veriloga_build_settings(
     let save = messages.text(MessageId::VerilogABuildSettingsSave);
     let description = messages.text(MessageId::VerilogABuildSettingsDescription);
 
+    let project_folder = model.workspace.content.project.data_root();
+    let source_file = draft.source.bundle().file_path(project_folder);
+    let stored = |folder: &std::path::Path| {
+        crate::state::workspace::stored_source_include_path(
+            folder,
+            source_file.as_deref().and_then(std::path::Path::parent),
+            project_folder,
+        )
+    };
     let mut edited = false;
     let choice = CommandForm::new(&title, &primary)
         .describe(&description)
@@ -739,7 +753,7 @@ pub(in crate::workbench) fn render_veriloga_build_settings(
             None => Ok(None),
         })
         .show(ctx, |rows| {
-            edited = form_body(rows, &mut draft, &refusals, messages);
+            edited = form_body(rows, &mut draft, &refusals, messages, &stored);
             None
         });
     if edited {
@@ -783,6 +797,7 @@ fn render_preprocessing_fields(
     refusals: &FieldRefusals,
     messages: &MessageCatalog,
     missing_folder: Option<&str>,
+    stored: &dyn Fn(&std::path::Path) -> PathBuf,
 ) -> bool {
     let text = |id| messages.text(id);
     let mut edited = false;
@@ -833,7 +848,7 @@ fn render_preprocessing_fields(
     if edit.pick
         && let Some(folder) = pick_include_folder(&choose_folder)
     {
-        draft.include_draft = folder.display().to_string();
+        draft.include_draft = stored(&folder).display().to_string();
         let _ = draft.add_include(messages);
         edited = true;
     }
@@ -909,6 +924,7 @@ fn form_body(
     draft: &mut VerilogABuildSettingsDraft,
     refusals: &FieldRefusals,
     messages: &MessageCatalog,
+    stored: &dyn Fn(&std::path::Path) -> PathBuf,
 ) -> bool {
     let text = |id| messages.text(id);
     let mut edited = false;
@@ -949,6 +965,7 @@ fn form_body(
         refusals,
         messages,
         draft.missing_folder.as_deref(),
+        stored,
     );
     let [units, convergence, discontinuities, hidden, portability] = [
         MessageId::VerilogABuildSettingsUnitsRanges,

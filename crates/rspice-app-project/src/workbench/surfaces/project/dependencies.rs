@@ -980,7 +980,7 @@ fn run(ctx: &Context, cx: &mut Cx<'_, ProjectFeature>, view: &LedgerView, asked:
                 Addition::Library => run_library_file_intent(cx, LibraryFileIntent::Attach),
                 Addition::IncludePath => {
                     if let Some(folder) = pick_folder("Add include search path") {
-                        let stored = include_paths::stored_include_path(
+                        let stored = crate::state::workspace::stored_include_path(
                             &folder,
                             cx.model.workspace.content.project.data_root(),
                         );
@@ -1068,7 +1068,7 @@ fn change(cx: &mut Cx<'_, ProjectFeature>, row: &DependencyRow) {
             .push(crate::workbench::framework::requests::LocateModelFile { library: name }),
         DependencyKind::IncludePath => {
             if let Some(folder) = pick_folder("Change include search path") {
-                let stored = include_paths::stored_include_path(
+                let stored = crate::state::workspace::stored_include_path(
                     &folder,
                     cx.model.workspace.content.project.data_root(),
                 );

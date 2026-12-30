@@ -13,6 +13,7 @@ use rspice_app_code::workbench::app::dialogs::source_document::{
 };
 use rspice_app_code::workbench::code::commands::SourceCommand;
 use rspice_app_state::workbench::workspace::Workspace;
+use rspice_app_workbench::workbench::framework::command_registry::ids;
 use rspice_app_workbench::workbench::localization::MessageId;
 use std::path::PathBuf;
 
@@ -174,6 +175,42 @@ fn a_selected_include_folder_moves_and_goes_by_its_own_row_actions() {
         user.find(&remove).is_none(),
         "with its folder gone, no row is selected"
     );
+}
+
+/// A change of the include folders is one step of the project's Undo, as it
+/// is on the Project page, and a project open read-only takes none.
+#[test]
+fn an_include_folder_change_is_undone_and_a_read_only_project_takes_none() {
+    let mut user = deck_dialog(&["models", "pdk"]);
+    let messages = user.app.state.workbench.messages();
+    let remove = messages.text(MessageId::NetlistIncludeSearchPathRemove);
+    press(&mut user, "2. pdk");
+    press(&mut user, &remove);
+    assert_eq!(folders(&user), ["models"]);
+    press(&mut user, &messages.text(MessageId::CommonClose));
+    // The project's history is taken back from the Design page.
+    user.app.state.workbench.activate(Workspace::Design);
+    user.settle();
+    user.app.execute_command_key(ids::UNDO);
+    assert_eq!(folders(&user), ["models", "pdk"]);
+
+    user.app.state.model.safe_mode.activate(
+        rspice_app_state::state::write_policy::LocalSafeModeOptions {
+            open_project_read_only: true,
+            ..Default::default()
+        },
+        String::new(),
+    );
+    user.app.state.workbench.activate(Workspace::Netlist);
+    open_source_document_dialog(&mut user.app.state).expect("the dialog opens");
+    user.settle();
+    user.expect(&messages.text(MessageId::SourceProjectReadOnly));
+    press(&mut user, "2. pdk");
+    assert!(
+        user.find(&remove).is_none(),
+        "no row of a read-only project is selected"
+    );
+    assert_eq!(folders(&user), ["models", "pdk"]);
 }
 
 /// The search goes on past the rows, so a list that ended at its last row

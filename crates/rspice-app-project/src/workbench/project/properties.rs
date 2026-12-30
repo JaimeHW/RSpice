@@ -85,7 +85,7 @@ impl ProjectPropertiesEdit {
             steps.push(format!("set project top to {library}/{cell}"));
         }
         if self.include_search_paths.is_some() {
-            steps.push("change include search paths".to_owned());
+            steps.push(Model::INCLUDE_FOLDERS_STEP.to_owned());
         }
         match steps.as_slice() {
             [only] => only.clone(),

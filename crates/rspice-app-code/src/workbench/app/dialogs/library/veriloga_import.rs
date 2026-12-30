@@ -256,7 +256,10 @@ fn keep_in_file(
         .transpose()?
         .unwrap_or_default();
     let result =
-        crate::state::workspace::keep_bundle_in_file(bundle, Some(&target), project_folder)
+        crate::state::workspace::store_include_folders_from(bundle, &target, project_folder)
+            .and_then(|()| {
+                crate::state::workspace::keep_bundle_in_file(bundle, Some(&target), project_folder)
+            })
             .and_then(|_| {
                 // A file may have changed while the form was open. A copy can
                 // also encounter a different, higher-priority header.

@@ -12,7 +12,7 @@ use crate::sweeps::CornerRunConfig;
 pub mod dependencies;
 mod include_search;
 pub mod startup_nets;
-pub use include_search::{IncludeSearchChain, IncludeSearchEntry};
+pub use include_search::{IncludeSearchChain, IncludeSearchEntry, include_folder_from};
 
 pub mod measurements;
 

@@ -23,6 +23,9 @@ pub struct ProjectPropertiesEditRecord {
 }
 
 impl Model {
+    /// What Undo calls a change of the include folders, wherever it is made.
+    pub const INCLUDE_FOLDERS_STEP: &'static str = "change include search paths";
+
     /// Replace the project's properties with `candidate` as one project
     /// transaction, and record it as one step of Undo described by
     /// `description`. A new top view must be one the project can run from:

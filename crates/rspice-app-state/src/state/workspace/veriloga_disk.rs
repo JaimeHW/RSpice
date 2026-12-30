@@ -26,8 +26,10 @@ use crate::state::project_sources::{
     source_text_digest,
 };
 use rspice_design::deck::{TextEncoding, UnencodableCharacter};
+use rspice_simulation::netlist_preparation::include_folder_from;
 use rspice_vocabulary::product::ContentDigest;
 
+use super::include_folders::stored_source_include_path;
 use super::replaced_files::write_file;
 
 /// How one include of a source kept in files resolved.
@@ -336,10 +338,37 @@ pub fn disk_include_folders(bundle: &ProjectSourceBundle, root: &Path) -> Vec<Pa
             profile
                 .include_paths
                 .iter()
-                .map(|path| folder.join(path))
+                .map(|path| include_folder_from(folder, Path::new(path)))
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// Store each include folder of `bundle`'s build settings that is named by
+/// its whole path from the folder of the main file `root` where
+/// [`stored_source_include_path`] can.
+pub fn store_include_folders_from(
+    bundle: &mut ProjectSourceBundle,
+    root: &Path,
+    project_folder: Option<&Path>,
+) -> Result<(), String> {
+    let Some(path) = bundle.build_profile_path().map(str::to_owned) else {
+        return Ok(());
+    };
+    let Some(mut profile) = profile_of(bundle) else {
+        return Ok(());
+    };
+    for folder in &mut profile.include_paths {
+        if Path::new(folder).is_absolute() {
+            *folder = stored_source_include_path(Path::new(folder), root.parent(), project_folder)
+                .display()
+                .to_string();
+        }
+    }
+    bundle
+        .replace_file_content(&path, profile.to_toml()?)
+        .map(|_| ())
+        .map_err(|error| error.to_string())
 }
 
 fn profile_of(

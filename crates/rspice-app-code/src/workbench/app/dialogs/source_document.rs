@@ -171,7 +171,10 @@ fn render_netlist_source_document_dialog(
     // folders kept as they were typed, until a change is kept or the dialog
     // closes.
     let refusal_id = egui::Id::new("code.source_document.include_folders_refusal");
+    let read_only = model.safe_mode.project_read_only();
     let dialog = match ctx.data(|data| data.get_temp::<String>(refusal_id)) {
+        // Why every row is grey is a fact about the project, not an error.
+        _ if read_only => dialog.hint(messages.text(MessageId::SourceProjectReadOnly)),
         Some(refusal) => dialog
             .hint(refusal)
             .hint_tone(crate::ui::widgets::DialogHintTone::Error),
@@ -180,7 +183,9 @@ fn render_netlist_source_document_dialog(
 
     let mut search_paths = None;
     let choice = dialog.show_with_initial_body_focus(ctx, |ui| {
-        search_paths = include_folders_body(ui, code, model, messages);
+        ui.add_enabled_ui(!read_only, |ui| {
+            search_paths = include_folders_body(ui, code, model, messages);
+        });
         None
     });
     if let Some(paths) = search_paths {
@@ -189,12 +194,12 @@ fn render_netlist_source_document_dialog(
         let added = (paths.len() > model.workspace.content.project.include_search_paths().len())
             .then(|| paths.last().cloned())
             .flatten();
-        if let Err(error) = model
-            .workspace
-            .content
-            .project
-            .set_include_search_paths(paths)
-            .map_err(|error| error.to_string())
+        // The one step of Undo, and the one refusal, a change of the same
+        // setting has on the Project page.
+        let mut properties = model.workspace.content.project.properties();
+        properties.include_search_paths = paths;
+        if let Err(error) =
+            model.publish_project_properties(properties, Model::INCLUDE_FOLDERS_STEP)
         {
             if let Some(added) = added
                 && code.include_search_draft.is_empty()
@@ -204,11 +209,6 @@ fn render_netlist_source_document_dialog(
             ctx.data_mut(|data| data.insert_temp(refusal_id, error));
         } else {
             ctx.data_mut(|data| data.remove::<String>(refusal_id));
-            model.workspace.content.project_metadata_dirty = true;
-            // The chain decides which file every relative include
-            // resolves to, so the deck's diagnostics are no longer
-            // evidence about the chain that is now in force.
-            model.invalidate_source_evidence();
         }
     }
     if matches!(
@@ -360,7 +360,8 @@ fn include_search_paths(
             );
         }
         section_block_gap(ui);
-        if let Some(folder) = include_folder_field(ui, code, messages) {
+        let project_folder = model.workspace.content.project.data_root();
+        if let Some(folder) = include_folder_field(ui, code, project_folder, messages) {
             let mut next = authored.clone();
             next.push(folder);
             action = Some(next);
@@ -510,6 +511,9 @@ fn include_folder_row(
 fn include_folder_field(
     ui: &mut Ui,
     code: &mut SourceEditingState,
+    #[cfg_attr(target_arch = "wasm32", expect(unused_variables))] project_folder: Option<
+        &std::path::Path,
+    >,
     messages: MessageCatalog,
 ) -> Option<std::path::PathBuf> {
     let height = control_height(ui);
@@ -552,7 +556,10 @@ fn include_folder_field(
                     .set_title(messages.text(MessageId::NetlistIncludeSearchPaths))
                     .pick_folder()
             {
-                added = Some(picked);
+                added = Some(crate::state::workspace::stored_include_path(
+                    &picked,
+                    project_folder,
+                ));
             }
             if add.show(ui).clicked() || entered {
                 added = Some(std::path::PathBuf::from(code.include_search_draft.trim()));
