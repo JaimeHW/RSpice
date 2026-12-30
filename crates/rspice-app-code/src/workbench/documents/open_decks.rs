@@ -331,6 +331,15 @@ impl OpenDecks {
         }
     }
 
+    /// The open file whose save under way is the one numbered `save`.
+    pub(crate) fn saving_mut(&mut self, save: u64) -> Option<&mut OpenFile> {
+        self.decks
+            .iter_mut()
+            .map(|deck| &mut deck.root)
+            .chain(self.files.iter_mut().map(|held| &mut held.file))
+            .find(|file| file.pending_save == Some(save))
+    }
+
     /// Every include file open, with its key and the deck it shows with.
     pub fn shared(&self) -> std::slice::Iter<'_, SharedFile> {
         self.files.iter()

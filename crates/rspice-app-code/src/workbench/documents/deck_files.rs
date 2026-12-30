@@ -2384,8 +2384,10 @@ fn save_order(path: &Path, update: impl FnOnce(&mut SaveOrder)) -> SaveOrder {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn ask_to_save(path: &Path) -> u64 {
+    // One count for every file, so a save is told by its number alone.
+    static ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     save_order(path, |order| {
-        order.operation += 1;
+        order.operation = ASKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         order.committed = None;
     })
     .operation
@@ -2534,16 +2536,11 @@ pub fn land_saved_before_run(
 ) -> Option<String> {
     let SavedBeforeRun { files, refusal } = saved;
     for (edited, written) in files {
-        let Some(file) = netlist
-            .decks
-            .file_at_mut(edited.include.as_deref(), &edited.path)
-        else {
+        // The file is told by its save, wherever it is now. A save the
+        // reader made meanwhile holds the file to what it wrote.
+        let Some(file) = netlist.decks.saving_mut(edited.save) else {
             continue;
         };
-        // A save the reader made meanwhile holds the file to what it wrote.
-        if file.pending_save != Some(edited.save) {
-            continue;
-        }
         file.pending_save = None;
         match written {
             Some((stamp, line_ending)) => {
@@ -2979,8 +2976,9 @@ fn relocate(model: &mut Model, id: DeckId, path: &Path) {
 /// project keeps as text takes the name. An open deck keeps its text and
 /// its edits, still unsaved, under the new name. Refused, with a sentence,
 /// for an empty name, one holding a folder, a name another file in that
-/// folder or another stored deck has, or a rename the disk refused. The
-/// notice to show, or none when the name is the deck's own.
+/// folder or another stored deck has, a file still being saved, or a rename
+/// the disk refused. The notice to show, or none when the name is the deck's
+/// own.
 pub fn rename_deck(
     model: &mut Model,
     netlist: &mut NetlistDocumentState,
@@ -3030,6 +3028,14 @@ pub fn rename_deck(
         }
         return Ok(Some(renamed));
     };
+    // A save under way writes the file by the name it had when it was asked
+    // for, whichever deck's tab it was asked on.
+    let key = super::open_decks::FileKey::disk(&path);
+    if netlist.decks.all_files().any(|file| {
+        file.pending_save.is_some() && super::open_decks::FileKey::disk(&file.path) == key
+    }) {
+        return Err(messages.format(MessageId::NetlistFileStillSaving, &[("name", &old)]));
+    }
     let to = path.with_file_name(name);
     #[cfg(not(target_arch = "wasm32"))]
     let moved = crate::io::durable_file::rename_no_replace(&path, &to);

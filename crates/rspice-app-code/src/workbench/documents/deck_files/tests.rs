@@ -130,6 +130,58 @@ fn a_deck_keeps_its_edit_after_a_hard_link_collision_and_a_case_change() {
     assert_eq!(std::fs::read_to_string(link).unwrap(), DECK);
 }
 
+/// A deck is not renamed while its save is written: the save would make the
+/// old file again and find no tab to land on. Once it has ended the deck
+/// takes the new name, and is saved under it.
+#[test]
+fn a_deck_is_renamed_only_once_its_save_has_ended() {
+    let folder = Folder::new("rename-saving");
+    let path = folder.write("a.cir", DECK.as_bytes());
+    let mut harness = opened(&path);
+    let messages = harness.wb.messages();
+    let id = harness.state.netlist.decks.first().expect("open").id;
+    let edited = format!("{DECK}* mine\n");
+    assert!(edit_deck_file(
+        &mut harness.model,
+        &mut harness.state.netlist,
+        edited.clone()
+    ));
+    read_decks_away_here();
+    let held = hold_next_file_task();
+    harness
+        .state
+        .start_file_save(SaveScope::Front, None, messages)
+        .expect("the save starts");
+    let rename = |harness: &mut SourceHarness| {
+        rename_deck(
+            &mut harness.model,
+            &mut harness.state.netlist,
+            id,
+            "b.cir",
+            messages,
+        )
+    };
+    assert_eq!(
+        rename(&mut harness),
+        Err("a.cir is still being saved.".to_owned())
+    );
+    drop(held);
+    let saved = loop {
+        if let Some(saved) = harness.state.poll_file_save() {
+            break saved;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    };
+    saved.expect("the deck is saved");
+    rename(&mut harness).expect("the deck is renamed");
+    assert!(!path.exists());
+    assert!(root(&harness).pending_save.is_none());
+    assert_eq!(
+        std::fs::read_to_string(folder.0.join("b.cir")).expect("the renamed deck"),
+        edited
+    );
+}
+
 /// A file grown on disk past what the machine can hold is not read again,
 /// as an open would not read it: the look says why, in the open's words,
 /// the tab keeps its text, and Save does not write over the file it could
