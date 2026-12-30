@@ -9,6 +9,15 @@ use rspice_publication::{
     pack::{read, unpack},
 };
 
+/// What `work` comes to, as nothing here waits.
+fn now<T>(work: impl Future<Output = T>) -> T {
+    let mut waits = std::task::Context::from_waker(std::task::Waker::noop());
+    match std::pin::pin!(work).poll(&mut waits) {
+        std::task::Poll::Ready(done) => done,
+        std::task::Poll::Pending => panic!("the work waits for something"),
+    }
+}
+
 fn colour() -> Colour {
     Colour([118, 173, 255])
 }
@@ -54,7 +63,7 @@ fn page(samples: usize) -> (Packed, Vec<f64>, Vec<f64>) {
     let mut y: Vec<f64> = x.iter().map(|t| (t * 1e6).sin()).collect();
     y[1] = f64::NAN;
     y[2] = f64::INFINITY;
-    let data = numbers::write(&mut packer, &x, &[&y, &x]).unwrap();
+    let data = now(numbers::write(&mut packer, &x, &[&y, &x])).unwrap();
     let netlist = packer
         .add(FileKind::Text, "R1 a 0 8.2k\n".repeat(100).as_bytes())
         .unwrap();
@@ -254,7 +263,7 @@ fn every_sample_is_kept_and_no_peak_is_lost() {
 fn a_curve_that_turns_back_has_no_coarser_copies() {
     let mut packer = Packer::new();
     let x: Vec<f64> = (0..70_000).map(|i| (i as f64 * 1e-3).sin()).collect();
-    let data = numbers::write(&mut packer, &x, &[&x]).unwrap();
+    let data = now(numbers::write(&mut packer, &x, &[&x])).unwrap();
     assert_eq!(data.order, Order::Free);
     assert!(data.levels.is_empty());
     assert_eq!(data.x.len(), 2);
@@ -267,7 +276,7 @@ fn short_curves_share_a_file() {
     let runs: Vec<Vec<f64>> = (0..200).map(|run| vec![f64::from(run); 3]).collect();
     let mut curves = numbers::Curves::new(&mut packer);
     let data: Vec<_> = (runs.iter())
-        .map(|run| curves.add(3, 1, |_, range| Ok(run[range].into())).unwrap())
+        .map(|run| now(curves.add(3, 1, async |_, range| Ok(run[range].into()))).unwrap())
         .collect();
     curves.finish().unwrap();
     let files: HashSet<_> = data.iter().map(|data| data.columns[0][0].file).collect();

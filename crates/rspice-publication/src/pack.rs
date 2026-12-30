@@ -8,6 +8,7 @@ use std::{
     io::{Read, Write},
 };
 
+use flate2::write::GzEncoder;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
@@ -62,6 +63,12 @@ impl Packer {
         self.add(FileKind::Json, &json(value)?)
     }
 
+    /// Adds a text that was packed while it was written.
+    pub fn add_long(&mut self, file: LongFile) -> Result<FileRef, PageError> {
+        let packed = file.encoder.finish().map_err(unpackable)?;
+        self.store(file.kind, &packed, true, file.size)
+    }
+
     pub(crate) fn next(&self) -> FileRef {
         self.store.len() as FileRef
     }
@@ -74,16 +81,25 @@ impl Packer {
             .filter(|packed| packed.len() < bytes.len());
         let gzip = packed.is_some();
         let stored = packed.as_deref().unwrap_or(bytes);
-        let too_large = PageError::FileTooLarge {
-            size: bytes.len() as u64,
-        };
+        self.store(kind, stored, gzip, bytes.len() as u64)
+    }
+
+    /// Keeps a file. `size` is its length after unpacking.
+    fn store(
+        &mut self,
+        kind: FileKind,
+        stored: &[u8],
+        gzip: bool,
+        size: u64,
+    ) -> Result<FileRef, PageError> {
+        let too_large = PageError::FileTooLarge { size };
         if stored.is_empty() {
             return Err(PageError::Empty { at: "file".into() });
         }
         if stored.len() > MAX_PART_BYTES as usize {
             return Err(too_large);
         }
-        let size = u32::try_from(bytes.len()).map_err(|_| too_large)?;
+        let size = u32::try_from(size).map_err(|_| too_large)?;
         if self
             .parts
             .last()
@@ -137,6 +153,39 @@ impl Packer {
             });
         }
         Ok(packed)
+    }
+}
+
+/// A text that is packed while it is written, so a long one is never held
+/// whole.
+pub struct LongFile {
+    kind: FileKind,
+    encoder: GzEncoder<Vec<u8>>,
+    size: u64,
+}
+
+impl LongFile {
+    pub fn new(kind: FileKind) -> Self {
+        Self {
+            kind,
+            encoder: encoder(),
+            size: 0,
+        }
+    }
+
+    /// Adds the next piece, and refuses once the file cannot fit in a page.
+    pub fn write(&mut self, piece: &[u8]) -> Result<(), PageError> {
+        self.encoder.write_all(piece).map_err(unpackable)?;
+        self.size += piece.len() as u64;
+        if self.encoder.get_ref().len() > MAX_PART_BYTES as usize || self.size > u32::MAX.into() {
+            return Err(PageError::FileTooLarge { size: self.size });
+        }
+        Ok(())
+    }
+
+    /// Bytes after unpacking.
+    pub fn size(&self) -> u64 {
+        self.size
     }
 }
 
@@ -199,8 +248,16 @@ pub fn unpack(bytes: &[u8], limit: usize) -> Result<Vec<u8>, PageError> {
     Ok(out)
 }
 
+fn encoder() -> GzEncoder<Vec<u8>> {
+    GzEncoder::new(Vec::new(), flate2::Compression::default())
+}
+
+fn unpackable(error: std::io::Error) -> PageError {
+    PageError::Unreadable(error.to_string())
+}
+
 fn pack(bytes: &[u8]) -> Vec<u8> {
-    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    let mut encoder = encoder();
     encoder
         .write_all(bytes)
         .and_then(|()| encoder.finish())
