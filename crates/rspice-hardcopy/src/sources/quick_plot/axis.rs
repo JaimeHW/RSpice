@@ -15,6 +15,8 @@ use super::*;
 
 use rspice_results::number_format::tick_label;
 use rspice_results::visualization_document::AxisScale;
+use rspice_vocabulary::quantity::{AngleDisplay, FrequencyDisplay, QuantityPresentationPolicy};
+use serde::{Deserialize, Serialize};
 
 /// The widest span, in decades, over which a printed axis rules its mantissas.
 ///
@@ -24,6 +26,69 @@ use rspice_results::visualization_document::AxisScale;
 /// by span (`ui::plot::scale::minor_grid_values`) and the page has to agree,
 /// or the same sweep is a grid on one and a wash on the other.
 const MINOR_DECADE_LIMIT: f64 = 6.0;
+
+/// The unit an axis is read in: its name, and how many of it one stored unit
+/// is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ReadUnit<'a> {
+    pub name: &'a str,
+    pub per_stored: f64,
+}
+
+impl<'a> ReadUnit<'a> {
+    /// `unit`, in which the values are stored.
+    pub(crate) fn stored(unit: &'a str) -> Self {
+        Self {
+            name: unit,
+            per_stored: 1.0,
+        }
+    }
+}
+
+/// The units the reader has frequencies and phases shown in. An axis on paper
+/// is lettered in them as the sheet's own axis is: its values are named in the
+/// reader's unit, and stand where they do in the stored one.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReaderUnits {
+    pub frequency: FrequencyDisplay,
+    pub angle: AngleDisplay,
+}
+
+impl ReaderUnits {
+    fn policy(self) -> QuantityPresentationPolicy {
+        QuantityPresentationPolicy {
+            frequency_display: self.frequency,
+            angle_display: self.angle,
+            ..QuantityPresentationPolicy::default()
+        }
+    }
+
+    /// How an abscissa stored in `unit` is read.
+    pub(crate) fn abscissa(self, unit: &str) -> ReadUnit<'_> {
+        if unit != "Hz" {
+            return ReadUnit::stored(unit);
+        }
+        let (per_stored, _, name) = self.policy().frequency_axis_transform();
+        ReadUnit { name, per_stored }
+    }
+
+    /// How an ordinate stored in `unit` is read.
+    pub(crate) fn ordinate(self, unit: &str) -> ReadUnit<'_> {
+        let (per_degree, _, name) = self.policy().degree_axis_transform();
+        match unit {
+            "\u{b0}" => ReadUnit {
+                name,
+                per_stored: per_degree,
+            },
+            "rad" if name != "rad" => ReadUnit {
+                name,
+                per_stored: 180.0 / std::f64::consts::PI,
+            },
+            _ => ReadUnit::stored(unit),
+        }
+    }
+}
 
 /// Project a source value into the space the page is laid out in.
 ///
@@ -57,7 +122,7 @@ pub fn plot_axes(
         ),
         (SemanticAxisKind::Vertical, y_scale, "y", 9_000),
     ] {
-        let (rules, anchor) = ruled_axis(kind, scale, frame, "")?;
+        let (rules, anchor) = ruled_axis(kind, scale, frame, ReadUnit::stored(""))?;
         ticks.extend(rules);
         if let Some(anchor) = anchor {
             captions.push(SemanticPlotCaption::new(
@@ -70,13 +135,13 @@ pub fn plot_axes(
 }
 
 /// One axis of `frame`, ruled in source space and mapped to the page, and
-/// the anchor its ticks are offsets from when they are offsets, stated in
+/// the anchor its ticks are offsets from when they are offsets, both read in
 /// `unit`.
 pub(super) fn ruled_axis(
     kind: SemanticAxisKind,
     scale: AxisScale,
     frame: &PlotFrame,
-    unit: &str,
+    unit: ReadUnit<'_>,
 ) -> Result<(Vec<SemanticAxisTick>, Option<String>), HardcopySourceError> {
     let (min, max) = match kind {
         SemanticAxisKind::Horizontal => (frame.x_minimum, frame.x_maximum),
@@ -89,10 +154,18 @@ pub(super) fn ruled_axis(
     }
     let mut anchor = None;
     let rules = if scale == AxisScale::Logarithmic {
-        logarithmic_rules(min, max)
+        logarithmic_rules(min, max, unit.per_stored)
     } else {
-        let axis = rspice_results::plot_axis::linear_ticks(min, max, 6);
-        anchor = rspice_results::plot_axis::anchor_label(&axis, unit);
+        let mut axis = rspice_results::plot_axis::linear_ticks(min, max, 6);
+        rspice_results::plot_axis::name_ticks_in_unit(
+            &mut axis.ticks,
+            axis.anchor,
+            axis.step,
+            (unit.per_stored, 0.0),
+        );
+        axis.anchor = axis.anchor.map(|anchor| anchor * unit.per_stored);
+        axis.step *= unit.per_stored;
+        anchor = rspice_results::plot_axis::anchor_label(&axis, unit.name);
         axis.ticks
             .into_iter()
             .map(|(value, label)| (value, label, true))
@@ -101,19 +174,20 @@ pub(super) fn ruled_axis(
     Ok((mapped_rules(kind, frame, rules)?, anchor))
 }
 
-/// One axis of `frame` ruled at `values`, each named as the sheet names a
-/// tick it places itself.
+/// One axis of `frame` ruled at `values`, each named in `unit` as the sheet
+/// names a tick it places itself.
 pub(super) fn ruled_at(
     kind: SemanticAxisKind,
     frame: &PlotFrame,
     values: &[f64],
+    unit: ReadUnit<'_>,
 ) -> Result<Vec<SemanticAxisTick>, HardcopySourceError> {
     mapped_rules(
         kind,
         frame,
         values
             .iter()
-            .map(|&value| (value, tick_label(value), true))
+            .map(|&value| (value, tick_label(value * unit.per_stored), true))
             .collect(),
     )
 }
@@ -164,14 +238,15 @@ fn mapped_rules(
     Ok(ticks)
 }
 
-fn logarithmic_rules(min: f64, max: f64) -> Vec<(f64, String, bool)> {
+fn logarithmic_rules(min: f64, max: f64, per_stored: f64) -> Vec<(f64, String, bool)> {
     let first = min.ceil() as i32;
     let last = max.floor() as i32;
     let mut rules = Vec::new();
     for decade in first..=last {
         let value = 10.0_f64.powi(decade);
         if value.is_finite() && value > 0.0 {
-            rules.push((f64::from(decade), tick_label(value), true));
+            let label = tick_label(value * per_stored);
+            rules.push((f64::from(decade), label, true));
         }
     }
     if max - min > MINOR_DECADE_LIMIT {
@@ -189,7 +264,7 @@ fn logarithmic_rules(min: f64, max: f64) -> Vec<(f64, String, bool)> {
                 continue;
             }
             let label = if promote {
-                tick_label(value)
+                tick_label(value * per_stored)
             } else {
                 String::new()
             };

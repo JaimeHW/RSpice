@@ -6,8 +6,8 @@ mod overlay;
 mod strips;
 
 use super::*;
-pub use axis::plot_axes;
-pub(crate) use axis::project;
+pub(crate) use axis::{ReadUnit, project};
+pub use axis::{ReaderUnits, plot_axes};
 use axis::{ruled_at, ruled_axis};
 pub(crate) use columns::print_read;
 pub use columns::{PRINT_COLUMNS_PER_INCH, print_columns};
@@ -185,6 +185,7 @@ pub(crate) fn quick_plot_in(
                 strip,
                 key: (*unit).to_owned(),
                 unit: (*unit).to_owned(),
+                per_stored: 1.0,
                 scale,
                 range: range.map_or(AxisRange::Record, AxisRange::Pinned),
                 degrees: *unit == "\u{b0}" && scale != AxisScale::Logarithmic && !pinned_y,
@@ -211,13 +212,24 @@ pub(crate) struct PlotAxis {
     pub strip: usize,
     /// What the sheet keeps the strip by, which a note pinned to it names.
     pub key: String,
+    /// The unit its values are read in, and how many of it one stored unit is.
     pub unit: String,
+    pub per_stored: f64,
     pub scale: AxisScale,
     pub range: AxisRange,
     /// Whether it is ruled on the sheet's degree steps.
     pub degrees: bool,
     /// The colour its values take where the strip has several axes.
     pub ink: Option<[u8; 3]>,
+}
+
+impl PlotAxis {
+    fn read_unit(&self) -> ReadUnit<'_> {
+        ReadUnit {
+            name: &self.unit,
+            per_stored: self.per_stored,
+        }
+    }
 }
 
 /// What an ordinate spans.
@@ -560,7 +572,7 @@ fn strip_axes(
         SemanticAxisKind::Horizontal,
         abscissa.scale,
         &frames[0],
-        &abscissa.unit,
+        abscissa.read_unit(),
     )?;
     for (strip, rect) in rects.iter().enumerate() {
         ticks.extend(verticals.iter().map(|tick| SemanticAxisTick {
@@ -621,9 +633,15 @@ fn strip_axes(
             })
             .filter(|values| !values.is_empty());
         let (mut horizontals, anchor) = if let Some(values) = degrees {
-            (ruled_at(SemanticAxisKind::Vertical, frame, &values)?, None)
+            let ruled = ruled_at(SemanticAxisKind::Vertical, frame, &values, axis.read_unit())?;
+            (ruled, None)
         } else {
-            ruled_axis(SemanticAxisKind::Vertical, axis.scale, frame, unit)?
+            ruled_axis(
+                SemanticAxisKind::Vertical,
+                axis.scale,
+                frame,
+                axis.read_unit(),
+            )?
         };
         // The unit stands on the top value while that one is at the top, and
         // else at the head of the values alone, where the sheet writes it.
@@ -669,7 +687,12 @@ fn further_ordinate(
 ) -> Result<Vec<SemanticAxisTick>, HardcopySourceError> {
     /// How far a value's mark reaches from the axis.
     const MARK_UM: i64 = 800;
-    let (ruled, anchor) = ruled_axis(SemanticAxisKind::Secondary, axis.scale, frame, &axis.unit)?;
+    let (ruled, anchor) = ruled_axis(
+        SemanticAxisKind::Secondary,
+        axis.scale,
+        frame,
+        axis.read_unit(),
+    )?;
     let mut values = ruled
         .into_iter()
         .filter(|tick| !tick.label.is_empty())

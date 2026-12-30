@@ -541,6 +541,40 @@ pub fn spaced_by_ratio(first: [f64; 2], last: [f64; 2]) -> bool {
     geometric && !arithmetic
 }
 
+/// Names each tick by what its value is in another unit, `scale` times the
+/// stored one plus `offset`, and leaves it where it stands. `anchor` is what
+/// the names are offsets from, where they are, and `step` what the ticks are
+/// apart, both as stored.
+pub fn name_ticks_in_unit(
+    ticks: &mut [(f64, String)],
+    anchor: Option<f64>,
+    step: f64,
+    (scale, offset): (f64, f64),
+) {
+    let step = step * scale.abs();
+    let names = match anchor {
+        // Offsets are differences, so the unit's own offset cancels out of
+        // every tick and appears only in the anchor.
+        Some(anchor) => {
+            let deltas: Vec<f64> = ticks
+                .iter()
+                .map(|(value, _)| (*value - anchor) * scale)
+                .collect();
+            offset_tick_labels(&deltas, step)
+        }
+        None => {
+            let values: Vec<f64> = ticks
+                .iter()
+                .map(|(value, _)| value.mul_add(scale, offset))
+                .collect();
+            axis_tick_labels(&values, step)
+        }
+    };
+    for ((_, label), name) in ticks.iter_mut().zip(names) {
+        *label = name;
+    }
+}
+
 /// The chrome an offset axis states once: its anchor, with the unit.
 pub fn anchor_label(series: &TickSeries, unit: &str) -> Option<String> {
     series

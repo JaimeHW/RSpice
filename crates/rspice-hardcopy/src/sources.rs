@@ -36,7 +36,7 @@ pub use prepared::{
 pub(crate) use quick_plot::PlotArea;
 pub(crate) use quick_plot::print_read;
 pub use quick_plot::{
-    PRINT_COLUMNS_PER_INCH, PlotFrame, QuickAbscissa, QuickResultSeries,
+    PRINT_COLUMNS_PER_INCH, PlotFrame, QuickAbscissa, QuickResultSeries, ReaderUnits,
     RetainedCursorInterpolation, RetainedQuickMarker, RetainedQuickNote, RetainedQuickNoteAnchor,
     RetainedQuickViewOverlay, RetainedQuickViewOverlays, RetainedQuickViewport,
     nondegenerate_range, plot_axes, print_columns, quick_plot_from_scaled_series,

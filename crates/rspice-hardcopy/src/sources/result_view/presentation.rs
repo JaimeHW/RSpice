@@ -149,6 +149,9 @@ pub struct ResultsQuickViewPresentation {
     /// is not the page they reviewed.
     #[serde(default)]
     pub(super) overlay: RetainedQuickViewOverlays,
+    /// The units the reader has the sheet's axes read in.
+    #[serde(default)]
+    pub(in crate::sources) units: ReaderUnits,
     /// What folds the eye, its signal named, as its sheet folds it.
     #[serde(default)]
     pub(super) eye: EyeFold,
@@ -188,6 +191,7 @@ impl ResultsQuickViewPresentation {
         let captured = Self {
             viewer,
             overlay,
+            units: ReaderUnits::default(),
             eye: EyeFold::default(),
             eye_window: RetainedQuickViewport::default(),
             spectrum: QuickSpectrum::default(),
@@ -255,6 +259,13 @@ impl ResultsQuickViewPresentation {
 
     pub fn viewer(&self) -> ResultViewer {
         self.viewer
+    }
+
+    /// Letter the axes in the units the reader has them in.
+    #[must_use]
+    pub fn read_in(mut self, units: ReaderUnits) -> Self {
+        self.units = units;
+        self
     }
 
     /// Print the spectrum the sheet draws.

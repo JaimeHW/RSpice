@@ -184,7 +184,7 @@ fn pages_of<'a>(
 ) -> Result<Vec<StripPage<'a>>, HardcopySourceError> {
     let (viewer, sheet) = (presentation.viewer(), &presentation.sheet);
     let overlay = RetainedQuickViewOverlay::of_strip(strip)?;
-    let mut plots = strip_plots(viewer, strip, &overlay)?.into_iter();
+    let mut plots = strip_plots(viewer, strip, &overlay, presentation.units)?.into_iter();
     let first = plots
         .next()
         .map(|plot| with_fact_row(plot, sheet.figures_of(strip.analysis_id)));

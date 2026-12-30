@@ -48,6 +48,7 @@ pub(in crate::sources) fn strip_plots(
     viewer: ResultViewer,
     strip: &DrawnStrip,
     overlay: &RetainedQuickViewOverlay,
+    units: ReaderUnits,
 ) -> Result<Vec<SemanticPlot>, HardcopySourceError> {
     // The first further axis stands in the page's right inset.
     let beyond = strip
@@ -65,9 +66,16 @@ pub(in crate::sources) fn strip_plots(
     let panes: Vec<Pane<'_>> = strip
         .panes
         .iter()
-        .filter_map(|pane| pane_on_paper(pane, &strip.abscissa, columns))
+        .filter_map(|pane| pane_on_paper(pane, &strip.abscissa, columns, units))
         .collect();
     let pages = strip_pages(strip.lanes.len(), panes.len(), area.plot_height);
+    let abscissa = QuickAbscissa::new(
+        strip.abscissa.quantity.clone(),
+        strip.abscissa.unit.clone(),
+        axis_scale(strip.abscissa.logarithmic),
+    )
+    .read_in(units);
+    let window = strip.abscissa.window;
     let mut lanes = strip.lanes.as_slice();
     let mut panes = panes.into_iter();
     pages
@@ -76,7 +84,7 @@ pub(in crate::sources) fn strip_plots(
             let (here, below) = lanes.split_at(rows);
             lanes = below;
             let panes = panes.by_ref().take(held).collect();
-            page_plot(viewer, &strip.abscissa, (here, panes), overlay, area)
+            page_plot(viewer, (&abscissa, window), (here, panes), overlay, area)
         })
         .collect()
 }
@@ -87,6 +95,7 @@ fn pane_on_paper<'a>(
     pane: &'a DrawnPane,
     abscissa: &DrawnAbscissa,
     columns: usize,
+    units: ReaderUnits,
 ) -> Option<Pane<'a>> {
     let x_scale = axis_scale(abscissa.logarithmic);
     let several = pane.axes.len() > 1;
@@ -118,10 +127,12 @@ fn pane_on_paper<'a>(
         };
         let one_ink = rest.iter().all(|(curve, _)| curve.ink == first.ink);
         let at = drawn.axes.len();
+        let read = units.ordinate(&axis.unit);
         drawn.axes.push(PlotAxis {
             strip: 0,
             key: axis.key.clone(),
-            unit: axis.unit.clone(),
+            unit: read.name.to_owned(),
+            per_stored: read.per_stored,
             scale: y_scale,
             range: axis.range.map_or(AxisRange::Window, AxisRange::Pinned),
             // A full turn is ruled as the sheet rules it, at each quarter.
@@ -139,11 +150,7 @@ fn pane_on_paper<'a>(
                     unit: axis.unit.clone(),
                     points,
                 };
-                (
-                    series,
-                    at,
-                    look(curve, several.then_some(axis.unit.as_str())),
-                )
+                (series, at, look(curve, several.then_some(read.name)))
             }));
     }
     (!drawn.axes.is_empty()).then_some(drawn)
@@ -153,7 +160,7 @@ fn pane_on_paper<'a>(
 /// another page is left to that page.
 fn page_plot(
     viewer: ResultViewer,
-    abscissa: &DrawnAbscissa,
+    (abscissa, window): (&QuickAbscissa, (f64, f64)),
     (lanes, panes): (&[DrawnLane], Vec<Pane<'_>>),
     overlay: &RetainedQuickViewOverlay,
     area: PlotArea,
@@ -195,7 +202,6 @@ fn page_plot(
             looks.push(look);
         }
     }
-    let x_scale = axis_scale(abscissa.logarithmic);
     let mut plot = quick_plot_on(
         area,
         viewer,
@@ -203,7 +209,7 @@ fn page_plot(
         (&series, &axis_of),
         &axes,
         Some(overlay),
-        &QuickAbscissa::new(abscissa.quantity.clone(), abscissa.unit.clone(), x_scale),
+        abscissa,
     )?;
     for (trace, look) in plot.traces.iter_mut().zip(&looks) {
         trace.look = Some(SemanticTraceLook {
@@ -215,7 +221,7 @@ fn page_plot(
     }
     name_families_once(&mut plot, &looks, &axis_of);
     if let Some(frame) = plot.frames.first().filter(|_| !lanes.is_empty()) {
-        let captions = lane_words(lanes, abscissa.window, *frame, x_scale);
+        let captions = lane_words(lanes, window, *frame, abscissa.scale);
         plot.captions.extend(captions);
     }
     Ok(plot)
@@ -330,6 +336,7 @@ fn lane_axis(lanes: usize) -> PlotAxis {
         strip: 0,
         key: AXIS_LANES_UNIT.to_owned(),
         unit: AXIS_LANES_UNIT.to_owned(),
+        per_stored: 1.0,
         scale: AxisScale::Linear,
         range: AxisRange::Pinned((0.0, lanes as f64)),
         degrees: false,

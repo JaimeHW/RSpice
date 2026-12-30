@@ -4,13 +4,12 @@
 use egui::Color32;
 
 use super::format::{
-    axis_tick_labels, offset_anchor_label, offset_tick_labels, tick_label, unit_carries_its_decade,
-    unprefixed_tick_labels,
+    offset_anchor_label, tick_label, unit_carries_its_decade, unprefixed_tick_labels,
 };
 use super::sample::SweepShape;
 use super::scale::{
     LabelColumn, TickSeries, XScale, anchor_label, decade_ticks, fitted_linear_ticks, linear_ticks,
-    linear_ticks_at,
+    linear_ticks_at, name_ticks_in_unit,
 };
 
 /// One axis: range, tick positions/labels, and the unit shown at its end.
@@ -128,38 +127,18 @@ impl Axis {
         self.display_scale = scale;
         self.display_offset = offset;
         self.unit = unit.into();
-        let display = |value: f64| value.mul_add(scale, offset);
-        let display_step = self.tick_step * scale.abs();
-        match self.anchor {
-            // Offsets are differences, so the transform's offset cancels out
-            // of every tick and appears only in the anchor.
-            Some(anchor) => {
-                let deltas = self
-                    .ticks
-                    .iter()
-                    .map(|(value, _)| (*value - anchor) * scale)
-                    .collect::<Vec<_>>();
-                let labels = offset_tick_labels(&deltas, display_step);
-                for ((_, label), text) in self.ticks.iter_mut().zip(labels) {
-                    *label = text;
-                }
-                self.offset_anchor = Some(offset_anchor_label(
-                    display(anchor),
-                    &self.unit,
-                    display_step,
-                ));
-            }
-            None => {
-                let values = self
-                    .ticks
-                    .iter()
-                    .map(|(value, _)| display(*value))
-                    .collect::<Vec<_>>();
-                let labels = axis_tick_labels(&values, display_step);
-                for ((_, label), text) in self.ticks.iter_mut().zip(labels) {
-                    *label = text;
-                }
-            }
+        name_ticks_in_unit(
+            &mut self.ticks,
+            self.anchor,
+            self.tick_step,
+            (scale, offset),
+        );
+        if let Some(anchor) = self.anchor {
+            self.offset_anchor = Some(offset_anchor_label(
+                anchor.mul_add(scale, offset),
+                &self.unit,
+                self.tick_step * scale.abs(),
+            ));
         }
         self
     }

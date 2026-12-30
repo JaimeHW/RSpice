@@ -138,7 +138,12 @@ fn the_s_parameter_sheet_prints_its_coefficients_in_decibels() {
     run.analyses.push(analysis);
     run.lifecycle = SimulationRunLifecycle::Completed;
     let source = RetainedQuickViewSource::try_new(&run, 3, |_| true).unwrap();
-    let plot = quick_network_plot(&source, &RetainedQuickViewOverlay::default()).unwrap();
+    let plot = quick_network_plot(
+        &source,
+        &RetainedQuickViewOverlay::default(),
+        ReaderUnits::default(),
+    )
+    .unwrap();
     let labels = plot
         .traces
         .iter()
@@ -176,7 +181,11 @@ fn an_s_parameter_of_zero_is_a_gap_and_not_a_refused_page() {
             AnalysisResult::new(3, AnalysisType::SParameter, "SP", 0.0).with_waveforms(waveforms);
         let run = completed(analysis);
         let source = RetainedQuickViewSource::try_new(&run, 3, |_| true).unwrap();
-        quick_network_plot(&source, &RetainedQuickViewOverlay::default())
+        quick_network_plot(
+            &source,
+            &RetainedQuickViewOverlay::default(),
+            ReaderUnits::default(),
+        )
     };
     let plot = printed(vec![
         coefficient("S11", [0.5, 0.0, 0.25]),
@@ -967,8 +976,12 @@ fn strip_of(axes: Vec<DrawnAxis>) -> DrawnStrip {
 }
 
 fn on_paper(strip: &DrawnStrip) -> SemanticPlot {
+    on_paper_in(strip, ReaderUnits::default())
+}
+
+fn on_paper_in(strip: &DrawnStrip, units: ReaderUnits) -> SemanticPlot {
     let overlay = RetainedQuickViewOverlay::of_strip(strip).unwrap();
-    let mut pages = strip_plots(ResultViewer::Waves, strip, &overlay).unwrap();
+    let mut pages = strip_plots(ResultViewer::Waves, strip, &overlay, units).unwrap();
     assert_eq!(pages.len(), 1);
     pages.remove(0)
 }
@@ -1361,4 +1374,82 @@ fn a_waveform_handed_over_as_its_lines_prints_as_their_sum() {
         let expected = 1.0 + (std::f64::consts::TAU * 1.0e3 * time).cos();
         assert!((value - expected).abs() < 1.0e-9, "{time}: {value}");
     }
+}
+
+/// A page letters a frequency and a phase in the units the reader has them in, as the sheet's
+/// own axes do: every value stands where it stood and is named in the other unit.
+#[test]
+fn a_page_letters_frequency_and_phase_in_the_readers_units() {
+    use rspice_results::number_format::tick_label;
+    use rspice_vocabulary::quantity::{AngleDisplay, FrequencyDisplay};
+    use std::f64::consts::{PI, TAU};
+    let radians = ReaderUnits {
+        frequency: FrequencyDisplay::RadiansPerSecond,
+        angle: AngleDisplay::Radians,
+    };
+    let labels = |plot: &SemanticPlot, kind: SemanticAxisKind| -> Vec<String> {
+        let ticks = plot.axis_ticks.iter();
+        ticks
+            .filter(|tick| tick.axis == kind && !tick.label.is_empty())
+            .map(|tick| tick.label.clone())
+            .collect()
+    };
+    let places = |plot: &SemanticPlot| -> Vec<(SemanticPoint, SemanticPoint)> {
+        let ticks = plot.axis_ticks.iter();
+        ticks.map(|tick| (tick.start, tick.end)).collect()
+    };
+    let decades = [1.0e3, 1.0e4, 1.0e5];
+    let mut strip = strip_of(vec![axis(
+        "\u{b0}",
+        vec![curve("ph(V(out))", BLUE, &decades, &[0.0, -90.0, -180.0])],
+    )]);
+    strip.abscissa = DrawnAbscissa {
+        quantity: "frequency".to_owned(),
+        unit: "Hz".to_owned(),
+        logarithmic: true,
+        window: (decades[0], decades[2]),
+    };
+    let (stored, read) = (on_paper(&strip), on_paper_in(&strip, radians));
+    assert_eq!(places(&stored), places(&read));
+    let named = |per_stored: f64| decades.map(|hertz| tick_label(hertz * per_stored));
+    assert_eq!(labels(&stored, SemanticAxisKind::Horizontal), named(1.0));
+    assert_eq!(labels(&read, SemanticAxisKind::Horizontal), named(TAU));
+    // An ordinate's unit stands on its top value, or alone over the values.
+    let states = |plot: &SemanticPlot, unit: &str| {
+        let (captions, tops) = stated_axes(plot);
+        captions.iter().any(|text| text == unit) || tops[0].ends_with(unit)
+    };
+    let (captions, _) = stated_axes(&read);
+    assert!(
+        captions.iter().any(|text| text == "FREQ \u{b7} rad/s"),
+        "{captions:?}"
+    );
+    assert!(states(&stored, "\u{b0}") && states(&read, "rad"));
+    let half_turn = tick_label(-PI);
+    assert!(
+        labels(&read, SemanticAxisKind::Vertical).contains(&half_turn),
+        "{half_turn}"
+    );
+
+    // On a linear axis too narrow for its values the anchor is in the unit as well.
+    strip.abscissa.logarithmic = false;
+    strip.abscissa.window = (1.0e6, 1.0e6 + 2.0);
+    strip.panes[0].axes[0].curves[0].x = vec![1.0e6, 1.0e6 + 1.0, 1.0e6 + 2.0].into();
+    let anchor = |plot: &SemanticPlot| -> String {
+        let captions = plot.captions.iter().map(|caption| caption.text.clone());
+        captions
+            .clone()
+            .find(|text| text.starts_with("x: "))
+            .unwrap()
+    };
+    assert!(anchor(&on_paper(&strip)).ends_with("MHz"));
+    let read = anchor(&on_paper_in(&strip, radians));
+    assert!(read.contains("6.28") && read.ends_with("Mrad/s"), "{read}");
+
+    // A phase stored in radians reads in degrees where the reader has degrees.
+    let radians_stored = strip_of(vec![axis(
+        "rad",
+        vec![curve("arg", BLUE, &MS, &[0.0, 1.0, 2.0])],
+    )]);
+    assert!(states(&on_paper(&radians_stored), "\u{b0}"));
 }

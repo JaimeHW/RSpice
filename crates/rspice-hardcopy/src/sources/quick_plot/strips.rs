@@ -19,8 +19,11 @@ pub(crate) const LANE_LEAST_UM: i64 = 3_200;
 #[derive(Debug, Clone, PartialEq)]
 pub struct QuickAbscissa {
     pub quantity: String,
+    /// The unit its values are read in.
     pub unit: String,
     pub scale: AxisScale,
+    /// How many of that unit one stored unit is.
+    per_stored: f64,
 }
 
 impl QuickAbscissa {
@@ -30,6 +33,32 @@ impl QuickAbscissa {
             quantity: quantity.into(),
             unit: unit.into(),
             scale,
+            per_stored: 1.0,
+        }
+    }
+
+    /// The same abscissa, of values stored in its unit, as `units` read it.
+    #[must_use]
+    pub(crate) fn read_in(mut self, units: ReaderUnits) -> Self {
+        let ReadUnit { name, per_stored } = units.abscissa(&self.unit);
+        let name = name.to_owned();
+        if name != self.unit {
+            // The unit the values are stored in says what they measure: an
+            // "f" in hertz is a frequency, whichever unit it is read in.
+            let stored = format!(" \u{b7} {}", self.unit);
+            if let Some(quantity) = self.caption().strip_suffix(&stored) {
+                self.quantity = quantity.to_owned();
+            }
+        }
+        self.unit = name;
+        self.per_stored = per_stored;
+        self
+    }
+
+    pub(crate) fn read_unit(&self) -> ReadUnit<'_> {
+        ReadUnit {
+            name: &self.unit,
+            per_stored: self.per_stored,
         }
     }
 
@@ -202,6 +231,18 @@ mod tests {
         assert_eq!(caption("bandwidth", "Hz"), "bandwidth \u{b7} Hz");
         assert_eq!(caption("", "UI"), "UI");
         assert_eq!(caption("Mode", ""), "MODE");
+        // A frequency read in radians per second is still named as one.
+        let radians = |quantity: &str| {
+            let units = ReaderUnits {
+                frequency: rspice_vocabulary::quantity::FrequencyDisplay::RadiansPerSecond,
+                ..ReaderUnits::default()
+            };
+            let hertz = QuickAbscissa::new(quantity, "Hz", AxisScale::Linear);
+            hertz.read_in(units).caption()
+        };
+        assert_eq!(radians("f"), "FREQ \u{b7} rad/s");
+        assert_eq!(radians("Offset frequency"), "OFFSET \u{b7} rad/s");
+        assert_eq!(radians("bandwidth"), "bandwidth \u{b7} rad/s");
     }
 
     /// A page 150.8 mm tall holds 6 panes of 20 mm with 4 mm between them, 47 rows of 3.2 mm, or

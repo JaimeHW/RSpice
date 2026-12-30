@@ -113,6 +113,7 @@ fn capture_results_quick_view_presentation(
 ) -> Result<ResultsQuickViewPresentation, HardcopySourceError> {
     let fft = reads.results.fft_settings();
     let histogram = reads.results.histogram_settings();
+    let quantities = reads.model.preferences.quantity_presentation_policy();
     let view = reads.results.plot_view(ResultViewer::Hist, 0);
     // A sheet of curves hands over its strips, and what the reader placed on them with them.
     let overlay = captured_results_run(reads)
@@ -135,6 +136,10 @@ fn capture_results_quick_view_presentation(
             mode: histogram.mode,
         },
     )?
+    .read_in(ReaderUnits {
+        frequency: quantities.frequency_display,
+        angle: quantities.angle_display,
+    })
     .with_spectrum(QuickSpectrum {
         settings: SpectrumSettings {
             source: reads.results.viewer_reading(reads.model).fft_source,

@@ -120,12 +120,15 @@ pub fn resolve_results_quick_view_parts<W: AsRef<RetainedWaveform>>(
         ResultViewer::SParameters => HardcopySemanticDocument::Plot(quick_network_plot(
             active,
             &presentation.overlay.for_analysis(active.analysis.id),
+            presentation.units,
         )?),
         ResultViewer::Fft => HardcopySemanticDocument::Plot(with_fact_row(
             quick_fft_plot(presentation, active)?,
             figures,
         )),
-        ResultViewer::PhaseNoise => HardcopySemanticDocument::Plot(quick_phase_noise_plot(active)?),
+        ResultViewer::PhaseNoise => {
+            HardcopySemanticDocument::Plot(quick_phase_noise_plot(active, presentation.units)?)
+        }
         ResultViewer::Eye => HardcopySemanticDocument::Plot(quick_eye_plot(presentation, active)?),
         ResultViewer::Hist => {
             HardcopySemanticDocument::Plot(quick_histogram_plot(presentation, active)?)
@@ -491,8 +494,9 @@ fn printed_points(
 fn quick_network_plot<W: AsRef<RetainedWaveform>>(
     active: &RetainedQuickViewSource<'_, W>,
     overlay: &RetainedQuickViewOverlay,
+    units: ReaderUnits,
 ) -> Result<SemanticPlot, HardcopySourceError> {
-    let abscissa = analysis_abscissa(active.analysis);
+    let abscissa = analysis_abscissa(active.analysis).read_in(units);
     let series = active
         .analysis
         .waveforms
@@ -536,6 +540,7 @@ fn quick_network_plot<W: AsRef<RetainedWaveform>>(
 
 fn quick_phase_noise_plot<W: AsRef<RetainedWaveform>>(
     active: &RetainedQuickViewSource<'_, W>,
+    units: ReaderUnits,
 ) -> Result<SemanticPlot, HardcopySourceError> {
     if !rspice_results::phase_noise::phase_noise_is_renderable(
         active.analysis.success,
@@ -583,7 +588,7 @@ fn quick_phase_noise_plot<W: AsRef<RetainedWaveform>>(
         0,
         series,
         None,
-        &QuickAbscissa::new("Offset frequency", "Hz", AxisScale::Logarithmic),
+        &QuickAbscissa::new("Offset frequency", "Hz", AxisScale::Logarithmic).read_in(units),
         AxisScale::Decibels,
     )
 }
@@ -707,7 +712,8 @@ fn quick_fft_plot<W: AsRef<RetainedWaveform>>(
             } else {
                 AxisScale::Linear
             },
-        ),
+        )
+        .read_in(presentation.units),
         |unit| {
             if unit == "\u{b0}" {
                 phase_axis
