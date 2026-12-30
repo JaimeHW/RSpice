@@ -402,6 +402,70 @@ fn measurements_say_which_run_they_are_from_and_each_output_once() {
     );
 }
 
+/// A test whose outputs have no limit lists what each read, in its unit and
+/// once however many points read it, after the measurements of the run; an
+/// output that is a waveform reads no one number and has no row.
+#[test]
+fn a_tests_outputs_without_limits_state_what_they_read() {
+    use rspice_app_state::product::{
+        AnalysisInstanceId, ContentDigest, ObjectRevision, SavedOutputId,
+    };
+    use rspice_app_state::state::{
+        AnalysisResult, AnalysisType, ComplexExpressionPolicy, SavedOutputDisplayIntent,
+        SavedOutputKind, SavedOutputMaterializationStatus as Status, SavedOutputReceipt,
+        SimulationRunLifecycle, SimulationRunProvenance,
+    };
+    use rspice_core::analysis::MeasurementUnit;
+    use rspice_results::saved_output::ScalarOutputValue;
+
+    let (vmax, wave) = (SavedOutputId::new(), SavedOutputId::new());
+    let receipt = |output_id, name: &str, status| SavedOutputReceipt {
+        scalar_unit: Some(MeasurementUnit::Known("V".into())),
+        source_bindings: None,
+        output_id,
+        output_revision: ObjectRevision::INITIAL,
+        analysis_id: AnalysisInstanceId::new(),
+        contract_digest: ContentDigest::from_bytes([0x7a; 32]),
+        name: name.to_owned(),
+        source_expression: format!("read({name})"),
+        complex_policy: ComplexExpressionPolicy::Magnitude,
+        output_kind: SavedOutputKind::DerivedExpression,
+        save: true,
+        display_intent: SavedOutputDisplayIntent::Plot,
+        status,
+    };
+    let mut app = RSpiceApp::test_instance();
+    let run = app.state.model.simulation.start_run();
+    run.lifecycle = SimulationRunLifecycle::Completed;
+    run.success = true;
+    for (index, value) in [2.5, 1.25].into_iter().enumerate() {
+        let gain = rspice_core::MeasureResult::success("gain", 4.0);
+        let value = ScalarOutputValue::new(value).expect("a finite value");
+        let mut analysis = AnalysisResult::new(index as u64 + 1, AnalysisType::Transient, "TRAN")
+            .with_measurements(vec![gain]);
+        analysis.saved_output_receipts = vec![
+            receipt(vmax, "vmax", Status::Evaluated { value }),
+            receipt(wave, "out", Status::Deferred),
+        ];
+        run.analyses.push(analysis);
+    }
+    run.restore_provenance(SimulationRunProvenance::LegacyUnattributed)
+        .expect("seal run");
+
+    let outputs = snapshot_of(&mut app).outputs;
+    let Outputs::Measured(rows) = &outputs else {
+        panic!("the run measured: {outputs:?}");
+    };
+    let read = rows
+        .iter()
+        .map(|row| (row.output.as_str(), row.value.as_str(), row.max.as_deref()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        read,
+        [("gain", "4", Some("4")), ("vmax", "1.25 V", Some("2.5 V"))]
+    );
+}
+
 /// A measurement reads in its own unit, spelled as Verify spells a value:
 /// four significant digits behind an engineering prefix.
 #[test]

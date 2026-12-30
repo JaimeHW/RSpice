@@ -15,14 +15,16 @@
 //! [`crate::workbench::project::health`], the dependency ledger, the
 //! checks' receipt and Verify's sheet: nothing here judges anything again.
 
-use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher as _};
 use std::sync::Arc;
 
 use rspice_app_state::results::{RowStatus, difference_text, format_value, limit_text};
 
-use crate::state::{AnalysisResult, AnalysisResultFamilyMetadata, AnalysisType, SimulationRun};
+use crate::state::{
+    AnalysisResult, AnalysisResultFamilyMetadata, AnalysisType, SimulationRun, SimulationState,
+};
 use crate::ui::accessibility::counted;
 use crate::workbench::app_state::{DesignCheckStatus, Model};
 use crate::workbench::framework::command_registry::ids;
@@ -595,11 +597,22 @@ fn worst_head(run: Option<&SimulationRun>) -> &'static str {
 /// What `run` measured, a name once however many points or trials measured
 /// it: then its least and greatest value. As the console spells them, each
 /// taking `action`.
-fn measured(ctx: &egui::Context, run: &SimulationRun, action: &Action) -> Vec<MeasurementLine> {
-    // A run gains analyses until it ends, and nothing it measured changes.
-    let key = (run.dataset_id, run.lifecycle, run.analyses.len());
+fn measured(
+    ctx: &egui::Context,
+    simulation: &SimulationState,
+    run: &SimulationRun,
+    action: &Action,
+) -> Vec<MeasurementLine> {
+    // A run gains analyses until it ends, and nothing it measured changes;
+    // what an output added since reads of it is read with the verdicts.
+    let key = (
+        run.dataset_id,
+        run.lifecycle,
+        run.analyses.len(),
+        simulation.verification_revision(),
+    );
     let spreads: Arc<[_]> = derived(ctx, "overview.measured", key, || {
-        measured_spreads(run).into()
+        measured_spreads(simulation, run).into()
     });
     spreads
         .iter()
@@ -615,21 +628,92 @@ fn measured(ctx: &egui::Context, run: &SimulationRun, action: &Action) -> Vec<Me
 }
 
 /// Each name `run` measured, its least value and, measured more than once,
-/// its greatest: one pass over what may be thousands of trials.
-fn measured_spreads(run: &SimulationRun) -> Vec<(String, String, Option<String>)> {
-    struct Spread<'a, M> {
-        name: &'a str,
-        least: &'a M,
-        most: &'a M,
-        points: usize,
+/// its greatest: the deck's measurements, then the test's outputs that read
+/// one number, but for one a measurement of its name already states.
+fn measured_spreads(
+    simulation: &SimulationState,
+    run: &SimulationRun,
+) -> Vec<(String, String, Option<String>)> {
+    let measurements = run.analyses.iter().flat_map(|run| &run.measurements);
+    let measurements = spreads(
+        measurements.map(|point| (point.name.as_str(), point)),
+        |point| point.value,
+    );
+    // An output added or edited since the run is read as it now stands.
+    let late = simulation
+        .late_output_receipts(run)
+        .map(|(_, receipt)| receipt)
+        .collect::<Vec<_>>();
+    let read_since = late
+        .iter()
+        .map(|receipt| receipt.output_id)
+        .collect::<HashSet<_>>();
+    let kept = run
+        .analyses
+        .iter()
+        .flat_map(|analysis| &analysis.saved_output_receipts)
+        .filter(|receipt| !read_since.contains(&receipt.output_id));
+    let outputs = kept
+        .chain(late.iter().copied())
+        .filter(|receipt| receipt.value().is_some())
+        .filter(|receipt| {
+            !measurements
+                .iter()
+                .any(|spread| spread.name.eq_ignore_ascii_case(&receipt.name))
+        });
+    let outputs = spreads(
+        outputs.map(|receipt| (receipt.name.as_str(), receipt)),
+        |receipt| receipt.value().map(|value| value.value()),
+    );
+    let measurements = measurements.into_iter().map(|spread| {
+        spread.spelled(|point| {
+            rspice_app_workbench::workbench::docks::console::measurement_table_row(point, "", None)
+                .value
+        })
+    });
+    let outputs = outputs.into_iter().map(|spread| {
+        spread.spelled(|receipt| {
+            receipt.value().map_or_else(String::new, |value| {
+                let unit = receipt.scalar_display_unit().unwrap_or_default();
+                format_value(value.value(), unit)
+            })
+        })
+    });
+    measurements.chain(outputs).collect()
+}
+
+/// The least and the greatest of what one name read across a run's points.
+struct Spread<'a, M> {
+    name: &'a str,
+    least: &'a M,
+    most: &'a M,
+    points: usize,
+}
+
+impl<M> Spread<'_, M> {
+    /// Its name, its least value and, read more than once, its greatest.
+    fn spelled(&self, spell: impl Fn(&M) -> String) -> (String, String, Option<String>) {
+        (
+            self.name.to_owned(),
+            spell(self.least),
+            (self.points > 1).then(|| spell(self.most)),
+        )
     }
-    let mut spreads: Vec<Spread<'_, _>> = Vec::new();
+}
+
+/// The spread of each name of `readings`, in the order first met: one pass
+/// over what may be thousands of trials.
+fn spreads<'a, M: 'a>(
+    readings: impl Iterator<Item = (&'a str, &'a M)>,
+    value: impl Fn(&M) -> Option<f64>,
+) -> Vec<Spread<'a, M>> {
+    let mut spreads: Vec<Spread<'a, M>> = Vec::new();
     let mut rows = HashMap::new();
-    for point in run.analyses.iter().flat_map(|run| &run.measurements) {
-        let row = *rows.entry(point.name.as_str()).or_insert(spreads.len());
+    for (name, point) in readings {
+        let row = *rows.entry(name).or_insert(spreads.len());
         let Some(spread) = spreads.get_mut(row) else {
             spreads.push(Spread {
-                name: &point.name,
+                name,
                 least: point,
                 most: point,
                 points: 1,
@@ -639,34 +723,17 @@ fn measured_spreads(run: &SimulationRun) -> Vec<(String, String, Option<String>)
         spread.points += 1;
         // A point that measured nothing has no place in the spread, unless
         // no point of the name measured anything.
-        let Some(value) = point.value else {
+        let Some(read) = value(point) else {
             continue;
         };
-        if (spread.least.value).is_none_or(|least| value.total_cmp(&least).is_lt()) {
+        if value(spread.least).is_none_or(|least| read.total_cmp(&least).is_lt()) {
             spread.least = point;
         }
-        if (spread.most.value).is_none_or(|most| value.total_cmp(&most).is_ge()) {
+        if value(spread.most).is_none_or(|most| read.total_cmp(&most).is_ge()) {
             spread.most = point;
         }
     }
-    let spelled = |measurement| {
-        rspice_app_workbench::workbench::docks::console::measurement_table_row(
-            measurement,
-            "",
-            None,
-        )
-        .value
-    };
     spreads
-        .into_iter()
-        .map(|spread| {
-            (
-                spread.name.to_owned(),
-                spelled(spread.least),
-                (spread.points > 1).then(|| spelled(spread.most)),
-            )
-        })
-        .collect()
 }
 
 /// The latest run's outputs, or those of the run selected in Results:
@@ -759,7 +826,7 @@ fn outputs(
     };
     // A plan that sets no limit: the run's measurements, as the console
     // spells them, each opening Verify, where a limit is added.
-    let measured = measured(ctx, run, &open_verify);
+    let measured = measured(ctx, &model.simulation, run, &open_verify);
     if measured.is_empty() {
         let run = earlier_run.map_or_else(|| "The latest run".to_owned(), |run| format!("{run},"));
         let said =
