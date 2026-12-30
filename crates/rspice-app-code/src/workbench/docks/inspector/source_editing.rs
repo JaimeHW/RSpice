@@ -224,14 +224,22 @@ fn kept_generated_facts(ui: &Ui, reads: &SourceInspector<'_>) -> Arc<GeneratedFa
     ]
     .map(|word| messages.text(word));
     let written = written_by(model, reads.netlist, line, messages);
-    let label_width = fact_label_width(
-        ui,
-        words[3..].iter().map(String::as_str).chain(
-            written
-                .iter()
-                .flat_map(|written| written.rows.iter().map(|(label, ..)| label.as_str())),
-        ),
-    );
+    let state = generated_state(model).map(|(label, problem)| (messages.text(label), problem));
+    // The state's mark hangs in front of it, clear of the widest label.
+    let mark_room = if state.is_some() {
+        crate::ui::panels::FACT_MARK_ROOM
+    } else {
+        0.0
+    };
+    let label_width = mark_room
+        + fact_label_width(
+            ui,
+            words[3..].iter().map(String::as_str).chain(
+                written
+                    .iter()
+                    .flat_map(|written| written.rows.iter().map(|(label, ..)| label.as_str())),
+            ),
+        );
     let design = artifacts
         .generated_document
         .as_ref()
@@ -250,7 +258,7 @@ fn kept_generated_facts(ui: &Ui, reads: &SourceInspector<'_>) -> Arc<GeneratedFa
         written,
         design,
         lines: line_count.map(|count| count.to_string()),
-        state: generated_state(model).map(|(label, problem)| (messages.text(label), problem)),
+        state,
         reason: artifacts
             .generation_refusal
             .as_ref()
