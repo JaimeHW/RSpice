@@ -434,6 +434,31 @@ pub fn apply_edge_pan(
     true
 }
 
+/// `to`, a pan from `from`, held where the last of `extent` would leave the
+/// middle of a canvas of `size` points: an edge pan goes on past the sheet far
+/// enough to draw there, and then stops. A view further out already stays
+/// where it is.
+pub fn held_at_extent(
+    from: (f64, f64),
+    to: (f64, f64),
+    extent: (f64, f64, f64, f64),
+    zoom: f64,
+    size: (f64, f64),
+) -> (f64, f64) {
+    let axis = |from: f64, to: f64, low: f64, high: f64, size: f64| {
+        let middle = size * 0.5;
+        if to > from {
+            to.min((middle - low * zoom).max(from))
+        } else {
+            to.max((middle - high * zoom).min(from))
+        }
+    };
+    (
+        axis(from.0, to.0, extent.0, extent.2, size.0),
+        axis(from.1, to.1, extent.1, extent.3, size.1),
+    )
+}
+
 /// One frame of wheel travel, in canonical points, and the modifiers held
 /// while it happened.
 struct WheelTravel {

@@ -724,6 +724,7 @@ fn a_copy_carried_to_the_canvas_edge_pans_the_view() {
     );
 
     float_a_pasted_resistor(&mut fixture, 300.0);
+    fixture.frame(Vec::new(), true);
     fixture.frame(vec![egui::Event::PointerMoved(near_right_edge)], true);
     let first = fixture.app.state.model.schematic.session.editor.pan;
     let at_first = fixture
@@ -755,6 +756,53 @@ fn a_copy_carried_to_the_canvas_edge_pans_the_view() {
         at_later.x > at_first.x,
         "the copy did not ride the pan: {at_first:?} -> {at_later:?}"
     );
+}
+
+/// A label on the pointer moves the view only once the pointer is brought to
+/// the edge from inside the canvas: a click or a key there ends it, as when
+/// the box a net was named in closes under the pointer. The view stops once
+/// the end of the sheet stands in its middle.
+#[test]
+fn the_view_follows_a_pointer_brought_to_the_edge_as_far_as_the_sheet() {
+    let mut fixture = Fixture::new(false);
+    fixture.app.state.model.schematic.arm_tool(Tool::Label);
+    let inside = fixture.origin + egui::vec2(300.0, 200.0);
+    let at_edge = fixture.origin + egui::vec2(590.0, 200.0);
+    let pan = |fixture: &Fixture| fixture.app.state.model.schematic.session.editor.pan;
+    let rest = |fixture: &mut Fixture| {
+        let before = pan(fixture);
+        for _ in 0..5 {
+            fixture.frame(vec![], true);
+        }
+        pan(fixture).0 - before.0
+    };
+
+    fixture.frame(vec![egui::Event::PointerMoved(at_edge)], true);
+    assert_eq!(rest(&mut fixture), 0.0, "it came from outside");
+    fixture.frame(vec![egui::Event::PointerMoved(inside)], true);
+    fixture.frame(vec![egui::Event::PointerMoved(at_edge)], true);
+    assert!(rest(&mut fixture) < 0.0, "it was brought there");
+    let key = |pressed| egui::Event::Key {
+        key: egui::Key::F13,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    fixture.frame(vec![key(true), key(false)], true);
+    assert_eq!(rest(&mut fixture), 0.0, "a key was pressed there");
+
+    fixture.frame(vec![egui::Event::PointerMoved(inside)], true);
+    fixture.frame(vec![egui::Event::PointerMoved(at_edge)], true);
+    let model = &fixture.app.state.model;
+    let right = model.active_drawing_sheet().geometry.paper.as_tuple().2;
+    let zoom = model.schematic.session.editor.zoom;
+    for _ in 0..2_000 {
+        fixture.frame(vec![], true);
+    }
+    assert_eq!(rest(&mut fixture), 0.0, "there is no more of the sheet");
+    let end = pan(&fixture).0 + right * zoom;
+    assert!((end - 300.0).abs() < 1.0, "the sheet ends at {end}");
 }
 
 /// A selection box dragged to the canvas edge pans the view while the

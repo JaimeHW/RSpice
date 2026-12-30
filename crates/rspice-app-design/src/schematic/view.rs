@@ -548,7 +548,13 @@ pub fn render_schematic_view(
         min_zoom,
         canvas_navigation,
     );
-    edge_pan::edge_pan(ui, &response, available, &mut canvas.parts());
+    edge_pan::edge_pan(
+        ui,
+        &response,
+        available,
+        &symbol_context,
+        &mut canvas.parts(),
+    );
     let sheet = canvas.model.active_sheet_id();
     let editor = &mut canvas.model.schematic.session.editor;
     editor.view_history.observe_on(
