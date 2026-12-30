@@ -2884,7 +2884,7 @@ pub(super) fn paint_probe_tag(
     if alt {
         let power = power_probe_at(state, at, symbol_context);
         let label = match power {
-            Some(Ok((display, _))) => display,
+            Some(Ok(power)) => power.display,
             Some(Err(_)) | None => return,
         };
         paint_tag(painter, pointer, label);
@@ -3046,16 +3046,46 @@ fn paint_tag(painter: &egui::Painter, pointer: egui::Pos2, label: String) {
     painter.galley(rect.min + pad, galley, t.color.text);
 }
 
-/// What an Alt-click on a two-terminal part plots: the power it absorbs,
-/// `(V(a) - V(b)) * I(X)`, its voltage across times the current the engine
-/// reads into its first terminal, from what the run holds. Each operand is
-/// spelled as the plot names its trace. `None` where the part has no such
-/// power: no part there, or one with more terminals or no one current.
+/// The power a part absorbs, as an Alt-click with the Probe tool plots it.
+struct PowerProbe {
+    /// `P(R1)`, what the probe's tag reads.
+    display: String,
+    /// The analysis that holds the part's voltages and its current.
+    on: rspice_results::result_presentation::AnalysisPresentationKey,
+    expression: String,
+}
+
+/// The power of `across` volts at `current` amperes in an analysis of `kind`.
+/// The values of an AC analysis are amplitudes, whose power is averaged over
+/// a period; `None` where the analysis holds no voltages and currents whose
+/// product is a power.
+fn power_expression(
+    kind: crate::state::AnalysisType,
+    across: &str,
+    current: &str,
+) -> Option<String> {
+    use crate::state::AnalysisType;
+    match kind {
+        AnalysisType::DcOp
+        | AnalysisType::DcSweep
+        | AnalysisType::Transient
+        | AnalysisType::TransientNoise
+        | AnalysisType::Pss => Some(format!("{across} * {current}")),
+        AnalysisType::Ac => Some(format!("0.5 * real({across} * conj({current}))")),
+        _ => None,
+    }
+}
+
+/// What an Alt-click on a two-terminal part plots: the power it absorbs, from
+/// its voltage across and the current the engine reads into its first
+/// terminal ([`power_expression`]), both out of one analysis of the run. Each
+/// operand is spelled as the plot names its trace. `None` where the part has
+/// no such power: no part there, or one with more terminals or no one current.
 fn power_probe_at(
     state: &CanvasParts<'_>,
     place: Point,
     symbol_context: &SchematicSymbolContext,
-) -> Option<Result<(String, String), String>> {
+) -> Option<Result<PowerProbe, String>> {
     let Some(ProbeSubject::Part(part)) = probe_subject_at(state, place, symbol_context) else {
         return None;
     };
@@ -3102,17 +3132,26 @@ fn power_probe_at(
             unspellable_occurrence(&occurrence)
         )));
     };
+    if state.model.simulation.active_run().is_none() {
+        return Some(Err(
+            "Nothing plotted: run the test first, then Alt-click a part for its power.".to_owned(),
+        ));
+    }
     if shown_run_is_stale(state.model) {
         return Some(Err(format!("{display} is not plotted: {STALE_RUN}.")));
     }
     let notations = crate::state::bus_notations(&state.model.workspace, &state.model.schematic);
     let mut missing = Vec::new();
+    let mut held = Vec::new();
     let mut operand = |spelling: &OccurrenceProbeSpelling| -> Option<String> {
         if is_ground_voltage_expression(spelling.engine()) {
             return None;
         }
         match materialized_probe_trace(state.model, spelling.engine()) {
-            Some(trace) => Some(notations.display(trace.source_name()).into_owned()),
+            Some(trace) => {
+                held.push(trace.analysis_key());
+                Some(notations.display(trace.source_name()).into_owned())
+            }
             None => {
                 missing.push(spelling.display().to_owned());
                 Some(String::new())
@@ -3136,28 +3175,50 @@ fn power_probe_at(
             missing.join(" and ")
         )));
     }
-    Some(Ok((display, format!("{across} * {i}"))))
+    let on = held[0];
+    if held.iter().any(|other| *other != on) {
+        return Some(Err(format!(
+            "{display} is not plotted: the voltages and the current of {drawn} are in different analyses of the run."
+        )));
+    }
+    let run = state.model.simulation.active_run()?;
+    let kind = (run.analyses.iter())
+        .find(|analysis| {
+            on == rspice_results::result_presentation::AnalysisPresentationKey::new(
+                run.dataset_id,
+                analysis,
+            )
+        })?
+        .analysis_type;
+    let Some(expression) = power_expression(kind, &across, &i) else {
+        return Some(Err(format!(
+            "{display} is not plotted: power is read from an operating point, a DC sweep, a transient or an AC analysis."
+        )));
+    };
+    Some(Ok(PowerProbe {
+        display,
+        on,
+        expression,
+    }))
 }
 
 /// An Alt-click with the Probe tool on a part: plot the power it absorbs
-/// as an expression on the shown run's view, as a two-net probe plots the
-/// voltage between two nets. It reads what the run holds and writes nothing.
+/// as an expression on the view of the analysis that holds its values, as a
+/// two-net probe plots the voltage between two nets. It reads what the run
+/// holds and writes nothing.
 fn probe_power(state: &mut CanvasParts<'_>, place: Point, symbol_context: &SchematicSymbolContext) {
     match power_probe_at(state, place, symbol_context) {
         None => state.refuse_at_pointer(
             "No power there: Alt-click the body of a part with two terminals, such as a resistor or a source.",
         ),
         Some(Err(reason)) => state.refuse_at_pointer(reason),
-        Some(Ok((_, expression))) => match shown_analysis(state.model) {
-            Some(analysis) => state.workbench.outbox.push(PlotProbedDifference {
-                on: DifferencePlot::Analysis(analysis),
+        Some(Ok(PowerProbe { on, expression, .. })) => {
+            state.workbench.outbox.push(PlotProbedDifference {
+                on: DifferencePlot::Analysis(on),
                 expression,
                 saved: Vec::new(),
-            }),
-            None => state.refuse_at_pointer(
-                "Nothing plotted: run the test first, then Alt-click a part for its power.",
-            ),
-        },
+            });
+        }
     }
 }
 

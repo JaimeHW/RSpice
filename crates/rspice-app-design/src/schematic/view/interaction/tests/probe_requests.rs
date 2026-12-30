@@ -1049,3 +1049,63 @@ fn a_two_net_probe_plots_where_its_nets_are() {
         Some("V(A) - V(B) is not plotted: V(A) and V(B) are in different analyses of the run.")
     );
 }
+
+/// An Alt-click on a part plots the power it absorbs from the analysis that
+/// holds its voltages and its current: their product at an instant, half the
+/// real part of the one amplitude by the conjugate of the other after an AC
+/// analysis. Values that are no voltages and currents, or that two analyses
+/// hold between them, make no power, and the reason is said.
+#[test]
+fn an_alt_click_plots_the_power_the_analysis_has() {
+    use crate::state::AnalysisType;
+
+    let probe = |kind: AnalysisType, shown: &[&str], other: &[&str]| {
+        let mut state = two_nets_and_a_run(shown, other);
+        let part = Component::new(95, ComponentType::Resistor, Point::new(40, 40))
+            .with_name_value("R1", "1k");
+        let symbols = schematic_symbol_context(&state);
+        let ends = part.terminal_positions_resolved(symbols.resolved_symbol(&part));
+        let document = state.model.schematic.document_mut_for_test();
+        for (index, (_, at)) in ends.iter().enumerate() {
+            let far = Point::new(at.x, at.y + 60);
+            document.wires[index].points = vec![*at, far];
+            document.net_labels[index].pos = far;
+        }
+        document.components.push(part);
+        state.model.schematic.bump_topology_version();
+        run_is_of_the_drawing(&mut state);
+        let run = &mut state.model.simulation.retained.runs[0];
+        run.analyses[1].analysis_type = kind;
+        let on = rspice_results::result_presentation::AnalysisPresentationKey::new(
+            run.dataset_id,
+            &run.analyses[1],
+        );
+        let symbols = schematic_symbol_context(&state);
+        probe_power(&mut canvas_parts(&mut state), Point::new(40, 40), &symbols);
+        match state.workbench.outbox.peek::<PlotProbedDifference>() {
+            Some(probed) => {
+                assert_eq!(probed.on, DifferencePlot::Analysis(on));
+                probed.expression.clone()
+            }
+            None => state.prompt_text().expect("a reason").to_owned(),
+        }
+    };
+    let all = ["V(A)", "V(B)", "I(R1)"];
+
+    assert_eq!(
+        probe(AnalysisType::Transient, &[], &all),
+        "(V(A) - V(B)) * I(R1)"
+    );
+    assert_eq!(
+        probe(AnalysisType::Ac, &[], &all),
+        "0.5 * real((V(A) - V(B)) * conj(I(R1)))"
+    );
+    assert_eq!(
+        probe(AnalysisType::Noise, &[], &all),
+        "P(R1) is not plotted: power is read from an operating point, a DC sweep, a transient or an AC analysis."
+    );
+    assert_eq!(
+        probe(AnalysisType::Ac, &["V(A)", "V(B)"], &["I(R1)"]),
+        "P(R1) is not plotted: the voltages and the current of R1 are in different analyses of the run."
+    );
+}
