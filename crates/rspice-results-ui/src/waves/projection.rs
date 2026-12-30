@@ -1109,7 +1109,7 @@ pub fn build_models<A: AsRef<AnalysisResult<RetainedTrace>>, R: AsRef<Simulation
             analysis_index,
             analysis_key,
             analysis_type: analysis.analysis_type,
-            kind_tag: analysis.analysis_type.short_label().to_uppercase(),
+            kind_tag: super::stack::header_tag(analysis.analysis_type, &analysis.label),
             subtitle,
             incomplete: incomplete_reason(analysis_index),
             reading: derived.misses() > strip_misses,

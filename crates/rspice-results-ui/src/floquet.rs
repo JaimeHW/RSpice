@@ -9,6 +9,7 @@ use crate::strip::{self, LegendChip};
 use egui::Ui;
 use rspice_results::floquet::{FloquetOrbitKindEvidence, FloquetStabilityVerdictEvidence};
 use rspice_results::result_presentation::ResultIdentity;
+use rspice_ui_kit::accessibility::counted;
 use rspice_ui_kit::panels::section_header;
 use rspice_ui_kit::plot::{self, Axis, PlotSpec, XScale, fmt_column_reading};
 use rspice_ui_kit::tokens::Tokens;
@@ -407,12 +408,11 @@ fn hundredths(decibels: f64) -> String {
 
 /// How many modes the sheet lists, and how many vanish within a period.
 fn count_text(data: &FloquetData) -> String {
+    let modes = counted(data.modes.len(), "multiplier", "multipliers");
     match data.vanished {
-        0 => format!("{} multipliers", data.modes.len()),
-        vanished => format!(
-            "{} multipliers · {vanished} more vanish within one period",
-            data.modes.len()
-        ),
+        0 => modes,
+        1 => format!("{modes} · 1 more vanishes within one period"),
+        vanished => format!("{modes} · {vanished} more vanish within one period"),
     }
 }
 

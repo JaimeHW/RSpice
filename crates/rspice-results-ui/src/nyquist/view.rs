@@ -27,6 +27,9 @@ pub struct NyquistStability {
 /// negated imaginary column, the branch for negative frequencies.
 pub struct NyquistPlot<'a> {
     pub result: ResultIdentity,
+    /// What tells the analysis from others, a run may hold a loop gain for
+    /// each loop; `None` where the sheet's kind tag says all there is.
+    pub analysis: Option<&'a str>,
     /// The retained samples.
     pub curve: &'a NyquistData,
     /// The locus as drawn, on the interpolant the margins are read from.
@@ -229,6 +232,7 @@ pub fn show(
     };
     let NyquistPlot {
         result,
+        analysis,
         curve,
         drawn,
         real: re,
@@ -256,7 +260,11 @@ pub fn show(
         },
     ];
     let points = format!("{} points", grouped_count(point_count));
-    strip::StripHeader::new(kind_tag, &points, &legend).show(ui);
+    let subtitle = match analysis {
+        Some(name) => format!("{name} \u{b7} {points}"),
+        None => points,
+    };
+    strip::StripHeader::new(kind_tag, &subtitle, &legend).show(ui);
 
     // Opened on the critical point; the reader's zoom, or the bar's whole
     // locus, replaces it until a double-click brings it back.

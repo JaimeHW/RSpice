@@ -791,7 +791,7 @@ fn locus_of(analysis: &AnalysisResult, quantity: &PolarQuantity) -> Option<Polar
         label: quantity.label.clone(),
         unit: quantity.unit.clone(),
         reference_impedance_ohm: quantity.reference_impedance_ohm,
-        kind_tag: analysis.analysis_type.short_label().to_uppercase(),
+        kind_tag: crate::waves::stack::header_tag(analysis.analysis_type, &analysis.label),
         x: waveform.x.fetch_whole().ready()?,
         real: complex.real.fetch_whole().ready()?,
         imag: complex.imag.fetch_whole().ready()?,

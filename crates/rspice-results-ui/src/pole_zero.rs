@@ -431,15 +431,13 @@ pub fn show(
     // The run's label beside the PZ tag, less one that only names the kind
     // again, as a waveform strip's header does.
     let count = format!("{} roots", data.roots.len());
-    let subtitle = if crate::waves::stack::label_names_the_kind(
-        rspice_results::analysis_type::AnalysisType::PoleZero,
-        &data.name,
-    ) {
-        count
-    } else {
-        format!("{} · {count}", data.name)
+    let kind = rspice_results::analysis_type::AnalysisType::PoleZero;
+    let subtitle = match crate::waves::stack::beside_the_tag(kind, &data.name) {
+        "" => count,
+        name => format!("{name} · {count}"),
     };
-    strip::StripHeader::new("PZ", &subtitle, &legend).show(ui);
+    let tag = crate::waves::stack::header_tag(kind, &data.name);
+    strip::StripHeader::new(&tag, &subtitle, &legend).show(ui);
 
     // Symmetric ranges around the roots, where the plane puts them.
     let plane = Plane::of(data, logarithmic);

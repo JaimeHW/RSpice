@@ -1291,9 +1291,14 @@ impl StripModel {
             .map(|trace| (trace.name.as_str(), trace.color))
     }
 
-    /// Analysis label for the table's analysis picker.
+    /// The strip in words: its tag and what its analysis is called, once
+    /// where the tag is how that starts.
     pub fn table_label(&self) -> String {
-        format!("{} · {}", self.kind_tag, self.subtitle)
+        match self.subtitle.strip_prefix(&self.kind_tag) {
+            Some(rest) if rest.is_empty() || rest.starts_with(" · ") => self.subtitle.clone(),
+            _ if self.subtitle.is_empty() => self.kind_tag.clone(),
+            _ => format!("{} · {}", self.kind_tag, self.subtitle),
+        }
     }
 }
 

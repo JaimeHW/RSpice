@@ -20,6 +20,7 @@ use rspice_results::waveform::Fetched;
 use rspice_results_ui::nyquist::NyquistData;
 use rspice_results_ui::nyquist::view::{self, NyquistFrame, NyquistPlot, NyquistStability};
 use rspice_results_ui::presentation::{PlotView, well_hint};
+use rspice_results_ui::waves::stack::{beside_the_tag, header_tag};
 
 /// Where the shown run keeps the loop gain the sheet draws.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -56,6 +57,23 @@ pub(crate) fn loop_gain_source(state: ResultsReads<'_>) -> Option<LoopGainSource
         real,
         imaginary,
     })
+}
+
+/// The analysis whose loop gain the sheet draws.
+pub(super) fn drawn_analysis(state: ResultsReads<'_>) -> Option<&crate::state::AnalysisResult> {
+    let source = loop_gain_source(state)?;
+    let run = state.model.simulation.active_run()?;
+    run.analyses.get(source.analysis)
+}
+
+/// The tag the sheet's header names `analysis` by, and its name beside the
+/// tag where the tag does not say it.
+fn header_names(analysis: &crate::state::AnalysisResult) -> (String, Option<String>) {
+    let beside = beside_the_tag(analysis.analysis_type, &analysis.label);
+    (
+        header_tag(analysis.analysis_type, &analysis.label),
+        (!beside.is_empty()).then(|| beside.to_owned()),
+    )
 }
 
 /// The frequencies the shown run's loop gain spans, lowest to highest, once
@@ -222,15 +240,17 @@ pub fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
             return;
         }
     };
-    let Some(result) = loop_gain_source(state.results_reads())
-        .zip(state.model.simulation.active_run())
-        .and_then(|(source, run)| run.analyses.get(source.analysis))
-        .and_then(|analysis| super::result_of(state.results_reads(), analysis))
+    let Some((result, (kind_tag, name))) =
+        drawn_analysis(state.results_reads()).and_then(|analysis| {
+            let result = super::result_of(state.results_reads(), analysis)?;
+            Some((result, header_names(analysis)))
+        })
     else {
         return;
     };
     let source = NyquistPlot {
         result,
+        analysis: name.as_deref(),
         curve: &derived.locus,
         drawn: &derived.drawn,
         real: &derived.real,
@@ -238,7 +258,6 @@ pub fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
         mirror: &derived.mirror,
         stability: Some(derived.stability),
     };
-    let kind_tag = super::active_kind_tag(state.results_reads());
     let results = &mut state.results;
     let viewer = super::ResultViewer::Nyquist;
     let mut view = results.session.plot_view(viewer, 0);
@@ -453,6 +472,30 @@ mod tests {
         assert!(gain_margin_db(&mut state).is_some());
         let again: Vec<u64> = columns.iter().map(|column| column.whole_reads()).collect();
         assert_eq!(again, reads, "the next frame reads nothing");
+    }
+
+    /// The header's tag carries the number that tells two loops of a deck
+    /// apart, and nothing is said twice; a name of its own stands beside it.
+    #[test]
+    fn the_header_names_its_analysis_once() {
+        let mut analysis = stability_analysis(4.0);
+        let mut named = |label: &str| {
+            analysis.label = label.to_owned();
+            header_names(&analysis)
+        };
+        for (label, tag, beside) in [
+            ("STB", "STB", None),
+            ("STB 2", "STB 2", None),
+            ("STB 2 \u{b7} rload=2k", "STB 2", Some("rload=2k")),
+            ("Inner loop", "STB", Some("Inner loop")),
+            ("Inner loop 2", "STB", Some("Inner loop 2")),
+        ] {
+            assert_eq!(
+                named(label),
+                (tag.to_owned(), beside.map(str::to_owned)),
+                "{label}"
+            );
+        }
     }
 
     /// An AC response is a complex curve, not a loop gain: no locus.

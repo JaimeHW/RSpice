@@ -252,7 +252,7 @@ pub fn show(ui: &mut Ui, context: &mut SheetContext<'_>) {
         .simulation
         .active_analysis()
         .map_or_else(String::new, |analysis| {
-            analysis.analysis_type.short_label().to_uppercase()
+            rspice_results_ui::waves::stack::header_tag(analysis.analysis_type, &analysis.label)
         });
     let samples = context.results.samples_generation;
     let session = &mut context.results.session;

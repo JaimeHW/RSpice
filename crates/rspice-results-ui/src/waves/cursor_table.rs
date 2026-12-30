@@ -530,11 +530,7 @@ fn strip_band(
     }
     rows.extend(lane_table_rows(state, source, model, &layout));
     traces.resize(rows.len(), None);
-    let mut title = if model.subtitle.is_empty() || model.subtitle == model.kind_tag {
-        model.kind_tag.clone()
-    } else {
-        format!("{} · {}", model.kind_tag, model.subtitle)
-    };
+    let mut title = model.table_label();
     if let Some(note) = readout_branch_note(model) {
         title.push_str(&format!(" · {note}"));
     }

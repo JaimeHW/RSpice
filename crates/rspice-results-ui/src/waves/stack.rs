@@ -882,36 +882,64 @@ pub fn expr_palette_slot(model: &StripModel, slot: usize) -> usize {
     model.traces.len() + slot
 }
 
-/// What an analysis' strip header says beside its kind tag: the run's label
-/// for the analysis and what follows it, less a label that only names the
-/// kind again ("SP" beside SP, "TRAN" or "Transient" beside TR), which
-/// would read twice.
+/// What an analysis' strip header says beside its kind tag.
 pub(crate) fn strip_subtitle(model: &StripModel) -> &str {
-    let (label, rest) = model
-        .subtitle
-        .split_once(" · ")
-        .map_or((model.subtitle.as_str(), ""), |(label, rest)| (label, rest));
-    if label_names_the_kind(model.analysis_type, label) {
-        rest
-    } else {
-        &model.subtitle
+    beside_the_tag(model.analysis_type, &model.subtitle)
+}
+
+/// The tag a plot's header names an analysis of `kind` by, whose run calls
+/// it `label`: its kind, `STB`, and with it the number that tells it from
+/// the run's others of that kind, `STB 2`.
+#[must_use]
+pub fn header_tag(kind: rspice_results::analysis_type::AnalysisType, label: &str) -> String {
+    let tag = kind.short_label().to_uppercase();
+    match number_of_the_kind(kind, name_in(label)) {
+        Some(number) if !number.is_empty() => format!("{tag} {number}"),
+        _ => tag,
     }
 }
 
-/// Whether a run's label for an analysis only names its kind again: its
-/// tag, its command or its name, "PZ", "pz" or "Pole-Zero" beside PZ.
-pub(crate) fn label_names_the_kind(
+/// What a plot's header says of an analysis beside its [`header_tag`]: the
+/// run's `label` for it and what follows, less a label that only names the
+/// kind again ("SP" beside SP, "TRAN" or "Transient" beside TR, "STB 2"
+/// beside STB 2), which would read twice.
+#[must_use]
+pub fn beside_the_tag(kind: rspice_results::analysis_type::AnalysisType, label: &str) -> &str {
+    if number_of_the_kind(kind, name_in(label)).is_some() {
+        label.split_once(" · ").map_or("", |(_, rest)| rest)
+    } else {
+        label
+    }
+}
+
+/// The analysis' own name in a label that says more after it.
+fn name_in(label: &str) -> &str {
+    label.split_once(" · ").map_or(label, |(name, _)| name)
+}
+
+/// The number after a `name` that only names the `kind`, by its tag, its
+/// command or its name: "2" of "STB 2", and nothing of "PZ", "pz" or
+/// "Pole-Zero". `None` of a name of its own.
+fn number_of_the_kind(
     kind: rspice_results::analysis_type::AnalysisType,
-    label: &str,
-) -> bool {
-    let label = label.trim();
-    [
-        kind.short_label(),
-        kind.spice_command().trim_start_matches('.'),
-        kind.display_name(),
-    ]
-    .iter()
-    .any(|name| label.eq_ignore_ascii_case(name))
+    name: &str,
+) -> Option<&str> {
+    let name = name.trim();
+    let names_the_kind = |name: &str| {
+        [
+            kind.short_label(),
+            kind.spice_command().trim_start_matches('.'),
+            kind.display_name(),
+        ]
+        .iter()
+        .any(|known| name.eq_ignore_ascii_case(known))
+    };
+    if names_the_kind(name) {
+        return Some("");
+    }
+    let (kind_name, number) = name.rsplit_once(' ')?;
+    (number.bytes().all(|digit| digit.is_ascii_digit()) && names_the_kind(kind_name))
+        .then_some(number)
 }
 
 /// What a strip says when every trace it holds is hidden.

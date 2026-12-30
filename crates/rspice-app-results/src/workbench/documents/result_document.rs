@@ -674,14 +674,14 @@ pub(crate) const fn viewer_draws_a_pane(viewer: ResultViewer) -> bool {
 }
 
 /// The active analysis as a sheet's strip header names it, as the waveform
-/// stack names its strips: `TR`, `AC`, `SP`. The sheet tab names the view.
+/// stack names its strips: `TR`, `AC 2`, `SP`. The sheet tab names the view.
 pub(crate) fn active_kind_tag(state: ResultsReads<'_>) -> String {
     state
         .model
         .simulation
         .active_analysis()
         .map_or_else(String::new, |analysis| {
-            analysis.analysis_type.short_label().to_uppercase()
+            rspice_results_ui::waves::stack::header_tag(analysis.analysis_type, &analysis.label)
         })
 }
 
