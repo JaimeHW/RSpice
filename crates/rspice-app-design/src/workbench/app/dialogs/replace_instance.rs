@@ -21,7 +21,7 @@ use rspice_design::resolved_symbol::ResolvedCellSymbol;
 use rspice_design::schematic::component::UnchosenModel;
 use rspice_design::schematic::replacement::SchematicReplacementMappingStatus;
 use rspice_design::stimulus_library::definition::{StimulusFamily, StimulusKind};
-use rspice_simulation::netlist_gen::generate_netlist_hierarchical;
+use rspice_simulation::netlist_gen::{ErrorPlace, GenerationError, generate_netlist_hierarchical};
 use rspice_ui_kit::widgets::table::{
     CELL_PAD, Cell, Column, DataTable, LineHeights, TableState, fitted_standard_width,
 };
@@ -1046,7 +1046,7 @@ fn resolve_replacement(
     // Every part is checked as the commit will make it: all of them replaced
     // together, each against what the ones before it left.
     let sheets = model.open_sheet_membership();
-    let edited = validate_downstream(model, |candidate, symbols| {
+    let edited = validate_downstream(model, &AlreadyFailing::of(model), |candidate, symbols| {
         if draft.every_instance {
             let replaced = candidate.replace_instances(&parts, &sheets, symbols);
             replaced.map(drop)
@@ -1187,9 +1187,10 @@ fn best_replacement(
     ranked: &[RankedReplacement],
 ) -> Result<usize, Option<DownstreamRefusal>> {
     let sheets = model.open_sheet_membership();
+    let failing = AlreadyFailing::of(model);
     let mut first_refusal = None;
     for (index, candidate) in ranked.iter().enumerate() {
-        let checked = validate_downstream(model, |drawing, symbols| {
+        let checked = validate_downstream(model, &failing, |drawing, symbols| {
             drawing
                 .replace_selected_instance(authority, &candidate.review.target, &sheets, symbols)
                 .map(drop)
@@ -1400,11 +1401,39 @@ fn another_pin_may_fit(error: &SchematicReplacementError) -> bool {
     )
 }
 
+/// What the open drawing fails as it stands, which no replacement is blamed
+/// for.
+struct AlreadyFailing {
+    hierarchy: HashSet<String>,
+    /// Its netlist's errors; None when it has no netlist, as while a cell is
+    /// missing with a configuration active.
+    netlist: Option<HashSet<String>>,
+}
+
+impl AlreadyFailing {
+    fn of(model: &Model) -> Self {
+        let netlist = generate_candidate_netlist(model, &model.schematic).ok();
+        Self {
+            hierarchy: hierarchy_failures(&model.workspace.resolve_hierarchy_with_active(
+                &model.library_manager,
+                &model.workspace.content.active_view,
+                &model.schematic,
+            )),
+            netlist: netlist.map(|netlist| {
+                (netlist.errors.iter())
+                    .map(|error| error.trim().to_owned())
+                    .collect()
+            }),
+        }
+    }
+}
+
 /// Whether the drawing `replace` makes of a copy of the open one still
-/// resolves and netlists, beyond what the open one already fails; the copy
+/// resolves and netlists, beyond what is `failing` in the open one; the copy
 /// when it does.
 fn validate_downstream(
     model: &Model,
+    failing: &AlreadyFailing,
     replace: impl FnOnce(
         &mut SchematicState,
         &dyn Fn(&LibraryCellInstance) -> Option<ResolvedCellSymbol>,
@@ -1419,19 +1448,13 @@ fn validate_downstream(
     replace(&mut candidate, &|cell| symbols.resolve_binding(cell))
         .map_err(|error| refused(NoReplacement::LosesConnections, error.to_string()))?;
 
-    let baseline_hierarchy = model.workspace.resolve_hierarchy_with_active(
-        &model.library_manager,
-        &model.workspace.content.active_view,
-        &model.schematic,
-    );
     let candidate_hierarchy = model.workspace.resolve_hierarchy_with_active(
         &model.library_manager,
         &model.workspace.content.active_view,
         &candidate,
     );
-    let baseline_failures = hierarchy_failures(&baseline_hierarchy);
     let new_failures = hierarchy_failures(&candidate_hierarchy)
-        .difference(&baseline_failures)
+        .difference(&failing.hierarchy)
         .cloned()
         .collect::<Vec<_>>();
     if !new_failures.is_empty() {
@@ -1444,21 +1467,22 @@ fn validate_downstream(
         ));
     }
 
-    let netlist = |schematic| {
-        generate_candidate_netlist(model, schematic)
-            .map_err(|message| refused(NoReplacement::BreaksNetlist, message))
+    let candidate_generation = match generate_candidate_netlist(model, &candidate) {
+        Ok(generation) => generation,
+        // The hierarchy has nothing in it that fails anew, so what stops the
+        // netlist stopped it before.
+        Err(_) if failing.netlist.is_none() => return Ok(candidate),
+        Err(message) => return Err(refused(NoReplacement::BreaksNetlist, message)),
     };
-    let baseline_generation = netlist(&model.schematic)?;
-    let candidate_generation = netlist(&candidate)?;
-    let baseline_errors = baseline_generation
-        .errors
-        .into_iter()
-        .map(|error| error.trim().to_owned())
-        .collect::<HashSet<_>>();
     let new_errors = candidate_generation
         .errors
         .into_iter()
-        .filter(|error| !baseline_errors.contains(error.trim()))
+        .filter(|error| match &failing.netlist {
+            Some(failing) => !failing.contains(error.trim()),
+            // Nothing says what the rest of the drawing failed before, so
+            // only what is about a replaced part is new.
+            None => is_about_a_changed_part(error, &model.schematic, &candidate),
+        })
         .map(|error| error.to_string())
         .collect::<Vec<_>>();
     if !new_errors.is_empty() {
@@ -1470,6 +1494,26 @@ fn validate_downstream(
         return Err(refused(NoReplacement::BreaksNetlist, sentences.join(" ")));
     }
     Ok(candidate)
+}
+
+/// Whether `error` is raised about a part of `after` that `before` does not
+/// have as it is.
+fn is_about_a_changed_part(
+    error: &GenerationError,
+    before: &SchematicState,
+    after: &SchematicState,
+) -> bool {
+    let Some(ErrorPlace::Part(part)) = error.place() else {
+        return false;
+    };
+    let drawn = |drawing: &SchematicState| {
+        let parts = &drawing.document().components;
+        parts
+            .iter()
+            .find(|drawn| drawn.id == part.component)
+            .cloned()
+    };
+    drawn(before) != drawn(after)
 }
 
 fn hierarchy_failures(
@@ -1702,11 +1746,15 @@ pub(crate) mod tests {
                 assert_ne!(candidate.entry.identity, "primitive/coupledinductor");
                 let sheets = state.model.open_sheet_membership();
                 let target = &candidate.review.target;
-                let checked = validate_downstream(&state.model, |drawing, symbols| {
-                    drawing
-                        .replace_selected_instance(&authority, target, &sheets, symbols)
-                        .map(drop)
-                });
+                let checked = validate_downstream(
+                    &state.model,
+                    &AlreadyFailing::of(&state.model),
+                    |drawing, symbols| {
+                        drawing
+                            .replace_selected_instance(&authority, target, &sheets, symbols)
+                            .map(drop)
+                    },
+                );
                 if let Err(refusal) = checked {
                     refused.insert(candidate.entry.identity, refusal.message());
                 }
@@ -1943,6 +1991,59 @@ pub(crate) mod tests {
     /// A transistor's wires go to the pin that does the same, and a letter
     /// that means another pin joins nothing: `B` is a bipolar transistor's
     /// base and a MOSFET's body.
+    /// While a configuration is active, a drawing with a missing cell has no
+    /// netlist. A sound part of it can still be replaced, and so can the
+    /// instance whose cell is missing.
+    #[test]
+    fn a_missing_cell_does_not_keep_other_parts_from_being_replaced() {
+        let (mut state, ids) = wired_parts(&[(ComponentType::Resistor, &["1"])]);
+        let binding = add_block(&mut state, "lost", &["1", "2"]);
+        let broken =
+            (state.model.schematic).add_library_cell_component(Point::new(4000, 200), binding);
+        let active = state.model.workspace.content.active_view.clone();
+        (state.model.workspace.content.configuration_sets)
+            .create(crate::state::ConfigurationSetDefinition {
+                name: "typical".to_owned(),
+                root: active,
+                dut_path: "/".to_owned(),
+                executable_view_policy: vec!["schematic".to_owned()],
+                stop_views: Vec::new(),
+                unresolved_policy: crate::state::UnresolvedBindingPolicy::BlockNetlist,
+                black_box_policy:
+                    crate::state::ConfigurationBlackBoxPolicy::MaterializedSourceBoundariesOnly,
+                overrides: Vec::new(),
+                cell_bindings: Vec::new(),
+                model_profile: crate::state::ConfigurationModelProfile::ProjectRunSetSections,
+                owner: "the replacement test".to_owned(),
+            })
+            .expect("a configuration");
+        let refusal = |state: &DesignTestHost| {
+            replace_instance_refusal(&state.design.property_registry, &state.model)
+        };
+        assert_eq!(refusal(&state), None);
+
+        state.model.library_manager.remove_library("lost");
+        (state.model.workspace.content.schematic_buffers).remove("lost/blk/schematic");
+        assert!(generate_candidate_netlist(&state.model, &state.model.schematic).is_err());
+        assert_eq!(refusal(&state), None, "the resistor");
+        replace_with(&mut state, "primitive/capacitor");
+        let kind = |state: &DesignTestHost, id| {
+            let parts = &state.model.schematic.document().components;
+            parts
+                .iter()
+                .find(|part| part.id == id)
+                .map(|part| part.kind)
+        };
+        assert_eq!(kind(&state, ids[0]), Some(ComponentType::Capacitor));
+
+        let selection = &mut state.model.schematic.session.editor.selection;
+        selection.select_only_component(broken);
+        assert_eq!(refusal(&state), None, "the instance whose cell is missing");
+        replace_with(&mut state, "primitive/inductor");
+        assert_eq!(kind(&state, broken), Some(ComponentType::Inductor));
+        assert!(generate_candidate_netlist(&state.model, &state.model.schematic).is_ok());
+    }
+
     #[test]
     fn a_transistors_wires_go_by_what_its_pins_do() {
         let (mut state, ids) = wired_parts(&[(ComponentType::NpnBjt, &["C", "B", "E"])]);
