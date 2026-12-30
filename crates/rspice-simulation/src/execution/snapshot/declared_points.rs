@@ -116,7 +116,6 @@ fn mint_declared_point_tasks(
         task.label = format!("{} \u{00b7} {}", declaration.label, point.label);
         task.declared_point = Some(DeclaredRunPoint::new(
             base_mode.clone(),
-            count,
             index,
             point.origin,
         ));

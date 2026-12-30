@@ -97,7 +97,10 @@ impl FamilyManifest {
                 ..
             } => {
                 dimensions.insert(0, dimension(target, target, None, FamilyValueKind::Number));
-                (indexed_numeric_points(target, sweep_values), *failed_points)
+                (
+                    indexed_numeric_points(target, sweep_values),
+                    failed_points.len(),
+                )
             }
             AnalysisResultFamilyMetadata::Corner {
                 x_values,

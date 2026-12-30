@@ -19,7 +19,7 @@ use rspice_simulation_contract::config::{
     NoiseSweepType, PoleZeroConfig, PzAnalysisType, SensitivityConfig, TransientAnalysisConfig,
 };
 
-use crate::sweeps::{CornerBaseMode, TempRunConfig, expand_step_sweep_values};
+use crate::sweeps::{CornerBaseMode, TempRunConfig};
 
 mod periodic;
 pub(crate) use periodic::has_pss_card;
@@ -415,8 +415,14 @@ fn stepped_operating_point(parsed: &Netlist) -> Result<Option<QueuedAnalysis>, S
         [] if listed.len() > 1 => (temperatures(listed), ".temp".to_owned()),
         [step] if step.target == StepTarget::Temp && listed.is_empty() => (
             temperatures(
-                expand_step_sweep_values(&step.sweep)
-                    .map_err(|error| format!("temperature .step is invalid: {error}"))?,
+                step.sweep
+                    .values_bounded_with_abort(
+                        rspice_core::ResourceLimits::default().max_batch_runs,
+                        &rspice_core::NoAbort,
+                    )
+                    .map_err(|error| {
+                        format!("The .step of the temperature cannot be run: {error}.")
+                    })?,
             ),
             ".step temp".to_owned(),
         ),

@@ -5,7 +5,4 @@
 mod parametric;
 mod types;
 
-pub use parametric::{
-    run_parametric_analysis_with_base_and_source_path_and_abort,
-    run_parametric_analysis_with_source_path_and_abort,
-};
+pub(crate) use parametric::run_parametric_analysis;

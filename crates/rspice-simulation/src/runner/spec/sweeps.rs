@@ -1,14 +1,9 @@
 //! Dispatch for swept and statistical analyses.
 
-use std::collections::HashMap;
-use std::path::Path;
-
-use rspice_core::abort_signal::AbortSignal;
-
 use crate::engine_services::{self as svc_runner, ServiceContext};
 use crate::error::SimulationError;
 use crate::execution_options::SpecExecutionOptions;
-use crate::results::{MonteCarloVariableResult, SampledWaveform, SimulationResult};
+use crate::results::{MonteCarloVariableResult, SimulationResult};
 use crate::runner::AnalysisExecutionEnvironment;
 use rspice_simulation_contract::analysis_spec::AnalysisSpec;
 
@@ -25,9 +20,7 @@ pub(super) fn run_sweep_spec(
         // list, which this deck already carries, so the specification's copy
         // is read for identity rather than re-applied here.
         AnalysisSpec::MonteCarlo { .. } => run_monte_carlo(&options, netlist, environment, context),
-        AnalysisSpec::Parametric => {
-            run_parametric(netlist, options, context.source_path, context.abort)
-        }
+        AnalysisSpec::Parametric => run_parametric(netlist, options, context),
         other => Err(super::misrouted_spec_error("sweep", &other)),
     }
 }
@@ -82,8 +75,7 @@ fn run_monte_carlo(
 fn run_parametric(
     netlist: &str,
     options: SpecExecutionOptions,
-    source_path: Option<&Path>,
-    abort: &dyn AbortSignal,
+    context: ServiceContext<'_>,
 ) -> Result<SimulationResult, SimulationError> {
     if options.temp.is_some() {
         return Err(SimulationError::InvalidConfig(
@@ -91,38 +83,18 @@ fn run_parametric(
                 .to_owned(),
         ));
     }
-    let data = super::run_abort_aware_service(abort, || {
-        if let Some(base_mode) = options.parametric_base.as_ref() {
-            svc_runner::run_parametric_analysis_with_base_and_source_path_and_abort(
-                netlist,
-                source_path,
-                base_mode,
-                abort,
-            )
-        } else {
-            svc_runner::run_parametric_analysis_with_source_path_and_abort(
-                netlist,
-                source_path,
-                abort,
-            )
-        }
-    })?;
+    let base_mode = options.parametric_base.unwrap_or_default();
+    let data = svc_runner::run_parametric_analysis(netlist, &base_mode, context)?;
+    super::ensure_not_aborted(context.abort)?;
     let sweep_values = data.sweep_values;
-    let member_measurements = point_measurements(&sweep_values, &data.voltages);
-    let mut waveforms = HashMap::with_capacity(data.voltages.len());
-    for (name, values) in data.voltages {
-        super::ensure_not_aborted(abort)?;
-        waveforms.insert(
-            name.clone(),
-            SampledWaveform::new_time_domain(name, sweep_values.clone(), values),
-        );
-    }
+    let member_measurements = point_measurements(&sweep_values, &data.series);
+    let waveforms = crate::sweeps::waveforms_over(&sweep_values, data.series);
 
     Ok(SimulationResult::Parametric {
         target: data.target,
         sweep_values,
         waveforms,
-        num_failures: data.num_failures,
+        failed_points: data.failed_points,
         member_measurements,
     })
 }
@@ -135,13 +107,11 @@ fn run_parametric(
 /// beyond the transpose and is the difference between a limit judged against
 /// the sweep and a limit judged against whichever point happened to be last.
 ///
-/// A quantity whose series is shorter than the sweep is skipped for the points
-/// it does not reach rather than padded: a point that produced no value for a
-/// name did not measure it, and inventing one would put a fabricated sample
-/// into a yield.
+/// A point that did not solve is on no axis and measured nothing, so it has no
+/// entry here.
 fn point_measurements(
     sweep_values: &[f64],
-    voltages: &[(String, Vec<f64>)],
+    series: &[crate::sweeps::SweptSeries],
 ) -> Vec<rspice_results::family_measurements::FamilyMemberMeasurements> {
     use rspice_results::family_measurements::FamilyMeasurementEvidence;
     use rspice_results::family_measurements::FamilyMemberId;
@@ -151,18 +121,16 @@ fn point_measurements(
         .iter()
         .enumerate()
         .map(|(index, value)| {
-            let measurements = voltages
+            let measurements = series
                 .iter()
-                .filter_map(|(name, series)| {
-                    let measured = series.get(index).copied()?;
-                    Some(FamilyMeasurementEvidence {
-                        unit: Some(rspice_core::analysis::MeasurementUnit::Known("V".into())),
-                        name: name.clone(),
-                        value: measured.is_finite().then_some(measured),
-                        passed: measured.is_finite(),
-                        error: (!measured.is_finite())
-                            .then(|| "sweep point produced a non-finite value".to_owned()),
-                    })
+                .map(|series| FamilyMeasurementEvidence {
+                    unit: Some(rspice_core::analysis::MeasurementUnit::Known(
+                        series.unit.clone(),
+                    )),
+                    name: series.name.clone(),
+                    value: Some(series.values[index]),
+                    passed: true,
+                    error: None,
                 })
                 .collect();
             FamilyMemberMeasurements::new(

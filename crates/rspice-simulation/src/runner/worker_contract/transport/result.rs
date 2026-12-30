@@ -213,13 +213,13 @@ impl WorkerSimulationResultTransport {
                 target,
                 sweep_values,
                 waveforms,
-                num_failures,
+                failed_points,
                 member_measurements,
             } => Self::Parametric {
                 target,
                 sweep_values: WorkerF64Series::from_vec(sweep_values, buffers),
                 waveforms: transport_waveforms(waveforms, buffers),
-                num_failures,
+                failed_points,
                 member_measurements,
             },
             WorkerSimulationResult::Corner {
@@ -528,13 +528,13 @@ impl WorkerSimulationResultTransport {
                 target,
                 sweep_values,
                 waveforms,
-                num_failures,
+                failed_points,
                 member_measurements,
             } => Ok(WorkerSimulationResult::Parametric {
                 target,
                 sweep_values: sweep_values.into_vec(buffers)?,
                 waveforms: worker_waveforms_from_transport(waveforms, buffers)?,
-                num_failures,
+                failed_points,
                 member_measurements,
             }),
             Self::Corner {

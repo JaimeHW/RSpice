@@ -354,7 +354,7 @@ fn advanced_result_conversion_retains_exact_family_metadata() {
             target: "PARAM rload".to_owned(),
             sweep_values: vec![1_000.0, 2_000.0],
             waveforms: empty_waveforms(),
-            num_failures: 1,
+            failed_points: vec!["RLOAD = 3k: the solve did not converge".to_owned()],
         },
         AnalysisType::Parametric,
         "STEP",
@@ -365,7 +365,7 @@ fn advanced_result_conversion_retains_exact_family_metadata() {
             member_measurements: Vec::new(),
             target: "PARAM rload".to_owned(),
             sweep_values: vec![1_000.0, 2_000.0],
-            failed_points: 1,
+            failed_points: vec!["RLOAD = 3k: the solve did not converge".to_owned()],
         })
     );
 

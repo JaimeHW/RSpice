@@ -60,7 +60,9 @@ pub enum AnalysisResultFamilyMetadata {
     Parametric {
         target: String,
         sweep_values: Vec<f64>,
-        failed_points: usize,
+        /// What each point that did not solve failed on, by the point's
+        /// name. Such a point stands on no axis.
+        failed_points: Vec<String>,
         /// What each swept point measured. See [`Self::member_measurements`].
         #[serde(default)]
         member_measurements: Vec<FamilyMemberMeasurements>,

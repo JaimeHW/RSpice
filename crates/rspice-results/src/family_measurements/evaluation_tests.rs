@@ -279,7 +279,7 @@ fn a_sweep_member_is_one_row_of_the_shared_waveforms() {
         .with_family_metadata(AnalysisResultFamilyMetadata::Parametric {
             target: "R1".to_owned(),
             sweep_values: vec![1.0, 2.0, 3.0],
-            failed_points: 0,
+            failed_points: Vec::new(),
             member_measurements: Vec::new(),
         });
     let members =

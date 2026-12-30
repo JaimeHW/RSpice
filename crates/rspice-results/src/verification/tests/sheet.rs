@@ -360,7 +360,7 @@ fn a_sweep_family_gives_its_members_as_points() {
         .with_family_metadata(AnalysisResultFamilyMetadata::Parametric {
             target: "TEMP".to_owned(),
             sweep_values: vec![25.0, 75.0, 125.0],
-            failed_points: 0,
+            failed_points: Vec::new(),
             member_measurements: members,
         })
         .with_provenance(provenance(None));

@@ -3,19 +3,24 @@
 //! Steps one design parameter and returns a result set per point.
 
 use super::types::ParametricData;
-use crate::error::{ServiceRunError, ServiceRunResult, ensure_not_aborted};
-use crate::sweeps::CornerBaseMode;
-use crate::sweeps::expand_step_sweep_values_with_abort;
+use crate::engine_services::ServiceContext;
+use crate::error::{ServiceRunError, SimulationError, ensure_not_aborted};
+use crate::sweeps::{CornerBaseMode, node_quantities, series_over_points};
 use rspice_core::abort_signal::AbortSignal;
 use rspice_core::engine::Engine;
 use rspice_core::netlist::{AnalysisCommand, StepCommand, StepSweep, StepTarget};
+use rspice_results::operating_point::OperatingPointValue;
 use rspice_simulation_contract::config::FrequencySweep;
 use rspice_simulation_contract::options::format_si_value;
-use std::path::Path;
 
-/// Run parametric analysis by executing the first design-parameter `.STEP`
-/// command in the netlist, with source-path resolution and cooperative
-/// cancellation through parsing, point expansion, solves, and mapping.
+/// Solve the base analysis at each point of the first design-parameter `.STEP`
+/// card of the deck, each point's circuit by itself, and lay what each gives
+/// against the stepped values.
+///
+/// The points are the ones the engine's own plan of the deck solves for that
+/// card, so one card means one list of values whichever analysis it steps. A
+/// point that does not solve is named with its reason and the others go on;
+/// the analysis fails when none solves.
 ///
 /// A `.STEP TEMP` is passed over rather than executed. Temperature is a PVT
 /// axis: it is planned as its own declaration and expanded into one solve per
@@ -23,30 +28,14 @@ use std::path::Path;
 /// the same space a second time. It also used to shadow the parameter step a
 /// deck declaring both had asked for, because the first `.STEP` in the deck
 /// won and the temperature card is normally written first.
-pub fn run_parametric_analysis_with_source_path_and_abort(
+pub(crate) fn run_parametric_analysis(
     netlist_text: &str,
-    source_path: Option<&Path>,
-    abort: &dyn AbortSignal,
-) -> ServiceRunResult<ParametricData> {
-    run_parametric_analysis_with_base_and_source_path_and_abort(
-        netlist_text,
-        source_path,
-        &CornerBaseMode::Op,
-        abort,
-    )
-}
-
-/// Execute a design-parameter `.STEP` using the authored paired base
-/// analysis. Each stepped netlist is solved independently and contributes the
-/// terminal value of that analysis to the parametric family.
-pub fn run_parametric_analysis_with_base_and_source_path_and_abort(
-    netlist_text: &str,
-    source_path: Option<&Path>,
     base_mode: &CornerBaseMode,
-    abort: &dyn AbortSignal,
-) -> ServiceRunResult<ParametricData> {
+    context: ServiceContext<'_>,
+) -> Result<ParametricData, SimulationError> {
+    let abort = context.abort;
     crate::sweeps::validate_base_mode("Parametric", base_mode).map_err(ServiceRunError::Failure)?;
-    let netlist = super::super::parse_runner_netlist_with_abort(netlist_text, source_path, abort)?;
+    let netlist = context.parse(netlist_text)?;
     ensure_not_aborted(abort)?;
 
     let step_cmd = netlist
@@ -57,110 +46,92 @@ pub fn run_parametric_analysis_with_base_and_source_path_and_abort(
             _ => None,
         })
         .ok_or_else(|| {
-            ServiceRunError::Failure(
+            SimulationError::InvalidConfig(
                 "Parametric analysis requires a design-parameter .STEP command in the netlist"
                     .to_string(),
             )
         })?;
-
-    let is_data_sweep = matches!(step_cmd.sweep, StepSweep::Data { .. });
-    let engine_config = super::super::build_engine_config(&netlist);
-    let values = if is_data_sweep {
-        Vec::new()
-    } else {
-        expand_step_sweep_values_with_abort(
-            &step_cmd.sweep,
-            engine_config.resource_limits.max_batch_runs,
-            abort,
-        )?
-    };
-    if values.is_empty() && !is_data_sweep {
-        return Err(ServiceRunError::Failure(
-            "Parametric analysis has no sweep points to execute".to_string(),
-        ));
+    let values = step_cmd
+        .sweep
+        .values_bounded_with_abort(context.limits.max_batch_runs, abort)
+        .map_err(|error| {
+            let words = format!("The .step of {} cannot be run: {error}.", step_cmd.name);
+            error.fold(
+                || ServiceRunError::Aborted,
+                |requested, limit| {
+                    ServiceRunError::resource_limit(
+                        rspice_core::ResourceKind::BatchRuns,
+                        requested,
+                        limit,
+                    )
+                },
+                || ServiceRunError::Failure(words),
+            )
+        })?;
+    if values.is_empty() && !matches!(step_cmd.sweep, StepSweep::Data { .. }) {
+        return Err(no_points());
     }
 
-    let engine = Engine::new(engine_config);
-    let stepped =
-        engine.step_netlists_for_command_with_abort(&netlist, step_cmd, &values, abort)?;
-    let mut results = Vec::with_capacity(stepped.len());
+    let engine = Engine::new(context.engine_config(&netlist));
+    let stepped = engine
+        .step_netlists_for_command_with_abort(&netlist, step_cmd, &values, abort)
+        .map_err(ServiceRunError::from)?;
+    let mut solved = Vec::with_capacity(stepped.len());
+    let mut failed_points = Vec::new();
+    let mut first_failure = None;
     for (index, (value, mut stepped_netlist)) in stepped.into_iter().enumerate() {
         ensure_not_aborted(abort)?;
-        let (names, values) = run_base_analysis(&engine, &mut stepped_netlist, base_mode, abort)
-            .map_err(|error| {
+        match run_base_analysis(&engine, &mut stepped_netlist, base_mode, abort) {
+            Ok(quantities) => solved.push((value, quantities)),
+            Err(SimulationError::Aborted) => return Err(SimulationError::Aborted),
+            Err(error) => {
                 let point = point_name(step_cmd, index, value);
-                ServiceRunError::from_core(
-                    &format!("it could not solve the circuit at {point}"),
-                    error,
-                )
-            })?;
-        results.push((value, names, values));
-    }
-
-    if results.is_empty() {
-        return Err(ServiceRunError::Failure(
-            "Parametric analysis produced no converged sweep points".to_string(),
-        ));
-    }
-
-    let num_failures = if is_data_sweep {
-        0
-    } else {
-        values.len().saturating_sub(results.len())
-    };
-    let sweep_values = results
-        .iter()
-        .map(|(value, _, _)| *value)
-        .collect::<Vec<_>>();
-    if sweep_values.iter().any(|value| !value.is_finite()) {
-        return Err(ServiceRunError::Failure(
-            "Parametric analysis returned a non-finite sweep coordinate".to_owned(),
-        ));
-    }
-    let names = results[0].1.clone();
-    validate_terminal_quantities(&names, &results[0].2, "reference parametric point")?;
-    for (point_index, (_, point_names, point_values)) in results.iter().enumerate().skip(1) {
-        validate_terminal_quantities(
-            point_names,
-            point_values,
-            &format!("parametric point {}", point_index + 1),
-        )?;
-        if point_names.len() != names.len()
-            || point_names
-                .iter()
-                .zip(&names)
-                .any(|(actual, expected)| !actual.eq_ignore_ascii_case(expected))
-        {
-            return Err(ServiceRunError::Failure(format!(
-                "Parametric point {} changed the solved quantity basis",
-                point_index + 1
-            )));
+                failed_points.push(format!("{point}: {}", error.sentence()));
+                first_failure.get_or_insert_with(|| at_point(&point, error));
+            }
         }
     }
-    let mut voltages = Vec::with_capacity(names.len());
-    for (quantity_index, name) in names.into_iter().enumerate() {
-        let mut values = Vec::with_capacity(results.len());
-        for (_, _, point_values) in &results {
-            values.push(point_values[quantity_index]);
-        }
-        voltages.push((base_mode.metric_label().format_trace_name(&name), values));
+    if solved.is_empty() {
+        return Err(first_failure.unwrap_or_else(no_points));
     }
 
+    let (sweep_values, series) = series_over_points(&solved, "parametric", abort)?;
     Ok(ParametricData {
         target: describe_step_target(step_cmd),
         sweep_values,
-        voltages,
-        num_failures,
+        series,
+        failed_points,
     })
 }
 
-/// The named analog voltages of one solved DC point, ground excluded.
-///
-/// Ground is index 0 and is never a corner quantity. A net only the event
-/// domain resolves is dropped with its name, keeping the two vectors aligned:
-/// its slot holds the placeholder row the assembly closed with `v = 0`, so
-/// carrying it would put a corner distribution under a net that has no
-/// voltage.
+fn no_points() -> SimulationError {
+    SimulationError::InvalidConfig("Parametric analysis has no sweep points to execute".to_owned())
+}
+
+/// `error` with the point it stopped at, keeping what the engine named.
+fn at_point(point: &str, error: SimulationError) -> SimulationError {
+    let placed = |message: String| format!("At {point}: {message}");
+    match error {
+        SimulationError::Attributed {
+            message,
+            attribution,
+        } => SimulationError::Attributed {
+            message: placed(message),
+            attribution,
+        },
+        SimulationError::ConvergenceFailed {
+            iterations,
+            message,
+        } => SimulationError::ConvergenceFailed {
+            iterations,
+            message: placed(message),
+        },
+        SimulationError::CircuitError(message) => SimulationError::CircuitError(placed(message)),
+        SimulationError::SolverError(message) => SimulationError::SolverError(placed(message)),
+        other => other,
+    }
+}
+
 /// The point `index` of `step_cmd`, at `value`, as a person names it:
 /// `RLOAD = 1k`, `M1.W = 2u`, or a row of a `.DATA` table.
 fn point_name(step_cmd: &StepCommand, index: usize, value: rspice_core::Value) -> String {
@@ -195,7 +166,13 @@ fn describe_step_target(step_cmd: &StepCommand) -> String {
     }
 }
 
-fn analog_node_voltages(result: &rspice_core::SimulationResult) -> (Vec<String>, Vec<f64>) {
+/// The named analog voltages of one solved DC point, ground excluded.
+///
+/// Ground is index 0 and is never a corner quantity. A net only the event
+/// domain resolves is dropped with its name: its slot holds the placeholder
+/// row the assembly closed with `v = 0`, so carrying it would put a
+/// distribution under a net that has no voltage.
+fn analog_node_voltages(result: &rspice_core::SimulationResult) -> Vec<(String, f64)> {
     result
         .node_names
         .iter()
@@ -204,37 +181,49 @@ fn analog_node_voltages(result: &rspice_core::SimulationResult) -> (Vec<String>,
         .skip(1)
         .filter(|(node, _)| result.event_only_node_kind(*node).is_none())
         .map(|(_, (name, value))| (name.clone(), *value))
-        .unzip()
+        .collect()
 }
 
+/// What the base analysis gives at one point, each quantity in its own unit.
 fn run_base_analysis(
     engine: &Engine,
     netlist: &mut rspice_core::Netlist,
     mode: &CornerBaseMode,
     abort: &dyn AbortSignal,
-) -> Result<(Vec<String>, Vec<f64>), rspice_core::SimulationError> {
-    match mode {
-        CornerBaseMode::Op => {
-            let result = engine.run_dc_op_with_abort(netlist, abort)?;
-            Ok(analog_node_voltages(&result))
+) -> Result<Vec<OperatingPointValue>, SimulationError> {
+    let config = match mode {
+        CornerBaseMode::Op => rspice_simulation_contract::config::OpConfig::default(),
+        CornerBaseMode::ConfiguredOp(config) => *config.clone(),
+        _ => {
+            return run_terminal_analysis(engine, netlist, mode, abort)
+                .map(|nodes| node_quantities(nodes, mode))
+                .map_err(|error| ServiceRunError::from(error).into());
         }
-        CornerBaseMode::ConfiguredOp(config) => {
-            let result = crate::engine_bridge::EngineBridge::run_materialized_with_abort(
-                engine,
-                &rspice_simulation_contract::config::AnalysisConfig::DcOp(*config.clone()),
-                netlist,
-                abort,
-            )
-            .map_err(|error| match error {
-                crate::error::SimulationError::Aborted => rspice_core::SimulationError::Aborted,
-                error => rspice_core::SimulationError::Circuit(error.to_string()),
-            })?;
-            let crate::results::SimulationResult::DcOp(result) = result else {
-                unreachable!("an operating-point request returns operating-point data")
-            };
-            let mut values = result.node_voltages.into_iter().collect::<Vec<_>>();
-            values.sort_by(|left, right| left.0.cmp(&right.0));
-            Ok(values.into_iter().unzip())
+    };
+    let result = crate::engine_bridge::EngineBridge::run_materialized_with_abort(
+        engine,
+        &rspice_simulation_contract::config::AnalysisConfig::DcOp(config),
+        netlist,
+        abort,
+    )?;
+    let crate::results::SimulationResult::DcOp(result) = result else {
+        unreachable!("an operating-point request returns operating-point data")
+    };
+    let (mut quantities, currents) = result.values();
+    quantities.extend(currents);
+    Ok(quantities)
+}
+
+/// The value of each node at the end of a base analysis that sweeps.
+fn run_terminal_analysis(
+    engine: &Engine,
+    netlist: &mut rspice_core::Netlist,
+    mode: &CornerBaseMode,
+    abort: &dyn AbortSignal,
+) -> Result<Vec<(String, f64)>, rspice_core::SimulationError> {
+    match mode {
+        CornerBaseMode::Op | CornerBaseMode::ConfiguredOp(_) => {
+            unreachable!("an operating point sweeps nothing")
         }
         CornerBaseMode::DcSweep {
             modes,
@@ -353,14 +342,12 @@ fn run_base_analysis(
                         "AC base sweep produced no points".to_owned(),
                     )
                 })?;
-            Ok((
-                result.node_names.to_vec(),
-                result
-                    .voltages
-                    .into_iter()
-                    .map(|value| value.norm())
-                    .collect(),
-            ))
+            Ok(result
+                .node_names
+                .iter()
+                .cloned()
+                .zip(result.voltages.iter().map(|value| value.norm()))
+                .collect())
         }
     }
 }
@@ -370,7 +357,7 @@ fn terminal_transient(
     netlist: &mut rspice_core::Netlist,
     command: AnalysisCommand,
     abort: &dyn AbortSignal,
-) -> Result<(Vec<String>, Vec<f64>), rspice_core::SimulationError> {
+) -> Result<Vec<(String, f64)>, rspice_core::SimulationError> {
     let AnalysisCommand::Tran {
         step,
         stop,
@@ -424,8 +411,7 @@ fn terminal_transient(
             result.voltages.len()
         )));
     }
-    let mut names = Vec::with_capacity(result.node_names.len());
-    let mut values = Vec::with_capacity(result.voltages.len());
+    let mut nodes = Vec::with_capacity(result.node_names.len());
     for (name, waveform) in result.node_names.into_iter().zip(result.voltages) {
         if abort.is_aborted() {
             return Err(rspice_core::SimulationError::Aborted);
@@ -440,35 +426,9 @@ fn terminal_transient(
                 "transient base sweep returned a non-finite terminal value for node '{name}'"
             )));
         }
-        names.push(name);
-        values.push(value);
+        nodes.push((name, value));
     }
-    Ok((names, values))
-}
-
-fn validate_terminal_quantities(
-    names: &[String],
-    values: &[f64],
-    context: &str,
-) -> Result<(), rspice_core::SimulationError> {
-    if names.is_empty() || names.len() != values.len() {
-        return Err(rspice_core::SimulationError::Circuit(format!(
-            "{context} returned {} quantity names for {} values",
-            names.len(),
-            values.len()
-        )));
-    }
-    let mut normalized = std::collections::HashSet::with_capacity(names.len());
-    if names.iter().any(|name| {
-        let name = name.trim().to_ascii_lowercase();
-        name.is_empty() || !normalized.insert(name)
-    }) || values.iter().any(|value| !value.is_finite())
-    {
-        return Err(rspice_core::SimulationError::Circuit(format!(
-            "{context} returned an empty/duplicate identity or non-finite value"
-        )));
-    }
-    Ok(())
+    Ok(nodes)
 }
 
 #[cfg(test)]
@@ -477,6 +437,23 @@ mod tests {
 
     use super::*;
     use rspice_core::abort_signal::NoAbort;
+
+    fn stepped(
+        deck: &str,
+        base_mode: &CornerBaseMode,
+        abort: &dyn AbortSignal,
+    ) -> Result<ParametricData, SimulationError> {
+        run_parametric_analysis(deck, base_mode, ServiceContext::with_defaults(None, abort))
+    }
+
+    fn values<'a>(data: &'a ParametricData, trace: &str) -> &'a [f64] {
+        &data
+            .series
+            .iter()
+            .find(|series| series.name.eq_ignore_ascii_case(trace))
+            .unwrap_or_else(|| panic!("no {trace} in {:?}", data.series))
+            .values
+    }
 
     struct AbortOnPoll {
         abort_on: usize,
@@ -510,7 +487,7 @@ R2 out 0 1k
 
     #[test]
     fn parametric_analysis_runs_step_data_table_rows() {
-        let data = run_parametric_analysis_with_source_path_and_abort(
+        let data = stepped(
             "data step\n\
              .param rload=1k\n\
              V1 in 0 1\n\
@@ -523,20 +500,16 @@ R2 out 0 1k
              .enddata\n\
              .step data=sweep\n\
              .end\n",
-            None,
+            &CornerBaseMode::Op,
             &NoAbort,
         )
         .expect(".STEP DATA should execute through the parametric runner");
 
         assert_eq!(data.target, "DATA SWEEP");
         assert_eq!(data.sweep_values, vec![0.0, 1.0]);
-        assert_eq!(data.num_failures, 0);
+        assert!(data.failed_points.is_empty(), "{:?}", data.failed_points);
 
-        let (_, out_values) = data
-            .voltages
-            .iter()
-            .find(|(name, _)| name.eq_ignore_ascii_case("V(out)"))
-            .expect("V(out) trace");
+        let out_values = values(&data, "V(out)");
         assert!((out_values[0] - 0.5).abs() < 1e-12);
         assert!((out_values[1] - (1.0 / 3.0)).abs() < 1e-12);
     }
@@ -546,7 +519,7 @@ R2 out 0 1k
     /// as well ran the same sweep twice and never ran the parameter step.
     #[test]
     fn a_temperature_step_never_shadows_the_parameter_step_beside_it() {
-        let data = run_parametric_analysis_with_source_path_and_abort(
+        let data = stepped(
             "both steps\n\
              .param rload=1k\n\
              V1 in 0 1\n\
@@ -555,7 +528,7 @@ R2 out 0 1k
              .step temp list -40 27 85\n\
              .step param rload list 1k 3k\n\
              .end\n",
-            None,
+            &CornerBaseMode::Op,
             &NoAbort,
         )
         .expect("the parameter step is the one this runner executes");
@@ -571,24 +544,23 @@ R2 out 0 1k
     #[test]
     fn parametric_honors_early_abort_before_invalid_input() {
         let abort = AbortOnPoll::new(1);
-        let result = run_parametric_analysis_with_source_path_and_abort("invalid", None, &abort);
+        let result = stepped("invalid", &CornerBaseMode::Op, &abort);
 
-        assert!(matches!(result, Err(ServiceRunError::Aborted)));
+        assert!(matches!(result, Err(SimulationError::Aborted)));
     }
 
     #[test]
     fn parametric_honors_abort_during_point_execution() {
         let abort = AbortOnPoll::new(8);
-        let result =
-            run_parametric_analysis_with_source_path_and_abort(PARAMETRIC_DECK, None, &abort);
+        let result = stepped(PARAMETRIC_DECK, &CornerBaseMode::Op, &abort);
 
-        assert!(matches!(result, Err(ServiceRunError::Aborted)));
+        assert!(matches!(result, Err(SimulationError::Aborted)));
         assert!(abort.polls.load(Ordering::Relaxed) >= 8);
     }
 
     #[test]
     fn parametric_transient_base_solves_every_stepped_netlist() {
-        let data = run_parametric_analysis_with_base_and_source_path_and_abort(
+        let data = stepped(
             "transient step\n\
              .param rload=1k\n\
              V1 in 0 pulse(0 1 0 1n 1n 20n 40n)\n\
@@ -597,7 +569,6 @@ R2 out 0 1k
              .tran 0.5n 10n\n\
              .step param rload list 1k 2k\n\
              .end\n",
-            None,
             &CornerBaseMode::Transient {
                 stop_time: 10e-9,
                 step_time: 0.5e-9,
@@ -607,11 +578,7 @@ R2 out 0 1k
         .expect("transient parameter base");
 
         assert_eq!(data.sweep_values, vec![1000.0, 2000.0]);
-        let (_, output) = data
-            .voltages
-            .iter()
-            .find(|(name, _)| name.eq_ignore_ascii_case("V(out)"))
-            .expect("terminal output trace");
+        let output = values(&data, "V(out)");
         assert_eq!(output.len(), 2);
         assert!(output.iter().all(|value| value.is_finite()));
     }
@@ -623,23 +590,18 @@ R2 out 0 1k
         maximum_step: f64,
         uic: bool,
     ) {
-        let data = run_parametric_analysis_with_base_and_source_path_and_abort(
+        let data = stepped(
             &format!(
                 "parametric startup\n.param rload=1k\nV1 in 0 1\nR1 in out {{rload}}\n\
                  C1 out 0 1u ic=0\n{deck_cards}\n.step param rload list 1k 2k\n.end\n"
             ),
-            None,
             mode,
             &NoAbort,
         )
         .expect("execute the selected base at both parameter points");
         assert_eq!(data.sweep_values, vec![1000.0, 2000.0]);
-        assert_eq!(data.num_failures, 0);
-        let (_, actual) = data
-            .voltages
-            .iter()
-            .find(|(name, _)| name.eq_ignore_ascii_case("V(out)"))
-            .expect("terminal output trace");
+        assert!(data.failed_points.is_empty(), "{:?}", data.failed_points);
+        let actual = values(&data, "V(out)");
         assert_eq!(actual.len(), 2);
         for (&resistance, &actual) in data.sweep_values.iter().zip(actual) {
             // Independently author the selected card and component value;
@@ -770,13 +732,8 @@ R2 out 0 1k
                 uic: true,
             },
         ] {
-            let error = run_parametric_analysis_with_base_and_source_path_and_abort(
-                "invalid deck",
-                None,
-                &mode,
-                &NoAbort,
-            )
-            .expect_err("reject the unrepresentable default before deck parsing");
+            let error = stepped("invalid deck", &mode, &NoAbort)
+                .expect_err("reject the unrepresentable default before deck parsing");
             assert!(
                 error.to_string().contains("default TMAX underflowed"),
                 "{error}"
@@ -787,13 +744,12 @@ R2 out 0 1k
     #[test]
     fn parametric_transient_preserves_selected_voltage_outputs() {
         for (selected, expected) in [("out", vec![0.5, 1.0 / 3.0]), ("in", vec![1.0, 1.0])] {
-            let data = run_parametric_analysis_with_base_and_source_path_and_abort(
+            let data = stepped(
                 &format!(
                     "parametric outputs\n.param rload=1k\nV1 in 0 1\n\
                      R1 in out {{rload}}\nR2 out 0 1k\n.tran 1u 100u\n\
                      .save v({selected})\n.step param rload list 1k 2k\n.end\n"
                 ),
-                None,
                 &CornerBaseMode::Transient {
                     stop_time: 100e-6,
                     step_time: 1e-6,
@@ -802,14 +758,128 @@ R2 out 0 1k
             )
             .expect("an intentionally omitted node is not a failed waveform");
             assert_eq!(data.sweep_values, vec![1000.0, 2000.0]);
-            assert_eq!(data.num_failures, 0);
-            assert_eq!(data.voltages.len(), 1);
-            let (name, values) = &data.voltages[0];
-            assert!(name.eq_ignore_ascii_case(&format!("V({selected})")));
+            assert!(data.failed_points.is_empty(), "{:?}", data.failed_points);
+            assert_eq!(data.series.len(), 1);
+            let values = values(&data, &format!("V({selected})"));
             assert_eq!(values.len(), expected.len());
             for (actual, expected) in values.iter().zip(expected) {
                 assert!((actual - expected).abs() < 1e-12, "{actual} != {expected}");
             }
         }
+    }
+
+    /// One card means one list of values, whichever analysis it steps.
+    #[test]
+    fn a_stepped_operating_point_solves_the_values_the_deck_plan_states() {
+        for card in [
+            ".step dec param r 1k 47k 5",
+            ".step oct param r 1k 9k 2",
+            ".step param r 1k 3k 0.4k",
+            ".step param r list 2k 1k",
+        ] {
+            let deck =
+                format!("values\n.param r=1k\nV1 in 0 1\nR1 in 0 {{r}}\n{card}\n.op\n.end\n");
+            let data = stepped(&deck, &CornerBaseMode::Op, &NoAbort)
+                .unwrap_or_else(|error| panic!("{card}: {error}"));
+            let planned = crate::deck_family::step_members(
+                &rspice_core::Netlist::parse(&deck).expect("the deck parses"),
+                &Default::default(),
+            )
+            .expect("the deck plans its points")
+            .into_iter()
+            .map(|member| member.coordinate[0].1)
+            .collect::<Vec<_>>();
+            assert_eq!(data.sweep_values, planned, "{card}");
+        }
+    }
+
+    #[test]
+    fn a_stepped_operating_point_keeps_currents_in_amperes() {
+        let data = stepped(
+            "currents\n.param r=1k\nV1 in 0 1\nR1 in a {r}\nL1 a 0 1u\n.step param r list 1k 2k\n.op\n.end\n",
+            &CornerBaseMode::Op,
+            &NoAbort,
+        )
+        .expect("both points solve");
+        for (trace, sign) in [("I(V1)", -1.0), ("I(L1)", 1.0)] {
+            let currents = values(&data, trace);
+            assert!(
+                (currents[0] - sign * 1e-3).abs() < 1e-9,
+                "{trace}: {currents:?}"
+            );
+            assert!(
+                (currents[1] - sign * 0.5e-3).abs() < 1e-9,
+                "{trace}: {currents:?}"
+            );
+        }
+        for series in &data.series {
+            let unit = if series.name.starts_with("I(") {
+                "A"
+            } else {
+                "V"
+            };
+            assert_eq!(series.unit, unit, "{}", series.name);
+        }
+    }
+
+    /// `v = k * exp(v)` has a solution up to `k = 1/e` and none beyond it.
+    const NO_SOLUTION_ABOVE: &str =
+        "one bad point\n.param k=0.1\nB1 0 out I={k}*exp(V(out))\nR1 out 0 1\n";
+
+    #[test]
+    fn a_point_that_does_not_solve_is_named_and_the_others_are_kept() {
+        let data = stepped(
+            &format!("{NO_SOLUTION_ABOVE}.step param k list 0.1 5 0.2\n.op\n.end\n"),
+            &CornerBaseMode::Op,
+            &NoAbort,
+        )
+        .expect("the points that solve are kept");
+        assert_eq!(data.sweep_values, [0.1, 0.2]);
+        assert_eq!(values(&data, "V(out)").len(), 2);
+        assert_eq!(data.failed_points.len(), 1, "{:?}", data.failed_points);
+        assert!(
+            data.failed_points[0]
+                .to_ascii_uppercase()
+                .starts_with("K = 5: "),
+            "{:?}",
+            data.failed_points
+        );
+    }
+
+    #[test]
+    fn a_step_of_which_no_point_solves_fails_with_the_first_points_reason() {
+        let error = stepped(
+            &format!("{NO_SOLUTION_ABOVE}.step param k list 5 6\n.op\n.end\n"),
+            &CornerBaseMode::Op,
+            &NoAbort,
+        )
+        .expect_err("no point solves");
+        assert!(
+            error
+                .to_string()
+                .to_ascii_uppercase()
+                .contains("AT K = 5: "),
+            "{error}"
+        );
+    }
+
+    /// The run's ceiling on points holds here as for every other analysis.
+    #[test]
+    fn a_stepped_operating_point_keeps_the_runs_limits() {
+        let mut context = ServiceContext::with_defaults(None, &NoAbort);
+        context.limits.max_batch_runs = 5;
+        let error = run_parametric_analysis(PARAMETRIC_DECK, &CornerBaseMode::Op, context)
+            .expect_err("six points exceed the run's five");
+        assert!(
+            matches!(
+                error,
+                SimulationError::ResourceLimit {
+                    requested: 6,
+                    limit: 5,
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
     }
 }

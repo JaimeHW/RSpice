@@ -132,33 +132,7 @@ impl<Clock: Fn() -> f64> ResultConversion<Clock> {
                     dc_result.mna_branch_names.clone(),
                     dc_result.mna_solution.clone(),
                 );
-                // A thermal net's value is a temperature, in kelvin.
-                let node_units = &dc_result.node_units;
-                let mut node_voltages = dc_result
-                    .node_voltages
-                    .iter()
-                    .map(|(name, &value)| OperatingPointValue {
-                        name: format!("V({})", name),
-                        value,
-                        unit: node_units
-                            .get(name)
-                            .cloned()
-                            .unwrap_or_else(|| "V".to_string()),
-                    })
-                    .collect::<Vec<_>>();
-                let mut branch_currents = dc_result
-                    .branch_currents
-                    .into_iter()
-                    .map(|(name, value)| OperatingPointValue {
-                        name: format!("I({})", name),
-                        value,
-                        unit: "A".to_string(),
-                    })
-                    .collect::<Vec<_>>();
-                // The solve hands its values over in no order of its own, so
-                // every point of a run lists them by name, in one order.
-                node_voltages.sort_by(|left, right| left.name.cmp(&right.name));
-                branch_currents.sort_by(|left, right| left.name.cmp(&right.name));
+                let (node_voltages, branch_currents) = dc_result.values();
 
                 let state_dc_op = DcOpResult {
                     node_voltages,
@@ -594,18 +568,16 @@ impl<Clock: Fn() -> f64> ResultConversion<Clock> {
                 target,
                 sweep_values,
                 waveforms,
-                num_failures,
+                failed_points,
                 member_measurements,
             } => {
                 let retained_sweep_values = sweep_values.clone();
                 AnalysisResult::new(1, analysis_type, label.to_string(), (self.now)())
-                    .with_waveforms(
-                        self.build_waveforms_with_shared_x_owned(sweep_values.into(), waveforms),
-                    )
+                    .with_waveforms(self.build_time_waveforms_owned(sweep_values.into(), waveforms))
                     .with_family_metadata(AnalysisResultFamilyMetadata::Parametric {
                         target,
                         sweep_values: retained_sweep_values,
-                        failed_points: num_failures,
+                        failed_points,
                         member_measurements,
                     })
             }

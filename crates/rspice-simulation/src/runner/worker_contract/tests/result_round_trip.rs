@@ -414,7 +414,7 @@ fn worker_result_round_trip() {
                 vec![0.8, 0.9, 1.0],
             ),
         )]),
-        num_failures: 1,
+        failed_points: vec!["RLOAD = 3k: no convergence".to_owned()],
     };
     let parametric = round_trip_result(parametric);
     match parametric {
@@ -422,13 +422,13 @@ fn worker_result_round_trip() {
             target,
             sweep_values,
             waveforms,
-            num_failures,
+            failed_points,
             ..
         } => {
             assert_eq!(target, "TEMP");
             assert_eq!(sweep_values, vec![-40.0, 25.0, 125.0]);
             assert_eq!(waveforms["V(out)"].y_values, vec![0.8, 0.9, 1.0]);
-            assert_eq!(num_failures, 1);
+            assert_eq!(failed_points, ["RLOAD = 3k: no convergence"]);
         }
         other => panic!("expected parametric result, got {other:?}"),
     }

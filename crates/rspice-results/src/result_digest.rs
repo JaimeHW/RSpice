@@ -2129,7 +2129,10 @@ fn encode_family_metadata(
             writer.u8(0);
             writer.string(target);
             writer.f64_slice(sweep_values);
-            writer.usize(*failed_points);
+            writer.sequence(failed_points.len());
+            for point in failed_points {
+                writer.string(point);
+            }
         }
         AnalysisResultFamilyMetadata::Corner {
             x_values,

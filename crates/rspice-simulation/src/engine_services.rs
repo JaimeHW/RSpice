@@ -127,10 +127,7 @@ pub(crate) use pss::{
 pub use soa::SoaRunConfig;
 pub(crate) use soa::SoaWatch;
 pub use sparameter::{SParameterPort, SParameterRunConfig};
-pub use sweeps::{
-    run_parametric_analysis_with_base_and_source_path_and_abort,
-    run_parametric_analysis_with_source_path_and_abort,
-};
+pub(crate) use sweeps::run_parametric_analysis;
 pub use tf::{TfAccuracy, TfQuantity, TfRunConfig, infer_tf_run_config};
 pub use transient::TransientData;
 

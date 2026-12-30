@@ -96,7 +96,7 @@ fn the_axis_is_the_declared_temperatures() {
             member_measurements: Vec::new(),
             target: "TEMP".to_owned(),
             sweep_values: DECLARED.to_vec(),
-            failed_points: 0,
+            failed_points: Vec::new(),
         }
     );
 }
@@ -147,10 +147,7 @@ fn an_ac_step_contributes_terminal_frequency_magnitude() {
     assert_eq!(trace_names(&traces), vec!["|V(OUT)|", "|V(VDD)|"]);
     assert!(matches!(
         metadata,
-        AnalysisResultFamilyMetadata::Parametric {
-            failed_points: 0,
-            ..
-        }
+        AnalysisResultFamilyMetadata::Parametric { failed_points, .. } if failed_points.is_empty()
     ));
 }
 
@@ -219,7 +216,7 @@ fn the_family_is_assembled_from_the_points_rather_than_solved_again() {
 /// not a missing one.
 #[test]
 fn a_declaration_with_no_converged_point_is_a_failure() {
-    let outcome = temperature_family_of_points(&CornerBaseMode::Op, 3, &[]);
+    let outcome = temperature_family_of_points(Vec::new(), &[]);
 
     assert_eq!(
         outcome.expect_err("nothing converged"),

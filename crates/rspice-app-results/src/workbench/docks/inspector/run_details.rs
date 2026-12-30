@@ -983,7 +983,7 @@ fn analysis_words(
                 "{kind} \u{b7} {target}, {}",
                 counted(sweep_values.len(), "point", "points")
             ),
-            Some((*failed_points, sweep_values.len(), "points")),
+            Some((failed_points.len(), sweep_values.len(), "points")),
         ),
         Some(Family::Corner {
             corner_labels,

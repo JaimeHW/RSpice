@@ -719,7 +719,7 @@ pub(super) fn app_showing(viewer: ResultViewer) -> RSpiceApp {
                 rspice_app_state::state::AnalysisResultFamilyMetadata::Parametric {
                     target: "PARAM r".to_owned(),
                     sweep_values: vec![1e3, 2e3, 4e3],
-                    failed_points: 0,
+                    failed_points: Vec::new(),
                     member_measurements: Vec::new(),
                 },
             ),

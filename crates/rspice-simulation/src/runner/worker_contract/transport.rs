@@ -1045,7 +1045,7 @@ pub(crate) enum WorkerSimulationResultTransport {
         target: String,
         sweep_values: WorkerF64Series,
         waveforms: Vec<WorkerWaveformTransport>,
-        num_failures: usize,
+        failed_points: Vec<String>,
         #[serde(default)]
         member_measurements: Vec<rspice_results::family_measurements::FamilyMemberMeasurements>,
     },

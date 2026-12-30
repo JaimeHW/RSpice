@@ -146,13 +146,14 @@ fn each_corner_runs_the_verilog_a_its_own_section_binds() {
                 "{} failed: {:?}",
                 analysis.label, analysis.error_message
             );
-            let values = crate::sweeps::point_node_values(analysis, &CornerBaseMode::Op)
+            let values = crate::sweeps::point_quantities(analysis, &CornerBaseMode::Op)
                 .expect("an operating point reads its node voltages")
                 .expect("each point solved its node voltages");
-            let (_, value) = values
+            let value = values
                 .into_iter()
-                .find(|(name, _)| name.eq_ignore_ascii_case("OUT"))
-                .expect("each point solves V(OUT)");
+                .find(|quantity| quantity.name.eq_ignore_ascii_case("V(OUT)"))
+                .expect("each point solves V(OUT)")
+                .value;
             Some((point.sections().to_ascii_uppercase(), value))
         })
         .collect::<Vec<_>>();

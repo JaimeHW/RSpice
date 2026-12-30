@@ -7,18 +7,15 @@ mod config;
 mod corner_points;
 mod mapping;
 mod point_results;
-mod step_points;
 mod worker;
 
 pub use config::{
     CornerBaseMode, CornerMetricLabel, CornerPoint, CornerRunConfig, TempRunConfig,
     validate_base_mode,
 };
+pub use mapping::{SweptSeries, series_over_points};
 pub use point_results::{
-    SweepPointResult, corner_family_of_points, point_node_values, temperature_family_of_points,
-};
-pub use step_points::{
-    StepSweepExpandError, expand_step_sweep_values, expand_step_sweep_values_with_abort,
+    node_quantities, point_quantities, temperature_family_of_points, waveforms_over,
 };
 
 /// Expand the PVT tuples declared by a corner configuration using the default

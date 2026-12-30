@@ -741,7 +741,7 @@ pub(crate) enum WorkerSimulationResult {
         target: String,
         sweep_values: Vec<f64>,
         waveforms: Vec<WorkerWaveform>,
-        num_failures: usize,
+        failed_points: Vec<String>,
         /// Per-point evidence. Defaulted so a worker built before families
         /// measured their members still answers this contract.
         #[serde(default)]
@@ -1082,13 +1082,13 @@ impl TryFrom<SimulationResult> for WorkerSimulationResult {
                 target,
                 sweep_values,
                 waveforms,
-                num_failures,
+                failed_points,
                 member_measurements,
             } => Ok(Self::Parametric {
                 target,
                 sweep_values,
                 waveforms: worker_waveforms(waveforms),
-                num_failures,
+                failed_points,
                 member_measurements,
             }),
             SimulationResult::Corner {
@@ -1393,13 +1393,13 @@ impl From<WorkerSimulationResult> for SimulationResult {
                 target,
                 sweep_values,
                 waveforms,
-                num_failures,
+                failed_points,
                 member_measurements,
             } => Self::Parametric {
                 target,
                 sweep_values,
                 waveforms: waveform_map(waveforms),
-                num_failures,
+                failed_points,
                 member_measurements,
             },
             WorkerSimulationResult::Corner {

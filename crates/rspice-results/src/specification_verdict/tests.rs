@@ -541,7 +541,7 @@ fn an_in_analysis_sweep_is_judged_over_its_points_not_its_last_one() {
             .with_family_metadata(AnalysisResultFamilyMetadata::Parametric {
                 target: "TEMP".to_owned(),
                 sweep_values: vec![25.0, 75.0, 125.0],
-                failed_points: 0,
+                failed_points: Vec::new(),
                 member_measurements: members,
             })
             .with_provenance(

@@ -19,16 +19,12 @@ use rspice_core::Value;
 
 use crate::execution::AuthorizedTaskDispatch;
 use crate::results::SimulationResult;
-use crate::sweeps::{
-    CornerBaseMode, SweepPointResult, point_node_values, temperature_family_of_points,
-};
+use crate::sweeps::{CornerBaseMode, point_quantities, temperature_family_of_points};
 use rspice_results::analysis_result::AnalysisResult;
+use rspice_results::operating_point::OperatingPointValue;
 use rspice_results::run::SimulationRun;
 use rspice_results::waveform::RetainedWaveform;
 use rspice_vocabulary::product::AnalysisInstanceId;
-
-/// Ground, which the sweep mappers require at index 0 and never plot.
-const GROUND_NODE: &str = "0";
 
 /// Where one point sits in the space its declaration declared: its
 /// temperature, the entire condition a temperature step varies. Naming a
@@ -43,11 +39,10 @@ pub(crate) enum DeclaredAxisPoint {
 ///
 /// Frozen onto every point task during preparation, because the declaration's
 /// own task never reaches an executor and there is nothing else left to ask for
-/// its base analysis or how many points it declared.
+/// its base analysis.
 #[derive(Debug, Clone)]
 pub(crate) struct DeclaredRunPoint {
     base_mode: CornerBaseMode,
-    declared_points: usize,
     /// Position in the declared space. The family's axis, labels and per-node
     /// samples are all positional, so pairing a result with its point is done
     /// on this index and never on the order results happen to arrive in.
@@ -56,15 +51,9 @@ pub(crate) struct DeclaredRunPoint {
 }
 
 impl DeclaredRunPoint {
-    pub(crate) fn new(
-        base_mode: CornerBaseMode,
-        declared_points: usize,
-        index: usize,
-        point: DeclaredAxisPoint,
-    ) -> Self {
+    pub(crate) fn new(base_mode: CornerBaseMode, index: usize, point: DeclaredAxisPoint) -> Self {
         Self {
             base_mode,
-            declared_points,
             index,
             point,
         }
@@ -84,16 +73,19 @@ pub struct PointFamilyRegistry {
 #[derive(Debug)]
 struct PointReduction {
     declaration: usize,
-    result: Option<Result<SweepPointResult, String>>,
+    result: Option<Result<Vec<OperatingPointValue>, String>>,
 }
 
 #[derive(Debug)]
 struct PointDeclaration {
     authored_instance_id: AnalysisInstanceId,
     base_mode: CornerBaseMode,
-    declared_points: usize,
     space: DeclaredSpace,
 }
+
+/// The points of a declaration that solved, each with what it contributes to
+/// the family, and what each of the others failed on.
+type SolvedPoints<P> = (Vec<(P, Vec<OperatingPointValue>)>, Vec<String>);
 
 /// The points of one declaration, kept in the shape its family assembler
 /// reads.
@@ -136,7 +128,6 @@ impl PointFamilyRegistry {
                 self.declarations.push(PointDeclaration {
                     authored_instance_id: authored,
                     base_mode: declared.base_mode.clone(),
-                    declared_points: declared.declared_points,
                     space: DeclaredSpace::empty_like(declared.point),
                 });
                 self.declarations.len().saturating_sub(1)
@@ -165,18 +156,11 @@ impl PointFamilyRegistry {
             return;
         };
         reduction.result = analysis.success.then(|| {
-            let values = point_node_values(
+            point_quantities(
                 analysis,
                 &self.declarations[reduction.declaration].base_mode,
             )?
-            .ok_or_else(|| "Successful PVT point has no terminal node values".to_owned())?;
-            let (node_names, node_values) = std::iter::once((GROUND_NODE.to_owned(), 0.0))
-                .chain(values)
-                .unzip();
-            Ok(SweepPointResult {
-                node_names,
-                node_values,
-            })
+            .ok_or_else(|| "Successful PVT point has no terminal node values".to_owned())
         });
     }
 
@@ -231,16 +215,21 @@ impl PointDeclaration {
         reductions: &mut HashMap<AnalysisInstanceId, PointReduction>,
     ) -> Result<SimulationResult, String> {
         match &self.space {
-            DeclaredSpace::Temperature(points) => temperature_family_of_points(
-                &self.base_mode,
-                self.declared_points,
-                &solved_points(run, points, reductions)?,
-            ),
+            DeclaredSpace::Temperature(points) => {
+                let (solved, failed) = solved_points(
+                    run,
+                    points,
+                    |temperature| format!("{temperature} °C"),
+                    reductions,
+                )?;
+                temperature_family_of_points(failed, &solved)
+            }
         }
     }
 }
 
-/// The retained result of every point that produced one, in declaration order.
+/// The retained result of every point that produced one, in declaration order,
+/// and what each of the others failed on, under the words `named` gives it.
 ///
 /// The join is on the point task's own instance identity, so a result belongs
 /// to a point because the run says it answers for that task and never because
@@ -248,8 +237,9 @@ impl PointDeclaration {
 fn solved_points<P: Copy, A: AsRef<AnalysisResult<W>>, W: AsRef<RetainedWaveform>>(
     run: &SimulationRun<A>,
     points: &[(usize, P, AnalysisInstanceId)],
+    named: impl Fn(P) -> String,
     reductions: &mut HashMap<AnalysisInstanceId, PointReduction>,
-) -> Result<Vec<(P, SweepPointResult)>, String> {
+) -> Result<SolvedPoints<P>, String> {
     let mut points = points.to_vec();
     points.sort_by_key(|(index, _, _)| *index);
     let retained = run
@@ -260,14 +250,23 @@ fn solved_points<P: Copy, A: AsRef<AnalysisResult<W>>, W: AsRef<RetainedWaveform
             analysis
                 .provenance
                 .as_ref()
-                .map(|p| (p.source_instance_id(), analysis.success))
+                .map(|p| (p.source_instance_id(), analysis))
         })
         .collect::<HashMap<_, _>>();
     let mut collected = Vec::with_capacity(points.len());
+    let mut failed = Vec::new();
     let mut failure = None;
     for (index, point, instance) in points {
         let captured = reductions.remove(&instance).and_then(|point| point.result);
-        if retained.get(&instance) != Some(&true) {
+        let answer = retained.get(&instance);
+        if !answer.is_some_and(|analysis| analysis.success) {
+            let point = named(point);
+            failed.push(
+                match answer.and_then(|analysis| analysis.error_message.as_deref()) {
+                    Some(reason) => format!("{point}: {reason}"),
+                    None => point,
+                },
+            );
             continue;
         }
         match captured.unwrap_or_else(|| {
@@ -279,7 +278,7 @@ fn solved_points<P: Copy, A: AsRef<AnalysisResult<W>>, W: AsRef<RetainedWaveform
             }
         }
     }
-    failure.map_or(Ok(collected), Err)
+    failure.map_or(Ok((collected, failed)), Err)
 }
 
 #[cfg(test)]

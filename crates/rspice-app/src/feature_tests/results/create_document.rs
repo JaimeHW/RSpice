@@ -506,7 +506,7 @@ fn typed_release_target_campaign_viewers_commit_with_embedded_source_evidence() 
         .with_family_metadata(AnalysisResultFamilyMetadata::Parametric {
             target: "PARAM r".to_owned(),
             sweep_values: vec![1e3, 2e3, 4e3],
-            failed_points: 0,
+            failed_points: Vec::new(),
             member_measurements: Vec::new(),
         });
 

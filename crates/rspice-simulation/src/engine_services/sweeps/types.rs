@@ -1,12 +1,14 @@
 //! Intermediate sweep results.
 
+use crate::sweeps::SweptSeries;
 use rspice_core::Value;
 
-/// Parametric sweep data.
+/// A stepped parameter's points: what each that solved gave, and what each of
+/// the others failed on, by the point's name.
 #[derive(Debug, Clone)]
 pub struct ParametricData {
     pub target: String,
     pub sweep_values: Vec<Value>,
-    pub voltages: Vec<(String, Vec<Value>)>,
-    pub num_failures: usize,
+    pub series: Vec<SweptSeries>,
+    pub failed_points: Vec<String>,
 }

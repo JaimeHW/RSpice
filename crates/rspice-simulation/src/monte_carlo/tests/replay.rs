@@ -42,7 +42,7 @@ fn solved(deck: &str, state: RunSetState, nodes: &[&str]) -> Vec<(String, Option
                 .and_then(|provenance| provenance.pvt_point())
                 .expect("every point is attributed");
             let values =
-                crate::sweeps::point_node_values(analysis, &crate::sweeps::CornerBaseMode::Op)
+                crate::sweeps::point_quantities(analysis, &crate::sweeps::CornerBaseMode::Op)
                     .expect("an operating point reads its node voltages")
                     .expect("each point solved its node voltages");
             let bits = nodes
@@ -50,8 +50,8 @@ fn solved(deck: &str, state: RunSetState, nodes: &[&str]) -> Vec<(String, Option
                 .map(|node| {
                     values
                         .iter()
-                        .find(|(name, _)| name.eq_ignore_ascii_case(node))
-                        .map(|(_, value)| value.to_bits())
+                        .find(|quantity| quantity.name.eq_ignore_ascii_case(&format!("V({node})")))
+                        .map(|quantity| quantity.value.to_bits())
                         .unwrap_or_else(|| panic!("V({node}) at {}", analysis.label))
                 })
                 .collect();

@@ -174,7 +174,7 @@ fn an_in_analysis_step_names_its_quantity_from_its_target() {
             .with_family_metadata(AnalysisResultFamilyMetadata::Parametric {
                 target: "DEVICE R1".to_owned(),
                 sweep_values: values,
-                failed_points: 0,
+                failed_points: Vec::new(),
                 member_measurements: Vec::new(),
             }),
     ];
@@ -226,7 +226,7 @@ fn a_value_that_is_both_measured_and_drawn_is_one_output() {
             .with_family_metadata(AnalysisResultFamilyMetadata::Parametric {
                 target: "DEVICE R1".to_owned(),
                 sweep_values: values,
-                failed_points: 0,
+                failed_points: Vec::new(),
                 member_measurements: members,
             }),
     ];

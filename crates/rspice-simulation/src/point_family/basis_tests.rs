@@ -240,11 +240,13 @@ fn assert_basis_failure(temperatures: [f64; 2]) {
         for (index, temperature) in temperatures.into_iter().enumerate() {
             let point = &run.analyses[index];
             assert!(point.success, "{base:?}: {:?}", point.error_message);
-            let values = point_node_values(point, &base)
+            let values = point_quantities(point, &base)
                 .unwrap()
                 .expect("the point retains node values");
             assert_eq!(
-                values.iter().any(|(name, _)| name.contains("EXTRA")),
+                values
+                    .iter()
+                    .any(|quantity| quantity.name.contains("EXTRA")),
                 temperature < 50.0,
                 "conditional topology really differs at the two executed points"
             );

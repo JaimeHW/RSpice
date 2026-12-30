@@ -370,8 +370,8 @@ pub enum SimulationResult {
         sweep_values: Vec<f64>,
         /// Waveforms indexed by signal name
         waveforms: HashMap<String, SampledWaveform>,
-        /// Number of failed points (if any)
-        num_failures: usize,
+        /// What each point that did not solve failed on, by the point's name.
+        failed_points: Vec<String>,
         /// What each swept point measured, with the point's own identity.
         member_measurements: Vec<rspice_results::family_measurements::FamilyMemberMeasurements>,
     },
@@ -478,6 +478,48 @@ pub struct DcOpResult {
 
     /// The HDL severity records and `.ASSERT OP` reports of the solve.
     pub checks: SimulationChecks,
+}
+
+impl DcOpResult {
+    /// The node values and the currents of the point, each in its own unit
+    /// and sorted by name: the solve hands them over in no order of its own,
+    /// so every point of a run lists them in one order.
+    pub fn values(
+        &self,
+    ) -> (
+        Vec<rspice_results::operating_point::OperatingPointValue>,
+        Vec<rspice_results::operating_point::OperatingPointValue>,
+    ) {
+        use rspice_results::operating_point::OperatingPointValue;
+        let sorted = |mut values: Vec<OperatingPointValue>| {
+            values.sort_by(|left, right| left.name.cmp(&right.name));
+            values
+        };
+        let nodes = self
+            .node_voltages
+            .iter()
+            .map(|(name, &value)| OperatingPointValue {
+                name: format!("V({name})"),
+                value,
+                // A thermal net's value is a temperature, in kelvin.
+                unit: self
+                    .node_units
+                    .get(name)
+                    .cloned()
+                    .unwrap_or_else(|| "V".to_owned()),
+            })
+            .collect();
+        let currents = self
+            .branch_currents
+            .iter()
+            .map(|(name, &value)| OperatingPointValue {
+                name: format!("I({name})"),
+                value,
+                unit: "A".to_owned(),
+            })
+            .collect();
+        (sorted(nodes), sorted(currents))
+    }
 }
 
 /// Monte Carlo samples and their per-variable statistics.

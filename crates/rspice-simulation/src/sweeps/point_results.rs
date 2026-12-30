@@ -5,52 +5,36 @@ use std::collections::HashMap;
 use rspice_core::{NoAbort, Value};
 use rspice_results::analysis_payload::AnalysisResultPayload;
 use rspice_results::analysis_result::AnalysisResult;
+use rspice_results::operating_point::OperatingPointValue;
 use rspice_results::waveform::RetainedWaveform;
 
-use super::mapping::{map_corner_results, map_temperature_results};
-use super::{CornerBaseMode, CornerPoint};
+use super::CornerBaseMode;
+use super::mapping::{SweptSeries, series_over_points};
 use crate::results::{SampledWaveform, SimulationResult};
-
-/// One scalar per node at a single swept point, in a node order the caller
-/// keeps identical across points: the mappers pair names and values by index.
-/// Index zero is ground and is omitted from family traces.
-#[derive(Debug, Clone)]
-pub struct SweepPointResult {
-    pub node_names: Vec<String>,
-    pub node_values: Vec<Value>,
-}
 
 /// What a temperature family names its axis. The deck-driven parametric runner
 /// spells the same target for a `.STEP TEMP`, so a plot cannot tell a
 /// temperature step apart by where it came from.
 const TEMPERATURE_TARGET: &str = "TEMP";
 
-/// The corner family a set of solved points adds up to.
-///
-/// `solved` arrives in declaration order and may include points that failed;
-/// a point that did not converge contributes nothing to the axis and one to the
-/// failure count, which is what the corner executor did when it dropped a
-/// point's result.
-pub fn corner_family_of_points(
-    base_mode: &CornerBaseMode,
-    declared_points: usize,
-    converged: &[(CornerPoint, SweepPointResult)],
+/// The temperature family a set of solved points adds up to, against the
+/// temperatures themselves. `failed_points` names the declared temperatures
+/// that are missing from it.
+pub fn temperature_family_of_points(
+    failed_points: Vec<String>,
+    converged: &[(Value, Vec<OperatingPointValue>)],
 ) -> Result<SimulationResult, String> {
     if converged.is_empty() {
-        return Err("Corner analysis produced no converged corner points".to_owned());
+        return Err("Parametric analysis produced no converged sweep points".to_owned());
     }
-    let (x_values, x_label, x_unit, temperatures_c, corner_labels, voltages) =
-        map_corner_results(converged, base_mode.metric_label(), &NoAbort)
-            .map_err(|error| error.to_string())?;
+    let (sweep_values, series) = series_over_points(converged, "temperature", &NoAbort)
+        .map_err(|error| error.to_string())?;
 
-    Ok(SimulationResult::Corner {
-        waveforms: waveforms_over(&x_values, voltages),
-        x_values,
-        x_label,
-        x_unit,
-        temperatures_c,
-        corner_labels,
-        num_failures: declared_points.saturating_sub(converged.len()),
+    Ok(SimulationResult::Parametric {
+        target: TEMPERATURE_TARGET.to_owned(),
+        waveforms: waveforms_over(&sweep_values, series),
+        sweep_values,
+        failed_points,
         // Deliberately none. Every point of this family is its own retained
         // `AnalysisResult` carrying its own `.MEAS` evaluation and its own PVT
         // attribution, so a limit is already answered over all of them by the
@@ -61,64 +45,46 @@ pub fn corner_family_of_points(
     })
 }
 
-/// The temperature family a set of solved points adds up to.
-///
-/// The same reduction as a corner's, laid against the temperatures themselves
-/// rather than against a derived corner axis: a temperature step varies one
-/// quantity, so the axis is that quantity and needs no derivation.
-pub fn temperature_family_of_points(
-    base_mode: &CornerBaseMode,
-    declared_points: usize,
-    converged: &[(Value, SweepPointResult)],
-) -> Result<SimulationResult, String> {
-    if converged.is_empty() {
-        return Err("Parametric analysis produced no converged sweep points".to_owned());
-    }
-    let (sweep_values, voltages) =
-        map_temperature_results(converged, base_mode.metric_label(), &NoAbort)
-            .map_err(|error| error.to_string())?;
-
-    Ok(SimulationResult::Parametric {
-        target: TEMPERATURE_TARGET.to_owned(),
-        waveforms: waveforms_over(&sweep_values, voltages),
-        sweep_values,
-        num_failures: declared_points.saturating_sub(converged.len()),
-        // Deliberately none, for the same reason a corner family reports none:
-        // each temperature point is already its own retained result.
-        member_measurements: Vec::new(),
-    })
-}
-
-fn waveforms_over(
-    x_values: &[Value],
-    voltages: Vec<(String, Vec<Value>)>,
+/// The traces of a family over the values its points stand at.
+pub fn waveforms_over(
+    sweep_values: &[Value],
+    series: Vec<SweptSeries>,
 ) -> HashMap<String, SampledWaveform> {
-    let mut waveforms = HashMap::with_capacity(voltages.len());
-    for (name, values) in voltages {
-        waveforms.insert(
-            name.clone(),
-            SampledWaveform::new_time_domain(name, x_values.to_vec(), values),
-        );
-    }
-    waveforms
+    series
+        .into_iter()
+        .map(|series| {
+            let waveform = SampledWaveform::new_time_domain_in_unit(
+                series.name.clone(),
+                sweep_values.to_vec(),
+                series.values,
+                series.unit,
+            );
+            (series.name, waveform)
+        })
+        .collect()
 }
 
-/// The scalar each node contributed at one point, named the way the deck names
-/// the node, sorted so every point agrees on an order.
+/// What one point contributes to its family: the value of each quantity,
+/// sorted by the name of its trace so every point agrees on an order.
 ///
-/// The reduction is the base analysis's own terminal value: the converged
-/// operating point, the last swept point, the last transient sample, or the
-/// magnitude at the terminal frequency.
-pub fn point_node_values<W: AsRef<RetainedWaveform>>(
+/// An operating point gives its node values and its currents, each in its
+/// own unit. Every other base analysis gives its nodes' terminal values: the
+/// last swept point, the last transient sample, or the magnitude at the
+/// terminal frequency.
+pub fn point_quantities<W: AsRef<RetainedWaveform>>(
     analysis: &AnalysisResult<W>,
     base_mode: &CornerBaseMode,
-) -> Result<Option<Vec<(String, f64)>>, String> {
-    let mut values = match base_mode {
+) -> Result<Option<Vec<OperatingPointValue>>, String> {
+    let nodes = match base_mode {
         CornerBaseMode::Op | CornerBaseMode::ConfiguredOp(_) => {
-            let Some(values) = operating_point_node_values(analysis) else {
-                return Ok(None);
-            };
-            values
+            return Ok(analysis.dc_op.as_ref().map(|point| {
+                point
+                    .node_voltages
+                    .iter()
+                    .chain(&point.branch_currents)
+                    .cloned()
+                    .collect()
+            }));
         }
         CornerBaseMode::Ac { .. } => terminal_ac_magnitudes(analysis),
         CornerBaseMode::DcSweep { .. } | CornerBaseMode::DcSweepNested { .. } => {
@@ -128,11 +94,25 @@ pub fn point_node_values<W: AsRef<RetainedWaveform>>(
             terminal_node_samples(analysis)
         }
     };
-    if values.is_empty() {
-        return Ok(None);
-    }
-    values.sort_by(|left, right| left.0.cmp(&right.0));
-    Ok(Some(values))
+    Ok((!nodes.is_empty()).then(|| node_quantities(nodes, base_mode)))
+}
+
+/// Node values as a family names and measures them, sorted by name.
+pub fn node_quantities(
+    nodes: Vec<(String, f64)>,
+    base_mode: &CornerBaseMode,
+) -> Vec<OperatingPointValue> {
+    let label = base_mode.metric_label();
+    let mut quantities = nodes
+        .into_iter()
+        .map(|(node, value)| OperatingPointValue {
+            name: label.format_trace_name(&node),
+            value,
+            unit: "V".to_owned(),
+        })
+        .collect::<Vec<_>>();
+    quantities.sort_by(|left, right| left.name.cmp(&right.name));
+    quantities
 }
 
 fn terminal_dc_node_samples<W: AsRef<RetainedWaveform>>(
@@ -197,27 +177,6 @@ fn terminal_dc_node_samples<W: AsRef<RetainedWaveform>>(
         values.push((quantity.name().to_owned(), value));
     }
     Ok(values)
-}
-
-/// The operating point reads its retained MNA ordering rather than its node
-/// map: the map is unordered, and two points that enumerated it differently
-/// would swap their traces.
-fn operating_point_node_values<W>(analysis: &AnalysisResult<W>) -> Option<Vec<(String, f64)>> {
-    let Some(AnalysisResultPayload::OperatingPoint {
-        mna_node_names,
-        mna_solution,
-        ..
-    }) = analysis.result_payload.as_ref()
-    else {
-        return None;
-    };
-    Some(
-        mna_node_names
-            .iter()
-            .zip(mna_solution.iter())
-            .map(|(name, value)| (name.clone(), *value))
-            .collect(),
-    )
 }
 
 fn terminal_node_samples<W: AsRef<RetainedWaveform>>(

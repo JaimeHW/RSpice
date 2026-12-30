@@ -905,7 +905,7 @@ fn swept_run(id: u64) -> SimulationRun {
                 rspice_app_state::state::AnalysisResultFamilyMetadata::Parametric {
                     target: "time".to_owned(),
                     sweep_values: SWEEP_TIMES.to_vec(),
-                    failed_points: 0,
+                    failed_points: Vec::new(),
                     member_measurements: Vec::new(),
                 },
             ),
