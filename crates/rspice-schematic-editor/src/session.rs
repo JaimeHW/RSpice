@@ -120,13 +120,12 @@ pub struct EditorSession {
     /// Uncommitted click sequence for the active documentation-shape gesture.
     pub documentation_shape_drawing: DocumentationShapeDrawing,
 
-    /// Flag indicating zoom_to_fit should be called after next render with actual viewport dimensions.
-    /// Set to true when loading a file, cleared after the fit is performed.
+    /// One-shot request to frame what is drawn, or the sheet's paper while
+    /// nothing is. A new session starts with it, so a schematic first shows
+    /// its circuit as large as the canvas allows.
     pub needs_fit: bool,
 
     /// One-shot request to frame the authored drawing-sheet paper boundary.
-    /// A new session starts with it, so a schematic first shows framed on its
-    /// sheet, as KiCad and Altium open one fitted to the page.
     ///
     /// This is deliberately distinct from [`Self::needs_fit`], which frames
     /// schematic objects and may include content parked off the paper.
@@ -200,8 +199,8 @@ impl Default for EditorSession {
             pending_design_note: Default::default(),
             pending_documentation_shape: Default::default(),
             documentation_shape_drawing: Default::default(),
-            needs_fit: Default::default(),
-            needs_drawing_sheet_fit: true,
+            needs_fit: true,
+            needs_drawing_sheet_fit: false,
             center_request: Default::default(),
             zoom_request: Default::default(),
             zoom_box: Default::default(),

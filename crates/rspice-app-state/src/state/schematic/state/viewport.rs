@@ -145,6 +145,40 @@ impl SchematicState {
         );
     }
 
+    /// Follow a canvas that changed size while it showed the whole of `paper`.
+    ///
+    /// The paper is framed again where that draws it no smaller. In a canvas
+    /// it would shrink in, the zoom is kept as far as the circuit, `content`,
+    /// fits at it, and the circuit is brought to the middle: a small one stays
+    /// legible beside a plot that opens under it.
+    pub fn follow_sheet_fit(
+        &mut self,
+        paper: (f64, f64, f64, f64),
+        content: Option<(i32, i32, i32, i32)>,
+        (viewport_width, viewport_height): (f64, f64),
+        screen_inset: f64,
+        min_zoom: f64,
+    ) {
+        let shown = self.session.editor.zoom;
+        self.zoom_to_fit_world_rect(
+            paper,
+            viewport_width,
+            viewport_height,
+            screen_inset,
+            min_zoom,
+        );
+        let Some(bounds) = content.filter(|_| self.session.editor.zoom < shown) else {
+            return;
+        };
+        self.zoom_to_fit_bounds(bounds, viewport_width, viewport_height, min_zoom);
+        if self.session.editor.zoom > shown {
+            self.session.editor.zoom = shown;
+            let (left, top, right, bottom) = bounds;
+            let middle = Point::new(left.midpoint(right), top.midpoint(bottom));
+            self.center_view_on(middle, viewport_width, viewport_height);
+        }
+    }
+
     /// Pan so `target` (schematic pixel coordinates) sits at the viewport
     /// center, keeping the current zoom. Same screen mapping as
     /// `zoom_to_fit_bounds`: screen = bounds.min + pan + schematic * zoom.

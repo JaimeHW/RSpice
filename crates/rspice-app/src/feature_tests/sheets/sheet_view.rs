@@ -85,8 +85,7 @@ fn assert_framed(state: &AppState, what: &str) {
     );
 }
 
-/// A new schematic opens framed on its sheet, as KiCad and Altium open one
-/// fitted to the page, and an empty file that asks for a content fit is
+/// A new schematic opens framed on its sheet, and an empty file that asks for a content fit is
 /// framed on its sheet too, never reset to 100 %.
 #[test]
 fn an_empty_schematic_opens_framed_on_its_sheet() {
@@ -290,6 +289,58 @@ fn two_drawings_shown_in_turn_stay_where_they_were_left() {
         (camera(&strip.state), camera(&plain.state)),
         (left_at, left_at)
     );
+}
+
+/// A drawing opens on its circuit and not on its paper, so a small one is
+/// drawn as large as the canvas allows.
+#[test]
+fn a_drawing_opens_on_its_circuit() {
+    let (mut app, _, _) = two_sheet_app(&[20]);
+    draw_canvas(&mut app.state, 0.0);
+    let middle = Rect::from_min_size(egui::Pos2::ZERO, CANVAS).center();
+    let part = on_screen(&app.state, (200.0, 150.0));
+    assert!(
+        part.distance(middle) < 0.3 * CANVAS.y,
+        "the part is at {part:?}"
+    );
+    assert!(
+        paper_on_screen(&app.state).width() > 1.5 * CANVAS.x,
+        "the paper runs off the canvas"
+    );
+}
+
+/// A plot that opens under a drawing shown on its whole sheet takes no zoom
+/// from a circuit that still fits: it is brought to the middle of what is
+/// left. With the plot closed the sheet is framed again, and a zoom the
+/// reader set is kept throughout.
+#[test]
+fn a_plot_opened_under_a_small_circuit_leaves_it_legible() {
+    let ctx = egui::Context::default();
+    let mut app = RSpiceApp::test_instance();
+    app.state.workbench.activate(Workspace::Design);
+    draw_canvas_in(&ctx, &mut app.state, CANVAS, 0.0);
+    assert_framed(&app.state, "the empty sheet");
+    let framed = camera(&app.state);
+    let parts = [Point::new(200, 150), Point::new(320, 230)];
+    app.state.model.schematic.document_mut_for_test().components = (1..)
+        .zip(parts)
+        .map(|(id, at)| Component::new(id, ComponentType::Resistor, at))
+        .collect();
+
+    let over_plot = CANVAS - egui::vec2(0.0, 400.0);
+    draw_canvas_in(&ctx, &mut app.state, over_plot, 1.0);
+    assert_eq!(camera(&app.state).0, framed.0, "the zoom stays");
+    let canvas = Rect::from_min_size(egui::Pos2::ZERO, over_plot);
+    for part in parts {
+        let at = on_screen(&app.state, (f64::from(part.x), f64::from(part.y)));
+        assert!(canvas.shrink(60.0).contains(at), "{at:?} is in the middle");
+    }
+    draw_canvas_in(&ctx, &mut app.state, CANVAS, 2.0);
+    assert_eq!(camera(&app.state), framed, "the sheet is framed again");
+
+    app.state.model.schematic.session.editor.zoom = 1.75;
+    draw_canvas_in(&ctx, &mut app.state, over_plot, 3.0);
+    assert_eq!(camera(&app.state).0, 1.75, "the reader's own zoom");
 }
 
 /// The first-use hint is for an empty drawing: a design's blank next sheet

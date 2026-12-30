@@ -456,12 +456,12 @@ pub fn render_schematic_view(
         drawing_sheet::FIT_SCREEN_INSET,
     );
 
-    // A content fit (a file just opened, Fit content) outranks the sheet fit
-    // a new session starts with. Either way an empty drawing is framed on
-    // its sheet, never left at 100 % on a corner of the paper.
+    // A content fit (a drawing just opened, Fit content) outranks a sheet
+    // fit. Either way an empty drawing is framed on its sheet, never left at
+    // 100 % on a corner of the paper.
     let editor = &mut canvas.model.schematic.session.editor;
     let mut fit_content = std::mem::take(&mut editor.needs_fit);
-    let mut fit_sheet = std::mem::take(&mut editor.needs_drawing_sheet_fit);
+    let fit_sheet = std::mem::take(&mut editor.needs_drawing_sheet_fit);
     // The size is noted for the drawing it was shown at: two cells may both
     // have a first sheet, and one of them a strip over its canvas.
     let resize_id = egui::Id::new((
@@ -470,40 +470,38 @@ pub fn render_schematic_view(
         canvas.model.workspace.content.active_schematic_reference(),
         canvas.model.active_sheet_id(),
     ));
-    match follow_the_resize(ui, canvas, resize_id, available, fit_content || fit_sheet) {
-        Some(Fitted::Content) => fit_content = true,
-        Some(Fitted::Sheet) => fit_sheet = true,
-        None => {}
-    }
+    let resized = follow_the_resize(ui, canvas, resize_id, available, fit_content || fit_sheet);
+    fit_content |= resized == Some(Fitted::Content);
+    let follow_sheet = resized == Some(Fitted::Sheet);
     // Each sheet is its own page: a content fit frames the open one's
     // objects, never those the cell view's other sheets hold.
-    let content_bounds = fit_content
+    let content_bounds = (fit_content || follow_sheet)
         .then(|| {
             symbol_context.sheet_content_bounds(canvas.model.schematic.document(), |id| {
                 sheet_visibility::object_is_on_active_sheet(&*canvas.model, id)
             })
         })
         .flatten();
-    if let Some(bounds) = content_bounds {
-        canvas
-            .model
-            .schematic
-            .zoom_to_fit_bounds(bounds, canvas_width, canvas_height, min_zoom);
-    } else if fit_content || fit_sheet {
-        canvas.model.schematic.zoom_to_fit_world_rect(
-            drawing_sheet.geometry.paper.as_tuple(),
-            canvas_width,
-            canvas_height,
-            drawing_sheet::FIT_SCREEN_INSET,
-            min_zoom,
-        );
-    }
-    if fit_content || fit_sheet {
-        let fitted = if fit_content {
-            Fitted::Content
-        } else {
-            Fitted::Sheet
-        };
+    let paper = drawing_sheet.geometry.paper.as_tuple();
+    let inset = drawing_sheet::FIT_SCREEN_INSET;
+    let schematic = &mut canvas.model.schematic;
+    let fitted = match content_bounds {
+        Some(bounds) if fit_content => {
+            schematic.zoom_to_fit_bounds(bounds, canvas_width, canvas_height, min_zoom);
+            Some(Fitted::Content)
+        }
+        content if follow_sheet => {
+            let size = (canvas_width, canvas_height);
+            schematic.follow_sheet_fit(paper, content, size, inset, min_zoom);
+            Some(Fitted::Sheet)
+        }
+        _ if fit_content || fit_sheet => {
+            schematic.zoom_to_fit_world_rect(paper, canvas_width, canvas_height, inset, min_zoom);
+            Some(Fitted::Sheet)
+        }
+        _ => None,
+    };
+    if let Some(fitted) = fitted {
         note_fit(ui.ctx(), resize_id, fitted, camera(canvas));
     }
     if let Some(target) = canvas.model.schematic.session.editor.center_request.take() {

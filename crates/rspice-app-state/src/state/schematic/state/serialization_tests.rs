@@ -46,7 +46,7 @@ fn schematic_wire_layout_and_loaded_runtime_defaults_are_stable() {
         assert_eq!(SchematicState::default().identity_cursor(), 1);
         assert!(!restored.session.is_dirty);
         assert!(!restored.session.read_only);
-        assert!(!restored.session.editor.needs_fit);
+        assert!(restored.session.editor.needs_fit);
         assert!(!restored.session.needs_history_reset);
         assert!(!restored.has_pending_operation());
         assert!(!restored.can_undo());

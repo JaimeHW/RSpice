@@ -100,7 +100,7 @@ fn activating_a_sheet_retires_the_selection_and_frames_the_new_drawing() {
         .editor
         .selection
         .select_component(10);
-    state.model.schematic.session.editor.needs_drawing_sheet_fit = false;
+    state.model.schematic.session.editor.needs_fit = false;
 
     activate_sheet(
         &mut state.model,
@@ -113,8 +113,8 @@ fn activating_a_sheet_retires_the_selection_and_frames_the_new_drawing() {
     assert_eq!(active_sheet_id(&state), Some(second));
     assert!(state.model.schematic.session.editor.selection.is_empty());
     assert!(!state.model.schematic.session.editor.net_highlight.active);
-    assert!(state.model.schematic.session.editor.needs_drawing_sheet_fit);
-    assert!(!state.model.schematic.session.editor.needs_fit);
+    assert!(state.model.schematic.session.editor.needs_fit);
+    assert!(!state.model.schematic.session.editor.needs_drawing_sheet_fit);
 }
 
 /// A sheet comes back as it was left, however it is reached, and one not
@@ -127,7 +127,7 @@ fn a_sheet_comes_back_with_the_view_it_was_left_with() {
         let sheet = active_sheet_id(state);
         let editor = &mut state.model.schematic.session.editor;
         (editor.zoom, editor.pan) = view;
-        editor.needs_drawing_sheet_fit = false;
+        editor.needs_fit = false;
         editor.view_history.observe_on(sheet, view, time);
     };
     let turn_to = |state: &mut AppState, sheet| {
@@ -139,7 +139,7 @@ fn a_sheet_comes_back_with_the_view_it_was_left_with() {
         )
         .expect("activation publishes");
         let editor = &state.model.schematic.session.editor;
-        let framed = editor.needs_drawing_sheet_fit;
+        let framed = editor.needs_fit;
         (!framed).then_some((editor.zoom, editor.pan))
     };
     let (corner, detail) = ((6.0, (-900.0, -400.0)), (3.0, (12.0, 40.0)));
