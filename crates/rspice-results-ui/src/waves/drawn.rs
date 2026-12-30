@@ -104,6 +104,15 @@ pub fn sheet_strips(
         .collect()
 }
 
+/// What the strip at `index` among those drawn against a signal is drawn against, while a curve of
+/// it is still being calculated or read. Its curves are paired as the sheet draws them, so a page
+/// taken before they all are would leave some off.
+pub fn still_pairing(session: &ResultViewerState, index: usize) -> Option<&str> {
+    let strip = session.xy_strips.get(index)?;
+    let waits = session.xy_focus.waiting.contains(&strip.key());
+    waits.then(|| super::xy::abscissa_label(&strip.abscissa))
+}
+
 /// The strip at `index` among those drawn against a signal, a pane of `model`, as the sheet last
 /// drew it: each curve as it was paired with the abscissa there. `None` where it drew nothing.
 pub fn drawn_against_a_signal(

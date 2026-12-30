@@ -1386,6 +1386,7 @@ pub(crate) fn remove_xy_strip(session: &mut ResultViewerState, index: usize) {
         session.maximized_strip = None;
     }
     session.xy_focus.drawn.remove(&key);
+    session.xy_focus.waiting.remove(&key);
 }
 
 /// Whether a press of any button landed on `rect` this frame, on the layer

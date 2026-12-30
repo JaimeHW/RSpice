@@ -648,6 +648,7 @@ pub(crate) fn show(ui: &mut Ui, host: &mut impl StackHost, input: XyInput<'_>) {
     let abscissa = &strip.abscissa;
     let model = frame.model;
     let t = Tokens::get(ui.ctx());
+    host.session_mut().xy_focus.waiting.remove(&strip.key());
     let interpolation = super::cursor_interpolation(frame.options.readout.cursor_interpolation());
     let significant_digits =
         usize::from(frame.options.readout.displayed_significant_digits().get());
@@ -667,6 +668,7 @@ pub(crate) fn show(ui: &mut Ui, host: &mut impl StackHost, input: XyInput<'_>) {
         Ok(resolved) => resolved,
         // One evaluated off the frame has no series until its job lands.
         Err(_) if host.expression_pending(model.analysis_key, abscissa.text()) => {
+            host.session_mut().xy_focus.waiting.insert(strip.key());
             well_hint(ui, &format!("Evaluating {}\u{2026}", abscissa.text()));
             return;
         }
@@ -732,6 +734,7 @@ pub(crate) fn show(ui: &mut Ui, host: &mut impl StackHost, input: XyInput<'_>) {
             siblings.insert(sibling, resolved);
         }
     }
+    let mut waiting = false;
     let derived = &mut host.session_mut().derived;
     let mut pair = |name: &str,
                     key: ResultPart,
@@ -753,7 +756,10 @@ pub(crate) fn show(ui: &mut Ui, host: &mut impl StackHost, input: XyInput<'_>) {
                 for column in [&series.grid, &series.values, grid, values] {
                     match column.fetch_whole() {
                         Fetched::Ready(column) => held.push(column),
-                        Fetched::Pending => return None,
+                        Fetched::Pending => {
+                            waiting = true;
+                            return None;
+                        }
                         Fetched::Refused(reason) => {
                             refusals.push(format!(
                                 "{name} could not be read to pair with {}: {reason}",
@@ -844,6 +850,9 @@ pub(crate) fn show(ui: &mut Ui, host: &mut impl StackHost, input: XyInput<'_>) {
             data,
             range,
         });
+    }
+    if waiting {
+        host.session_mut().xy_focus.waiting.insert(strip.key());
     }
     if curves.is_empty() {
         let reason = refusals

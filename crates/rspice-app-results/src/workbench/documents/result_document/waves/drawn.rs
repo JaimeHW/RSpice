@@ -3,7 +3,7 @@
 use rspice_results::drawn_strip::DrawnStrip;
 use rspice_results_ui::derived::Classification;
 use rspice_results_ui::waves::drawn::{
-    DrawnWith, drawn_against_a_signal, drawn_strip, sheet_strips,
+    DrawnWith, drawn_against_a_signal, drawn_strip, sheet_strips, still_pairing,
 };
 use rspice_ui_kit::tokens::Tokens;
 use rspice_ui_kit::{EngineeringCanvasTheme, Mode, Theme};
@@ -84,7 +84,14 @@ pub(crate) fn drawn_strips(state: ResultsReads<'_>) -> Result<Vec<DrawnStrip>, S
         let session = &mut results.session;
         strips.extend(match against {
             None => drawn_strip(model, &models, session, with),
-            Some(index) => drawn_against_a_signal(model, session, index, with),
+            Some(index) => {
+                if let Some(against) = still_pairing(session, index) {
+                    return Err(format!(
+                        "the plot against {against} is still being calculated"
+                    ));
+                }
+                drawn_against_a_signal(model, session, index, with)
+            }
         });
     }
     Ok(strips)

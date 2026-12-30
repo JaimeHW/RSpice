@@ -501,6 +501,9 @@ pub struct XyStripFocus {
     /// The strip that stands alone on the sheet, its analysis maximized.
     pub maximized: Option<XyStripKey>,
     pub drawn: HashMap<XyStripKey, XyDrawn>,
+    /// The strips whose last frame waited for a curve still being calculated
+    /// or read, so what it drew is not all of the strip.
+    pub waiting: std::collections::HashSet<XyStripKey>,
 }
 
 /// A strip a document pane keeps drawn against a signal or an expression.

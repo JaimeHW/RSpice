@@ -32,7 +32,7 @@ use rspice_app_state::results::visualization_document::TraceColor;
 use rspice_app_state::state::{AnalysisResult, AnalysisType, SimulationRun};
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::framework::requests::ExportFigure;
-use rspice_hardcopy::sources::HardcopySemanticDocument;
+use rspice_hardcopy::sources::{HardcopySemanticDocument, ResolvedHardcopyDocument};
 use rspice_results::result_presentation::SourceWaveformPresentationKey;
 use rspice_results::visualization_document::Abscissa;
 use rspice_results_ui::session::{NoteAnchor, XyStrip};
@@ -139,6 +139,21 @@ impl Window {
             .find(|analysis| analysis.analysis_type == kind)
             .expect("the run solved it");
         (run, analysis)
+    }
+
+    /// The sheet's page, once every curve on it is calculated: that is done away from the frame
+    /// that asks for it, and until then the print is refused.
+    fn printed_once_calculated(&mut self) -> ResolvedHardcopyDocument {
+        let deadline = Instant::now() + Duration::from_secs(120);
+        loop {
+            match print_of(&self.app.state) {
+                Ok(page) => return page,
+                Err(why) => assert!(why.contains("still being calculated"), "{why}"),
+            }
+            assert!(Instant::now() < deadline, "the curves are calculated");
+            std::thread::sleep(Duration::from_millis(5));
+            self.frame();
+        }
     }
 
     fn frame(&mut self) -> egui::FullOutput {
@@ -719,17 +734,7 @@ fn a_printed_sheet_holds_its_other_run_its_calculated_curve_and_its_note() {
     );
     window.app.state.results.results.session.viewer = ResultViewer::Waves;
     window.results();
-    // The curve is calculated away from the frame that asks for it.
-    let deadline = Instant::now() + Duration::from_secs(120);
-    let page = loop {
-        match print_of(&window.app.state) {
-            Ok(page) => break page,
-            Err(why) => assert!(why.contains("still being calculated"), "{why}"),
-        }
-        assert!(Instant::now() < deadline, "the curve is calculated");
-        std::thread::sleep(Duration::from_millis(5));
-        window.frame();
-    };
+    let page = window.printed_once_calculated();
     let HardcopySemanticDocument::Plot(plot) = page.semantic_document() else {
         panic!("one strip is one page")
     };
@@ -808,7 +813,7 @@ fn a_strip_drawn_against_a_signal_is_the_page_after_its_analysis() {
     ));
     window.results();
 
-    let page = printed(&window.app.state);
+    let page = window.printed_once_calculated();
     let HardcopySemanticDocument::Aggregate(pages) = page.semantic_document() else {
         panic!("a page for each strip")
     };
