@@ -909,12 +909,13 @@ fn a_deck_with_an_error_keeps_its_dialect_and_says_which_reads_the_line() {
         [3, 4]
     );
     assert!(
-        marked[0]
-            .1
-            .ends_with(". ngspice reads this line; the status bar sets the deck's dialect."),
+        marked[0].1.ends_with(
+            ". RSpice can read this line in the ngspice dialect. If the deck is written for ngspice, \
+             choose that dialect in the status bar."
+        ),
         "{marked:?}"
     );
-    assert!(!marked[1].1.contains("reads this line"), "{marked:?}");
+    assert!(!marked[1].1.contains("dialect"), "{marked:?}");
 }
 
 /// What the reference lint calls an unknown model or subcircuit in `deck`.

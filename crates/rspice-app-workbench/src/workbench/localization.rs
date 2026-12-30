@@ -254,7 +254,7 @@ define_messages! {
     NetlistDialectSpectre => "Spectre",
     NetlistDialectDetail => "The dialect controls how RSpice reads this deck. Choosing another dialect edits RSPICE_DIALECT in .options.",
     NetlistDialectXyceDetail => "Xyce reads ^ as logical XOR and ** as exponentiation. Choosing another dialect edits RSPICE_DIALECT in .options.",
-    NetlistOtherDialectReadsLine => "{finding}. {program} reads this line; the status bar sets the deck's dialect.",
+    NetlistOtherDialectReadsLine => "{finding}. RSpice can read this line in the {program} dialect. If the deck is written for {program}, choose that dialect in the status bar.",
     NetlistDialectSourceConflict => "Change the deck's RSPICE_SOURCE setting first. It conflicts with this dialect.",
     NetlistDialectSpectreDetail => "The file's .scs name or a simulator lang= line makes this a Spectre deck.",
     NetlistDialectHint => "Written by {program}? {marker} on line {line}.",
