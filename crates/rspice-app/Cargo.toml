@@ -125,7 +125,7 @@ lopdf = { version = "0.48", default-features = false }
 # Native builds expose egui's semantic tree to platform assistive technology
 # through AccessKit. Keep this target-specific: eframe's browser backend does
 # not currently publish its AccessKit tree to the DOM.
-eframe = { version = "0.36.2", default-features = false, features = ["wgpu", "persistence", "accesskit", "links"] }
+eframe = { version = "0.37.0", default-features = false, features = ["wgpu", "persistence", "accesskit", "links"] }
 
 # This edge exists to turn on winit's
 # default features, which `eframe` above cannot reach: it is taken with
