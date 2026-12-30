@@ -19,7 +19,7 @@ use rspice_core::netlist::{
 use super::index_worker::BackgroundIndex;
 use super::{Model, NetlistDocumentState, NetlistRoot, canonical_root_document_in};
 use crate::state::RevisedText;
-use crate::workbench::documents::deck_files::same_file_path;
+use crate::workbench::documents::deck_files::{IncludeLine, same_file_path};
 use crate::workbench::state::WorkspaceDocumentId;
 use crate::workbench::{MessageCatalog, MessageId};
 
@@ -142,6 +142,9 @@ pub(crate) struct NetlistProjectIndex {
     /// The files indexed, in the order the index numbers them: the root,
     /// then its SPICE includes.
     files: Vec<IndexedFile>,
+    /// The files the include lines of each read, as [`files_read`] finds
+    /// them.
+    includes: Arc<[Vec<(String, usize)>]>,
     /// The definitions, by their position among the deck's, in the order
     /// the navigator lists them: by name ignoring case, then file and line.
     /// An edit that keeps them shares them.
@@ -431,6 +434,11 @@ struct IndexText {
     path: std::path::PathBuf,
     /// The file's text, shared with the editor rather than copied.
     text: crate::state::RevisedText,
+    /// What the lines of [`Self::read_at`] call this file when they are in
+    /// it.
+    owner: std::path::PathBuf,
+    /// The lines of the deck that read this file.
+    read_at: Arc<[IncludeLine]>,
 }
 
 /// The files the index of `root` reads: the generated netlist and the files
@@ -462,6 +470,15 @@ fn index_texts_in(
                 display_name: file.name(),
                 path: file.path.clone(),
                 text: file.text.clone(),
+                owner: file
+                    .disk
+                    .as_ref()
+                    .map_or_else(|| file.path.clone(), |stamp| stamp.identity.clone()),
+                read_at: deck
+                    .read_includes
+                    .iter()
+                    .find(|read| file.matches_read(read))
+                    .map_or_else(|| Arc::from([]), |read| Arc::clone(&read.read_at)),
             };
             Some(
                 std::iter::once(file(&deck.root, None))
@@ -475,6 +492,8 @@ fn index_texts_in(
                         display_name: read.name(),
                         path: read.path.clone(),
                         text: read.text.clone(),
+                        owner: read.path.clone(),
+                        read_at: Arc::clone(&read.read_at),
                     }))
                     .collect(),
             )
@@ -483,7 +502,8 @@ fn index_texts_in(
     }
 }
 
-/// The generated netlist `document` and the SPICE files it includes.
+/// The generated netlist `document` and the SPICE files it includes, each
+/// once with every line that reads it.
 fn document_texts(document: &crate::state::NetlistDocument) -> Vec<IndexText> {
     let mut texts = vec![IndexText {
         dependency_identity: None,
@@ -492,7 +512,10 @@ fn document_texts(document: &crate::state::NetlistDocument) -> Vec<IndexText> {
         display_name: String::new(),
         path: std::path::PathBuf::new(),
         text: document.source().into(),
+        owner: std::path::PathBuf::new(),
+        read_at: Arc::from([]),
     }];
+    let mut read_at = std::collections::HashMap::<&str, Vec<IncludeLine>>::new();
     for dependency in document.dependencies() {
         if document.is_veriloga_dependency(dependency) {
             continue;
@@ -501,19 +524,61 @@ fn document_texts(document: &crate::state::NetlistDocument) -> Vec<IndexText> {
             continue;
         };
         let locator = dependency.locator();
-        texts.push(IndexText {
-            dependency_identity: Some(locator.logical_identity().to_owned()),
-            checked_alias: None,
-            display_name: locator.display_name().to_owned(),
-            path: std::path::PathBuf::from(
-                locator
-                    .native_origin()
-                    .unwrap_or_else(|| locator.logical_identity()),
-            ),
-            text: source.into(),
+        let identity = locator.logical_identity();
+        let lines = read_at.entry(identity).or_default();
+        if lines.is_empty() {
+            texts.push(IndexText {
+                dependency_identity: Some(identity.to_owned()),
+                checked_alias: None,
+                display_name: locator.display_name().to_owned(),
+                path: std::path::PathBuf::from(locator.native_origin().unwrap_or(identity)),
+                text: source.into(),
+                owner: std::path::PathBuf::from(identity),
+                read_at: Arc::from([]),
+            });
+        }
+        lines.push(IncludeLine {
+            file: dependency.parent().map_or_else(Default::default, |parent| {
+                std::path::PathBuf::from(parent.logical_identity())
+            }),
+            line: 0,
+            written: dependency
+                .requested_locator()
+                .trim_matches(['"', '\''])
+                .to_owned(),
         });
     }
+    for text in &mut texts {
+        if let Some(lines) = text
+            .dependency_identity
+            .as_deref()
+            .and_then(|identity| read_at.remove(identity))
+        {
+            text.read_at = lines.into();
+        }
+    }
     texts
+}
+
+/// The files each of `texts` reads, by the path as its line writes it and
+/// the position among them of the file that path found: what the engine's
+/// index places each definition by. A line of a file `texts` does not hold
+/// by its own path is the root's.
+fn files_read(texts: &[IndexText]) -> Vec<Vec<(String, usize)>> {
+    let mut read = vec![Vec::new(); texts.len()];
+    let mut positions = std::collections::HashMap::<&Path, usize>::new();
+    for (position, text) in texts.iter().enumerate() {
+        for line in &*text.read_at {
+            let owner = *positions.entry(&line.file).or_insert_with(|| {
+                texts
+                    .iter()
+                    .position(|text| same_file_path(&text.owner, &line.file))
+                    .unwrap_or(0)
+            });
+            read[owner].push((line.written.clone(), position));
+        }
+    }
+    read
 }
 
 /// Whether an edit from `old` to `new` can change how the engine reads the
@@ -549,22 +614,30 @@ impl NetlistProjectIndex {
                 text: text.text.clone(),
             })
             .collect::<Vec<_>>();
+        let includes = files_read(texts);
         let sources = files
             .iter()
-            .map(|file| {
+            .zip(&includes)
+            .map(|(file, includes)| {
                 DeckIndexSource::new(
                     file.dependency_identity.as_deref().unwrap_or(""),
                     Arc::new(file.text.clone()) as SharedDeckText,
                     file.kind,
                 )
+                .including(includes.clone())
             })
             .collect::<Vec<_>>();
         let deck = DeckIndex::build(&sources);
         let tables = Arc::new(TablesCell::worked_out(&deck));
-        Self::of(deck, files, tables)
+        Self::of(deck, files, includes, tables)
     }
 
-    fn of(deck: DeckIndex, files: Vec<IndexedFile>, tables: Arc<TablesCell>) -> Self {
+    fn of(
+        deck: DeckIndex,
+        files: Vec<IndexedFile>,
+        includes: Vec<Vec<(String, usize)>>,
+        tables: Arc<TablesCell>,
+    ) -> Self {
         let mut symbols = (0..deck.definition_count() as u32).collect::<Vec<_>>();
         let definitions = deck.definitions().collect::<Vec<_>>();
         symbols.sort_by(|left, right| {
@@ -579,6 +652,7 @@ impl NetlistProjectIndex {
         Self {
             deck,
             files,
+            includes: includes.into(),
             symbols: symbols.into(),
             tables,
         }
@@ -602,7 +676,8 @@ impl NetlistProjectIndex {
                 file.root == root
                     && file.dependency_identity == text.dependency_identity
                     && file.checked_alias == text.checked_alias
-            });
+            })
+            && *self.includes == *files_read(texts);
         if !same_files {
             return Self::build(root, texts);
         }
@@ -641,6 +716,7 @@ impl NetlistProjectIndex {
         Self {
             deck,
             files,
+            includes: Arc::clone(&self.includes),
             // The definitions are the same, in the same order: an edit that
             // changes them is built anew.
             symbols: Arc::clone(&self.symbols),
@@ -734,6 +810,13 @@ impl NetlistProjectIndex {
             display_name: name.to_owned(),
             path: std::path::PathBuf::from(name),
             text: text.into(),
+            owner: std::path::PathBuf::from(name),
+            // The root reads every one.
+            read_at: Arc::from([IncludeLine {
+                file: std::path::PathBuf::new(),
+                line: 0,
+                written: name.to_owned(),
+            }]),
         };
         let texts = std::iter::once(file(None, "", text))
             .chain(
@@ -765,13 +848,7 @@ impl NetlistProjectIndex {
         };
         self.deck
             .definitions()
-            .filter(|symbol| {
-                symbol.file() == file
-                    && self
-                        .deck
-                        .scope(symbol.scope())
-                        .is_some_and(|scope| scope.name().is_none())
-            })
+            .filter(|symbol| symbol.file() == file && symbol.scope() == self.deck.file_scope(file))
             .map(|symbol| ProjectDefinition {
                 name: symbol.name().into_owned(),
                 kind: symbol.kind(),

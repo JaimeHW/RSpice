@@ -1814,8 +1814,9 @@ struct CheckedIncludes {
 struct IncludedSource {
     /// Where the parse found it.
     path: PathBuf,
-    /// The file whose line first read it, and that line, from 1.
-    included_at: (PathBuf, usize),
+    /// The lines that read it, the first first, as [`ReadInclude`] keeps
+    /// them.
+    read_at: Vec<IncludeLine>,
     /// The inline sections the `.lib` lines that read it select.
     sections: Vec<String>,
     /// All of it.
@@ -1832,14 +1833,17 @@ fn read_includes(
     before: &Arc<[ReadInclude]>,
     kept_as_text: bool,
 ) -> Arc<[ReadInclude]> {
+    let named = |path: &Path| {
+        if kept_as_text {
+            PathBuf::from(rspice_design::deck::stored_file_path(path))
+        } else {
+            path.to_path_buf()
+        }
+    };
     let read = sources
         .iter()
         .filter_map(|source| {
-            let path = if kept_as_text {
-                PathBuf::from(rspice_design::deck::stored_file_path(&source.path))
-            } else {
-                source.path.clone()
-            };
+            let path = named(&source.path);
             let selected = source
                 .sections
                 .iter()
@@ -1861,7 +1865,14 @@ fn read_includes(
                 path,
                 text,
                 seen,
-                included_at: source.included_at.clone(),
+                read_at: source
+                    .read_at
+                    .iter()
+                    .map(|at| IncludeLine {
+                        file: named(&at.file),
+                        ..at.clone()
+                    })
+                    .collect(),
             })
         })
         .collect::<Vec<_>>();
@@ -1870,7 +1881,7 @@ fn read_includes(
             now.path == then.path
                 && now.text.revision() == then.text.revision()
                 && now.seen == then.seen
-                && now.included_at == then.included_at
+                && now.read_at == then.read_at
         });
     if unchanged {
         Arc::clone(before)
@@ -1894,13 +1905,25 @@ fn checked_includes(netlist: &rspice_core::Netlist) -> CheckedIncludes {
             None => {
                 sources.push(IncludedSource {
                     path: edge.resolved_path().to_path_buf(),
-                    included_at: (edge.owner_path().to_path_buf(), edge.directive_line()),
+                    read_at: Vec::new(),
                     sections: Vec::new(),
                     text: Arc::from(edge.source()),
                 });
                 sources.len() - 1
             }
         };
+        let written = edge.requested_path().trim_matches(['"', '\'']);
+        let lines = &mut sources[at].read_at;
+        if !lines
+            .iter()
+            .any(|line| line.file == edge.owner_path() && line.written == written)
+        {
+            lines.push(IncludeLine {
+                file: edge.owner_path().to_path_buf(),
+                line: edge.directive_line(),
+                written: written.to_owned(),
+            });
+        }
         let selected = &mut sources[at].sections;
         if let Some(section) = edge.selected_section()
             && !selected

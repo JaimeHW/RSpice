@@ -63,6 +63,8 @@ fn an_older_build_that_ends_last_leaves_the_newer_node_names() {
             display_name: "deck.cir".to_owned(),
             path: "deck.cir".into(),
             text: crate::state::RevisedText::new(format!("* nodes\nR1 {node} 0 1k\n.end\n")),
+            owner: "deck.cir".into(),
+            read_at: Arc::from([]),
         }]
     };
     let first = NetlistProjectIndex::build(NetlistRoot::Deck, &deck("first"));
@@ -79,8 +81,9 @@ fn an_older_build_that_ends_last_leaves_the_newer_node_names() {
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
     let tables = newest.tables();
-    assert!(tables.node_named(0, "newest").is_some());
-    assert!(tables.node_named(0, "older").is_none());
+    let node = |name: &str| tables.position_of(NameList::Nodes, 0, name);
+    assert!(node("newest").is_some());
+    assert!(node("older").is_none());
 }
 
 #[test]
@@ -1008,4 +1011,37 @@ fn value_hover_reads_a_parameter_an_include_defines() {
         assert_eq!(hover.value.as_deref(), value, "{at}");
         assert_eq!(hover.detail.as_deref(), Some(detail), "{at}");
     }
+}
+
+/// A parameter the deck sets again after the line that includes a file is
+/// the deck's: the value the file gives it is not the one a run reads.
+#[test]
+fn value_hover_reads_a_parameter_the_deck_sets_after_an_include() {
+    const DECK: &str =
+        "gain\n.include corner.inc\n.param w=1u\nR1 a 0 {w}\nR2 a 0 {gain*w}\n.end\n";
+    const CORNER: &str = ".param w=2u\n.param gain=3\n";
+    let index = NetlistProjectIndex::of_generated_texts(DECK, &[("corner.inc", CORNER)]);
+    let buffer = RevisedText::from(DECK);
+    let mut values = CachedValueIndex::of(0, true, Arc::new(ValueMap::build(&buffer, None)));
+    let messages = harness().wb.messages();
+    let at = DECK.find("w}").expect("in the deck");
+    assert_eq!(
+        values.resolve_across(&index, None, &buffer, at, messages),
+        None,
+        "the deck alone has the answer"
+    );
+    let hover = values
+        .resolve(&buffer, at, messages)
+        .expect("the deck defines w");
+    assert_eq!(hover.value.as_deref(), Some("1u"));
+    let gain = values
+        .resolve_across(
+            &index,
+            None,
+            &buffer,
+            DECK.find("*w}").expect("in the deck"),
+            messages,
+        )
+        .expect("the file defines gain");
+    assert_eq!(gain.value.as_deref(), Some("3u"), "3 times the deck's 1u");
 }

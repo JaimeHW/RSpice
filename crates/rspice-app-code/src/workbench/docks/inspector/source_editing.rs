@@ -760,14 +760,14 @@ fn included_from(
         .read_includes
         .iter()
         .find(|read| file.matches_read(read))?;
-    let (owner, line) = &read.included_at;
-    let owner = owner.file_name().map_or_else(
-        || owner.display().to_string(),
+    let at = read.read_at.first()?;
+    let owner = at.file.file_name().map_or_else(
+        || at.file.display().to_string(),
         |name| name.to_string_lossy().into_owned(),
     );
     Some(messages.format(
         MessageId::NetlistDetailsPlace,
-        &[("file", &owner), ("line", &line.to_string())],
+        &[("file", &owner), ("line", &at.line.to_string())],
     ))
 }
 

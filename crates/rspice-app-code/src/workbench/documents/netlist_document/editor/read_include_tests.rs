@@ -537,3 +537,53 @@ fn definitions_of_an_aliased_include_point_to_its_open_tab() {
         Some(alias.to_string_lossy().as_ref())
     );
 }
+
+/// The parameter `gain` a line at the end of the deck in front reads: its
+/// value, and the file that gives it.
+fn gain_in_force(harness: &mut SourceHarness) -> (String, String) {
+    let index =
+        super::super::language::project_index_now(&harness.model, &mut harness.state.netlist)
+            .expect("the deck is indexed");
+    let gain = index
+        .parameters_visible_at(None, 1)
+        .into_iter()
+        .find(|parameter| parameter.name() == "gain")
+        .expect("the deck defines gain");
+    let messages = MessageCatalog::new(crate::workbench::UiTextLocale::EnglishUnitedStates);
+    (
+        gain.detail().into_owned(),
+        index.file_name(gain.file(), messages).into_owned(),
+    )
+}
+
+/// A file's definitions stand where the line that includes the file does,
+/// a file it includes in turn among them, whether tabs hold the files or
+/// not. The last definition of a parameter is the one a run reads.
+#[test]
+fn a_parameter_is_bound_where_the_deck_reads_its_file() {
+    let first = "bench\n.include stage.inc\n.param gain=2\nR1 a 0 {gain}\nV1 a 0 1\n.op\n.end\n";
+    let last = "bench\n.param gain=2\n.include stage.inc\nR1 a 0 {gain}\nV1 a 0 1\n.op\n.end\n";
+    let folder = Folder::new("order");
+    folder.write("inner.inc", ".param gain=7\n");
+    let stage = folder.write("stage.inc", ".param gain=6\n.include inner.inc\n");
+    let path = folder.write("top.cir", first);
+    let own = ("2".to_owned(), "top.cir".to_owned());
+    let nested = ("7".to_owned(), "inner.inc".to_owned());
+    for (text, binding) in [(first, &own), (last, &nested)] {
+        let mut harness = opened(&path, text);
+        assert_eq!(deck(&harness).read_includes.len(), 2);
+        assert_eq!(gain_in_force(&mut harness), *binding, "{text}");
+        let id = deck(&harness).id;
+        crate::workbench::documents::deck_files::show_include(
+            &mut harness.model,
+            &mut harness.state.netlist,
+            &mut harness.state.netlist_open_documents,
+            id,
+            &stage,
+            MessageCatalog::new(crate::workbench::UiTextLocale::EnglishUnitedStates),
+        )
+        .expect("the include opens");
+        assert_eq!(deck(&harness).includes.len(), 1, "a tab holds stage.inc");
+        assert_eq!(gain_in_force(&mut harness), *binding, "{text}");
+    }
+}

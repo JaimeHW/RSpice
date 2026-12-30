@@ -448,8 +448,20 @@ pub struct ReadInclude {
     /// The file's length and time on disk when the check read it: a look
     /// at the disk that finds either moved has the deck checked again.
     pub seen: Option<(u64, Option<std::time::SystemTime>)>,
-    /// The file whose line first reads it, and that line, from 1.
-    pub included_at: (PathBuf, usize),
+    /// The lines that read it, the first first: each file's once for every
+    /// way it writes the path.
+    pub read_at: Arc<[IncludeLine]>,
+}
+
+/// A line of a deck, or of a file it includes, that reads a file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IncludeLine {
+    /// The file the line is in, by the path the check read it from.
+    pub file: PathBuf,
+    /// The line, from 1.
+    pub line: usize,
+    /// The path as the line writes it, without its quotes.
+    pub written: String,
 }
 
 impl ReadInclude {
