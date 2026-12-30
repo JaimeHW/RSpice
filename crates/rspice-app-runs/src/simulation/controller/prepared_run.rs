@@ -507,9 +507,12 @@ pub struct ExportedDesignDeck {
     /// for nothing.
     pub line_map: Vec<rspice_simulation::netlist_gen::WrittenLine>,
     /// Every include the deck reads, as the run resolves it: the path each
-    /// directive asks for and the file it read. None in the browser, which
-    /// reads the deck's libraries from its sealed bundle.
+    /// directive asks for and the file it read, which in the browser is one
+    /// the project holds.
     pub includes: Vec<rspice_core::netlist::ResolvedIncludeDependency>,
+    /// Every data file the deck reads, a source's table or recording or an
+    /// N-port's Touchstone file; or why one cannot be read, in Run's words.
+    pub data_files: Result<Vec<rspice_simulation::data_files::DeckDataFile>, String>,
 }
 
 /// The deck an export writes with its libraries read into it, to be judged
@@ -840,13 +843,25 @@ impl DesignDeckRequest {
             )
         };
         #[cfg(target_arch = "wasm32")]
-        let (design, expanded, includes) = (
-            deck.source.clone(),
-            expanded
-                .map(|(text, _)| text)
-                .map_err(|error| error.message().to_owned()),
-            Vec::new(),
-        );
+        let (design, expanded, includes) = {
+            let (expanded, includes) = match expanded {
+                Ok((text, dependencies)) => (Ok(text), dependencies),
+                Err(error) => (Err(error.message().to_owned()), Vec::new()),
+            };
+            (deck.source.clone(), expanded, includes)
+        };
+        let data_files = match &expanded {
+            Ok(expanded) => rspice_simulation::data_files::deck_data_files(
+                expanded,
+                deck.origin.as_deref().and_then(std::path::Path::parent),
+                rspice_simulation::execution::run_memory::deck_limits(
+                    super::machine_memory::machine_memory(),
+                ),
+                &rspice_core::abort_signal::NoAbort,
+            )
+            .map_err(|error| error.message().to_owned()),
+            Err(unread) => Err(String::clone(unread)),
+        };
         // The models the design names are judged as Run judges them, over
         // the deck with its libraries read in.
         let model_check = expanded.map(|expanded| ExportModelCheck { expanded });
@@ -885,6 +900,7 @@ impl DesignDeckRequest {
             model_check,
             line_map,
             includes,
+            data_files,
         })
     }
 }

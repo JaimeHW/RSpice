@@ -237,10 +237,16 @@ pub fn action_export_netlist_with_io(
         };
     record_netlist_warnings_in(model, exported.warnings.clone());
     let stem = model.export_file_stem("circuit");
+    let reads_files = !exported.includes.is_empty()
+        || exported
+            .data_files
+            .as_ref()
+            .is_ok_and(|files| !files.is_empty());
     let written = write_spice_deck(
         model,
         &exported.netlist,
         &exported.model_library_veriloga,
+        reads_files,
         SpiceDeckSave {
             title: &messages.text(MessageId::NetlistExportNetlistTitle),
             stem: &stem,
@@ -279,12 +285,15 @@ pub(crate) struct WrittenDeck {
 /// Write `deck` in SPICE to the file the reader picks, with the Verilog-A
 /// sources it names copied beside it, in a folder named after the file, and
 /// named by their paths there: the deck File ▸ Export ▸ Netlist writes, and
-/// the Netlist page's Export. None when the reader cancelled the picker;
-/// why nothing was written when it could not be.
+/// the Netlist page's Export. `reads_files` says whether it reads files by
+/// their path, which a deck saved where files cannot be opened again would
+/// not find. None when the reader cancelled the picker; why nothing was
+/// written when it could not be.
 pub(crate) fn write_spice_deck(
     model: &Model,
     deck: &str,
     libraries: &[rspice_simulation::veriloga::ModelLibraryVerilogAFiles],
+    reads_files: bool,
     save: SpiceDeckSave<'_>,
     io: &(impl ExportWorkflowIo + ?Sized),
     messages: MessageCatalog,
@@ -302,6 +311,9 @@ pub(crate) fn write_spice_deck(
         .is_empty()
     {
         return Err(messages.text(MessageId::NetlistExportVerilogANeedsZip));
+    }
+    if reads_files && !io.saved_paths_are_reopenable() {
+        return Err(messages.text(MessageId::NetlistExportFilesNeedZip));
     }
     let extension = "spice";
     let Some(mut path) = io.show_save_dialog(SaveDialogConfig {

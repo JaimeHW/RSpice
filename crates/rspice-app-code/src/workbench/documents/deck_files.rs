@@ -2156,13 +2156,30 @@ pub fn dependencies(
     dependencies_with(&model.include_search_chain(), deck)
 }
 
+/// The deck's text with its includes read in, and [`dependencies`].
+#[cfg(not(target_arch = "wasm32"))]
+pub fn expanded_with_dependencies(
+    model: &Model,
+    deck: &DeckFiles,
+) -> Result<(String, Vec<rspice_core::netlist::ResolvedIncludeDependency>), String> {
+    expanded_with(&model.include_search_chain(), deck)
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn dependencies_with(
     chain: &rspice_simulation::netlist_preparation::IncludeSearchChain,
     deck: &DeckFiles,
 ) -> Result<Vec<rspice_core::netlist::ResolvedIncludeDependency>, String> {
+    expanded_with(chain, deck).map(|(_, dependencies)| dependencies)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn expanded_with(
+    chain: &rspice_simulation::netlist_preparation::IncludeSearchChain,
+    deck: &DeckFiles,
+) -> Result<(String, Vec<rspice_core::netlist::ResolvedIncludeDependency>), String> {
     if deck.is_stored() {
-        return Ok(Vec::new());
+        return Ok((deck.root.text.to_string(), Vec::new()));
     }
     let mut processor = rspice_core::netlist::IncludeProcessor::new(&deck.root.path);
     chain.apply_to(&mut processor);
@@ -2172,10 +2189,10 @@ fn dependencies_with(
             Arc::from(file.line_ending.write(&file.text).as_ref()),
         );
     }
-    processor
+    let expanded = processor
         .expand_content(&deck.root.text, &deck.root.path)
         .map_err(|error| error.to_string())?;
-    Ok(processor.resolved_dependencies().to_vec())
+    Ok((expanded, processor.resolved_dependencies().to_vec()))
 }
 
 /// Whether `a` and `b` name one file as a tab and the check write it: the

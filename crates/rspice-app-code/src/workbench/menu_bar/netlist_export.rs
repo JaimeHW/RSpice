@@ -11,7 +11,9 @@ use super::netlist_actions::{
     ExportModelChecks, SpiceDeckSave, check_exported_models, record_written_deck, write_spice_deck,
 };
 use crate::diagnostics::{LogSeverity, LogSource};
-use crate::io::deck_bundle::{BundledFile, IncludedFile, build_deck_bundle, bundled_includes};
+use crate::io::deck_bundle::{
+    BundledFile, DataFile, IncludedFile, build_deck_bundle, bundled_files,
+};
 use crate::workbench::app_state::Model;
 use crate::workbench::surfaces::netlist::generation::{GeneratedBuilds, GeneratedDeckFiles};
 use crate::workbench::workflows::export_workflow::{ExportWorkflowIo, SaveDialogConfig};
@@ -49,6 +51,7 @@ pub fn export_generated_netlist(
                 model,
                 artifact.source(),
                 &files.model_library_veriloga,
+                files.read_in_place > 0,
                 SpiceDeckSave {
                     title: &messages.text(MessageId::NetlistExportGeneratedTitle),
                     stem: &stem,
@@ -63,6 +66,10 @@ pub fn export_generated_netlist(
             written.path
         }
         GeneratedExport::Bundle { source_map } => {
+            // Known before the file is asked for.
+            if let Err(unread) = &files.data_files {
+                return Err(unread.clone());
+            }
             let Some(mut path) = io.show_save_dialog(SaveDialogConfig {
                 title: &messages.text(MessageId::NetlistExportGeneratedZipTitle),
                 default_name: &format!("{stem}.zip"),
@@ -114,7 +121,8 @@ fn shown_generated<'a>(
 
 /// The .zip of the Generated netlist `artifact` named `stem`: the deck as
 /// File ▸ Export ▸ Netlist writes it, its Verilog-A, every file it includes,
-/// and its source map when `source_map` asks for it.
+/// every data file it reads, and its source map when `source_map` asks for
+/// it.
 fn generated_bundle(
     model: &Model,
     artifact: &crate::state::GeneratedArtifact,
@@ -135,7 +143,7 @@ fn generated_bundle(
         .into_iter()
         .map(|source| BundledFile {
             path: source.relative_path,
-            text: source.content,
+            bytes: source.content.into_bytes(),
         })
         .collect::<Vec<_>>();
     let includes = files
@@ -148,7 +156,15 @@ fn generated_bundle(
             text: include.source(),
         })
         .collect::<Vec<_>>();
-    let (deck, included) = bundled_includes(&export.netlist, None, &deck_path, &beside, &includes)?;
+    let data = files.data_files.as_deref().map_err(String::clone)?;
+    let (deck, included) = bundled_files(
+        &export.netlist,
+        None,
+        &deck_path,
+        &beside,
+        &includes,
+        bundled_data(data)?,
+    )?;
     let mut members = beside;
     members.extend(included.into_iter().map(|(_, file)| file));
     let map = source_map.then(|| {
@@ -159,6 +175,26 @@ fn generated_bundle(
         })
     });
     build_deck_bundle(&deck_path, &deck, &members, map.as_ref())
+}
+
+/// `files` as a bundle takes them: each by the file it was read from, and
+/// one kept in memory by the path the deck names. Why one cannot be read.
+fn bundled_data(
+    files: &[rspice_simulation::data_files::DeckDataFile],
+) -> Result<Vec<DataFile<'_>>, String> {
+    files
+        .iter()
+        .map(|file| {
+            Ok(DataFile {
+                named: &file.path,
+                path: file
+                    .read_from
+                    .as_deref()
+                    .unwrap_or_else(|| std::path::Path::new(&file.path)),
+                bytes: file.bytes()?,
+            })
+        })
+        .collect()
 }
 
 /// The Generated netlist shown as a deck file named `stem`, and the
@@ -180,17 +216,31 @@ pub fn generated_deck_file(
     )
 }
 
-/// The deck file `deck` and every file it reads, found as a run finds
-/// them, as one .zip whose deck reads them wherever it is unpacked: an
-/// include inside the deck's folder at its path there, any other beside
-/// the deck by its name, and each line that names one rewritten in the
-/// archived copy only.
+/// The deck file `deck` and every file it reads, its data files too, found
+/// as a run finds them, as one .zip whose deck reads them wherever it is
+/// unpacked: a file inside the deck's folder at its path there, any other
+/// beside the deck by its name, and each line that names one rewritten in
+/// the archived copy only.
 pub fn deck_file_bundle(
     model: &Model,
     deck: &crate::workbench::documents::deck_files::DeckFiles,
 ) -> Result<Vec<u8>, String> {
     use crate::workbench::documents::deck_files::file_identity;
-    let resolved = deck_file_includes(model, deck)?;
+    let (expanded, resolved) = deck_file_includes(model, deck)?;
+    let root = &deck.root;
+    let beside = root.path.parent().filter(|_| !deck.is_stored());
+    let mut data = rspice_simulation::data_files::deck_data_files(
+        &expanded,
+        beside,
+        rspice_simulation::execution::run_memory::deck_limits(
+            rspice_app_runs::simulation::controller::machine_memory(),
+        ),
+        &rspice_core::abort_signal::NoAbort,
+    )
+    .map_err(|error| error.to_string())?;
+    for file in &mut data {
+        file.read_from = file.read_from.as_deref().map(file_identity);
+    }
     // One spelling of every path, so the deck's folder and the files its
     // include lines name compare as the files they are.
     let paths = resolved
@@ -212,31 +262,38 @@ pub fn deck_file_bundle(
             text: include.source(),
         })
         .collect::<Vec<_>>();
-    let root = &deck.root;
     let folder = root.path.parent().map(file_identity);
     let name = rspice_app_runs::simulation::spice_export::portable_name(&root.name());
     let text = root.line_ending.write(&root.text);
-    let (archived, files) = bundled_includes(&text, folder.as_deref(), &name, &[], &includes)?;
-    let files = files.into_iter().map(|(_, file)| file).collect::<Vec<_>>();
+    let (archived, files) = bundled_files(
+        &text,
+        folder.as_deref(),
+        &name,
+        &[],
+        &includes,
+        bundled_data(&data)?,
+    )?;
+    let files: Vec<_> = files.into_iter().map(|(_, file)| file).collect();
     build_deck_bundle(&name, &archived, &files, None)
 }
 
-/// Every file the deck file `deck` reads, found as a run finds it.
+/// The text of the deck file `deck` with every file it includes read in,
+/// and those files, found as a run finds them.
 #[cfg(not(target_arch = "wasm32"))]
 fn deck_file_includes(
     model: &Model,
     deck: &crate::workbench::documents::deck_files::DeckFiles,
-) -> Result<Vec<rspice_core::netlist::ResolvedIncludeDependency>, String> {
-    crate::workbench::documents::deck_files::dependencies(model, deck)
+) -> Result<(String, Vec<rspice_core::netlist::ResolvedIncludeDependency>), String> {
+    crate::workbench::documents::deck_files::expanded_with_dependencies(model, deck)
 }
 
-/// The browser keeps every deck as text, so no deck there reads a file.
+/// The browser keeps every deck as text, so no deck there includes a file.
 #[cfg(target_arch = "wasm32")]
 fn deck_file_includes(
     _model: &Model,
-    _deck: &crate::workbench::documents::deck_files::DeckFiles,
-) -> Result<Vec<rspice_core::netlist::ResolvedIncludeDependency>, String> {
-    Ok(Vec::new())
+    deck: &crate::workbench::documents::deck_files::DeckFiles,
+) -> Result<(String, Vec<rspice_core::netlist::ResolvedIncludeDependency>), String> {
+    Ok((deck.root.text.to_string(), Vec::new()))
 }
 
 /// One Console line for a deck the reader asked for that could not be written:

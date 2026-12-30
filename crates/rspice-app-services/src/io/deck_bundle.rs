@@ -2,8 +2,9 @@
 //! and a manifest that digests every member.
 //!
 //! The members are laid out so the unpacked folder runs anywhere: each file
-//! the deck includes is put in the archive, and every directive that names
-//! one is rewritten, in the archived copy only, to the path it has there.
+//! the deck includes and each data file it reads is put in the archive, and
+//! every card that names one is rewritten, in the archived copy only, to the
+//! path it has there.
 //! Member names are validated against traversal here rather than at read
 //! time, because a bundle this code writes is one another installation will
 //! trust.
@@ -24,7 +25,7 @@ struct BundleEntry {
 pub struct BundledFile {
     /// Relative to the archive's root, with `/` separators.
     pub path: String,
-    pub text: String,
+    pub bytes: Vec<u8>,
 }
 
 /// One include a deck reads, as its run resolved it: the directive on
@@ -35,6 +36,15 @@ pub struct IncludedFile<'a> {
     pub line: usize,
     pub path: &'a Path,
     pub text: &'a str,
+}
+
+/// One data file a deck reads: its cards, or those of the files it includes,
+/// name it `named`, and it is the file at `path`, which holds `bytes`.
+#[derive(Debug, Clone)]
+pub struct DataFile<'a> {
+    pub named: &'a str,
+    pub path: &'a Path,
+    pub bytes: Vec<u8>,
 }
 
 /// The name a bundle's source map is written under.
@@ -51,24 +61,24 @@ pub fn build_deck_bundle(
     source_map: Option<&serde_json::Value>,
 ) -> Result<Vec<u8>, String> {
     let mut members = Vec::with_capacity(files.len() + 2);
-    members.push((deck_path.to_owned(), deck.to_owned()));
+    members.push((deck_path.to_owned(), deck.as_bytes().to_vec()));
     members.extend(
         files
             .iter()
-            .map(|file| (file.path.clone(), file.text.clone())),
+            .map(|file| (file.path.clone(), file.bytes.clone())),
     );
     if let Some(source_map) = source_map {
         members.push((
             BUNDLE_SOURCE_MAP.to_owned(),
-            serde_json::to_string_pretty(source_map).map_err(|error| error.to_string())?,
+            serde_json::to_vec_pretty(source_map).map_err(|error| error.to_string())?,
         ));
     }
     let listed = members
         .iter()
-        .map(|(path, text)| {
+        .map(|(path, bytes)| {
             serde_json::json!({
                 "path": path,
-                "content_digest": crate::state::content_digest(text).to_string(),
+                "content_digest": rspice_design::library::folder::digest_file_bytes(bytes).to_string(),
             })
         })
         .collect::<Vec<_>>();
@@ -79,36 +89,35 @@ pub fn build_deck_bundle(
     });
     members.push((
         "manifest.json".to_owned(),
-        serde_json::to_string_pretty(&manifest).map_err(|error| error.to_string())?,
+        serde_json::to_vec_pretty(&manifest).map_err(|error| error.to_string())?,
     ));
     build_store_zip(
         members
             .into_iter()
-            .map(|(name, text)| BundleEntry {
-                name,
-                bytes: text.into_bytes(),
-            })
+            .map(|(name, bytes)| BundleEntry { name, bytes })
             .collect(),
     )
 }
 
-/// The deck as archived and its includes, each with the file it is.
+/// The deck as archived and the files it reads, each with the file it is.
 pub type ArchivedDeck<'a> = (String, Vec<(&'a Path, BundledFile)>);
 
-/// `deck` and the files it includes, laid out for a bundle whose deck is at
-/// `deck_path`: an include inside `deck_folder` at its path relative to the
+/// `deck` and the files it reads, laid out for a bundle whose deck is at
+/// `deck_path`: a file inside `deck_folder` at its path relative to the
 /// deck, any other beside the deck by its file name, and every
-/// directive that names one, in the deck or in another include, rewritten
-/// to the path it has in the archive, relative to the file that names it. A
-/// directive of the deck that already names one of `beside`, the files
-/// written beside the deck, is left as it is, and so is what that file
-/// includes.
-pub fn bundled_includes<'a>(
+/// directive that names an include, in the deck or in another include,
+/// rewritten to the path it has in the archive, relative to the file that
+/// names it. A directive of the deck that already names one of `beside`, the
+/// files written beside the deck, is left as it is, and so is what that file
+/// includes. A card that names one of `data` names it by its path from the
+/// deck, whichever file the card is in, as a run reads it from there.
+pub fn bundled_files<'a>(
     deck: &str,
     deck_folder: Option<&Path>,
     deck_path: &str,
     beside: &[BundledFile],
     includes: &[IncludedFile<'a>],
+    data: Vec<DataFile<'a>>,
 ) -> Result<ArchivedDeck<'a>, String> {
     let included = includes
         .iter()
@@ -183,6 +192,39 @@ pub fn bundled_includes<'a>(
             .or_default()
             .insert(include.line, relative_member(from, target));
     }
+    let mut files = Vec::with_capacity(order.len() + data.len());
+    let mut renamed = Vec::new();
+    let mut data_placed: HashMap<&Path, String> = HashMap::new();
+    for file in data {
+        let archived = match data_placed.get(file.path) {
+            Some(archived) => archived.clone(),
+            None => {
+                let named = Path::new(file.named);
+                let archived = portable_relative(named)
+                    .or_else(|| {
+                        deck_folder
+                            .and_then(|folder| file.path.strip_prefix(folder).ok())
+                            .and_then(portable_relative)
+                    })
+                    .filter(|relative| !taken.contains(&relative.to_lowercase()))
+                    .unwrap_or_else(|| unique_member(deck_path, file.path, &taken));
+                taken.insert(archived.to_lowercase());
+                data_placed.insert(file.path, archived.clone());
+                let bytes = file.bytes;
+                let path = archived.clone();
+                files.push((file.path, BundledFile { path, bytes }));
+                archived
+            }
+        };
+        let archived = relative_member(deck_path, &archived);
+        if archived != file.named {
+            renamed.push(RenamedData {
+                from: file.named,
+                to: archived,
+                found: false,
+            });
+        }
+    }
     let none = BTreeMap::new();
     let deck = rewrite_directives(
         deck,
@@ -190,25 +232,33 @@ pub fn bundled_includes<'a>(
         &deck_locators,
         deck_path,
     )?;
-    let mut files = order
-        .iter()
-        .map(|include| {
-            let archived = &placed[include.path];
-            let file = BundledFile {
+    let deck = rename_data(deck, &mut renamed);
+    for include in &order {
+        let archived = &placed[include.path];
+        let text = match rewrites.get(&Some(include.path)) {
+            Some(rewrites) => rewrite_directives(
+                include.text,
+                rewrites,
+                &named_by_line(include.path, include.text, false),
+                archived,
+            )?,
+            None => include.text.to_owned(),
+        };
+        files.push((
+            include.path,
+            BundledFile {
                 path: archived.clone(),
-                text: match rewrites.get(&Some(include.path)) {
-                    Some(rewrites) => rewrite_directives(
-                        include.text,
-                        rewrites,
-                        &named_by_line(include.path, include.text, false),
-                        archived,
-                    )?,
-                    None => include.text.to_owned(),
-                },
-            };
-            Ok((include.path, file))
-        })
-        .collect::<Result<Vec<_>, String>>()?;
+                bytes: rename_data(text, &mut renamed).into_bytes(),
+            },
+        ));
+    }
+    if let Some(lost) = renamed.iter().find(|renamed| !renamed.found) {
+        return Err(format!(
+            "The deck reads the data file {}, but no line names it by that path, so a copy \
+             of the deck cannot be made to read a copy of the file.",
+            lost.from
+        ));
+    }
     files.sort_by(|(_, left), (_, right)| left.path.cmp(&right.path));
     Ok((deck, files))
 }
@@ -244,6 +294,60 @@ fn named_by_line(path: &Path, text: &str, root: bool) -> HashMap<usize, String> 
         .into_iter()
         .map(|(named, line)| (line, named))
         .collect()
+}
+
+/// A data file's path as the deck names it, and as the archived copy does.
+struct RenamedData<'a> {
+    from: &'a str,
+    to: String,
+    /// Whether any line names it.
+    found: bool,
+}
+
+/// `text` with each path of `renamed` that stands on its own in a line that
+/// is no comment, quoted or not, replaced by its new one.
+fn rename_data(text: String, renamed: &mut [RenamedData<'_>]) -> String {
+    let named = renamed.iter().any(|renamed| text.contains(renamed.from));
+    if !named {
+        return text;
+    }
+    let mut output = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        if line.trim_start().starts_with('*') {
+            output.push_str(line);
+            continue;
+        }
+        let mut from = 0;
+        while from < line.len() {
+            let next = renamed
+                .iter_mut()
+                .filter_map(|renamed| Some((whole_path(line, renamed.from, from)?, renamed)))
+                .min_by_key(|(at, renamed)| (*at, std::cmp::Reverse(renamed.from.len())));
+            let Some((at, renamed)) = next else {
+                break;
+            };
+            output.push_str(&line[from..at]);
+            output.push_str(&renamed.to);
+            renamed.found = true;
+            from = at + renamed.from.len();
+        }
+        output.push_str(&line[from..]);
+    }
+    output
+}
+
+/// Where `path` stands on its own in `line` from `from` on: between quotes,
+/// blanks and the marks a card sets a value apart with, not as part of a
+/// longer path.
+fn whole_path(line: &str, path: &str, from: usize) -> Option<usize> {
+    let apart = |mark: char| mark.is_whitespace() || "\"'=,;(){}[]".contains(mark);
+    line[from..]
+        .match_indices(path)
+        .map(|(at, _)| from + at)
+        .find(|at| {
+            line[..*at].chars().next_back().is_none_or(apart)
+                && line[at + path.len()..].chars().next().is_none_or(apart)
+        })
 }
 
 /// `relative` as an archive path, `/` between its parts, when every part is
@@ -581,7 +685,7 @@ mod tests {
             "title\n.end\n",
             &[BundledFile {
                 path: "amp_includes/models.lib".to_owned(),
-                text: ".model n nmos\n".to_owned(),
+                bytes: b".model n nmos\n".to_vec(),
             }],
             Some(&serde_json::json!({ "entries": [] })),
         )
@@ -663,14 +767,15 @@ mod tests {
         ];
         let beside = [BundledFile {
             path: "amp_veriloga/dev/dev.va".to_owned(),
-            text: "module dev; endmodule\n".to_owned(),
+            bytes: b"module dev; endmodule\n".to_vec(),
         }];
-        let (archived, files) = bundled_includes(
+        let (archived, files) = bundled_files(
             deck,
             Some(Path::new("/work/amp")),
             "amp.sp",
             &beside,
             &includes,
+            Vec::new(),
         )
         .expect("laid out");
         assert_eq!(
@@ -680,7 +785,7 @@ mod tests {
         );
         let file = |path: &str, text: &str| BundledFile {
             path: path.to_owned(),
-            text: text.to_owned(),
+            bytes: text.as_bytes().to_vec(),
         };
         assert_eq!(
             files.iter().map(|(path, _)| *path).collect::<Vec<_>>(),
@@ -740,16 +845,22 @@ mod tests {
             include(owner, 4, "/pdk/c.scs", spectre),
             include(Path::new("/pdk/c.scs"), 2, "/pdk/d.scs", "* inner\n"),
         ];
-        let (archived, files) =
-            bundled_includes(deck, Some(Path::new("/work")), "amp.cir", &[], &includes)
-                .expect("laid out");
+        let (archived, files) = bundled_files(
+            deck,
+            Some(Path::new("/work")),
+            "amp.cir",
+            &[],
+            &includes,
+            Vec::new(),
+        )
+        .expect("laid out");
         assert_eq!(
             archived,
             "title\n.lib Opamps.lib\n  .INCL 'opamps-2.lib' ; mine\n.include c.scs\n.end\n"
         );
         let text_of = |path: &str| {
             let file = files.iter().find(|(_, file)| file.path == path);
-            file.map(|(_, file)| file.text.as_str())
+            file.map(|(_, file)| std::str::from_utf8(&file.bytes).expect("text"))
         };
         assert_eq!(text_of("Opamps.lib"), Some("* upper\n"));
         assert_eq!(text_of("opamps-2.lib"), Some("* lower\n"));
@@ -763,6 +874,79 @@ mod tests {
             bytes: Vec::new(),
         };
         assert!(build_store_zip(vec![member("a.lib"), member("A.lib")]).is_err());
+    }
+
+    /// A data file inside the deck's folder keeps its path and one outside it
+    /// goes beside the deck, whatever its bytes; every card that names one,
+    /// in the deck or in a file it includes, names it by its path from the
+    /// deck; and a comment and a longer path that holds the same words stay.
+    #[test]
+    fn data_files_travel_with_the_deck_and_every_card_that_names_one_follows() {
+        let deck = "title\n* was /meas/in.txt\nV1 a 0 PWL FILE=\"/meas/in.txt\"\n\
+                    V2 b 0 wavefile=/work/amp/rec/tone.wav chan=0\n\
+                    V3 c 0 PWL file='near.txt'\nV4 d 0 PWL file=/meas/in.txt.bak\n\
+                    .include /pdk/block.lib\n.end\n";
+        let block = ".subckt s a\nA1 a nport TSTONEFILE=\"/meas/in.txt\"\n.ends\n";
+        let owner = Path::new("/work/amp/amp.sp");
+        let includes = [IncludedFile {
+            owner,
+            line: 7,
+            path: Path::new("/pdk/block.lib"),
+            text: block,
+        }];
+        let file = |named, path: &'static str, bytes: &[u8]| DataFile {
+            named,
+            path: Path::new(path),
+            bytes: bytes.to_vec(),
+        };
+        let data = vec![
+            file("/meas/in.txt", "/meas/in.txt", b"0 0\n"),
+            file("/meas/in.txt.bak", "/meas/in.txt.bak", b"0 1\n"),
+            file(
+                "/work/amp/rec/tone.wav",
+                "/work/amp/rec/tone.wav",
+                b"RIFF\xff",
+            ),
+            file("near.txt", "/work/amp/near.txt", b"0 2\n"),
+        ];
+        let lay_out = |data: Vec<DataFile<'static>>| {
+            bundled_files(
+                deck,
+                Some(Path::new("/work/amp")),
+                "amp.sp",
+                &[],
+                &includes,
+                data,
+            )
+        };
+        let (archived, files) = lay_out(data).expect("laid out");
+        assert_eq!(
+            archived,
+            "title\n* was /meas/in.txt\nV1 a 0 PWL FILE=\"in.txt\"\n\
+             V2 b 0 wavefile=rec/tone.wav chan=0\nV3 c 0 PWL file='near.txt'\n\
+             V4 d 0 PWL file=in.txt.bak\n.include block.lib\n.end\n"
+        );
+        let held = files
+            .iter()
+            .map(|(_, file)| (file.path.as_str(), file.bytes.as_slice()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            held,
+            [
+                (
+                    "block.lib",
+                    b".subckt s a\nA1 a nport TSTONEFILE=\"in.txt\"\n.ends\n".as_slice()
+                ),
+                ("in.txt", b"0 0\n"),
+                ("in.txt.bak", b"0 1\n"),
+                ("near.txt", b"0 2\n"),
+                ("rec/tone.wav", b"RIFF\xff"),
+            ]
+        );
+
+        let refused = lay_out(vec![file("/meas/other.txt", "/meas/other.txt", b"")])
+            .expect_err("no card names the file by its path");
+        assert!(refused.contains("/meas/other.txt"), "{refused}");
     }
 
     /// The path from one member to another climbs out of the first's folder
@@ -803,7 +987,7 @@ mod tests {
             "title\n.end\n",
             &[BundledFile {
                 path: "résistance.lib".to_owned(),
-                text: "* r\n".to_owned(),
+                bytes: b"* r\n".to_vec(),
             }],
             None,
         )

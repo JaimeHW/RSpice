@@ -36,6 +36,72 @@ use serde::{Deserialize, Serialize};
 
 use crate::preparation::{PreparationError, PreparationStage};
 
+/// One data file a deck reads, for whoever takes the deck elsewhere.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeckDataFile {
+    /// The path as the deck's cards name it.
+    pub path: String,
+    /// The file it was read from; none for one kept in memory, as a project
+    /// keeps its own in the browser.
+    pub read_from: Option<PathBuf>,
+    /// What one kept in memory holds. A file's bytes are not kept: a
+    /// recording may be long.
+    kept: Option<Arc<[u8]>>,
+}
+
+impl DeckDataFile {
+    fn new(path: &str, read_from: Option<&PathBuf>, bytes: impl FnOnce() -> Arc<[u8]>) -> Self {
+        Self {
+            path: path.to_owned(),
+            read_from: read_from.cloned(),
+            kept: read_from.is_none().then(bytes),
+        }
+    }
+
+    /// What the file holds now; or why it cannot be read, naming it.
+    pub fn bytes(&self) -> Result<Vec<u8>, String> {
+        match (&self.kept, &self.read_from) {
+            (Some(kept), _) => Ok(kept.to_vec()),
+            (None, Some(file)) => std::fs::read(file)
+                .map_err(|error| format!("{} cannot be read: {error}", file.display())),
+            (None, None) => Ok(Vec::new()),
+        }
+    }
+}
+
+/// Every data file `deck`, with its includes read in, names: the tables of
+/// its sources, its recordings, its N-ports' Touchstone files, its vector
+/// files and those of its code models. They are found and read as a run
+/// finds them, a relative path from `root`, the root deck's folder. Why one
+/// cannot be read, in the run's words.
+pub fn deck_data_files(
+    deck: &str,
+    root: Option<&Path>,
+    limits: ResourceLimits,
+    abort: &dyn AbortSignal,
+) -> Result<Vec<DeckDataFile>, PreparationError> {
+    let read = PreparedDataFiles::capture_with_hdl(deck, root, [], limits, abort)?;
+    // A part family that has no bridge file is kept as an empty one.
+    let files = read
+        .files
+        .iter()
+        .filter(|file| file.read_from.is_some() || !file.contents.is_empty())
+        .map(|file| {
+            DeckDataFile::new(&file.path, file.read_from.as_ref(), || {
+                Arc::from(file.contents.as_bytes())
+            })
+        });
+    let tables = read.tables.iter().map(|table| {
+        DeckDataFile::new(&table.path, table.read_from.as_ref(), || {
+            Arc::clone(&table.bytes)
+        })
+    });
+    let mut found = files.chain(tables).collect::<Vec<_>>();
+    found.sort_by(|one, other| one.path.cmp(&other.path));
+    found.dedup_by(|one, other| one.path == other.path);
+    Ok(found)
+}
+
 /// One file's bytes under the path its code model reads.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

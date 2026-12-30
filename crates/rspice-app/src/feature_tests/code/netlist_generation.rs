@@ -100,7 +100,7 @@ pub(super) fn built_page(app: &mut RSpiceApp) -> String {
 }
 
 /// The opamp example, whose test runs a transient, in an open project.
-fn opamp_app() -> RSpiceApp {
+pub(super) fn opamp_app() -> RSpiceApp {
     let mut app = RSpiceApp::test_instance();
     app.state.open_project_session();
     rspice_app_state::workbench::examples::load_example(
@@ -900,7 +900,7 @@ fn a_build_an_edit_overtakes_is_not_shown() {
 
 /// Put SPICE directive note `id` holding `text` on the open schematic, in
 /// place of any note `id` there.
-fn set_note(app: &mut RSpiceApp, id: u64, text: &str) {
+pub(super) fn set_note(app: &mut RSpiceApp, id: u64, text: &str) {
     let notes = &mut app
         .state
         .model

@@ -686,6 +686,172 @@ fn stored_members(zip: &[u8]) -> Vec<(String, Vec<u8>)> {
     members
 }
 
+/// The members of the .zip at `zip`, unpacked into `folder`.
+#[cfg(not(target_arch = "wasm32"))]
+fn unpack(zip: &std::path::Path, folder: &std::path::Path) {
+    let zip = std::fs::read(zip).expect("the .zip");
+    for (name, bytes) in stored_members(&zip) {
+        let path = folder.join(&name);
+        std::fs::create_dir_all(path.parent().expect("a folder")).expect("the folder");
+        std::fs::write(path, bytes).expect("the member is unpacked");
+    }
+}
+
+/// Every trace of a run of the deck `text`, a file at `path`.
+#[cfg(not(target_arch = "wasm32"))]
+fn deck_waves(text: &str, path: &std::path::Path) -> Vec<(String, Vec<f64>)> {
+    let run = rspice_app_runs::simulation::controller::test_execution::run_manual_batch_at(
+        text,
+        path,
+        rspice_results::run::SimulationRunLifecycle::Completed,
+    );
+    run.analyses
+        .iter()
+        .flat_map(|analysis| analysis.waveforms.iter())
+        .map(|wave| {
+            (
+                wave.name.clone(),
+                wave.y.read_whole().expect("the trace").to_vec(),
+            )
+        })
+        .collect()
+}
+
+/// The tables a deck's sources read travel in its .zip, whichever of its
+/// files names them: one in the deck's folder at its path there, one from
+/// elsewhere beside the deck, named there by the include that names it. The
+/// .zip unpacked anywhere runs what the deck runs, with the first files gone.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn a_deck_files_data_files_travel_in_its_zip() {
+    use crate::workbench::app::veriloga_design_tests::{DESKTOP, frame, themed_context};
+    use rspice_app_code::workbench::code::commands::SourceCommand;
+    let folder = super::netlist_workflow::Folder::new();
+    let elsewhere = super::netlist_workflow::Folder::new();
+    let step = elsewhere.write("step.txt", "0 0\n5u 2\n10u 2\n");
+    folder.write("data/ramp.txt", "0 0\n10u 1\n");
+    let sources = format!(
+        "V1 in 0 PWL FILE=\"data/ramp.txt\"\nV2 b 0 PWL FILE=\"{}\"\n",
+        step.display().to_string().replace('\\', "/")
+    );
+    folder.write("lib/sources.inc", &sources);
+    let text = "* driven\n.include lib/sources.inc\nR1 in 0 1k\nR2 b 0 1k\n.tran 1u 10u\n.end\n";
+    let deck = folder.write("driven.cir", text);
+    let original = deck_waves(text, &deck);
+    assert!(original.len() > 1, "the deck runs: {original:?}");
+    let mut app = super::netlist_workflow::app_with_deck(&deck);
+    app.state
+        .workbench
+        .activate(rspice_app_state::workbench::workspace::Workspace::Netlist);
+    frame(&themed_context(), &mut app, DESKTOP);
+
+    let out = super::netlist_workflow::Folder::new();
+    std::fs::create_dir_all(&out.0).expect("the folder");
+    app.export_workflow_io = Box::new(WritesTo(out.0.join("driven.zip")));
+    app.execute_command_key(SourceCommand::ExportDeckFiles.key());
+    let unpacked = out.0.join("unpacked");
+    unpack(&out.0.join("driven.zip"), &unpacked);
+
+    let read = |name: &str| std::fs::read_to_string(unpacked.join(name)).expect("in the .zip");
+    assert_eq!(read("driven.cir"), text);
+    assert_eq!(
+        read("lib/sources.inc"),
+        "V1 in 0 PWL FILE=\"data/ramp.txt\"\nV2 b 0 PWL FILE=\"step.txt\"\n"
+    );
+    assert_eq!(read("data/ramp.txt"), "0 0\n10u 1\n");
+    assert_eq!(read("step.txt"), "0 0\n5u 2\n10u 2\n");
+    std::fs::remove_file(&step).expect("the table elsewhere goes");
+    assert_eq!(
+        deck_waves(text, &unpacked.join("driven.cir")),
+        original,
+        "the unpacked .zip runs what the deck runs"
+    );
+}
+
+/// A save picker of a browser, whose saved file finds no other file.
+#[cfg(not(target_arch = "wasm32"))]
+struct Downloads;
+
+#[cfg(not(target_arch = "wasm32"))]
+impl ExportWorkflowIo for Downloads {
+    fn show_save_dialog(
+        &self,
+        _config: rspice_app_services::workbench::workflows::export_workflow::SaveDialogConfig<'_>,
+    ) -> Result<Option<std::path::PathBuf>, String> {
+        panic!("the export is refused before a file is asked for")
+    }
+
+    fn write_text_file(&self, _path: &std::path::Path, _contents: &str) -> Result<(), String> {
+        panic!("nothing is written")
+    }
+
+    fn write_waveform_csv(
+        &self,
+        _dataset: &rspice_app_services::io::WaveformDataset,
+        _path: &std::path::Path,
+    ) -> Result<(), String> {
+        panic!("nothing is written")
+    }
+
+    fn saved_paths_are_reopenable(&self) -> bool {
+        false
+    }
+}
+
+/// The Netlist page's .zip of the generated netlist holds the table a
+/// source of the design reads, and names it by its place there. Where a
+/// saved file finds no other, File ▸ Export ▸ Netlist refuses the netlist
+/// alone and says what to export instead.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn the_generated_netlists_zip_holds_the_tables_its_sources_read() {
+    let folder = super::netlist_workflow::Folder::new();
+    let slashed = |path: &std::path::Path| path.display().to_string().replace('\\', "/");
+    let step = slashed(&folder.write("step.txt", "0 0\n5u 2\n"));
+    let drive = slashed(&folder.write(
+        "drive.inc",
+        format!("V901 drive 0 PWL FILE=\"{step}\"\nR901 drive 0 1k\n"),
+    ));
+    let mut app = super::netlist_generation::opamp_app();
+    super::netlist_generation::set_note(&mut app, 9_404, &format!(".include \"{drive}\""));
+    super::netlist_generation::built_page(&mut app);
+    let out = super::netlist_workflow::Folder::new();
+    std::fs::create_dir_all(&out.0).expect("the folder");
+    let zip = out.0.join("amp.zip");
+    let messages = app.state.workbench.messages();
+    export_generated_netlist(
+        &mut app.state.model,
+        &mut app.state.code.export_checks,
+        &app.state.code.generated,
+        GeneratedExport::Bundle { source_map: false },
+        &WritesTo(zip.clone()),
+        messages,
+    )
+    .expect("the page exports the netlist and its files");
+    let unpacked = out.0.join("unpacked");
+    unpack(&zip, &unpacked);
+    let read = |name: &str| std::fs::read_to_string(unpacked.join(name)).expect("in the .zip");
+    assert_eq!(read("step.txt"), "0 0\n5u 2\n");
+    assert_eq!(
+        read("drive.inc"),
+        "V901 drive 0 PWL FILE=\"step.txt\"\nR901 drive 0 1k\n"
+    );
+    assert!(read("amp.spice").contains(".include \"drive.inc\""));
+
+    action_export_netlist_with_io(
+        &mut app.state.model,
+        &mut app.state.workbench,
+        &mut app.state.code.export_checks,
+        &Downloads,
+    );
+    let said = super::notices_said(&mut app);
+    assert!(
+        said.iter()
+            .any(|(_, said)| said.contains("reads other files") && said.contains("in a .zip")),
+        "{said:?}"
+    );
+}
+
 /// Export deck… and Export deck and files (ZIP)… for a deck file: alone,
 /// the deck is its file as it was; with its files, the .zip unpacked
 /// anywhere runs what the deck runs, an include from the deck's folder at
@@ -728,13 +894,8 @@ fn a_deck_file_exports_alone_and_with_its_files() {
 
     app.export_workflow_io = Box::new(WritesTo(out.0.join("divider.zip")));
     app.execute_command_key(SourceCommand::ExportDeckFiles.key());
-    let zip = std::fs::read(out.0.join("divider.zip")).expect("the .zip");
     let unpacked = out.0.join("unpacked");
-    for (name, bytes) in stored_members(&zip) {
-        let path = unpacked.join(&name);
-        std::fs::create_dir_all(path.parent().expect("a folder")).expect("the folder");
-        std::fs::write(path, bytes).expect("the member is unpacked");
-    }
+    unpack(&out.0.join("divider.zip"), &unpacked);
     let zipped_path = unpacked.join("divider.cir");
     let zipped = std::fs::read_to_string(&zipped_path).expect("the deck in the .zip");
     assert!(zipped.contains(".include models/res.inc"), "{zipped}");
@@ -748,27 +909,10 @@ fn a_deck_file_exports_alone_and_with_its_files() {
         "R2 out 0 1k\n"
     );
 
-    let waves = |text: &str, path: &std::path::Path| {
-        let run = rspice_app_runs::simulation::controller::test_execution::run_manual_batch_at(
-            text,
-            path,
-            rspice_results::run::SimulationRunLifecycle::Completed,
-        );
-        run.analyses
-            .iter()
-            .flat_map(|analysis| analysis.waveforms.iter())
-            .map(|wave| {
-                (
-                    wave.name.clone(),
-                    wave.y.read_whole().expect("the trace").to_vec(),
-                )
-            })
-            .collect::<Vec<_>>()
-    };
-    let original = waves(&text, &deck);
+    let original = deck_waves(&text, &deck);
     assert!(original.len() > 1, "the deck runs: {original:?}");
     assert_eq!(
-        waves(&zipped, &zipped_path),
+        deck_waves(&zipped, &zipped_path),
         original,
         "the unpacked .zip runs what the deck runs"
     );

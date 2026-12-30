@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use rspice_app_runs::simulation::controller::prepared_run::DesignDeckRequest;
 use rspice_app_runs::simulation::spice_export::spice_export;
-use rspice_app_services::io::deck_bundle::{IncludedFile, bundled_includes, includes_by_file_name};
+use rspice_app_services::io::deck_bundle::{IncludedFile, bundled_files, includes_by_file_name};
 use rspice_app_state::workbench::app_state::model::Model;
 use rspice_design::deck::{
     DeckId, DeckSource, ProjectDeck, StoredDeck, StoredDeckFile, TextEncoding,
@@ -195,7 +195,14 @@ fn write_netlist(
             text: include.source(),
         })
         .collect();
-    let (text, files) = bundled_includes(&export.netlist, None, "circuit.cir", &[], &includes)?;
+    let (text, files) = bundled_files(
+        &export.netlist,
+        None,
+        "circuit.cir",
+        &[],
+        &includes,
+        Vec::new(),
+    )?;
     let called = files
         .into_iter()
         .map(|(path, file)| (path.to_path_buf(), file.path))
@@ -346,19 +353,23 @@ fn read_deck(model: &Model, name: &str, path: &Path) -> Result<StoredDeck, Strin
         })
         .collect();
     let folder = folder.map(|folder| folder.canonicalize().unwrap_or_else(|_| folder.into()));
-    let (text, files) = bundled_includes(&text, folder.as_deref(), name, &[], &includes)?;
+    let (text, files) = bundled_files(&text, folder.as_deref(), name, &[], &includes, Vec::new())?;
     Ok(StoredDeck {
         name: name.to_owned(),
         text: text.into(),
         encoding,
         files: files
             .into_iter()
-            .map(|(_, file)| StoredDeckFile {
-                path: file.path,
-                text: file.text.into(),
-                encoding: TextEncoding::Utf8,
+            .map(|(_, file)| {
+                Ok(StoredDeckFile {
+                    path: file.path,
+                    text: String::from_utf8(file.bytes)
+                        .map_err(|_| "The file cannot be read".to_owned())?
+                        .into(),
+                    encoding: TextEncoding::Utf8,
+                })
             })
-            .collect(),
+            .collect::<Result<_, String>>()?,
     })
 }
 

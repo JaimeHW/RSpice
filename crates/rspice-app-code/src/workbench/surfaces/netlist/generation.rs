@@ -583,18 +583,20 @@ pub struct EarlierBuild {
 
 /// What the Generated netlist is written with when it leaves the project,
 /// from the build that made it: the model libraries' Verilog-A it names,
-/// every file it includes as its run read them, and the check of its models
-/// as Run judges them.
+/// every file it includes and every data file it reads as its run read them,
+/// and the check of its models as Run judges them.
 #[derive(Debug, Clone)]
 pub struct GeneratedDeckFiles {
     /// The deck these are for.
     deck: crate::product::ContentDigest,
     /// How many files the deck reads where they are, by their full path,
-    /// when it is written alone: every file it includes but the Verilog-A
+    /// when it is written alone: every file it reads but the Verilog-A
     /// copied beside it.
     pub read_in_place: usize,
     pub model_library_veriloga: Vec<rspice_simulation::veriloga::ModelLibraryVerilogAFiles>,
     pub includes: Vec<rspice_core::netlist::ResolvedIncludeDependency>,
+    /// The data files it reads, or why one of them cannot be read.
+    pub data_files: Result<Vec<rspice_simulation::data_files::DeckDataFile>, String>,
     pub model_check: Result<
         Arc<rspice_app_runs::simulation::controller::prepared_run::ExportModelCheck>,
         String,
@@ -700,12 +702,14 @@ impl GeneratedDeckBuild {
             })
             .map(rspice_core::netlist::ResolvedIncludeDependency::resolved_path)
             .collect::<std::collections::HashSet<_>>()
-            .len();
+            .len()
+            + deck.data_files.as_ref().map_or(0, Vec::len);
         let files = GeneratedDeckFiles {
             deck: artifact.content_digest(),
             read_in_place,
             model_library_veriloga: deck.model_library_veriloga,
             includes: deck.includes,
+            data_files: deck.data_files,
             model_check: deck.model_check.map(Arc::new),
         };
         let document =

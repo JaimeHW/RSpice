@@ -20,16 +20,20 @@ pub fn export_generated_dialog_window(ctx: &egui::Context, cx: &mut Cx<'_, Sourc
         .generated_document
         .as_ref()
         .and_then(|document| cx.state.generated.files_of(document));
-    // The deck alone reads its includes where they are, by their full path,
+    // The deck alone reads its other files where they are, by their full path,
     // and has its Verilog-A copied beside it, as File ▸ Export ▸ Netlist
     // writes it. Where a saved file cannot be opened again, a deck that
     // reads other files travels in the .zip with them.
     let read_in_place = files.map_or(0, |files| files.read_in_place);
+    // The files a deck includes are among those it reads where they are.
     let read = read_in_place
-        + netlist
-            .generated_document
-            .as_ref()
-            .map_or(0, |document| document.dependencies().len())
+        + netlist.generated_document.as_ref().map_or(0, |document| {
+            document
+                .dependencies()
+                .iter()
+                .filter(|file| file.locator().native_origin().is_none())
+                .count()
+        })
         + files.map_or(0, |files| {
             files
                 .model_library_veriloga
