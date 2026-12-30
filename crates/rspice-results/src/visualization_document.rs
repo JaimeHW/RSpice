@@ -1699,8 +1699,12 @@ pub struct SheetSetting {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SheetSettingValue {
-    /// The Smith chart's markers, m1 first.
-    Smith { markers: Vec<SmithMarker> },
+    /// What the Smith chart draws and how it reads it, and its markers, m1
+    /// first.
+    Smith {
+        settings: crate::smith::SmithSettings,
+        markers: Vec<SmithMarker>,
+    },
     /// The network matrix's form and how each coefficient reads.
     NetworkMatrix {
         form: NetworkMatrixForm,

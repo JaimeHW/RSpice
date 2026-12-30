@@ -3297,11 +3297,22 @@ fn validate_readout_pin(pin: &ReadoutPin) -> Result<(), VisualizationError> {
     }
 }
 
-/// A Smith marker names a locus and sits at a finite, positive frequency,
-/// and the Bode card measures a response with a name.
+/// A Smith chart's settings can be drawn and its responses have names, a
+/// marker of it names a locus and sits at a finite, positive frequency, and
+/// the Bode card measures a response with a name.
 fn validate_sheet_setting(setting: &SheetSetting) -> Result<(), VisualizationError> {
     let markers = match &setting.setting {
-        SheetSettingValue::Smith { markers } => markers,
+        SheetSettingValue::Smith { settings, markers } => {
+            let invalid = |message| VisualizationError::InvalidValue {
+                field: "sheet-setting.smith",
+                message,
+            };
+            settings.validate().map_err(invalid)?;
+            for name in settings.responses.iter().chain(&settings.toggled) {
+                validate_label("sheet-setting.smith.trace", name)?;
+            }
+            markers
+        }
         SheetSettingValue::Bode { measured_signal } => {
             return validate_label("sheet-setting.measured-signal", measured_signal);
         }

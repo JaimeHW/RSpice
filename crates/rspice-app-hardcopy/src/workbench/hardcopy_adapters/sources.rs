@@ -156,11 +156,11 @@ fn capture_results_quick_view_presentation(
             .results
             .smith_sheet()
             .map(|sheet| QuickSmithSettings {
-                grid: sheet.grid,
-                reading: sheet.reading,
-                reference_ohm: sheet.reference_ohm,
-                responses: sheet.responses.clone(),
-                toggled: sheet.toggled.iter().cloned().collect(),
+                grid: sheet.settings.grid,
+                reading: sheet.settings.reading,
+                reference_ohm: sheet.settings.reference_ohm,
+                responses: sheet.settings.responses.clone(),
+                toggled: sheet.settings.toggled.iter().cloned().collect(),
             })
             .unwrap_or_default(),
     )?

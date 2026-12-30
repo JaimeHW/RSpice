@@ -7,7 +7,7 @@ use num_complex::Complex64;
 use rspice_results::network_matrix::trace_identity;
 use rspice_results::network_matrix::two_port::TwoPortSweep;
 use rspice_results::result_presentation::ResultIdentity;
-use rspice_results::smith::{network_term_opens_drawn, network_term_order};
+use rspice_results::smith::{SmithSettings, network_term_opens_drawn, network_term_order};
 use rspice_results::waveform::{HeldColumn, SharedWaveformValues};
 
 use super::{ResultsParts, ResultsReads};
@@ -288,7 +288,7 @@ fn draws_term(
     trace: &rspice_results_ui::smith_chart::state::SParamTrace,
     sheet: &rspice_results_ui::smith_chart::SmithSheetState,
 ) -> bool {
-    trace.visible != sheet.toggled.contains(&trace.name)
+    trace.visible != sheet.settings.toggled.contains(&trace.name)
 }
 
 /// The network terms the chart does not draw, in its order, for the bar to
@@ -310,6 +310,7 @@ pub(super) fn domain_bar(ui: &mut Ui, state: &mut ResultsParts<'_>) -> bool {
     let Some(result) = super::shown_result(state.results_reads()) else {
         return false;
     };
+    let markers = take_up(state);
     let sweep = two_port(state, result);
     let retained = state
         .analysis
@@ -344,14 +345,15 @@ pub(super) fn domain_bar(ui: &mut Ui, state: &mut ResultsParts<'_>) -> bool {
             .and_then(|analysis| evaluate_expression(analysis, &text));
         let sheet = &mut state.results.session.smith;
         match outcome {
-            Ok(_) if sheet.responses.contains(&text) => {}
-            Ok(_) => sheet.responses.push(text),
+            Ok(_) if sheet.settings.responses.contains(&text) => {}
+            Ok(_) => sheet.settings.responses.push(text),
             Err(error) => {
                 sheet.expression_error = Some(format!("{text}: {error}"));
                 sheet.expression_draft = Some(text);
             }
         }
     }
+    keep(state, markers);
     true
 }
 
@@ -398,11 +400,47 @@ fn kept_markers(traces: &[SmithPlotTrace<'_>], markers: &[(usize, usize)]) -> Ve
         .collect()
 }
 
-/// The markers the view keeps for the analysis shown.
-fn stored_markers(state: ResultsReads<'_>) -> Vec<SmithMarker> {
-    match super::sheet_settings::kept(state, super::ResultViewer::Smith) {
-        Some(SheetSettingValue::Smith { markers }) => markers,
-        _ => Vec::new(),
+/// Take up what the view keeps for the analysis shown: the chart's settings,
+/// put on the sheet, and its markers. What was being typed for another
+/// analysis goes.
+fn take_up(state: &mut ResultsParts<'_>) -> Vec<SmithMarker> {
+    let reads = state.results_reads();
+    let of = super::sheet_settings::shown(reads);
+    let (settings, markers) = match super::sheet_settings::kept(reads, super::ResultViewer::Smith) {
+        Some(SheetSettingValue::Smith { settings, markers }) => (settings, markers),
+        _ => Default::default(),
+    };
+    let sheet = &mut state.results.session.smith;
+    if sheet.of != of {
+        sheet.of = of;
+        sheet.expression_draft = None;
+        sheet.expression_error = None;
+    }
+    if sheet.settings != settings {
+        sheet.settings = settings;
+    }
+    markers
+}
+
+/// Take an added trace off the chart, and its own markers with it.
+fn remove_response(
+    sheet: &mut rspice_results_ui::smith_chart::SmithSheetState,
+    markers: &mut Vec<SmithMarker>,
+    name: &str,
+) {
+    sheet.settings.responses.retain(|text| text != name);
+    markers.retain(|marker| marker.trace != name);
+}
+
+/// Keep the sheet's settings and `markers` with the view, for the analysis
+/// shown.
+fn keep(state: &mut ResultsParts<'_>, markers: Vec<SmithMarker>) {
+    let viewer = super::ResultViewer::Smith;
+    let settings = state.results.session.smith.settings.clone();
+    let set = !markers.is_empty() || settings != SmithSettings::default();
+    let setting = set.then_some(SheetSettingValue::Smith { settings, markers });
+    if super::sheet_settings::kept(state.results_reads(), viewer) != setting {
+        super::sheet_settings::keep(state, viewer, setting);
     }
 }
 
@@ -466,9 +504,9 @@ fn prepare<'a>(
         });
     }
     // Responses the reader listed, read through the pane's reading and Z₀.
-    let reading = sheet.reading;
-    let reference = sheet.reference_ohm;
-    for (position, text) in sheet.responses.iter().enumerate() {
+    let reading = sheet.settings.reading;
+    let reference = sheet.settings.reference_ohm;
+    for (position, text) in sheet.settings.responses.iter().enumerate() {
         let response = result.part(("response", text));
         let column = |column: Column| response.part(column).value();
         let retained = smith
@@ -574,7 +612,13 @@ fn prepare<'a>(
         TwoPortFigures::at(sweep, marked.unwrap_or(sweep.frequencies.len() / 2))
     });
     let circles = figures
-        .map(|figures| figures.circles(sheet.circles, &sheet.gain_db, &sheet.noise_db))
+        .map(|figures| {
+            figures.circles(
+                sheet.settings.circles,
+                &sheet.settings.gain_db,
+                &sheet.settings.noise_db,
+            )
+        })
         .unwrap_or_default();
     Prepared {
         traces,
@@ -589,7 +633,7 @@ pub(super) fn drawn(state: &mut ResultsParts<'_>) -> Vec<rspice_results_ui::shee
     let Some(result) = super::shown_result(state.results_reads()) else {
         return Vec::new();
     };
-    let stored = stored_markers(state.results_reads());
+    let stored = take_up(state);
     let analysis = state.model.simulation.active_analysis();
     let session = &mut state.results.session;
     let prepared = prepare(
@@ -645,7 +689,7 @@ pub fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
     };
     let sweep = two_port(state, result);
     let viewer = super::ResultViewer::Smith;
-    let stored = stored_markers(state.results_reads());
+    let stored = take_up(state);
     let kind_tag = super::active_kind_tag(state.results_reads());
     let analysis = state.model.simulation.active_analysis();
     let source = chart_source(analysis, &state.analysis.smith_chart_state);
@@ -686,14 +730,12 @@ pub fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
     };
     let hidden = chosen(frame.as_ref().and_then(|frame| frame.toggled));
     let removed = chosen(frame.as_ref().and_then(|frame| frame.removed));
-    let response_removed = removed.as_ref().is_some_and(|(_, response)| *response);
     let response = frame.map(|frame| frame.plot);
-    // A marker the reader placed or took away is the view's; the loci
-    // after a removed response move up a slot, so its markers go with it.
-    let marked = if response_removed {
-        Some(Vec::new())
+    // A marker the reader placed or took away is the view's.
+    let mut marked = if markers == prepared.markers {
+        stored
     } else {
-        (markers != prepared.markers).then(|| kept_markers(&prepared.traces, &markers))
+        kept_markers(&prepared.traces, &markers)
     };
     drop(prepared);
     let results = &mut state.results;
@@ -702,20 +744,17 @@ pub fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
     // response does nothing: it is drawn until removed.
     match (hidden, removed) {
         (_, Some((name, true))) => {
-            results.session.smith.responses.retain(|text| *text != name);
+            remove_response(&mut results.session.smith, &mut marked, &name);
         }
         (Some((name, false)), _) | (_, Some((name, false))) => {
-            let toggled = &mut results.session.smith.toggled;
+            let toggled = &mut results.session.smith.settings.toggled;
             if !toggled.remove(&name) {
                 toggled.insert(name);
             }
         }
         _ => {}
     }
-    if let Some(markers) = marked {
-        let setting = (!markers.is_empty()).then_some(SheetSettingValue::Smith { markers });
-        super::sheet_settings::keep(state, viewer, setting);
-    }
+    keep(state, marked);
     let results = &mut state.results;
     if let Some(response) = response {
         super::record_drawn_axes(results, viewer, &response);
@@ -737,7 +776,7 @@ pub fn right_panel(ui: &mut Ui, state: &mut ResultsParts<'_>) {
         return;
     };
     let sweep = two_port(state, result);
-    let stored = stored_markers(state.results_reads());
+    let stored = take_up(state);
     let analysis = state.model.simulation.active_analysis();
     let source = chart_source(analysis, &state.analysis.smith_chart_state);
     let session = &mut state.results.session;
@@ -871,9 +910,9 @@ mod tests {
         assert!(evaluate_expression(analysis, "-V(in)/I(Vin)").is_ok());
         assert!(evaluate_expression(analysis, "V(nowhere)").is_err());
         let sheet = &mut parts.results.session.smith;
-        sheet.responses = vec!["-V(in)/I(Vin)".to_owned()];
-        sheet.reading = rspice_results_ui::smith_chart::state::ResponseReading::Impedance;
-        sheet.reference_ohm = 75.0;
+        sheet.settings.responses = vec!["-V(in)/I(Vin)".to_owned()];
+        sheet.settings.reading = rspice_results_ui::smith_chart::state::ResponseReading::Impedance;
+        sheet.settings.reference_ohm = 75.0;
         let analysis = parts.model.simulation.active_analysis();
         let session = &mut parts.results.session;
         let prepared = prepare(
@@ -926,7 +965,7 @@ mod tests {
         let mut parts = state.results_parts();
         let result = super::super::shown_result(parts.results_reads()).expect("a shown analysis");
         let sweep = two_port(&mut parts, result).expect("a two-port");
-        parts.results.session.smith.circles.stability = true;
+        parts.results.session.smith.settings.circles.stability = true;
         let analysis = parts.model.simulation.active_analysis();
         let session = &mut parts.results.session;
         let unmarked = prepare(
@@ -982,6 +1021,54 @@ mod tests {
             |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| show(ui, &mut state.results_parts()));
             },
+        );
+    }
+
+    /// What a chart draws and how it reads it belongs to its analysis: the
+    /// next analysis opens as a new chart does, and the first one has its own
+    /// again. An added trace taken off takes only its own markers with it.
+    #[test]
+    fn a_smith_charts_settings_belong_to_its_analysis() {
+        let mut run = crate::state::SimulationRun::new(1);
+        run.add_analysis(ac_analysis().0);
+        run.add_analysis(sparam_analysis(2, "SP", &[(0.1, 0.0), (0.2, 0.1)]));
+        let mut state = ResultsTestHost::default();
+        state.model.simulation.retained.runs = vec![run].into();
+        assert!(state.model.simulation.select_run(0));
+        assert!(state.model.simulation.select_analysis(0));
+        let mut parts = state.results_parts();
+        assert!(take_up(&mut parts).is_empty());
+        let set = SmithSettings {
+            reference_ohm: 75.0,
+            responses: vec!["V(in)".to_owned(), "-V(in)/I(Vin)".to_owned()],
+            ..SmithSettings::default()
+        };
+        let marker = |trace: &str| SmithMarker {
+            trace: trace.to_owned(),
+            frequency: 1.0e7,
+        };
+        parts.results.session.smith.settings = set.clone();
+        parts.results.session.smith.expression_draft = Some("V(".to_owned());
+        keep(&mut parts, vec![marker("V(in)"), marker("-V(in)/I(Vin)")]);
+
+        assert!(state.model.simulation.select_analysis(1));
+        let mut parts = state.results_parts();
+        assert!(take_up(&mut parts).is_empty());
+        let sheet = &parts.results.session.smith;
+        assert_eq!(sheet.settings, SmithSettings::default());
+        assert_eq!(sheet.expression_draft, None);
+        keep(&mut parts, Vec::new());
+        assert_eq!(parts.results.session.sheet_settings.len(), 1);
+
+        assert!(state.model.simulation.select_analysis(0));
+        let mut parts = state.results_parts();
+        let mut markers = take_up(&mut parts);
+        assert_eq!(parts.results.session.smith.settings, set);
+        remove_response(&mut parts.results.session.smith, &mut markers, "V(in)");
+        assert_eq!(markers, [marker("-V(in)/I(Vin)")]);
+        assert_eq!(
+            parts.results.session.smith.settings.responses,
+            ["-V(in)/I(Vin)"]
         );
     }
 
@@ -1119,14 +1206,13 @@ mod tests {
         assert_eq!(offered.len(), 12, "{offered:?}");
         assert!(offered.contains(&"Sdc21".to_owned()));
 
-        // What the bar's term list does with the term picked from it.
-        state
-            .results
-            .results
-            .session
-            .smith
-            .toggled
-            .insert("Sdc21".to_owned());
+        // What the bar's term list does with the term picked from it, which
+        // the bar then keeps with the view.
+        let mut parts = state.results_parts();
+        let markers = take_up(&mut parts);
+        let settings = &mut parts.results.session.smith.settings;
+        settings.toggled.insert("Sdc21".to_owned());
+        keep(&mut parts, markers);
         let (legend, drawn) = legend_and_drawn(&mut state);
         assert_eq!(drawn, ["Sdd11", "Sdd22", "Sdc21", "Scc11", "Scc22"]);
         assert_eq!(legend, drawn);

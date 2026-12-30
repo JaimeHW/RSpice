@@ -1,6 +1,5 @@
 use super::*;
 use crate::smith_chart::circles::TwoPortFigures;
-use crate::smith_chart::state::SmithCircleSet;
 use rspice_results::network_matrix::two_port::{TwoPortNoiseParameters, TwoPortScattering};
 use rspice_results::result_presentation::ResultPart;
 use rspice_ui_kit::raster::{self, Canvas};
@@ -124,7 +123,13 @@ fn render_chart(
     let mut cache = plot::DecimationCache::default();
     let mut plot_rect = egui::Rect::NOTHING;
     let circles = figures
-        .map(|figures| figures.circles(sheet.circles, &sheet.gain_db, &sheet.noise_db))
+        .map(|figures| {
+            figures.circles(
+                sheet.settings.circles,
+                &sheet.settings.gain_db,
+                &sheet.settings.noise_db,
+            )
+        })
         .unwrap_or_default();
     let canvas = raster::render(SIZE, |ui, _| {
         let views = traces
@@ -267,10 +272,8 @@ fn each_grid_mode_draws_exactly_its_circles() {
         SmithGrid::Admittance,
         SmithGrid::ImpedanceAdmittance,
     ] {
-        let sheet = SmithSheetState {
-            grid: mode,
-            ..SmithSheetState::default()
-        };
+        let mut sheet = SmithSheetState::default();
+        sheet.settings.grid = mode;
         renders.push((mode, render_chart(&trace, false, &sheet, None, None)));
     }
     let well = {
@@ -332,14 +335,9 @@ fn amplifier() -> TwoPortFigures {
 fn a_gain_circle_is_drawn_where_its_formula_puts_it() {
     let trace = [hidden_trace()];
     let figures = amplifier();
-    let sheet = SmithSheetState {
-        circles: SmithCircleSet {
-            power_gain: true,
-            ..SmithCircleSet::default()
-        },
-        gain_db: vec![13.0],
-        ..SmithSheetState::default()
-    };
+    let mut sheet = SmithSheetState::default();
+    sheet.settings.circles.power_gain = true;
+    sheet.settings.gain_db = vec![13.0];
     let (canvas, rect) = render_chart(&trace, false, &sheet, Some(&figures), None);
     let circle = figures
         .scattering

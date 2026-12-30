@@ -1,7 +1,7 @@
 //! What the reader left a settings-keeping sheet showing, per authored
-//! analysis: the Smith chart's markers, the network matrix's form and
-//! format, the response the Bode card measures and whether the pole-zero
-//! map is drawn on a logarithmic plane.
+//! analysis: what the Smith chart draws and its markers, the network matrix's
+//! form and format, the response the Bode card measures and whether the
+//! pole-zero map is drawn on a logarithmic plane.
 //!
 //! They are the view's, as the readout pins are. Before the quick view
 //! draws, each pane's settings are taken into the session, and what the
@@ -23,7 +23,7 @@ use crate::results::visualization_document::{
 pub(super) type Settings = HashMap<(AnalysisPresentationSource, ResultViewer), SheetSettingValue>;
 
 /// The authored analysis the sheets draw: the shown run's active one.
-fn shown(state: ResultsReads<'_>) -> Option<AnalysisPresentationSource> {
+pub(super) fn shown(state: ResultsReads<'_>) -> Option<AnalysisPresentationSource> {
     let simulation = &state.model.simulation;
     let run = simulation.active_run()?;
     let analysis = simulation.active_analysis()?;
@@ -146,6 +146,8 @@ pub(super) fn edits_for(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rspice_results::smith::{SmithCircleSet, SmithSettings};
+
     use crate::product::{AnalysisInstanceId, ObjectRevision, SimulationPlanId};
     use crate::results::visualization_document::{
         NetworkMatrixForm, NetworkMatrixFormat, SmithMarker,
@@ -183,17 +185,27 @@ mod tests {
         run
     }
 
-    /// The Smith chart's markers and the network matrix's form and format
-    /// are the view's: the next run of the plan, and the project reopened,
-    /// show them again, and undo steps a change of form back.
+    /// What the Smith chart draws, its markers, and the network matrix's form
+    /// and format are the view's: the next run of the plan, and the project
+    /// reopened, show them again, and undo steps a change of form back.
     #[test]
-    fn the_smith_markers_and_the_matrix_form_are_kept_by_the_view() {
+    fn the_smith_chart_and_the_matrix_form_are_kept_by_the_view() {
         let (plan, analysis) = (SimulationPlanId::new(), AnalysisInstanceId::new());
         let mut state = ResultsTestHost::default();
         state.model.simulation.retained.runs = vec![plan_run(plan, analysis)].into();
         assert!(state.model.simulation.select_run(0));
         state.quick_frame();
         let markers = SheetSettingValue::Smith {
+            settings: SmithSettings {
+                reference_ohm: 75.0,
+                responses: vec!["-V(in)/I(Vin)".to_owned()],
+                circles: SmithCircleSet {
+                    available_gain: true,
+                    ..SmithCircleSet::default()
+                },
+                gain_db: vec![12.5],
+                ..SmithSettings::default()
+            },
             markers: vec![
                 SmithMarker {
                     trace: "S11".to_owned(),
@@ -245,7 +257,7 @@ mod tests {
         assert_eq!(
             kept(reopened.results_reads(), ResultViewer::Smith),
             Some(markers),
-            "the markers come back with the project"
+            "the chart comes back as it was with the project"
         );
 
         keep(

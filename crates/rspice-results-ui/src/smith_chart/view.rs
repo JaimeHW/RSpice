@@ -120,7 +120,7 @@ pub fn domain_bar(
     offer: SmithBarOffer<'_>,
 ) -> Option<String> {
     let mut refused = RowRefusal::default();
-    let mut grid = sheet.grid.index();
+    let mut grid = sheet.settings.grid.index();
     if segmented(
         ui,
         "rspice.results.smith.grid",
@@ -128,18 +128,18 @@ pub fn domain_bar(
         &mut grid,
         SegmentedWidth::Natural,
     ) {
-        sheet.grid = SmithGrid::from_index(grid);
+        sheet.settings.grid = SmithGrid::from_index(grid);
     }
     ui.add_space(8.0);
     if Button::new("Q")
-        .selected(sheet.q_shown)
+        .selected(sheet.settings.q_shown)
         .show(ui)
         .on_hover_text("Constant-Q contours: where |X|/R, and so |B|/G, is the same")
         .clicked()
     {
-        sheet.q_shown = !sheet.q_shown;
+        sheet.settings.q_shown = !sheet.settings.q_shown;
     }
-    if sheet.q_shown {
+    if sheet.settings.q_shown {
         q_field(ui, sheet, &mut refused);
     }
     if let Some(terms) = offer.terms.filter(|terms| !terms.is_empty()) {
@@ -158,8 +158,8 @@ pub fn domain_bar(
         ) && picked > 0
         {
             let term = &terms[picked - 1];
-            if !sheet.toggled.remove(term) {
-                sheet.toggled.insert(term.clone());
+            if !sheet.settings.toggled.remove(term) {
+                sheet.settings.toggled.insert(term.clone());
             }
         }
     }
@@ -167,7 +167,7 @@ pub fn domain_bar(
     if let Some(retained) = offer.responses {
         ui.add_space(8.0);
         bar_label(ui, "Read as");
-        let mut reading = sheet.reading.index();
+        let mut reading = sheet.settings.reading.index();
         if segmented(
             ui,
             "rspice.results.smith.reading",
@@ -175,12 +175,12 @@ pub fn domain_bar(
             &mut reading,
             SegmentedWidth::Natural,
         ) {
-            sheet.reading = ResponseReading::from_index(reading);
+            sheet.settings.reading = ResponseReading::from_index(reading);
         }
         reference_field(ui, sheet, &mut refused);
         let addable = retained
             .iter()
-            .filter(|name| !sheet.responses.contains(name))
+            .filter(|name| !sheet.settings.responses.contains(name))
             .cloned()
             .collect::<Vec<_>>();
         if !addable.is_empty() {
@@ -197,14 +197,14 @@ pub fn domain_bar(
                 120.0,
             ) && picked > 0
             {
-                sheet.responses.push(addable[picked - 1].clone());
+                sheet.settings.responses.push(addable[picked - 1].clone());
             }
         }
         submitted = expression_field(ui, sheet, &mut refused);
     }
     if offer.two_port {
         ui.add_space(8.0);
-        let circles = &mut sheet.circles;
+        let circles = &mut sheet.settings.circles;
         for (label, on, hover) in [
             (
                 "STAB",
@@ -240,11 +240,11 @@ pub fn domain_bar(
         {
             circles.noise = !circles.noise;
         }
-        if sheet.circles.available_gain || sheet.circles.power_gain {
+        if sheet.settings.circles.available_gain || sheet.settings.circles.power_gain {
             let id = "rspice.results.smith.gain_db";
             decibel_field(ui, id, "G", true, sheet, &mut refused);
         }
-        if offer.noise && sheet.circles.noise {
+        if offer.noise && sheet.settings.circles.noise {
             let id = "rspice.results.smith.noise_db";
             decibel_field(ui, id, "NF", false, sheet, &mut refused);
         }
@@ -268,7 +268,7 @@ fn reference_field(ui: &mut Ui, sheet: &mut SmithSheetState, refused: &mut RowRe
     let output = QuantityField::new(
         egui::Id::new("rspice.results.smith.reference"),
         "Reference impedance",
-        Some(sheet.reference_ohm),
+        Some(sheet.settings.reference_ohm),
         &FieldUnit::new("\u{3a9}"),
         REFERENCE_WIDTH,
     )
@@ -278,7 +278,7 @@ fn reference_field(ui: &mut Ui, sheet: &mut SmithSheetState, refused: &mut RowRe
     });
     let field = output.response.clone();
     if let Some(Some(ohms)) = refused.note(output) {
-        sheet.reference_ohm = ohms;
+        sheet.settings.reference_ohm = ohms;
     }
     field.on_hover_text("Reference impedance the responses are read against");
 }
@@ -353,13 +353,13 @@ fn decibel_field(
     bar_label(ui, label);
     let (values, name, hover) = if gain {
         (
-            &mut sheet.gain_db,
+            &mut sheet.settings.gain_db,
             "Gain circle values",
             "Gain circle values in dB; empty draws three below the maximum",
         )
     } else {
         (
-            &mut sheet.noise_db,
+            &mut sheet.settings.noise_db,
             "Noise figure circle values",
             "Noise figure circle values in dB; empty draws three above NFmin",
         )
@@ -386,7 +386,7 @@ fn q_field(ui: &mut Ui, sheet: &mut SmithSheetState, refused: &mut RowRefusal) {
     let output = ValuesField {
         id: egui::Id::new("rspice.results.smith.q"),
         label: "Q values",
-        values: &sheet.q_values,
+        values: &sheet.settings.q_values,
         unit: &FieldUnit::new(""),
         width: Q_WIDTH,
         hint: "1, 2, 5",
@@ -400,7 +400,7 @@ fn q_field(ui: &mut Ui, sheet: &mut SmithSheetState, refused: &mut RowRefusal) {
     });
     let field = output.response.clone();
     if let Some(typed) = refused.note(output) {
-        sheet.q_values = typed;
+        sheet.settings.q_values = typed;
     }
     field.on_hover_text("Q values of the contours; empty draws 1, 2 and 5");
 }
@@ -818,7 +818,7 @@ pub fn show(
     } = *chart;
     let t = Tokens::get(ui.ctx());
     let c = t.color;
-    if traces.is_empty() && figures.is_none() && sheet.responses.is_empty() {
+    if traces.is_empty() && figures.is_none() && sheet.settings.responses.is_empty() {
         well_hint(ui, source.empty_hint());
         return None;
     }
@@ -916,9 +916,9 @@ pub fn show(
         );
     }
 
-    let inks = ChartInks::of(&t, sheet.grid);
-    let mode = sheet.grid;
-    let q_contours = sheet.q_contours();
+    let inks = ChartInks::of(&t, sheet.settings.grid);
+    let mode = sheet.settings.grid;
+    let q_contours = sheet.settings.q_contours();
     spec.underlay = Some(Box::new(move |painter, mapper| {
         paint_grid(painter, mapper, mode, inks);
         paint_q_contours(painter, mapper, &q_contours, inks);
@@ -943,7 +943,7 @@ pub fn show(
         view.apply(&change);
     }
     if traces.is_empty() {
-        let hint = if sheet.responses.is_empty() {
+        let hint = if sheet.settings.responses.is_empty() {
             "Add a retained response, or a calculated trace such as -V(in)/I(Vin)"
         } else {
             "None of the listed responses evaluates on this analysis"
@@ -1042,7 +1042,13 @@ pub fn show(
             pos,
             prepared.name,
             ink(slot),
-            &sample_rows(prepared, i, sheet.grid, quantity_policy, significant_digits),
+            &sample_rows(
+                prepared,
+                i,
+                sheet.settings.grid,
+                quantity_policy,
+                significant_digits,
+            ),
         );
     }
     // A chip stands for the trace in its slot. Its swatch hides the trace;
@@ -1112,7 +1118,7 @@ pub fn right_panel(
         circles,
         ..
     } = *chart;
-    let grid = sheet.grid;
+    let grid = sheet.settings.grid;
     let digits = significant_digits;
     section_header(ui, "Smith", None);
     let marked = markers

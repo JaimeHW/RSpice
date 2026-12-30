@@ -46,59 +46,20 @@ impl SParamTrace {
     }
 }
 
-pub use rspice_results::smith::ResponseReading;
-
-/// Which Smith-chart circles a two-port S-parameter sheet draws.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct SmithCircleSet {
-    /// Source- and load-plane stability circles.
-    pub stability: bool,
-    /// Source-plane constant available-gain circles.
-    pub available_gain: bool,
-    /// Load-plane constant operating-power-gain circles.
-    pub power_gain: bool,
-    /// Source-plane constant noise-figure circles; offered only when the run
-    /// retained the two-port noise parameters.
-    pub noise: bool,
-}
-
-impl SmithCircleSet {
-    pub const fn any(self) -> bool {
-        self.stability || self.available_gain || self.power_gain || self.noise
-    }
-}
+pub use rspice_results::smith::{ResponseReading, SmithCircleSet, SmithSettings};
 
 /// The reader's controls for one Smith sheet.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct SmithSheetState {
-    pub grid: super::grid::SmithGrid,
-    /// How an AC or harmonic-balance response is read onto the chart.
-    pub reading: ResponseReading,
-    /// The pane's reference impedance for responses, in ohms.
-    pub reference_ohm: f64,
-    /// The responses an AC or harmonic-balance sheet draws, in order, as
-    /// calculator expressions. A retained trace name is the simplest one;
-    /// `-V(in)/I(Vin)` is an input impedance.
-    pub responses: Vec<String>,
+    /// What the chart shown is set to draw. The view keeps it for each
+    /// analysis; this is the one of the analysis shown.
+    pub settings: SmithSettings,
+    /// The analysis the settings and the field's text are of.
+    pub of: Option<rspice_results::result_presentation::AnalysisPresentationSource>,
     /// The expression field's text while it is open.
     pub expression_draft: Option<String>,
     /// Why the last expression the reader entered was refused.
     pub expression_error: Option<String>,
-    /// Network terms the reader switched from how the chart opens them, by
-    /// name: a term it opens with taken off, or one it opens without added
-    /// from the bar.
-    pub toggled: std::collections::BTreeSet<String>,
-    pub circles: SmithCircleSet,
-    /// Gain-circle values in dB; empty means the three whole decibels at
-    /// and below the maximum gain.
-    pub gain_db: Vec<f64>,
-    /// Noise-circle values in dB; empty means three half-decibel steps from
-    /// the first half decibel above NFmin.
-    pub noise_db: Vec<f64>,
-    /// Whether the constant-Q contours are drawn.
-    pub q_shown: bool,
-    /// The contours' Q values; empty is the automatic set.
-    pub q_values: Vec<f64>,
     /// The two-port the sheet resolved for the analysis it last drew, keyed
     /// by that analysis' samples, so a frame does not re-resolve four
     /// retained columns to place its circles.
@@ -106,38 +67,6 @@ pub struct SmithSheetState {
         rspice_results::result_presentation::ResultIdentity,
         Option<std::sync::Arc<rspice_results::network_matrix::two_port::TwoPortSweep>>,
     )>,
-}
-
-impl Default for SmithSheetState {
-    fn default() -> Self {
-        Self {
-            grid: super::grid::SmithGrid::default(),
-            reading: ResponseReading::default(),
-            reference_ohm: rspice_results::smith::DEFAULT_REFERENCE_OHM,
-            responses: Vec::new(),
-            expression_draft: None,
-            expression_error: None,
-            toggled: std::collections::BTreeSet::new(),
-            circles: SmithCircleSet::default(),
-            gain_db: Vec::new(),
-            noise_db: Vec::new(),
-            q_shown: false,
-            q_values: Vec::new(),
-            two_port_cache: None,
-        }
-    }
-}
-
-impl SmithSheetState {
-    /// The constant-Q contours to draw: none when switched off, else the
-    /// typed values, or Q of 1, 2 and 5.
-    pub fn q_contours(&self) -> Vec<f64> {
-        match (self.q_shown, self.q_values.is_empty()) {
-            (false, _) => Vec::new(),
-            (true, true) => vec![1.0, 2.0, 5.0],
-            (true, false) => self.q_values.clone(),
-        }
-    }
 }
 
 /// Smith chart viewer state.

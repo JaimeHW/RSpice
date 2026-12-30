@@ -126,6 +126,105 @@ impl SmithGrid {
     }
 }
 
+/// Which circles a two-port's Smith chart draws.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct SmithCircleSet {
+    /// Source- and load-plane stability circles.
+    pub stability: bool,
+    /// Source-plane constant available-gain circles.
+    pub available_gain: bool,
+    /// Load-plane constant operating-power-gain circles.
+    pub power_gain: bool,
+    /// Source-plane constant noise-figure circles; offered only when the run
+    /// retained the two-port noise parameters.
+    pub noise: bool,
+}
+
+impl SmithCircleSet {
+    pub const fn any(self) -> bool {
+        self.stability || self.available_gain || self.power_gain || self.noise
+    }
+}
+
+/// What the reader set a Smith chart to draw, and how it is read.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct SmithSettings {
+    pub grid: SmithGrid,
+    /// How an AC or harmonic-balance response is read onto the chart.
+    pub reading: ResponseReading,
+    /// The reference impedance for responses, in ohms.
+    pub reference_ohm: f64,
+    /// The responses an AC or harmonic-balance chart draws, in order, as
+    /// calculator expressions. A retained trace name is the simplest one;
+    /// `-V(in)/I(Vin)` is an input impedance.
+    pub responses: Vec<String>,
+    /// Network terms the reader switched from how the chart opens them, by
+    /// name: a term it opens with taken off, or one it opens without added
+    /// from the bar.
+    pub toggled: std::collections::BTreeSet<String>,
+    pub circles: SmithCircleSet,
+    /// Gain-circle values in dB; empty means the three whole decibels at
+    /// and below the maximum gain.
+    pub gain_db: Vec<f64>,
+    /// Noise-circle values in dB; empty means three half-decibel steps from
+    /// the first half decibel above NFmin.
+    pub noise_db: Vec<f64>,
+    /// Whether the constant-Q contours are drawn.
+    pub q_shown: bool,
+    /// The contours' Q values; empty is the automatic set.
+    pub q_values: Vec<f64>,
+}
+
+impl Default for SmithSettings {
+    fn default() -> Self {
+        Self {
+            grid: SmithGrid::default(),
+            reading: ResponseReading::default(),
+            reference_ohm: DEFAULT_REFERENCE_OHM,
+            responses: Vec::new(),
+            toggled: std::collections::BTreeSet::new(),
+            circles: SmithCircleSet::default(),
+            gain_db: Vec::new(),
+            noise_db: Vec::new(),
+            q_shown: false,
+            q_values: Vec::new(),
+        }
+    }
+}
+
+impl SmithSettings {
+    /// The constant-Q contours to draw: none when switched off, else the
+    /// typed values, or Q of 1, 2 and 5.
+    pub fn q_contours(&self) -> Vec<f64> {
+        match (self.q_shown, self.q_values.is_empty()) {
+            (false, _) => Vec::new(),
+            (true, true) => vec![1.0, 2.0, 5.0],
+            (true, false) => self.q_values.clone(),
+        }
+    }
+
+    /// Why a chart cannot be set so, if it cannot.
+    pub fn validate(&self) -> Result<(), String> {
+        let positive = |value: f64| value.is_finite() && value > 0.0;
+        if !positive(self.reference_ohm) {
+            return Err(format!(
+                "a chart cannot be read against {} ohm",
+                self.reference_ohm
+            ));
+        }
+        if let Some(level) = (self.gain_db.iter().chain(&self.noise_db)).find(|db| !db.is_finite())
+        {
+            return Err(format!("no circle is drawn at {level} dB"));
+        }
+        if let Some(q) = self.q_values.iter().find(|q| !positive(**q)) {
+            return Err(format!("no contour is drawn at a Q of {q}"));
+        }
+        Ok(())
+    }
+}
+
 /// How a complex response that is not a network coefficient lands on the
 /// chart.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
