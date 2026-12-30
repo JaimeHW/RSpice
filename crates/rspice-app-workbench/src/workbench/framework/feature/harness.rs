@@ -28,6 +28,7 @@ use rspice_results_ui::session::MarkerView;
 use rspice_ui_kit::plot::CursorPair;
 use rspice_vocabulary::product::ResultDocumentId;
 
+use crate::state::SheetId;
 use crate::state::command_catalog::CommandKey;
 use crate::workbench::app_state::{Model, PlatformState};
 use crate::workbench::framework::command_registry::{CommandAvailability, Registry};
@@ -42,7 +43,7 @@ use rspice_app_services::workbench::workflows::export_workflow::{
 
 use super::{
     CanvasGesturePort, CloudSessionPort, CodePort, Cx, DesignPort, Feature, FeatureCommand,
-    FeatureRegistry, HostsResult, LiveCursor, LowerHandles, ModelsPort, Peers, Reads,
+    FeatureRegistry, HostsResult, LivePerson, LowerHandles, ModelsPort, Peers, Reads,
 };
 use crate::workbench::framework::ports::{
     CapturedViewport, DisplayedDatasetView, ResultsPeer, ResultsPort, RunEventPort,
@@ -99,14 +100,18 @@ impl CanvasGesturePort for NullPorts {
     fn let_go_of_canvas_gesture(&mut self, _model: &mut Model) {}
 }
 
-/// Signed out, with no live session: no name, no pointers and no results.
+/// Signed out, with no live session: no name, nobody else and no results.
 impl CloudSessionPort for NullPorts {
     fn account_holder(&self) -> Option<String> {
         None
     }
 
-    fn live_cursors(&self, _doc: &str) -> Vec<LiveCursor> {
+    fn others_on(&self, _view: &str, _page: Option<SheetId>) -> Vec<LivePerson> {
         Vec::new()
+    }
+
+    fn drawing_notice(&self) -> Option<&'static str> {
+        None
     }
 
     fn hosts_results(&self) -> Vec<HostsResult> {

@@ -33,6 +33,7 @@ pub mod mobile_controls;
 pub mod move_interaction;
 pub(crate) mod no_connect;
 pub(crate) mod off_sheet_follow;
+mod others;
 pub(crate) mod part_sweep;
 mod parts;
 mod pick_chooser;
@@ -101,6 +102,7 @@ pub(crate) use self::interaction::{
     probe_trace_plotted, toggle_kept_net_with_feedback, toggle_probe_with_feedback,
 };
 pub use self::mobile_controls::show as show_mobile_canvas_controls;
+pub(crate) use self::others::paint_others;
 pub use self::parts::{
     CanvasFacts, CanvasFrame, CanvasParts, canvas_frame_in, canvas_parts_in, canvas_parts_lent,
 };

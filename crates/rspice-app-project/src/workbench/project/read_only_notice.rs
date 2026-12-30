@@ -53,7 +53,7 @@ impl ProjectFeature {
         if !cx.platform.project_lifecycle.is_open() {
             return false;
         }
-        // In a live session the line above each sheet says whose it is.
+        // In a live session the sheet itself says that one may only look.
         let Some(reason) = cx
             .model
             .safe_mode

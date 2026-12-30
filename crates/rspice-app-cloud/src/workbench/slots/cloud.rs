@@ -1,7 +1,8 @@
 //! The cloud feature's dialogs: the update check, published pages and live
 //! sessions; and what the sessions it runs show other features.
 
-use crate::workbench::framework::feature::{CloudSessionPort, HostsResult, LiveCursor};
+use crate::state::SheetId;
+use crate::workbench::framework::feature::{CloudSessionPort, HostsResult, LivePerson};
 use crate::workbench::live_session::CloudHandles;
 
 /// What the cloud feature keeps open between frames.
@@ -28,15 +29,12 @@ impl CloudSessionPort for CloudHandles {
             .filter(|name| !name.is_empty())
     }
 
-    fn live_cursors(&self, view: &str) -> Vec<LiveCursor> {
-        (self.live.pointers(view).into_iter())
-            .map(|(app, name, x, y)| LiveCursor {
-                app: app.as_u128(),
-                name,
-                x,
-                y,
-            })
-            .collect()
+    fn others_on(&self, view: &str, page: Option<SheetId>) -> Vec<LivePerson> {
+        self.live.others_on(view, page)
+    }
+
+    fn drawing_notice(&self) -> Option<&'static str> {
+        self.live.drawing_notice()
     }
 
     fn hosts_results(&self) -> Vec<HostsResult> {

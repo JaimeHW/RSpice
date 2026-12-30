@@ -17,8 +17,9 @@
 use std::collections::HashSet;
 
 use crate::state::command_catalog::CommandKey;
-use crate::state::{CellViewRef, DeckId, LibraryManager, ProjectSourceRegistry};
+use crate::state::{CellViewRef, DeckId, LibraryManager, ProjectSourceRegistry, SheetId};
 use crate::ui::panels::WorkbenchIcon;
+use crate::ui::people::PersonColor;
 use crate::workbench::app_state::{Model, PlatformState};
 use crate::workbench::layout::LayoutSpec;
 use crate::workbench::state::workbench_session::WorkbenchSession;
@@ -197,9 +198,12 @@ pub trait CloudSessionPort {
     /// Whom the account button names: the signed-in account's display name
     /// or email; `None` when signed out.
     fn account_holder(&self) -> Option<String>;
-    /// Where the others in the live session point on the drawing of the cell
-    /// view with the key `view`.
-    fn live_cursors(&self, view: &str) -> Vec<LiveCursor>;
+    /// The others in the live session who are on the page `page` of the
+    /// drawing under the key `view`.
+    fn others_on(&self, view: &str, page: Option<SheetId>) -> Vec<LivePerson>;
+    /// What the live session means for drawing at the moment, if that is not
+    /// as usual.
+    fn drawing_notice(&self) -> Option<&'static str>;
     /// The results of the live session's host that are not here yet.
     fn hosts_results(&self) -> Vec<HostsResult>;
 }
@@ -229,15 +233,19 @@ impl HostsResult {
     }
 }
 
-/// Where a live-session peer points on a canvas, and the name it goes by.
+/// Somebody else in the live session, as the drawing shows them.
 #[derive(Debug, Clone, PartialEq)]
-pub struct LiveCursor {
-    /// The window it is the pointer of, which picks the colour it wears.
-    pub app: u128,
+pub struct LivePerson {
+    /// Their window: one person can have several.
+    pub window: u128,
     pub name: String,
-    /// The point, in the sheet's coordinates.
-    pub x: f32,
-    pub y: f32,
+    pub color: PersonColor,
+    /// The objects they have selected.
+    pub selected: Vec<u64>,
+    /// The objects that only they can change at the moment.
+    pub holds: Vec<u64>,
+    /// Where they point, in the drawing's coordinates.
+    pub pointer: Option<(f32, f32)>,
 }
 
 /// What another feature may ask of the gesture under way on design's canvas:

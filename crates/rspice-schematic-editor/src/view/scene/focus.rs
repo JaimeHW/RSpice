@@ -99,74 +99,69 @@ fn keyboard_focus_bounds(
     probe_status: &dyn Fn(&SchematicProbe) -> ProbeVisualStatus,
 ) -> Option<(Point, Point)> {
     let id = match focus {
+        SchematicKeyboardFocus::Junction(id) => {
+            return (view.document.junctions.iter())
+                .find(|object| object.id == id && view.object_is_visible(id))
+                .map(|object| (object.pos, object.pos));
+        }
         SchematicKeyboardFocus::Component(id)
         | SchematicKeyboardFocus::Wire(id)
         | SchematicKeyboardFocus::Bus(id)
         | SchematicKeyboardFocus::BusTap(id)
-        | SchematicKeyboardFocus::Junction(id)
         | SchematicKeyboardFocus::NetLabel(id)
         | SchematicKeyboardFocus::Probe(id)
         | SchematicKeyboardFocus::DesignNote(id)
         | SchematicKeyboardFocus::DocumentationShape(id) => id,
     };
+    match object_shape(view, symbol_context, id, probe_status)? {
+        ObjectShape::Box(min, max) => Some((min, max)),
+        ObjectShape::Line(points) => points_bounds(&points),
+    }
+}
+
+/// The room an object takes on the drawing.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ObjectShape {
+    /// The corners of the box around it.
+    Box(Point, Point),
+    /// The way a wire or a bus takes.
+    Line(Vec<Point>),
+}
+
+/// The shape of the object `id` on the page in front, whichever kind of
+/// object it is.
+pub fn object_shape(
+    view: &DesignView<'_>,
+    symbol_context: &SchematicSymbolContext,
+    id: u64,
+    probe_status: &dyn Fn(&SchematicProbe) -> ProbeVisualStatus,
+) -> Option<ObjectShape> {
     if !view.object_is_visible(id) {
         return None;
     }
-    match focus {
-        SchematicKeyboardFocus::Component(id) => view
-            .document
-            .components
-            .iter()
-            .find(|object| object.id == id)
-            .map(|object| symbol_context.component_bounds(object)),
-        SchematicKeyboardFocus::Wire(id) => view
-            .document
-            .wires
-            .iter()
-            .find(|object| object.id == id)
-            .and_then(|object| points_bounds(&object.points)),
-        SchematicKeyboardFocus::Bus(id) => view
-            .document
-            .buses
-            .iter()
-            .find(|object| object.id == id)
-            .and_then(|object| points_bounds(&object.points)),
-        SchematicKeyboardFocus::BusTap(id) => view
-            .document
-            .bus_taps
-            .iter()
-            .find(|object| object.id == id)
-            .and_then(|object| points_bounds(&crate::bus_geometry::bus_tap_route_points(object))),
-        SchematicKeyboardFocus::Junction(id) => view
-            .document
-            .junctions
-            .iter()
-            .find(|object| object.id == id)
-            .map(|object| (object.pos, object.pos)),
-        SchematicKeyboardFocus::NetLabel(id) => view
-            .document
-            .net_labels
-            .iter()
-            .find(|object| object.id == id)
-            .map(net_label_world_bounds),
-        SchematicKeyboardFocus::Probe(id) => view
-            .document
-            .probes
-            .iter()
-            .find(|object| object.id == id)
-            .map(|probe| probe_drawn_bounds(probe, probe_status(probe))),
-        SchematicKeyboardFocus::DesignNote(id) => view
-            .visible_design_notes()
-            .iter()
-            .find(|object| object.id == id)
-            .map(design_note_world_bounds),
-        SchematicKeyboardFocus::DocumentationShape(id) => view
-            .document
-            .documentation_shapes
-            .iter()
-            .find(|object| object.id == id)
-            .map(documentation_shape_bounds),
-    }
+    let document = view.document;
+    let line = |points: &[Point]| ObjectShape::Line(points.to_vec());
+    let bounds = |(min, max)| ObjectShape::Box(min, max);
+    let part = (document.components.iter()).find(|object| object.id == id);
+    let wire = || (document.wires.iter()).find(|object| object.id == id);
+    let bus = || (document.buses.iter()).find(|object| object.id == id);
+    let tap = || (document.bus_taps.iter()).find(|object| object.id == id);
+    let label = || (document.net_labels.iter()).find(|object| object.id == id);
+    let probe = || (document.probes.iter()).find(|object| object.id == id);
+    let note = || {
+        let notes = view.visible_design_notes();
+        let note = notes.iter().find(|object| object.id == id);
+        note.map(|note| bounds(design_note_world_bounds(note)))
+    };
+    let shape = || (document.documentation_shapes.iter()).find(|object| object.id == id);
+    part.map(|part| bounds(symbol_context.component_bounds(part)))
+        .or_else(|| wire().map(|wire| line(&wire.points)))
+        .or_else(|| bus().map(|bus| line(&bus.points)))
+        .or_else(|| tap().map(|tap| line(&crate::bus_geometry::bus_tap_route_points(tap))))
+        .or_else(|| label().map(|label| bounds(net_label_world_bounds(label))))
+        .or_else(|| probe().map(|probe| bounds(probe_drawn_bounds(probe, probe_status(probe)))))
+        .or_else(note)
+        .or_else(|| shape().map(|shape| bounds(documentation_shape_bounds(shape))))
 }
 
 fn points_bounds(points: &[Point]) -> Option<(Point, Point)> {

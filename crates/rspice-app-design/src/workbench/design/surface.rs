@@ -8,10 +8,11 @@ use egui::{Context, Id, Key, Modifiers, Order, Rect, Response, Sense, Stroke, Ui
 
 use super::DesignFeature;
 use super::navigator::sheets::{SheetRow, sheet_rows};
-use crate::schematic::view::{CanvasFacts, CanvasFrame, DesignSurfaceRequest, canvas_frame_in};
+use crate::schematic::view::{
+    CanvasFacts, CanvasFrame, DesignSurfaceRequest, canvas_frame_in, paint_others,
+};
 use crate::state::ViewType;
 use crate::state::workspace::DocumentOccurrence;
-use crate::state::write_policy::OpenedReadOnly;
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::MenuRow;
@@ -19,7 +20,7 @@ use crate::workbench::app::schematic::edit_authority::ReadOnlyCause;
 use crate::workbench::app::symbol_editor_copy_available;
 use crate::workbench::app_state::Model;
 use crate::workbench::framework::feature::{CloudSessionPort, Cx};
-use crate::workbench::framework::requests::{LiveSheetAction, SheetRequest};
+use crate::workbench::framework::requests::SheetRequest;
 
 use super::super::design_system::{Problem, WorkbenchIcon, empty_state, paint_problem_mark};
 
@@ -47,7 +48,7 @@ fn show_document(
     // A project this window opened read-only says why, and what to do about
     // it, under the toolbar, so the document's banner waits until the
     // project is writable.
-    if !live_session_line(ui, cx.model, cx.wb) && cx.model.safe_mode.opened_read_only.is_none() {
+    if cx.model.safe_mode.opened_read_only.is_none() {
         read_only_banner(ui, cx.model, cx.wb);
     }
     occurrence_scope_banner(ui, cx.model);
@@ -63,7 +64,7 @@ fn show_document(
     match view_type {
         ViewType::Schematic | ViewType::Testbench => {
             crate::schematic::view::render_schematic_view(ui, &mut canvas_frame_in(cx), symbols);
-            paint_live_cursors(ui, cx.model, cx.peers.cloud_session(), content_rect);
+            show_others(ui, cx, content_rect);
             canvas = Some(content_rect);
         }
         ViewType::Symbol => {
@@ -72,6 +73,7 @@ fn show_document(
             // the inspector name it, and a crumb would only cover the
             // drawing. Edited in place, the crumbs are the way back.
             if canvas_frame_in(cx).facts().symbol_in_place().is_none() {
+                live_chip(ui.ctx(), cx.peers.cloud_session(), None, content_rect);
                 return canvas;
             }
         }
@@ -87,91 +89,99 @@ fn show_document(
         }
         view_type => unsupported_document(ui, cx.model, view_type),
     }
-    breadcrumb(ui.ctx(), &mut canvas_frame_in(cx), content_rect);
+    let path = breadcrumb(ui.ctx(), &mut canvas_frame_in(cx), content_rect);
+    live_chip(ui.ctx(), cx.peers.cloud_session(), Some(path), content_rect);
     canvas
 }
 
-fn paint_live_cursors(ui: &mut Ui, model: &Model, cloud: &dyn CloudSessionPort, canvas: Rect) {
-    use crate::workbench::framework::feature::LiveCursor;
-
-    let cursors = cloud.live_cursors(&model.workspace.content.active_key());
-    if cursors.is_empty() {
-        return;
-    }
-
-    let t = Tokens::get(ui.ctx());
-    let painter = ui.painter_at(canvas);
-    let grid = model.schematic.document().grid_size.max(1) as f32;
-    let zoom = model.schematic.session.editor.zoom as f32;
-    let pan = egui::vec2(
-        model.schematic.session.editor.pan.0 as f32,
-        model.schematic.session.editor.pan.1 as f32,
-    );
-    const COLORS: [egui::Color32; 8] = [
-        egui::Color32::from_rgb(0x2F, 0xC7, 0xE5),
-        egui::Color32::from_rgb(0xFF, 0x9F, 0x43),
-        egui::Color32::from_rgb(0xA7, 0x7B, 0xFF),
-        egui::Color32::from_rgb(0x37, 0xD6, 0x7A),
-        egui::Color32::from_rgb(0xFF, 0x61, 0x91),
-        egui::Color32::from_rgb(0xFF, 0xD1, 0x66),
-        egui::Color32::from_rgb(0x52, 0x8B, 0xFF),
-        egui::Color32::from_rgb(0xE8, 0x70, 0xFF),
-    ];
-    let mut accessible = Vec::with_capacity(cursors.len());
-    for LiveCursor { app, name, x, y } in cursors {
-        let point = canvas.min + pan + egui::vec2(x * zoom * grid, y * zoom * grid);
-        if !canvas.expand(16.0).contains(point) {
-            continue;
-        }
-        let color = COLORS[(app % COLORS.len() as u128) as usize];
-        let tip = point;
-        painter.add(egui::Shape::convex_polygon(
-            vec![
-                tip,
-                tip + egui::vec2(7.0, 18.0),
-                tip + egui::vec2(11.0, 11.0),
-            ],
-            color,
-            egui::Stroke::new(1.0, t.color.bg_app),
-        ));
-        let galley = painter.layout_no_wrap(
-            name.clone(),
-            theme::sans(tokens::FS_0, FontWeight::SemiBold),
-            t.color.text,
-        );
-        let desired = tip + egui::vec2(12.0, 13.0);
-        let label_size = galley.size() + egui::vec2(10.0, 6.0);
-        let label_min = egui::pos2(
-            desired
-                .x
-                .min((canvas.right() - label_size.x).max(canvas.left())),
-            desired
-                .y
-                .min((canvas.bottom() - label_size.y).max(canvas.top())),
-        );
-        let label = Rect::from_min_size(label_min, label_size);
-        painter.rect_filled(label, 4.0, t.color.bg_panel);
-        painter.rect_stroke(
-            label,
-            4.0,
-            egui::Stroke::new(1.0, color),
-            egui::StrokeKind::Inside,
-        );
-        painter.galley(label.min + egui::vec2(5.0, 3.0), galley, t.color.text);
-        accessible.push(format!("{name} points at {x:.1}, {y:.1}"));
-    }
-    if !accessible.is_empty() {
-        let response = ui.interact(
-            Rect::from_min_size(canvas.min, Vec2::splat(1.0)),
-            Id::new("live-cursor-accessibility"),
-            Sense::hover(),
-        );
-        ui.ctx().accesskit_node_builder(response.id, |node| {
-            node.set_role(egui::accesskit::Role::Status);
-            node.set_label(accessible.join("; "));
-        });
-    }
+/// The path of the document in front, over the canvas.
+fn breadcrumb_id() -> Id {
+    Id::new("workbench.design.canvas-breadcrumb")
 }
+
+fn live_chip_id() -> Id {
+    Id::new("workbench.design.live-session-chip")
+}
+
+/// What stands in the corner of the canvas over the drawing.
+pub fn canvas_corner(ctx: &Context) -> impl Iterator<Item = Rect> {
+    [breadcrumb_id(), live_chip_id()]
+        .into_iter()
+        .filter_map(|id| {
+            ctx.memory(|memory| {
+                let layer = egui::LayerId::new(Order::Middle, id);
+                let shown = memory.areas().is_visible(&layer);
+                memory.area_rect(id).filter(|_| shown)
+            })
+        })
+}
+
+/// Paint what the others in the live session do on the drawing in front.
+fn show_others(ui: &Ui, cx: &mut Cx<'_, DesignFeature>, canvas: Rect) {
+    let view = cx.model.workspace.content.active_key();
+    let page = cx.model.active_sheet_id();
+    let people = cx.peers.cloud_session().others_on(&view, page);
+    let covered: Vec<Rect> = canvas_corner(ui.ctx()).collect();
+    paint_others(
+        ui,
+        &mut canvas_frame_in(cx),
+        canvas,
+        &covered,
+        &view,
+        &people,
+    );
+}
+
+/// Say beside the document's path what the live session means for drawing on
+/// it, where that is not as usual.
+fn live_chip(ctx: &Context, cloud: &dyn CloudSessionPort, path: Option<Rect>, canvas: Rect) {
+    const GAP: f32 = 7.0;
+    let Some(says) = cloud.drawing_notice() else {
+        return;
+    };
+    let t = Tokens::get(ctx);
+    let font = theme::sans(CANVAS_BREADCRUMB_FONT_SIZE, FontWeight::Regular);
+    let width = ctx.fonts_mut(|fonts| {
+        let line = fonts.layout_no_wrap(says.to_owned(), font.clone(), t.color.text);
+        line.size().x + 2.0 * f32::from(CANVAS_BREADCRUMB_INSET)
+    });
+    let at = match path {
+        Some(path) if path.right() + GAP + width <= canvas.right() - GAP => {
+            egui::pos2(path.right() + GAP, path.top())
+        }
+        Some(path) => egui::pos2(path.left(), path.bottom() + GAP),
+        None => canvas.min + CANVAS_BREADCRUMB_OFFSET,
+    };
+    egui::Area::new(live_chip_id())
+        .order(Order::Middle)
+        .fixed_pos(at)
+        .constrain_to(canvas)
+        .show(ctx, |ui| {
+            on_canvas(&t).show(ui, |ui| {
+                ui.set_max_width(canvas.width() - 2.0 * CANVAS_BREADCRUMB_OFFSET.x - 18.0);
+                ui.set_min_height(CANVAS_BREADCRUMB_HEIGHT);
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    let says = egui::RichText::new(says).font(font).color(t.color.text);
+                    ui.add(egui::Label::new(says).selectable(false));
+                });
+            });
+        });
+}
+
+/// The frame of what stands over the canvas in its corner.
+fn on_canvas(t: &Tokens) -> egui::Frame {
+    egui::Frame::new()
+        .fill(with_alpha(t.color.bg_panel, 240))
+        .stroke(Stroke::new(1.0, t.color.border))
+        .corner_radius(t.radius)
+        .inner_margin(egui::Margin::symmetric(CANVAS_BREADCRUMB_INSET, 0))
+        .shadow(t.shadow())
+}
+
+/// Where the document's path stands from the corner of the canvas.
+const CANVAS_BREADCRUMB_OFFSET: Vec2 = Vec2::new(10.0, 9.0);
+const CANVAS_BREADCRUMB_HEIGHT: f32 = 27.0;
+const CANVAS_BREADCRUMB_INSET: i8 = 9;
 
 /// Side of a canvas banner's problem mark, sized to the banner's text.
 const CANVAS_BANNER_MARK_SIDE: f32 = 12.0;
@@ -205,7 +215,9 @@ impl BreadcrumbCrumb {
     }
 }
 
-pub fn breadcrumb(ctx: &Context, canvas: &mut CanvasFrame<'_>, content_rect: Rect) {
+/// Draw where the document in front sits in the hierarchy, over its canvas.
+/// Returns where that stands.
+pub fn breadcrumb(ctx: &Context, canvas: &mut CanvasFrame<'_>, content_rect: Rect) -> Rect {
     let t = Tokens::get(ctx);
     let in_place = symbol_in_place_breadcrumb_segments(&canvas.facts());
     let leaves_in_place = in_place.is_some();
@@ -232,44 +244,37 @@ pub fn breadcrumb(ctx: &Context, canvas: &mut CanvasFrame<'_>, content_rect: Rec
     let mut focused_level = None;
     let mut sheet_request = None;
 
-    egui::Area::new(Id::new("workbench.design.canvas-breadcrumb"))
+    let drawn = egui::Area::new(breadcrumb_id())
         .order(Order::Middle)
-        .fixed_pos(content_rect.min + egui::vec2(10.0, 9.0))
+        .fixed_pos(content_rect.min + CANVAS_BREADCRUMB_OFFSET)
         .constrain_to(content_rect)
         .show(ctx, |ui| {
-            egui::Frame::new()
-                .fill(with_alpha(t.color.bg_panel, 240))
-                .stroke(Stroke::new(1.0, t.color.border))
-                .corner_radius(t.radius)
-                .inner_margin(egui::Margin::symmetric(9, 0))
-                .shadow(t.shadow())
-                .show(ui, |ui| {
-                    let inner_width = (maximum_frame_width - 18.0).max(62.0);
-                    ui.set_max_width(inner_width);
-                    ui.set_min_height(27.0);
-                    ui.spacing_mut().item_spacing = Vec2::ZERO;
-                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        let sheet_width =
-                            current_sheet.map_or(0.0, |sheet| sheet_part_width(ui, &sheet.name));
-                        let shown =
-                            crumbs_within(ui, &crumbs, (inner_width - sheet_width).max(1.0));
-                        let last = shown.len().saturating_sub(1);
-                        for (index, crumb) in shown.iter().enumerate() {
-                            if index > 0 {
-                                breadcrumb_separator(ui, &t);
-                            }
-                            let held = held.as_deref().filter(|_| index != last);
-                            if breadcrumb_crumb(ui, &t, crumb, index == last, held)
-                                && let Some(level) = crumb.level
-                            {
-                                focused_level = Some(level);
-                            }
+            on_canvas(&t).show(ui, |ui| {
+                let inner_width = (maximum_frame_width - 18.0).max(62.0);
+                ui.set_max_width(inner_width);
+                ui.set_min_height(CANVAS_BREADCRUMB_HEIGHT);
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    let sheet_width =
+                        current_sheet.map_or(0.0, |sheet| sheet_part_width(ui, &sheet.name));
+                    let shown = crumbs_within(ui, &crumbs, (inner_width - sheet_width).max(1.0));
+                    let last = shown.len().saturating_sub(1);
+                    for (index, crumb) in shown.iter().enumerate() {
+                        if index > 0 {
+                            breadcrumb_separator(ui, &t);
                         }
-                        if let Some(sheet) = current_sheet {
-                            sheet_request = sheet_part(ui, &t, &sheets, sheet, editable);
+                        let held = held.as_deref().filter(|_| index != last);
+                        if breadcrumb_crumb(ui, &t, crumb, index == last, held)
+                            && let Some(level) = crumb.level
+                        {
+                            focused_level = Some(level);
                         }
-                    });
+                    }
+                    if let Some(sheet) = current_sheet {
+                        sheet_request = sheet_part(ui, &t, &sheets, sheet, editable);
+                    }
                 });
+            });
         });
 
     if let Some(request) = sheet_request {
@@ -296,6 +301,7 @@ pub fn breadcrumb(ctx: &Context, canvas: &mut CanvasFrame<'_>, content_rect: Rec
             .focus_workspace_breadcrumb(level),
         None => {}
     }
+    drawn.response.rect
 }
 
 /// What stands between the view and the sheet in front.
@@ -674,51 +680,6 @@ pub fn master_occurrence_paths(model: &Model) -> Arc<[String]> {
     projection.occurrences_of(&model.workspace.content.active_view)
 }
 
-/// Who edits the sheet in front in a live session, with the one thing to do
-/// about it. Returns whether there was anything to say.
-fn live_session_line(
-    ui: &mut Ui,
-    model: &Model,
-    wb: &mut crate::workbench::state::WorkbenchSession,
-) -> bool {
-    let live = &model.live;
-    let key = model.workspace.content.active_key();
-    let host = match &model.safe_mode.opened_read_only {
-        Some(OpenedReadOnly::LiveSession { host, .. }) => Some(host),
-        _ => None,
-    };
-    let drawing = matches!(
-        model.workspace.content.active_view_type(),
-        Some(ViewType::Schematic | ViewType::Testbench)
-    );
-    let (says, action) = if let Some(name) = live.elsewhere.get(&key) {
-        let take_over = (live.hosting).then(|| ("Take over", LiveSheetAction::TakeOver(key)));
-        (Some(format!("{name} is editing this sheet.")), take_over)
-    } else if live.here.contains(&key) {
-        let done = ("Done editing", LiveSheetAction::Done(key));
-        (Some("You are editing this sheet.".to_owned()), Some(done))
-    } else if live.asked.contains(&key) {
-        let asks = host.map(|host| format!("Asking {host} to let you edit this sheet."));
-        (asks, None)
-    } else if let Some(host) = host {
-        let edit = (live.may_edit && drawing && live.waits.is_none())
-            .then(|| ("Edit this sheet", LiveSheetAction::Edit(key)));
-        (Some(format!("This is {host}\u{2019}s project.")), edit)
-    } else {
-        (None, None)
-    };
-    let Some(says) = live.waits.clone().or(says) else {
-        return false;
-    };
-    let label = action.as_ref().map(|(label, _)| (*label, None));
-    let (_, pressed) = canvas_banner_with_action(ui, None, &says, label);
-    if pressed && let Some((_, action)) = action {
-        crate::workbench::app_state::return_engineering_canvas_focus(ui.ctx());
-        wb.outbox.push(action);
-    }
-    true
-}
-
 /// Say why the open document cannot be edited, and how to lift it.
 ///
 /// The tab already names the document, so the banner states the cause and
@@ -756,7 +717,7 @@ fn read_only_banner(
             "Read only: {} is a read-only library.",
             model.workspace.content.active_view.library
         ),
-        // The line above the sheet says it.
+        // The chip beside the path says it.
         ReadOnlyCause::LiveSession => return,
     };
     let action = match cause {

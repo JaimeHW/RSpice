@@ -5,7 +5,7 @@ use rspice_cloud_live::{Activity, Point, View};
 use rspice_design::schematic::document::SchematicDocument;
 
 use super::{OpenProject, documents, sheets};
-use crate::state::CellViewRef;
+use crate::state::{CellViewRef, SheetId};
 use crate::workbench::app_state::Model;
 
 impl OpenProject<'_> {
@@ -45,15 +45,27 @@ impl OpenProject<'_> {
 
     /// Where the pointer is on `document`, and which part of it is on screen.
     pub(super) fn place(&self, document: Option<&str>) -> (Option<Point>, Option<View>) {
+        let page = document
+            .and_then(documents::sheet_of)
+            .map(|view| page_name(view, self.model.active_sheet_id()));
         #[allow(clippy::cast_possible_truncation, reason = "a pixel more or less")]
-        let pointer = document.and_then(|document| {
-            self.design.canvas_hover().map(|(x, y)| Point {
-                document: document.to_owned(),
+        let pointer = page
+            .zip(self.design.canvas_hover())
+            .map(|(document, (x, y))| Point {
+                document,
                 x: x as f32,
                 y: y as f32,
-            })
-        });
+            });
         (pointer, None)
+    }
+}
+
+/// The name of one page of the drawing under the key `view`.
+pub(super) fn page_name(view: &str, page: Option<SheetId>) -> String {
+    let sheet = documents::sheet_name(view);
+    match page {
+        Some(page) => format!("{sheet}#{page}"),
+        None => sheet,
     }
 }
 

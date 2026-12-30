@@ -20,16 +20,16 @@ use std::collections::{HashSet, VecDeque};
 use std::sync::mpsc;
 
 use rspice_app_services::workbench::platform::spawn_or_inline;
-use rspice_cloud_live::{RunState, Seat, Uuid};
+use rspice_cloud_live::{Person, RunState, Seat, Uuid};
 use rspice_design::schematic::clipboard::ClipboardData;
 
 pub use changed::put_changed;
 use guest::GuestsProject;
 pub(crate) use guest::hosts_results;
 use host::HostsProject;
-use people::People;
 pub(crate) use people::Member;
-use whereabouts::says;
+use people::People;
+use whereabouts::{page_name, says};
 
 use crate::io::ProjectSnapshot;
 use crate::product::ProjectId;
@@ -37,11 +37,12 @@ use crate::services::cloud_account::CloudAccountService;
 #[cfg(any(test, feature = "test-support"))]
 use crate::services::live_sessions::State;
 use crate::services::live_sessions::{Ask, Choices, LiveSession, Side};
+use crate::state::SheetId;
 use crate::state::write_policy::{LiveEditing, OpenedReadOnly};
 use crate::workbench::app_state::Model;
 use crate::workbench::app_state::PlatformState;
 use crate::workbench::app_state::run_preflight::PreflightDialogState;
-use crate::workbench::framework::feature::{DesignPort, HostsResult};
+use crate::workbench::framework::feature::{DesignPort, HostsResult, LivePerson};
 use crate::workbench::framework::requests::{GetHostsResult, LiveSheetAction, OpenHostsProject};
 use crate::workbench::lifecycle::project_lifecycle::{
     LifecycleSource, LifecycleView, SignalSetSource,
@@ -280,10 +281,7 @@ impl Live {
             self.end(open, &why);
             return;
         }
-        let is_open = match project {
-            Project::Hosts(_) => true,
-            Project::Guests(project) => project.is_open(),
-        };
+        let is_open = project.is_open();
         let mine = open.sheet_on_screen().filter(|_| is_open);
         let mine = mine.and_then(|sheet| says(&open.activity(Some(&sheet)), open.model, is_open));
         (self.people).follow(&session.state(), open.model, is_open, mine);
@@ -379,28 +377,63 @@ impl Live {
         &self.people.members
     }
 
-    /// The pointers of the others on the sheet under the key `view`.
-    pub(crate) fn pointers(&self, view: &str) -> Vec<(Uuid, String, f32, f32)> {
-        let Some((session, _)) = &self.session else {
+    /// The others who look at the drawing under the key `view`, whose page
+    /// `page` is in front here.
+    pub(crate) fn others_on(&self, view: &str, page: Option<SheetId>) -> Vec<LivePerson> {
+        let Some((session, project)) = &self.session else {
             return Vec::new();
         };
-        let document = documents::sheet_name(view);
         let state = session.state();
-        let name = |account| {
-            let facts = state.facts.as_ref()?;
-            facts.name(account).map(str::to_owned)
+        let Some(side) = state.side.as_ref().filter(|_| project.is_open()) else {
+            return Vec::new();
         };
-        let people = state.side.as_ref().map(people::windows).unwrap_or_default();
-        people
-            .into_iter()
-            .filter_map(|person| {
-                let at = person.pointer.as_ref()?;
-                (at.document == document && at.x.is_finite() && at.y.is_finite()).then(|| {
-                    let name = name(person.seat.account).unwrap_or_default();
-                    (person.seat.app, name, at.x, at.y)
-                })
+        let sheet = documents::sheet_name(view);
+        let page = page_name(view, page);
+        let windows = people::windows(side);
+        (self.people.members.iter())
+            .flat_map(|member| {
+                let theirs = |window: &&&Person| window.seat.account == member.account;
+                (windows.iter().filter(theirs)).map(move |window| (member, *window))
+            })
+            .filter(|(_, window)| window.activity.looks_at.as_ref() == Some(&sheet))
+            .map(|(member, window)| LivePerson {
+                window: window.seat.app.as_u128(),
+                name: member.name.clone(),
+                color: member.color,
+                selected: window.activity.selected.clone(),
+                holds: window.activity.holds.clone(),
+                pointer: (window.pointer.as_ref())
+                    .filter(|at| at.document == page && at.x.is_finite() && at.y.is_finite())
+                    .map(|at| (at.x, at.y)),
             })
             .collect()
+    }
+
+    /// What the session means for drawing at the moment, if that is not as
+    /// usual.
+    pub(crate) fn drawing_notice(&self) -> Option<&'static str> {
+        let (session, project) = self.session.as_ref()?;
+        let connected = session.state().side.as_ref()?.connected();
+        let me = self.people().iter().find(|member| member.me)?;
+        if !project.is_open() {
+            None
+        } else if !me.host && !me.may_edit {
+            Some("View only")
+        } else if !connected {
+            Some("Not connected. What you draw is sent when you are back.")
+        } else {
+            None
+        }
+    }
+}
+
+impl Project {
+    /// Whether what is open here is the project of the session.
+    const fn is_open(&self) -> bool {
+        match self {
+            Self::Hosts(_) => true,
+            Self::Guests(project) => project.is_open(),
+        }
     }
 }
 

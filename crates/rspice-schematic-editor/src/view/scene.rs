@@ -46,7 +46,9 @@ pub use annotations::{
     StandingBadge, badge_quantity, place_badges, standing_badges,
 };
 pub use empty::{HintCommand, draw_empty_hint};
-pub use focus::{draw_keyboard_focus, keyboard_focus_matches_selection};
+pub use focus::{
+    ObjectShape, draw_keyboard_focus, keyboard_focus_matches_selection, object_shape,
+};
 pub use probe_flags::place_probe_flag;
 
 const CULL_MARGIN: f32 = 160.0;
