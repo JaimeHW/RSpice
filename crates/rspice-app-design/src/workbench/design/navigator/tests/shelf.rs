@@ -23,6 +23,8 @@ use crate::state::model_library::{ModelLibrary, ModelSourceAuthority};
 use rspice_app_state::veriloga_library::BUILTIN_VERILOGA_MODELS;
 #[cfg(all(test, target_arch = "wasm32"))]
 use rspice_ui_kit::raster::HeadlessContext as _;
+#[cfg(test)]
+use std::collections::HashSet;
 
 /// The shelf's built-in Verilog-A rows read and stand as the Library page
 /// lists them: its name, its device class and its order.
@@ -118,12 +120,6 @@ fn a_long_list_draws_only_the_rows_in_view() {
     assert!(drawn.len() < 20, "drawn: {drawn:?}");
     assert_eq!((drawn.first(), drawn.last()), (Some(&0), Some(&9_999)));
     assert_eq!(height, 240_000.0);
-}
-
-#[test]
-fn shelf_search_matches_labels_case_insensitively() {
-    assert!(matches_query("nmos", &["NMOS", "Semiconductors & tubes"]));
-    assert!(!matches_query("nmos", &["Resistor", "Passives"]));
 }
 
 /// A library of pinned bytes the project retained: one macromodel, one card a

@@ -3,6 +3,7 @@
 use crate::workbench::app::RSpiceApp;
 use crate::workbench::app_state::AppState;
 use rspice_app_design::workbench::app::actions::property_edit::FieldReader;
+use rspice_app_design::workbench::app::dialogs::find_replace::found_objects::FoundObjects;
 use rspice_app_design::workbench::app::dialogs::find_replace::tests::part;
 use rspice_app_design::workbench::app::dialogs::find_replace::*;
 use rspice_app_state::state::CellViewRef;
@@ -231,22 +232,14 @@ fn replace_acts_on_the_ticked_hits() {
     assert_eq!(values(&state), ["12k", "10k"]);
 }
 
-/// The Navigator keeps the hits it found while nothing they are read from
-/// changes, and finds again once a drawing does: after Replace, the hits it
+/// The Navigator keeps the rows it found while nothing they are read from
+/// changes, and finds again once a drawing does: after Replace, the rows it
 /// lists are the new values'.
 #[test]
 fn the_hits_listed_follow_an_edit() {
-    fn listed(state: &mut AppState) -> ShownHits {
+    fn listed(state: &mut AppState) -> std::sync::Arc<FoundObjects> {
         let find = find_text(state);
-        shown_hits(&find, &mut state.design.find_replace, &state.model)
-    }
-    fn count(found: &Result<Vec<DocumentMatches>, String>) -> usize {
-        found
-            .as_ref()
-            .expect("query")
-            .iter()
-            .map(|document| document.matches.len())
-            .sum()
+        shown_objects(&find, &mut state.design.find_replace, &state.model)
     }
     let mut state = AppState::default();
     let document = state.model.schematic.document_mut_for_test();
@@ -255,16 +248,16 @@ fn the_hits_listed_follow_an_edit() {
     state.model.schematic.init_undo_history();
     ask(&mut state, "10k", "12k");
     let first = listed(&mut state);
-    assert_eq!(count(&first), 2);
+    assert_eq!(first.rows.len(), 2);
     assert!(
         std::sync::Arc::ptr_eq(&first, &listed(&mut state)),
         "nothing changed, so nothing is searched again"
     );
 
     assert_eq!(replace_all(&mut state), Ok((2, 1)));
-    assert_eq!(count(&listed(&mut state)), 0);
+    assert_eq!(listed(&mut state).rows.len(), 0);
     ask(&mut state, "12k", "");
-    assert_eq!(count(&listed(&mut state)), 2);
+    assert_eq!(listed(&mut state).rows.len(), 2);
 }
 
 /// An untick belongs to the search it was made in: another text or another
@@ -472,6 +465,96 @@ fn ctrl_f_then_a_name_then_enter_centres_the_part_on_another_sheet() {
     assert_eq!(
         model.schematic.session.editor.center_request,
         Some(Point::new(1700, 0))
+    );
+}
+
+/// A search has one row for each object it finds in the whole design, under
+/// the band of what the object is, with where it is when that is not the
+/// sheet in view; a band with nothing under it is not drawn. The field counts
+/// them, and says which one Enter shows. With the Replace row open each text
+/// it could change is a row of its own.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_search_lists_each_object_once_under_the_band_of_its_kind() {
+    use rspice_app_design::workbench::design::navigator::tests::{add_master, placed, port};
+    use rspice_app_state::state::PortDirection;
+
+    let mut app = RSpiceApp::test_instance();
+    let mut out = part(1, "Rout", "out");
+    out.pos = Point::new(100, 0);
+    let mut inside = SchematicState::default();
+    inside.document_mut_for_test().components = vec![
+        part(31, "ROUT2", "50"),
+        port(32, "vout", None, PortDirection::In, ""),
+    ];
+    let document = app.state.model.schematic.document_mut_for_test();
+    document.components = vec![out, part(2, "Cout", "1p"), placed(3, "X1", "work", "amp")];
+    let far = Point::new(600, 900);
+    document.wires.push(rspice_app_state::state::Wire::segment(
+        21,
+        Point::new(500, 900),
+        far,
+    ));
+    document.net_labels.push(NetLabel::new(22, far, "OUT"));
+    add_master(&mut app.state.model, "work", "amp", inside);
+    rspice_app_design::schematic::view::sheet_visibility::seed_two_sheets(
+        &mut app.state.model,
+        &[1, 3, 21, 22],
+        &[2],
+    );
+    app.state.sync_active_schematic_to_workspace();
+    app.state.workbench.activate(Workspace::Design);
+    let mut panel = super::navigator::NavigatorPanel::open(app);
+
+    panel.search("out");
+    let rows = |panel: &super::navigator::NavigatorPanel| {
+        panel.announced_rows(|label| label.to_lowercase().contains("out") || label.contains(", 1"))
+    };
+    let found = panel.announced_rows(|label| {
+        ["Parts", "Nets", "Ports", "Sheets", "Text"]
+            .iter()
+            .any(|band| label.starts_with(&format!("{band}, ")))
+            || label.to_lowercase().contains("out")
+    });
+    assert_eq!(
+        found,
+        [
+            "Parts, 3",
+            "Cout, 1p \u{00b7} sheet 2",
+            "Rout, out",
+            "X1 / ROUT2, 50",
+            "Nets, 2",
+            "OUT",
+            "X1 / vout",
+            "Ports, 1",
+            "X1 / vout, in",
+        ]
+    );
+    assert!(panel.painted().lines().any(|line| line == "6"));
+
+    panel.focus_filter();
+    panel.press(egui::Key::Enter);
+    assert!(panel.painted().lines().any(|line| line == "1 of 6"));
+
+    panel.app.state.design.find_replace.replacing = true;
+    panel.app.state.design.find_replace.replace = "in".to_owned();
+    panel.pass(Vec::new());
+    panel.pass(Vec::new());
+    let replaced = rows(&panel);
+    assert!(
+        replaced
+            .iter()
+            .filter(|row| row.contains("\u{2192}"))
+            .count()
+            >= 4,
+        "a name and a value of one part are two rows: {replaced:?}"
+    );
+
+    panel.search("no such thing");
+    assert!(
+        panel.painted().contains("Nothing matches no such thing."),
+        "{}",
+        panel.painted()
     );
 }
 

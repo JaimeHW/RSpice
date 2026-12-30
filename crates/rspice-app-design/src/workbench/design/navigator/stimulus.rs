@@ -1136,7 +1136,7 @@ fn apply(cx: &mut Cx<'_, DesignFeature>, open: Option<StimulusId>, action: Asked
 /// the reader nothing, and the tree state stores exactly the nodes a reader has
 /// acted on.
 pub fn folded_node(family: StimulusFamily) -> NavigatorTreeNode {
-    NavigatorTreeNode::Master(format!("stimulus/folded/{}", family.plain_name()))
+    NavigatorTreeNode::StimulusFamily(family.plain_name().to_owned())
 }
 
 /// Paint one band into exactly its rectangle, clipped to it.

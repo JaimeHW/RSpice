@@ -1,32 +1,31 @@
-//! The design navigator's hierarchy: the masters a design declares, and the
-//! occurrences that instantiate them.
+//! The design tree: the design's top cell, the sheets of each drawing that
+//! has several, and the blocks each sheet places, down through the design.
 //!
-//! Both groups read the frozen [`DesignProjection`]. The execution plan it
-//! carries is the one authority on which occurrence exists and what each of
-//! them binds to, so the tree never re-resolves the design and never answers
-//! from the editor's own buffers.
+//! The design is read from its frozen projection, whose execution plan is the
+//! one authority on which occurrence exists and what each of them binds to.
+//! A cell the canvas shows outside that design (one opened on its own, or
+//! any cell while the design does not resolve) is a second top row, read from
+//! the drawings themselves, so the tree always shows where the canvas stands.
 //!
-//! Children are built only under a node that is unfolded, so a design of a
-//! million instances costs one row per *visible* row. A typed filter is the
-//! exception, because it asks about the whole design rather than about the
-//! part on screen; it walks, and [`TREE_ROW_BUDGET`] is where it stops.
+//! Rows are built only under a row that is unfolded, once for each change of
+//! the design or of what is unfolded, and only the rows in view are drawn.
 //!
 //! An occurrence whose master already stands on its own ancestry is a leaf
 //! that says so. That is the resolver's own cycle rule, and it is why such an
 //! occurrence carries no binding: there is nothing below it to descend into.
 
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Weak};
 
-use egui::{Align, Response, Ui};
+use egui::Ui;
+use rspice_design::schematic::document::SchematicDocument;
+use rspice_vocabulary::natural_order::natural_cmp;
 
-use crate::state::workspace::{
-    ConfigurationExecutionBinding, ConfigurationExecutionPlan, DEFAULT_SCHEMATIC_VIEW,
-    DesignProjection,
+use crate::schematic::view::sheet_visibility::SheetScope;
+use crate::state::workspace::{DEFAULT_SCHEMATIC_VIEW, DesignProjection};
+use crate::state::{
+    CellViewRef, ComponentType, InstancePath, LibraryCellInstance, LibraryManager, SheetId,
 };
-use crate::state::{CellViewRef, ComponentType, InstancePath, LibraryCellInstance, LibraryManager};
-use crate::ui::theme::{self, FontWeight};
-use crate::ui::tokens::Tokens;
 use crate::workbench::app_state::Model;
 use crate::workbench::design::DesignFeature;
 use crate::workbench::framework::feature::Cx;
@@ -35,32 +34,14 @@ use crate::workbench::slots::RunsState;
 use crate::workbench::state::WorkbenchSession;
 use crate::workbench::state::{NavigatorTreeNode, NavigatorTreeState};
 
-use super::cell_menu::CellMenu;
-use super::{
-    DesignNavigatorSection, NavigatorObject, WorkbenchIcon, empty_navigator_row, matches_query,
-    navigator_section_header, normalized, object_menu,
-};
-use crate::workbench::docks::navigator::rail::{self, RailDisclosure, RailFold};
-use crate::workbench::docks::navigator::{
-    SCHEMATIC_NAV_LABEL_SIZE, SCHEMATIC_NAV_META_SIZE, SCHEMATIC_NAV_ROW_HEIGHT,
-};
-
-/// Rows the tree paints before it stops and says that it stopped.
-///
-/// The expanded hierarchy is bounded by the resolver at a million instances; a
-/// navigator column is not a place to put a million rows. The cap is a
-/// rendering decision, and the row that states it is part of the contract.
-const TREE_ROW_BUDGET: usize = 500;
-
-/// Horizontal offset one nesting level adds, matching the navigator's own
-/// indented rows.
-const TREE_LEVEL_INDENT: f32 = 14.0;
+use super::rows::{self, Column, LEVEL_INDENT, Lead, Row, VirtualRows};
+use super::sheets::{SheetAsk, SheetGestures, SheetRow};
+use super::{NavigatorObject, object_menu};
+use crate::workbench::design_system::WorkbenchIcon;
+use crate::workbench::docks::navigator::rail::{RailDisclosure, RailFold};
+use crate::workbench::framework::requests::SheetRequest;
 
 /// What a row says when its master is one the engine implements itself.
-///
-/// Both rails offer to open a master, and a reader has no way to tell by
-/// looking which ones can be opened — so the ones that cannot say so where the
-/// gesture would have been made.
 const DEVICE_MASTER_HINT: &str =
     "Built-in device model: the engine implements it, so there is no view to open";
 
@@ -68,267 +49,465 @@ const DEVICE_MASTER_HINT: &str =
 // Model
 // -----------------------------------------------------------------------------
 
-/// What the tree reads: one frozen projection and the filter the navigator is
-/// holding.
-pub struct TreeSource<'a> {
-    pub projection: &'a DesignProjection,
-    /// The project's own libraries, asked only whether a master names a view
-    /// they hold — which is what decides whether descending into it lands
-    /// anywhere.
-    pub libraries: &'a LibraryManager,
-    /// Folded filter text, empty when the navigator is unfiltered.
-    pub query: &'a str,
-}
-
 /// How far one occurrence can be read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OccurrenceState {
-    /// Bound, with nothing below it.
-    Leaf,
-    /// Bound, with children this frame did not build.
-    Collapsed,
-    /// Bound, with its children in the rows that follow it.
-    Expanded,
+    /// Bound to a cell view the project holds.
+    Bound,
     /// Its master already stands on its own ancestry, so the design stops
     /// here and so does the tree.
     Recursive,
-    /// The design places the instance and the plan bound nothing there.
-    Unbound,
-    /// Bound to a master the engine implements itself — a built-in converter
-    /// or functional part, or a generated Verilog-A device. These are staged under the
-    /// engine's own `rspice` namespace, which is a binding label and not a
-    /// library, so there is no cell view behind the row to descend into.
+    /// The design places the instance and nothing is bound there, with why
+    /// where the resolver said it.
+    Unbound(Option<String>),
+    /// Bound to a master the engine implements itself: a built-in converter
+    /// or functional part, or a generated Verilog-A device. These are staged
+    /// under the engine's own `rspice` namespace, which is a binding label and
+    /// not a library, so there is no cell view behind the row to go into.
     Device,
 }
 
-impl OccurrenceState {
-    /// Whether descending into this occurrence would land anywhere.
-    pub const fn is_bound(self) -> bool {
-        matches!(self, Self::Leaf | Self::Collapsed | Self::Expanded)
-    }
-
-    /// What the row says about itself when that is a condition rather than
-    /// the master it stands on.
-    ///
-    /// A device row is not one of them: the model it stands on is the useful
-    /// thing to read there, and it is not a condition to warn about.
-    const fn note(self) -> Option<&'static str> {
-        match self {
-            Self::Recursive => Some("recursive"),
-            Self::Unbound => Some("unbound"),
-            Self::Leaf | Self::Collapsed | Self::Expanded | Self::Device => None,
-        }
-    }
-}
-
-/// One occurrence, as the tree paints it.
-pub struct OccurrenceRow {
+/// One cell of the design where it stands: the top cell, or a block.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlockRow {
     pub path: InstancePath,
-    /// The instance stepped through to reach it; the root cell at the top.
+    /// The instance stepped through to reach it; the cell at the top.
     pub label: String,
     pub master: CellViewRef,
     pub state: OccurrenceState,
 }
 
-/// One row of the occurrence tree, in paint order.
-///
-/// The tree lists occurrences only. A drawing's sheets have their own home in
-/// the navigator's Sheets section and the canvas path chip; listing them here
-/// too would name each sheet twice in one column.
-pub enum DesignTreeRow {
-    Occurrence(OccurrenceRow),
-    /// The walk reached [`TREE_ROW_BUDGET`] and stopped.
-    Truncated,
+/// One sheet of a drawing of several, under the cell it is drawn for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SheetLine {
+    pub path: InstancePath,
+    pub sheet: SheetRow,
 }
 
-/// The occurrence tree, from the design root down to whatever is unfolded.
-pub fn occurrence_rows(source: &TreeSource<'_>, tree: &NavigatorTreeState) -> Vec<DesignTreeRow> {
-    let plan = source.projection.plan();
-    let root = InstancePath::root();
-    let Some(binding) = plan.binding(&root) else {
-        return Vec::new();
-    };
-    let walk = Walk { source, plan, tree };
-    let mut ancestry = Vec::new();
-    let mut budget = TREE_ROW_BUDGET;
-    let mut rows = walk
-        .visit(&root, binding, &mut ancestry, &mut budget)
-        .unwrap_or_default();
-    if budget == 0 {
-        rows.push(DesignTreeRow::Truncated);
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TreeItem {
+    Block(BlockRow),
+    Sheet(SheetLine),
+}
+
+/// One row of the tree, in the order it is drawn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TreeLine {
+    /// The top cell the row stands under.
+    pub root: Arc<CellViewRef>,
+    pub level: usize,
+    /// The row that holds this one.
+    pub parent: Option<usize>,
+    /// Whether the row is unfolded; `None` where nothing stands under it.
+    pub unfolded: Option<bool>,
+    pub node: NavigatorTreeNode,
+    pub item: TreeItem,
+}
+
+impl TreeLine {
+    fn path(&self) -> &InstancePath {
+        match &self.item {
+            TreeItem::Block(block) => &block.path,
+            TreeItem::Sheet(sheet) => &sheet.path,
+        }
     }
-    rows
 }
 
-/// One walk of the occurrence tree, against one reading position.
-struct Walk<'a> {
-    source: &'a TreeSource<'a>,
-    plan: &'a ConfigurationExecutionPlan,
-    tree: &'a NavigatorTreeState,
+/// The rows of the tree, and where each stands among them.
+#[derive(Debug, Default)]
+pub struct TreeLines {
+    pub lines: Vec<TreeLine>,
+    index: HashMap<NavigatorTreeNode, usize>,
 }
 
-impl Walk<'_> {
-    /// One occurrence and everything unfolded beneath it, or `None` when a
-    /// filter is active and neither it nor anything below it answers to it.
-    fn visit(
-        &self,
-        path: &InstancePath,
-        binding: &ConfigurationExecutionBinding,
-        ancestry: &mut Vec<String>,
-        budget: &mut usize,
-    ) -> Option<Vec<DesignTreeRow>> {
-        if *budget == 0 {
-            return None;
-        }
-        let filtering = !self.source.query.is_empty();
-        let master = binding.resolved_reference().clone();
-        let label = path
-            .segments()
-            .last()
-            .cloned()
-            .unwrap_or_else(|| master.cell.clone());
-        let authored = authored_view(self.source.libraries, &master);
-        let expandable = authored
-            && !binding.stop_boundary()
-            && places_instances(self.source.projection, &master);
-        // A filter asks about the whole design, so it unfolds what it finds
-        // instead of waiting to be unfolded.
-        let unfold = expandable
-            && (filtering
-                || self
-                    .tree
-                    .is_expanded(&NavigatorTreeNode::Occurrence(path.fold_key())));
-        let mut matched = !filtering
-            || matches_query(
-                self.source.query,
-                &[
-                    label.as_str(),
-                    &master.display_path(),
-                    master_name(&master.library, &master.cell),
-                ],
-            );
-        let mut children = Vec::new();
-        if unfold {
-            matched |= self.visit_children(path, &master, ancestry, budget, &mut children);
-        }
-
-        if !matched {
-            return None;
-        }
-        *budget = budget.saturating_sub(1);
-        let state = if !authored {
-            OccurrenceState::Device
-        } else if !expandable {
-            OccurrenceState::Leaf
-        } else if unfold {
-            OccurrenceState::Expanded
-        } else {
-            OccurrenceState::Collapsed
-        };
-        let mut rows = Vec::with_capacity(children.len() + 1);
-        rows.push(DesignTreeRow::Occurrence(OccurrenceRow {
-            path: path.clone(),
-            label,
-            master,
-            state,
-        }));
-        rows.append(&mut children);
-        Some(rows)
+impl TreeLines {
+    /// Whether there is a structure to show: a block placed, or a drawing of
+    /// several sheets. One drawing of one sheet is the canvas itself.
+    pub fn worth_drawing(&self) -> bool {
+        self.lines.iter().any(|line| line.unfolded.is_some())
     }
 
-    /// The instances one unfolded occurrence places. Returns whether anything
-    /// below answered to the filter.
-    fn visit_children(
-        &self,
-        path: &InstancePath,
-        master: &CellViewRef,
-        ancestry: &mut Vec<String>,
-        budget: &mut usize,
-        rows: &mut Vec<DesignTreeRow>,
-    ) -> bool {
-        let filtering = !self.source.query.is_empty();
-        let mut matched = false;
-        ancestry.push(identity(master));
-        for placed in placed_instances(self.source.projection, master) {
-            let Ok(child) = path.child(&placed.name) else {
-                continue;
-            };
-            if let Some(binding) = self.plan.binding(&child) {
-                if let Some(mut subtree) = self.visit(&child, binding, ancestry, budget) {
-                    matched = true;
-                    rows.append(&mut subtree);
-                }
-                continue;
-            }
-            if filtering
-                && !matches_query(
-                    self.source.query,
-                    &[
-                        placed.name.as_str(),
-                        &placed.requested.display_path(),
-                        master_name(&placed.requested.library, &placed.requested.cell),
-                    ],
-                )
+    /// Whether a row stands for the drawing in front, where it stands.
+    pub fn show_place(&self, model: &Model) -> bool {
+        let content = &model.workspace.content;
+        let node = cell_node(content.occurrence_root(), &content.occurrence_path());
+        self.worth_drawing() && self.index.contains_key(&node)
+    }
+
+    /// The master of the line's top cell, and each instance stepped through
+    /// from there to it with the master it stands on.
+    fn chain(&self, index: usize) -> (CellViewRef, Vec<(String, CellViewRef)>) {
+        let mut steps = Vec::new();
+        let mut at = Some(index);
+        while let Some(line) = at.and_then(|index| self.lines.get(index)) {
+            if let TreeItem::Block(block) = &line.item
+                && !block.path.is_root()
             {
-                continue;
+                steps.push((block.label.clone(), block.master.clone()));
             }
-            matched = true;
-            *budget = budget.saturating_sub(1);
-            rows.push(DesignTreeRow::Occurrence(OccurrenceRow {
-                state: if ancestry.contains(&identity(&placed.requested)) {
-                    OccurrenceState::Recursive
-                } else {
-                    OccurrenceState::Unbound
-                },
-                path: child,
-                label: placed.name,
-                master: placed.requested,
-            }));
+            at = line.parent;
         }
-        ancestry.pop();
-        matched
+        steps.reverse();
+        ((*self.lines[index].root).clone(), steps)
     }
 }
 
-/// One instance the design places under a master.
-struct PlacedInstance {
+/// The node of the cell at `path` of the design under `root`.
+pub fn cell_node(root: &CellViewRef, path: &InstancePath) -> NavigatorTreeNode {
+    let root = root.key().to_ascii_lowercase();
+    if path.is_root() {
+        NavigatorTreeNode::Top(root)
+    } else {
+        NavigatorTreeNode::Occurrence(format!("{root}|{}", path.fold_key()))
+    }
+}
+
+/// The node of `sheet` of the drawing at `path` of the design under `root`.
+fn sheet_node(root: &CellViewRef, path: &InstancePath, sheet: SheetId) -> NavigatorTreeNode {
+    let root = root.key().to_ascii_lowercase();
+    NavigatorTreeNode::Sheet(format!("{root}|{}|{sheet}", path.fold_key()))
+}
+
+/// Everything the rows are built from. Equal reads build equal rows.
+#[derive(Debug, Clone)]
+struct TreeRead {
+    projection: Weak<DesignProjection>,
+    /// The top cell the canvas stands under.
+    front: CellViewRef,
+    /// The drawings, where a top row is read from them.
+    drawings: Option<u64>,
+    sheets: u64,
+    libraries: u64,
+    folds: u64,
+}
+
+impl TreeRead {
+    fn same(&self, other: &Self) -> bool {
+        self.projection.ptr_eq(&other.projection)
+            && self.front == other.front
+            && self.drawings == other.drawings
+            && self.sheets == other.sheets
+            && self.libraries == other.libraries
+            && self.folds == other.folds
+    }
+}
+
+/// The tree as it was last built, and where the canvas last stood on it.
+/// Runtime only.
+#[derive(Debug, Clone, Default)]
+pub struct KeptTree {
+    built: Option<(TreeRead, Arc<TreeLines>)>,
+    /// The node the canvas stood on when the tree last followed it.
+    place: Option<NavigatorTreeNode>,
+}
+
+/// A stamp of every drawing's sheets: their names, their order, what each
+/// draws and which is in view.
+pub(in crate::workbench) fn sheets_stamp(model: &Model) -> u64 {
+    use std::hash::{BuildHasher, BuildHasherDefault};
+    let hasher = BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default();
+    let catalogs = model.workspace.content.design_management.sheet_catalogs();
+    catalogs.iter().fold(0, |fold, (key, catalog)| {
+        fold ^ hasher.hash_one((key, catalog.revision(), catalog.active_sheet_id()))
+    })
+}
+
+/// The rows of the tree as they stand now, built only where something they
+/// are read from changed.
+pub fn tree_lines(model: &Model, tree: &NavigatorTreeState, kept: &mut KeptTree) -> Arc<TreeLines> {
+    let projection = model.design_projection_through_gesture().ok();
+    let front = model.workspace.content.occurrence_root().clone();
+    let outside = projection
+        .as_ref()
+        .and_then(|projection| projection.plan().binding(&InstancePath::root()))
+        .is_none_or(|top| *top.resolved_reference() != front);
+    let read = TreeRead {
+        projection: projection.as_ref().map(Arc::downgrade).unwrap_or_default(),
+        drawings: (outside && !model.canvas_gesture_in_progress())
+            .then(|| crate::workbench::app::dialogs::find_replace::drawings_stamp(model)),
+        front,
+        sheets: sheets_stamp(model),
+        libraries: model.library_manager.catalog().stamp(),
+        folds: tree.revision(),
+    };
+    if let Some((held, lines)) = &kept.built
+        && held.same(&read)
+    {
+        return Arc::clone(lines);
+    }
+    let mut lines = TreeLines::default();
+    if let Some(projection) = &projection {
+        Walk::new(model, tree, Some(projection), &mut lines).top();
+    }
+    if outside && !model.is_netlist_first_without_schematic() {
+        Walk::new(model, tree, None, &mut lines).top();
+    }
+    let lines = Arc::new(lines);
+    kept.built = Some((read, Arc::clone(&lines)));
+    lines
+}
+
+/// What one master is made of, read once however often it is placed.
+struct Master {
+    /// Whether the project's libraries hold it, so it can be opened.
+    authored: bool,
+    sheets: Vec<SheetRow>,
+    blocks: Vec<Placed>,
+}
+
+/// One instance a master places.
+struct Placed {
     name: String,
     requested: CellViewRef,
+    sheet: Option<SheetId>,
 }
 
-/// The instances one master places, in the order the design placed them.
-///
-/// This is the set the hierarchy resolver descends — a cell instance carrying
-/// a library binding — read from the projection's materialized buffer.
-fn placed_instances(projection: &DesignProjection, master: &CellViewRef) -> Vec<PlacedInstance> {
-    materialized(projection, master).map_or_else(Vec::new, |schematic| {
-        schematic
-            .document()
-            .components
-            .iter()
+/// One build of the rows under one top cell.
+struct Walk<'a> {
+    model: &'a Model,
+    tree: &'a NavigatorTreeState,
+    /// The design's projection; `None` reads the drawings themselves.
+    projection: Option<&'a DesignProjection>,
+    root: Arc<CellViewRef>,
+    lines: &'a mut TreeLines,
+    masters: HashMap<String, Arc<Master>>,
+    /// Why each master that does not resolve does not, by its folded key.
+    unresolved: BTreeMap<String, String>,
+    ancestry: Vec<String>,
+}
+
+impl<'a> Walk<'a> {
+    fn new(
+        model: &'a Model,
+        tree: &'a NavigatorTreeState,
+        projection: Option<&'a DesignProjection>,
+        lines: &'a mut TreeLines,
+    ) -> Self {
+        let unresolved = projection
+            .into_iter()
+            .flat_map(|projection| &projection.hierarchy_resolution().bindings)
+            .filter(|binding| !binding.status.is_resolved())
+            .map(|binding| (identity(&binding.reference), binding.why_unresolved()))
+            .collect();
+        Self {
+            model,
+            tree,
+            projection,
+            root: Arc::new(model.workspace.content.occurrence_root().clone()),
+            lines,
+            masters: HashMap::new(),
+            unresolved,
+            ancestry: Vec::new(),
+        }
+    }
+
+    /// The top cell and everything unfolded beneath it.
+    fn top(&mut self) {
+        let path = InstancePath::root();
+        let (master, stops) = match self.projection {
+            None => ((*self.root).clone(), false),
+            Some(projection) => {
+                let Some(binding) = projection.plan().binding(&path) else {
+                    return;
+                };
+                (
+                    binding.resolved_reference().clone(),
+                    binding.stop_boundary(),
+                )
+            }
+        };
+        self.root = Arc::new(master.clone());
+        let label = master.cell.clone();
+        self.bound(path, label, master, stops, 0, None);
+    }
+
+    /// A cell the design binds at `path`, and what it places where unfolded.
+    fn bound(
+        &mut self,
+        path: InstancePath,
+        label: String,
+        reference: CellViewRef,
+        stops: bool,
+        level: usize,
+        parent: Option<usize>,
+    ) {
+        let master = self.master(&reference);
+        let holds =
+            !stops && master.authored && (!master.blocks.is_empty() || !master.sheets.is_empty());
+        let node = cell_node(&self.root, &path);
+        let unfolded = holds.then(|| self.tree.is_expanded(&node));
+        let state = if master.authored {
+            OccurrenceState::Bound
+        } else {
+            OccurrenceState::Device
+        };
+        let here = self.push(
+            level,
+            parent,
+            unfolded,
+            node,
+            TreeItem::Block(BlockRow {
+                path: path.clone(),
+                label,
+                master: reference.clone(),
+                state,
+            }),
+        );
+        if unfolded != Some(true) {
+            return;
+        }
+        self.ancestry.push(identity(&reference));
+        if master.sheets.is_empty() {
+            for placed in &master.blocks {
+                self.placed(&path, placed, level + 1, here);
+            }
+        }
+        for sheet in &master.sheets {
+            let node = sheet_node(&self.root, &path, sheet.id);
+            let on_it = |placed: &&Placed| placed.sheet == Some(sheet.id);
+            let unfolded = master
+                .blocks
+                .iter()
+                .any(|placed| on_it(&placed))
+                .then(|| self.tree.is_expanded(&node));
+            let line = TreeItem::Sheet(SheetLine {
+                path: path.clone(),
+                sheet: sheet.clone(),
+            });
+            let page = self.push(level + 1, Some(here), unfolded, node, line);
+            if unfolded == Some(true) {
+                for placed in master.blocks.iter().filter(on_it) {
+                    self.placed(&path, placed, level + 2, page);
+                }
+            }
+        }
+        self.ancestry.pop();
+    }
+
+    /// One instance placed in the cell at `path`.
+    fn placed(&mut self, path: &InstancePath, placed: &Placed, level: usize, parent: usize) {
+        let Ok(child) = path.child(&placed.name) else {
+            return;
+        };
+        let recursive = self.ancestry.contains(&identity(&placed.requested));
+        let bound = match self.projection {
+            Some(projection) => projection.plan().binding(&child).map(|binding| {
+                (
+                    binding.resolved_reference().clone(),
+                    binding.stop_boundary(),
+                )
+            }),
+            None => (!recursive && authored_view(&self.model.library_manager, &placed.requested))
+                .then(|| (placed.requested.clone(), false)),
+        };
+        if let Some((reference, stops)) = bound {
+            let label = placed.name.clone();
+            self.bound(child, label, reference, stops, level, Some(parent));
+            return;
+        }
+        let state = if recursive {
+            OccurrenceState::Recursive
+        } else {
+            let why = self.unresolved.get(&identity(&placed.requested));
+            OccurrenceState::Unbound(why.cloned())
+        };
+        let node = cell_node(&self.root, &child);
+        self.push(
+            level,
+            Some(parent),
+            None,
+            node,
+            TreeItem::Block(BlockRow {
+                path: child,
+                label: placed.name.clone(),
+                master: placed.requested.clone(),
+                state,
+            }),
+        );
+    }
+
+    fn push(
+        &mut self,
+        level: usize,
+        parent: Option<usize>,
+        unfolded: Option<bool>,
+        node: NavigatorTreeNode,
+        item: TreeItem,
+    ) -> usize {
+        let at = self.lines.lines.len();
+        self.lines.index.insert(node.clone(), at);
+        self.lines.lines.push(TreeLine {
+            root: Arc::clone(&self.root),
+            level,
+            parent,
+            unfolded,
+            node,
+            item,
+        });
+        at
+    }
+
+    fn master(&mut self, reference: &CellViewRef) -> Arc<Master> {
+        let key = identity(reference);
+        if let Some(master) = self.masters.get(&key) {
+            return Arc::clone(master);
+        }
+        let master = Arc::new(self.read_master(reference));
+        self.masters.insert(key, Arc::clone(&master));
+        master
+    }
+
+    fn read_master(&self, reference: &CellViewRef) -> Master {
+        let document: Option<&SchematicDocument> = match self.projection {
+            Some(projection) => {
+                materialized(projection, reference).map(|drawing| drawing.document())
+            }
+            None => self
+                .model
+                .drawing(reference)
+                .map(|drawing| drawing.document),
+        };
+        let content = &self.model.workspace.content;
+        let catalog = content
+            .design_management
+            .sheet_catalog(&reference.key())
+            .filter(|catalog| catalog.sheets().len() > 1);
+        let mut blocks = document
+            .into_iter()
+            .flat_map(|document| &document.components)
             .filter(|component| component.kind == ComponentType::CellInstance)
             .filter_map(|component| {
-                component
-                    .library_cell
-                    .as_ref()
-                    .map(|binding| PlacedInstance {
-                        name: component.name.clone(),
-                        requested: requested_reference(binding),
-                    })
+                let binding = component.library_cell.as_ref()?;
+                Some(Placed {
+                    name: component.name.clone(),
+                    requested: requested_reference(binding),
+                    sheet: catalog.and_then(|catalog| {
+                        catalog
+                            .sheet_for_object(component.id)
+                            .or(catalog.active_sheet_id())
+                    }),
+                })
             })
-            .collect()
-    })
+            .collect::<Vec<_>>();
+        blocks.sort_by(|a, b| natural_cmp(&a.name, &b.name));
+        Master {
+            // The drawing in front may be one no library holds yet.
+            authored: authored_view(&self.model.library_manager, reference)
+                || content.active_view == *reference,
+            sheets: catalog.map(super::sheets::rows_of).unwrap_or_default(),
+            blocks,
+        }
+    }
 }
 
 /// Whether a master names a view the project's libraries actually hold.
 ///
 /// The plan binds two kinds of master. One is a cell view somebody authored,
-/// which both rails can open. The other is a device the engine implements —
-/// a built-in converter or functional part, a generated Verilog-A device — staged under
-/// the `rspice` namespace, which no library carries and no document can be
-/// opened from. Offering to open the second kind hands the reader a blank
-/// schematic belonging to no cell, and re-roots every other rail onto it, so
-/// the rails ask this before they offer the gesture.
+/// which can be opened. The other is a device the engine implements (a
+/// built-in converter or functional part, a generated Verilog-A device),
+/// staged under the `rspice` namespace, which no library carries and no
+/// document can be opened from. Offering to open the second kind hands the
+/// reader a blank schematic belonging to no cell.
 pub fn authored_view(libraries: &LibraryManager, reference: &CellViewRef) -> bool {
     libraries
         .get_library(&reference.library)
@@ -339,19 +518,8 @@ pub fn authored_view(libraries: &LibraryManager, reference: &CellViewRef) -> boo
 
 /// The name a reader knows the master `library`/`cell` by: a built-in part's
 /// own, else the cell's.
-fn master_name<'a>(library: &str, cell: &'a str) -> &'a str {
+pub(super) fn master_name<'a>(library: &str, cell: &'a str) -> &'a str {
     LibraryCellInstance::part_name_of(library, cell).unwrap_or(cell)
-}
-
-/// Whether a master places anything at all. This is what decides a disclosure
-/// control, so it is asked without building the list a folded node will never
-/// show.
-fn places_instances(projection: &DesignProjection, master: &CellViewRef) -> bool {
-    materialized(projection, master).is_some_and(|schematic| {
-        schematic.document().components.iter().any(|component| {
-            component.kind == ComponentType::CellInstance && component.library_cell.is_some()
-        })
-    })
 }
 
 /// The cell view one placed binding asks for, with the resolver's own symbol
@@ -386,711 +554,52 @@ pub(in crate::workbench::design) fn materialized<'a>(
         .map(|(_, schematic)| schematic)
 }
 
-/// What the resolver recorded against a master that did not resolve: the
-/// condition in its own spelling, and why, where it said why.
-pub struct MasterCondition {
-    pub label: &'static str,
-    pub diagnostic: Option<String>,
-}
-
-/// One master row: a cell view the design names, how many occurrences reach
-/// it, and what became of it.
-pub struct MasterRow {
-    pub view: String,
-    pub occurrences: usize,
-    /// `None` while every occurrence of this master resolved.
-    pub condition: Option<MasterCondition>,
-}
-
-/// Every master the design names, grouped library, then cell, then view.
-///
-/// Read from the resolution and not from the execution plan. The plan carries
-/// only what resolved, so a master the design cannot find — a deleted cell, a
-/// view the active configuration rejected — was absent from a rail called
-/// Masters and absent from its count, while the Occurrences rail showed its
-/// instances as `unbound`. The broken master is the one a reader most needs
-/// to find here, so this rail is the one place that must not hide it.
-///
-/// Still the design's masters and not the library's: the resolution names a
-/// cell view because the design reaches for it, and a library entry nothing
-/// instantiates is still not a master of this design.
-///
-/// An unresolved master is counted the way a resolved one is. The number is
-/// how many places in the design reach for it, which is what says how much
-/// the breakage costs; a master that resolves nowhere would otherwise read as
-/// a master used nowhere. The resolution already groups by master and keeps
-/// the exact expanded multiplicity, so the count is its `instance_count` and
-/// not a second tally of the same thing. Rows that name one cell view and
-/// differ only in configured view order are one master here, and the first
-/// condition any of them recorded is the one the row states — a master that
-/// resolved somewhere and broke somewhere else is a broken master.
-pub fn declared_masters(
-    projection: &DesignProjection,
-    query: &str,
-) -> BTreeMap<String, BTreeMap<String, Vec<MasterRow>>> {
-    let mut counted: BTreeMap<String, BTreeMap<String, BTreeMap<String, MasterRow>>> =
-        BTreeMap::new();
-    for binding in &projection.hierarchy_resolution().bindings {
-        let reference = &binding.reference;
-        if !matches_query(
-            query,
-            &[
-                reference.library.as_str(),
-                reference.cell.as_str(),
-                reference.view.as_str(),
-                master_name(&reference.library, &reference.cell),
-            ],
-        ) {
-            continue;
-        }
-        let row = counted
-            .entry(reference.library.clone())
-            .or_default()
-            .entry(reference.cell.clone())
-            .or_default()
-            .entry(reference.view.clone())
-            .or_insert_with(|| MasterRow {
-                view: reference.view.clone(),
-                occurrences: 0,
-                condition: None,
-            });
-        row.occurrences = row.occurrences.saturating_add(binding.instance_count);
-        if !binding.status.is_resolved() && row.condition.is_none() {
-            row.condition = Some(MasterCondition {
-                label: binding.status.label(),
-                diagnostic: binding.diagnostic.clone(),
-            });
-        }
-    }
-    counted
-        .into_iter()
-        .map(|(library, cells)| {
-            let cells = cells
-                .into_iter()
-                .map(|(cell, views)| (cell, views.into_values().collect()))
-                .collect();
-            (library, cells)
-        })
-        .collect()
-}
-
 // -----------------------------------------------------------------------------
-// Rendering
+// Following the canvas
 // -----------------------------------------------------------------------------
 
-/// One tree row's paint request.
-pub(super) struct TreeRow<'a> {
-    pub id: egui::Id,
-    pub level: usize,
-    /// Present when the node has children to disclose: which way it stands,
-    /// and where that position is kept so the keyboard can move it too.
-    pub disclosure: Option<RailDisclosure>,
-    pub icon: WorkbenchIcon,
-    pub label: &'a str,
-    /// The label names a net or a deck identifier rather than a design object,
-    /// so it is set in the mono face the deck is read in.
-    pub mono: bool,
-    pub meta: Option<&'a str>,
-    /// The meta states a condition rather than a name or a count, so it is
-    /// painted as one.
-    pub alert: bool,
-    /// The meta is half of what the row says (a net's pin count), so a reader
-    /// working by ear is told it with the name, as the object rails' own rows
-    /// announce theirs.
-    pub announce_meta: bool,
-    pub selected: bool,
-    /// The row is where the canvas stands (the occurrence in front), which is
-    /// told apart from what is selected.
-    pub current: bool,
+/// Where the canvas stands and what is picked, as nodes from the nearest row
+/// outward: the first of each that is a row of the tree is the one marked.
+struct Marks {
+    place: Vec<NavigatorTreeNode>,
+    picked: Vec<NavigatorTreeNode>,
 }
 
-/// What the reader did to one row.
-pub(super) struct TreeRowResponse {
-    pub row: Response,
-    /// Present exactly when the row disclosed children.
-    pub disclosure: Option<Response>,
-}
-
-/// Paint one tree row, with its disclosure control as its own hit target.
-///
-/// The two gestures mean different things — unfolding a node reads it,
-/// activating it navigates to it — and a tree that conflates them cannot show
-/// a subtree without leaving the sheet the reader is on.
-///
-/// The object rails share this painter wherever a row has to state a condition
-/// in its meta column, because the navigator's own indented row paints every
-/// meta faint and a warning that reads as a count is not a warning.
-pub(super) fn tree_row(ui: &mut Ui, row: TreeRow<'_>) -> TreeRowResponse {
-    let t = Tokens::get(ui.ctx());
-    let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), SCHEMATIC_NAV_ROW_HEIGHT),
-        egui::Sense::click(),
-    );
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(
-            egui::WidgetType::SelectableLabel,
-            ui.is_enabled(),
-            row.selected,
-            match row.meta {
-                Some(meta) if row.announce_meta => format!("{}, {meta}", row.label),
-                _ => row.label.to_owned(),
-            },
-        )
-    });
-    let unfolded = row
-        .disclosure
-        .as_ref()
-        .map(|disclosure| disclosure.unfolded);
-    if let Some(unfolded) = unfolded {
-        ui.ctx().accesskit_node_builder(response.id, |node| {
-            node.set_expanded(unfolded);
-        });
-    }
-    if row.selected || response.hovered() {
-        ui.painter().rect_filled(
-            rect,
-            0.0,
-            if row.selected {
-                t.color.accent_dim
-            } else {
-                t.color.bg_hover
-            },
-        );
-    }
-    if row.selected {
-        ui.painter().rect_filled(
-            egui::Rect::from_min_max(
-                rect.left_top(),
-                egui::pos2(rect.left() + 2.0, rect.bottom()),
-            ),
-            0.0,
-            t.color.accent,
-        );
-    }
-
-    let indent = TREE_LEVEL_INDENT * row.level as f32;
-    let caret_id = row.id.with("disclosure");
-    let disclosure = unfolded.map(|unfolded| {
-        let caret = egui::Rect::from_center_size(
-            egui::pos2(rect.left() + 14.0 + indent, rect.center().y),
-            egui::Vec2::splat(SCHEMATIC_NAV_ROW_HEIGHT),
-        );
-        let response = ui.interact(caret, caret_id, egui::Sense::click());
-        response.widget_info(|| {
-            egui::WidgetInfo::selected(
-                egui::WidgetType::Button,
-                ui.is_enabled(),
-                unfolded,
-                if unfolded { "Collapse" } else { "Expand" },
-            )
-        });
-        let glyph = if unfolded {
-            WorkbenchIcon::ChevronDown
-        } else {
-            WorkbenchIcon::ChevronRight
-        };
-        glyph.paint(
-            ui.painter(),
-            egui::Rect::from_center_size(caret.center(), egui::Vec2::splat(9.0)),
-            if response.hovered() {
-                t.color.text
-            } else {
-                t.color.text_faint
-            },
-        );
-        theme::paint_focus_ring(ui, &response, caret);
-        response
-    });
-
-    row.icon.paint(
-        ui.painter(),
-        egui::Rect::from_center_size(
-            egui::pos2(rect.left() + 33.5 + indent, rect.center().y),
-            egui::Vec2::splat(15.0),
-        ),
-        if row.selected || row.current {
-            t.color.text
-        } else {
-            t.color.text_dim
-        },
-    );
-    let meta_color = if row.alert {
-        t.color.warn
-    } else {
-        t.color.text_faint
-    };
-    let meta_width = row.meta.map_or(0.0, |meta| {
-        ui.painter()
-            .layout_no_wrap(
-                meta.to_owned(),
-                theme::mono(SCHEMATIC_NAV_META_SIZE, FontWeight::Regular),
-                meta_color,
-            )
-            .size()
-            .x
-    });
-    let label_left = rect.left() + 47.0 + indent;
-    let label_right = if row.meta.is_some() {
-        rect.right() - 14.0 - meta_width
-    } else {
-        rect.right() - 8.0
-    };
-    ui.painter()
-        .with_clip_rect(egui::Rect::from_x_y_ranges(
-            label_left..=label_right.max(label_left),
-            rect.y_range(),
-        ))
-        .text(
-            egui::pos2(label_left, rect.center().y),
-            egui::Align2::LEFT_CENTER,
-            row.label,
-            {
-                let weight = if row.current {
-                    FontWeight::SemiBold
-                } else {
-                    FontWeight::Regular
-                };
-                if row.mono {
-                    theme::mono(SCHEMATIC_NAV_LABEL_SIZE, weight)
-                } else {
-                    theme::sans(SCHEMATIC_NAV_LABEL_SIZE, weight)
-                }
-            },
-            if row.selected || row.current {
-                t.color.text
-            } else {
-                t.color.text_dim
-            },
-        );
-    if let Some(meta) = row.meta {
-        ui.painter().text(
-            egui::pos2(rect.right() - 8.0, rect.center().y),
-            egui::Align2::RIGHT_CENTER,
-            meta,
-            theme::mono(SCHEMATIC_NAV_META_SIZE, FontWeight::Regular),
-            meta_color,
-        );
-    }
-    theme::paint_focus_ring(ui, &response, rect);
-    // The caret is a hit target of its own and sits in the Tab ring beside the
-    // row, so the traversal is told about both: a reader who arrives on the
-    // caret is on the row, not between two of them.
-    //
-    // One level deeper than the row draws itself, because the rail's level 0
-    // is the section band this tree hangs under.
-    rail::row_with_caret(ui, &response, caret_id, row.level + 1, row.disclosure);
-    TreeRowResponse {
-        row: response,
-        disclosure,
-    }
-}
-
-/// The Masters group: every cell view this design binds, library then cell
-/// then view, with the number of occurrences that reach each one.
-pub(super) fn masters_section(
-    ui: &mut Ui,
-    design: &mut DesignState,
-    model: &mut Model,
-    wb: &mut WorkbenchSession,
-    runs: &RunsState,
-) -> bool {
-    let query = normalized(wb.navigator_filter());
-    let Some(projection) = resolved_projection(ui, model, DesignNavigatorSection::Masters) else {
-        return true;
-    };
-    let masters = declared_masters(&projection, &query);
-    let total = masters
-        .values()
-        .flat_map(|cells| cells.values())
-        .map(|views| views.len())
-        .sum::<usize>();
-    // While a filter is typed, a rail it empties is not drawn at all: one
-    // line under Find says when nothing matches anywhere.
-    if masters.is_empty() && !query.is_empty() {
-        return false;
-    }
-    if !navigator_section_header(ui, DesignNavigatorSection::Masters, &total.to_string()) {
-        return true;
-    }
-    // An empty rail says so with the "0" on its band.
-    if masters.is_empty() {
-        return true;
-    }
-
-    let workspace = wb.workspace;
-    let mut tree = std::mem::take(wb.navigator_trees.for_workspace(workspace));
-    let mut open = None;
-    for (library, cells) in &masters {
-        let library_node = NavigatorTreeNode::Master(library.to_ascii_lowercase());
-        let unfolded = !query.is_empty() || tree.is_expanded(&library_node);
-        let cell_count = cells.len().to_string();
-        let response = tree_row(
-            ui,
-            TreeRow {
-                id: ui.id().with(("navigator-master-library", library)),
-                level: 0,
-                disclosure: Some(RailDisclosure {
-                    unfolded,
-                    fold: RailFold::Tree(library_node.clone()),
-                }),
-                icon: WorkbenchIcon::Models,
-                label: library.as_str(),
-                mono: false,
-                meta: Some(cell_count.as_str()),
-                alert: false,
-                announce_meta: false,
-                selected: false,
-                current: false,
-            },
-        );
-        if response.row.clicked() || response.disclosure.is_some_and(|caret| caret.clicked()) {
-            tree.toggle(library_node);
+impl Marks {
+    /// `one_sheet` is whether the list is of the sheet in view alone.
+    fn of(model: &Model, one_sheet: bool) -> Self {
+        let content = &model.workspace.content;
+        let root = content.occurrence_root();
+        let path = content.occurrence_path();
+        let sheet = model
+            .multi_sheet_catalog()
+            .and_then(|catalog| catalog.active_sheet_id())
+            .map(|sheet| sheet_node(root, &path, sheet));
+        let mut cells = vec![cell_node(root, &path)];
+        let mut at = path.parent();
+        while let Some(parent) = at {
+            cells.push(cell_node(root, &parent));
+            at = parent.parent();
         }
-        if !unfolded {
-            continue;
-        }
-        for (cell, views) in cells {
-            let key = format!("{library}/{cell}").to_ascii_lowercase();
-            let cell_node = NavigatorTreeNode::Master(key.clone());
-            let unfolded = !query.is_empty() || tree.is_expanded(&cell_node);
-            let view_count = views.len().to_string();
-            let response = tree_row(
-                ui,
-                TreeRow {
-                    id: ui.id().with(("navigator-master-cell", &key)),
-                    level: 1,
-                    disclosure: Some(RailDisclosure {
-                        unfolded,
-                        fold: RailFold::Tree(cell_node.clone()),
-                    }),
-                    icon: WorkbenchIcon::Design,
-                    label: master_name(library, cell),
-                    mono: false,
-                    meta: Some(view_count.as_str()),
-                    alert: false,
-                    announce_meta: false,
-                    selected: false,
-                    current: false,
-                },
-            );
-            if response.row.clicked() || response.disclosure.is_some_and(|caret| caret.clicked()) {
-                tree.toggle(cell_node);
-            }
-            cell_context_menu(&response.row, model, wb, library, cell);
-            if !unfolded {
-                continue;
-            }
-            for master in views {
-                let reference = CellViewRef::new(library, cell, &master.view);
-                let occurrences = master.occurrences.to_string();
-                // The meta states a condition rather than a count exactly
-                // where there is one — the rail's own grammar, and the same
-                // one the occurrence rows below carry.
-                let meta = master
-                    .condition
-                    .as_ref()
-                    .map_or(occurrences.as_str(), |condition| condition.label);
-                let response = tree_row(
-                    ui,
-                    TreeRow {
-                        id: ui.id().with(("navigator-master-view", reference.key())),
-                        level: 2,
-                        disclosure: None,
-                        icon: WorkbenchIcon::Layers,
-                        label: master.view.as_str(),
-                        mono: false,
-                        meta: Some(meta),
-                        alert: master.condition.is_some(),
-                        announce_meta: false,
-                        selected: model.workspace.content.active_view == reference,
-                        current: false,
-                    },
-                );
-                // A master that did not resolve says why, and how much of the
-                // design is waiting on it — the count its meta column gave up
-                // to state the condition.
-                if let Some(condition) = master.condition.as_ref() {
-                    let occurrences = master.occurrences;
-                    response.row.on_hover_text(match &condition.diagnostic {
-                        Some(diagnostic) => format!(
-                            "{diagnostic}\nReached from {occurrences} occurrence(s) in this design"
-                        ),
-                        None => format!(
-                            "{} is {}, and is reached from {occurrences} occurrence(s) in this design",
-                            reference.display_path(),
-                            condition.label
-                        ),
-                    });
-                    continue;
-                }
-                if !authored_view(&model.library_manager, &reference) {
-                    response.row.on_hover_text(DEVICE_MASTER_HINT);
-                    continue;
-                }
-                if response
-                    .row
-                    .on_hover_text(format!(
-                        "Open {}, instantiated {} time(s) in this design",
-                        reference.display_path(),
-                        master.occurrences
-                    ))
-                    .clicked()
-                {
-                    open = Some(reference);
-                }
-            }
+        let block = selected_block(model).map(|path| cell_node(root, &path));
+        let picked = block
+            .into_iter()
+            .chain(sheet.clone().filter(|_| one_sheet))
+            .chain(cells.iter().cloned())
+            .collect();
+        Self {
+            place: sheet.into_iter().chain(cells).collect(),
+            picked,
         }
     }
-    *wb.navigator_trees.for_workspace(workspace) = tree;
-    if let Some(reference) = open {
-        design
-            .navigation_parts(model, wb, runs)
-            .open_workspace_view(reference);
-    }
-    true
-}
 
-/// A Masters cell row's housekeeping, where the reader is drawing: rename,
-/// copy, move or delete the cell through the project's reviewed
-/// transactions, which remap or count every placement. A library the
-/// project may not write offers only Copy, and a master no library holds
-/// (one that did not resolve, or a built-in device) has no cell to act on,
-/// so its row offers nothing.
-fn cell_context_menu(
-    row: &Response,
-    model: &Model,
-    wb: &mut WorkbenchSession,
-    library: &str,
-    cell: &str,
-) {
-    if let Some(items) = CellMenu::of(model, library, cell) {
-        let (popup, _) = crate::workbench::docks::navigator::row_context_menu(row);
-        popup.show(|ui| items.show(ui, wb));
+    fn row(nodes: &[NavigatorTreeNode], lines: &TreeLines) -> Option<usize> {
+        nodes.iter().find_map(|node| lines.index.get(node).copied())
     }
-}
-
-/// What the Occurrences band states beside its title.
-///
-/// What the rail holds, which is what every band here states — not what this
-/// frame disclosed. The tree builds children only under an unfolded node, so
-/// counting the rows it painted moved the number whenever the reader folded
-/// something: a tally of the furniture rather than of the design, and the one
-/// number on the panel that said less the more of it you could see.
-///
-/// Unfiltered, the figure is the resolver's own: the design root plus every
-/// occurrence below it, resolved or not. That is the same count preflight and
-/// the configuration surface report, so the three surfaces cannot disagree
-/// about how big the design is, and it stays right when the row budget cuts
-/// the walk short — the truncation row says the list is cut, not the count.
-///
-/// Under a filter the band answers the filter instead, the way the object
-/// rails do: the filter asks about the whole design and the walk has already
-/// unfolded everything that answered, so the rows are the answer.
-pub fn occurrence_band_count(
-    projection: &DesignProjection,
-    query: &str,
-    rows: &[DesignTreeRow],
-) -> usize {
-    if query.is_empty() {
-        return projection.hierarchy_resolution().total_instances;
-    }
-    rows.iter()
-        .filter(|row| matches!(row, DesignTreeRow::Occurrence(_)))
-        .count()
-}
-
-/// The Occurrences group: the design root and everything unfolded below it.
-pub fn occurrences_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) -> bool {
-    let query = normalized(cx.wb.navigator_filter());
-    let Some(projection) = resolved_projection(ui, cx.model, DesignNavigatorSection::Occurrences)
-    else {
-        return true;
-    };
-    let workspace = cx.wb.workspace;
-    let mut tree = std::mem::take(cx.wb.navigator_trees.for_workspace(workspace));
-    reveal_canvas_selection(cx.model, &mut tree);
-    let rows = occurrence_rows(
-        &TreeSource {
-            projection: projection.as_ref(),
-            libraries: &cx.model.library_manager,
-            query: query.as_str(),
-        },
-        &tree,
-    );
-    let occurrences = occurrence_band_count(projection.as_ref(), query.as_str(), &rows);
-
-    // While a filter is typed, a rail it empties is not drawn at all: one
-    // line under Find says when nothing matches anywhere.
-    if rows.is_empty() && !query.is_empty() {
-        *cx.wb.navigator_trees.for_workspace(workspace) = tree;
-        return false;
-    }
-    if !navigator_section_header(
-        ui,
-        DesignNavigatorSection::Occurrences,
-        &occurrences.to_string(),
-    ) {
-        *cx.wb.navigator_trees.for_workspace(workspace) = tree;
-        return true;
-    }
-    if rows.is_empty() {
-        *cx.wb.navigator_trees.for_workspace(workspace) = tree;
-        empty_navigator_row(ui, "The top cell has no schematic.");
-        return true;
-    }
-
-    // Where the canvas stands is marked only on the design it stands in: a
-    // library cell opened on its own is no occurrence of this tree.
-    let content = &cx.model.workspace.content;
-    let tree_root = rows.iter().find_map(|entry| match entry {
-        DesignTreeRow::Occurrence(row) if row.path.depth() == 0 => Some(row.master.key()),
-        _ => None,
-    });
-    let active = tree_root
-        .is_some_and(|root| {
-            root.eq_ignore_ascii_case(&content.active_occurrence_or_root().root.key())
-        })
-        .then(|| content.occurrence_path());
-    let selected = canvas_selected_occurrence(cx.model);
-    let scroll_to = tree.take_scroll_to();
-    let mut descend = None;
-    let mut locate = None;
-    let mut refused = None;
-    for entry in &rows {
-        let painted = match entry {
-            DesignTreeRow::Occurrence(row) => {
-                let note = row
-                    .state
-                    .note()
-                    .unwrap_or_else(|| master_name(&row.master.library, &row.master.cell))
-                    .to_owned();
-                let mut response = tree_row(
-                    ui,
-                    TreeRow {
-                        id: ui.id().with(("navigator-occurrence", row.path.fold_key())),
-                        level: row.path.depth(),
-                        disclosure: matches!(
-                            row.state,
-                            OccurrenceState::Collapsed | OccurrenceState::Expanded
-                        )
-                        .then(|| RailDisclosure {
-                            unfolded: row.state == OccurrenceState::Expanded,
-                            fold: RailFold::Tree(NavigatorTreeNode::Occurrence(
-                                row.path.fold_key(),
-                            )),
-                        }),
-                        icon: if row.state == OccurrenceState::Recursive {
-                            WorkbenchIcon::Refresh
-                        } else {
-                            WorkbenchIcon::Instance
-                        },
-                        label: row.label.as_str(),
-                        mono: false,
-                        meta: Some(note.as_str()),
-                        alert: row.state.note().is_some(),
-                        announce_meta: false,
-                        selected: selected.as_ref() == Some(&row.path),
-                        current: active.as_ref() == Some(&row.path),
-                    },
-                );
-                if let Some(reason) = cannot_open(row) {
-                    response.row = response.row.on_hover_text(reason);
-                }
-                // A click finds the block on the sheet that places it; a
-                // double-click goes into it. The top cell has nothing above
-                // it to be found on, so a click opens it.
-                let opens = response.row.double_clicked()
-                    || (row.path.depth() == 0 && response.row.clicked());
-                if response.disclosure.is_some_and(|caret| caret.clicked()) {
-                    tree.toggle(NavigatorTreeNode::Occurrence(row.path.fold_key()));
-                } else if opens {
-                    tree.select(row.path.clone());
-                    match cannot_open(row) {
-                        Some(reason) => refused = Some(reason),
-                        None => descend = Some(row.path.clone()),
-                    }
-                } else if response.row.clicked() {
-                    tree.select(row.path.clone());
-                    locate = Some((row.path.clone(), row.label.clone()));
-                    refused = cannot_open(row).filter(|_| row.state != OccurrenceState::Device);
-                }
-                occurrence_context_menu(&response.row, cx, row);
-                Some(response.row)
-            }
-            DesignTreeRow::Truncated => {
-                empty_navigator_row(
-                    ui,
-                    "This hierarchy is longer than the navigator lists; filter it to reach the rest",
-                );
-                None
-            }
-        };
-        if let (Some(response), Some(target), DesignTreeRow::Occurrence(row)) =
-            (painted, scroll_to.as_ref(), entry)
-            && *target == row.path
-        {
-            response.scroll_to_me(Some(Align::Center));
-        }
-    }
-    *cx.wb.navigator_trees.for_workspace(workspace) = tree;
-
-    if let Some(path) = descend {
-        open_occurrence(cx.state, cx.model, cx.wb, cx.runs, &path);
-    } else if let Some((path, instance)) = locate {
-        locate_occurrence(cx, &path, &instance);
-    }
-    if let Some(reason) = refused {
-        cx.wb.prompt_warning(reason);
-    }
-    true
-}
-
-/// Why an occurrence row cannot be opened, as the row's hover and a refused
-/// open say it; `None` for a row that opens.
-fn cannot_open(row: &OccurrenceRow) -> Option<String> {
-    match row.state {
-        OccurrenceState::Leaf | OccurrenceState::Collapsed | OccurrenceState::Expanded => None,
-        OccurrenceState::Device => Some(DEVICE_MASTER_HINT.to_owned()),
-        OccurrenceState::Unbound => Some(format!(
-            "{} cannot be opened: the configuration binds no view of {} there.",
-            row.label,
-            row.master.display_path()
-        )),
-        OccurrenceState::Recursive => Some(format!(
-            "{} cannot be opened: {} already encloses it, so it would place itself.",
-            row.label,
-            row.master.display_path()
-        )),
-    }
-}
-
-/// Find the block an occurrence row stands for on the sheet that places it:
-/// its parent occurrence opens, and the instance is selected and centred
-/// on its own sheet.
-fn locate_occurrence(cx: &mut Cx<'_, DesignFeature>, path: &InstancePath, instance: &str) {
-    let Some(parent) = path.parent() else {
-        return;
-    };
-    open_occurrence(cx.state, cx.model, cx.wb, cx.runs, &parent);
-    if cx.model.workspace.content.occurrence_path() != parent {
-        return;
-    }
-    let Some((id, position)) = cx
-        .model
-        .schematic
-        .document()
-        .components
-        .iter()
-        .find(|component| component.name.eq_ignore_ascii_case(instance))
-        .map(|component| (component.id, component.pos))
-    else {
-        return;
-    };
-    super::show_navigator_component(cx, id, position);
 }
 
 /// The occurrence of the one block the canvas has selected, if it has one.
-fn canvas_selected_occurrence(model: &Model) -> Option<InstancePath> {
+fn selected_block(model: &Model) -> Option<InstancePath> {
     let component = model
         .schematic
         .session
@@ -1106,34 +615,297 @@ fn canvas_selected_occurrence(model: &Model) -> Option<InstancePath> {
         .ok()
 }
 
-/// The design projection, or the section's header alone while the design does
-/// not resolve, which Problems says why. A tree built from the editor's
-/// buffers would offer occurrences the run has no binding for.
-fn resolved_projection(
-    ui: &mut Ui,
+/// Unfold the tree to where the canvas stands and to the block it has
+/// selected, when either changed since the tree last followed it. Returns
+/// the node to bring into view.
+fn follow_canvas(
     model: &Model,
-    section: DesignNavigatorSection,
-) -> Option<Arc<DesignProjection>> {
-    let projection = model.design_projection_through_gesture().ok();
-    if projection.is_none() {
-        let _ = navigator_section_header(ui, section, "\u{2014}");
+    tree: &mut NavigatorTreeState,
+    kept: &mut KeptTree,
+) -> Option<NavigatorTreeNode> {
+    let content = &model.workspace.content;
+    let root = content.occurrence_root();
+    let path = content.occurrence_path();
+    let front = cell_node(root, &path);
+    let place = model
+        .multi_sheet_catalog()
+        .and_then(|catalog| catalog.active_sheet_id())
+        .map_or_else(|| front.clone(), |sheet| sheet_node(root, &path, sheet));
+    let mut show = None;
+    if kept.place.as_ref() != Some(&place) {
+        let mut at = path.parent();
+        while let Some(parent) = at {
+            tree.expand(cell_node(root, &parent));
+            at = parent.parent();
+        }
+        kept.place = Some(place.clone());
+        show = Some(place);
     }
-    projection
+    let block = selected_block(model);
+    if block.as_ref() != tree.selection() {
+        if let Some(block) = &block {
+            tree.expand(front);
+            let sheet = model
+                .schematic
+                .session
+                .editor
+                .selection
+                .single_component()
+                .and_then(|id| model.sheet_drawing(id));
+            if let Some(sheet) = sheet {
+                tree.expand(sheet_node(root, &path, sheet));
+            }
+            show = Some(cell_node(root, block));
+        }
+        tree.select(block);
+    }
+    show
 }
 
-/// The menu of the object one occurrence row stands for, and of the cell it
+// -----------------------------------------------------------------------------
+// Drawing
+// -----------------------------------------------------------------------------
+
+/// What a row of the tree was asked for.
+enum Ask {
+    Fold(NavigatorTreeNode),
+    /// Go into the cell the row stands for.
+    Open(usize),
+    /// Find the block on the drawing that places it.
+    Locate(usize),
+    Sheet(usize, SheetId),
+}
+
+/// The rows of the tree for this pass, unfolded to where the canvas stands,
+/// and the row to bring into view.
+pub(super) fn prepare(cx: &mut Cx<'_, DesignFeature>) -> (Arc<TreeLines>, Option<usize>) {
+    let workspace = cx.wb.workspace;
+    let tree = cx.wb.navigator_trees.for_workspace(workspace);
+    let kept = &mut cx.state.navigator.kept.tree;
+    let show = follow_canvas(cx.model, tree, kept);
+    let lines = tree_lines(cx.model, tree, kept);
+    let show = show.and_then(|node| lines.index.get(&node).copied());
+    (lines, show)
+}
+
+/// Draw the tree's rows and carry out what one of them was asked for.
+pub(super) fn show(
+    ui: &mut Ui,
+    cx: &mut Cx<'_, DesignFeature>,
+    lines: &TreeLines,
+    scroll_to: Option<usize>,
+) {
+    let one_sheet = cx.state.navigator.scope(cx.model) == SheetScope::ActiveSheet;
+    let marks = Marks::of(cx.model, one_sheet);
+    let place = Marks::row(&marks.place, lines);
+    let picked = Marks::row(&marks.picked, lines);
+    let front = cx.model.workspace.content.occurrence_path();
+    let front_root = cx.model.workspace.content.occurrence_root().clone();
+    let mut gestures = SheetGestures::begin(ui.ctx(), cx.model);
+    let list = VirtualRows {
+        salt: "workbench.design.navigator.tree",
+        count: lines.lines.len(),
+        scroll_to,
+        parent: &|index| lines.lines[index].parent,
+    };
+    let asked = list.show(ui, |ui, index| {
+        let line = &lines.lines[index];
+        let row = LineRow {
+            index,
+            line,
+            place: place == Some(index),
+            picked: picked == Some(index),
+            in_front: *line.path() == front && *line.root == front_root,
+        };
+        match &line.item {
+            TreeItem::Block(block) => block_row(ui, cx, row, block),
+            TreeItem::Sheet(sheet) => {
+                let below = lines.lines[index + 1..]
+                    .iter()
+                    .take_while(|below| below.level > line.level)
+                    .count();
+                let (response, ask) = gestures.row(ui, cx, &row, &sheet.sheet, below);
+                let ask = ask.map(|ask| match ask {
+                    SheetAsk::Fold => Ask::Fold(line.node.clone()),
+                    SheetAsk::Show(sheet) => Ask::Sheet(index, sheet),
+                });
+                (response, ask)
+            }
+        }
+    });
+    gestures.finish(ui, cx);
+    let Some(asked) = asked else {
+        return;
+    };
+    match asked {
+        Ask::Fold(node) => {
+            let workspace = cx.wb.workspace;
+            cx.wb.navigator_trees.for_workspace(workspace).toggle(node);
+        }
+        Ask::Open(index) => open_line(cx, lines, index),
+        Ask::Locate(index) => locate_line(cx, lines, index),
+        Ask::Sheet(index, sheet) => {
+            let line = &lines.lines[index];
+            let elsewhere = *line.path() != front || *line.root != front_root;
+            if elsewhere && !arrive(cx, lines, index) {
+                return;
+            }
+            cx.state.navigator.show_one_sheet(cx.model);
+            cx.wb.outbox.push(SheetRequest::Open(sheet));
+        }
+    }
+}
+
+/// One line of the tree with how this pass marks it.
+pub(super) struct LineRow<'a> {
+    pub index: usize,
+    pub line: &'a TreeLine,
+    pub place: bool,
+    pub picked: bool,
+    /// The line is of the drawing in front, at the place it stands.
+    pub in_front: bool,
+}
+
+impl<'a> LineRow<'a> {
+    /// Where the row's icon stands, from its left end.
+    pub fn icon_x(&self) -> f32 {
+        Column::Unfolding.icon_x() + LEVEL_INDENT * self.line.level as f32
+    }
+
+    /// The row's paint request, for the caller to finish.
+    pub fn row(&self, lead: Lead, name: &'a str) -> Row<'a> {
+        Row {
+            level: self.line.level,
+            disclosure: self.line.unfolded.map(|unfolded| RailDisclosure {
+                unfolded,
+                fold: RailFold::Tree(self.line.node.clone()),
+            }),
+            mono: false,
+            selected: self.picked,
+            place: self.place,
+            ..Row::new(
+                egui::Id::new(("navigator-tree-row", &self.line.node)),
+                Column::Unfolding,
+                lead,
+                name,
+            )
+        }
+    }
+}
+
+/// One cell of the design. A click finds a block on the sheet that places it,
+/// and a double-click goes into it. A click on the row of the drawing in
+/// front lists all its sheets, and one on another top cell opens it.
+fn block_row(
+    ui: &mut Ui,
+    cx: &mut Cx<'_, DesignFeature>,
+    row: LineRow<'_>,
+    block: &BlockRow,
+) -> (egui::Response, Option<Ask>) {
+    let top = block.path.is_root();
+    let lead = Lead::Icon(match block.state {
+        OccurrenceState::Recursive => WorkbenchIcon::Refresh,
+        _ if top => WorkbenchIcon::Design,
+        _ => WorkbenchIcon::Instance,
+    });
+    let (meta, alert) = match block.state {
+        OccurrenceState::Recursive => ("recursive", true),
+        OccurrenceState::Unbound(_) => ("unbound", true),
+        // The top cell's own name is the row's.
+        _ if top => ("", false),
+        _ => (
+            master_name(&block.master.library, &block.master.cell),
+            false,
+        ),
+    };
+    let drawn = rows::draw(
+        ui,
+        Row {
+            meta,
+            alert,
+            ..row.row(lead, &block.label)
+        },
+    );
+    let response = if drawn.row.hovered() {
+        drawn.row.on_hover_text(block_hover(cx.model, block))
+    } else {
+        drawn.row
+    };
+    let ask = if drawn.caret_pressed {
+        Some(Ask::Fold(row.line.node.clone()))
+    } else if response.double_clicked() || (top && !row.in_front && response.clicked()) {
+        Some(Ask::Open(row.index))
+    } else if response.clicked() && row.in_front {
+        cx.state.navigator.show_all_sheets();
+        None
+    } else if response.clicked() {
+        Some(Ask::Locate(row.index))
+    } else {
+        None
+    };
+    block_menu(&response, cx, row.line, block);
+    (response, ask)
+}
+
+/// Why a row cannot be opened, as its hover and a refused open say it;
+/// `None` for a row that opens.
+pub fn cannot_open(block: &BlockRow) -> Option<String> {
+    let name = &block.label;
+    let master = block.master.display_path();
+    match &block.state {
+        OccurrenceState::Bound => None,
+        OccurrenceState::Device => Some(DEVICE_MASTER_HINT.to_owned()),
+        OccurrenceState::Unbound(Some(why)) => Some(format!("{name} cannot be opened: {why}.")),
+        OccurrenceState::Unbound(None) => Some(format!(
+            "{name} cannot be opened: the configuration binds no view of {master} there."
+        )),
+        OccurrenceState::Recursive => Some(format!(
+            "{name} cannot be opened: {master} already encloses it, so it would place itself."
+        )),
+    }
+}
+
+/// What a block's row says on hover: why it cannot be opened, or the cell
+/// view it stands on and how often the design places that.
+fn block_hover(model: &Model, block: &BlockRow) -> String {
+    if let Some(reason) = cannot_open(block) {
+        return reason;
+    }
+    let master = block.master.display_path();
+    let uses = model
+        .design_projection_through_gesture()
+        .ok()
+        .and_then(|projection| {
+            let bindings = &projection.hierarchy_resolution().bindings;
+            let same = |other: &CellViewRef| identity(other) == identity(&block.master);
+            let uses = bindings.iter().filter(|binding| same(&binding.reference));
+            Some(uses.map(|binding| binding.instance_count).sum::<usize>())
+        });
+    match uses {
+        Some(uses) if uses > 1 && !block.path.is_root() => {
+            format!("{master}, placed {uses} times in this design")
+        }
+        _ => master,
+    }
+}
+
+/// The menu of the object a block's row stands for, and of the cell it
 /// places.
 ///
 /// The object's commands act on a selected object of the sheet on screen, so
-/// they are offered exactly where there is one: on a child of the occurrence
-/// being edited. The cell's own can act wherever the row stands.
-fn occurrence_context_menu(
-    response: &Response,
+/// they are offered exactly where there is one: on a block of the drawing in
+/// front. The cell's own can act wherever the block stands.
+fn block_menu(
+    response: &egui::Response,
     cx: &mut Cx<'_, DesignFeature>,
-    row: &OccurrenceRow,
+    line: &TreeLine,
+    block: &BlockRow,
 ) {
-    let placed_here = |model: &Model| {
-        if row.path.parent().as_ref() != Some(&model.workspace.content.occurrence_path()) {
+    let here = |model: &Model| {
+        let content = &model.workspace.content;
+        if *line.root != *content.occurrence_root()
+            || block.path.parent().as_ref() != Some(&content.occurrence_path())
+        {
             return None;
         }
         model
@@ -1141,38 +913,70 @@ fn occurrence_context_menu(
             .document()
             .components
             .iter()
-            .find(|component| component.name.eq_ignore_ascii_case(&row.label))
+            .find(|component| component.name.eq_ignore_ascii_case(&block.label))
             .map(|component| NavigatorObject::Component {
                 id: component.id,
                 label: component.name.clone(),
-                position: component.pos,
             })
     };
-    let cell = (row.master.library.as_str(), row.master.cell.as_str());
-    object_menu(response, cx, placed_here, Some(cell));
+    let cell = (block.master.library.as_str(), block.master.cell.as_str());
+    object_menu(response, cx, here, Some(cell));
 }
 
-/// Point the tree at the instance the canvas has selected.
-///
-/// The canvas names an occurrence and the tree reveals it; the other
-/// direction is the row click, which finds the block on its sheet.
-fn reveal_canvas_selection(model: &Model, tree: &mut NavigatorTreeState) {
-    let Some(path) = canvas_selected_occurrence(model) else {
+// -----------------------------------------------------------------------------
+// Going there
+// -----------------------------------------------------------------------------
+
+/// Land the canvas on the cell the line stands in: a block's own drawing, or
+/// the drawing a sheet is of. Returns whether it arrived.
+fn arrive(cx: &mut Cx<'_, DesignFeature>, lines: &TreeLines, index: usize) -> bool {
+    let (root, steps) = lines.chain(index);
+    let path = lines.lines[index].path();
+    land(cx.state, cx.model, cx.wb, cx.runs, &root, steps, path);
+    let content = &cx.model.workspace.content;
+    *content.occurrence_root() == root && content.occurrence_path() == *path
+}
+
+/// Go into the cell the line stands for, or say why it cannot be opened.
+fn open_line(cx: &mut Cx<'_, DesignFeature>, lines: &TreeLines, index: usize) {
+    let TreeItem::Block(block) = &lines.lines[index].item else {
         return;
     };
-    if tree.selection() == Some(&path) {
+    match cannot_open(block) {
+        Some(reason) => cx.wb.prompt_warning(reason),
+        None => {
+            arrive(cx, lines, index);
+        }
+    }
+}
+
+/// Find a block on the sheet that places it: the drawing it is placed in
+/// opens, and the block is selected and centred on its own sheet.
+fn locate_line(cx: &mut Cx<'_, DesignFeature>, lines: &TreeLines, index: usize) {
+    let line = &lines.lines[index];
+    let (TreeItem::Block(block), Some(parent)) = (&line.item, line.parent) else {
         return;
+    };
+    if arrive(cx, lines, parent) {
+        let placed = cx
+            .model
+            .schematic
+            .document()
+            .components
+            .iter()
+            .find(|component| component.name.eq_ignore_ascii_case(&block.label))
+            .map(|component| component.id);
+        if let Some(id) = placed {
+            super::select_placed(cx.state, cx.model, cx.wb, cx.runs, id);
+        }
     }
-    let mut ancestor = InstancePath::root();
-    tree.expand(NavigatorTreeNode::Occurrence(ancestor.fold_key()));
-    for segment in path.segments() {
-        let Ok(next) = ancestor.child(segment) else {
-            return;
-        };
-        ancestor = next;
-        tree.expand(NavigatorTreeNode::Occurrence(ancestor.fold_key()));
+    // A built-in part has no view, which its hover says; only a broken block
+    // is worth a notice when it is merely found.
+    if block.state != OccurrenceState::Device
+        && let Some(reason) = cannot_open(block)
+    {
+        cx.wb.prompt_warning(reason);
     }
-    tree.reveal(path);
 }
 
 /// Land the session on one occurrence, through the descent the breadcrumb
@@ -1180,12 +984,7 @@ fn reveal_canvas_selection(model: &Model, tree: &mut NavigatorTreeState) {
 ///
 /// Every master is read from the plan before anything moves, so a path the
 /// projection cannot spell end to end navigates nowhere rather than part of
-/// the way. A path ending on a master the engine implements itself is one of
-/// those: there is no cell view behind a built-in converter or functional
-/// part or a generated Verilog-A device, and landing on one would re-root the session
-/// onto a blank schematic belonging to no cell. Ascending to the shared prefix
-/// and descending only the rest is what keeps a click on a sibling from
-/// re-entering every level it already stands on.
+/// the way.
 pub fn open_occurrence(
     design: &mut DesignState,
     model: &mut Model,
@@ -1231,24 +1030,42 @@ pub fn open_occurrence_in(
         steps.push((segment.clone(), binding.resolved_reference().clone()));
         prefix = next;
     }
+    land(design, model, wb, runs, &root, steps, path);
+}
+
+/// Land on `path` of the design under `root`, stepping through `steps`, each
+/// an instance with the master it stands on.
+///
+/// A path ending on a master the engine implements itself goes nowhere: there
+/// is no cell view behind a built-in part or a generated Verilog-A device.
+/// Ascending to the shared prefix and descending only the rest is what keeps
+/// a click on a sibling from re-entering every level it already stands on.
+fn land(
+    design: &mut DesignState,
+    model: &mut Model,
+    wb: &mut WorkbenchSession,
+    runs: &RunsState,
+    root: &CellViewRef,
+    steps: Vec<(String, CellViewRef)>,
+    path: &InstancePath,
+) {
     if let Some((_, terminal)) = steps.last()
         && !authored_view(&model.library_manager, terminal)
     {
         return;
     }
-
     let rooted_here = model
         .workspace
         .content
         .active_occurrence()
-        .is_some_and(|occurrence| occurrence.root == root);
+        .is_some_and(|occurrence| occurrence.root == *root);
     let current = model.workspace.content.occurrence_path();
     let shared = if rooted_here {
         shared_prefix(&current, path)
     } else {
         design
             .navigation_parts(model, wb, runs)
-            .descend_into_instance(None, root);
+            .descend_into_instance(None, root.clone());
         0
     };
     if rooted_here && shared < current.depth() {

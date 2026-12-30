@@ -1,39 +1,35 @@
-//! The Sheets rail: the sheets of the drawing on the canvas, in page order.
+//! The sheet rows of the design tree.
 //!
-//! A drawing of one sheet is the drawing itself, so the rail is drawn only
-//! for a drawing of several. Each row is a sheet's page number and name, the
-//! sheet on the canvas marked as the navigator marks where the canvas
-//! stands. A click shows the sheet, a drag reorders the pages, a
-//! double-click or F2 renames the sheet where its name stands, and the
-//! row's menu adds, renames, moves the selection to or deletes it.
+//! A drawing of one sheet is the drawing itself, so sheets are rows only for
+//! a drawing of several, in page order under the cell they are drawn for.
+//! Each is a sheet's page number and name. A click shows the sheet and lists
+//! it alone. On the drawing in front a drag reorders the pages, a
+//! double-click or F2 renames the sheet where its name stands, and the row's
+//! menu adds, renames, moves the selection to or deletes it.
 //!
-//! The rail projects the drawing's sheet catalog and owns no copy of it.
-//! What a row asks of a sheet is raised as a [`SheetRequest`], which the
-//! sheets feature carries out through the actions Design > Sheet runs, so a
-//! row and a command never disagree about what a sheet is called or where it
-//! stands. The rename and the drag are the only state held here, in egui
-//! memory, for as long as the gesture lasts.
+//! A row projects the drawing's sheet catalog and owns no copy of it. What
+//! it asks of a sheet is raised as a [`SheetRequest`], which the sheets
+//! feature carries out through the actions Design > Sheet runs, so a row and
+//! a command never disagree about what a sheet is called or where it stands.
+//! The rename and the drag are the only state held here, in egui memory, for
+//! as long as the gesture lasts.
 
-use egui::{Id, Key, Modifiers, Response, Sense, Ui};
+use egui::{Context, Id, Key, Modifiers, Response, Sense, Ui};
 
-use super::{DesignNavigatorSection, matches_query, navigator_section_header, normalized};
-use crate::state::{SheetId, ViewType};
+use super::hierarchy_tree::LineRow;
+use super::rows::{self, Lead, NAME_AFTER_ICON, Row};
+use crate::state::{SheetCatalog, SheetId, ViewType};
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::Tokens;
 use crate::ui::widgets::MenuRowReason as _;
 use crate::workbench::app_state::Model;
 use crate::workbench::design::DesignFeature;
-use crate::workbench::docks::navigator::rail;
 use crate::workbench::docks::navigator::{
     SCHEMATIC_NAV_LABEL_SIZE, SCHEMATIC_NAV_META_SIZE, SCHEMATIC_NAV_ROW_HEIGHT, row_context_menu,
 };
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::framework::requests::SheetRequest;
 
-/// Where a row's page number is centred, and where its name starts: the
-/// navigator's icon slot and label column.
-const NUMBER_CENTRE_X: f32 = 33.5;
-const NAME_LEFT: f32 = 47.0;
 /// Air at either end of the line that says why a name was refused.
 const REFUSAL_INSET: f32 = 12.0;
 /// The drop caret's thickness.
@@ -65,9 +61,15 @@ pub fn sheet_rows(model: &Model) -> Vec<SheetRow> {
         model.workspace.content.active_view_type(),
         Some(ViewType::Schematic | ViewType::Testbench)
     ) && !model.is_netlist_first_without_schematic();
-    let Some(catalog) = model.multi_sheet_catalog().filter(|_| drawing) else {
-        return Vec::new();
-    };
+    model
+        .multi_sheet_catalog()
+        .filter(|_| drawing)
+        .map(rows_of)
+        .unwrap_or_default()
+}
+
+/// The sheets of `catalog` in page order.
+pub(super) fn rows_of(catalog: &SheetCatalog) -> Vec<SheetRow> {
     catalog
         .sheets()
         .iter()
@@ -161,183 +163,251 @@ enum RowMenu {
     Delete,
 }
 
-/// The Sheets group, drawn beneath the occurrences for a drawing of several
-/// sheets. Returns whether it was drawn: a filter that matches no sheet's
-/// name hides it, as it hides every rail it empties.
-pub fn sheets_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) -> bool {
-    let ctx = ui.ctx().clone();
-    let rows = sheet_rows(cx.model);
-    if rows.is_empty() {
-        ctx.data_mut(|data| {
-            data.remove_temp::<RenameGesture>(rename_id());
-            data.remove_temp::<DragGesture>(drag_id());
+/// What a press on a sheet's row asks of the tree.
+pub(super) enum SheetAsk {
+    Fold,
+    /// Show the sheet and list it alone.
+    Show(SheetId),
+}
+
+/// The sheet rows of the drawing in front while one pass draws them: the
+/// rename and the drag under way, and what the rows ask for.
+pub(super) struct SheetGestures {
+    rename: RenameGesture,
+    drag: DragGesture,
+    active: Option<SheetId>,
+    editable: bool,
+    order: Vec<SheetId>,
+    /// Each row drawn: its page's place, and the room it and what is
+    /// unfolded under it take.
+    painted: Vec<(usize, egui::Rect)>,
+    request: Option<SheetRequest>,
+}
+
+impl SheetGestures {
+    pub fn begin(ctx: &Context, model: &Model) -> Self {
+        let order = model
+            .multi_sheet_catalog()
+            .into_iter()
+            .flat_map(|catalog| catalog.sheets())
+            .map(|sheet| sheet.id())
+            .collect::<Vec<_>>();
+        let active = model.active_sheet_id();
+        let editable = !model.drawing_in_front_read_only();
+        let (mut rename, mut drag) = ctx.data(|data| {
+            (
+                data.get_temp::<RenameGesture>(rename_id())
+                    .unwrap_or_default(),
+                data.get_temp::<DragGesture>(drag_id()).unwrap_or_default(),
+            )
         });
-        return false;
-    }
-    let query = normalized(cx.wb.navigator_filter());
-    let shown: Vec<(usize, &SheetRow)> = rows
-        .iter()
-        .enumerate()
-        .filter(|(_, row)| matches_query(&query, &[&row.name]))
-        .collect();
-    if shown.is_empty() {
-        return false;
-    }
-    if !navigator_section_header(ui, DesignNavigatorSection::Sheets, &shown.len().to_string()) {
-        return true;
-    }
-
-    let active = cx.model.active_sheet_id();
-    let editable = !cx.model.drawing_in_front_read_only();
-    // What a greyed row of a sheet's menu says on hover.
-    let read_only = (!editable).then_some(READ_ONLY);
-    let move_refusal = read_only.or_else(|| cx.model.sheet_move_refusal());
-    // A filtered rail shows some of the pages, and a drop between two of
-    // them says nothing about where the others go.
-    let draggable = editable && query.is_empty();
-    let mut rename = ctx
-        .data(|data| data.get_temp::<RenameGesture>(rename_id()))
-        .unwrap_or_default();
-    let mut drag = ctx
-        .data(|data| data.get_temp::<DragGesture>(drag_id()))
-        .unwrap_or_default();
-    // A sheet switch retires a drag under way: the order it was aiming at
-    // belongs to a drawing the canvas has already left.
-    if drag.sheet.is_some() && drag.started_on != active {
-        drag = DragGesture::default();
-    }
-    if rename
-        .sheet
-        .is_some_and(|sheet| !editable || !rows.iter().any(|row| row.id == sheet))
-    {
-        rename = RenameGesture::default();
-    }
-
-    let mut request = None;
-    let mut painted = Vec::with_capacity(shown.len());
-    for (index, row) in shown {
-        let current = active == Some(row.id);
-        if rename.sheet == Some(row.id) {
-            let refusal = rename.refusal().map(str::to_owned);
-            match rename_row(ui, row, &mut rename.draft, refusal.as_deref(), rename.claim) {
-                // Claimed until the field holds the keyboard.
-                RenameOutcome::Pending { focused } => rename.claim &= !focused,
-                RenameOutcome::Commit { entered } => {
-                    let name = rename.draft.trim().to_owned();
-                    // A refused name stays in the field, with why under it.
-                    let refused = (!name.is_empty() && name != row.name)
-                        .then(|| rename_refusal(cx.model, row.id, &name))
-                        .flatten();
-                    if let Some(reason) = refused {
-                        // Enter takes the keyboard back to change the name;
-                        // leaving the field does not, but the pass after a
-                        // refused Enter, where the field lets go of it,
-                        // keeps the claim Enter made.
-                        let again = rename.refusal().is_some();
-                        rename.claim = entered || (again && rename.claim);
-                        rename.refused = Some((rename.draft.clone(), reason));
-                    } else {
-                        if !name.is_empty() && name != row.name {
-                            request = Some(SheetRequest::Rename {
-                                sheet: row.id,
-                                name,
-                            });
-                        }
-                        rename = RenameGesture::default();
-                    }
-                }
-                RenameOutcome::Cancel => rename = RenameGesture::default(),
-            }
-            continue;
+        // A sheet switch retires a drag under way: the order it was aiming
+        // at belongs to a drawing the canvas has already left.
+        if drag.sheet.is_some() && drag.started_on != active {
+            drag = DragGesture::default();
         }
-        let response = sheet_row(ui, row, current, draggable);
-        painted.push((index, response.rect));
+        if rename
+            .sheet
+            .is_some_and(|sheet| !editable || !order.contains(&sheet))
+        {
+            rename = RenameGesture::default();
+        }
+        Self {
+            rename,
+            drag,
+            active,
+            editable,
+            order,
+            painted: Vec::new(),
+            request: None,
+        }
+    }
+
+    /// Draw one sheet's row, with `below` rows unfolded under it. A sheet of
+    /// a drawing that is not in front takes a press and nothing else.
+    pub fn row(
+        &mut self,
+        ui: &mut Ui,
+        cx: &mut Cx<'_, DesignFeature>,
+        line: &LineRow<'_>,
+        sheet: &SheetRow,
+        below: usize,
+    ) -> (Response, Option<SheetAsk>) {
+        if line.in_front && self.rename.sheet == Some(sheet.id) {
+            return (self.rename(ui, cx, line, sheet), None);
+        }
+        let announced = sheet.announced();
+        let draggable = line.in_front && self.editable;
+        let row = Row {
+            spoken: &announced,
+            sense: if draggable {
+                Sense::click_and_drag()
+            } else {
+                Sense::click()
+            },
+            ..line.row(Lead::Page(sheet.page), &sheet.name)
+        };
+        let drawn = rows::draw(ui, row);
+        let response = drawn.row;
         // The row pressed takes the keyboard, as a row of a file list does,
         // so F2 renames the sheet just shown and the arrows go on from it.
         if response.clicked() {
             response.request_focus();
         }
+        let ask = if drawn.caret_pressed {
+            Some(SheetAsk::Fold)
+        } else {
+            response.clicked().then_some(SheetAsk::Show(sheet.id))
+        };
+        if line.in_front {
+            self.gestures(ui, cx, &response, sheet, below);
+        }
+        (response, ask)
+    }
 
+    fn gestures(
+        &mut self,
+        ui: &Ui,
+        cx: &Cx<'_, DesignFeature>,
+        response: &Response,
+        sheet: &SheetRow,
+        below: usize,
+    ) {
+        let Some(place) = self.order.iter().position(|id| *id == sheet.id) else {
+            return;
+        };
+        let mut room = response.rect;
+        room.max.y += below as f32 * SCHEMATIC_NAV_ROW_HEIGHT;
+        self.painted.push((place, room));
         if response.drag_started() {
-            drag = DragGesture {
-                sheet: Some(row.id),
-                started_on: active,
-                target: Some(index),
+            self.drag = DragGesture {
+                sheet: Some(sheet.id),
+                started_on: self.active,
+                target: Some(place),
             };
         }
         if response.drag_stopped() {
-            if let (Some(sheet), Some(target)) = (drag.sheet, drag.target)
-                && drag.started_on == active
-                && target != index
+            if let (Some(moved), Some(target)) = (self.drag.sheet, self.drag.target)
+                && self.drag.started_on == self.active
+                && target != place
             {
-                request = Some(SheetRequest::Move {
-                    sheet,
+                self.request = Some(SheetRequest::Move {
+                    sheet: moved,
                     to_index: target,
                 });
             }
-            drag = DragGesture::default();
-        } else if response.double_clicked() && editable {
-            rename = RenameGesture::of(row);
-        } else if response.clicked() && !current {
-            request = Some(SheetRequest::Open(row.id));
+            self.drag = DragGesture::default();
         }
-        if editable
-            && response.has_focus()
-            && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::F2))
-        {
-            rename = RenameGesture::of(row);
+        let keyed = response.has_focus()
+            && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::F2));
+        if self.editable && (response.double_clicked() || keyed) {
+            self.rename = RenameGesture::of(sheet);
         }
 
-        let objects = cx
-            .model
-            .active_sheet_catalog()
-            .map_or(0, |catalog| catalog.objects_on_sheet(row.id).count());
-        match row_menu(&response, current, read_only, move_refusal, objects) {
-            Some(RowMenu::New) => request = Some(SheetRequest::NewAfter(row.id)),
-            Some(RowMenu::Rename) => rename = RenameGesture::of(row),
-            Some(RowMenu::MoveSelection) => request = Some(SheetRequest::MoveSelectionTo(row.id)),
-            Some(RowMenu::Delete) => request = Some(SheetRequest::Delete(row.id)),
+        // What a greyed row of a sheet's menu says on hover.
+        let read_only = (!self.editable).then_some(READ_ONLY);
+        let current = self.active == Some(sheet.id);
+        match row_menu(response, cx.model, sheet.id, current, read_only) {
+            Some(RowMenu::New) => self.request = Some(SheetRequest::NewAfter(sheet.id)),
+            Some(RowMenu::Rename) => self.rename = RenameGesture::of(sheet),
+            Some(RowMenu::MoveSelection) => {
+                self.request = Some(SheetRequest::MoveSelectionTo(sheet.id));
+            }
+            Some(RowMenu::Delete) => self.request = Some(SheetRequest::Delete(sheet.id)),
             None => {}
         }
     }
 
-    if let Some(sheet) = drag.sheet {
-        drag.target = drop_target(ui, &painted).or(drag.target);
-        let from = rows.iter().position(|row| row.id == sheet);
-        if let (Some(from), Some(target)) = (from, drag.target)
-            && from != target
-            && let Some((_, rect)) = painted.iter().find(|(index, _)| *index == target)
-        {
-            // The sheet lands after the row it is dropped on when it moves
-            // down the pages, and before it when it moves up.
-            let y = if target > from {
-                rect.bottom()
-            } else {
-                rect.top()
-            };
-            ui.painter().rect_filled(
-                egui::Rect::from_min_max(
-                    egui::pos2(rect.left(), y - CARET_HEIGHT * 0.5),
-                    egui::pos2(rect.right(), y + CARET_HEIGHT * 0.5),
-                ),
-                0.0,
-                Tokens::get(ui.ctx()).color.accent,
-            );
+    /// The row of the sheet being renamed, and what became of the name.
+    fn rename(
+        &mut self,
+        ui: &mut Ui,
+        cx: &Cx<'_, DesignFeature>,
+        line: &LineRow<'_>,
+        sheet: &SheetRow,
+    ) -> Response {
+        let rename = &mut self.rename;
+        let refusal = rename.refusal().map(str::to_owned);
+        let (field, outcome) = rename_row(
+            ui,
+            line,
+            sheet,
+            &mut rename.draft,
+            refusal.as_deref(),
+            rename.claim,
+        );
+        match outcome {
+            // Claimed until the field holds the keyboard.
+            RenameOutcome::Pending { focused } => rename.claim &= !focused,
+            RenameOutcome::Commit { entered } => {
+                let name = rename.draft.trim().to_owned();
+                // A refused name stays in the field, with why under it.
+                let refused = (!name.is_empty() && name != sheet.name)
+                    .then(|| rename_refusal(cx.model, sheet.id, &name))
+                    .flatten();
+                if let Some(reason) = refused {
+                    // Enter takes the keyboard back to change the name;
+                    // leaving the field does not, but the pass after a
+                    // refused Enter, where the field lets go of it, keeps
+                    // the claim Enter made.
+                    let again = rename.refusal().is_some();
+                    rename.claim = entered || (again && rename.claim);
+                    rename.refused = Some((rename.draft.clone(), reason));
+                } else {
+                    if !name.is_empty() && name != sheet.name {
+                        self.request = Some(SheetRequest::Rename {
+                            sheet: sheet.id,
+                            name,
+                        });
+                    }
+                    self.rename = RenameGesture::default();
+                }
+            }
+            RenameOutcome::Cancel => self.rename = RenameGesture::default(),
+        }
+        field
+    }
+
+    /// Mark where a dragged sheet would land, keep the gestures for the next
+    /// pass and raise what the rows asked for.
+    pub fn finish(mut self, ui: &Ui, cx: &mut Cx<'_, DesignFeature>) {
+        if let Some(sheet) = self.drag.sheet {
+            self.drag.target = drop_target(ui, &self.painted).or(self.drag.target);
+            let from = self.order.iter().position(|id| *id == sheet);
+            if let (Some(from), Some(target)) = (from, self.drag.target)
+                && from != target
+                && let Some((_, rect)) = self.painted.iter().find(|(place, _)| *place == target)
+            {
+                // The sheet lands after the row it is dropped on when it
+                // moves down the pages, and before it when it moves up.
+                let y = if target > from {
+                    rect.bottom()
+                } else {
+                    rect.top()
+                };
+                ui.painter().rect_filled(
+                    egui::Rect::from_min_max(
+                        egui::pos2(rect.left(), y - CARET_HEIGHT * 0.5),
+                        egui::pos2(rect.right(), y + CARET_HEIGHT * 0.5),
+                    ),
+                    0.0,
+                    Tokens::get(ui.ctx()).color.accent,
+                );
+            }
+        }
+        ui.ctx().data_mut(|data| {
+            data.insert_temp(rename_id(), self.rename);
+            data.insert_temp(drag_id(), self.drag);
+        });
+        if let Some(request) = self.request {
+            cx.wb.outbox.push(request);
         }
     }
-
-    ctx.data_mut(|data| {
-        data.insert_temp(rename_id(), rename);
-        data.insert_temp(drag_id(), drag);
-    });
-    if let Some(request) = request {
-        cx.wb.outbox.push(request);
-    }
-    true
 }
 
-/// The page the pointer is over while a row is dragged: the row it is on,
-/// or the first or the last above or below them all.
+/// The page the pointer is over while a row is dragged: the sheet it is on
+/// or among whose blocks it is, or the first or the last above or below them
+/// all.
 fn drop_target(ui: &Ui, painted: &[(usize, egui::Rect)]) -> Option<usize> {
     let pointer = ui.input(|input| input.pointer.interact_pos())?;
     let (first, last) = (painted.first()?, painted.last()?);
@@ -351,68 +421,6 @@ fn drop_target(ui: &Ui, painted: &[(usize, egui::Rect)]) -> Option<usize> {
         .iter()
         .find(|(_, rect)| rect.y_range().contains(pointer.y))
         .map(|(index, _)| *index)
-}
-
-/// Paint one sheet's row: its page number in the icon slot, its name in the
-/// label column, bright and heavier for the sheet on the canvas.
-fn sheet_row(ui: &mut Ui, row: &SheetRow, current: bool, draggable: bool) -> Response {
-    let t = Tokens::get(ui.ctx());
-    let (rect, _) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), SCHEMATIC_NAV_ROW_HEIGHT),
-        Sense::hover(),
-    );
-    let mut sense = Sense::click();
-    if draggable {
-        sense |= Sense::DRAG;
-    }
-    let response = ui.interact(rect, Id::new(("navigator-sheet-row", row.id)), sense);
-    let announced = row.announced();
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(
-            egui::WidgetType::SelectableLabel,
-            ui.is_enabled(),
-            current,
-            announced.clone(),
-        )
-    });
-    if response.hovered() || response.dragged() {
-        ui.painter().rect_filled(rect, 0.0, t.color.bg_hover);
-    }
-    ui.painter().text(
-        egui::pos2(rect.left() + NUMBER_CENTRE_X, rect.center().y),
-        egui::Align2::CENTER_CENTER,
-        row.page.to_string(),
-        theme::mono(SCHEMATIC_NAV_META_SIZE, FontWeight::Regular),
-        t.color.text_faint,
-    );
-    let name_left = rect.left() + NAME_LEFT;
-    ui.painter()
-        .with_clip_rect(egui::Rect::from_x_y_ranges(
-            name_left..=(rect.right() - 8.0).max(name_left),
-            rect.y_range(),
-        ))
-        .text(
-            egui::pos2(name_left, rect.center().y),
-            egui::Align2::LEFT_CENTER,
-            &row.name,
-            theme::sans(
-                SCHEMATIC_NAV_LABEL_SIZE,
-                if current {
-                    FontWeight::SemiBold
-                } else {
-                    FontWeight::Regular
-                },
-            ),
-            if current {
-                t.color.text
-            } else {
-                t.color.text_dim
-            },
-        );
-    theme::paint_focus_ring(ui, &response, rect);
-    // One deeper than the band, as every rail's own rows are.
-    rail::row(ui, &response, 1, None);
-    response
 }
 
 enum RenameOutcome {
@@ -433,29 +441,31 @@ enum RenameOutcome {
 /// under the row, from the name's left.
 fn rename_row(
     ui: &mut Ui,
+    line: &LineRow<'_>,
     row: &SheetRow,
     draft: &mut String,
     refusal: Option<&str>,
     claim: bool,
-) -> RenameOutcome {
+) -> (Response, RenameOutcome) {
     let t = Tokens::get(ui.ctx());
     let (rect, response) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), SCHEMATIC_NAV_ROW_HEIGHT),
         Sense::hover(),
     );
+    let number_x = rect.left() + line.icon_x();
     let page = row.page.to_string();
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), page.as_str())
     });
     ui.painter().text(
-        egui::pos2(rect.left() + NUMBER_CENTRE_X, rect.center().y),
+        egui::pos2(number_x, rect.center().y),
         egui::Align2::CENTER_CENTER,
         &page,
         theme::mono(SCHEMATIC_NAV_META_SIZE, FontWeight::Regular),
         t.color.text_faint,
     );
     let field = egui::Rect::from_min_max(
-        egui::pos2(rect.left() + NAME_LEFT - 4.0, rect.top() + 1.0),
+        egui::pos2(number_x + NAME_AFTER_ICON - 4.0, rect.top() + 1.0),
         egui::pos2(rect.right() - 6.0, rect.bottom() - 1.0),
     );
     let response = ui.put(
@@ -486,27 +496,28 @@ fn rename_row(
         );
     }
     let entered = ui.input(|input| input.key_pressed(Key::Enter));
-    if ui.input(|input| input.key_pressed(Key::Escape)) {
+    let outcome = if ui.input(|input| input.key_pressed(Key::Escape)) {
         RenameOutcome::Cancel
     } else if response.lost_focus() || (response.has_focus() && entered) {
         RenameOutcome::Commit { entered }
     } else {
         RenameOutcome::Pending { focused: held }
-    }
+    };
+    (response, outcome)
 }
 
 /// The row's menu: a sheet after it, its name, the selection moved onto
 /// it, and its deletion, which says when it asks first.
 ///
 /// A greyed row says why on hover: `read_only` while the drawing takes no
-/// change, and `move_refusal` on Move selection here while the selection
-/// cannot move.
+/// change, and why the selection cannot move on Move selection here. The
+/// drawing is asked only while the menu is open.
 fn row_menu(
     response: &Response,
+    model: &Model,
+    sheet: SheetId,
     current: bool,
     read_only: Option<&str>,
-    move_refusal: Option<&str>,
-    objects: usize,
 ) -> Option<RowMenu> {
     let (popup, _) = row_context_menu(response);
     let mut chosen = None;
@@ -528,13 +539,19 @@ fn row_menu(
         }
         // The selection is on the sheet on the canvas, so only another
         // sheet's row can take it.
-        if !current && row(ui, "Move selection here", move_refusal) {
-            chosen = Some(RowMenu::MoveSelection);
-            ui.close();
+        if !current {
+            let refusal = read_only.or_else(|| model.sheet_move_refusal());
+            if row(ui, "Move selection here", refusal) {
+                chosen = Some(RowMenu::MoveSelection);
+                ui.close();
+            }
         }
         ui.separator();
         // A sheet that holds objects asks what becomes of them first.
-        let delete = if objects > 0 {
+        let holds_objects = model
+            .active_sheet_catalog()
+            .is_some_and(|catalog| catalog.objects_on_sheet(sheet).next().is_some());
+        let delete = if holds_objects {
             "Delete\u{2026}"
         } else {
             "Delete"

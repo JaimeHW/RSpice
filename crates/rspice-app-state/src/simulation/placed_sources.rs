@@ -8,7 +8,7 @@
 //! The consumer side has exactly one walk of the plan, [`attribute_plan`], and
 //! the two match-arm sets it is handed — [`consumers_for`] for sources,
 //! [`port_consumers_for`] for RF ports — are private. Both surfaces that show
-//! these lists — the Simulation Studio page and the Design navigator's rail —
+//! these lists — the Simulation Studio page and the Design navigator —
 //! render the rows this module returns; neither re-derives a reference, so
 //! neither can disagree with the other about what an analysis is reading.
 //!
@@ -58,11 +58,10 @@
 //!
 //! - **One buffer.** [`sheet_excitations`] and [`placed_rf_ports`] read the
 //!   schematic handed to them: the sheet in front of the reader, live, with
-//!   uncommitted edits included. That is what the Design navigator's rails
-//!   list first, because the rail's first duty is the drawing on screen; the
-//!   model keeps what it read of it between frames.
-//! - **The whole design.** [`design_sources`] and [`design_rf_ports`] read the
-//!   frozen [`DesignProjection`]: every occurrence the execution plan binds,
+//!   uncommitted edits included. That is what the Design navigator lists
+//!   first, because its first duty is the drawing on screen; the model keeps
+//!   what it read of it between frames.
+//! - **The whole design.** [`design_excitations`] reads the frozen [`DesignProjection`]: every occurrence the execution plan binds,
 //!   each master's own placed excitations tagged with the occurrence path the
 //!   run reaches them through. A source drawn inside a child master is driven
 //!   by the run and is listed only here, so the studio page whose one job is
@@ -208,10 +207,10 @@ pub struct PlacedSource {
     /// hierarchy to place it in.
     ///
     /// `None` is not the root. A buffer read on its own is its own root as far
-    /// as that reading goes, and saying so is what keeps a rail listing the
+    /// as that reading goes, and saying so is what keeps a list showing the
     /// sheet in front of the reader when the configured design does not
     /// resolve — but it is not a claim about where the run reaches it, which
-    /// is what [`design_sources`] answers.
+    /// is what [`design_excitations`] answers.
     pub occurrence: Option<InstancePath>,
     /// The cell view the source is drawn in, when the list was read from a
     /// design: the testbench for a source its root places, the master for
@@ -476,7 +475,8 @@ pub(crate) fn sheet_excitations(
 /// Sources come back by occurrence and then by reference, which puts the
 /// design root's own first and keeps each occurrence's sources in the order
 /// [`placed_sources`] lists a sheet's.
-pub fn design_sources(
+#[cfg(test)]
+fn design_sources(
     libraries: &LibraryManager,
     stimulus_library: &StimulusLibrary,
     data_root: Option<&Path>,
@@ -494,7 +494,8 @@ pub fn design_sources(
 /// addresses them by and the run has one index for the flattened design. That
 /// is also why [`duplicate_port_numbers`] over this list is a real finding: two
 /// occurrences each carrying `P1` claim one index of one matrix.
-pub fn design_rf_ports(
+#[cfg(test)]
+fn design_rf_ports(
     libraries: &LibraryManager,
     stimulus_library: &StimulusLibrary,
     data_root: Option<&Path>,
@@ -581,10 +582,7 @@ pub fn test_excitations<E>(
             with_source_consumers(source, drive, plan)
         })
         .collect();
-    (
-        sources,
-        design_rf_ports(libraries, stimulus_library, data_root, &projection, plan),
-    )
+    (sources, excitations.rf_ports(plan))
 }
 
 /// `source`, drawn on `testbench` as `component`, as the test `stimuli`
@@ -665,6 +663,30 @@ impl DesignExcitations {
                 ..port.clone()
             })
             .collect()
+    }
+
+    pub(crate) fn source_count(&self) -> usize {
+        self.sources.len()
+    }
+
+    /// The source at `index` with what `plan` reads it as.
+    pub(crate) fn source(
+        &self,
+        index: usize,
+        plan: Option<&SimulationPlan>,
+    ) -> Option<PlacedSource> {
+        let (source, drive) = self.sources.get(index)?;
+        Some(with_source_consumers(source.clone(), *drive, plan))
+    }
+
+    /// The sources in order, each with an empty consumer list.
+    pub(crate) fn placed_sources(&self) -> impl Iterator<Item = &PlacedSource> {
+        self.sources.iter().map(|(source, _)| source)
+    }
+
+    /// The RF ports in order, each with an empty consumer list.
+    pub(crate) fn placed_ports(&self) -> &[PlacedRfPort] {
+        &self.ports
     }
 }
 
@@ -788,7 +810,7 @@ impl LibraryStamp {
 
 /// The retained whole-design half, rebuilt only for a projection this thread
 /// has not already answered about.
-fn design_excitations(
+pub(crate) fn design_excitations(
     libraries: &LibraryManager,
     stimulus_library: &StimulusLibrary,
     data_root: Option<&Path>,
@@ -888,6 +910,24 @@ fn walk_design(
     });
     ports.sort_by(port_order);
     DesignExcitations { sources, ports }
+}
+
+/// The words a search finds a source by beside its own texts: the plain name
+/// of its type, the keyword its netlist line spells that with, and the name
+/// of the stimulus it follows. A part that is no source has none.
+pub fn source_words(component: &Component, library: &StimulusLibrary) -> Vec<String> {
+    if source_family(component.kind).is_none() {
+        return Vec::new();
+    }
+    let kind = library.driven(component).kind;
+    let keyword = StimulusFamily::of(kind).and_then(StimulusFamily::keyword);
+    let stimulus = library.drive_of(component).stimulus();
+    source_family(kind)
+        .into_iter()
+        .chain(keyword)
+        .chain(stimulus.map(|stimulus| stimulus.name()))
+        .map(str::to_owned)
+        .collect()
 }
 
 /// Whether a master places anything either list would carry. Asked before the

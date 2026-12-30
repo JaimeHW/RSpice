@@ -526,8 +526,8 @@ impl RSpiceApp {
     /// press had done the source feature's part (the updated symbol to open,
     /// the offered device to arm), which the shell once did as the page
     /// returned; then the axis the canvas's Sweep value set on the run set,
-    /// and the run it asked for; then what the design navigator's Sheets
-    /// rail or the canvas path chip asked of a sheet; then the commands it ran next and what it said once they
+    /// and the run it asked for; then what a sheet's row in the Navigator
+    /// or the canvas path chip asked of a sheet; then the commands it ran next and what it said once they
     /// had run, the print workflow it asked for, the snap that follows a new schematic grid, the
     /// shortcut resolver's reset when a shortcut library was put in use, the
     /// open waveform view starting again from changed defaults, the dataset

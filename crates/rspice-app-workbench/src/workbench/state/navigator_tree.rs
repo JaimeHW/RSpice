@@ -1,8 +1,8 @@
 //! Where a navigator tree is unfolded, and which node it is pointing at.
 //!
 //! Expansion is a reading position rather than project data, so it is keyed by
-//! what the design calls the node — a folded instance path, or a folded master
-//! reference — and never by a row index. That is what lets it survive a
+//! what the design calls the node — a folded instance path, a sheet's id, a
+//! net's name — and never by a row index. That is what lets it survive a
 //! re-render, a re-resolve, and a design edit that inserts a row above it.
 //!
 //! One state per workspace. A navigator serves whichever workspace is showing,
@@ -18,40 +18,68 @@ use crate::state::InstancePath;
 
 use super::{WorkbenchSession, Workspace};
 
-/// One node a navigator tree can unfold.
+/// One node a navigator can unfold.
 ///
-/// Masters and occurrences key two different spaces over the same design — one
-/// cell view is one master and many occurrences — so the variant is what keeps
-/// a folded master reference from colliding with a folded instance path.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+/// The kinds key different spaces over the same design, so the variant is
+/// what keeps a net named `x1` from colliding with the block `X1`.
+#[derive(
+    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub enum NavigatorTreeNode {
-    /// A master group, keyed by its folded `library` or `library/cell`.
-    Master(String),
+    /// A design's top cell, keyed by its cell view.
+    Top(String),
+    /// A sheet, keyed by the instance path it is drawn for and its id.
+    Sheet(String),
     /// An occurrence, keyed by [`InstancePath::fold_key`].
     Occurrence(String),
+    /// A net's pins, keyed by the net's name.
+    Net(String),
+    /// A bus's bits, keyed by the bus's name.
+    Bus(String),
+    /// A family of the stimulus library's list, keyed by its name, which
+    /// stands folded where it is held.
+    StimulusFamily(String),
 }
 
-/// What one navigator's tree has unfolded, selected, and been asked to reveal.
+impl NavigatorTreeNode {
+    /// Whether the node stands unfolded until it is folded: the top of a
+    /// design and its sheets do, so that a design opens on the blocks its
+    /// own sheets place and no deeper.
+    const fn starts_unfolded(&self) -> bool {
+        matches!(self, Self::Top(_) | Self::Sheet(_))
+    }
+}
+
+/// What one navigator has unfolded and which occurrence it is pointing at.
 #[derive(Debug, Clone, Default)]
 pub struct NavigatorTreeState {
-    expanded: BTreeSet<NavigatorTreeNode>,
+    /// The nodes that stand otherwise than they start.
+    turned: BTreeSet<NavigatorTreeNode>,
     selection: Option<InstancePath>,
-    scroll_to: Option<InstancePath>,
+    /// Counts every fold and unfold, for what is kept of the rows.
+    revision: u64,
 }
 
 impl NavigatorTreeState {
     pub fn is_expanded(&self, node: &NavigatorTreeNode) -> bool {
-        self.expanded.contains(node)
+        node.starts_unfolded() != self.turned.contains(node)
     }
 
     pub fn toggle(&mut self, node: NavigatorTreeNode) {
-        if !self.expanded.remove(&node) {
-            self.expanded.insert(node);
+        self.revision += 1;
+        if !self.turned.remove(&node) {
+            self.turned.insert(node);
         }
     }
 
     pub fn expand(&mut self, node: NavigatorTreeNode) {
-        self.expanded.insert(node);
+        if !self.is_expanded(&node) {
+            self.toggle(node);
+        }
+    }
+
+    pub const fn revision(&self) -> u64 {
+        self.revision
     }
 
     /// The occurrence the tree is pointing at.
@@ -59,20 +87,9 @@ impl NavigatorTreeState {
         self.selection.as_ref()
     }
 
-    pub fn select(&mut self, occurrence: InstancePath) {
-        self.selection = Some(occurrence);
-    }
-
-    /// Point at one occurrence and ask the tree to bring it into view.
-    pub fn reveal(&mut self, occurrence: InstancePath) {
-        self.scroll_to = Some(occurrence.clone());
-        self.selection = Some(occurrence);
-    }
-
-    /// The occurrence to bring into view, taken by the frame that does it: a
-    /// reveal that stayed pending would fight every later scroll.
-    pub fn take_scroll_to(&mut self) -> Option<InstancePath> {
-        self.scroll_to.take()
+    /// Point at one occurrence, or at none.
+    pub fn select(&mut self, occurrence: Option<InstancePath>) {
+        self.selection = occurrence;
     }
 }
 
@@ -91,15 +108,21 @@ impl NavigatorTrees {
         self.trees.entry(workspace).or_default()
     }
 
-    /// The nodes that this workspace's tree has unfolded.
+    /// The nodes of this workspace's tree that stand otherwise than they
+    /// start.
     #[must_use]
-    pub fn unfolded(&self, workspace: Workspace) -> BTreeSet<NavigatorTreeNode> {
-        (self.trees.get(&workspace)).map_or_else(BTreeSet::new, |tree| tree.expanded.clone())
+    pub fn turned(&self, workspace: Workspace) -> BTreeSet<NavigatorTreeNode> {
+        (self.trees.get(&workspace)).map_or_else(BTreeSet::new, |tree| tree.turned.clone())
     }
 
-    /// Unfold just `nodes` in this workspace's tree.
-    pub fn unfold(&mut self, workspace: Workspace, nodes: BTreeSet<NavigatorTreeNode>) {
-        self.for_workspace(workspace).expanded = nodes;
+    /// Have just `nodes` of this workspace's tree stand otherwise than they
+    /// start.
+    pub fn turn(&mut self, workspace: Workspace, nodes: BTreeSet<NavigatorTreeNode>) {
+        let tree = self.for_workspace(workspace);
+        if tree.turned != nodes {
+            tree.turned = nodes;
+            tree.revision += 1;
+        }
     }
 
     /// What this workspace's navigator is filtering by. A workspace nobody has

@@ -43,6 +43,7 @@ impl Model {
             frame_sync: Default::default(),
             held_projection: Default::default(),
             kept_excitations: Default::default(),
+            kept_listing: Default::default(),
             stimulus_uses_memo: Default::default(),
             parts_index_memo: Default::default(),
             library_folder_reading: Default::default(),

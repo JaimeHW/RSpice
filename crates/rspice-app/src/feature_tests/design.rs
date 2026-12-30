@@ -710,7 +710,7 @@ fn a_local_copy_reopens_the_editor_in_the_frame_it_is_chosen() {
 }
 
 /// A source that follows a stimulus the project no longer has is given its
-/// own values from its row in the navigator's Stimuli rail, as the row's
+/// own values from its row in the Navigator, as the row's
 /// tooltip says: the row's menu offers the stimulus verbs the drawing's menu
 /// offers for it.
 #[test]

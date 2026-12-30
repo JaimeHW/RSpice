@@ -176,6 +176,7 @@ fn forget_project_presentation(state: &mut AppState) {
             .clear();
     }
     state.design.find_replace.forget_hits();
+    state.design.navigator.forget_project();
 }
 
 /// Accept a loaded project as the open one, after resetting what the

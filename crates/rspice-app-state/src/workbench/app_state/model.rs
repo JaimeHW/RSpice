@@ -11,6 +11,7 @@
 mod cross_probe;
 mod definition_index;
 mod deleted_symbol;
+mod design_excitations;
 mod design_management;
 mod design_net;
 mod drawing_sheet;
@@ -168,6 +169,8 @@ pub struct Model {
     pub held_projection: gesture_hold::HeldProjection,
     /// The open sheet's sources and RF ports, as last read. Runtime only.
     pub kept_excitations: open_sheet_excitations::KeptExcitations,
+    /// Every source and RF port of the design in the order a list shows them.
+    pub kept_listing: design_excitations::KeptListing,
     /// Who uses each stimulus, as last read, and what it was read from.
     /// Runtime only.
     pub stimulus_uses_memo: crate::workbench::app_state::design_history::StimulusUseMemo,

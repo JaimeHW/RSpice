@@ -660,7 +660,7 @@ fn multi_panel(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
     // The docks share one reading position, so a selection reaching across a
     // sheet boundary — which a navigator net row can produce — is reported
     // here exactly as the navigator lists it.
-    let scope = sheet_visibility::sheet_scope(ui.ctx());
+    let scope = cx.state.navigator.scope(cx.model);
     let selected: Vec<Component> = cx
         .model
         .schematic

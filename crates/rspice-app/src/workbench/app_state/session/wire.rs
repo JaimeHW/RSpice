@@ -18,6 +18,7 @@ use crate::workbench::app_state::AppState;
 use rspice_app_code::workbench::documents::netlist_document::NetlistSession;
 use rspice_app_code::workbench::slots::code::SourceState;
 use rspice_app_design::workbench::app::dialogs::selection::bulk_filter::SelectionBulkFilterSession;
+use rspice_app_design::workbench::design::navigator::NavigatorView;
 use rspice_app_design::workbench::slots::design::{DesignPanel, DesignState};
 use rspice_app_models::workbench::slots::models::ModelsState;
 use rspice_app_project::workbench::project::workspace_state::ProjectPage;
@@ -274,6 +275,8 @@ pub(crate) struct WorkbenchWire {
     #[serde(default)]
     design_panel: DesignPanel,
     #[serde(default)]
+    navigator: NavigatorView,
+    #[serde(default)]
     documents: WorkspaceDocumentRegistry,
     #[serde(default)]
     netlist: NetlistSession,
@@ -351,6 +354,8 @@ pub(crate) struct WorkbenchWireRef<'a> {
     console_page: &'a ConsolePage,
     #[serde(default)]
     design_panel: &'a DesignPanel,
+    #[serde(default)]
+    navigator: &'a NavigatorView,
     #[serde(default)]
     documents: &'a WorkspaceDocumentRegistry,
     #[serde(default)]
@@ -514,6 +519,7 @@ impl<'a> WorkbenchWireRef<'a> {
             workspace_preset,
             console_page,
             design_panel: &design.design_panel,
+            navigator: &design.navigator.view,
             documents,
             netlist: Cow::Owned(code.netlist_session(generated_netlist)),
             project_page: &project.project_page,
@@ -555,6 +561,7 @@ impl<'a> WorkbenchWireRef<'a> {
             workspace_preset: *self.workspace_preset,
             console_page: *self.console_page,
             design_panel: *self.design_panel,
+            navigator: *self.navigator,
             documents: self.documents.clone(),
             netlist: self.netlist.clone().into_owned(),
             project_page: *self.project_page,
@@ -597,6 +604,7 @@ impl<'a> From<&'a WorkbenchWire> for WorkbenchWireRef<'a> {
             workspace_preset: &wire.workspace_preset,
             console_page: &wire.console_page,
             design_panel: &wire.design_panel,
+            navigator: &wire.navigator,
             documents: &wire.documents,
             netlist: Cow::Borrowed(&wire.netlist),
             project_page: &wire.project_page,
@@ -726,6 +734,7 @@ impl WorkbenchWire {
         *workspace_preset = self.workspace_preset;
         *console_page = self.console_page;
         state.design.design_panel = self.design_panel;
+        state.design.navigator.view = self.navigator;
         *documents = self.documents;
         state.code.restore_netlist_session(self.netlist);
         state.project.project_page = self.project_page;

@@ -27,7 +27,7 @@ fn navigator_heading_and_search_expose_explicit_accesskit_names() {
                     ui,
                     &mut query,
                     "navigator-accessibility-test",
-                    "Find instance, net or port",
+                    "Find part, net or port",
                     &mut focus_pending,
                 );
             });
@@ -44,6 +44,6 @@ fn navigator_heading_and_search_expose_explicit_accesskit_names() {
     }));
     assert!(nodes.iter().any(|(_, node)| {
         node.role() == egui::accesskit::Role::TextInput
-            && node.label() == Some("Find instance, net or port")
+            && node.label() == Some("Find part, net or port")
     }));
 }

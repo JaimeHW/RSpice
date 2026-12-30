@@ -208,6 +208,16 @@ fn parse_interface_order(raw: &str) -> Option<usize> {
 }
 
 impl Component {
+    /// What a reader calls this part: a port by its own name, which its value
+    /// holds, and every other part by its reference.
+    pub fn reader_name(&self) -> &str {
+        if self.kind == ComponentType::Port {
+            self.value.trim()
+        } else {
+            &self.name
+        }
+    }
+
     /// The interface pin this component declares, when it is a named port.
     ///
     /// The port's name lives in `value` (it doubles as the net name); the

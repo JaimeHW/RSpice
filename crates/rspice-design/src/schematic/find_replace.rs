@@ -203,6 +203,12 @@ impl FindQuery {
         })
     }
 
+    /// Whether a find of plain text matches `text`. A find of field words
+    /// names the only texts it is for, and `text` is none of them.
+    pub fn finds(&self, text: &str) -> bool {
+        self.fields.is_empty() && self.pattern.is_match(text)
+    }
+
     /// `text` with every match replaced, if anything matched.
     pub fn replace(&self, text: &str) -> Option<String> {
         if !self.pattern.is_match(text) {
@@ -292,7 +298,7 @@ pub fn find_in_document(
                 matches.push(FindMatch {
                     object_id: component.id,
                     field,
-                    owner: component.name.clone(),
+                    owner: component.reader_name().to_owned(),
                     before: before.to_owned(),
                     after,
                 });
@@ -409,13 +415,13 @@ fn find_fields(
             FieldWord::Value => found(
                 component.id,
                 FindField::Value,
-                &component.name,
+                component.reader_name(),
                 &component.value,
             ),
             FieldWord::Cell | FieldWord::Label => found(
                 component.id,
                 FindField::Master,
-                &component.name,
+                component.reader_name(),
                 &PartCell::of(component).name(),
             ),
         })

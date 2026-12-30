@@ -5,11 +5,13 @@
 //! value, parameter or master matches, every net label or bus whose name
 //! does and every note whose text does, is a hit, in the design's root cell
 //! view and in every cell view placed below it, read-only ones included.
-//! Enter and F3 step through the hits; each opens its cell view and sheet,
-//! selects the object and centres it. Unfolded, the Replace row replaces the
-//! hits that are ticked, as one undo step however many cell views they are
-//! in, and nothing changes anywhere unless every new name in every one of
-//! them is legal. A master, a bus or a note is found, never replaced.
+//! [`found_objects`] makes the hits, with the nets, sheets and sources found
+//! beside them, into the rows the Navigator lists. Enter and F3 step through
+//! the rows; each opens its cell view and sheet, selects the object and
+//! centres it. Unfolded, the Replace row replaces the hits that are ticked,
+//! as one undo step however many cell views they are in, and nothing changes
+//! anywhere unless every new name in every one of them is legal. A master, a
+//! bus or a note is found, never replaced.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -24,14 +26,19 @@ use rspice_vocabulary::quantity::{QuantityPresentationPolicy, UiNumberLocale};
 use crate::properties::PropertyEditorSchema;
 use crate::schematic::view::sheet_visibility::object_is_on_active_sheet;
 use crate::state::workspace::DocumentOccurrence;
-use crate::state::{CellViewRef, InstancePath, Point};
+use crate::state::{CellViewRef, InstancePath, Point, SheetId};
 use crate::workbench::app::actions::property_edit::FieldReader;
 use crate::workbench::app::actions::workspace::sync_active_schematic;
 use crate::workbench::app_state::Model;
-use crate::workbench::design::navigator::hierarchy_tree::open_occurrence;
-use crate::workbench::framework::requests::ShowOnSchematic;
+use crate::workbench::design::navigator::hierarchy_tree::{open_occurrence, sheets_stamp};
+use crate::workbench::design::navigator::select_net;
+use crate::workbench::framework::requests::{SheetRequest, ShowOnSchematic};
 use crate::workbench::slots::{DesignState, RunsState};
 use crate::workbench::state::WorkbenchSession;
+
+pub mod found_objects;
+
+use found_objects::{Found, FoundKey, FoundObjects};
 
 /// Find's draft. It outlives one search, as a find box does; the text it
 /// finds is the Navigator's search box.
@@ -41,14 +48,20 @@ pub struct FindState {
     pub replacing: bool,
     pub replace: String,
     pub options: FindOptions,
-    /// The hit Enter, F3 or a click last showed.
-    pub(crate) current: Option<HitKey>,
+    /// The row Enter, F3 or a click last showed.
+    pub(crate) current: Option<FoundKey>,
+    /// Where that row stands among the rows it was last looked up in.
+    current_at: Option<(Arc<FoundObjects>, FoundKey, Option<usize>)>,
+    /// The current row the list last brought into view.
+    in_view: Option<FoundKey>,
     /// The hits the reader unticked, which Replace leaves alone.
     pub(crate) unticked: BTreeSet<HitKey>,
     /// The text and options the ticks and the current hit belong to.
     searched: Option<(String, FindOptions)>,
-    /// The hits the Navigator shows, with what they were read from.
-    shown: Option<(HitsRead, ShownHits)>,
+    /// The rows the Navigator shows, with what they were read from.
+    shown: Option<(ObjectsRead, Arc<FoundObjects>)>,
+    /// Whether the sheet in view draws a hit of the rows beside it.
+    on_sheet: Option<(Arc<FoundObjects>, Option<SheetId>, bool)>,
     /// What stands against replacing them, with what it was read from.
     refused: Option<(RefusalRead, Option<String>)>,
 }
@@ -57,30 +70,43 @@ pub struct FindState {
 /// the frames that show it.
 pub type ShownHits = Arc<Result<Vec<DocumentMatches>, String>>;
 
-/// Everything a search's hits are read from: the texts and options, where
-/// the design is entered, and the stamp of every drawing and of what makes
-/// one read-only. Equal reads find equal hits.
+/// Everything the rows of a search are read from: the texts and options,
+/// where the design is entered, and the stamp of every drawing, of its
+/// sheets and stimuli, and of what makes one read-only. Equal reads find
+/// equal rows.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct HitsRead {
+struct ObjectsRead {
     find: String,
     replace: String,
+    replacing: bool,
     options: FindOptions,
     active: CellViewRef,
     occurrence: DocumentOccurrence,
     drawings: u64,
+    sheets: u64,
+    stimuli: u64,
     read_only: (bool, bool, u64, crate::state::write_policy::LiveEditing),
 }
 
-impl HitsRead {
+impl ObjectsRead {
     fn of(find: &str, form: &FindState, model: &Model) -> Self {
         let content = &model.workspace.content;
+        // A drag stamps the drawing anew with every move of the pointer and
+        // renames nothing: what was found before it stands until the drop.
+        let held = form
+            .shown
+            .as_ref()
+            .filter(|_| model.canvas_gesture_in_progress());
         Self {
             find: find.to_owned(),
             replace: form.replace.clone(),
+            replacing: form.replacing,
             options: form.options,
             active: content.active_schematic_reference(),
             occurrence: content.active_occurrence_or_root(),
-            drawings: drawings_stamp(model),
+            drawings: held.map_or_else(|| drawings_stamp(model), |(read, _)| read.drawings),
+            sheets: sheets_stamp(model),
+            stimuli: content.stimulus_library.stamp(),
             read_only: (
                 model.safe_mode.project_read_only(),
                 model.schematic_edit_read_only(),
@@ -138,8 +164,6 @@ pub struct DocumentMatches {
     pub(crate) reference: CellViewRef,
     pub(crate) key: String,
     pub path: String,
-    /// Where the design places the cell view first, which a hit in it opens.
-    pub(crate) occurrence: InstancePath,
     /// Whether nothing in the cell view may change, so Replace passes it by.
     pub read_only: bool,
     pub matches: Vec<FindMatch>,
@@ -187,6 +211,8 @@ impl FindState {
     /// made in goes away.
     pub fn forget_hits(&mut self) {
         self.current = None;
+        self.current_at = None;
+        self.in_view = None;
         self.unticked.clear();
         self.searched = None;
     }
@@ -201,10 +227,29 @@ impl FindState {
         };
     }
 
-    /// Where the current hit stands among `found`, counting from zero.
-    pub(crate) fn current_position(&self, found: &[DocumentMatches]) -> Option<usize> {
+    /// Where the current row stands among `found`, counting from zero.
+    pub(crate) fn current_position(&mut self, found: &Arc<FoundObjects>) -> Option<usize> {
         let current = self.current.as_ref()?;
-        hits(found).position(|(document, found)| document.hit_key(found) == *current)
+        if let Some((rows, key, at)) = &self.current_at
+            && Arc::ptr_eq(rows, found)
+            && key == current
+        {
+            return *at;
+        }
+        let at = found.position(current);
+        self.current_at = Some((Arc::clone(found), current.clone(), at));
+        at
+    }
+
+    /// The current row, the first time it is asked for since it became
+    /// current: the list scrolls to it once, and the reader scrolls freely
+    /// from there.
+    pub(crate) fn to_bring_into_view(&mut self, position: Option<usize>) -> Option<usize> {
+        if self.in_view == self.current {
+            return None;
+        }
+        self.in_view.clone_from(&self.current);
+        position
     }
 }
 
@@ -230,68 +275,109 @@ pub fn find_hits(
     form: &FindState,
     model: &Model,
 ) -> Result<Vec<DocumentMatches>, String> {
-    let query = FindQuery::new(find, &form.replace, form.options, FindTargets::default())?;
+    let query = query_of(find, form)?;
+    Ok(hits_in(&documents_in_design(model), &query, model))
+}
+
+fn query_of(find: &str, form: &FindState) -> Result<FindQuery, String> {
+    if find.is_empty() {
+        return Err("Type the text to find in the search field.".to_owned());
+    }
+    FindQuery::new(find, &form.replace, form.options, FindTargets::default())
+}
+
+fn hits_in(
+    drawings: &[(CellViewRef, InstancePath)],
+    query: &FindQuery,
+    model: &Model,
+) -> Vec<DocumentMatches> {
     let mut found = Vec::new();
-    for (reference, occurrence) in documents_in_design(model) {
-        let Some(document) = document_for(model, &reference) else {
+    for (reference, _) in drawings {
+        let Some(document) = document_for(model, reference) else {
             continue;
         };
-        let matches = find_in_document(document, &query, |_| true);
+        let matches = find_in_document(document, query, |_| true);
         if !matches.is_empty() {
             found.push(DocumentMatches {
-                read_only: read_only(model, &reference),
+                read_only: read_only(model, reference),
                 key: reference.key(),
                 path: reference.display_path(),
-                reference,
-                occurrence,
+                reference: reference.clone(),
                 matches,
             });
         }
     }
-    Ok(found)
+    found
 }
 
-/// [`find_hits`], for the Navigator, which asks every frame while its
-/// search box holds text: the hits are found again only once the search or
-/// anything they are read from changes.
-pub fn shown_hits(find: &str, form: &mut FindState, model: &Model) -> ShownHits {
-    let read = HitsRead::of(find, form, model);
-    match &form.shown {
-        Some((shown, found)) if *shown == read => Arc::clone(found),
-        _ => {
-            let found = Arc::new(find_hits(find, form, model));
-            form.shown = Some((read, Arc::clone(&found)));
-            found
-        }
+/// Everything `find` finds, as the rows the Navigator lists. It asks for
+/// them every frame while its search box holds text: they are found again
+/// only once the search or anything they are read from changes.
+pub fn shown_objects(find: &str, form: &mut FindState, model: &Model) -> Arc<FoundObjects> {
+    let read = ObjectsRead::of(find, form, model);
+    if let Some((shown, found)) = &form.shown
+        && *shown == read
+    {
+        return Arc::clone(found);
     }
+    let query = query_of(find, form);
+    let drawings = documents_in_design(model);
+    let hits = query
+        .as_ref()
+        .map(|query| hits_in(&drawings, query, model))
+        .map_err(Clone::clone);
+    let projection = model.design_projection_through_gesture().ok();
+    let found = Arc::new(found_objects::found_objects(
+        model,
+        projection.as_deref(),
+        query.as_ref().ok(),
+        drawings,
+        Arc::new(hits),
+        form.replacing,
+    ));
+    form.shown = Some((read, Arc::clone(&found)));
+    found
 }
 
 /// Why Find next and Find previous would show no hit of `find`: the search
-/// cannot be read, or nothing matches it. Read from the hits the Navigator
+/// cannot be read, or nothing matches it. Read from the rows the Navigator
 /// found for the same search over the same drawings, never found here; with
 /// none to read it says nothing, and the press answers.
 pub fn find_step_refusal(find: &str, form: &FindState, model: &Model) -> Option<String> {
     let (read, found) = form.shown.as_ref()?;
-    if *read != HitsRead::of(find, form, model) {
+    if *read != ObjectsRead::of(find, form, model) {
         return None;
     }
-    match found.as_ref() {
+    match found.hits.as_ref() {
         Err(reason) => Some(reason.clone()),
-        Ok(found) if hits(found).next().is_none() => Some(format!("Nothing matches {find}.")),
+        Ok(_) if found.rows.is_empty() => Some(format!("Nothing matches {find}.")),
         Ok(_) => None,
     }
 }
 
-/// How many hits of `found` the sheet in view draws: what Select all hits
-/// can select from here.
-pub(crate) fn hits_on_this_sheet(model: &Model, found: &[DocumentMatches]) -> usize {
+/// Whether the sheet in view draws a hit of `found`: whether Select all hits
+/// can select anything from here.
+pub(crate) fn hit_on_this_sheet(
+    form: &mut FindState,
+    model: &Model,
+    found: &Arc<FoundObjects>,
+) -> bool {
+    let sheet = model.active_sheet_id();
+    if let Some((read, on, answer)) = &form.on_sheet
+        && Arc::ptr_eq(read, found)
+        && *on == sheet
+    {
+        return *answer;
+    }
     let active = model.workspace.content.active_schematic_reference().key();
-    hits(found)
-        .filter(|(document, found)| {
+    let answer = (found.hits.as_ref().as_ref()).is_ok_and(|texts| {
+        hits(texts).any(|(document, found)| {
             document.key.eq_ignore_ascii_case(&active)
                 && object_is_on_active_sheet(model, found.object_id)
         })
-        .count()
+    });
+    form.on_sheet = Some((Arc::clone(found), sheet, answer));
+    answer
 }
 
 /// Why Select all hits selects nothing.
@@ -339,7 +425,10 @@ fn documents_in_design(model: &Model) -> Vec<(CellViewRef, InstancePath)> {
     order
 }
 
-fn document_for<'a>(model: &'a Model, reference: &CellViewRef) -> Option<&'a SchematicDocument> {
+pub(crate) fn document_for<'a>(
+    model: &'a Model,
+    reference: &CellViewRef,
+) -> Option<&'a SchematicDocument> {
     if *reference == model.workspace.content.active_schematic_reference() {
         Some(model.schematic.document())
     } else {
@@ -384,28 +473,71 @@ fn hit_position(document: &SchematicDocument, found: &FindMatch) -> Option<Point
     }
 }
 
-/// Show one hit: open its cell view where the design places it, unless it
-/// is the one in front, then bring forward the sheet that draws it, select
-/// it and centre on it.
-pub(crate) fn show_hit(
+/// Show one row: open its cell view where the design places it, unless it
+/// is the one in front, then bring forward the sheet that draws the object,
+/// select it and centre on it.
+pub(crate) fn show_found(
     design: &mut DesignState,
     model: &mut Model,
     wb: &mut WorkbenchSession,
     runs: &RunsState,
-    document: &DocumentMatches,
-    found: &FindMatch,
+    found: &FoundObjects,
+    index: usize,
 ) -> bool {
+    let Some(row) = found.rows.get(index) else {
+        return false;
+    };
+    let drawing = &found.drawings[row.drawing];
     let active = model.workspace.content.active_schematic_reference();
-    if !document.key.eq_ignore_ascii_case(&active.key()) {
-        open_occurrence(design, model, wb, runs, &document.occurrence);
+    if !drawing.key.eq_ignore_ascii_case(&active.key()) {
+        open_occurrence(design, model, wb, runs, &drawing.occurrence);
     }
-    let Some(point) =
-        document_for(model, &document.reference).and_then(|drawing| hit_position(drawing, found))
-    else {
-        // A hit the drawing lost since the search ran.
+    let document = document_for(model, &drawing.reference);
+    let mut selection = Selection::default();
+    let shown = match (&row.found, found.text(row)) {
+        (Found::Net(net), _) => {
+            let net = &drawing.nets[*net];
+            let parts = net
+                .terminals
+                .iter()
+                .map(|terminal| terminal.component_id)
+                .collect::<Vec<_>>();
+            return select_net(
+                design,
+                model,
+                wb,
+                runs,
+                &[net.name.as_str()],
+                &net.wire_ids,
+                &parts,
+            );
+        }
+        (Found::Sheet(sheet), _) => {
+            wb.outbox.push(SheetRequest::Open(*sheet));
+            return true;
+        }
+        (_, Some((_, hit))) => {
+            select_hit(&mut selection, hit);
+            document
+                .and_then(|document| hit_position(document, hit))
+                .map(|point| (hit.object_id, point))
+        }
+        (Found::Part { id, .. }, None) => {
+            selection.select_component(*id);
+            document
+                .and_then(|document| document.components.iter().find(|part| part.id == *id))
+                .map(|part| (*id, part.pos))
+        }
+        (Found::Text(_), None) => None,
+    };
+    let Some((object, point)) = shown else {
+        // An object the drawing lost since the search ran.
         model.report_failure(
             "Hit not shown",
-            format!("{} is no longer in {}.", found.owner, document.path),
+            format!(
+                "The object is no longer in {}.",
+                drawing.reference.display_path()
+            ),
         );
         return false;
     };
@@ -413,15 +545,13 @@ pub(crate) fn show_hit(
         .workspace
         .content
         .design_management
-        .sheet_catalog(&document.key)
+        .sheet_catalog(&drawing.key)
         .filter(|catalog| catalog.sheets().len() > 1)
-        .and_then(|catalog| catalog.sheet_for_object(found.object_id));
-    let mut selection = Selection::default();
-    select_hit(&mut selection, found);
+        .and_then(|catalog| catalog.sheet_for_object(object));
     design
         .navigation_parts(model, wb, runs)
         .show_on_schematic(ShowOnSchematic {
-            cell_view: document.reference.clone(),
+            cell_view: drawing.reference.clone(),
             sheet,
             point,
             selection,
@@ -438,8 +568,8 @@ fn select_hit(selection: &mut Selection, found: &FindMatch) {
     }
 }
 
-/// Step to the hit after the current one (`forward`) or before it, wrapping
-/// at the ends, and show it. With no current hit the first or the last is
+/// Step to the row after the current one (`forward`) or before it, wrapping
+/// at the ends, and show it. With no current row the first or the last is
 /// shown.
 pub(crate) fn step_hit(
     design: &mut DesignState,
@@ -450,14 +580,12 @@ pub(crate) fn step_hit(
     forward: bool,
 ) {
     design.find_replace.follow(find);
-    let found = match find_hits(find, &design.find_replace, model) {
-        Ok(found) => found,
-        Err(reason) => {
-            wb.prompt_warning(reason);
-            return;
-        }
-    };
-    let count = hits(&found).count();
+    let found = shown_objects(find, &mut design.find_replace, model);
+    if let Err(reason) = found.hits.as_ref() {
+        wb.prompt_warning(reason.clone());
+        return;
+    }
+    let count = found.rows.len();
     if count == 0 {
         wb.prompt(format!("Nothing matches {find}."));
         return;
@@ -468,11 +596,8 @@ pub(crate) fn step_hit(
         (None, true) => 0,
         (None, false) => count - 1,
     };
-    let Some((document, hit)) = hits(&found).nth(next) else {
-        return;
-    };
-    design.find_replace.current = Some(document.hit_key(hit));
-    show_hit(design, model, wb, runs, document, hit);
+    design.find_replace.current = found.key(next);
+    show_found(design, model, wb, runs, &found, next);
 }
 
 /// Select every hit the sheet in view draws, and say how many more lie on

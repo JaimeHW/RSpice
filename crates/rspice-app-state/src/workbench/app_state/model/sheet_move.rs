@@ -62,7 +62,7 @@ impl Model {
     }
 
     /// Why the selection cannot move to another sheet, or `None` while it
-    /// can: what the Sheets rail greys Move selection here with.
+    /// can: what the menu of a sheet's row greys Move selection here with.
     pub fn sheet_move_refusal(&self) -> Option<&'static str> {
         if self.schematic.session.editor.selection.is_empty() {
             return Some("Select the instances to move first.");

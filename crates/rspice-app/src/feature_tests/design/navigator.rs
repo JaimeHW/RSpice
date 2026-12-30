@@ -3,10 +3,10 @@
 //! what their gestures open.
 
 use crate::workbench::RSpiceApp;
-use rspice_app_design::schematic::view::sheet_visibility::{self, SheetScope};
+use rspice_app_design::workbench::design::navigator::lists::NavigatorList;
 use rspice_app_design::workbench::design::navigator::tests::{
-    add_master, announced_name, click_events, key_event, painted_panel, painted_runs, painted_text,
-    placed, port, run_rect,
+    add_master, announced_name, click_events, key_event, painted_runs, painted_text, placed, port,
+    run_rect,
 };
 use rspice_app_design::workbench::design::navigator::*;
 use rspice_app_state::state::{
@@ -117,17 +117,20 @@ pub(super) fn interface_design() -> RSpiceApp {
     app
 }
 
+/// What the search field says while it is empty, which is what it is called.
+pub(super) const SEARCH_HINT: &str = "Find part, net or port\u{2026}";
+
 /// The navigator held open across frames, so a press and the frame that reads
 /// it belong to one session.
 ///
 /// A disclosure is only worth anything if it survives the frame it was set in,
 /// and a case that wrote the persisted flag itself would prove nothing about
-/// the band the reader actually presses.
+/// the row the reader actually presses.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) struct NavigatorPanel {
     pub(super) ctx: egui::Context,
     pub(super) app: RSpiceApp,
-    /// The dock's height, which is what decides whether the rail scrolls.
+    /// The dock's height, which is what decides whether the lists scroll.
     height: f32,
     /// Every control the frame announced: what it says, where it is, and the
     /// disclosure position it publishes.
@@ -155,7 +158,7 @@ const TRAVERSAL_KEYS: [egui::Key; 7] = [
 
 #[cfg(not(target_arch = "wasm32"))]
 impl NavigatorPanel {
-    /// The panel at a height every rail fits in, so a case that is not about
+    /// The panel at a height all its rows fit in, so a case that is not about
     /// scrolling never has to think about it.
     pub(super) fn open(app: RSpiceApp) -> Self {
         Self::open_within(app, 1600.0)
@@ -202,8 +205,12 @@ impl NavigatorPanel {
                     .frame(egui::Frame::NONE)
                     .show(ctx, |ui| {
                         ui.set_width(260.0);
+                        // As the dock that holds the panel sets it.
+                        ui.spacing_mut().item_spacing.y = 0.0;
                         navigator(ui, &mut app.design_cx());
                     });
+                // What the panel asked of the shell, as the shell answers it.
+                app.after_contribution();
                 // Read once the panel has had the press: what is still in the
                 // input is what the panel left for the canvas behind it.
                 survived = TRAVERSAL_KEYS
@@ -296,85 +303,124 @@ impl NavigatorPanel {
         self.pass(Vec::new());
     }
 
-    /// Fold every rail this design draws.
-    ///
-    /// What is left is the panel's own bands, so the order a traversal has to
-    /// produce is the order [`DESIGN_NAVIGATOR_SECTION_ORDER`] declares rather
-    /// than whatever the fixture happens to place inside them.
-    pub(super) fn fold_every_section(&mut self) {
-        for section in DESIGN_NAVIGATOR_SECTION_ORDER {
-            let title = section.title();
-            if self.band_if_present(title).is_some() {
-                self.click(title);
-            }
+    /// The controls called `name`, whatever their rows say beside it.
+    fn called(&self, name: &str) -> Vec<(egui::Rect, Option<bool>)> {
+        let is_name = |label: &str| {
+            let rest = label.strip_prefix(name);
+            rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(", "))
+        };
+        self.controls
+            .iter()
+            .filter(|(label, _, _)| is_name(label))
+            .map(|(_, rect, expanded)| (*rect, *expanded))
+            .collect()
+    }
+
+    fn only(&self, name: &str, found: &[(egui::Rect, Option<bool>)]) -> (egui::Rect, Option<bool>) {
+        match found {
+            [one] => *one,
+            _ => panic!(
+                "expected one control called {name:?}, found {}; the panel announces: {:#?}",
+                found.len(),
+                self.announced_rows(|_| true)
+            ),
         }
     }
 
-    /// The one band announcing `title`, or nothing when this design draws no
-    /// such rail.
-    ///
-    /// Absence is an answer — the RF ports band is drawn only above a design
-    /// that places a port — but a title announced *twice* never is, so that
-    /// stays a failure either way.
-    pub(super) fn band_if_present(&self, title: &str) -> Option<(egui::Rect, Option<bool>)> {
-        let hits = self
+    /// The one control called `name`, or nothing when there is none.
+    pub(super) fn control_if_present(&self, name: &str) -> Option<(egui::Rect, Option<bool>)> {
+        let found = self.called(name);
+        (!found.is_empty()).then(|| self.only(name, &found))
+    }
+
+    /// The one control called `name`.
+    pub(super) fn control(&self, name: &str) -> (egui::Rect, Option<bool>) {
+        self.only(name, &self.called(name))
+    }
+
+    /// Where the switch between the lists stands: the design tree is above
+    /// it and the list below it.
+    fn switch_bottom(&self) -> f32 {
+        self.control("Sources").0.bottom()
+    }
+
+    /// The row of the design tree called `name`. A block is a part too, and
+    /// the list under the tree has a row of the same name.
+    pub(super) fn tree_row(&self, name: &str) -> (egui::Rect, Option<bool>) {
+        let switch = self.switch_bottom();
+        let mut found = self.called(name);
+        found.retain(|(rect, _)| rect.bottom() < switch);
+        self.only(name, &found)
+    }
+
+    /// The names of the design tree's rows, top to bottom.
+    pub(super) fn tree_rows(&self) -> Vec<String> {
+        let switch = self.control("Parts").0.top();
+        self.rows_between(self.search_bottom(), switch)
+    }
+
+    /// The names of the rows of the list, top to bottom.
+    pub(super) fn list_rows(&self) -> Vec<String> {
+        self.rows_between(self.switch_bottom(), f32::INFINITY)
+    }
+
+    fn search_bottom(&self) -> f32 {
+        self.control(SEARCH_HINT).0.bottom()
+    }
+
+    fn rows_between(&self, top: f32, bottom: f32) -> Vec<String> {
+        let mut rows = self
             .controls
             .iter()
-            .filter(|(label, _, _)| label == title)
+            .filter(|(label, rect, _)| {
+                rect.center().y > top
+                    && rect.center().y < bottom
+                    && !matches!(
+                        label.as_str(),
+                        "Expand" | "Collapse" | "Resize the design tree"
+                    )
+            })
             .collect::<Vec<_>>();
-        assert!(
-            hits.len() <= 1,
-            "expected at most one control announcing {title:?}, found {}; the rail announces: \
-             {:#?}",
-            hits.len(),
-            self.controls
-                .iter()
-                .map(|(label, _, _)| label.as_str())
-                .collect::<Vec<_>>()
-        );
-        hits.first().map(|(_, rect, expanded)| (*rect, *expanded))
+        rows.sort_by(|(_, a, _), (_, b, _)| a.top().total_cmp(&b.top()));
+        rows.into_iter()
+            .map(|(label, _, _)| label.clone())
+            .collect()
     }
 
-    /// The one band announcing `title`, which this design is expected to draw.
-    pub(super) fn band(&self, title: &str) -> (egui::Rect, Option<bool>) {
-        self.band_if_present(title).unwrap_or_else(|| {
-            panic!(
-                "expected a control announcing {title:?}; the rail announces: {:#?}",
-                self.controls
-                    .iter()
-                    .map(|(label, _, _)| label.as_str())
-                    .collect::<Vec<_>>()
-            )
-        })
+    /// Press the control called `name`, then settle the frame it produced.
+    pub(super) fn click(&mut self, name: &str) {
+        self.click_at(self.control(name).0.center());
     }
 
-    /// The disclosure position the band publishes to a screen reader.
-    pub(super) fn expanded(&self, title: &str) -> Option<bool> {
-        self.band(title).1
+    /// Press the row of the design tree called `name`.
+    pub(super) fn click_tree(&mut self, name: &str) {
+        self.click_at(self.tree_row(name).0.center());
     }
 
-    /// Press the band, then settle the frame the press produced.
-    pub(super) fn click(&mut self, title: &str) {
-        let at = self.band(title).0.center();
+    fn click_at(&mut self, at: egui::Pos2) {
         self.pass(click_events(at));
         self.pass(Vec::new());
     }
 
-    /// The count the section states, read from the band its own title is
-    /// painted in rather than from the frame at large.
-    pub(super) fn stated_count(&self, title: &str) -> Option<String> {
-        let heading = title.to_owned();
-        let band = self
-            .runs
+    /// Press the triangle of the row at `row`.
+    pub(super) fn unfold(&mut self, row: egui::Rect) {
+        let caret = self
+            .controls
             .iter()
-            .find(|(run, _, _)| run.as_str() == heading)?
-            .1;
-        self.runs
-            .iter()
-            .find(|(run, rect, _)| {
-                run.as_str() != heading && (rect.center().y - band.center().y).abs() <= 2.0
+            .find(|(label, rect, _)| {
+                matches!(label.as_str(), "Expand" | "Collapse")
+                    && (rect.center().y - row.center().y).abs() < 1.0
             })
-            .map(|(run, _, _)| run.clone())
+            .map(|(_, rect, _)| rect.center())
+            .expect("the row carries its own disclosure control");
+        self.click_at(caret);
+    }
+
+    /// Search for `text`.
+    pub(super) fn search(&mut self, text: &str) {
+        self.app.state.workbench.set_navigator_filter(text);
+        self.pass(Vec::new());
+        self.pass(Vec::new());
     }
 
     /// The accessible names of the controls `keep` admits, top to bottom.
@@ -393,150 +439,74 @@ impl NavigatorPanel {
             .map(|(label, _, _)| label.clone())
             .collect()
     }
-
-    /// Every run one section painted under its own band.
-    ///
-    /// Read from the band down to the next one rather than from the frame at
-    /// large, because the rails answer about one design and say the same words
-    /// about it: a port named `ALPHA` puts `ALPHA` in the ports rail and in the
-    /// nets rail both, and a search of the whole frame would call a folded
-    /// section open on the strength of its neighbour.
-    pub(super) fn rows_under(&self, title: &str) -> Vec<String> {
-        let band = self.band(title).0;
-        let next = DESIGN_NAVIGATOR_SECTION_ORDER
-            .iter()
-            .map(|section| section.title())
-            .filter(|other| *other != title)
-            .filter_map(|other| self.band_if_present(other))
-            .map(|(rect, _)| rect.top())
-            .filter(|top| *top > band.top())
-            .fold(f32::INFINITY, f32::min);
-        self.runs
-            .iter()
-            .filter(|(_, rect, _)| rect.top() >= band.bottom() && rect.bottom() <= next)
-            .map(|(run, _, _)| run.clone())
-            .collect()
-    }
 }
 
-/// The object rails answer about the sheet on screen when the reader asks
-/// them to, and about the whole cell view until then.
-///
-/// Asked of the Stimuli rail, which is where a source is listed: named
-/// signals is the plan's saved probes, and a probe has no sheet of its own.
+/// A drawing of several sheets lists them under its cell, each with the
+/// number of its page. A click on a sheet lists what that sheet draws, a
+/// click on the cell lists every sheet again, and neither edits the project.
+/// The sources are the whole design's whichever is listed.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn the_sheet_scope_narrows_the_object_rails_to_the_active_sheet() {
-    let mut app = two_sheet_named_signals();
-    let ctx = egui::Context::default();
-    rspice_app_workbench::ui::Theme::default().apply(&ctx);
-
-    sheet_visibility::set_sheet_scope(&ctx, SheetScope::AllSheets);
-    let every_sheet = painted_panel(&ctx, |ui| {
-        stimulus_section(ui, &mut app.design_cx());
-    });
-    assert!(
-        every_sheet.contains("VIN") && every_sheet.contains("VBIAS"),
-        "the default scope lists the whole cell view: {every_sheet}"
-    );
-
-    sheet_visibility::set_sheet_scope(&ctx, SheetScope::ActiveSheet);
-    let this_sheet = painted_panel(&ctx, |ui| {
-        stimulus_section(ui, &mut app.design_cx());
-    });
-    assert!(
-        this_sheet.contains("VIN"),
-        "an object on the active sheet is kept: {this_sheet}"
-    );
-    assert!(
-        !this_sheet.contains("VBIAS"),
-        "an object owned by another sheet is filtered out: {this_sheet}"
-    );
-}
-
-/// The scope is a reading position, not an edit: moving it must leave the
-/// governed catalog and the project revision exactly where they were.
-#[cfg(not(target_arch = "wasm32"))]
-#[test]
-fn moving_the_sheet_scope_never_touches_the_project() {
-    let mut app = two_sheet_named_signals();
-    let ctx = egui::Context::default();
-    rspice_app_workbench::ui::Theme::default().apply(&ctx);
-    let revision = app.state.model.workspace.content.project.revision().get();
-    let catalog = app.state.model.workspace.content.design_management.clone();
-
-    for scope in SheetScope::OPTIONS {
-        sheet_visibility::set_sheet_scope(&ctx, scope);
-        let _ = painted_panel(&ctx, |ui| navigator(ui, &mut app.design_cx()));
-    }
-
+fn a_click_on_a_sheet_lists_its_parts_and_one_on_the_cell_lists_them_all() {
+    let app = two_sheet_named_signals();
+    let cell = app.state.model.workspace.content.active_view.cell.clone();
+    let mut panel = NavigatorPanel::open(app);
+    let names = |rows: Vec<String>| {
+        rows.into_iter()
+            .filter_map(|row| row.split(", ").next().map(str::to_owned))
+            .collect::<Vec<_>>()
+    };
     assert_eq!(
-        app.state.model.workspace.content.project.revision().get(),
-        revision
+        panel.tree_rows(),
+        [cell.as_str(), "1 Input stage", "2 Output stage"]
     );
-    assert_eq!(app.state.model.workspace.content.design_management, catalog);
+    assert_eq!(names(panel.list_rows()), ["VBIAS", "VIN"]);
+
+    let revision = panel.app.state.model.workspace.content.project.revision();
+    panel.click("1 Input stage");
+    assert_eq!(names(panel.list_rows()), ["VIN"]);
+    assert_eq!(
+        panel.app.state.model.workspace.content.project.revision(),
+        revision,
+        "reading one sheet edits nothing"
+    );
+
+    panel.click("2 Output stage");
+    panel.pass(Vec::new());
+    let model = &panel.app.state.model;
+    assert_eq!(
+        model.sheet_name(model.active_sheet_id().expect("a sheet is active")),
+        "Output stage"
+    );
+    assert_eq!(names(panel.list_rows()), ["VBIAS"]);
+    panel.click("Sources");
+    assert_eq!(names(panel.list_rows()), ["VBIAS", "VIN"]);
+
+    panel.click("Parts");
+    panel.click_tree(&cell);
+    assert_eq!(names(panel.list_rows()), ["VBIAS", "VIN"]);
 }
 
-/// The unfold is a reading position held per workspace, so a second frame
-/// reads back what the first left and another workspace reads its own.
+/// What the reader unfolded stays unfolded from frame to frame, and is one
+/// workspace's own.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn navigator_tree_expansion_survives_a_re_render_and_is_per_workspace() {
+fn what_is_unfolded_in_the_tree_stays_and_is_the_workspaces_own() {
     let mut app = recursive_design();
     app.state.workbench.activate(Workspace::Design);
-    let root = NavigatorTreeNode::Occurrence(InstancePath::root().fold_key());
-    let instance = NavigatorTreeNode::Occurrence(
-        InstancePath::root()
-            .child("XA")
-            .expect("the fixture instance is nameable")
-            .fold_key(),
-    );
-    for node in [root.clone(), instance.clone()] {
-        app.state
-            .workbench
-            .navigator_trees
-            .for_workspace(Workspace::Design)
-            .expand(node);
-    }
+    let mut panel = NavigatorPanel::open(app);
+    let rows = panel.tree_rows().len();
 
-    let ctx = egui::Context::default();
-    rspice_app_workbench::ui::Theme::default().apply(&ctx);
-    let mut frame = || {
-        painted_text(&ctx.run_headless(Default::default(), |ctx| {
-            egui::CentralPanel::default()
-                .frame(egui::Frame::NONE)
-                .show(ctx, |ui| {
-                    ui.set_width(260.0);
-                    hierarchy_tree::occurrences_section(ui, &mut app.design_cx());
-                });
-        }))
-    };
-    let first = frame();
-    let second = frame();
-    assert!(
-        first.contains("XLEAF") && second.contains("XLEAF"),
-        "an unfolded node keeps its children across frames: {second}"
-    );
-    assert!(
-        second.contains("XLOOP") && second.contains("recursive"),
-        "the recursive occurrence is painted and marked: {second}"
-    );
+    panel.unfold(panel.tree_row("XA").0);
+    assert_eq!(panel.tree_row("XA").1, Some(true));
+    assert_eq!(panel.tree_rows().len(), rows + 2);
+    panel.pass(Vec::new());
+    panel.tree_row("XLEAF");
 
-    assert!(
-        app.state
-            .workbench
-            .navigator_trees
-            .for_workspace(Workspace::Design)
-            .is_expanded(&instance)
-    );
-    assert!(
-        !app.state
-            .workbench
-            .navigator_trees
-            .for_workspace(Workspace::Verify)
-            .is_expanded(&root),
-        "one workspace's unfold is not another's"
-    );
+    let trees = &mut panel.app.state.workbench.navigator_trees;
+    let revisions = [Workspace::Design, Workspace::Verify]
+        .map(|workspace| trees.for_workspace(workspace).revision());
+    assert!(revisions[0] > 0 && revisions[1] == 0, "{revisions:?}");
 }
 
 /// The keyboard find is a different promise: it raises an empty box to type
@@ -622,7 +592,7 @@ fn unresolve_configuration(state: &mut crate::workbench::app_state::AppState) {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn the_nets_section_of_an_unresolved_configuration_lists_no_buffer_nets() {
+fn the_nets_of_an_unresolved_configuration_are_not_listed_from_the_drawing() {
     let mut app = RSpiceApp::test_instance();
     app.state
         .model
@@ -646,103 +616,24 @@ fn the_nets_section_of_an_unresolved_configuration_lists_no_buffer_nets() {
         ));
     app.state.sync_active_schematic_to_workspace();
 
-    let ctx = egui::Context::default();
-    rspice_app_workbench::ui::Theme::default().apply(&ctx);
-
-    let resolved = painted_text(&ctx.run_headless(Default::default(), |ctx| {
-        egui::CentralPanel::default()
-            .frame(egui::Frame::NONE)
-            .show(ctx, |ui| {
-                ui.set_width(260.0);
-                net_section(ui, &mut app.design_cx());
-            });
-    }));
+    app.state.design.navigator.view.list = NavigatorList::Nets;
+    let mut panel = NavigatorPanel::open(app);
     assert!(
-        resolved.contains("VOUT"),
-        "the fixture sheet lists its net while the configuration resolves: {resolved}"
+        panel.control_if_present("VOUT").is_some(),
+        "the drawing's net is listed while the configuration resolves"
     );
 
-    unresolve_configuration(&mut app.state);
+    unresolve_configuration(&mut panel.app.state);
+    panel.pass(Vec::new());
 
-    let refused = painted_text(&ctx.run_headless(Default::default(), |ctx| {
-        egui::CentralPanel::default()
-            .frame(egui::Frame::NONE)
-            .show(ctx, |ui| {
-                ui.set_width(260.0);
-                net_section(ui, &mut app.design_cx());
-            });
-    }));
+    let refused = panel.painted();
     assert!(
-        !refused.contains("XABSENT"),
-        "Problems states why once, and the rail does not repeat it: {refused}"
+        refused.contains("This design has errors, which are listed in Problems."),
+        "{refused}"
     );
     assert!(
-        !refused.contains("VOUT"),
-        "an unresolved configuration must not fall back to the editor buffer: {refused}"
-    );
-}
-
-/// A net row announces its connection count, not only its name.
-///
-/// The nets rail paints the count in the meta column and the shared indented
-/// row published the label alone, so a reader working by ear was told a net
-/// exists and never how many pins reach it — which is the one number that
-/// separates a wired node from a stub. The Stimulus Library's own case is in
-/// `design::navigator::stimulus`; both rails are painted by
-/// `nav_row_indented_styled_with_metrics`, and this pair is what holds it.
-#[cfg(not(target_arch = "wasm32"))]
-#[test]
-fn a_net_row_announces_the_meta_column_it_paints() {
-    let mut app = RSpiceApp::test_instance();
-    app.state
-        .model
-        .schematic
-        .document_mut_for_test()
-        .wires
-        .push(rspice_app_state::state::Wire::segment(
-            1,
-            rspice_app_state::state::Point::new(0, 0),
-            rspice_app_state::state::Point::new(40, 0),
-        ));
-    app.state
-        .model
-        .schematic
-        .document_mut_for_test()
-        .net_labels
-        .push(rspice_app_state::state::NetLabel::new(
-            2,
-            rspice_app_state::state::Point::new(0, 0),
-            "VOUT",
-        ));
-    app.state.sync_active_schematic_to_workspace();
-
-    let ctx = egui::Context::default();
-    rspice_app_workbench::ui::Theme::default().apply(&ctx);
-    ctx.enable_accesskit();
-    let output = ctx.run_headless(Default::default(), |ctx| {
-        egui::CentralPanel::default()
-            .frame(egui::Frame::NONE)
-            .show(ctx, |ui| {
-                ui.set_width(260.0);
-                net_section(ui, &mut app.design_cx());
-            });
-    });
-    let announced = output
-        .platform_output
-        .accesskit_update
-        .expect("AccessKit tree")
-        .nodes
-        .into_iter()
-        .filter_map(|(_, node)| announced_name(&node))
-        .collect::<Vec<_>>();
-
-    assert!(
-        !announced.iter().any(|name| name == "VOUT"),
-        "the row dropped its meta column on the way to AccessKit: {announced:?}"
-    );
-    assert!(
-        announced.iter().any(|name| name.starts_with("VOUT, ")),
-        "the net row must announce the count it paints beside the name: {announced:?}"
+        !refused.contains("XABSENT") && !refused.contains("VOUT"),
+        "Problems states why once, and no net is listed that the run has no name for: {refused}"
     );
 }
 
@@ -770,34 +661,18 @@ fn a_net_row_unfolds_into_its_pins_and_a_pin_row_selects_its_part() {
         .net_labels
         .push(rspice_app_state::state::NetLabel::new(902, far, "VOUT"));
     app.state.sync_active_schematic_to_workspace();
+    app.state.design.navigator.view.list = NavigatorList::Nets;
     let mut panel = NavigatorPanel::open(app);
 
-    let net_row = |panel: &NavigatorPanel| {
-        panel
-            .controls
-            .iter()
-            .find(|(label, _, _)| label == "VOUT, 1")
-            .map(|(_, rect, expanded)| (*rect, *expanded))
-            .unwrap_or_else(|| {
-                panic!(
-                    "the nets rail announces: {:#?}",
-                    panel.announced_rows(|_| true)
-                )
-            })
-    };
-    let (row, expanded) = net_row(&panel);
+    // Its row says how many pins are on it, to the ear as to the eye.
+    let (row, expanded) = panel.control("VOUT, 1");
     assert_eq!(expanded, Some(false), "a net with pins on it starts folded");
-    let caret = panel
-        .controls
-        .iter()
-        .find(|(label, rect, _)| {
-            label == "Expand" && (rect.center().y - row.center().y).abs() < 1.0
-        })
-        .map(|(_, rect, _)| rect.center())
-        .expect("the net row carries its own disclosure control");
-    panel.pass(click_events(caret));
-    panel.pass(Vec::new());
-    assert_eq!(net_row(&panel).1, Some(true), "the caret unfolds the net");
+    panel.unfold(row);
+    assert_eq!(
+        panel.control("VOUT, 1").1,
+        Some(true),
+        "the caret unfolds the net"
+    );
     assert!(
         panel
             .app
@@ -827,10 +702,10 @@ fn a_net_row_unfolds_into_its_pins_and_a_pin_row_selects_its_part() {
     );
 }
 
-/// A declared bus is one row of the nets rail, its declaration and its
+/// A declared bus is one row of the list of nets, its declaration and its
 /// width, folding the nets its bits are in the order the declaration lists
 /// them and in its own spelling, as Virtuoso's navigator shows a bus. The
-/// bits were four rows of their own at the top of the rail, in the deck's
+/// bits were four rows of their own at the top of the list, in the deck's
 /// `DATA#0` spelling. A press on the bus row selects the bus.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
@@ -854,6 +729,7 @@ fn a_declared_bus_is_one_net_row_that_folds_its_bits() {
         )
         .expect("the bus is drawn");
     app.state.sync_active_schematic_to_workspace();
+    app.state.design.navigator.view.list = NavigatorList::Nets;
     let mut panel = NavigatorPanel::open(app);
 
     let bus_rows = |panel: &NavigatorPanel| panel.announced_rows(|label| label.starts_with("DATA"));
@@ -862,23 +738,9 @@ fn a_declared_bus_is_one_net_row_that_folds_its_bits() {
         ["DATA<3:0>, [4]"],
         "the bus is one row and its bits are not rows of their own"
     );
-    let (row, expanded) = panel
-        .controls
-        .iter()
-        .find(|(label, _, _)| label == "DATA<3:0>, [4]")
-        .map(|(_, rect, expanded)| (*rect, *expanded))
-        .expect("the bus row is announced");
+    let (row, expanded) = panel.control("DATA<3:0>");
     assert_eq!(expanded, Some(false), "a bus starts folded");
-    let caret = panel
-        .controls
-        .iter()
-        .find(|(label, rect, _)| {
-            label == "Expand" && (rect.center().y - row.center().y).abs() < 1.0
-        })
-        .map(|(_, rect, _)| rect.center())
-        .expect("the bus row carries its own disclosure control");
-    panel.pass(click_events(caret));
-    panel.pass(Vec::new());
+    panel.unfold(row);
     assert_eq!(
         bus_rows(&panel),
         [
@@ -911,7 +773,7 @@ fn a_declared_bus_is_one_net_row_that_folds_its_bits() {
     );
 }
 
-/// The object menu answers the same key on the navigator's own rails. A
+/// The object menu answers the same key on the Navigator's own rows. A
 /// keyboard open has no pointer position for the menu to sit at, so the row
 /// anchors it — on every frame it stays open, not only the one that opened it,
 /// or the menu would paint once and vanish before it could be read.
@@ -929,6 +791,7 @@ fn the_object_menu_opens_from_the_keyboard_on_the_focused_row() {
     }
 
     let mut app = interface_design();
+    app.state.design.navigator.view.list = NavigatorList::Ports;
     let ctx = egui::Context::default();
     rspice_app_workbench::ui::Theme::default().apply(&ctx);
     ctx.enable_accesskit();
@@ -949,6 +812,8 @@ fn the_object_menu_opens_from_the_keyboard_on_the_focused_row() {
                     .frame(egui::Frame::NONE)
                     .show(ctx, |ui| {
                         ui.set_width(260.0);
+                        // As the dock that holds the panel sets it.
+                        ui.spacing_mut().item_spacing.y = 0.0;
                         navigator(ui, &mut app.design_cx());
                     });
             },
@@ -969,7 +834,7 @@ fn the_object_menu_opens_from_the_keyboard_on_the_focused_row() {
     let mut landed = false;
     for _ in 0..80 {
         let output = navigator_output(vec![key(egui::Key::Tab, egui::Modifiers::NONE)]);
-        if focused_label(&output).as_deref() == Some("ALPHA") {
+        if focused_label(&output).is_some_and(|label| label.starts_with("ALPHA")) {
             landed = true;
             break;
         }
@@ -984,7 +849,7 @@ fn the_object_menu_opens_from_the_keyboard_on_the_focused_row() {
     // anchor only lives on the opening frame is gone by now.
     let output = navigator_output(Vec::new());
     let runs = painted_runs(&output);
-    let find = run_rect(&runs, "Filter by ALPHA").unwrap_or_else(|| {
+    let find = run_rect(&runs, "Find ALPHA").unwrap_or_else(|| {
         panic!(
             "Shift+F10 keeps the focused row's object menu open: {}",
             painted_text(&output)
@@ -999,7 +864,7 @@ fn the_object_menu_opens_from_the_keyboard_on_the_focused_row() {
     );
 }
 
-/// One frame's input for the navigator alone, in a dock every rail fits in.
+/// One frame's input for the navigator alone, in a dock all its rows fit in.
 #[cfg(not(target_arch = "wasm32"))]
 fn navigator_input(events: Vec<egui::Event>) -> egui::RawInput {
     egui::RawInput {
@@ -1026,11 +891,15 @@ fn repaint_delay(output: &egui::FullOutput) -> std::time::Duration {
 /// what a feature raised, so the click's own frame still draws the
 /// occurrence it leaves. The click is input, and egui asks for the frame
 /// after any input at once; that frame draws the parent.
+///
+/// The path stands over the tree while no row of it is the drawing in front,
+/// as when the reader folded the row that holds it.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn the_parent_a_path_click_ascends_to_draws_on_the_frame_the_click_repaints() {
     let mut app = recursive_design();
     app.state.workbench.workspace = Workspace::Design;
+    let top = app.state.model.workspace.content.active_view.clone();
     let instance = InstancePath::root()
         .child("XA")
         .expect("the fixture instance is nameable");
@@ -1056,10 +925,20 @@ fn the_parent_a_path_click_ascends_to_draws_on_the_frame_the_click_repaints() {
             app.after_contribution();
         })
     };
+    let shown = frame(&mut app, Vec::new());
+    assert!(
+        run_rect(&painted_runs(&shown), "/XA").is_none(),
+        "the tree shows where the canvas stands, so no path does"
+    );
+    app.state
+        .workbench
+        .navigator_trees
+        .for_workspace(Workspace::Design)
+        .toggle(NavigatorTreeNode::Top(top.key().to_ascii_lowercase()));
     let _ = frame(&mut app, Vec::new());
     let settled = frame(&mut app, Vec::new());
     let at = run_rect(&painted_runs(&settled), "/XA")
-        .expect("below the root the path row names the occurrence")
+        .expect("with its row folded away the path names the occurrence")
         .center();
 
     let clicked = frame(&mut app, click_events(at));
@@ -1268,14 +1147,10 @@ fn find_matches_a_source_by_its_type_name_and_its_netlist_keyword() {
         .components
         .push(source);
     app.state.sync_active_schematic_to_workspace();
-    let ctx = egui::Context::default();
-    rspice_app_workbench::ui::Theme::default().apply(&ctx);
+    let mut panel = NavigatorPanel::open(app);
     let mut listed = |query: &str| {
-        app.state.workbench.set_navigator_filter(query);
-        painted_panel(&ctx, |ui| {
-            stimulus_section(ui, &mut app.design_cx());
-        })
-        .contains("VDATA")
+        panel.search(query);
+        panel.control_if_present("VDATA").is_some()
     };
 
     assert!(listed("prbs"), "the type's plain name finds the source");

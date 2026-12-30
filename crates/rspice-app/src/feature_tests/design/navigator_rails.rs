@@ -1,10 +1,12 @@
-//! The navigator's object rails drawn through a whole application: ports, vector pins,
-//! excitations and RF ports, and the occurrences each rail answers about.
+//! The Navigator's lists drawn through a whole application: parts, the ports of
+//! a cell and its RF ports, and the sources of the whole design.
 
 use super::navigator::{NavigatorPanel, interface_design, two_sheet_named_signals};
 use crate::workbench::RSpiceApp;
 use rspice_app_design::schematic::view::sheet_visibility::SheetScope;
+use rspice_app_design::workbench::design::navigator::excitations::{rf_port_meta, rf_port_tooltip};
 use rspice_app_design::workbench::design::navigator::hierarchy_tree;
+use rspice_app_design::workbench::design::navigator::lists::NavigatorList;
 use rspice_app_design::workbench::design::navigator::tests::*;
 use rspice_app_design::workbench::design::navigator::*;
 use rspice_app_state::state::CellViewRef;
@@ -15,18 +17,18 @@ use rspice_app_state::state::SchematicState;
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::ui::tokens::Tokens;
 
-/// The ports rail lists the interface in the order the deck has it, and numbers
+/// The Ports list has the interface in the order the deck has it, and numbers
 /// every pin with the position it occupies there.
 ///
 /// Document order is the order the pins happened to be drawn in, which is no
 /// order at all: the `.SUBCKT` line and the node order of every instance of
-/// this cell come from `netlist_order`. A rail numbering rows by their place in
+/// this cell come from `netlist_order`. A list numbering rows by their place in
 /// the file would call a pin `#1` that the deck calls third.
 #[test]
-fn the_ports_rail_lists_the_interface_in_the_order_the_deck_has_it() {
+fn the_ports_are_listed_in_the_order_the_deck_has_them() {
     let app = interface_design();
 
-    let rows = port_rows(&app.state.model, SheetScope::AllSheets, "");
+    let rows = port_rows(&app.state.model, SheetScope::AllSheets);
 
     assert_eq!(
         rows.iter()
@@ -43,7 +45,7 @@ fn the_ports_rail_lists_the_interface_in_the_order_the_deck_has_it() {
 /// A pin whose name declares a vector states the conductors it carries.
 ///
 /// The name is the declaration, so `DATA[7:0]` is one row standing for eight
-/// wires. A rail that listed it as one wire would under-count the interface by
+/// wires. A list that had it as one wire would under-count the interface by
 /// seven every time it was read.
 #[test]
 fn a_vector_pin_states_the_conductors_its_name_declares() {
@@ -62,7 +64,7 @@ fn a_vector_pin_states_the_conductors_its_name_declares() {
         ));
     app.state.sync_active_schematic_to_workspace();
 
-    let rows = port_rows(&app.state.model, SheetScope::AllSheets, "");
+    let rows = port_rows(&app.state.model, SheetScope::AllSheets);
 
     assert_eq!(rows[0].meta(), "#1 \u{00b7} in \u{00b7} [8]");
     let tooltip = rows[0].tooltip();
@@ -76,7 +78,7 @@ fn a_vector_pin_states_the_conductors_its_name_declares() {
 /// hazard is stated in rather than the tone a count is.
 ///
 /// The interface takes the first declaration and the rest add no pin, so the
-/// rail is the only place the reader is told that the sheet shows two ports and
+/// list is the only place the reader is told that the sheet shows two ports and
 /// the deck has one.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
@@ -105,7 +107,7 @@ fn a_port_name_declared_twice_is_marked_on_both_rows() {
         .push(port(407, "CLEAN", Some(3), PortDirection::Out, ""));
     app.state.sync_active_schematic_to_workspace();
 
-    let rows = port_rows(&app.state.model, SheetScope::AllSheets, "");
+    let rows = port_rows(&app.state.model, SheetScope::AllSheets);
     assert_eq!(
         rows.iter()
             .map(|row| (row.spec.name.as_str(), row.duplicated))
@@ -121,6 +123,7 @@ fn a_port_name_declared_twice_is_marked_on_both_rows() {
 
     // And the marking reaches the screen: a warning painted in the faint tone
     // every other meta column uses is not a warning.
+    app.state.design.navigator.view.list = NavigatorList::Ports;
     let panel = NavigatorPanel::open(app);
     let warn = Tokens::get(&panel.ctx).color.warn;
     let tone = |meta: &str| {
@@ -139,61 +142,45 @@ fn a_port_name_declared_twice_is_marked_on_both_rows() {
     );
 }
 
-/// An excitation row stands for the instance it names, which is what the shared
-/// object menu acts on.
-///
-/// This was the one rail whose rows answered to the pointer alone: they could
-/// be selected and nothing else, while every other rail carried open, rename
-/// and find on the same gesture.
+/// The parts of the drawing in front in natural order, each with what the
+/// drawing writes beside it: a value, a source's level, the cell of a block.
+/// A ground and a port are a net's and the cell's own marks and no parts of
+/// the list.
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn an_excitation_row_stands_for_the_instance_the_object_menu_acts_on() {
-    let mut app = RSpiceApp::test_instance();
-    let mut source = rspice_app_state::state::Component::new(
-        501,
-        ComponentType::VoltageSource,
-        rspice_app_state::state::Point::new(60, 80),
-    );
-    source.name = "VIN".to_owned();
+fn the_parts_are_listed_in_natural_order_with_their_values() {
+    use rspice_app_state::state::{Component, Point};
+
+    let mut app = interface_design();
+    let part = |id, kind, name: &str, value: &str| {
+        Component::new(id, kind, Point::new(100 * id as i32, 400)).with_name_value(name, value)
+    };
     app.state
         .model
         .schematic
         .document_mut_for_test()
         .components
-        .push(source);
+        .extend([
+            part(501, ComponentType::Resistor, "R10", "50"),
+            part(502, ComponentType::Resistor, "R2", "1k"),
+            part(503, ComponentType::VoltageSource, "VDD", "5"),
+            part(504, ComponentType::Ground, "0", "0"),
+            placed(505, "X1", "work", "amp"),
+        ]);
     app.state.sync_active_schematic_to_workspace();
+    let mut panel = NavigatorPanel::open(app);
 
-    let sources = rspice_app_state::simulation::placed_sources::placed_sources(
-        &app.state.model.schematic,
-        &app.state.model.workspace.content.stimulus_library,
-        None,
-        app.state.model.sim_setup.analysis_plan.as_ref(),
-    );
-    let placed = sources
-        .iter()
-        .find(|source| source.reference == "VIN")
-        .expect("the fixture source is placed");
+    let rows = panel.list_rows();
+    let names = rows.iter().map(|row| row.split(", ").next().unwrap_or(row));
+    assert_eq!(names.collect::<Vec<_>>(), ["R2", "R10", "VDD", "X1"]);
+    assert_eq!(rows[0], "R2, 1k");
+    assert_eq!(rows[3], "X1, amp");
+    assert!(rows[2].contains('5'), "{rows:?}");
 
-    assert_eq!(
-        placed_object(&app.state.model, placed.component_id, &placed.reference),
-        Some(NavigatorObject::Component {
-            id: 501,
-            label: "VIN".to_owned(),
-            position: rspice_app_state::state::Point::new(60, 80),
-        })
-    );
-
-    // A source the sheet holds no instance for is offered no menu rather than a
-    // menu of commands that would act on nothing.
-    app.state
-        .model
-        .schematic
-        .document_mut_for_test()
-        .components
-        .clear();
-    assert_eq!(
-        placed_object(&app.state.model, placed.component_id, &placed.reference),
-        None
-    );
+    panel.click("R10");
+    let editor = &panel.app.state.model.schematic.session.editor;
+    assert_eq!(editor.selection.single_component(), Some(501));
+    assert_eq!(editor.center_request, Some(Point::new(50_100, 400)));
 }
 
 // ------------------------------------------------------------------ RF ports
@@ -225,7 +212,7 @@ fn rf_bench(ports: Vec<rspice_app_state::state::Component>) -> RSpiceApp {
     app
 }
 
-/// The ports the rail lists, resolved the way the section resolves them.
+/// The RF ports of the drawing, as the list reads them.
 fn listed_rf_ports(
     app: &RSpiceApp,
 ) -> Vec<rspice_app_state::simulation::placed_sources::PlacedRfPort> {
@@ -246,44 +233,42 @@ fn plan_with(
     plan
 }
 
-/// The rail exists only above a design that places a port.
-///
-/// Every other band in this navigator answers about something every design
-/// has. A permanent empty "RF ports" band would spend a row of a narrow rail —
-/// on every sheet that is not an RF testbench, forever — to report that a
-/// device the design never reached for is still unused, which is the density
-/// bar this product is held to rather than a matter of taste.
+/// The RF ports stand under the ports of the cell, in the same list, and a
+/// drawing with neither says so.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn the_rf_port_rail_is_drawn_only_above_a_design_that_places_one() {
-    let announces = |panel: &NavigatorPanel| panel.band_if_present("RF ports").is_some();
+fn the_rf_ports_stand_under_the_ports_of_the_cell() {
+    let mut app = interface_design();
+    app.state.design.navigator.view.list = NavigatorList::Ports;
+    let ports = app.state.model.schematic.document().components.clone();
+    let port = rf_port(601, "P1", "port=1 z0=50");
+    let document = app.state.model.schematic.document_mut_for_test();
+    document.components.push(port);
+    app.state.sync_active_schematic_to_workspace();
+    let panel = NavigatorPanel::open(app);
+    let rows = panel.list_rows();
+    assert_eq!(rows.len(), ports.len() + 1, "{rows:?}");
+    assert!(rows[ports.len()].starts_with("P1, #1"), "{rows:?}");
 
-    // The ordinary design: an interface, conductors, no port.
+    let mut empty = rf_bench(Vec::new());
+    empty.state.design.navigator.view.list = NavigatorList::Ports;
+    let panel = NavigatorPanel::open(empty);
     assert!(
-        !announces(&NavigatorPanel::open(interface_design())),
-        "a design that places no RF port carries no RF band"
-    );
-
-    // One port is enough, and the band states what it holds.
-    let panel = NavigatorPanel::open(rf_bench(vec![rf_port(601, "P1", "port=1 z0=50")]));
-    assert!(announces(&panel));
-    assert_eq!(panel.stated_count("RF ports").as_deref(), Some("1"));
-    assert!(
-        panel.rows_under("RF ports").contains(&"P1".to_owned()),
-        "the band paints its row: {:?}",
-        panel.rows_under("RF ports")
+        panel.painted().contains("This drawing has no ports."),
+        "{}",
+        panel.painted()
     );
 }
 
-/// The rail lists ports in the order an S-parameter matrix indexes them, and
+/// The list has the RF ports in the order an S-parameter matrix indexes them, and
 /// every row states the number it is indexed by, the impedance it presents and
 /// what it does behind that impedance.
 ///
 /// Document order is the order the ports happened to be drawn in, which is no
-/// order at all: an `.sp` run addresses a port by its `port=` number, so a rail
+/// order at all: an `.sp` run addresses a port by its `port=` number, so a list
 /// in drawing order would put the row a run calls port 1 second.
 #[test]
-fn the_rf_port_rail_indexes_its_rows_the_way_an_s_parameter_run_does() {
+fn the_rf_ports_are_listed_the_way_an_s_parameter_run_indexes_them() {
     let app = rf_bench(vec![
         rf_port(602, "PLOAD", "port=3 z0=75"),
         rf_port(603, "PIN", "port=1 z0=50 pwr=-10"),
@@ -301,7 +286,7 @@ fn the_rf_port_rail_indexes_its_rows_the_way_an_s_parameter_run_does() {
                 "PIN",
                 "#1 \u{00b7} Z0 50 \u{00b7} drive \u{00b7} unused".to_owned()
             ),
-            // `5e1` and `50` are one impedance, and the rail prints them as one.
+            // `5e1` and `50` are one impedance, and the list prints them as one.
             (
                 "POUT",
                 "#2 \u{00b7} Z0 50 \u{00b7} term \u{00b7} unused".to_owned()
@@ -319,7 +304,7 @@ fn the_rf_port_rail_indexes_its_rows_the_way_an_s_parameter_run_does() {
 ///
 /// The distinction is the point: a source nothing reads is a finding, and a
 /// port nothing reads is a termination still loading the design. Borrowing the
-/// excitation rail's `no reader` here would call every port of a time-domain
+/// Sources list's `no analysis uses it` here would call every port of a time-domain
 /// testbench a defect.
 #[test]
 fn an_rf_port_row_names_the_s_parameter_run_that_reads_it() {
@@ -351,7 +336,7 @@ fn an_rf_port_row_names_the_s_parameter_run_that_reads_it() {
         read.ends_with("S-parameter port"),
         "the row names the part the run reads it as: {read}"
     );
-    let tooltip = rf_port_tooltip(&listed_rf_ports(&app)[0], false, None);
+    let tooltip = rf_port_tooltip(&listed_rf_ports(&app)[0], false);
     assert!(
         tooltip.contains("S-parameter port") && !tooltip.contains("disabled"),
         "{tooltip}"
@@ -369,7 +354,7 @@ fn an_rf_port_row_names_the_s_parameter_run_that_reads_it() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn two_rf_ports_claiming_one_number_are_marked_on_both_rows() {
-    let app = rf_bench(vec![
+    let mut app = rf_bench(vec![
         rf_port(606, "PA", "port=1 z0=50"),
         rf_port(607, "PB", "port=1 z0=50"),
         rf_port(608, "PC", "port=2 z0=50"),
@@ -379,18 +364,19 @@ fn two_rf_ports_claiming_one_number_are_marked_on_both_rows() {
     let collisions = rspice_app_state::simulation::placed_sources::duplicate_port_numbers(&rows);
     assert_eq!(collisions, vec![1]);
 
-    let tooltip = rf_port_tooltip(&rows[0], true, None);
+    let tooltip = rf_port_tooltip(&rows[0], true);
     assert!(
         tooltip.contains("Port number 1 is claimed by more than one placed port"),
         "the collision names its own number: {tooltip}"
     );
     assert!(
-        !rf_port_tooltip(&rows[2], false, None).contains("claimed by more than one"),
+        !rf_port_tooltip(&rows[2], false).contains("claimed by more than one"),
         "the port claiming a number alone states no hazard"
     );
 
     // The marking reaches the screen in the warning tone, not the faint one. The
-    // meta elides beside the port's name in this rail: it is found by its opening.
+    // meta elides beside the port's name in this list: it is found by its opening.
+    app.state.design.navigator.view.list = NavigatorList::Ports;
     let panel = NavigatorPanel::open(app);
     let warn = Tokens::get(&panel.ctx).color.warn;
     let tone = |meta: &str| {
@@ -418,7 +404,7 @@ fn an_rf_port_tooltip_reads_the_port_the_row_could_only_summarise() {
     let app = rf_bench(vec![rf_port(609, "P1", "port=1 z0=50")]);
     let rows = listed_rf_ports(&app);
 
-    let tooltip = rf_port_tooltip(&rows[0], false, None);
+    let tooltip = rf_port_tooltip(&rows[0], false);
     assert!(
         tooltip.starts_with("P1 \u{00b7} term \u{00b7} Z0 50"),
         "{tooltip}"
@@ -429,7 +415,7 @@ fn an_rf_port_tooltip_reads_the_port_the_row_could_only_summarise() {
     );
 }
 
-// -------------------------------------------- the whole design's excitations
+// ------------------------------------------------ the whole design's sources
 
 /// One independent source, as the palette places it.
 fn source(
@@ -448,12 +434,12 @@ fn source(
     component
 }
 
-/// The design this half of the rail exists for: the root places `VDD` and two
+/// The design the list of sources exists for: the root places `VDD` and two
 /// instances of one master, and that master places a source and an RF port.
 ///
 /// Two instances rather than one, because the multiplicity is the claim — a run
 /// flattens the hierarchy, so the master's `V1` is two cards in the deck and the
-/// rail owes the reader a row for each.
+/// list owes the reader a row for each.
 fn hierarchical_excitations() -> RSpiceApp {
     let mut app = RSpiceApp::test_instance();
     app.state.workbench.activate(Workspace::Design);
@@ -492,58 +478,68 @@ fn hierarchical_excitations() -> RSpiceApp {
     app
 }
 
-/// The whole design, at every occurrence the run reaches a source through.
-///
-/// The rail read the editor's buffer, so the root of every hierarchical design
-/// reported that it places nothing but its own supplies — while the run drove
-/// every source drawn below it. Each row of another occurrence states the path
-/// in front of the reference, because `V1` names nothing until the path is read
-/// and one drawn source becomes two rows here.
+/// Every source of the whole design, at every occurrence the run reaches it
+/// through, whichever drawing is in front. A row of another occurrence states
+/// the way to it in front of the reference, because `V1` names nothing until
+/// that is read and one drawn source is two rows here.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn the_excitation_rail_lists_every_occurrence_the_run_reaches_a_source_through() {
-    let panel = NavigatorPanel::open(hierarchical_excitations());
+fn the_sources_are_those_of_every_block_the_run_reaches() {
+    let mut app = hierarchical_excitations();
+    app.state.design.navigator.view.list = NavigatorList::Sources;
+    app.state.model.sim_setup.analysis_plan = Some(plan_with(
+        rspice_app_state::simulation::plan::AnalysisKind::Transient,
+    ));
+    let mut panel = NavigatorPanel::open(app);
 
-    assert_eq!(
-        panel.announced_rows(|label| label.ends_with("VDD") || label.ends_with("V1")),
-        ["VDD", "/XA/V1", "/XB/V1"],
-        "the root's own source leads, and each occurrence of the master states \
-         where the run reaches its source"
+    let rows = panel.list_rows();
+    assert!(
+        matches!(rows.as_slice(), [vdd, a, b]
+            if vdd.starts_with("VDD, ") && a.starts_with("XA / V1, ") && b.starts_with("XB / V1, ")),
+        "the root's own source leads, and each block says where its source is: {rows:?}"
     );
-    assert_eq!(
-        panel.stated_count("Stimuli").as_deref(),
-        Some("3"),
-        "the band counts what the run drives, not what the sheet holds"
-    );
+    assert!(!panel.painted().contains("no analysis uses it"));
+
+    let model = &mut panel.app.state.model;
+    model.sim_setup.analysis_plan =
+        Some(rspice_app_state::simulation::plan::SimulationPlan::empty());
+    panel.pass(Vec::new());
+    let warn = Tokens::get(&panel.ctx).color.warn;
+    let unused = panel
+        .runs
+        .iter()
+        .filter(|(run, _, _)| run == "no analysis uses it")
+        .map(|(_, _, color)| *color)
+        .collect::<Vec<_>>();
+    assert_eq!(unused, [warn; 3], "a test that reads no source marks each");
 }
 
-/// The RF rail joins the same two readings, and keeps the one order an
-/// S-parameter run has.
-///
-/// A number claimed by two occurrences is the finding: the run indexes the
-/// flattened design, so one port drawn once and reached twice claims one index
-/// of one matrix.
+/// The RF ports are the whole design's too. A number claimed by two
+/// occurrences is the finding: the run indexes the flattened design, so one
+/// port drawn once and reached twice claims one index of one matrix.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn the_rf_rail_marks_the_number_two_occurrences_of_one_master_both_claim() {
-    let panel = NavigatorPanel::open(hierarchical_excitations());
+fn the_number_two_occurrences_of_one_master_both_claim_is_marked() {
+    let mut app = hierarchical_excitations();
+    app.state.design.navigator.view.list = NavigatorList::Ports;
+    let panel = NavigatorPanel::open(app);
 
-    assert_eq!(
-        panel.announced_rows(|label| label.ends_with("P1")),
-        ["/XA/P1", "/XB/P1"]
+    let rows = panel.list_rows();
+    assert!(
+        matches!(rows.as_slice(), [a, b]
+            if a.starts_with("XA / P1, ") && b.starts_with("XB / P1, ")),
+        "{rows:?}"
     );
-    assert_eq!(panel.stated_count("RF ports").as_deref(), Some("2"));
-
     let warn = Tokens::get(&panel.ctx).color.warn;
     let meta = panel
         .runs
         .iter()
-        .filter(|(run, _, _)| run.starts_with("#1 \u{00b7} Z0 50"))
+        .filter(|(run, _, _)| run.starts_with("#1"))
         .map(|(_, _, color)| *color)
         .collect::<Vec<_>>();
     assert_eq!(
         meta,
-        vec![warn, warn],
+        [warn, warn],
         "both rows carry the hazard, because the collision is a fact about the pair"
     );
 }
@@ -552,13 +548,15 @@ fn the_rf_rail_marks_the_number_two_occurrences_of_one_master_both_claim() {
 /// belong to their schematic and can repeat across documents.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn an_excitation_of_another_occurrence_opens_it_rather_than_selecting_here() {
-    let mut panel = NavigatorPanel::open(hierarchical_excitations());
+fn a_source_of_another_block_opens_it_rather_than_selecting_here() {
+    let mut app = hierarchical_excitations();
+    app.state.design.navigator.view.list = NavigatorList::Sources;
+    let mut panel = NavigatorPanel::open(app);
     let occurrence = InstancePath::root()
         .child("XB")
         .expect("the fixture instance is nameable");
 
-    panel.click("/XB/V1");
+    panel.click("XB / V1");
     let state = &panel.app.state;
 
     assert_eq!(
@@ -684,12 +682,12 @@ fn show_reaches_a_follower_drawn_two_levels_down() {
     );
 }
 
-/// A rail row for a part drawn on another sheet brings that sheet forward and
+/// The row of a part drawn on another sheet brings that sheet forward and
 /// selects the part there. The click used to select it on the sheet in front,
 /// which the canvas dropped on its next frame, and pan to an empty spot.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn an_excitation_on_another_sheet_brings_its_sheet_forward_and_selects_it() {
+fn a_part_on_another_sheet_brings_its_sheet_forward_and_is_selected() {
     let mut panel = NavigatorPanel::open(two_sheet_named_signals());
 
     panel.click("VBIAS");
@@ -704,44 +702,6 @@ fn an_excitation_on_another_sheet_brings_its_sheet_forward_and_selects_it() {
     assert_eq!(
         model.schematic.session.editor.center_request,
         Some(rspice_app_state::state::Point::new(20, 20))
-    );
-}
-
-/// Sheet scope narrows the active cell view, and a row of another occurrence is
-/// on no sheet of it.
-///
-/// Narrowing those rows away would make a control that says "this sheet"
-/// silently answer a question about the hierarchy that it does not ask — and
-/// would hide, at the position most readers leave it in, every source the run
-/// drives below the root. The narrowing itself is unchanged and still reaches
-/// the rows of the sheet on screen; see
-/// [`the_sheet_scope_narrows_the_object_rails_to_the_active_sheet`].
-#[cfg(not(target_arch = "wasm32"))]
-#[test]
-fn the_sheet_scope_leaves_the_rows_of_another_occurrence_alone() {
-    let mut app = two_sheet_named_signals();
-    let elsewhere = InstancePath::root()
-        .child("XA")
-        .expect("the fixture instance is nameable");
-    app.state
-        .model
-        .schematic
-        .document_mut_for_test()
-        .components
-        .push(placed(304, "XA", "work", "afe"));
-    app.state.sync_active_schematic_to_workspace();
-
-    for scope in SheetScope::OPTIONS {
-        assert!(
-            derived_row_is_in_scope(&app.state.model, scope, Some(&elsewhere), 302),
-            "{scope:?} has no authority over a row drawn in another occurrence"
-        );
-    }
-    // 302 is the source the catalog assigned to the sheet the session is not
-    // on, which is exactly the row the scope control does narrow.
-    assert!(
-        !derived_row_is_in_scope(&app.state.model, SheetScope::ActiveSheet, None, 302),
-        "a row of the sheet on screen is still the scope control's to narrow"
     );
 }
 
@@ -765,36 +725,16 @@ fn the_occurrence_in_front_of_the_reader_is_listed_once_and_from_its_buffer() {
         &occurrence,
     );
 
-    let rows = whole_design_sources(&app.state.model);
-
-    assert_eq!(
-        rows.iter()
-            .map(|source| (source.occurrence_label(), source.reference.as_str()))
-            .collect::<Vec<_>>(),
-        [
-            ("/".to_owned(), "V1"),
-            ("/".to_owned(), "VDD"),
-            ("/XB".to_owned(), "V1"),
-        ],
-        "the sheet on screen is read as its own root and the second instance \
-         keeps the row that reaches it"
-    );
-    assert_eq!(
-        row_is_elsewhere(&app.state.model, rows[0].occurrence.as_ref()),
-        None,
-        "the row of the occurrence being edited carries no path in front of it"
-    );
-
-    // The design root is its own separator: read from inside a child master,
-    // the root's supply is `/VDD` and not `//VDD`.
+    app.state.design.navigator.view.list = NavigatorList::Sources;
     let panel = NavigatorPanel::open(app);
+
+    let rows = panel.list_rows();
     assert!(
-        panel.controls.iter().any(|(label, _, _)| label == "/VDD"),
-        "the rail announces: {:#?}",
-        panel
-            .controls
-            .iter()
-            .map(|(label, _, _)| label.as_str())
-            .collect::<Vec<_>>()
+        matches!(rows.as_slice(), [here, root, other]
+            if here.starts_with("V1, ")
+                && root.starts_with("/ VDD, ")
+                && other.starts_with("XB / V1, ")),
+        "the drawing in front is read as it stands and carries no path, and the second \
+         instance keeps the row that reaches it: {rows:?}"
     );
 }

@@ -593,7 +593,7 @@ impl Request for RevealSheetSection {
     const DRAIN: Drain = Drain::SheetSection;
 }
 
-/// What the design navigator's Sheets rail or the canvas's path chip asks of
+/// What a sheet's row in the Navigator or the canvas's path chip asks of
 /// one sheet of the open drawing. The sheets feature carries it out through
 /// the same actions as Design > Sheet, once the part that raised it has
 /// drawn, so each states its outcome on the status bar as a command does.

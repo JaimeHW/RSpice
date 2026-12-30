@@ -1,6 +1,6 @@
 //! The excitations of the open sheet, kept between frames.
 //!
-//! The Design navigator lists the open sheet's sources and RF ports on every
+//! The Design navigator shows the open sheet's sources and RF ports on every
 //! frame. Reading them asks for the net on every pin of the sheet and judges
 //! every source's netlist line, so what was read is kept until something it
 //! was read from changes, and through a canvas gesture, as the design's
@@ -12,8 +12,7 @@ use std::sync::{Arc, Weak};
 
 use super::Model;
 use crate::simulation::placed_sources::{
-    DesignExcitations, LibraryStamp, PlacedRfPort, PlacedSource, projection_terminal_nets,
-    sheet_excitations,
+    DesignExcitations, LibraryStamp, PlacedSource, projection_terminal_nets, sheet_excitations,
 };
 use crate::state::CellViewRef;
 use crate::state::workspace::DesignProjection;
@@ -52,14 +51,9 @@ impl Model {
         self.open_sheet_excitations().sources(plan)
     }
 
-    /// Every RF port of the open sheet, as [`Self::open_sheet_sources`] reads
-    /// its sources.
-    pub fn open_sheet_rf_ports(&self) -> Vec<PlacedRfPort> {
-        let plan = self.sim_setup.analysis_plan.as_ref();
-        self.open_sheet_excitations().rf_ports(plan)
-    }
-
-    fn open_sheet_excitations(&self) -> Arc<DesignExcitations> {
+    /// Every excitation of the open sheet, before any plan is read against
+    /// it.
+    pub(super) fn open_sheet_excitations(&self) -> Arc<DesignExcitations> {
         let content = &self.workspace.content;
         let library = &content.stimulus_library;
         let data_root = content.project.data_root();
@@ -142,7 +136,7 @@ mod tests {
     fn readings(model: &Model) -> usize {
         reset();
         let _ = model.open_sheet_sources();
-        let _ = model.open_sheet_rf_ports();
+        let _ = model.open_sheet_excitations().rf_ports(None);
         count(Derivation::PlacedSources)
     }
 
@@ -157,7 +151,8 @@ mod tests {
         let mut model = sheet();
         assert_eq!(readings(&model), 1);
         assert_eq!(readings(&model), 0);
-        assert_eq!(model.open_sheet_rf_ports()[0].reference, "P1");
+        let ports = model.open_sheet_excitations().rf_ports(None);
+        assert_eq!(ports[0].reference, "P1");
         let before = figure(&model);
 
         let components = &mut model.schematic.document_mut_for_test().components;

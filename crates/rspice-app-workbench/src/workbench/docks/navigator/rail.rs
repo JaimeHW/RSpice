@@ -44,11 +44,11 @@ use crate::workbench::state::navigator_tree::NavigatorTreeNode;
 /// stays a plain value the frame can carry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RailFold {
-    /// A `bool` under the row's own persisted id — the navigator's section
-    /// bands and the shelf's catalog groups both hold their position there.
+    /// A `bool` under the row's own persisted id, where the shelf's catalog
+    /// groups hold their position.
     Persisted(Id),
-    /// A node of this workspace's navigator tree — the masters and the
-    /// occurrences.
+    /// A node of this workspace's navigator tree: a row of the design tree, or
+    /// a net or bus of the list under it.
     Tree(NavigatorTreeNode),
 }
 

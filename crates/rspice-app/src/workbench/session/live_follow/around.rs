@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 
 use egui::Context;
+use rspice_app_design::workbench::design::navigator::lists::NavigatorList;
 use rspice_app_design::workbench::slots::design::DesignPanel;
 use rspice_app_results::workbench::docks::navigator::results::{
     ResultsBrowserTab, results_browser_active_tab, show_results_browser_tab,
@@ -23,11 +24,13 @@ pub(super) struct Around {
     /// The page of the dock at the bottom, while that is open.
     dock: Option<ConsolePage>,
     design_panel: DesignPanel,
+    /// The list under the design tree.
+    list: NavigatorList,
     /// Design's right dock has the setup of the test in front.
     setup: bool,
     results: ResultsBrowserTab,
     search: String,
-    unfolded: BTreeSet<NavigatorTreeNode>,
+    turned: BTreeSet<NavigatorTreeNode>,
     arranged: Arranged,
 }
 
@@ -47,10 +50,11 @@ impl Around {
             inspector: workbench.inspector_visible,
             dock: open_dock(workbench),
             design_panel: state.design.design_panel,
+            list: state.design.navigator.view.list,
             setup: workbench.design_dock_page == DesignDockPage::Setup,
             results: results_browser_active_tab(ctx),
             search: workbench.navigator_filter().to_owned(),
-            unfolded: workbench.navigator_trees.unfolded(workspace),
+            turned: workbench.navigator_trees.turned(workspace),
             arranged: arranged(ctx),
         };
         serde_json::to_string(&around)
@@ -110,6 +114,7 @@ impl Around {
         match theirs.workspace {
             Workspace::Design => {
                 state.design.design_panel = theirs.design_panel;
+                state.design.navigator.view.list = theirs.list;
                 workbench.design_dock_page = if theirs.setup {
                     DesignDockPage::Setup
                 } else {
@@ -122,7 +127,7 @@ impl Around {
         if workbench.navigator_filter() != theirs.search {
             workbench.set_navigator_filter(theirs.search);
         }
-        (workbench.navigator_trees).unfold(theirs.workspace, theirs.unfolded);
+        (workbench.navigator_trees).turn(theirs.workspace, theirs.turned);
         for (list, offset) in arrange(ctx, &theirs.arranged, spot) {
             if state.simulate.simulation_surface_list == Some(list) {
                 state.simulate.simulation_surface_scroll_y = offset.y;

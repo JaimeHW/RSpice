@@ -12,6 +12,8 @@
 use super::tests::{MemoryStorage, relaunch};
 use super::*;
 
+use rspice_app_design::workbench::design::navigator::NavigatorView;
+use rspice_app_design::workbench::design::navigator::lists::NavigatorList;
 use rspice_app_project::workbench::project::workspace_state::ProjectPage;
 use rspice_app_state::state::{SimulationPage, VerificationPage};
 use rspice_app_state::workbench::workspace::Workspace;
@@ -290,6 +292,10 @@ fn populate_workbench(
     workbench.tests_list_height = Some(222.0);
     workbench.console_page = ConsolePage::Problems;
     state.design.show_component_shelf();
+    state.design.navigator.view = NavigatorView {
+        list: NavigatorList::Sources,
+        tree_share: Some(0.25),
+    };
     workbench
         .documents
         .activate(WorkspaceDocumentId::SimulationPlan);

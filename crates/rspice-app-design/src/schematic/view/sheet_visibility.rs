@@ -6,13 +6,11 @@
 //! paint and hit-test code consume the same stable sheet identity.
 //!
 //! The canvas always paints the active sheet; a dock may list either it or the
-//! whole cell view, so [`SheetScope`] and the position the session is holding
-//! live here too. One owner is the point: a navigator row, an inspector list
-//! and a canvas hit test cannot disagree about which objects are on screen.
+//! whole cell view, so [`SheetScope`] lives here too. One owner is the point: a
+//! navigator row, an inspector list and a canvas hit test cannot disagree about
+//! which objects are on screen.
 
 use std::borrow::Cow;
-
-use egui::{Context, Id};
 
 use crate::state::{
     ActiveSheetTopology, SchematicSelectionFilter, SchematicState, Selection, SheetCatalog,
@@ -23,9 +21,8 @@ use super::{SchematicSymbolContext, SelectionWindow, parts::CanvasParts};
 
 /// How much of a cell view a dock lists.
 ///
-/// Listing the whole cell view is the default: a scope that removes rows is
-/// asked for explicitly, and is offered only where there is more than one
-/// sheet to choose between.
+/// Listing the whole cell view is the default: the Navigator lists one sheet
+/// alone once the reader picks that sheet in its tree.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum SheetScope {
     /// Only the objects the active sheet owns.
@@ -33,18 +30,6 @@ pub enum SheetScope {
     /// Every object of the cell view, whichever sheet owns it.
     #[default]
     AllSheets,
-}
-
-impl SheetScope {
-    /// The positions a scope control offers, in the order it offers them.
-    pub const OPTIONS: [Self; 2] = [Self::AllSheets, Self::ActiveSheet];
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::AllSheets => "All sheets",
-            Self::ActiveSheet => "This sheet",
-        }
-    }
 }
 
 /// Whether one object is listed under `scope`.
@@ -82,24 +67,6 @@ pub(crate) fn active_sheet_catalog(state: &impl AsRef<Model>) -> Option<&SheetCa
 /// `None` for a cell view with no sheet catalog.
 pub(crate) fn active_sheet_id(state: &impl AsRef<Model>) -> Option<crate::state::SheetId> {
     active_sheet_catalog(state).and_then(SheetCatalog::active_sheet_id)
-}
-
-/// The reading position the docks are holding.
-///
-/// It is session state and nothing else: a scope is how one reader is looking
-/// at a drawing this minute, so it never reaches the project file and never
-/// advances a revision.
-pub(crate) fn sheet_scope(ctx: &Context) -> SheetScope {
-    ctx.data(|data| data.get_temp::<SheetScope>(sheet_scope_id()))
-        .unwrap_or_default()
-}
-
-pub fn set_sheet_scope(ctx: &Context, scope: SheetScope) {
-    ctx.data_mut(|data| data.insert_temp(sheet_scope_id(), scope));
-}
-
-fn sheet_scope_id() -> Id {
-    Id::new("schematic.sheet_scope")
 }
 
 pub(crate) fn object_is_on_active_sheet(state: &impl AsRef<Model>, object_id: u64) -> bool {

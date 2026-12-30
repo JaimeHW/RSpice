@@ -1,17 +1,14 @@
-//! The navigator drawn through a whole application: its sheet scope, occurrence rows and
-//! bands, references, wireless net selection, section folds and keyboard walk.
+//! The Navigator drawn through a whole application: the design tree and what
+//! its rows answer, the menus of its rows, references, wireless net selection
+//! and the keyboard's walk.
 
-use super::navigator::{
-    NavigatorPanel, interface_design, recursive_design, two_sheet_named_signals,
-};
+use super::navigator::{NavigatorPanel, SEARCH_HINT, interface_design, recursive_design};
 use crate::workbench::RSpiceApp;
-use rspice_app_design::schematic::view::sheet_visibility::SheetScope;
 use rspice_app_design::workbench::design::navigator::hierarchy_tree::{
-    DesignTreeRow, OccurrenceState,
+    OccurrenceState, TreeItem, cannot_open,
 };
-use rspice_app_design::workbench::design::navigator::tests::{
-    add_master, click_events, painted_panel, placed,
-};
+use rspice_app_design::workbench::design::navigator::lists::NavigatorList;
+use rspice_app_design::workbench::design::navigator::tests::{add_master, click_events, placed};
 use rspice_app_design::workbench::design::navigator::*;
 use rspice_app_state::state::{CellViewRef, ComponentType, InstancePath, SchematicState};
 use rspice_app_state::workbench::workspace::Workspace;
@@ -22,76 +19,40 @@ use rspice_app_workbench::workbench::state::navigator_tree::{
 use rspice_design::connectivity::summary::DesignNet;
 use std::collections::HashSet;
 
-/// A drawing with one sheet has nothing to scope, so the control is absent
-/// rather than offered with one position that means anything. Above one
-/// sheet it stands in the search row, showing the scope the rails list.
-#[cfg(not(target_arch = "wasm32"))]
-#[test]
-fn the_sheet_scope_control_is_offered_only_above_one_sheet() {
-    let ctx = egui::Context::default();
-    rspice_app_workbench::ui::Theme::default().apply(&ctx);
-
-    let mut single = RSpiceApp::test_instance();
-    let one_sheet = painted_panel(&ctx, |ui| navigator(ui, &mut single.design_cx()));
-    assert!(
-        !one_sheet.contains(SheetScope::ActiveSheet.label())
-            && !one_sheet.contains(SheetScope::AllSheets.label()),
-        "a single-sheet cell view offers no scope control: {one_sheet}"
-    );
-
-    let mut multi = two_sheet_named_signals();
-    let two_sheets = painted_panel(&ctx, |ui| navigator(ui, &mut multi.design_cx()));
-    assert!(
-        two_sheets.contains(SheetScope::AllSheets.label()),
-        "the scope is offered above one sheet: {two_sheets}"
-    );
-}
-
-/// The occurrence rows of one app against one reading position.
-fn occurrence_rows(app: &RSpiceApp, tree: &NavigatorTreeState) -> Vec<DesignTreeRow> {
-    let projection = app
-        .state
-        .model
-        .workspace
-        .design_projection(
-            &app.state.model.library_manager,
-            &app.state.model.workspace.content.active_view,
-            &app.state.model.schematic,
-        )
-        .expect("the fixture design projects");
-    hierarchy_tree::occurrence_rows(
-        &hierarchy_tree::TreeSource {
-            projection: projection.as_ref(),
-            libraries: &app.state.model.library_manager,
-            query: "",
-        },
-        tree,
-    )
-}
-
-/// One app's design projection, which every hierarchy rail reads.
-fn projection_of(
+/// The cells the tree lists for one app against one reading position, each
+/// with its path, how far it can be read and whether it is unfolded.
+fn blocks(
     app: &RSpiceApp,
-) -> std::sync::Arc<rspice_app_state::state::workspace::DesignProjection> {
-    app.state
-        .model
-        .workspace
-        .design_projection(
-            &app.state.model.library_manager,
-            &app.state.model.workspace.content.active_view,
-            &app.state.model.schematic,
-        )
-        .expect("the fixture design projects")
-}
-
-/// Every occurrence the rows carry, with how far it can be read.
-fn occurrence_states(rows: &[DesignTreeRow]) -> Vec<(InstancePath, OccurrenceState)> {
-    rows.iter()
-        .filter_map(|row| match row {
-            DesignTreeRow::Occurrence(row) => Some((row.path.clone(), row.state)),
-            DesignTreeRow::Truncated => None,
+    tree: &NavigatorTreeState,
+) -> Vec<(InstancePath, OccurrenceState, Option<bool>)> {
+    let lines = hierarchy_tree::tree_lines(&app.state.model, tree, &mut Default::default());
+    lines
+        .lines
+        .iter()
+        .filter_map(|line| match &line.item {
+            TreeItem::Block(block) => {
+                Some((block.path.clone(), block.state.clone(), line.unfolded))
+            }
+            TreeItem::Sheet(_) => None,
         })
         .collect()
+}
+
+/// The node of the block at `path` of the design in front.
+fn node_of(app: &RSpiceApp, path: &InstancePath) -> NavigatorTreeNode {
+    let root = app.state.model.workspace.content.occurrence_root();
+    hierarchy_tree::cell_node(root, path)
+}
+
+/// A design of one sheet that places no block has no structure to show, and
+/// the panel is its search field, the switch and the list.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_design_of_one_sheet_without_blocks_has_no_tree() {
+    let panel = NavigatorPanel::open(interface_design());
+    assert_eq!(panel.tree_rows(), Vec::<String>::new());
+    let panel = NavigatorPanel::open(recursive_design());
+    assert_eq!(panel.tree_rows()[1..], ["XA, child"]);
 }
 
 /// Children are built by unfolding a node and by nothing else, and the
@@ -104,37 +65,32 @@ fn navigator_expansion_is_lazy_and_cycle_guarded() {
     let leaf = instance.child("XLEAF").expect("the leaf is nameable");
     let recursion = instance.child("XLOOP").expect("the cycle is nameable");
     let mut tree = NavigatorTreeState::default();
+    let bound = OccurrenceState::Bound;
 
     assert_eq!(
-        occurrence_states(&occurrence_rows(&app, &tree)),
-        vec![(root.clone(), OccurrenceState::Collapsed)],
-        "a folded root costs one row, not one row per instance below it"
-    );
-
-    tree.expand(NavigatorTreeNode::Occurrence(root.fold_key()));
-    assert_eq!(
-        occurrence_states(&occurrence_rows(&app, &tree)),
-        vec![
-            (root.clone(), OccurrenceState::Expanded),
-            (instance.clone(), OccurrenceState::Collapsed),
+        blocks(&app, &tree),
+        [
+            (root.clone(), bound.clone(), Some(true)),
+            (instance.clone(), bound.clone(), Some(false)),
         ],
-        "unfolding one level builds one level"
+        "a design opens on the blocks it places and no deeper"
     );
 
-    tree.expand(NavigatorTreeNode::Occurrence(instance.fold_key()));
-    let states = occurrence_states(&occurrence_rows(&app, &tree));
+    tree.expand(node_of(&app, &instance));
     assert_eq!(
-        states,
-        vec![
-            (root, OccurrenceState::Expanded),
-            (instance, OccurrenceState::Expanded),
-            (leaf, OccurrenceState::Leaf),
-            (recursion, OccurrenceState::Recursive),
+        blocks(&app, &tree)[1..],
+        [
+            (instance, bound.clone(), Some(true)),
+            (leaf, bound, None),
+            (recursion, OccurrenceState::Recursive, None),
         ]
     );
-    assert!(
-        !OccurrenceState::Recursive.is_bound(),
-        "a recursive occurrence has nothing to descend into, so its row is inert"
+
+    tree.toggle(node_of(&app, &root));
+    assert_eq!(
+        blocks(&app, &tree).len(),
+        1,
+        "a folded cell costs one row, not one row per instance below it"
     );
 }
 
@@ -197,113 +153,34 @@ fn design_with_a_broken_master() -> RSpiceApp {
     app
 }
 
-/// A master the design cannot find still belongs to the rail named after it.
-///
-/// Masters used to read the execution plan, which carries only what resolved,
-/// so a deleted cell vanished from the rail and from its count while the
-/// Occurrences rail went on showing its instances as `unbound`. The broken
-/// master is the one worth finding here.
+/// A block whose cell the design cannot find stays in the tree and says why.
 #[test]
-fn the_masters_rail_lists_a_master_that_did_not_resolve() {
+fn a_block_whose_cell_is_missing_says_why_on_its_row() {
     let app = design_with_a_broken_master();
-    let projection = projection_of(&app);
-    let masters = hierarchy_tree::declared_masters(projection.as_ref(), "");
-
-    let cells = masters.get("work").expect("the fixture library is named");
-    let views = |cell: &str| {
-        cells
-            .get(cell)
-            .unwrap_or_else(|| panic!("{cell} is a master this design names"))
-    };
-    let child = &views("child")[0];
-    assert_eq!(child.occurrences, 1);
-    assert!(
-        child.condition.is_none(),
-        "a master that resolved states its count, not a condition"
+    let lines = hierarchy_tree::tree_lines(
+        &app.state.model,
+        &NavigatorTreeState::default(),
+        &mut Default::default(),
     );
+    let reasons = lines
+        .lines
+        .iter()
+        .filter_map(|line| match &line.item {
+            TreeItem::Block(block) => Some((block.label.as_str(), cannot_open(block))),
+            TreeItem::Sheet(_) => None,
+        })
+        .collect::<Vec<_>>();
 
-    let missing = &views("missing")[0];
-    assert_eq!(
-        missing.occurrences, 2,
-        "an unresolved master is counted the way a resolved one is: how many \
-         places in the design reach for it"
-    );
-    let condition = missing
-        .condition
-        .as_ref()
-        .expect("the row carries the resolver's own outcome");
-    assert_eq!(condition.label, "unresolved");
-    assert!(
-        condition
-            .diagnostic
-            .as_deref()
-            .is_some_and(|diagnostic| diagnostic.contains("missing")),
-        "the row can say why: {:?}",
-        condition.diagnostic
-    );
-
-    // The band counts master views, and the broken one is one of them.
-    let total = masters
-        .values()
-        .flat_map(|cells| cells.values())
-        .map(Vec::len)
-        .sum::<usize>();
-    assert_eq!(total, 3, "root, child, and the master that did not resolve");
-}
-
-/// The Occurrences band states the design, not the disclosure.
-#[test]
-fn the_occurrences_band_counts_the_design_and_not_the_rows_on_screen() {
-    let app = recursive_design();
-    let projection = projection_of(&app);
-    let root = InstancePath::root();
-    let instance = root.child("XA").expect("the fixture instance is nameable");
-
-    let mut tree = NavigatorTreeState::default();
-    let folded = occurrence_rows(&app, &tree);
-    assert_eq!(
-        folded
-            .iter()
-            .filter(|row| matches!(row, DesignTreeRow::Occurrence(_)))
-            .count(),
-        1,
-        "a folded root paints one row"
-    );
-    let folded_count = hierarchy_tree::occurrence_band_count(projection.as_ref(), "", &folded);
-
-    tree.expand(NavigatorTreeNode::Occurrence(root.fold_key()));
-    tree.expand(NavigatorTreeNode::Occurrence(instance.fold_key()));
-    let unfolded = occurrence_rows(&app, &tree);
-    assert_eq!(
-        unfolded
-            .iter()
-            .filter(|row| matches!(row, DesignTreeRow::Occurrence(_)))
-            .count(),
-        4,
-        "the fixture's whole hierarchy is root, XA, XLEAF and the cycle"
-    );
-    let unfolded_count = hierarchy_tree::occurrence_band_count(projection.as_ref(), "", &unfolded);
-
-    assert_eq!(
-        folded_count, unfolded_count,
-        "folding a node changes what is on screen, not how big the design is"
-    );
-    assert_eq!(
-        folded_count,
-        projection.hierarchy_resolution().total_instances,
-        "the band states the figure preflight and the configuration surface state"
-    );
-    assert_eq!(folded_count, 4);
-
-    // A filter asks about the whole design, so under one the band answers the
-    // filter rather than restating the design's size.
-    assert_eq!(
-        hierarchy_tree::occurrence_band_count(projection.as_ref(), "xleaf", &unfolded),
-        unfolded
-            .iter()
-            .filter(|row| matches!(row, DesignTreeRow::Occurrence(_)))
-            .count()
-    );
+    assert_eq!(reasons[1], ("XA", None));
+    for (row, name) in [(2, "XGONE"), (3, "XGONE2")] {
+        let (label, reason) = &reasons[row];
+        assert_eq!(*label, name);
+        let reason = reason.as_deref().expect("the row says why");
+        assert!(
+            reason.starts_with(&format!("{name} cannot be opened: ")) && reason.contains("missing"),
+            "{reason}"
+        );
+    }
 }
 
 /// A design that places one built-in part: the potentiometer, bound into
@@ -337,37 +214,23 @@ fn design_placing_a_built_in_part() -> (RSpiceApp, InstancePath) {
     (app, occurrence)
 }
 
-/// A master the engine implements is not a master either rail can open.
+/// A master the engine implements is not one the tree can open.
 ///
 /// A built-in part is staged under `rspice`, which is a binding label and
-/// not a library, so there is no cell view behind it. Both rails
-/// used to offer the gesture anyway, and taking it re-rooted the session onto
-/// a blank schematic belonging to no cell — which read as the device having
-/// an empty schematic of its own.
+/// not a library, so there is no cell view behind it. Going into it once
+/// re-rooted the session onto a blank schematic belonging to no cell, which
+/// read as the device having an empty schematic of its own.
 #[test]
-fn a_built_in_device_master_is_inert_in_both_hierarchy_rails() {
+fn a_built_in_device_cannot_be_gone_into() {
     let (mut app, occurrence) = design_placing_a_built_in_part();
     let root_view = app.state.model.workspace.content.active_view.clone();
     let device = CellViewRef::new("rspice", "RSPICE_FN_POT", "functional");
 
-    let mut tree = NavigatorTreeState::default();
-    tree.expand(NavigatorTreeNode::Occurrence(
-        InstancePath::root().fold_key(),
-    ));
     assert_eq!(
-        occurrence_states(&occurrence_rows(&app, &tree)),
-        vec![
-            (InstancePath::root(), OccurrenceState::Expanded),
-            (occurrence.clone(), OccurrenceState::Device),
-        ],
+        blocks(&app, &NavigatorTreeState::default())[1..],
+        [(occurrence.clone(), OccurrenceState::Device, None)],
         "the device occurrence is bound, but not to anything that can be read"
     );
-    assert!(
-        !OccurrenceState::Device.is_bound(),
-        "a device occurrence has nothing to descend into, so its row is inert"
-    );
-
-    // The predicate the Masters rail asks before it offers to open a row.
     assert!(
         !hierarchy_tree::authored_view(&app.state.model.library_manager, &device),
         "no library holds the engine's own part"
@@ -402,8 +265,8 @@ fn a_built_in_device_master_is_inert_in_both_hierarchy_rails() {
     );
 }
 
-/// The object menu's find row answers about the object it was raised over:
-/// the rail comes back filtering by that object's own name, not by nothing.
+/// The object menu's find item answers about the object it was raised over:
+/// the panel comes back searching for that object's own name, not for nothing.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn finding_references_seeds_the_navigator_filter_with_the_object_name() {
@@ -462,377 +325,182 @@ fn wireless_navigator_net_selection_is_exact_and_self_invalidating() {
         .editor
         .net_highlight
         .highlight_named_wires(&net.name, HashSet::new());
-    assert!(navigator_net_selection_matches(&app.state.model, &net));
+    assert!(app.state.model.whole_net_selection_matches(&net));
 
     let session = &mut app.state.model.schematic.session;
     session.editor.selection.select_only_component(10);
     session.editor.net_highlight.clear();
-    assert!(!navigator_net_selection_matches(&app.state.model, &net));
+    assert!(!app.state.model.whole_net_selection_matches(&net));
 }
 
-/// A section folds on a press, stays folded into the next frame, and goes on
-/// stating what it holds while folded.
-///
-/// The caret was decoration before this: every band pointed down and nothing
-/// answered a press, so a reader working in a long rail had no way to put one
-/// group aside. What makes it honest is the pair — the rows go, the count
-/// stays — because a header that hid its count would trade a rail you cannot
-/// shorten for one that will not say what it is hiding.
+// ------------------------------------------------------- rows from the keys
+
+/// The search field hands the keyboard to the rows under it, and the vertical
+/// keys walk them from there, Home and End to their ends. The ends hold
+/// rather than wrap: a list that wraps takes a reader who meant to stop at
+/// the bottom back to the top without saying so.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn a_navigator_section_folds_on_a_press_and_keeps_stating_what_it_holds() {
-    let mut panel = NavigatorPanel::open(interface_design());
-
-    assert_eq!(
-        panel.expanded("Ports"),
-        Some(true),
-        "sections are open until a reader folds one"
-    );
-    assert_eq!(panel.stated_count("Ports").as_deref(), Some("3"));
-    assert!(
-        panel.rows_under("Ports").contains(&"ALPHA".to_owned()),
-        "an open rail paints its rows: {:?}",
-        panel.rows_under("Ports")
-    );
-
-    panel.click("Ports");
-    assert_eq!(panel.expanded("Ports"), Some(false));
-    assert_eq!(
-        panel.rows_under("Ports"),
-        Vec::<String>::new(),
-        "a folded rail paints no rows"
-    );
-    assert_eq!(
-        panel.stated_count("Ports").as_deref(),
-        Some("3"),
-        "a folded rail still states what it holds"
-    );
-
-    // The frame after the press: a position that did not survive it would be a
-    // caret that flickers rather than a section that folds.
-    panel.pass(Vec::new());
-    assert_eq!(panel.expanded("Ports"), Some(false));
-    assert_eq!(panel.rows_under("Ports"), Vec::<String>::new());
-
-    panel.click("Ports");
-    assert_eq!(panel.expanded("Ports"), Some(true));
-    assert!(
-        panel.rows_under("Ports").contains(&"ALPHA".to_owned()),
-        "a second press unfolds it again"
-    );
-}
-
-/// Folding one section leaves every other one alone.
-///
-/// The position is held per title, so a rail that keyed them together would
-/// fold the whole navigator on one press.
-#[cfg(not(target_arch = "wasm32"))]
-#[test]
-fn folding_one_navigator_section_leaves_the_others_open() {
-    let mut panel = NavigatorPanel::open(interface_design());
-
-    panel.click("Ports");
-
-    assert_eq!(panel.expanded("Ports"), Some(false));
-    for title in ["Masters", "Occurrences", "Nets", "Stimuli", "Named signals"] {
-        assert_eq!(
-            panel.expanded(title),
-            Some(true),
-            "{title} was not the section that was pressed"
-        );
-    }
-}
-
-// ------------------------------------------------------ rails from the keys
-
-/// The filter hands the keyboard to the rows it narrowed, and the vertical
-/// keys walk them from there.
-///
-/// The rail was a Tab ring before this: reaching the last band of a long
-/// navigator meant pressing Tab past every row and every disclosure caret
-/// above it, and Home and End did nothing at all. Ends that hold rather than
-/// wrap are the half worth stating — a tree that wraps takes a reader who
-/// meant to stop at the bottom back to the top without saying so.
-#[cfg(not(target_arch = "wasm32"))]
-#[test]
-fn down_from_the_filter_steps_into_the_rail_and_the_vertical_keys_walk_it() {
-    let mut panel = NavigatorPanel::open(interface_design());
-    panel.fold_every_section();
+fn down_from_the_search_field_steps_into_the_rows_and_the_vertical_keys_walk_them() {
+    let mut app = interface_design();
+    app.state.design.navigator.view.list = NavigatorList::Ports;
+    let mut panel = NavigatorPanel::open(app);
+    let [first, second, last] = [
+        "ALPHA, #1 \u{00b7} in",
+        "BETA, #2 \u{00b7} in",
+        "GAMMA, #3 \u{00b7} out",
+    ];
 
     panel.focus_filter();
     assert_eq!(
         panel.focused(),
-        Some("Find instance, net or port…"),
-        "the filter takes the keyboard it was asked for"
+        Some(SEARCH_HINT),
+        "the field takes the keyboard it was asked for"
     );
 
-    panel.press(egui::Key::ArrowDown);
-    assert_eq!(
-        panel.focused(),
-        Some("Masters"),
-        "and Down steps out of the query onto the rail's first row"
-    );
-
-    for title in ["Occurrences", "Ports", "Nets", "Stimuli", "Named signals"] {
-        panel.press(egui::Key::ArrowDown);
-        assert_eq!(
-            panel.focused(),
-            Some(title),
-            "Down walks the rail in the order it is painted"
-        );
+    for (key, row) in [
+        (egui::Key::ArrowDown, first),
+        (egui::Key::ArrowDown, second),
+        (egui::Key::ArrowDown, last),
+        (egui::Key::ArrowDown, last),
+        (egui::Key::ArrowUp, second),
+        (egui::Key::Home, first),
+        (egui::Key::ArrowUp, first),
+        (egui::Key::End, last),
+    ] {
+        panel.press(key);
+        assert_eq!(panel.focused(), Some(row), "{key:?}");
     }
-
-    panel.press(egui::Key::ArrowDown);
-    assert_eq!(
-        panel.focused(),
-        Some("Named signals"),
-        "the last row is the last row: the rail holds rather than wraps"
-    );
-
-    panel.press(egui::Key::ArrowUp);
-    assert_eq!(panel.focused(), Some("Stimuli"), "and Up walks back");
-
-    panel.press(egui::Key::Home);
-    assert_eq!(panel.focused(), Some("Masters"), "Home reaches the top");
-    panel.press(egui::Key::ArrowUp);
-    assert_eq!(
-        panel.focused(),
-        Some("Masters"),
-        "which is where Up stops too"
-    );
-
-    panel.press(egui::Key::End);
-    assert_eq!(
-        panel.focused(),
-        Some("Named signals"),
-        "and End reaches the bottom"
-    );
 }
 
-/// Right and Left carry the caret's own semantics: they disclose the row the
-/// keyboard is on, and climb out of one that has nothing left to disclose.
+/// Right and Left carry the triangle's own semantics: they disclose the row
+/// the keyboard is on, and climb out of one that has nothing left to
+/// disclose.
 ///
 /// Both halves of each key matter. Right on an open row steps onto its first
 /// child rather than doing nothing, and Left on a leaf climbs to the row that
-/// holds it rather than doing nothing — which is what makes a deep hierarchy
+/// holds it rather than doing nothing, which is what makes a deep design
 /// walkable without a pointer at all.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn the_horizontal_keys_disclose_a_hierarchy_row_and_climb_out_of_it() {
-    let mut panel = NavigatorPanel::open(interface_design());
-    // Every rail but the hierarchy folded, so the row below the Masters band
-    // is the one master group this design declares.
-    for section in DESIGN_NAVIGATOR_SECTION_ORDER
-        .into_iter()
-        .filter(|section| *section != DesignNavigatorSection::Masters)
-    {
-        let title = section.title();
-        if panel.band_if_present(title).is_some() {
-            panel.click(title);
-        }
-    }
+fn the_horizontal_keys_disclose_a_row_of_the_tree_and_climb_out_of_it() {
+    let mut app = recursive_design();
+    app.state.workbench.activate(Workspace::Design);
+    let top = app.state.model.workspace.content.active_view.cell.clone();
+    let mut panel = NavigatorPanel::open(app);
+    let block = "XA, child";
 
     panel.focus_filter();
     panel.press(egui::Key::ArrowDown);
-    panel.press(egui::Key::ArrowDown);
-    let group = panel
-        .focused()
-        .expect("the row under the Masters band")
-        .to_owned();
-    assert_eq!(
-        panel.expanded(&group),
-        Some(false),
-        "a master group starts folded"
-    );
-
+    assert_eq!(panel.focused(), Some(top.as_str()));
     panel.press(egui::Key::ArrowRight);
     assert_eq!(
-        panel.expanded(&group),
-        Some(true),
-        "Right unfolds the row the keyboard is on"
-    );
-    assert_eq!(
         panel.focused(),
-        Some(group.as_str()),
-        "and leaves the keyboard on it, because unfolding a node is reading \
-         it rather than moving to it"
+        Some(block),
+        "Right on an open row steps onto the first row under it"
     );
+    assert_eq!(panel.tree_row("XA").1, Some(false));
 
     panel.press(egui::Key::ArrowRight);
-    let child = panel
-        .focused()
-        .expect("a row below the unfolded group")
-        .to_owned();
-    assert_ne!(
-        child, group,
-        "a second Right steps onto the first of the children it disclosed"
-    );
-
-    // A disclosed row carries its caret as a hit target of its own, sitting in
-    // the Tab ring beside the row. A step is between rows, so the caret is
-    // never a stop of its own — and never the thing a step lands on.
-    panel.press(egui::Key::ArrowUp);
+    assert_eq!(panel.tree_row("XA").1, Some(true));
     assert_eq!(
         panel.focused(),
-        Some(group.as_str()),
-        "Up steps to the row above, not to a disclosure control between them"
+        Some(block),
+        "unfolding a row is reading it rather than moving off it"
     );
+
+    // The triangle is a control of its own beside the row, and a step is from
+    // row to row: it never lands on one.
     panel.press(egui::Key::ArrowDown);
-    assert_eq!(
-        panel.focused(),
-        Some(child.as_str()),
-        "and Down steps back to the row below"
-    );
+    let child = panel.focused().map(str::to_owned);
+    assert_eq!(child.as_deref(), Some("XLEAF, leaf"));
 
     panel.press(egui::Key::ArrowLeft);
     assert_eq!(
         panel.focused(),
-        Some(group.as_str()),
-        "Left climbs out of a folded row to the row that holds it"
+        Some(block),
+        "Left climbs out of a row with nothing under it to the row that holds it"
     );
     panel.press(egui::Key::ArrowLeft);
-    assert_eq!(
-        panel.expanded(&group),
-        Some(false),
-        "and folds an unfolded one instead of climbing past it"
-    );
+    assert_eq!(panel.tree_row("XA").1, Some(false), "and folds an open one");
     panel.press(egui::Key::ArrowLeft);
-    assert_eq!(
-        panel.focused(),
-        Some("Masters"),
-        "which leaves the band above it as the next step out"
-    );
-    panel.press(egui::Key::ArrowLeft);
-    assert_eq!(
-        panel.expanded("Masters"),
-        Some(false),
-        "and the band folds like any other row that discloses children"
-    );
+    assert_eq!(panel.focused(), Some(top.as_str()));
 }
 
-/// Right on an open rail that holds nothing stays where it is.
-///
-/// An open band with no rows under it is ordinary — a design that places no
-/// source has one — and stepping to the band after it would be Down wearing
-/// the other key's name, which is how a reader loses their place.
+/// A step past the end of the panel brings the row it lands on into view, and
+/// so does a part picked on the canvas. Only the rows in view are drawn, so
+/// the last of them has to be there for the step to find.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn right_on_an_open_rail_that_holds_nothing_is_not_a_step_down() {
-    let mut panel = NavigatorPanel::open(interface_design());
-    assert_eq!(panel.expanded("Stimuli"), Some(true), "the rail is open");
+fn a_row_reached_by_a_key_or_picked_on_the_canvas_is_scrolled_into_view() {
+    let height = 300.0;
+    let mut app = RSpiceApp::test_instance();
+    app.state.workbench.activate(Workspace::Design);
+    app.state.model.schematic.document_mut_for_test().components = (1..=80)
+        .map(|id| {
+            let at = rspice_app_state::state::Point::new(100 * id as i32, 40);
+            rspice_app_state::state::Component::new(id, ComponentType::Resistor, at)
+                .with_name_value(format!("R{id}"), "1k")
+        })
+        .collect();
+    app.state.sync_active_schematic_to_workspace();
+    let mut panel = NavigatorPanel::open_within(app, height);
+    let in_view = |panel: &NavigatorPanel, name: &str| {
+        let row = panel.control(name).0;
+        assert!(
+            row.top() >= 0.0 && row.bottom() <= height,
+            "{name} is scrolled into the panel: {row:?} in {height} px"
+        );
+    };
     assert!(
-        panel
-            .rows_under("Stimuli")
-            .iter()
-            .all(|run| run.to_lowercase().contains("no sources placed")),
-        "and this design placed nothing in it: {:?}",
-        panel.rows_under("Stimuli")
-    );
-
-    panel.focus_filter();
-    let mut landed = false;
-    for _ in 0..40 {
-        panel.press(egui::Key::ArrowDown);
-        if panel.focused() == Some("Stimuli") {
-            landed = true;
-            break;
-        }
-    }
-    assert!(landed, "the band is reachable by stepping");
-
-    panel.press(egui::Key::ArrowRight);
-    assert_eq!(
-        panel.focused(),
-        Some("Stimuli"),
-        "and Right leaves the keyboard on it rather than walking past it"
-    );
-}
-
-/// A step past the fold brings the row it lands on into view.
-///
-/// Without this the keys move a focus ring the reader cannot see, which is
-/// worse than no traversal at all: the panel would answer, and answer
-/// somewhere off screen.
-#[cfg(not(target_arch = "wasm32"))]
-#[test]
-fn a_step_past_the_fold_scrolls_the_row_it_lands_on_into_view() {
-    // A dock too short for the rails this design draws, which is the ordinary
-    // case: the navigator shares its column with the canvas.
-    let height = 220.0;
-    let mut panel = NavigatorPanel::open_within(interface_design(), height);
-    let last = "Named signals";
-    assert!(
-        panel.band(last).0.bottom() > height,
-        "the fixture must overflow the dock for this case to mean anything"
+        panel.list_rows().len() < 40,
+        "rows out of view are not drawn"
     );
 
     panel.focus_filter();
     panel.press(egui::Key::ArrowDown);
     panel.press(egui::Key::End);
-    assert_eq!(
-        panel.focused(),
-        Some(last),
-        "End reached the rail's last row"
-    );
+    assert_eq!(panel.focused(), Some("R80, 1k"));
     // The scroll is animated, so it lands over the frames after the press
     // rather than inside it.
     panel.settle();
+    in_view(&panel, "R80");
 
-    let bounds = panel.band(last).0;
-    assert!(
-        bounds.top() >= 0.0 && bounds.bottom() <= height,
-        "and the rail scrolled it into the dock: {bounds:?} in a {height} px \
-         column"
-    );
+    let editor = &mut panel.app.state.model.schematic.session.editor;
+    editor.selection.select_only_component(40);
+    panel.settle();
+    in_view(&panel, "R40");
 }
 
-/// The rail claims a key only while one of its rows holds the keyboard.
+/// The rows claim a key only while one of them holds the keyboard.
 ///
-/// This is the whole of its scoping contract, and it is load-bearing: the
-/// canvas nudges a selection and traverses objects with the same four arrows,
-/// and a panel that ate them from the side would take the canvas's own keys
-/// away from it. Escape is never the rail's at all.
+/// The canvas nudges a selection and traverses objects with the same four
+/// arrows, and a panel that ate them from the side would take the canvas's
+/// own keys away from it. Escape is never the rows' at all.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn the_rail_claims_the_arrows_only_while_it_holds_the_keyboard() {
-    let mut panel = NavigatorPanel::open(interface_design());
-    panel.fold_every_section();
+fn the_rows_claim_the_arrows_only_while_one_holds_the_keyboard() {
+    let mut app = interface_design();
+    app.state.design.navigator.view.list = NavigatorList::Ports;
+    let mut panel = NavigatorPanel::open(app);
 
-    assert_eq!(
-        panel.focused(),
-        None,
-        "nothing in the panel holds the keyboard"
-    );
     panel.press(egui::Key::ArrowDown);
-    assert_eq!(
-        panel.focused(),
-        None,
-        "so the press was never the panel's to answer"
-    );
+    assert_eq!(panel.focused(), None);
     assert!(
         panel.survived(egui::Key::ArrowDown),
-        "and it is still there for the canvas behind it"
+        "nothing in the panel holds the keyboard, so the press is the canvas's"
     );
 
     panel.focus_filter();
-    panel.press(egui::Key::ArrowDown);
-    assert_eq!(panel.focused(), Some("Masters"));
-    assert!(
-        !panel.survived(egui::Key::ArrowDown),
-        "the filter's own Down is spent stepping into the rail"
-    );
-
-    panel.press(egui::Key::ArrowDown);
-    assert_eq!(panel.focused(), Some("Occurrences"));
-    assert!(
-        !panel.survived(egui::Key::ArrowDown),
-        "a row on the keyboard owns the vertical arrows"
-    );
-    panel.press(egui::Key::ArrowRight);
-    assert!(
-        !panel.survived(egui::Key::ArrowRight),
-        "and the horizontal ones"
-    );
+    for key in [
+        egui::Key::ArrowDown,
+        egui::Key::ArrowDown,
+        egui::Key::ArrowRight,
+    ] {
+        panel.press(key);
+        assert!(!panel.survived(key), "a row on the keyboard owns {key:?}");
+    }
+    assert!(panel.focused().is_some_and(|row| row.starts_with("BETA")));
 
     panel.press(egui::Key::Escape);
     assert!(
@@ -841,37 +509,26 @@ fn the_rail_claims_the_arrows_only_while_it_holds_the_keyboard() {
     );
 }
 
-/// The rail stands down while a row's menu is open.
+/// The rows stand down while the menu of one is open.
 ///
 /// The object menu is raised from the same rows this traversal walks, and a
 /// keyboard-raised one is anchored to the row it came from — on every frame it
-/// stays open, not only the frame that opened it. A rail that went on
+/// stays open, not only the frame that opened it. Rows that went on
 /// answering the arrows would scroll that row, and the menu pinned to it, out
-/// from under the reader looking at it. So the rail leaves the press alone,
+/// from under the reader looking at it. So they leave the press alone,
 /// which is the guard the canvas already keeps over its own object traversal.
 ///
 /// The press is the menu's: an open menu owns the keyboard, and Down walks to
 /// its first row.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn an_open_row_menu_takes_the_arrows_back_from_the_rail() {
-    let mut panel = NavigatorPanel::open(interface_design());
+fn an_open_row_menu_takes_the_arrows_back_from_the_rows() {
+    let mut app = interface_design();
+    app.state.design.navigator.view.list = NavigatorList::Ports;
+    let mut panel = NavigatorPanel::open(app);
     panel.focus_filter();
-
-    // Down to a row that carries an object menu.
-    let mut landed = false;
-    for _ in 0..40 {
-        panel.press(egui::Key::ArrowDown);
-        if panel.focused() == Some("ALPHA") {
-            landed = true;
-            break;
-        }
-    }
-    assert!(landed, "a port row is reachable by stepping");
-    assert!(
-        !panel.survived(egui::Key::ArrowDown),
-        "and the rail was answering the arrows on the way there"
-    );
+    panel.press(egui::Key::ArrowDown);
+    assert!(panel.focused().is_some_and(|row| row.starts_with("ALPHA")));
 
     panel.pass(vec![egui::Event::Key {
         key: egui::Key::F10,
@@ -891,11 +548,11 @@ fn an_open_row_menu_takes_the_arrows_back_from_the_rail() {
     assert_eq!(
         panel.focused(),
         Some("Open"),
-        "and with the menu up the rail leaves the press to the menu, which walks to its first row"
+        "with the menu up the press is the menu's, which walks to its first row"
     );
 }
 
-// -------------------------------------------------------- the filter's field
+// ---------------------------------------------------------- the search field
 
 /// The filter offers the control that empties it exactly while there is
 /// something to empty, and Escape does the same from the keyboard — leaving
@@ -906,7 +563,7 @@ fn the_filter_is_emptied_by_its_own_control_and_by_escape() {
     let mut panel = NavigatorPanel::open(interface_design());
     panel.focus_filter();
     assert!(
-        panel.band_if_present("Clear the filter").is_none(),
+        panel.control_if_present("Clear the filter").is_none(),
         "an empty filter has nothing to offer to empty"
     );
 
@@ -919,11 +576,11 @@ fn the_filter_is_emptied_by_its_own_control_and_by_escape() {
         .push_str("ALPHA");
     panel.pass(Vec::new());
     let clear = panel
-        .band_if_present("Clear the filter")
+        .control_if_present("Clear the filter")
         .expect("a filter holding a query offers the control that empties it")
         .0;
     assert!(
-        clear.center().x > panel.band("Nets").0.center().x,
+        clear.center().x > panel.control(SEARCH_HINT).0.center().x,
         "which sits in the field's own right inset"
     );
 
@@ -936,7 +593,7 @@ fn the_filter_is_emptied_by_its_own_control_and_by_escape() {
     );
     assert_eq!(
         panel.focused(),
-        Some("Find instance, net or port…"),
+        Some(SEARCH_HINT),
         "and leaves the reader in the field they were typing in"
     );
 
@@ -960,25 +617,29 @@ fn the_filter_is_emptied_by_its_own_control_and_by_escape() {
         "and hands the keyboard back rather than holding it in an empty field"
     );
     assert!(
-        panel.band_if_present("Clear the filter").is_none(),
+        panel.control_if_present("Clear the filter").is_none(),
         "so the control goes with the query"
     );
 }
 
-/// Expand the occurrences `paths` name in the Design navigator's tree.
+/// Unfold the blocks `paths` name in the design tree.
 #[cfg(not(target_arch = "wasm32"))]
 fn expand_occurrences(app: &mut RSpiceApp, paths: &[&InstancePath]) {
+    let nodes = paths
+        .iter()
+        .map(|path| node_of(app, path))
+        .collect::<Vec<_>>();
     let tree = app
         .state
         .workbench
         .navigator_trees
         .for_workspace(Workspace::Design);
-    for path in paths {
-        tree.expand(NavigatorTreeNode::Occurrence(path.fold_key()));
+    for node in nodes {
+        tree.expand(node);
     }
 }
 
-/// A click on a block's Occurrences row finds the block on the sheet that
+/// A click on a block's row in the tree finds the block on the sheet that
 /// places it, selected and centred, and leaves the reader where they are; a
 /// double-click goes into it.
 #[cfg(not(target_arch = "wasm32"))]
@@ -989,7 +650,7 @@ fn an_occurrence_click_finds_the_block_and_a_double_click_descends() {
     expand_occurrences(&mut app, &[&InstancePath::root()]);
     let mut panel = NavigatorPanel::open(app);
 
-    panel.click("XA");
+    panel.click_tree("XA");
 
     let state = &panel.app.state;
     assert_eq!(
@@ -1009,7 +670,7 @@ fn an_occurrence_click_finds_the_block_and_a_double_click_descends() {
         .map(|component| component.pos);
     assert_eq!(editor.center_request, position);
 
-    let at = panel.band("XA").0.center();
+    let at = panel.tree_row("XA").0.center();
     let mut events = click_events(at);
     events.extend(click_events(at));
     panel.pass(events);
@@ -1032,7 +693,7 @@ fn a_recursive_occurrence_says_why_it_cannot_be_opened() {
     expand_occurrences(&mut app, &[&InstancePath::root(), &xa]);
     let mut panel = NavigatorPanel::open(app);
 
-    panel.click("XLOOP");
+    panel.click_tree("XLOOP");
 
     let state = &mut panel.app.state;
     assert_eq!(state.model.workspace.content.occurrence_path(), xa);
@@ -1052,32 +713,6 @@ fn a_recursive_occurrence_says_why_it_cannot_be_opened() {
             .is_some_and(|text| text.starts_with("XLOOP cannot be opened")),
         "{:?}",
         state.prompt_text()
-    );
-}
-
-/// The occurrence tree names occurrences only: a drawing's sheets are listed
-/// once, in the Sheets section, so a flat cell of two sheets lists none under
-/// its row, even where the reader asked for that row unfolded.
-#[cfg(not(target_arch = "wasm32"))]
-#[test]
-fn a_flat_cell_with_several_sheets_lists_no_sheets_under_its_occurrence() {
-    let mut app = two_sheet_named_signals();
-    app.state.workbench.activate(Workspace::Design);
-    expand_occurrences(&mut app, &[&InstancePath::root()]);
-    let panel = NavigatorPanel::open(app);
-
-    let rows = panel.rows_under("Occurrences");
-    assert!(
-        !rows
-            .iter()
-            .any(|row| row.contains("Input stage") || row.contains("Output stage")),
-        "{rows:?}"
-    );
-    let sheets = panel.rows_under("Sheets");
-    assert!(
-        sheets.iter().any(|row| row.contains("Input stage"))
-            && sheets.iter().any(|row| row.contains("Output stage")),
-        "{sheets:?}"
     );
 }
 
@@ -1125,7 +760,7 @@ fn a_blocks_menu_opens_its_cells_dialog_over_the_design() {
         expand_occurrences(&mut panel.app, &[&InstancePath::root()]);
         panel.pass(Vec::new());
 
-        let missing = panel.band("XGONE").0.center();
+        let missing = panel.tree_row("XGONE").0.center();
         panel.pass(secondary_click_events(missing));
         panel.pass(Vec::new());
         assert!(
@@ -1135,7 +770,7 @@ fn a_blocks_menu_opens_its_cells_dialog_over_the_design() {
         );
         panel.press(egui::Key::Escape);
 
-        let child = panel.band("XA").0.center();
+        let child = panel.tree_row("XA").0.center();
         panel.pass(secondary_click_events(child));
         panel.pass(Vec::new());
         panel.click(choice);
@@ -1167,7 +802,7 @@ fn a_blocks_menu_opens_the_views_its_cell_has() {
     expand_occurrences(&mut app, &[&InstancePath::root()]);
     let mut panel = NavigatorPanel::open(app);
 
-    let block = panel.band("XA").0.center();
+    let block = panel.tree_row("XA").0.center();
     panel.pass(secondary_click_events(block));
     panel.pass(Vec::new());
     let painted = panel.painted();

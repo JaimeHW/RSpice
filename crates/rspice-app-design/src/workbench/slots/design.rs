@@ -129,6 +129,10 @@ pub struct DesignState {
     /// by a paste, and the clash question they ask.
     pub stimulus_exchange: crate::workbench::app::dialogs::stimulus_exchange::StimulusExchangeState,
 
+    /// The Navigator: the list it shows, how tall its design tree stands and
+    /// what it last drew.
+    pub navigator: crate::workbench::design::navigator::NavigatorState,
+
     /// Find over the whole design, and its Replace row.
     pub find_replace: crate::workbench::app::dialogs::find_replace::FindState,
 

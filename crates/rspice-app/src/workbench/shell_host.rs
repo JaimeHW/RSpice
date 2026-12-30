@@ -563,7 +563,7 @@ impl Host for RSpiceApp {
         };
         let placeholder: std::borrow::Cow<'static, str> = match workspace {
             Workspace::Project => "".into(),
-            Workspace::Design => "Find instance, net or port…".into(),
+            Workspace::Design => "Find part, net or port…".into(),
             Workspace::Simulate => "".into(),
             Workspace::Stimulus => messages.text(MessageId::StimulusLibrarySearchHint).into(),
             Workspace::Results => "Find signal, expression or run…".into(),

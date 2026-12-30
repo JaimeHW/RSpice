@@ -76,7 +76,7 @@ impl Windows {
 fn a_follower_sees_where_the_other_points_and_presses_in_the_whole_window() {
     let mut windows = Windows::open();
     // The strip with the workspaces, the toolbar, and a panel on either side.
-    for control in ["Models", "Undo (Ctrl+Z)", "Masters", "Setup"] {
+    for control in ["Models", "Undo (Ctrl+Z)", "Nets", "Setup"] {
         windows.points_at(control);
     }
     let before = windows.presses();

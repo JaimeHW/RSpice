@@ -11,6 +11,7 @@ use rspice_app_design::schematic::view::context_menu::{
 };
 use rspice_app_design::schematic::view::frame_cost::{COLUMNS, ROWS, scale_fixture_of};
 use rspice_app_design::schematic::view::schematic_symbol_context;
+use rspice_app_design::workbench::design::navigator::lists::NavigatorList;
 use rspice_app_state::state::{Component, ComponentType, Point};
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_design_model::work_tally;
@@ -21,6 +22,9 @@ use rspice_simulation_contract::cost_probe::{Derivation, count, reset};
 use super::app_state_of;
 use super::navigator::NavigatorPanel;
 use crate::workbench::RSpiceApp;
+
+/// The first of the parts [`large_design`] places beside the fixture's.
+const VIN: u64 = 900_001;
 
 /// The scale fixture with two sources and an RF port beside its parts.
 fn large_design() -> RSpiceApp {
@@ -33,7 +37,7 @@ fn large_design() -> RSpiceApp {
         (2, ComponentType::RfPort, "P1"),
     ] {
         let at = Point::new(100, 300 + index * 200);
-        let part = Component::new(900_001 + index as u64, kind, at).with_name_value(name, "1");
+        let part = Component::new(VIN + index as u64, kind, at).with_name_value(name, "1");
         let schematic = &mut app.state.model.schematic;
         schematic.document_mut_for_test().components.push(part);
     }
@@ -49,6 +53,13 @@ fn set_value(panel: &mut NavigatorPanel, name: &str, value: &str) {
     source.value = value.to_owned();
 }
 
+/// Turn the switch to `list`, and settle on it.
+fn show_list(panel: &mut NavigatorPanel, list: NavigatorList) {
+    panel.app.state.design.navigator.view.list = list;
+    panel.pass(Vec::new());
+    panel.pass(Vec::new());
+}
+
 /// The connectivity passes of one frame of the navigator, and how often it
 /// read the sheet's excitations.
 fn work_of_a_frame(panel: &mut NavigatorPanel) -> (usize, usize) {
@@ -59,13 +70,22 @@ fn work_of_a_frame(panel: &mut NavigatorPanel) -> (usize, usize) {
     (passes, count(Derivation::PlacedSources))
 }
 
-/// Moving the mouse with the navigator open works out no connections, and
-/// neither does a frame of a drag. An edit not saved shows in the next frame.
+/// Moving the mouse with any list of the navigator open works out no
+/// connections, and neither does a frame of a drag. An edit not saved shows in
+/// the next frame.
 #[test]
 fn a_navigator_frame_works_the_connections_out_only_after_an_edit() {
     let mut panel = NavigatorPanel::open_within(large_design(), 6000.0);
-    assert_eq!(work_of_a_frame(&mut panel), (0, 0));
+    for list in NavigatorList::ALL {
+        show_list(&mut panel, list);
+        assert_eq!(work_of_a_frame(&mut panel), (0, 0), "{list:?}");
+    }
 
+    // The list brings the part selected on the drawing into view.
+    let selection = &mut panel.app.state.model.schematic.session.editor.selection;
+    selection.select_component(VIN);
+    show_list(&mut panel, NavigatorList::Parts);
+    panel.settle();
     set_value(&mut panel, "VIN", "3.3");
     panel.pass(Vec::new());
     let said = |panel: &NavigatorPanel| {
@@ -74,11 +94,20 @@ fn a_navigator_frame_works_the_connections_out_only_after_an_edit() {
             || panel.runs.iter().any(|(text, _, _)| text.contains("3.3"))
     };
     assert!(said(&panel), "the source's row follows the edit");
-    assert_eq!(work_of_a_frame(&mut panel), (0, 0));
+    for list in NavigatorList::ALL {
+        show_list(&mut panel, list);
+        assert_eq!(work_of_a_frame(&mut panel), (0, 0), "{list:?}");
+    }
 
     panel.app.state.model.schematic.begin_operation("Move");
-    set_value(&mut panel, "VIN", "3.4");
-    assert_eq!(work_of_a_frame(&mut panel), (0, 0));
+    for (list, value) in NavigatorList::ALL
+        .into_iter()
+        .zip(["3.4", "3.5", "3.6", "3.7"])
+    {
+        show_list(&mut panel, list);
+        set_value(&mut panel, "VIN", value);
+        assert_eq!(work_of_a_frame(&mut panel), (0, 0), "{list:?} in a drag");
+    }
 }
 
 /// Every row of the menu answers from one look at the selection, however

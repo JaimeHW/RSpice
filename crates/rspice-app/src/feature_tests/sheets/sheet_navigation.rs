@@ -1,5 +1,5 @@
 //! Moving between the sheets of a drawing, driven through whole application
-//! frames: the design navigator's Sheets rail, where each gesture on a row
+//! frames: the sheet rows of the Navigator's design tree, where each gesture on a row
 //! does what the matching Design > Sheet command does to the drawing, and
 //! the canvas path chip, which names the sheet in front and picks another.
 
@@ -130,24 +130,22 @@ fn row_menu(user: &mut User, row: &str, choice: &str) {
     choose(user, choice, at);
 }
 
-/// One sheet is the drawing itself, so the rail is drawn only for a
-/// drawing of more than one, a row to a sheet, its page number before its
-/// name.
+/// One sheet is the drawing itself, so the tree is drawn only for a drawing
+/// of more than one, a row to a sheet, its page number before its name.
 #[test]
-fn the_rail_lists_the_sheets_of_a_drawing_of_more_than_one() {
+fn the_tree_lists_the_sheets_of_a_drawing_of_more_than_one() {
     let single = drawing(&["Input stage"]);
-    assert!(single.find("Sheets").is_none(), "one sheet has no rail");
+    assert!(
+        single.find("Resize the design tree").is_none(),
+        "one sheet has no tree"
+    );
     assert!(single.find("1 Input stage").is_none());
 
     let user = drawing(&["Input stage", "Output stage"]);
-    let band = user.expect("Sheets");
+    let divider = user.expect("Resize the design tree");
     let first = user.expect("1 Input stage");
     let second = user.expect("2 Output stage");
-    assert!(band.bottom() <= first.top() && first.bottom() <= second.top());
-    assert!(
-        user.expect("Occurrences").top() < band.top(),
-        "the rail stands beneath the occurrences"
-    );
+    assert!(first.bottom() <= second.top() && second.bottom() <= divider.bottom());
 }
 
 /// The sheet on the canvas is lettered as the navigator letters where the
@@ -195,7 +193,7 @@ fn a_click_on_a_row_shows_its_sheet() {
     assert_eq!(on_canvas(&user), "Input stage");
 }
 
-/// A row dragged down the rail and let go over another puts its sheet at
+/// A row dragged down the tree and let go over another puts its sheet at
 /// that page.
 #[test]
 fn dragging_a_row_reorders_the_pages() {
@@ -288,10 +286,10 @@ fn the_row_menu_adds_a_sheet_after_it_and_deletes_it() {
     );
 }
 
-/// The navigator's filter narrows the rail to the sheets whose names hold
-/// it, and hides it when it holds none.
+/// A search finds the sheets whose names hold it, under a heading that is
+/// drawn only while there is one.
 #[test]
-fn the_filter_finds_sheets_by_name() {
+fn a_search_finds_sheets_by_name() {
     let mut user = drawing(&["Input stage", "Output stage", "Bias"]);
     *user
         .app
@@ -304,8 +302,6 @@ fn the_filter_finds_sheets_by_name() {
     assert!(user.find("1 Input stage").is_none());
     assert!(user.find("3 Bias").is_none());
 
-    // A filter no sheet's name holds hides the rail, as it hides every rail
-    // it empties.
     *user
         .app
         .state
@@ -313,7 +309,7 @@ fn the_filter_finds_sheets_by_name() {
         .navigator_trees
         .filter_mut(Workspace::Design) = "stage".to_owned();
     user.settle();
-    assert!(user.find("Sheets").is_some());
+    assert!(user.find("Sheets, 2").is_some());
     *user
         .app
         .state
@@ -321,7 +317,8 @@ fn the_filter_finds_sheets_by_name() {
         .navigator_trees
         .filter_mut(Workspace::Design) = "nothing like it".to_owned();
     user.settle();
-    assert!(user.find("Sheets").is_none());
+    assert!(user.find("1 Input stage").is_none());
+    assert!(user.find("Nothing matches nothing like it.").is_some());
 }
 
 /// Where the path chip at the canvas's top names `sheet`.
