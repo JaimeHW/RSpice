@@ -6,8 +6,8 @@
 //! request netlists the design and makes Run's checks, which a frame
 //! affords, so a refusal shows at once. Building it seals the model files,
 //! reads every include, and writes the source map and the Verilog-A closure,
-//! which a frame does not afford: a [`GeneratedDeckJob`] does that on the
-//! shared pool, and the frame publishes what it answers. A build that fails
+//! which a frame does not afford: a [`GeneratedDeckJob`] does that off
+//! the frame, and the frame publishes what it answers. A build that fails
 //! keeps the last deck and marks it stale rather than publishing partial
 //! bytes.
 //!
@@ -752,8 +752,8 @@ pub struct GeneratedBuilds {
     job: Option<(crate::product::ContentDigest, Arc<GeneratedDeckJob>)>,
     /// The context a finished build asks for its next frame in.
     wake: Option<egui::Context>,
-    /// Whether a build runs in the frame that asks for it rather than on
-    /// the shared pool: in the browser, which has no task threads, and in
+    /// Whether a build runs in the frame that asks for it rather than off
+    /// it: in the browser, which has no task threads, and in
     /// tests that read the deck in the frame they asked for it.
     pub inline: bool,
     /// Show in Netlist was pressed while the deck was being built: the
@@ -910,9 +910,10 @@ impl GeneratedBuilds {
     }
 }
 
-/// A build of the Generated netlist on the pool of task threads every run of
-/// the process shares, so the page keeps its frame while the model files and
-/// includes are read. Dropping the job lets its answer go.
+/// A build of the Generated netlist on the threads kept for what a view
+/// starts, so the page keeps its frame while the model files and includes
+/// are read, and has its netlist while a run goes on. Dropping the job lets
+/// its answer go.
 #[cfg(not(target_arch = "wasm32"))]
 pub struct GeneratedDeckJob {
     abort: Arc<AtomicBool>,
@@ -942,20 +943,21 @@ impl GeneratedDeckJob {
         };
         let abort = Arc::clone(&job.abort);
         let answer = Arc::clone(&job.answer);
-        let work = move || {
-            if abort.load(Ordering::Relaxed) {
-                return;
-            }
-            let outcome = build.answer();
-            if abort.load(Ordering::Relaxed) {
-                return;
-            }
-            answered(&answer, outcome);
-            wake();
-        };
-        if let Err(error) = rspice_simulation::runner::spawn_on_shared_pool(work) {
-            answered(&job.answer, Err(GeneratedRefusal::Kept(error.to_string())));
-        }
+        let dropped = Arc::clone(&job.abort);
+        let doing = build.messages.text(MessageId::NetlistGenerationUnderWay);
+        rspice_simulation::runner::spawn_for_view(
+            doing,
+            move || (!abort.load(Ordering::Relaxed)).then(|| build.answer()),
+            move |outcome| {
+                let outcome = outcome
+                    .unwrap_or_else(|stopped| Some(Err(GeneratedRefusal::Kept(stopped))))
+                    .filter(|_| !dropped.load(Ordering::Relaxed));
+                if let Some(outcome) = outcome {
+                    answered(&answer, outcome);
+                    wake();
+                }
+            },
+        );
         job
     }
 

@@ -1,4 +1,4 @@
-//! Curves solved off the caller's thread, on the pool every run shares.
+//! Curves solved off the caller's thread, beside the runs.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -8,9 +8,8 @@ use super::{CurveKey, CurveRequest, CurveRunError, CurveSet, FitOutcome, FitRequ
 type Answer = Result<CurveSet, CurveRunError>;
 type Fitted = Result<FitOutcome, CurveRunError>;
 
-/// One request's curves, solving on the pool of task threads every run of
-/// the process shares, so curves and runs share the machine's cores rather
-/// than each making threads of its own. Dropping the job cancels it.
+/// One request's curves, solving on the threads kept for what a view starts,
+/// so they come while a run goes on. Dropping the job cancels it.
 pub struct CurveJob {
     key: CurveKey,
     abort: Arc<AtomicBool>,
@@ -29,18 +28,15 @@ impl CurveJob {
             abort: Arc::clone(&abort),
             answer: Arc::clone(&answer),
         };
-        let solve = move || {
-            let outcome = super::run(&request, &abort);
-            *answer.lock().unwrap_or_else(PoisonError::into_inner) = Some(outcome);
-            wake();
-        };
-        match crate::runner::shared_task_pool() {
-            Ok(pool) => pool.spawn(solve),
-            Err(error) => {
-                *job.answer.lock().unwrap_or_else(PoisonError::into_inner) =
-                    Some(Err(CurveRunError::Request(error.to_string())));
-            }
-        }
+        crate::runner::spawn_for_view(
+            "Solving the curves",
+            move || super::run(&request, &abort),
+            move |outcome| {
+                *answer.lock().unwrap_or_else(PoisonError::into_inner) =
+                    Some(outcome.unwrap_or_else(|stopped| Err(CurveRunError::Request(stopped))));
+                wake();
+            },
+        );
         job
     }
 
@@ -88,8 +84,8 @@ impl Drop for CurveJob {
     }
 }
 
-/// A fit, run on the pool of task threads every run of the process shares.
-/// Dropping the job stops it.
+/// A fit, run on the threads kept for what a view starts. Dropping the job
+/// stops it.
 pub struct FitJob {
     abort: Arc<AtomicBool>,
     step: Arc<Mutex<Option<FitStep>>>,
@@ -108,22 +104,23 @@ impl FitJob {
             step: Arc::clone(&step),
             answer: Arc::clone(&answer),
         };
-        let fit = move || {
-            let mut fell = |now: &FitStep| {
-                *step.lock().unwrap_or_else(PoisonError::into_inner) = Some(now.clone());
+        let wake = Arc::new(wake);
+        let fallen = Arc::clone(&wake);
+        crate::runner::spawn_for_view(
+            "Fitting the model",
+            move || {
+                let mut fell = |now: &FitStep| {
+                    *step.lock().unwrap_or_else(PoisonError::into_inner) = Some(now.clone());
+                    fallen();
+                };
+                super::fit(&request, &abort, &mut fell)
+            },
+            move |outcome| {
+                *answer.lock().unwrap_or_else(PoisonError::into_inner) =
+                    Some(outcome.unwrap_or_else(|stopped| Err(CurveRunError::Request(stopped))));
                 wake();
-            };
-            let outcome = super::fit(&request, &abort, &mut fell);
-            *answer.lock().unwrap_or_else(PoisonError::into_inner) = Some(outcome);
-            wake();
-        };
-        match crate::runner::shared_task_pool() {
-            Ok(pool) => pool.spawn(fit),
-            Err(error) => {
-                *job.answer.lock().unwrap_or_else(PoisonError::into_inner) =
-                    Some(Err(CurveRunError::Request(error.to_string())));
-            }
-        }
+            },
+        );
         job
     }
 

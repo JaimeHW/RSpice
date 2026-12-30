@@ -905,13 +905,46 @@ pub(crate) fn shared_task_pool() -> Result<Arc<rayon::ThreadPool>, SimulationErr
     .map_err(SimulationError::InvalidConfig)
 }
 
-/// Do `work` on the pool of task threads every run of the process shares:
-/// work a view starts off its frame shares the machine's cores with the
-/// runs rather than making threads of its own.
+/// Do `work`, which is `doing` ("Building the netlist"), off the caller's
+/// thread, and hand `answer` what it made: what a view starts while a run may
+/// be going on, such as a page's netlist or a model's curves.
+///
+/// These jobs have threads of their own. A run fills the task pool with a
+/// long solve to every core, and a job behind those would wait minutes for
+/// one to end; here the system shares the cores between the two. Work that
+/// panics ends alone: `answer` is told that it stopped, as it is when the
+/// threads cannot be started.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn spawn_on_shared_pool(work: impl FnOnce() + Send + 'static) -> Result<(), SimulationError> {
-    shared_task_pool()?.spawn(work);
-    Ok(())
+pub fn spawn_for_view<T: 'static>(
+    doing: impl Into<String>,
+    work: impl FnOnce() -> T + Send + 'static,
+    answer: impl FnOnce(Result<T, String>) + Send + 'static,
+) {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let doing = doing.into();
+    static POOL: std::sync::OnceLock<Result<rayon::ThreadPool, String>> =
+        std::sync::OnceLock::new();
+    let pool = POOL.get_or_init(|| {
+        let builder = rayon::ThreadPoolBuilder::new();
+        // The headroom the task pool's solves have, for the same solver.
+        #[cfg(all(windows, debug_assertions))]
+        let builder = builder.stack_size(8 * 1024 * 1024);
+        builder
+            .thread_name(|index| format!("rspice-view-{index}"))
+            .build()
+            .map_err(|error| error.to_string())
+    });
+    match pool {
+        Ok(pool) => pool.spawn(move || {
+            let made = catch_unwind(AssertUnwindSafe(work))
+                .map_err(|_| format!("{doing} stopped unexpectedly."));
+            // rayon ends the program on a panic that leaves a spawned job.
+            if catch_unwind(AssertUnwindSafe(|| answer(made))).is_err() {
+                log::error!("{doing}: the answer could not be handed over");
+            }
+        }),
+        Err(error) => answer(Err(format!("{doing} could not start: {error}"))),
+    }
 }
 
 /// A pool of task threads a test sizes, for the runs it gives it to
@@ -1781,6 +1814,31 @@ pub use crate::engine_services::{TfRunConfig, infer_tf_run_config};
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A view's work is done while every thread of the pool runs solve in is
+    /// busy, and work that panics answers that it stopped, with the threads
+    /// going on to the next.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_views_work_waits_for_no_run_and_a_panic_in_it_ends_it_alone() {
+        let busy = TestTaskPool(shared_task_pool().expect("the pool starts")).hold();
+        let ask = |work: fn() -> u32| {
+            let (told, asked) = std::sync::mpsc::channel();
+            spawn_for_view("Building the netlist", work, move |made| {
+                told.send(made).expect("the test waits");
+            });
+            asked
+                .recv_timeout(std::time::Duration::from_secs(60))
+                .expect("the work is answered")
+        };
+        assert_eq!(ask(|| 7), Ok(7));
+        assert_eq!(
+            ask(|| panic!("a fault")),
+            Err("Building the netlist stopped unexpectedly.".to_owned())
+        );
+        assert_eq!(ask(|| 8), Ok(8));
+        drop(busy);
+    }
 
     /// Run one specification through the real runner and return what the
     /// engine logged while it ran.

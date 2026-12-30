@@ -181,8 +181,7 @@ impl DesignBinsRequest {
     }
 }
 
-/// [`DesignBins`] worked out on the pool of task threads every run of the
-/// process shares, so a view that states a transistor's bin keeps its frame
+/// [`DesignBins`] worked out off the frame, beside the runs, so a view that states a transistor's bin keeps its frame
 /// while the design deck is built and every transistor resolved. Dropping
 /// the job lets its answer go.
 #[cfg(not(target_arch = "wasm32"))]
@@ -214,18 +213,20 @@ impl DesignBinsJob {
         };
         let abort = Arc::clone(&job.abort);
         let answer = Arc::clone(&job.answer);
-        let work = move || {
-            if abort.load(Ordering::Relaxed) {
-                return;
-            }
-            if let Some(outcome) = request.answer_unless(&abort) {
-                answered(&answer, outcome);
-                wake();
-            }
-        };
-        if let Err(error) = rspice_simulation::runner::spawn_on_shared_pool(work) {
-            answered(&job.answer, Err(error.to_string()));
-        }
+        rspice_simulation::runner::spawn_for_view(
+            "Resolving the model bins",
+            move || {
+                (!abort.load(Ordering::Relaxed))
+                    .then(|| request.answer_unless(&abort))
+                    .flatten()
+            },
+            move |outcome| {
+                if let Some(outcome) = outcome.unwrap_or_else(|stopped| Some(Err(stopped))) {
+                    answered(&answer, outcome);
+                    wake();
+                }
+            },
+        );
         job
     }
 

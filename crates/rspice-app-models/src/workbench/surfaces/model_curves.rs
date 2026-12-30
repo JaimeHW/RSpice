@@ -6,8 +6,8 @@
 //! Every curve is a solve of the model's own text; a curve the engine could
 //! not solve shows the engine's message where it would have been drawn.
 //!
-//! Solving happens off the page thread: on the pool of task threads every
-//! run shares on desktop, in a worker of its own in the browser. Each answer
+//! Solving happens off the page thread: on the threads kept for what a view
+//! starts on desktop, in a worker of its own in the browser. Each answer
 //! is kept by its request — the model's text, the bench and the biases — so
 //! going back to a bench or a bias set already drawn draws it at once. The
 //! answers kept are the ones the reader asked for in this session; nothing

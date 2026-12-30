@@ -832,6 +832,7 @@ define_messages! {
     NetlistExportIncludeColumn => "Include",
     NetlistIncludeTabLeft => "The open include is no longer read by the netlist; the deck is shown instead.",
     NetlistGenerationHeading => "Netlist generation",
+    NetlistGenerationUnderWay => "Building the netlist",
     NetlistGenerationNotKept => "The netlist was generated but could not be kept; generate it again.",
     NetlistDeckReloaded => "Reloaded {name} from disk.",
     NetlistDeckReloadedChanged => "Reloaded {name}: changed on disk.",
