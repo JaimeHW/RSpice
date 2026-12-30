@@ -18,7 +18,13 @@ pub(crate) fn cached_models(
     complex_display: ComplexNumberDisplay,
     t: &Tokens,
 ) -> Arc<Vec<StripModel>> {
+    let built = results.models.generation();
     let models = built_models(simulation, results, complex_display, t);
+    if results.models.generation() != built {
+        for model in models.iter() {
+            rspice_results_ui::waves::stack::forget_unreadable_window(&mut results.session, model);
+        }
+    }
     if place_pending_curve(results, &models) {
         return built_models(simulation, results, complex_display, t);
     }

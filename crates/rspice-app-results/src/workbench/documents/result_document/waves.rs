@@ -689,6 +689,8 @@ pub struct ActivePaneFacts {
     /// one the run's analysis selector points at.
     pub analysis: Option<String>,
     pub scale: Option<&'static str>,
+    /// Whether the X axis is drawn over decades, and whether the Y axis is.
+    pub over_decades: (bool, bool),
     pub limit_mask: &'static str,
     /// The pane's two intervals as numbers, so an axis-limit editor opens on
     /// what the reader is actually looking at rather than on an empty field.
@@ -719,15 +721,16 @@ pub fn active_pane_facts(tokens: &Tokens, state: &mut ResultsParts<'_>) -> Activ
     if let Some(facts) = active_xy_pane_facts(tokens, state, analysis.clone(), limit_mask) {
         return facts;
     }
-    let x_unit = active_pane_x_unit(tokens, state);
+    let (x_unit, log_x) = active_pane_x_axis(tokens, state).unzip();
     let (x_extent, y_extent) = active_pane_extents(tokens, state);
     let unit = active_pane_axis_unit(tokens, state);
-    let scale = active_pane_log_y(tokens, state).map(scale_name);
+    let log_y = active_pane_log_y(tokens, state);
     ActivePaneFacts {
         unit,
         x_unit,
         analysis,
-        scale,
+        scale: log_y.map(scale_name),
+        over_decades: (log_x.unwrap_or_default(), log_y.unwrap_or_default()),
         limit_mask,
         x_extent,
         y_extent,
@@ -1070,8 +1073,9 @@ pub(crate) fn set_active_pane_axis_range(
     true
 }
 
-/// The unit the active pane's shared X axis is measured in.
-fn active_pane_x_unit(tokens: &Tokens, state: &mut ResultsParts<'_>) -> Option<String> {
+/// The unit the active pane's shared X axis is measured in, and whether it is
+/// drawn over decades.
+fn active_pane_x_axis(tokens: &Tokens, state: &mut ResultsParts<'_>) -> Option<(String, bool)> {
     let key = state.results.session.active_wave_pane.clone()?;
     let presentation = state.results_reads().presentation_policy();
     let models = cached_models(
@@ -1087,7 +1091,7 @@ fn active_pane_x_unit(tokens: &Tokens, state: &mut ResultsParts<'_>) -> Option<S
         .unit_panes()
         .iter()
         .any(|pane| pane.unit == key.unit)
-        .then(|| model.x_unit.clone())
+        .then(|| (model.x_unit.clone(), model.x_scale == XScale::Log10))
 }
 
 /// The Y interval one pane of a strip is showing right now, automatic fit

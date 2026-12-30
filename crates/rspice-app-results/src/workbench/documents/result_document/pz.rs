@@ -261,6 +261,7 @@ mod tests {
             x_unit: None,
             analysis: None,
             scale: None,
+            over_decades: (false, false),
             limit_mask: "off",
             x_extent: None,
             y_extent: None,

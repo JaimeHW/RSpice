@@ -535,11 +535,21 @@ pub struct ExprEditor {
 
 /// An interval typed over the one an axis field showed as `over`. Once the
 /// keyboard has left the field, it goes when that interval changes by another
-/// hand.
+/// hand, or when the field speaks for another plot than `of`.
 #[derive(Debug, Clone)]
 pub struct AxisRangeDraft {
     pub text: String,
     pub over: String,
+    pub of: AxisRangePlot,
+}
+
+/// The plot an axis range is typed for: the analysis shown, and on a sheet of
+/// panes the one that is active.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AxisRangePlot {
+    pub analysis: Option<AnalysisPresentationKey>,
+    pub pane: Option<WavePanePresentationKey>,
+    pub against_a_signal: Option<XyStripKey>,
 }
 
 /// Which axis an explicit range applies to.
@@ -2183,6 +2193,19 @@ impl ResultViewerState {
             })
             .collect();
         self.drawn_plots.extend(drawn);
+    }
+
+    /// Whether each axis of `viewer`'s first plot was drawn over decades, X
+    /// then Y.
+    #[must_use]
+    pub fn drawn_over_decades(&self, viewer: ResultViewer) -> (bool, bool) {
+        let plot = self.scoped_plot_key(PlotPresentationKey::Global(0));
+        self.drawn_plots
+            .get(&(viewer, plot))
+            .map_or((false, false), |drawn| {
+                let (x, y) = drawn.scales;
+                (x == XScale::Log10, y == XScale::Log10)
+            })
     }
 
     /// Scale `viewer`'s plots by `factor` about the centre of what each drew

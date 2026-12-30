@@ -14,8 +14,10 @@ use crate::workbench::docks::RunDetailsDialogState;
 use crate::workbench::documents::result_document::analysis_evidence_failure;
 use crate::workbench::documents::result_document::manifest::active_manifest;
 use crate::workbench::documents::result_document::operational_state::RunMark;
-use crate::workbench::documents::result_document::{ResultsParts, ResultsReads, output_job};
-use rspice_results_ui::session::{AxisRangeDraft, PaneAxis};
+use crate::workbench::documents::result_document::{
+    AnalysisPresentationKey, ResultsParts, ResultsReads, output_job,
+};
+use rspice_results_ui::session::{AxisRangeDraft, AxisRangePlot, PaneAxis};
 
 use super::super::super::design_system::{
     WorkbenchIcon, property_row, property_row_input_action, property_row_problem,
@@ -503,7 +505,9 @@ fn axis_limit_row(
     // them back: the one the axis reads in, `100 Hz … 100 MHz`,
     // `−154 … −35.2 dBc/Hz`. The active pane says it on the waveform stack,
     // and on any other sheet the plot that was drawn.
-    let field = if crate::workbench::documents::result_document::viewer_uses_wave_stack(viewer) {
+    let stack = crate::workbench::documents::result_document::viewer_uses_wave_stack(viewer);
+    let session = &state.results.session;
+    let field = if stack {
         let quantities = state.model.preferences.quantity_presentation_policy();
         match axis {
             PaneAxis::X => (facts.x_unit.as_deref()).map(|unit| FieldUnit::shown(unit, quantities)),
@@ -512,13 +516,34 @@ fn axis_limit_row(
             }
         }
     } else {
-        let drawn = state.results.session.drawn_units.get(&viewer);
+        let drawn = session.drawn_units.get(&viewer);
         drawn.map(|(x, y)| match axis {
             PaneAxis::X => x.clone(),
             PaneAxis::Y => y.clone(),
         })
     }
     .unwrap_or_else(|| FieldUnit::new(""));
+    let over_decades = if stack {
+        facts.over_decades
+    } else {
+        session.drawn_over_decades(viewer)
+    };
+    let logarithmic = match axis {
+        PaneAxis::X => over_decades.0,
+        PaneAxis::Y => over_decades.1,
+    };
+    let read = |text: &str| parse_axis_range(text, &field, logarithmic);
+    // What the field speaks for now: a text typed for another plot is not
+    // shown over this one.
+    let simulation = &state.model.simulation;
+    let of = AxisRangePlot {
+        analysis: simulation
+            .active_run()
+            .zip(simulation.active_analysis())
+            .map(|(run, analysis)| AnalysisPresentationKey::new(run.dataset_id, analysis)),
+        pane: session.active_wave_pane.clone().filter(|_| stack),
+        against_a_signal: session.xy_focus.active.clone().filter(|_| stack),
+    };
     let unit = field.symbol();
     let current = active_axis_range(state.results_reads(), facts, axis)
         .map(|(low, high)| (field.of_stored(low), field.of_stored(high)));
@@ -526,10 +551,13 @@ fn axis_limit_row(
         .map(|range| format_axis_range(range, unit))
         .unwrap_or_default();
     let key = (viewer, axis);
-    let draft = state.results.session.axis_range_drafts.get(&key);
-    let invalid = draft.is_some_and(|draft| {
-        !draft.text.trim().is_empty() && parse_axis_range(&draft.text, &field).is_err()
-    });
+    let drafts = &mut state.results.session.axis_range_drafts;
+    if drafts.get(&key).is_some_and(|draft| draft.of != of) {
+        drafts.remove(&key);
+    }
+    let draft = drafts.get(&key);
+    let invalid =
+        draft.is_some_and(|draft| !draft.text.trim().is_empty() && read(&draft.text).is_err());
     let mut text = draft.map_or_else(|| committed.clone(), |draft| draft.text.clone());
     // A field too narrow for the interval shows it to fewer digits at rest,
     // never cut through its own ellipsis; a draft shows as typed.
@@ -554,7 +582,7 @@ fn axis_limit_row(
     let drafts = &mut state.results.session.axis_range_drafts;
     if edit.changed() {
         let (text, over) = (text.clone(), committed.clone());
-        drafts.insert(key, AxisRangeDraft { text, over });
+        drafts.insert(key, AxisRangeDraft { text, over, of });
     }
     // Commit on Enter or on leaving the field, never per keystroke: "1.2" is
     // a legal prefix of "1.2m" and three orders of magnitude away from it.
@@ -571,7 +599,7 @@ fn axis_limit_row(
         let typed = if text.trim().is_empty() {
             Ok(None)
         } else {
-            parse_axis_range(&text, &field).map(Some)
+            read(&text).map(Some)
         };
         match typed {
             Err(reason) if !dropped => {

@@ -219,18 +219,28 @@ fn shared_decade_range(
 /// `0.88 … 4.12k` starts at 0.88, as a reader reads it, so the field writes
 /// every end with its own decade. A reversed or degenerate interval is
 /// refused rather than silently sorted: on a log axis the two are not the
-/// same request.
+/// same request. A `logarithmic` axis has no place for zero or below.
 ///
 /// # Errors
 /// Why the text is not such an interval, in a sentence for the reader.
-pub(crate) fn parse_axis_range(text: &str, unit: &FieldUnit) -> Result<(f64, f64), String> {
+pub(crate) fn parse_axis_range(
+    text: &str,
+    unit: &FieldUnit,
+    logarithmic: bool,
+) -> Result<(f64, f64), String> {
     let apart = text
         .replace('\u{2026}', ";")
         .replace("...", ";")
         .replace("..", ";");
     match unit.read_list(&apart)?[..] {
-        [minimum, maximum] if minimum < maximum => Ok((minimum, maximum)),
-        [_, _] => Err("The range has to start below its end.".to_owned()),
+        [minimum, maximum] if minimum >= maximum => {
+            Err("The range has to start below its end.".to_owned())
+        }
+        [minimum, _] if logarithmic && minimum <= 0.0 => Err(
+            "This axis is logarithmic and shows positive values only. Start the range above 0."
+                .to_owned(),
+        ),
+        [minimum, maximum] => Ok((minimum, maximum)),
         _ => Err("Type the two ends of the range, with a space between them.".to_owned()),
     }
 }
@@ -349,7 +359,21 @@ mod tests {
     use super::{FieldUnit, format_axis_range, shorter_axis_ranges};
 
     fn parse_axis_range(text: &str, unit: &str) -> Option<(f64, f64)> {
-        super::parse_axis_range(text, &FieldUnit::new(unit)).ok()
+        super::parse_axis_range(text, &FieldUnit::new(unit), false).ok()
+    }
+
+    /// A logarithmic axis takes no range that starts at zero or below, and
+    /// says so; a unit is read whatever its case.
+    #[test]
+    fn a_range_a_logarithmic_axis_cannot_show_is_refused_with_the_reason() {
+        let hertz = FieldUnit::new("Hz");
+        let read = |text| super::parse_axis_range(text, &hertz, true);
+        assert_eq!(read("1 Mhz \u{2026} 10 Mhz"), Ok((1.0e6, 1.0e7)));
+        for text in ["0 \u{2026} 1 MHz", "-1 \u{2026} 1 MHz"] {
+            let refused = read(text).expect_err(text);
+            assert!(refused.contains("logarithmic"), "{refused}");
+        }
+        assert!(super::parse_axis_range("0 \u{2026} 1 MHz", &hertz, false).is_ok());
     }
 
     /// A pole-zero plane's range read `−1.763 ……763Meg` in a field a few

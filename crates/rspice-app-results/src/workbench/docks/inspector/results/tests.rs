@@ -441,3 +441,83 @@ fn trace_statistics_read_to_the_readers_significant_digits() {
         .expect("five digits");
     assert_eq!(minimum(&mut host), "490.23 mV");
 }
+
+/// A range a logarithmic axis cannot show stays in its field, refused, and
+/// leaves the plot as it was. It belongs to the plot it was typed for: the
+/// field of another run shows that run's own range.
+#[test]
+fn a_range_typed_for_one_plot_is_neither_forced_on_it_nor_shown_over_another() {
+    use crate::state::{AnalysisResult, AnalysisType, RetainedTrace, SimulationRun};
+    use crate::workbench::documents::result_document::browser_plot::last_strip_models;
+    use crate::workbench::documents::result_document::{ResultViewer, ResultsTestHost, waves};
+    use rspice_results::result_presentation::WavePanePresentationKey;
+    let run = |id: u64| {
+        let mut run = SimulationRun::new(id);
+        let sweep = vec![1.0, 1.0e3, 1.0e6];
+        let trace = RetainedTrace::new("|V(out)|", sweep, vec![1.0, 0.5, 0.1], "#fff");
+        run.add_analysis(
+            AnalysisResult::new(1, AnalysisType::Ac, "AC").with_waveforms(vec![trace]),
+        );
+        run.restore_provenance(crate::state::SimulationRunProvenance::LegacyUnattributed)
+            .expect("legacy provenance");
+        run.restore_lifecycle(crate::state::SimulationRunLifecycle::Imported, 0.0)
+            .expect("an imported lifecycle");
+        run
+    };
+    let mut host = ResultsTestHost::default();
+    host.model.simulation.retained.runs = vec![run(1), run(2)].into();
+    let show = |host: &mut ResultsTestHost, index: usize| {
+        host.model.simulation.place_shown_run(Some(index));
+        host.model.simulation.view.active_analysis_idx = Some(0);
+    };
+    show(&mut host, 0);
+    host.results.results.session.viewer = ResultViewer::Bode;
+    let ctx = egui::Context::default();
+    crate::ui::Theme::default().apply(&ctx);
+    ctx.enable_accesskit();
+    // Draw the shown run and make its first pane the active one, as a click
+    // on it does.
+    let activate = |host: &mut ResultsTestHost| {
+        let _ = ctx.run_headless(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                waves::show(ui, &mut host.results_parts());
+            });
+        });
+        let parts = host.results_parts();
+        let model = &last_strip_models(&parts).expect("the strip is drawn")[0];
+        let pane = WavePanePresentationKey {
+            analysis: model.analysis_key,
+            unit: model.unit_panes()[0].unit.to_owned(),
+        };
+        host.results.results.session.active_wave_pane = Some(pane.clone());
+        pane
+    };
+    let pane = activate(&mut host);
+    let shown = inspector_rows(&ctx, &mut host)["X range"].clone();
+
+    let session = &mut host.results.results.session;
+    let key = (ResultViewer::Bode, PaneAxis::X);
+    let typed = "0 \u{2026} 1 MHz";
+    let draft = AxisRangeDraft {
+        text: typed.to_owned(),
+        over: shown.clone(),
+        of: AxisRangePlot {
+            analysis: Some(pane.analysis),
+            pane: Some(pane.clone()),
+            against_a_signal: None,
+        },
+    };
+    session.axis_range_drafts.insert(key, draft);
+    assert_eq!(inspector_rows(&ctx, &mut host)["X range"], typed);
+    let window = rspice_results_ui::waves::stack::shared_x_view;
+    assert_eq!(
+        window(&host.results.results.session, pane.analysis),
+        None,
+        "the refused range is not the plot's"
+    );
+
+    show(&mut host, 1);
+    activate(&mut host);
+    assert_eq!(inspector_rows(&ctx, &mut host)["X range"], shown);
+    assert!(host.results.results.session.axis_range_drafts.is_empty());
+}

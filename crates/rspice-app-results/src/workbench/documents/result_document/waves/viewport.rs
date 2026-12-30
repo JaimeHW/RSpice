@@ -99,6 +99,7 @@ pub(super) fn active_xy_pane_facts(
         x_unit: drawn.map(|drawn| drawn.x_unit.clone()),
         analysis,
         scale: Some(scale_name(log_y)),
+        over_decades: (log_x, log_y),
         limit_mask,
         x_extent: held(strip.x_view, log_x).or(drawn.map(|drawn| drawn.x)),
         y_extent: held(strip.y_view, log_y).or(drawn.map(|drawn| drawn.y)),
@@ -196,7 +197,7 @@ pub(crate) fn typed_span(
         return Ok(None);
     }
     let read_in = rspice_results::number_format::typed::FieldUnit::new(unit);
-    let (start, stop) = super::super::axis_range::parse_axis_range(text, &read_in)?;
+    let (start, stop) = super::super::axis_range::parse_axis_range(text, &read_in, false)?;
     let (start, stop) = (start.max(domain.0), stop.min(domain.1));
     if start < stop {
         Ok(((start, stop) != domain).then_some((start, stop)))

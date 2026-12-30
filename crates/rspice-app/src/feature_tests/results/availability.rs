@@ -547,6 +547,7 @@ fn the_axis_editor_opens_on_what_the_sheet_actually_drew() {
     let facts = ActivePaneFacts {
         unit: None,
         x_unit: None,
+        over_decades: (false, false),
         analysis: None,
         scale: None,
         limit_mask: "off",

@@ -1647,6 +1647,17 @@ struct ExpressionEdits {
     remove: Option<usize>,
 }
 
+/// Forget the window of `model`'s strip when its X axis cannot show it. A
+/// window is kept from run to run, and a run draws on a scale of its own: a
+/// logarithmic axis has no place for one that starts at zero or below.
+pub fn forget_unreadable_window(session: &mut ResultViewerState, model: &StripModel) {
+    if model.x_scale == XScale::Log10
+        && shared_x_view(session, model.analysis_key).is_some_and(|(start, _)| start <= 0.0)
+    {
+        set_shared_x_view(session, model.analysis_key, None);
+    }
+}
+
 /// Turn the strip's X axis between linear and logarithmic, forgetting the
 /// range read on the other scale.
 pub fn toggle_x_scale(session: &mut ResultViewerState, model: &StripModel) {
