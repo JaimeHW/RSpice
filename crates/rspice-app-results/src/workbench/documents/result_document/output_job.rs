@@ -108,3 +108,127 @@ pub(crate) fn settle(state: &mut ResultsParts<'_>) {
         Err(error) => state.report_failure(format!("Could not compute {name}"), error),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::{ResultsTestHost, test_fixtures::stored_transient};
+    use super::*;
+    use crate::product::{AnalysisInstanceId, ContentDigest, ObjectRevision, SavedOutputId};
+    use crate::state::{
+        ComplexExpressionPolicy, SavedOutputAxis, SavedOutputBoundSource, SavedOutputDisplayIntent,
+        SavedOutputKind, SavedOutputMaterializationStatus, SavedOutputSourceBindings,
+        SimulationRun, SimulationRunProvenance,
+    };
+    use crate::workbench::results_job::hold_jobs_for_tests;
+
+    /// A run kept in a results store with two outputs it saved as expressions
+    /// only: one over a signal it holds, and one that names no signal the run
+    /// recorded, as a run of an earlier build keeps it.
+    fn host_with_deferred_outputs() -> (ResultsTestHost, RunId) {
+        let time: Vec<f64> = (0..1_000).map(f64::from).collect();
+        let (mut analysis, _) = stored_transient(
+            time.clone(),
+            vec![("V(out)".to_owned(), time)],
+            Some([0x2a; 32]),
+        );
+        for (name, digest) in [("output", 0x7a), ("missing", 0x7b)] {
+            let signal = "V(out)";
+            analysis.saved_output_receipts.push(SavedOutputReceipt {
+                scalar_unit: None,
+                source_bindings: (name == "output").then(|| SavedOutputSourceBindings {
+                    axis: SavedOutputAxis::Waveform {
+                        name: signal.to_owned(),
+                    },
+                    references: [(
+                        signal.to_lowercase(),
+                        SavedOutputBoundSource::Waveform {
+                            name: signal.to_owned(),
+                        },
+                    )]
+                    .into(),
+                }),
+                output_id: SavedOutputId::new(),
+                output_revision: ObjectRevision::INITIAL,
+                analysis_id: AnalysisInstanceId::new(),
+                contract_digest: ContentDigest::from_bytes([digest; 32]),
+                name: name.to_owned(),
+                source_expression: signal.to_owned(),
+                complex_policy: ComplexExpressionPolicy::Magnitude,
+                output_kind: SavedOutputKind::RawVoltageOrCurrent,
+                save: false,
+                display_intent: SavedOutputDisplayIntent::Plot,
+                status: SavedOutputMaterializationStatus::Deferred,
+            });
+        }
+        let mut run = SimulationRun::new(1);
+        let run_id = run.run_id;
+        run.add_analysis(analysis);
+        run.restore_provenance(SimulationRunProvenance::LegacyUnattributed)
+            .expect("the run is sound");
+        let mut host = ResultsTestHost::default();
+        host.model.simulation.retained.runs = vec![run].into();
+        assert!(host.model.simulation.select_run(0));
+        (host, run_id)
+    }
+
+    fn status(host: &ResultsTestHost, receipt: usize) -> &SavedOutputMaterializationStatus {
+        let analysis = &host.model.simulation.retained.runs[0].analyses[0];
+        &analysis.saved_output_receipts[receipt].status
+    }
+
+    fn finish(host: &mut ResultsTestHost) {
+        let job = host
+            .results
+            .results
+            .output_job
+            .as_ref()
+            .expect("one is computed");
+        let job = job.job.clone();
+        job.release();
+        assert!(job.wait(std::time::Duration::from_secs(60)));
+        settle(&mut host.results_parts());
+    }
+
+    /// Computing a saved output leaves the frame at once and the run as it
+    /// was until the job ends; letting it go leaves the output an expression,
+    /// and one that cannot be computed says so and names itself.
+    #[test]
+    fn a_saved_output_is_computed_away_from_the_frame() {
+        let (mut host, run) = host_with_deferred_outputs();
+        let analysis = host.model.simulation.retained.runs[0].analyses[0].id;
+        let deferred = SavedOutputMaterializationStatus::Deferred;
+
+        hold_jobs_for_tests(true);
+        compute(&mut host.results_parts(), run, analysis, 0);
+        let computing = |host: &ResultsTestHost| {
+            let job = host.results.results.output_job.as_ref();
+            job.and_then(|job| job.computing(run, analysis))
+        };
+        assert_eq!(computing(&host), Some(0));
+        assert_eq!(status(&host, 0), &deferred);
+        cancel(&mut host.results_parts());
+        assert_eq!(computing(&host), None);
+        assert_eq!(status(&host, 0), &deferred);
+
+        compute(&mut host.results_parts(), run, analysis, 0);
+        finish(&mut host);
+        assert!(matches!(
+            status(&host, 0),
+            SavedOutputMaterializationStatus::Materialized {
+                sample_count: 1_000,
+                ..
+            }
+        ));
+
+        let said = host.model.notices.take();
+        assert!(said.is_empty(), "nothing failed: {said:?}");
+
+        compute(&mut host.results_parts(), run, analysis, 1);
+        finish(&mut host);
+        hold_jobs_for_tests(false);
+        assert_eq!(status(&host, 1), &deferred);
+        let said = host.model.notices.take();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert_eq!(said[0].title, "Could not compute missing");
+    }
+}

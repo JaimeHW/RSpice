@@ -112,8 +112,12 @@ impl SimulationState {
                 "The outputs of the analysis changed while this one was computed.".to_owned(),
             );
         }
-        self.retained.runs[run_index].analyses[analysis_index] = computed;
-        self.retained.runs[run_index].validate_provenance()?;
+        let run = &mut self.retained.runs[run_index];
+        let before = std::mem::replace(&mut run.analyses[analysis_index], computed);
+        if let Err(reason) = run.validate_provenance() {
+            run.analyses[analysis_index] = before;
+            return Err(reason);
+        }
 
         if self.active_run_index() == Some(run_index)
             && self.view.active_analysis_idx == Some(analysis_index)
