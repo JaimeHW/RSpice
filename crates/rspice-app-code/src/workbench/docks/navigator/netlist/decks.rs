@@ -64,7 +64,7 @@ pub(super) struct Row {
 }
 
 /// The deck being renamed in its row and the name typed for it so far.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 struct RenameGesture {
     deck: Option<DeckId>,
     draft: String,
@@ -74,6 +74,12 @@ struct RenameGesture {
     /// Whether the field takes the keyboard, with the whole name selected,
     /// on its next pass: as it appears, and after a name is refused.
     claim: bool,
+    /// The height of what is said under the field, as it was last drawn: the
+    /// room the list makes for it.
+    told: f32,
+    /// Whether the field and what is said under it are still to be brought
+    /// into view, once the list has the room.
+    reveal: bool,
 }
 
 impl RenameGesture {
@@ -82,8 +88,8 @@ impl RenameGesture {
         Self {
             deck: Some(id),
             draft: name.to_owned(),
-            refused: None,
             claim: true,
+            ..Self::default()
         }
     }
 
@@ -145,10 +151,15 @@ pub(super) fn panel(ui: &mut Ui, parts: &mut NetlistNavigator<'_>) -> NetlistNav
     // can move the split between them.
     let mut split_at = None;
     if !layout.list_closed {
+        // A deck being renamed says under its name why one was refused.
+        let told = ui
+            .ctx()
+            .data(|data| data.get_temp::<RenameGesture>(rename_id()))
+            .map_or(0.0, |rename| rename.told);
         let natural = if rows.is_empty() {
             height * 2.0
         } else {
-            rows.len() as f32 * height
+            rows.len() as f32 * height + told
         };
         let headers = if outlined { 2.0 } else { 1.0 };
         let room = (total - header * headers).max(height);
@@ -161,6 +172,7 @@ pub(super) fn panel(ui: &mut Ui, parts: &mut NetlistNavigator<'_>) -> NetlistNav
                     || natural.min(total * LIST_SHARE_AT_FIRST),
                     |share| share * total,
                 )
+                .max(height + told)
                 .clamp(height, (room - height * 2.0).max(height))
         };
         let width = ui.available_width();
@@ -621,6 +633,7 @@ fn rename_row(
     // workspace shortcut from consuming it as an ordinary blur.
     rspice_app_workbench::workbench::app_state::session::shortcuts::report_escape_owner(&response);
     let refusal = rename.refusal().map(str::to_owned);
+    let mut told = 0.0;
     if let Some(reason) = &refusal {
         ui.painter().rect_stroke(
             field,
@@ -628,10 +641,23 @@ fn rename_row(
             egui::Stroke::new(1.0, t.color.err),
             egui::StrokeKind::Inside,
         );
-        ui.horizontal(|ui| {
-            ui.add_space(NetlistOutlineRowShape::Leaf.label_left());
-            ui.add(egui::Label::new(egui::RichText::new(reason).color(t.color.err)).wrap());
-        });
+        let said = ui
+            .horizontal(|ui| {
+                ui.add_space(NetlistOutlineRowShape::Leaf.label_left());
+                ui.add(egui::Label::new(egui::RichText::new(reason).color(t.color.err)).wrap());
+            })
+            .response
+            .rect;
+        told = said.bottom() - rect.bottom();
+        // The list makes the room on the next pass.
+        if rename.reveal && (told - rename.told).abs() < 0.5 {
+            ui.scroll_to_rect(rect.union(said), None);
+            rename.reveal = false;
+        }
+    }
+    if (told - rename.told).abs() >= 0.5 {
+        rename.told = told;
+        ui.ctx().request_repaint();
     }
     let escape = ui.input(|input| input.key_pressed(egui::Key::Escape));
     if escape && (response.has_focus() || response.lost_focus()) {
@@ -655,6 +681,7 @@ fn rename_row(
         }
         Err(reason) => {
             rename.refused = Some((rename.draft.clone(), reason));
+            rename.reveal = true;
             rename.claim = ui.input(|input| input.key_pressed(egui::Key::Enter));
         }
     }
