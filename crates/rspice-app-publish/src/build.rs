@@ -19,7 +19,7 @@ use crate::drawing::{self, Scale};
 use crate::outline::shows;
 use crate::results::listed::Listed;
 use crate::results::{self, Progress, Spelling, Writer, values};
-use crate::texts::Origin;
+use crate::texts::{Origin, Text};
 use crate::{BuildError, card, paragraphs, project};
 
 /// A sheet's share of the work, compared with the samples of the curves.
@@ -341,10 +341,11 @@ impl<'a> Build<'a> {
     fn texts(&mut self) -> Result<(), BuildError> {
         let contents = self.contents;
         for text in &contents.texts.list {
-            let ticked = text.refused.is_none() && self.choices.ticked.contains(&text.id);
-            if !ticked {
+            if !is_ticked(text) {
                 // The page says that the circuit needs a model that it does
                 // not have. What the author wrote and left out is not named.
+        let choices = self.choices;
+        let is_ticked = |text: &Text| text.refused.is_none() && choices.ticked.contains(&text.id);
                 if text.is_needed && !matches!(text.origin, Origin::Netlist | Origin::Deck(_)) {
                     self.page.texts.push(TextFile {
                         name: clipped(&text.name, MAX_NAME),
@@ -356,7 +357,7 @@ impl<'a> Build<'a> {
                 continue;
             }
             self.count(&text.id, |build| {
-                for file in &text.files {
+                for file in contents.texts.files_of(text, is_ticked).iter() {
                     let stored = build.text_file(&file.text)?;
                     build.page.texts.push(TextFile {
                         name: clipped(&file.name, MAX_NAME),

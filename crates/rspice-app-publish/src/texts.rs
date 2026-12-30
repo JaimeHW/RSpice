@@ -1,5 +1,6 @@
 //! The texts of the page: the netlist, and the files the circuit is made of.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -16,6 +17,7 @@ use rspice_design::schematic::nport_catalog::{nport_value, placed_file_name, set
 use rspice_project::without_folders;
 use rspice_publication::format::Language;
 
+use crate::netlist::{self, ModelFile, Netlist};
 use crate::outline::count;
 
 /// One entry of the page's list that is text.
@@ -33,6 +35,7 @@ pub(crate) struct Text {
     pub files: Vec<File>,
 }
 
+#[derive(Clone)]
 pub(crate) struct File {
     pub name: String,
     pub language: Language,
@@ -57,6 +60,8 @@ pub(crate) enum Origin {
     Library {
         name: String,
         is_own: bool,
+        /// What a netlist says that its models are from.
+        label: String,
     },
     /// The file of an S-parameter block that the project does not keep, by
     /// what the block calls it.
@@ -76,6 +81,7 @@ impl Origin {
     }
 }
 
+const NETLIST: &str = "Netlist";
 const BY_SOMEONE_ELSE: &str = "Model, not written by you";
 /// A deck names its files and not who wrote them.
 const MODELS_OF_A_DECK: &str = "Models that the netlist reads";
@@ -84,49 +90,89 @@ const MODELS_OF_A_DECK: &str = "Models that the netlist reads";
 /// them.
 pub(crate) struct Texts {
     pub list: Vec<Text>,
+    netlist: Netlist,
+    /// A model file has the marks of a netlist's models in it.
+    has_marks: bool,
     pub decks: Vec<ProjectDeck>,
 }
 
-pub(crate) fn gather(model: &Model, netlist: Option<Result<DesignDeckRequest, String>>) -> Texts {
+pub(crate) fn gather(model: &Model, request: Option<Result<DesignDeckRequest, String>>) -> Texts {
     let mut list = Vec::new();
     // What the netlist calls each file it reads: two files of one name in
     // two folders have two names here.
     let mut called: Vec<(PathBuf, String)> = Vec::new();
-    if let Some(request) = netlist {
+    let mut netlist = Netlist::default();
+    if let Some(request) = request {
         let written = request.and_then(|request| write_netlist(model, request));
-        let (text, reads) = match written {
-            Ok((text, reads)) => (Ok(text), reads),
-            Err(reason) => (Err(reason), Vec::new()),
-        };
-        called = reads;
-        list.push(netlist_entry(text));
+        list.push(netlist_entry(
+            written.as_ref().map(|(text, _)| text.as_str()),
+        ));
+        if let Ok((text, reads)) = written {
+            netlist = Netlist::cut(&text);
+            called = reads;
+        }
     }
     list.extend(sources(model));
     let decks = decks(model, &mut list);
-    libraries(model, &called, &mut list);
+    let has_marks = libraries(model, &netlist, &called, &mut list);
     networks(model, &mut list);
     give_each_an_id(&mut list);
-    Texts { list, decks }
-}
-
-fn netlist_entry(text: Result<String, String>) -> Text {
-    let (refused, files) = match text {
-        Ok(text) => (None, vec![File::new("Netlist", Language::Spice, text)]),
-        Err(reason) => (Some(reason), Vec::new()),
-    };
-    Text {
-        id: "netlist".to_owned(),
-        name: "Netlist".to_owned(),
-        about: files.first().map(File::extent).unwrap_or_default(),
-        origin: Origin::Netlist,
-        refused,
-        is_needed: false,
-        files,
+    Texts {
+        list,
+        netlist,
+        has_marks,
+        decks,
     }
 }
 
-/// The design as File ▸ Export ▸ Netlist writes it, with every file it reads
-/// named without a folder.
+/// The entry of the netlist. What it puts on the page depends on the models
+/// that go with it: [`Texts::files_of`] has it.
+fn netlist_entry(text: Result<&str, &String>) -> Text {
+    let extent = |text: &str| File::new(NETLIST, Language::Spice, text.to_owned()).extent();
+    Text {
+        id: "netlist".to_owned(),
+        name: NETLIST.to_owned(),
+        about: text.map(extent).unwrap_or_default(),
+        origin: Origin::Netlist,
+        refused: text.err().cloned(),
+        is_needed: false,
+        files: Vec::new(),
+    }
+}
+
+impl Texts {
+    /// The files that `text` puts on a page with the texts `is_ticked` is
+    /// true of.
+    pub fn files_of<'a>(
+        &self,
+        text: &'a Text,
+        is_ticked: impl Fn(&Text) -> bool,
+    ) -> Cow<'a, [File]> {
+        if text.origin != Origin::Netlist {
+            return Cow::Borrowed(&text.files);
+        }
+        let models: Vec<ModelFile<'_>> = (self.list.iter())
+            .filter_map(|text| match &text.origin {
+                Origin::Library { label, .. } => Some(ModelFile {
+                    label,
+                    name: &text.name,
+                    is_ticked: is_ticked(text),
+                }),
+                _ => None,
+            })
+            .collect();
+        let leaves_out = models.iter().any(|model| !model.is_ticked);
+        let netlist = self.netlist.with(&models, self.has_marks && leaves_out);
+        Cow::Owned(vec![File::new(
+            NETLIST,
+            Language::Spice,
+            without_places(&netlist),
+        )])
+    }
+}
+
+/// The design as File ▸ Export ▸ Netlist writes it, and what it calls each
+/// file it reads.
 fn write_netlist(
     model: &Model,
     request: DesignDeckRequest,
@@ -154,7 +200,7 @@ fn write_netlist(
         .into_iter()
         .map(|(path, file)| (path.to_path_buf(), file.path))
         .collect();
-    Ok((without_places(&text), called))
+    Ok((text, called))
 }
 
 /// `text` with every file it names named without its folder.
@@ -322,9 +368,15 @@ fn read_deck(_: &Model, _: &str, _: &Path) -> Result<StoredDeck, String> {
     Err("The file cannot be read".to_owned())
 }
 
-/// The model files of the project. Each file is named as the netlist names
-/// it.
-fn libraries(model: &Model, called: &[(PathBuf, String)], list: &mut Vec<Text>) {
+/// The model files of the project, each named as the netlist names it, and
+/// whether one of them has the marks of a netlist's models in it.
+fn libraries(
+    model: &Model,
+    netlist: &Netlist,
+    called: &[(PathBuf, String)],
+    list: &mut Vec<Text>,
+) -> bool {
+    let mut has_marks = false;
     for library in model.model_library_manager.libraries_sorted() {
         let Some(root) = library.root_path.as_deref() else {
             continue;
@@ -341,6 +393,8 @@ fn libraries(model: &Model, called: &[(PathBuf, String)], list: &mut Vec<Text>) 
         let mut contents: Vec<_> = library.source_contents.iter().collect();
         contents.sort_by_key(|content| content.path != root);
         let texts: Vec<String> = contents.iter().map(|content| content.text()).collect();
+        has_marks |= texts.iter().any(|text| netlist::has_marks(text));
+        let label = library.provenance_label();
         let files: Vec<File> = contents
             .iter()
             .zip(&texts)
@@ -351,6 +405,7 @@ fn libraries(model: &Model, called: &[(PathBuf, String)], list: &mut Vec<Text>) 
             })
             .collect();
         let name = name(root);
+        let is_in_netlist = netlist.is_empty() || netlist.reads(&label);
         let is_network = language_of(&name) == Language::Touchstone;
         let mut entry = Text {
             id: format!("model:{}", library.name),
@@ -363,11 +418,12 @@ fn libraries(model: &Model, called: &[(PathBuf, String)], list: &mut Vec<Text>) 
             origin: Origin::Library {
                 name: library.name.clone(),
                 is_own: is_own || is_network,
+                label,
             },
             refused: files
                 .is_empty()
                 .then(|| "The file cannot be read".to_owned()),
-            is_needed: called.is_empty()
+            is_needed: is_in_netlist
                 || contents.iter().any(|content| {
                     called
                         .iter()
@@ -378,6 +434,7 @@ fn libraries(model: &Model, called: &[(PathBuf, String)], list: &mut Vec<Text>) 
         refuse_encrypted(&mut entry, texts.iter().map(String::as_str));
         list.push(entry);
     }
+    has_marks
 }
 
 /// Whether two paths name one file: a netlist names it by the path the disk

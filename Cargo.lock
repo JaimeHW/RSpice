@@ -5198,6 +5198,7 @@ dependencies = [
  "rspice-hardcopy-contract",
  "rspice-project",
  "rspice-publication",
+ "rspice-model-library",
  "rspice-results",
  "rspice-results-ui",
  "rspice-schematic-editor",

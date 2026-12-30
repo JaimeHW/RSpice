@@ -119,7 +119,7 @@ ALLOWED: dict[str, set[str]] = {
     "rspice-app-publish": {
         "rspice-app-state", "rspice-app-services", "rspice-app-runs", "rspice-app-workbench",
         "rspice-vocabulary", "rspice-project", "rspice-design-model", "rspice-design",
-        "rspice-simulation", "rspice-simulation-contract", "rspice-formats",
+        "rspice-simulation", "rspice-simulation-contract", "rspice-model-library", "rspice-formats",
         "rspice-results", "rspice-results-ui", "rspice-ui-kit",
         "rspice-schematic-editor", "rspice-hardcopy-contract", "rspice-hardcopy",
         "rspice-publication",
