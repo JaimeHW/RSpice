@@ -1134,7 +1134,7 @@ fn why_it_did_not_finish(model: &Model, shown: &Shown) -> Option<u64> {
 }
 
 /// The run: how it stands, and a result that is too large to come by itself.
-/// Beside it, since when the session lasts.
+/// Beside it, where there is room, since when the session lasts.
 fn run_line(ui: &mut Ui, model: &Model, shown: &Shown, facts: &Facts, press: &mut Option<Press>) {
     let c = Tokens::get(ui.ctx()).color;
     let (mut says, mut done) = run_words(model, shown);
@@ -1167,10 +1167,16 @@ fn run_line(ui: &mut Ui, model: &Model, shown: &Shown, facts: &Facts, press: &mu
             }
         } else if let Some(since) = facts.since.and_then(local_date_time) {
             let since = format!("live since {:02}:{:02}", since.hour(), since.minute());
-            let text = egui::RichText::new(since)
-                .font(font.clone())
-                .color(c.text_dim);
-            ui.add(egui::Label::new(text).selectable(false));
+            let width = |text: &str| {
+                let text = (ui.painter()).layout_no_wrap(text.to_owned(), font.clone(), c.text_dim);
+                text.size().x
+            };
+            if width(&says) + 10.0 + width(&since) <= inner.width() {
+                let text = egui::RichText::new(since)
+                    .font(font.clone())
+                    .color(c.text_dim);
+                ui.add(egui::Label::new(text).selectable(false));
+            }
         }
         let room = Rect::from_min_max(inner.min, pos2(ui.cursor().right() - 10.0, inner.bottom()));
         if let Some(why) = why {
