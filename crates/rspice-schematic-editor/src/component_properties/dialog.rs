@@ -97,6 +97,7 @@ pub fn render_component_property_dialog(
     } = view;
     let mut result = ComponentPropertyDialogResult::None;
     draft.sync_pwl_validation_error();
+    draft.settle_hidden_fields(sheet, model_reads);
     let dirty = draft.has_modifications();
     let (footer_hint, footer_tone) = match session_error.clone() {
         // A read-only document is the state of the view, not a failure.

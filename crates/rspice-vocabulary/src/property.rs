@@ -638,9 +638,13 @@ impl PropertyDefinition {
     ///
     /// Instance parameters that a device only reads through a model card —
     /// sheet geometry, thermal material constants — stay hidden until the
-    /// instance is actually bound to one.
+    /// instance is actually bound to one. One the instance sets anyway is
+    /// written with it, so it is shown and can be removed.
     pub fn when_set(self, property: impl Into<String>) -> Self {
-        self.with_visibility(VisibilityCondition::WhenPropertySet(property.into()))
+        self.with_visibility(VisibilityCondition::WhenAny(vec![
+            VisibilityCondition::WhenPropertySet(property.into()),
+            VisibilityCondition::WhenNonDefault,
+        ]))
     }
 
     /// Validate a value against this definition

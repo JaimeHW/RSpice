@@ -252,12 +252,51 @@ pub fn property_form(
     values: &std::collections::HashMap<String, PropertyValue>,
     model_reads: Option<&[&str]>,
 ) -> PropertyForm {
-    let read_by_the_model = |name: &str| {
-        name == "model"
+    edited_form(sheet, kind, Values::held(values), model_reads)
+}
+
+/// The values a form is laid out for: those its fields hold now, and those
+/// the part held when the form opened.
+#[derive(Clone, Copy)]
+pub(super) struct Values<'a> {
+    pub now: &'a std::collections::HashMap<String, PropertyValue>,
+    pub opened: &'a std::collections::HashMap<String, PropertyValue>,
+}
+
+impl<'a> Values<'a> {
+    /// The values of a part no form is editing.
+    const fn held(values: &'a std::collections::HashMap<String, PropertyValue>) -> Self {
+        Self {
+            now: values,
+            opened: values,
+        }
+    }
+}
+
+/// Whether the form draws a row for `definition`: its condition holds, and
+/// the model reads it or the instance sets it. The form and the check of its
+/// fields both ask this, so no field that cannot be seen is counted.
+pub(super) fn row_is_shown(
+    definition: &PropertyDefinition,
+    sheet: &PropertySheet,
+    values: Values<'_>,
+    model_reads: Option<&[&str]>,
+) -> bool {
+    let name = &definition.name;
+    property_is_visible(definition, &definition.visibility_condition, sheet, values)
+        && (name == "model"
             || model_reads
                 .is_none_or(|reads| reads.iter().any(|read| read.eq_ignore_ascii_case(name)))
-            || values.contains_key(name)
-    };
+            || values.now.contains_key(name))
+}
+
+/// [`property_form`] of the fields as they stand in an open form.
+fn edited_form(
+    sheet: &PropertySheet,
+    kind: rspice_design::schematic::component_type::ComponentType,
+    values: Values<'_>,
+    model_reads: Option<&[&str]>,
+) -> PropertyForm {
     let (advanced, open): (Vec<_>, Vec<_>) = sheet
         .iter()
         .filter(|definition| definition.name != "name")
@@ -268,10 +307,7 @@ pub fn property_form(
                 && definition.name == rspice_design::schematic::transfer::TABLE_FIELD)
         })
         .filter(|definition| definition.display_mode != DisplayMode::Hidden)
-        .filter(|definition| {
-            property_is_visible(definition, &definition.visibility_condition, sheet, values)
-        })
-        .filter(|definition| read_by_the_model(&definition.name))
+        .filter(|definition| row_is_shown(definition, sheet, values, model_reads))
         .cloned()
         .partition(|definition| definition.display_mode == DisplayMode::Advanced);
     let (identity, open): (Vec<_>, Vec<_>) = open
@@ -430,7 +466,7 @@ fn parameters_contents(
     // two are told apart, so the section is offered only when opening it
     // would show something. A resistor's advanced fields all wait on a model,
     // and judging the schema alone offered a switch that showed nothing.
-    let form = property_form(sheet, component_type, &draft.values, pane.model_reads);
+    let form = edited_form(sheet, component_type, draft.form_values(), pane.model_reads);
     let advanced_count = form.advanced_count();
     let PropertyForm {
         identity: identity_rows,
@@ -501,9 +537,7 @@ fn parameters_contents(
             let table_group = is_transfer_source(component_type)
                 .then(|| sheet.get(rspice_design::schematic::transfer::TABLE_FIELD))
                 .flatten()
-                .filter(|table| {
-                    property_is_visible(table, &table.visibility_condition, sheet, &draft.values)
-                })
+                .filter(|table| row_is_shown(table, sheet, draft.form_values(), None))
                 .map(|table| table.category.clone());
             for group in &groups {
                 ui.add_space(if flush_edge { 0.0 } else { GROUP_GAP });
@@ -1181,24 +1215,29 @@ fn takes_standard_value(draft: &ComponentPropertyDraft, def: &PropertyDefinition
 
 /// Whether `condition` holds for `definition`'s row over `values`. A
 /// property the instance does not set holds its default: a part placed at its
-/// defaults stores none of them.
+/// defaults stores none of them. A row shown because the part set its value
+/// stays while the form is open, so it does not go from under the typing.
 fn property_is_visible(
     definition: &PropertyDefinition,
     condition: &rspice_vocabulary::property::VisibilityCondition,
     sheet: &PropertySheet,
-    values: &std::collections::HashMap<String, PropertyValue>,
+    values: Values<'_>,
 ) -> bool {
     use rspice_vocabulary::property::VisibilityCondition;
     let value_of = |property: &str| {
         values
+            .now
             .get(property)
             .or_else(|| sheet.get(property).map(|other| &other.default_value))
     };
     match condition {
         VisibilityCondition::Always => true,
-        VisibilityCondition::WhenNonDefault => values
-            .get(&definition.name)
-            .is_some_and(|value| value != &definition.default_value),
+        VisibilityCondition::WhenNonDefault => {
+            [values.now, values.opened].into_iter().any(|held| {
+                held.get(&definition.name)
+                    .is_some_and(|value| value != &definition.default_value)
+            })
+        }
         VisibilityCondition::WhenPropertyEquals { property, value } => value_of(property)
             .is_some_and(|current| current.display_string().eq_ignore_ascii_case(value)),
         VisibilityCondition::WhenPropertySet(property) => {

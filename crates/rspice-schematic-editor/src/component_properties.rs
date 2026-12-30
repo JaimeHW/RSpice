@@ -634,6 +634,48 @@ impl ComponentPropertyDraft {
         self.refresh_validation_summary();
     }
 
+    /// The values the form is laid out for.
+    fn form_values(&self) -> form::Values<'_> {
+        form::Values {
+            now: &self.values,
+            opened: &self.original_values,
+        }
+    }
+
+    /// Put a refused field the form no longer shows back to what the part
+    /// holds: another choice has taken its row away, and an error nobody can
+    /// see is not one to fix.
+    pub fn settle_hidden_fields(&mut self, sheet: &PropertySheet, model_reads: Option<&[&str]>) {
+        let hidden: Vec<String> = (self.validation_errors.keys())
+            .filter(|name| {
+                sheet.get(name).is_some_and(|definition| {
+                    // The table of points states its own errors.
+                    definition.name != electronic_load::PWL_DATA
+                        && !form::row_is_shown(definition, sheet, self.form_values(), model_reads)
+                })
+            })
+            .cloned()
+            .collect();
+        if hidden.is_empty() {
+            return;
+        }
+        for name in hidden {
+            match self.original_values.get(&name).cloned() {
+                Some(value) => self.values.insert(name.clone(), value),
+                None => self.values.remove(&name),
+            };
+            if self.numeric_text_drafts.contains_key(&name) {
+                let text = self.original_numeric_text_drafts.get(&name).cloned();
+                self.hold_text(&name, text.unwrap_or_default());
+            }
+            self.numeric_draft_errors.remove(&name);
+            self.validation_errors.remove(&name);
+            self.conflicts.remove(&name);
+            self.modified.remove(&name);
+        }
+        self.refresh_validation_summary();
+    }
+
     /// Whether the draft can be applied: something changed and every field is
     /// valid. An edit applies whole or not at all.
     pub fn can_apply(&self) -> bool {
@@ -644,11 +686,15 @@ impl ComponentPropertyDraft {
     ///
     /// Returns true if all validations pass.
     pub fn validate_all(&mut self, sheet: &PropertySheet) -> bool {
+        self.settle_hidden_fields(sheet, None);
         self.validation_errors.clear();
         self.conflicts.clear();
         self.global_error = None;
 
         for def in sheet.iter() {
+            if !form::row_is_shown(def, sheet, self.form_values(), None) {
+                continue;
+            }
             let value = self.values.get(&def.name).unwrap_or(&def.default_value);
             if let Err(error) = def
                 .validate(value)
@@ -1006,6 +1052,80 @@ mod tests {
         );
         frame(&mut draft, "5");
         assert!(draft.validation_errors.is_empty(), "an edit takes it down");
+    }
+
+    /// The rows a part's form shows, by property.
+    fn shown_rows(kind: ComponentType, draft: &ComponentPropertyDraft) -> Vec<String> {
+        let registry = PropertyCatalog::new();
+        let sheet = registry.get(kind).expect("the part's sheet");
+        (sheet.iter())
+            .filter(|definition| form::row_is_shown(definition, sheet, draft.form_values(), None))
+            .map(|definition| definition.name.clone())
+            .collect()
+    }
+
+    /// A refused setpoint whose mode is no longer chosen is not on the form
+    /// any more: it goes back to what the load holds, and OK stands free.
+    #[test]
+    fn a_refused_field_another_choice_takes_away_no_longer_blocks_ok() {
+        let registry = PropertyCatalog::new();
+        let kind = ComponentType::ElectronicLoad;
+        let mut component = Component::new(1, kind, Point::origin());
+        component.name = "LOAD1".to_owned();
+        component.params = "mode=CC cc=2".to_owned();
+        let sheet = registry.get(kind).expect("the load's sheet");
+        let values = collect_properties_with_sheet(&component, Some(sheet));
+        let mut draft = ComponentPropertyDraft::default();
+        draft.reset(kind, sheet, values);
+        let held = draft.numeric_text_draft("cc").map(str::to_owned);
+        draft.update_numeric_text_draft("cc", "abc".to_owned(), Some("Not a number".to_owned()));
+        draft.settle_hidden_fields(sheet, None);
+        assert!(draft.validation_errors.contains_key("cc"), "it is in view");
+
+        let mode = PropertyValue::String("CR".to_owned());
+        draft.set_value(electronic_load::MODE, mode);
+        draft.settle_hidden_fields(sheet, None);
+        assert!(!shown_rows(kind, &draft).contains(&"cc".to_owned()));
+        assert!(draft.validation_errors.is_empty());
+        assert_eq!(draft.numeric_text_draft("cc").map(str::to_owned), held);
+        assert!(draft.prepare_commit(sheet), "{:?}", draft.validation_errors);
+        assert_eq!(
+            draft.take_prepared_commit(),
+            [FieldEdit::new(electronic_load::MODE, "CR")]
+        );
+    }
+
+    /// A length or a width the netlist writes is on the form with or without
+    /// a model, so it can be removed, and its row stays while it is retyped.
+    #[test]
+    fn a_size_a_passive_still_sets_is_shown_without_a_model() {
+        let registry = PropertyCatalog::new();
+        for kind in [ComponentType::Resistor, ComponentType::Capacitor] {
+            let sheet = registry.get(kind).expect("the passive's sheet");
+            let opened = |params: &str| {
+                let mut component = Component::new(1, kind, Point::origin());
+                component.value = "1n".to_owned();
+                component.params = params.to_owned();
+                let values = collect_properties_with_sheet(&component, Some(sheet));
+                let mut draft = ComponentPropertyDraft::default();
+                draft.reset(kind, sheet, values);
+                draft
+            };
+            let sizes = |draft: &ComponentPropertyDraft| {
+                let mut rows = shown_rows(kind, draft);
+                rows.retain(|row| row == "l" || row == "w");
+                rows.sort();
+                rows
+            };
+            assert!(sizes(&opened("")).is_empty());
+            let mut draft = opened("l=10u w=1u");
+            assert_eq!(sizes(&draft), ["l", "w"]);
+            draft.update_numeric_text_draft("l", String::new(), None);
+            draft.set_value("l", PropertyValue::Expression(String::new()));
+            assert_eq!(sizes(&draft), ["l", "w"], "it went from under the typing");
+            assert!(draft.prepare_commit(sheet));
+            assert_eq!(draft.take_prepared_commit(), [FieldEdit::new("l", "")]);
+        }
     }
 
     #[test]
