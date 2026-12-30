@@ -5,6 +5,7 @@ use crate::workbench::{
     app::delete_schematic_selection,
     framework::requests::{Drain, Request},
 };
+use rspice_design::library::folder::LibraryFile;
 use rspice_results_ui::selection::SelectedResultTrace;
 use rspice_schematic_editor::requests::{EditorAction, EditorRequest};
 use rspice_schematic_editor::view::keyboard_navigation;
@@ -70,6 +71,9 @@ pub enum DesignSurfaceRequest {
     /// Open the project's copy-cell dialog on `cell` of `library`, for the
     /// read-only library's banner.
     CopyToEditableLibrary { library: String, cell: String },
+    /// Load the version on disk of a library file another writer saved, for
+    /// the banner of the cellview it holds.
+    RefreshLibraryFile { library: String, file: LibraryFile },
 }
 
 impl DesignSurfaceRequest {

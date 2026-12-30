@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
 use crate::state::{Cell, CellViewRef, View, ViewType};
+use crate::workbench::app::schematic::edit_authority::ReadOnlyCause;
 use crate::workbench::app_state::design_history::HistoryEffects;
 use rspice_design::library::folder::encode_library_file;
 use rspice_project::ProjectFile;
@@ -438,6 +439,70 @@ fn keeping_my_version_answers_for_the_version_on_disk_and_no_later_one() {
         .unwrap();
     assert_eq!(write(&mut first), Vec::<String>::new());
     assert_ne!(std::fs::read(&path).unwrap(), unread);
+}
+
+/// A cellview whose file changed on disk takes no edit until it is refreshed
+/// or the reader keeps the version here, and one whose file may not be
+/// written takes none while that stands. One with edits here, and one whose
+/// folder cannot be reached, stay editable.
+#[test]
+fn a_cellview_its_file_refuses_is_read_only_before_the_first_edit() {
+    let scratch = Scratch::new("refused-by-file");
+    let (mut first, folder) = moved_out(&scratch);
+    first.release_library_locks();
+    let view = CellViewRef::new(LIBRARY, "amp", "schematic");
+    let picked = [(LIBRARY.to_owned(), schematic_file())];
+    assert_eq!(first.view_read_only_cause(&view), None);
+
+    saved_by_another(&scratch, &folder, "theirs");
+    first.check_library_files();
+    assert_eq!(
+        first.view_read_only_cause(&view),
+        Some(ReadOnlyCause::ChangedOnDisk)
+    );
+    let _ = first.refresh_library_files(&picked).unwrap();
+    assert_eq!(first.view_read_only_cause(&view), None);
+    assert_eq!(note(&first).as_deref(), Some("theirs"));
+
+    saved_by_another(&scratch, &folder, "later");
+    first.check_library_files();
+    first
+        .keep_my_library_file(LIBRARY, &schematic_file())
+        .unwrap();
+    assert_eq!(first.view_read_only_cause(&view), None);
+    annotate(&mut first, "mine");
+    assert_eq!(write(&mut first), Vec::<String>::new());
+    first.release_library_locks();
+
+    annotate(&mut first, "in work");
+    saved_by_another(&scratch, &folder, "meanwhile");
+    first.check_library_files();
+    assert_eq!(
+        first.view_read_only_cause(&view),
+        None,
+        "a view with edits here is not taken from its editor"
+    );
+    let _ = first
+        .take_library_file_from_disk(LIBRARY, &schematic_file())
+        .unwrap();
+
+    let path = folder.join(schematic_file().relative_path());
+    let allowed = std::fs::metadata(&path).unwrap().permissions();
+    let mut refused = allowed.clone();
+    refused.set_readonly(true);
+    std::fs::set_permissions(&path, refused).unwrap();
+    first.read_lock(&view);
+    let cause = first.view_read_only_cause(&view);
+    std::fs::set_permissions(&path, allowed).unwrap();
+    assert_eq!(cause, Some(ReadOnlyCause::FileNotWritable));
+    first.read_lock(&view);
+    assert_eq!(first.view_read_only_cause(&view), None);
+
+    let away = scratch.0.join("away");
+    std::fs::rename(&folder, &away).unwrap();
+    first.check_library_files();
+    first.read_lock(&view);
+    assert_eq!(first.view_read_only_cause(&view), None);
 }
 
 /// A cell another writer added to the folder is found by the next check,

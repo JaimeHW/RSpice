@@ -14,6 +14,7 @@ pub mod waivers;
 
 use crate::diagnostics::LogAnchor;
 use crate::state::{CellViewRef, ComponentType, RetainedSimulationState, SchematicState, ViewType};
+use crate::workbench::app::schematic::edit_authority::ReadOnlyCause;
 use crate::workbench::app_state::Model;
 use crate::workbench::app_state::interaction_state::DragState;
 use crate::workbench::state::WorkbenchSession;
@@ -382,8 +383,16 @@ pub(crate) fn read_only_master_message(model: &Model) -> String {
             lock.holder()
         );
     }
-    let library = &model.workspace.content.active_view.library;
-    format!("Read-only - '{library}' masters cannot be edited")
+    let view = &model.workspace.content.active_view;
+    match model.view_refused_by_its_file(view) {
+        Some(ReadOnlyCause::ChangedOnDisk) => format!(
+            "{} changed on disk since it was opened here - refresh it or keep your version, \
+             over the canvas, to change it",
+            view.cell
+        ),
+        Some(_) => format!("Read-only - the file of {} cannot be written", view.cell),
+        None => format!("Read-only - '{}' masters cannot be edited", view.library),
+    }
 }
 
 /// Refuse an edit on a read-only view, with a prompt that names the

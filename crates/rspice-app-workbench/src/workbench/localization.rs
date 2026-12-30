@@ -384,6 +384,8 @@ define_messages! {
     SourceProjectReadOnly => "The project is open read-only.",
     SourceReadOnlyReference => "The cell is open as a read-only reference.",
     SourceLockedElsewhere => "Someone else is editing the cell. It is read-only until they save or close it.",
+    SourceCellChangedOnDisk => "The cell changed on disk since it was opened here. Refresh it from the Library page to edit it.",
+    SourceCellNotWritable => "The cell's file is marked read-only, or you have no right to write it.",
     SourceLibraryReadOnly => "The library is read-only.",
     SourceWaitsForCompile => "Wait for the Verilog-A compile to finish, or cancel it, first.",
     SourceFileDialogClosed => "This file operation is no longer open.",

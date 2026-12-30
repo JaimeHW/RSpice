@@ -144,6 +144,9 @@ pub struct FileSession {
     /// Someone else's lock on the file, as the last check found it: the
     /// row reads "Being edited by …" and Break lock… names the holder.
     pub locked_by: Option<LibraryFileLock>,
+    /// Whether the file may not be written, as found while its cellview was
+    /// in front.
+    refuses_writing: bool,
     /// The user chose "Keep my version" over what the file was on disk then:
     /// the next save writes over that, and over nothing saved since.
     pub kept_over: Option<OnDisk>,

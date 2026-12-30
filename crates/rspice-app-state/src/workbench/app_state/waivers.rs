@@ -383,6 +383,10 @@ impl Model {
                         |lock| format!("{view} is being edited by {}", lock.holder()),
                     )
                 }
+                ReadOnlyCause::ChangedOnDisk => {
+                    format!("{view} changed on disk since it was opened here")
+                }
+                ReadOnlyCause::FileNotWritable => format!("The file of {view} cannot be written"),
                 ReadOnlyCause::ReadOnlyLibrary => format!("{} is read-only", cell_view.library),
             });
         }

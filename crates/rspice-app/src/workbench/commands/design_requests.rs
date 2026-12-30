@@ -10,6 +10,7 @@
 //! results workspace asks Design to show in another occurrence.
 
 use crate::workbench::AppState;
+use crate::workbench::app_state::services_access::apply_workspace_pruned;
 use rspice_app_code::workbench::app::dialogs::library::new_veriloga_device::open_new_veriloga_device_form_in;
 use rspice_app_design::schematic::view::{
     DesignSurfaceRequest, DifferencePlot, PlotProbedDifference, PlotProbedTrace, ProbePlot,
@@ -42,6 +43,16 @@ pub(in crate::workbench) fn answer_surface_request(
                 .open_copy_cell_dialog(&state.model, &library, &cell)
             {
                 state.prompt_warning(error);
+            }
+        }
+        DesignSurfaceRequest::RefreshLibraryFile { library, file } => {
+            let shown = format!("{library}/{file}");
+            match state.model.refresh_library_files(&[(library, file)]) {
+                Ok((_, pruned)) => {
+                    apply_workspace_pruned(state, pruned);
+                    state.prompt(format!("Read {shown} again from disk."));
+                }
+                Err(refusal) => state.report_failure("Cellview not refreshed", refusal),
             }
         }
     }

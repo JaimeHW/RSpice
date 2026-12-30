@@ -15,8 +15,8 @@ use crate::state::{CellViewRef, SchematicDocumentPolicy, SchematicSnapshot, Sele
 
 use crate::workbench::app_state::model::Model;
 
-/// Why a cell view refuses writes: one of its owners, each lifted a different
-/// way.
+/// Why a cell view refuses writes: one of its owners, each lifted a
+/// different way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReadOnlyCause {
     /// Safe mode, or this window, opened the whole project read-only.
@@ -26,6 +26,12 @@ pub enum ReadOnlyCause {
     HierarchyReference,
     /// Another session holds the lock of the view's library file.
     LockedElsewhere,
+    /// The view's library file holds another version than the one loaded
+    /// here, which the reader has neither loaded nor chosen to write over.
+    ChangedOnDisk,
+    /// The view's library file is marked read-only, or gives no right to
+    /// write it.
+    FileNotWritable,
     /// The view is a master of a read-only library.
     ReadOnlyLibrary,
     /// The project is somebody else's, who hosts a live session.
@@ -50,8 +56,9 @@ impl Model {
     /// included.
     ///
     /// Safe mode is one of the owners of that refusal, alongside a live
-    /// session, a read-only library master, a read-only hierarchy reference and
-    /// a library file another session holds the lock of. It belongs here
+    /// session, a read-only library master, a read-only hierarchy reference
+    /// and a library file that another session holds the lock of, that changed
+    /// on disk or that may not be written. It belongs here
     /// rather than only in the schematic gate because every document class
     /// — symbol, layout, hierarchy reference — writes into
     /// the same project that safe mode opened read-only.
@@ -66,6 +73,8 @@ impl Model {
             Some(ReadOnlyCause::HierarchyReference)
         } else if self.view_locked_elsewhere(view).is_some() {
             Some(ReadOnlyCause::LockedElsewhere)
+        } else if let Some(cause) = self.view_refused_by_its_file(view) {
+            Some(cause)
         } else if self
             .library_manager
             .get_library(&view.library)

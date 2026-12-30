@@ -8,12 +8,14 @@ use std::path::Path;
 
 use rspice_design::library::folder::{LibraryFile, LibraryFileLock};
 
-use super::{Model, ReferenceLoad, folders};
+use super::{Model, OnDisk, ReferenceLoad, folders};
 use crate::state::CellViewRef;
 use crate::time_compat::Instant;
+use crate::workbench::app::schematic::edit_authority::ReadOnlyCause;
 
-/// How long a lock found on the cellview in front stands before it is read
-/// again, so the view becomes editable soon after its holder lets go.
+/// How long a lock found on the cellview in front, or a file found there that
+/// may not be written, stands before it is read again, so the view becomes
+/// editable soon after its holder lets go.
 const READ_LOCK_AGAIN: std::time::Duration = std::time::Duration::from_secs(2);
 
 #[derive(Debug, Clone, Default)]
@@ -65,12 +67,39 @@ impl Model {
         state.locked_by.as_ref()
     }
 
+    /// What of its file keeps the cellview at `view` from being edited, when
+    /// its library is kept in a folder of its own and editable here: another
+    /// version on disk the reader has not answered for, or no right to write
+    /// it. A view with edits here stays editable, whatever its file has
+    /// become since: the save asks then.
+    pub fn view_refused_by_its_file(&self, view: &CellViewRef) -> Option<ReadOnlyCause> {
+        let (library, file) = self.editable_cellview_file(view)?;
+        let state = self.library_files.library(&library)?.files.get(&file)?;
+        if state.edited || self.cellview_edited_here(view) {
+            return None;
+        }
+        // A file that cannot be reached says nothing of what it holds.
+        let read = !matches!(state.on_disk, OnDisk::Unreadable { digest: None, .. });
+        if state.loaded.is_some() && read && state.other_version().is_some() {
+            Some(ReadOnlyCause::ChangedOnDisk)
+        } else {
+            state
+                .refuses_writing
+                .then_some(ReadOnlyCause::FileNotWritable)
+        }
+    }
+
+    /// Whether this RSpice reads the version on disk of the cellview at
+    /// `view`, so that a refresh can load it.
+    pub fn view_file_reads(&self, view: &CellViewRef) -> bool {
+        self.editable_cellview_file(view)
+            .and_then(|(library, file)| self.library_files.library(&library)?.files.get(&file))
+            .is_some_and(|state| !matches!(state.on_disk, OnDisk::Unreadable { .. }))
+    }
+
     /// The library and file of `cellview`, when its library is kept in a
     /// folder of its own, read from it and editable here.
-    pub(super) fn editable_cellview_file(
-        &self,
-        cellview: &CellViewRef,
-    ) -> Option<(String, LibraryFile)> {
+    pub fn editable_cellview_file(&self, cellview: &CellViewRef) -> Option<(String, LibraryFile)> {
         let library = &cellview.library;
         let editable = self
             .library_manager
@@ -95,36 +124,51 @@ impl Model {
         ))
     }
 
+    /// Whether the drawing of `cellview` has edits here not yet saved.
+    fn drawing_edited_here(&self, cellview: &CellViewRef) -> bool {
+        if *cellview == self.workspace.content.active_view {
+            self.schematic.session.is_dirty
+        } else {
+            self.workspace
+                .session
+                .schematic_sessions
+                .get(&cellview.key())
+                .is_some_and(|session| session.is_dirty)
+        }
+    }
+
+    /// Whether `cellview` has edits here not yet saved.
+    fn cellview_edited_here(&self, cellview: &CellViewRef) -> bool {
+        self.drawing_edited_here(cellview)
+            || self
+                .workspace
+                .content
+                .open_views
+                .iter()
+                .any(|open| open.dirty && open.reference == *cellview)
+    }
+
     /// Each open cellview of a library kept in a folder of its own with
     /// edits here not yet saved.
     pub(super) fn cellviews_edited_here(&self) -> Vec<CellViewRef> {
         let content = &self.workspace.content;
-        let dirty = |cellview: &CellViewRef| {
-            if *cellview == content.active_view {
-                self.schematic.session.is_dirty
-            } else {
-                self.workspace
-                    .session
-                    .schematic_sessions
-                    .get(&cellview.key())
-                    .is_some_and(|session| session.is_dirty)
-            }
-        };
         let mut edited = content
             .open_views
             .iter()
-            .filter(|open| open.dirty || dirty(&open.reference))
+            .filter(|open| open.dirty || self.drawing_edited_here(&open.reference))
             .map(|open| open.reference.clone())
             .collect::<Vec<_>>();
-        if dirty(&content.active_view) && !edited.contains(&content.active_view) {
+        if self.drawing_edited_here(&content.active_view) && !edited.contains(&content.active_view)
+        {
             edited.push(content.active_view.clone());
         }
         edited.retain(|cellview| self.library_manager.is_referenced(&cellview.library));
         edited
     }
 
-    /// Read the lock of the cellview in front when it has just come there,
-    /// and again while someone else holds it.
+    /// Read the lock of the cellview in front, and whether its file may be
+    /// written, when it has just come there, and again while either keeps it
+    /// from being edited.
     fn read_front_lock(&mut self) {
         let front = &self.workspace.content.active_view;
         let due = self
@@ -134,8 +178,10 @@ impl Model {
             .as_ref()
             .is_none_or(|(seen, read)| {
                 seen != front
-                    || (self.active_view_locked_elsewhere().is_some()
-                        && read.elapsed() >= READ_LOCK_AGAIN)
+                    || (read.elapsed() >= READ_LOCK_AGAIN
+                        && (self.active_view_locked_elsewhere().is_some()
+                            || self.view_refused_by_its_file(front)
+                                == Some(ReadOnlyCause::FileNotWritable)))
             });
         if !due {
             return;
@@ -145,9 +191,9 @@ impl Model {
         self.library_files.watch.front = Some((front, Instant::now()));
     }
 
-    /// Read from disk who holds the lock of the cellview at `view`, as the
-    /// one in front has its lock read: for an edit of a cellview that is not
-    /// in front.
+    /// Read from disk who holds the lock of the cellview at `view`, and
+    /// whether its file may be written, as the one in front has them read:
+    /// for an edit of a cellview that is not in front.
     pub(in crate::workbench::app_state) fn read_lock(&mut self, view: &CellViewRef) {
         let Some((library, file)) = self.editable_cellview_file(view) else {
             return;
@@ -161,15 +207,21 @@ impl Model {
             .and_then(|session| session.files.get(&file))
             .and_then(|state| state.lock.clone());
         let found = folders::lock_elsewhere(&folder, &file, own.as_ref());
+        let refuses_writing =
+            rspice_project::library_folder::library_file_refuses_writing(&folder, &file);
         let known = self
             .library_files
             .library(&library)
             .and_then(|session| session.files.get(&file))
-            .and_then(|state| state.locked_by.as_ref());
-        if known != found.as_ref()
+            .map_or((None, false), |state| {
+                (state.locked_by.as_ref(), state.refuses_writing)
+            });
+        if known != (found.as_ref(), refuses_writing)
             && let Some(session) = self.library_files.library_mut(&library)
         {
-            session.files.entry(file).or_default().locked_by = found;
+            let state = session.files.entry(file).or_default();
+            state.locked_by = found;
+            state.refuses_writing = refuses_writing;
         }
     }
 }

@@ -1508,6 +1508,8 @@ fn symbol_edit_refusal(reads: &Reads<'_, DesignFeature>) -> Option<&'static str>
         ReadOnlyCause::Project => "safe mode opened the project read-only",
         ReadOnlyCause::HierarchyReference => "the symbol is open as a read-only reference",
         ReadOnlyCause::LockedElsewhere => "another session is editing the library",
+        ReadOnlyCause::ChangedOnDisk => "the cell changed on disk since it was opened here",
+        ReadOnlyCause::FileNotWritable => "the cell's file cannot be written",
         ReadOnlyCause::ReadOnlyLibrary => "the library is read-only",
         ReadOnlyCause::LiveSession => "this is the project of the live session\u{2019}s host",
     })

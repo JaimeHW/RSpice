@@ -683,13 +683,14 @@ pub fn master_occurrence_paths(model: &Model) -> Arc<[String]> {
 /// Say why the open document cannot be edited, and how to lift it.
 ///
 /// The tab already names the document, so the banner states the cause and
-/// the route out of it rather than repeating the path. Each of the
-/// owners of the refusal is lifted a different way: another session editing
-/// the library file names its holder, until they let go; a read-only
-/// reference was the reader's own choice, so its banner makes the document
-/// editable in place, as Virtuoso's Make Editable does; a cell of a
-/// read-only library is copied into a project library, as KiCad's Save As
-/// does.
+/// the route out of it rather than repeating the path. Each of the owners
+/// of the refusal is lifted a different way: another session editing the
+/// library file names its holder, until they let go; a file another writer
+/// saved is loaded, or chosen to be written over; a read-only reference was
+/// the reader's own choice, so its banner makes the document editable in
+/// place, as Virtuoso's Make Editable does; a cell of a read-only library,
+/// or whose file may not be written, is copied into a project library, as
+/// KiCad's Save As does.
 fn read_only_banner(
     ui: &mut Ui,
     model: &mut Model,
@@ -712,6 +713,15 @@ fn read_only_banner(
                 )
             })
             .unwrap_or_default(),
+        ReadOnlyCause::ChangedOnDisk => format!(
+            "{} changed on disk since it was opened here. Read only until you refresh it \
+             or keep your version.",
+            model.workspace.content.active_view.cell
+        ),
+        ReadOnlyCause::FileNotWritable => format!(
+            "Read only: the file of {} is marked read-only, or you have no right to write it.",
+            model.workspace.content.active_view.cell
+        ),
         // The banner's button is the way out: it copies the cell.
         ReadOnlyCause::ReadOnlyLibrary => format!(
             "Read only: {} is a read-only library.",
@@ -720,42 +730,77 @@ fn read_only_banner(
         // The chip beside the path says it.
         ReadOnlyCause::LiveSession => return,
     };
-    let action = match cause {
-        ReadOnlyCause::HierarchyReference => Some(("Make editable", None)),
+    let view = model.workspace.content.active_view.clone();
+    let actions = match cause {
+        ReadOnlyCause::HierarchyReference => vec![("Make editable", None)],
+        ReadOnlyCause::ChangedOnDisk => vec![
+            (
+                "Refresh",
+                (!model.view_file_reads(&view))
+                    .then_some("This version of RSpice cannot read the file on disk."),
+            ),
+            ("Keep my version", None),
+        ],
         // With no library to copy it into, the button is greyed with why.
-        ReadOnlyCause::ReadOnlyLibrary if symbol_editor_copy_available(model) => Some((
-            "Copy to project library\u{2026}",
-            (!model
-                .library_manager
-                .libraries_sorted()
-                .iter()
-                .any(|library| !library.read_only))
-            .then_some("No writable destination library is available."),
-        )),
-        _ => None,
+        ReadOnlyCause::ReadOnlyLibrary | ReadOnlyCause::FileNotWritable
+            if symbol_editor_copy_available(model) =>
+        {
+            vec![(
+                "Copy to project library\u{2026}",
+                (!model
+                    .library_manager
+                    .libraries_sorted()
+                    .iter()
+                    .any(|library| !library.read_only))
+                .then_some("No writable destination library is available."),
+            )]
+        }
+        _ => Vec::new(),
     };
-    let (_, clicked) =
-        canvas_banner_with_action(ui, BannerMark::Problem(Problem::Warning), &message, action);
-    if !clicked {
+    let (_, clicked) = canvas_banner_with_actions(
+        ui,
+        BannerMark::Problem(Problem::Warning),
+        &message,
+        &actions,
+    );
+    let Some(clicked) = clicked else {
         return;
-    }
-    if cause == ReadOnlyCause::ReadOnlyLibrary {
+    };
+    match cause {
         // The project's copy-cell dialog opens once the surface has drawn.
-        let view = &model.workspace.content.active_view;
-        wb.outbox.push(DesignSurfaceRequest::CopyToEditableLibrary {
-            library: view.library.clone(),
-            cell: view.cell.clone(),
-        });
-        return;
+        ReadOnlyCause::ReadOnlyLibrary | ReadOnlyCause::FileNotWritable => {
+            wb.outbox.push(DesignSurfaceRequest::CopyToEditableLibrary {
+                library: view.library,
+                cell: view.cell,
+            });
+        }
+        ReadOnlyCause::ChangedOnDisk => {
+            let Some((library, file)) = model.editable_cellview_file(&view) else {
+                return;
+            };
+            if clicked == 0 {
+                wb.outbox
+                    .push(DesignSurfaceRequest::RefreshLibraryFile { library, file });
+                return;
+            }
+            match model.keep_my_library_file(&library, &file) {
+                Ok(()) => wb.prompt(format!(
+                    "{} is editable. Saving your edits replaces the version on disk.",
+                    view.display_path()
+                )),
+                Err(refusal) => wb.prompt_warning(refusal),
+            }
+        }
+        ReadOnlyCause::HierarchyReference => {
+            model
+                .workspace
+                .content
+                .set_active_read_only_reference(false);
+            wb.prompt(format!("{} is editable.", view.display_path()));
+        }
+        // Lifted elsewhere: their banners have no button.
+        ReadOnlyCause::Project | ReadOnlyCause::LockedElsewhere | ReadOnlyCause::LiveSession => {}
     }
-    model
-        .workspace
-        .content
-        .set_active_read_only_reference(false);
-    wb.prompt(format!(
-        "{} is editable.",
-        model.workspace.content.active_view.display_path()
-    ));
 }
 
 /// While a field in another workspace waits for a name from the drawing,
@@ -787,8 +832,10 @@ fn pick_banner(ui: &mut Ui, wb: &mut crate::workbench::state::WorkbenchSession) 
         )
     };
     let (_, pressed) =
-        canvas_banner_with_action(ui, BannerMark::Pick, &message, Some((action, None)));
-    if pressed && let Some(pick) = wb.schematic_pick.cancel() {
+        canvas_banner_with_actions(ui, BannerMark::Pick, &message, &[(action, None)]);
+    if pressed.is_some()
+        && let Some(pick) = wb.schematic_pick.cancel()
+    {
         wb.activate(pick.return_to);
     }
 }
@@ -806,18 +853,18 @@ enum BannerMark {
 /// ordinary tone on the panel's own inset, which runs the page's whole
 /// width however short the words are.
 fn canvas_banner(ui: &mut Ui, problem: Problem, message: &str) -> egui::Response {
-    canvas_banner_with_action(ui, BannerMark::Problem(problem), message, None).0
+    canvas_banner_with_actions(ui, BannerMark::Problem(problem), message, &[]).0
 }
 
-/// [`canvas_banner`] with a button after the words that lifts what it
-/// reports, and whether that button was pressed. A button with a reason
-/// beside its label is greyed, saying it on hover.
-fn canvas_banner_with_action(
+/// [`canvas_banner`] with buttons after the words that lift what it
+/// reports, and which of them was pressed. A button with a reason beside its
+/// label is greyed, saying it on hover.
+fn canvas_banner_with_actions(
     ui: &mut Ui,
     lead: BannerMark,
     message: &str,
-    action: Option<(&str, Option<&str>)>,
-) -> (egui::Response, bool) {
+    actions: &[(&str, Option<&str>)],
+) -> (egui::Response, Option<usize>) {
     let t = Tokens::get(ui.ctx());
     egui::Frame::new()
         .fill(t.color.bg_inset)
@@ -839,15 +886,19 @@ fn canvas_banner_with_action(
                     }
                 }
                 let words = ui.label(message);
-                let pressed = action.is_some_and(|(action, refusal)| {
-                    let button = crate::ui::widgets::Button::new(action)
+                let mut pressed = None;
+                for (at, (action, refusal)) in actions.iter().enumerate() {
+                    let button = crate::ui::widgets::Button::new(*action)
                         .enabled(refusal.is_none())
                         .show(ui);
-                    match refusal {
-                        Some(reason) => button.on_disabled_hover_text(reason).clicked(),
-                        None => button.clicked(),
+                    let button = match refusal {
+                        Some(reason) => button.on_disabled_hover_text(*reason),
+                        None => button,
+                    };
+                    if button.clicked() {
+                        pressed = Some(at);
                     }
-                });
+                }
                 (words, pressed)
             })
             .inner

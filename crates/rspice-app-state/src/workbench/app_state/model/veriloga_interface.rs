@@ -680,6 +680,10 @@ impl Model {
                         |lock| format!("the cell is being edited by {}", lock.holder()),
                     )
                 }
+                ReadOnlyCause::ChangedOnDisk => {
+                    "the cell changed on disk since it was opened here".to_owned()
+                }
+                ReadOnlyCause::FileNotWritable => "the cell's file cannot be written".to_owned(),
                 // Nothing was written then, and the answer says why.
                 ReadOnlyCause::ReadOnlyLibrary => return outcome,
             });
