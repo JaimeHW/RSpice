@@ -129,9 +129,9 @@ const DIALOGS: &[FeatureDialog<CloudFeature>] = &[
         render: |cx, ctx| render_update_check_dialog(&mut cx.state.update_check, ctx),
     },
     FeatureDialog {
-        key: DialogKey("cloud.publish"),
-        is_open: |cloud| cloud.windows.publish,
-        render: publish::show,
+        key: DialogKey("cloud.open_from_web"),
+        is_open: |cloud| cloud.windows.open_from_web,
+        render: publish::open_from_web::show,
     },
     FeatureDialog {
         key: DialogKey("cloud.published_pages"),
@@ -139,9 +139,9 @@ const DIALOGS: &[FeatureDialog<CloudFeature>] = &[
         render: publish::pages::show,
     },
     FeatureDialog {
-        key: DialogKey("cloud.open_from_web"),
-        is_open: |cloud| cloud.windows.open_from_web,
-        render: publish::open_from_web::show,
+        key: DialogKey("cloud.publish"),
+        is_open: |cloud| cloud.windows.publish,
+        render: publish::show,
     },
     FeatureDialog {
         key: DialogKey("cloud.live_session"),
