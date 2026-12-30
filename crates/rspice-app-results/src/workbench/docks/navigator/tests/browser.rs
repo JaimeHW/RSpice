@@ -913,3 +913,84 @@ fn one_tick_among_many_leaves_the_ticks_a_whole_read_reads() {
         "the frame's ticks follow them too"
     );
 }
+
+fn press(browser: &mut Browser, key: egui::Key, modifiers: egui::Modifiers) -> Vec<Node> {
+    browser.frame(vec![egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    }]);
+    browser.frame(Vec::new())
+}
+
+/// The signal list is worked from the keyboard: the arrows walk down it, with
+/// Shift plotting what they pass, Enter brings up the signal's statistics as
+/// a double click does, and Escape clears the ticked records while a row has
+/// the keyboard, and leaves them otherwise.
+#[test]
+fn the_signal_list_is_worked_from_the_keyboard() {
+    use egui::{Key, Modifiers};
+    let mut browser = Browser::new(finished_hierarchical_run());
+    let results = crate::workbench::state::Workspace::Results;
+    browser.host.workbench.activate(results);
+    browser.host.workbench.inspector_visible = false;
+    browser.frame(Vec::new());
+    let nodes = browser.frame(Vec::new());
+    let at = |nodes: &[Node], name: &str| {
+        let row = nodes.iter().find(|node| node.label.starts_with(name));
+        let row = row.unwrap_or_else(|| panic!("a row {name:?} among {:?}", labels(nodes)));
+        row.rect.center()
+    };
+    let selected = |browser: &Browser| {
+        let trace = browser.host.results.results.session.selected_trace.as_ref();
+        trace.map(|trace| trace.source_name().to_owned())
+    };
+    let plotted = |browser: &Browser| {
+        crate::workbench::commands::result_navigation::ticked_result_quantities(
+            &browser.host.model,
+            &browser.host.results.results,
+        )
+        .len()
+    };
+    let tick_a_record = |browser: &mut Browser| {
+        let run = browser.host.model.simulation.active_run().expect("a run");
+        let analysis = AnalysisPresentationKey::new(run.dataset_id, &run.analyses[0]);
+        let key = ResultArtifactPresentationKey::new(analysis, "record");
+        let session = &mut browser.host.results.results.session;
+        let ticks = &mut session.checked_result_quantities;
+        ticks.insert(ResultBrowserSelectionKey::Artifact(key))
+    };
+    let records = |browser: &Browser| {
+        let session = &browser.host.results.results.session;
+        session.checked_result_quantities.len()
+    };
+    let first = at(&nodes, "V(in)");
+    browser.click(first);
+    assert_eq!(selected(&browser).as_deref(), Some("V(in)"));
+    press(&mut browser, Key::ArrowDown, Modifiers::NONE);
+    assert_eq!(selected(&browser).as_deref(), Some("V(out)"));
+    press(&mut browser, Key::ArrowUp, Modifiers::NONE);
+    assert_eq!(selected(&browser).as_deref(), Some("V(in)"));
+    press(&mut browser, Key::ArrowDown, Modifiers::SHIFT);
+    assert_eq!(selected(&browser).as_deref(), Some("V(out)"));
+    assert_eq!(plotted(&browser), 2, "the rows passed are plotted");
+    press(&mut browser, Key::Enter, Modifiers::NONE);
+    assert!(browser.host.workbench.inspector_visible);
+
+    assert!(tick_a_record(&mut browser));
+    browser.frame(Vec::new());
+    press(&mut browser, Key::Escape, Modifiers::NONE);
+    assert_eq!(records(&browser), 0);
+    assert_eq!(plotted(&browser), 2);
+
+    let focused = browser.ctx.memory(|memory| memory.focused());
+    let focused = focused.expect("the row keeps the keyboard");
+    browser
+        .ctx
+        .memory_mut(|memory| memory.surrender_focus(focused));
+    assert!(tick_a_record(&mut browser));
+    press(&mut browser, Key::Escape, Modifiers::NONE);
+    assert_eq!(records(&browser), 1, "Escape was meant for something else");
+}

@@ -24,11 +24,10 @@ use super::results::{
     set_result_browser_instance_expanded,
 };
 use super::results_actions::{
-    execute, handle_result_artifact_keyboard, handle_result_signal_keyboard,
-    plot_and_inspect_signal, result_artifact_context_menu, result_signal_context_menu,
-    result_signal_row_id, select_result_analysis_by_key, select_result_artifact,
-    select_result_signal_by_key, set_result_quantities_ticked,
-    update_result_browser_multi_selection,
+    execute, handle_result_row_keyboard, open_result_artifact, plot_and_inspect_signal,
+    result_artifact_context_menu, result_signal_context_menu, result_signal_row_id,
+    select_result_analysis_by_key, select_result_artifact, select_result_signal_by_key,
+    set_result_quantities_ticked, update_result_browser_multi_selection,
 };
 use super::results_families::{
     ANALYSIS_LEVEL, MEMBER_LEVEL, ResultFamily, ResultMember, member_expanded, set_family_expanded,
@@ -1485,11 +1484,15 @@ pub(super) fn show_virtualized_result_signals(
                                 if responses.selection.double_clicked() {
                                     plot_and_inspect_signal(state, &signal.identity);
                                 }
-                                handle_result_signal_keyboard(
+                                if responses.check.clicked() || responses.selection.clicked() {
+                                    responses.selection.request_focus();
+                                }
+                                handle_result_row_keyboard(
                                     &responses.selection,
                                     state,
-                                    &signal.identity,
+                                    &ResultBrowserSelectionKey::Waveform(signal.identity.clone()),
                                     ordered_visible,
+                                    |state| plot_and_inspect_signal(state, &signal.identity),
                                 );
                                 result_signal_context_menu(
                                     &responses.selection,
@@ -1616,11 +1619,15 @@ pub(super) fn show_virtualized_result_signals(
                                     }
                                     select_result_artifact(state, &artifact.identity);
                                 }
-                                handle_result_artifact_keyboard(
+                                if responses.check.clicked() || responses.selection.clicked() {
+                                    responses.selection.request_focus();
+                                }
+                                handle_result_row_keyboard(
                                     &responses.selection,
                                     state,
-                                    artifact,
+                                    &selection_key,
                                     ordered_visible,
+                                    |state| open_result_artifact(state, artifact, false),
                                 );
                                 result_artifact_context_menu(&responses.selection, state, artifact);
                             }

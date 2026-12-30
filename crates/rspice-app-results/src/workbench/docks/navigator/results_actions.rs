@@ -74,110 +74,72 @@ pub(super) fn result_signal_row_id(key: &ResultBrowserSelectionKey) -> egui::Id 
     egui::Id::new(("workbench.result-browser.signal", key))
 }
 
-pub(super) fn handle_result_signal_keyboard(
-    response: &egui::Response,
-    state: &mut ResultsParts<'_>,
-    current: &SourceWaveformPresentationKey,
-    visible: &VisibleKeys<'_>,
-) {
-    if !response.has_focus() {
-        return;
-    }
-    let modifiers = response.ctx.input(|input| input.modifiers);
-    if response
-        .ctx
-        .input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Space))
-    {
-        update_result_browser_multi_selection(
-            state,
-            &ResultBrowserSelectionKey::Waveform(current.clone()),
-            visible,
-            modifiers,
-        );
-        return;
-    }
-    if response
-        .ctx
-        .input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
-    {
-        open_signal_table(state, current, false);
-        return;
-    }
-    let direction = if response.ctx.input_mut(|input| {
-        input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)
-            || input.consume_key(egui::Modifiers::SHIFT, egui::Key::ArrowUp)
-    }) {
-        -1_isize
-    } else if response.ctx.input_mut(|input| {
-        input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown)
-            || input.consume_key(egui::Modifiers::SHIFT, egui::Key::ArrowDown)
-    }) {
-        1_isize
-    } else {
-        return;
-    };
-    let current_key = ResultBrowserSelectionKey::Waveform(current.clone());
-    let ordered_visible = visible.keys();
-    let Some(index) = ordered_visible.iter().position(|key| key == &current_key) else {
-        return;
-    };
-    let next_index = index
-        .saturating_add_signed(direction)
-        .min(ordered_visible.len().saturating_sub(1));
-    let Some(next) = ordered_visible.get(next_index) else {
-        return;
-    };
-    if modifiers.shift {
-        tick_result_range(state, next, ordered_visible);
-    } else {
-        state.results.session.set_browser_range_anchor(next.clone());
-    }
-    select_result_browser_key(state, next);
-    response
-        .ctx
-        .memory_mut(|memory| memory.request_focus(result_signal_row_id(next)));
+/// The part of a row that takes the keyboard.
+pub(super) fn result_signal_focus_id(key: &ResultBrowserSelectionKey) -> egui::Id {
+    result_signal_row_id(key).with("selection")
 }
 
-pub(super) fn handle_result_artifact_keyboard(
+/// The keys the row of `current` works with while it has the keyboard: Up and
+/// Down step to the row above or below it, with Shift ticking the rows passed,
+/// Space ticks it, Enter does what a double click does, through `open`, and
+/// Escape clears the ticks.
+pub(super) fn handle_result_row_keyboard(
     response: &egui::Response,
     state: &mut ResultsParts<'_>,
-    artifact: &ResultArtifact,
+    current: &ResultBrowserSelectionKey,
     visible: &VisibleKeys<'_>,
+    open: impl FnOnce(&mut ResultsParts<'_>),
 ) {
+    use egui::{Key, Modifiers};
+    if response.gained_focus() {
+        response.scroll_to_me(None);
+    }
     if !response.has_focus() {
         return;
     }
-    let current = ResultBrowserSelectionKey::Artifact(artifact.identity.clone());
+    let ticked = !state.results.session.checked_result_quantities.is_empty();
+    // Left to itself, an arrow key moves the focus to any control in its
+    // direction, and Escape drops it.
+    response.ctx.memory_mut(|memory| {
+        memory.set_focus_lock_filter(
+            response.id,
+            egui::EventFilter {
+                vertical_arrows: true,
+                escape: ticked,
+                ..Default::default()
+            },
+        );
+    });
     let modifiers = response.ctx.input(|input| input.modifiers);
-    if response
-        .ctx
-        .input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Space))
-    {
-        update_result_browser_multi_selection(state, &current, visible, modifiers);
+    let pressed = |modifiers: Modifiers, key: Key| {
+        (response.ctx).input_mut(|input| input.consume_key(modifiers, key))
+    };
+    if ticked && pressed(Modifiers::NONE, Key::Escape) {
+        state.results.session.clear_checked_signals();
         return;
     }
-    if response
-        .ctx
-        .input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
-    {
-        open_result_artifact(state, artifact, false);
+    if pressed(Modifiers::NONE, Key::Space) {
+        update_result_browser_multi_selection(state, current, visible, modifiers);
         return;
     }
-    let direction = if response.ctx.input_mut(|input| {
-        input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)
-            || input.consume_key(egui::Modifiers::SHIFT, egui::Key::ArrowUp)
-    }) {
-        -1_isize
-    } else if response.ctx.input_mut(|input| {
-        input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown)
-            || input.consume_key(egui::Modifiers::SHIFT, egui::Key::ArrowDown)
-    }) {
-        1_isize
+    if pressed(Modifiers::NONE, Key::Enter) {
+        open(state);
+        return;
+    }
+    // Whether the arrow was pressed, and whether with Shift.
+    let step = |key| {
+        let ticking = pressed(Modifiers::SHIFT, key);
+        (ticking || pressed(Modifiers::NONE, key)).then_some(ticking)
+    };
+    let (direction, ticking) = if let Some(ticking) = step(Key::ArrowUp) {
+        (-1_isize, ticking)
+    } else if let Some(ticking) = step(Key::ArrowDown) {
+        (1_isize, ticking)
     } else {
         return;
     };
     let ordered_visible = visible.keys();
-    let Some(index) = ordered_visible.iter().position(|key| key == &current) else {
+    let Some(index) = ordered_visible.iter().position(|key| key == current) else {
         return;
     };
     let next_index = index
@@ -186,7 +148,7 @@ pub(super) fn handle_result_artifact_keyboard(
     let Some(next) = ordered_visible.get(next_index) else {
         return;
     };
-    if modifiers.shift {
+    if ticking {
         tick_result_range(state, next, ordered_visible);
     } else {
         state.results.session.set_browser_range_anchor(next.clone());
@@ -194,7 +156,7 @@ pub(super) fn handle_result_artifact_keyboard(
     select_result_browser_key(state, next);
     response
         .ctx
-        .memory_mut(|memory| memory.request_focus(result_signal_row_id(next)));
+        .memory_mut(|memory| memory.request_focus(result_signal_focus_id(next)));
 }
 
 pub fn select_result_dataset(state: &mut ResultsParts<'_>, run_index: usize) -> bool {
@@ -498,7 +460,7 @@ pub(super) fn viewer_refusal(
     )
 }
 
-fn open_result_artifact(
+pub(super) fn open_result_artifact(
     state: &mut ResultsParts<'_>,
     artifact: &ResultArtifact,
     request_export: bool,

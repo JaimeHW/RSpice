@@ -64,12 +64,6 @@ pub(in crate::workbench) fn results(
     state: &mut ResultsParts<'_>,
     run_details: &mut Option<Box<RunDetailsDialogState>>,
 ) {
-    if !state.results.session.checked_result_quantities.is_empty()
-        && !egui::Popup::is_any_open(ui.ctx())
-        && ui.input(|input| input.key_pressed(egui::Key::Escape))
-    {
-        state.results.session.clear_checked_signals();
-    }
     let query = BrowserQuery::parse(state.workbench.navigator_filter());
     let ticked = ticked_quantities(ui.ctx(), state);
     // The browser lists data only; a saved document Results shows is told
