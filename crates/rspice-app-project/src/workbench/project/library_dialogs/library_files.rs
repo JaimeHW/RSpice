@@ -596,12 +596,13 @@ fn reloadable(rows: &[RefreshRow]) -> BTreeSet<(String, LibraryFile)> {
     unedited.map(file_of).collect()
 }
 
-/// A file's cell and view, as a row names them: the library's own file and
-/// a cell's own file have no view.
+/// A file's cell and view, as a row names them: the library's own file has
+/// neither, and a cell's own file has no view.
 fn cell_and_view(file: &LibraryFile) -> (String, String) {
+    let none = || "\u{2014}".to_owned();
     match file {
-        LibraryFile::Manifest => ("\u{2014}".to_owned(), "library".to_owned()),
-        LibraryFile::Cell { cell } => (cell.clone(), "cell".to_owned()),
+        LibraryFile::Manifest => (none(), none()),
+        LibraryFile::Cell { cell } => (cell.clone(), none()),
         LibraryFile::CellView { cell, view, .. } => (cell.clone(), view.clone()),
     }
 }

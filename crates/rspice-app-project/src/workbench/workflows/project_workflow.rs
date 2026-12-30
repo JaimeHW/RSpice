@@ -1597,8 +1597,7 @@ pub fn report_opened_project(
 }
 
 /// Say in one notice what an open repaired, left out or could not read. Of
-/// several things the Console lists each, right above the notice's own line,
-/// which the notice leads to.
+/// several things the Console lists each, and the notice leads to the first.
 fn report_what_needs_a_look(model: &mut Model, mut things: Vec<String>, results: Option<String>) {
     const TITLE: &str = "The project did not open as it was saved";
     let title = if things.is_empty() {
@@ -1612,14 +1611,16 @@ fn report_what_needs_a_look(model: &mut Model, mut things: Vec<String>, results:
         [_] => model.report_warning(title, things.remove(0)),
         many => {
             let count = many.len();
-            for thing in things {
-                model.record(LogSeverity::Warning, LogSource::Studio, thing);
-            }
-            model.report_warning(
+            let lines = things
+                .into_iter()
+                .map(|thing| model.record(LogSeverity::Warning, LogSource::Studio, thing))
+                .collect::<Vec<_>>();
+            model.report_listed_warnings(
                 TITLE,
                 format!(
                     "{count} things were repaired, left out or could not be read. The Console lists each of them."
                 ),
+                lines[0],
             );
         }
     }

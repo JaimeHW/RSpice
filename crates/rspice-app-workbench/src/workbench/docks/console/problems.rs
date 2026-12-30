@@ -1022,14 +1022,14 @@ fn empty_state(reason: &EmptyReason) -> String {
 /// recorded — a waived finding is a decision, and the page says so.
 ///
 /// A finding whose inputs moved is stale; one whose inputs cannot be read at
-/// all is not known to be stale, and says that instead.
+/// all is not known to be stale, and says that it is not checked instead.
 pub fn severity_cell(row: &DiagnosticRow<'_>) -> String {
     let severity = row.level.display_name();
     match (&row.standing, row.waived()) {
         (RowStanding::Current, false) => severity.to_owned(),
         (RowStanding::Current, true) => format!("Waived {severity}"),
         (RowStanding::Stale(_), _) => format!("Stale {severity}"),
-        (RowStanding::Unavailable(_), _) => format!("Unavailable {severity}"),
+        (RowStanding::Unavailable(_), _) => format!("Unchecked {severity}"),
     }
 }
 

@@ -81,6 +81,7 @@ pub fn read_only_reason(model: &Model, bundle: &ProjectSourceBundle) -> Option<M
             ReadOnlyCause::HierarchyReference => MessageId::SourceReadOnlyReference,
             ReadOnlyCause::LockedElsewhere => MessageId::SourceLockedElsewhere,
             ReadOnlyCause::ChangedOnDisk => MessageId::SourceCellChangedOnDisk,
+            ReadOnlyCause::FileMarkedReadOnly => MessageId::SourceCellMarkedReadOnly,
             ReadOnlyCause::FileNotWritable => MessageId::SourceCellNotWritable,
             ReadOnlyCause::ReadOnlyLibrary => MessageId::SourceLibraryReadOnly,
         })

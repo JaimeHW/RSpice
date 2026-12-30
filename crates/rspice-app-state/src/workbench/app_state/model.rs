@@ -548,6 +548,24 @@ impl Model {
         );
     }
 
+    /// Say in one warning what the Console lists already, a line for each
+    /// thing: it leads to `log_id`, one of those lines, and adds none.
+    pub fn report_listed_warnings(
+        &mut self,
+        title: impl Into<String>,
+        detail: impl Into<String>,
+        log_id: u64,
+    ) {
+        self.notices.push(Notice {
+            kind: NoticeKind::Warning,
+            title: title.into(),
+            detail: detail.into(),
+            log_id,
+            offer: NoticeOffer::default(),
+            subject: None,
+        });
+    }
+
     /// Take back what the notices say of `subject`: it has been put right.
     /// The Console keeps their lines.
     pub fn withdraw_notices(&mut self, subject: NoticeSubject) {

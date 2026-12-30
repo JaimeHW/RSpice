@@ -2099,7 +2099,7 @@ fn the_severity_cell_tells_an_unreadable_finding_from_a_stale_one() {
         cell(RowStanding::Unavailable(
             "the receipt cannot be read".to_owned()
         )),
-        "Unavailable Error",
+        "Unchecked Error",
     );
 }
 

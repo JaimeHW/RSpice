@@ -718,8 +718,12 @@ fn read_only_banner(
              or keep your version.",
             model.workspace.content.active_view.cell
         ),
+        ReadOnlyCause::FileMarkedReadOnly => format!(
+            "The file of {} is marked read-only.",
+            model.workspace.content.active_view.cell
+        ),
         ReadOnlyCause::FileNotWritable => format!(
-            "Read only: the file of {} is marked read-only, or you have no right to write it.",
+            "Read only: you have no right to write the file of {}.",
             model.workspace.content.active_view.cell
         ),
         // The banner's button is the way out: it copies the cell.
@@ -742,7 +746,9 @@ fn read_only_banner(
             ("Keep my version", None),
         ],
         // With no library to copy it into, the button is greyed with why.
-        ReadOnlyCause::ReadOnlyLibrary | ReadOnlyCause::FileNotWritable
+        ReadOnlyCause::ReadOnlyLibrary
+        | ReadOnlyCause::FileMarkedReadOnly
+        | ReadOnlyCause::FileNotWritable
             if symbol_editor_copy_available(model) =>
         {
             vec![(
@@ -766,7 +772,9 @@ fn read_only_banner(
     };
     match cause {
         // The project's copy-cell dialog opens once the surface has drawn.
-        ReadOnlyCause::ReadOnlyLibrary | ReadOnlyCause::FileNotWritable => {
+        ReadOnlyCause::ReadOnlyLibrary
+        | ReadOnlyCause::FileMarkedReadOnly
+        | ReadOnlyCause::FileNotWritable => {
             wb.outbox
                 .push(DesignSurfaceRequest::CopyToProjectLibrary(view));
         }

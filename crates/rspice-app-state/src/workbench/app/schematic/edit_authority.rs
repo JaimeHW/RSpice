@@ -29,8 +29,9 @@ pub enum ReadOnlyCause {
     /// The view's library file holds another version than the one loaded
     /// here, which the reader has neither loaded nor chosen to write over.
     ChangedOnDisk,
-    /// The view's library file is marked read-only, or gives no right to
-    /// write it.
+    /// The view's library file is marked read-only.
+    FileMarkedReadOnly,
+    /// The user has no right to write the view's library file.
     FileNotWritable,
     /// The view is a master of a read-only library.
     ReadOnlyLibrary,

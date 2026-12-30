@@ -503,7 +503,7 @@ pub fn check_summary(counts: DiagnosticCounts) -> Option<String> {
     // checks that cannot run.
     use std::fmt::Write as _;
     if counts.unavailable > 0 {
-        let _ = write!(label, " · {} unavailable", counts.unavailable);
+        let _ = write!(label, " · {} unchecked", counts.unavailable);
     }
     Some(label)
 }

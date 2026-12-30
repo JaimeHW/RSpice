@@ -16,7 +16,7 @@
 //! front, or of one in front someone else holds, every few seconds; and a
 //! cellview's first edit takes its lock.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 pub use rspice_design::library::folder::{
@@ -144,12 +144,39 @@ pub struct FileSession {
     /// Someone else's lock on the file, as the last check found it: the
     /// row reads "Being edited by …" and Break lock… names the holder.
     pub locked_by: Option<LibraryFileLock>,
-    /// Whether the file may not be written, as found while its cellview was
-    /// in front.
-    refuses_writing: bool,
+    /// Why the file may not be written, as found while its cellview was in
+    /// front.
+    write_refusal: Option<rspice_project::library_folder::WriteRefusal>,
     /// The user chose "Keep my version" over what the file was on disk then:
     /// the next save writes over that, and over nothing saved since.
     pub kept_over: Option<OnDisk>,
+}
+
+impl ReferenceSession {
+    /// The cellviews that changed on disk or were added there, as Refresh
+    /// lists them and a status counts them. The file a cell keeps beside its
+    /// views is no view: it is read with those of the cell that are listed,
+    /// and stands for the cell only where none is, or where it has edits here.
+    fn changed_cellviews(&self) -> impl Iterator<Item = (&LibraryFile, &FileSession)> {
+        let changed =
+            |state: &FileSession| matches!(state.on_disk, OnDisk::Changed(_) | OnDisk::New(_));
+        let with_a_view = self
+            .files
+            .iter()
+            .filter(|(file, state)| file.view_name().is_some() && !state.edited && changed(state))
+            .filter_map(|(file, _)| file.cell_name())
+            .collect::<BTreeSet<_>>();
+        self.files
+            .iter()
+            .filter(move |(_, state)| changed(state))
+            .filter(move |(file, state)| {
+                state.edited
+                    || file.view_name().is_some()
+                    || !file
+                        .cell_name()
+                        .is_some_and(|cell| with_a_view.contains(cell))
+            })
+    }
 }
 
 impl FileSession {
@@ -346,12 +373,8 @@ impl Model {
         };
         let changed = |edited: bool| {
             session
-                .files
-                .values()
-                .filter(|file| {
-                    file.edited == edited
-                        && matches!(file.on_disk, OnDisk::Changed(_) | OnDisk::New(_))
-                })
+                .changed_cellviews()
+                .filter(|(_, file)| file.edited == edited)
                 .count()
         };
         let editing = changed(true);
@@ -511,28 +534,31 @@ impl Model {
         found
     }
 
-    /// The files that changed on disk since this session loaded them, for
+    /// The cellviews that changed on disk since this session loaded them, for
     /// the Refresh list.
     pub fn refresh_rows(&self) -> Vec<RefreshRow> {
-        self.library_files
-            .libraries()
-            .flat_map(|(library, session)| {
-                session.files.iter().filter_map(move |(file, state)| {
-                    let on_disk = match &state.on_disk {
-                        OnDisk::Changed(on_disk) | OnDisk::New(on_disk) => Some(on_disk.revision),
-                        OnDisk::Unreadable { .. } if state.edited => None,
-                        _ => return None,
-                    };
-                    Some(RefreshRow {
-                        library: library.to_owned(),
-                        file: file.clone(),
-                        loaded: state.loaded.map(|loaded| loaded.revision),
-                        on_disk,
-                        edited: state.edited,
-                    })
-                })
-            })
-            .collect()
+        let mut rows = Vec::new();
+        for (library, session) in self.library_files.libraries() {
+            let unreadable = session.files.iter().filter(|(_, state)| {
+                state.edited && matches!(state.on_disk, OnDisk::Unreadable { .. })
+            });
+            let mut listed = session
+                .changed_cellviews()
+                .chain(unreadable)
+                .collect::<Vec<_>>();
+            listed.sort_by_key(|(file, _)| *file);
+            rows.extend(listed.into_iter().map(|(file, state)| RefreshRow {
+                library: library.to_owned(),
+                file: file.clone(),
+                loaded: state.loaded.map(|loaded| loaded.revision),
+                on_disk: match &state.on_disk {
+                    OnDisk::Changed(on_disk) | OnDisk::New(on_disk) => Some(on_disk.revision),
+                    _ => None,
+                },
+                edited: state.edited,
+            }));
+        }
+        rows
     }
 }
 

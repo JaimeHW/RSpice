@@ -386,7 +386,12 @@ impl Model {
                 ReadOnlyCause::ChangedOnDisk => {
                     format!("{view} changed on disk since it was opened here")
                 }
-                ReadOnlyCause::FileNotWritable => format!("The file of {view} cannot be written"),
+                ReadOnlyCause::FileMarkedReadOnly => {
+                    format!("The file of {view} is marked read-only")
+                }
+                ReadOnlyCause::FileNotWritable => {
+                    format!("You have no right to write the file of {view}")
+                }
                 ReadOnlyCause::ReadOnlyLibrary => format!("{} is read-only", cell_view.library),
             });
         }

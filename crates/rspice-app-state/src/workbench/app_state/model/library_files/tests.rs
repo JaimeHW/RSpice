@@ -494,7 +494,7 @@ fn a_cellview_its_file_refuses_is_read_only_before_the_first_edit() {
     first.read_lock(&view);
     let cause = first.view_read_only_cause(&view);
     std::fs::set_permissions(&path, allowed).unwrap();
-    assert_eq!(cause, Some(ReadOnlyCause::FileNotWritable));
+    assert_eq!(cause, Some(ReadOnlyCause::FileMarkedReadOnly));
     first.read_lock(&view);
     assert_eq!(first.view_read_only_cause(&view), None);
 

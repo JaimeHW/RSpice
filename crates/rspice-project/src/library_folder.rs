@@ -280,14 +280,29 @@ pub fn library_file_stamp(folder: &Path, file: &LibraryFile) -> Option<FileStamp
     file_stamp(&folder.join(file.relative_path()))
 }
 
-/// Whether the file is there and may not be written: it is marked read-only,
-/// or its folder gives no right to. Any other failure, as of a share that
-/// cannot be reached, says nothing of that.
-pub fn library_file_refuses_writing(folder: &Path, file: &LibraryFile) -> bool {
-    std::fs::OpenOptions::new()
-        .write(true)
-        .open(folder.join(file.relative_path()))
-        .is_err_and(|error| error.kind() == io::ErrorKind::PermissionDenied)
+/// Why a library file that is there may not be written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteRefusal {
+    /// The file is marked read-only.
+    MarkedReadOnly,
+    /// The user has no right to write it.
+    NoRight,
+}
+
+/// Why the file may not be written, when it is there and may not. Any other
+/// failure, as of a share that cannot be reached, says nothing of that.
+pub fn library_file_write_refusal(folder: &Path, file: &LibraryFile) -> Option<WriteRefusal> {
+    let path = folder.join(file.relative_path());
+    let error = std::fs::OpenOptions::new().write(true).open(&path).err()?;
+    if error.kind() != io::ErrorKind::PermissionDenied {
+        return None;
+    }
+    let marked = std::fs::metadata(&path).is_ok_and(|file| file.permissions().readonly());
+    Some(if marked {
+        WriteRefusal::MarkedReadOnly
+    } else {
+        WriteRefusal::NoRight
+    })
 }
 
 /// The size and modification time of the file at `path`, when it is there.

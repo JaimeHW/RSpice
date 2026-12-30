@@ -759,17 +759,23 @@ fn delete_dialog(
     let name = configuration.name().to_owned();
     let in_use = delete_refusal(model, id, &name);
     let title = format!("Delete {name}?");
-    let count = |count: usize, what: &str| {
-        format!(
-            "{count} {what} binding{}",
-            crate::ui::accessibility::plural_suffix(count)
-        )
+    let bindings = |count: usize, what: &str| {
+        (count > 0).then(|| {
+            format!(
+                "its {count} {what} binding{}",
+                crate::ui::accessibility::plural_suffix(count)
+            )
+        })
+    };
+    let instances = bindings(configuration.overrides().len(), "instance");
+    let cells = bindings(configuration.cell_bindings().len(), "cell");
+    let leaves = match (instances, cells) {
+        (Some(instances), Some(cells)) => format!("{name}, {instances} and {cells} leave"),
+        (Some(bindings), None) | (None, Some(bindings)) => format!("{name} and {bindings} leave"),
+        (None, None) => format!("{name} leaves"),
     };
     let consequence = format!(
-        "{name}, its {} and its {} leave the project. Runs that used it before are not \
-         affected, and Undo brings it back.",
-        count(configuration.overrides().len(), "instance"),
-        count(configuration.cell_bindings().len(), "cell"),
+        "{leaves} the project. Runs that used it before are not affected, and Undo brings it back."
     );
     // Undo brings it back, so the primary keeps the accent: red is for a
     // delete nothing takes back.

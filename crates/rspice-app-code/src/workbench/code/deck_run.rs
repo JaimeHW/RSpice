@@ -58,6 +58,7 @@ use crate::workbench::MessageId;
 use crate::workbench::code::SourceFeature;
 use crate::workbench::documents::deck_files;
 use crate::workbench::documents::netlist_document::MemoryRefusal;
+use crate::workbench::documents::netlist_document::diagnostics::finding_in_words;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::framework::run_view::{RunCodeFacts, RunView};
 use crate::workbench::slots::{manual_deck_in, veriloga_compilation_in};
@@ -848,9 +849,23 @@ fn refuse(
     let refusal = error
         .catalogued_limit()
         .map(|refusal| messages.resource_refusal(refusal));
-    let finding = refusal.as_deref().unwrap_or(error.finding());
     let reason = refusal.as_deref().unwrap_or(error.message());
     let place = failure_place(&cx.state.netlist, error, text);
+    // On a line, what the parser wanted is said as the editor says it there.
+    let in_words = place.as_ref().and_then(|FailurePlace { include, line }| {
+        let written = match include {
+            None => text.as_str(),
+            Some(path) => {
+                let read = &cx.state.netlist.run_deck()?.read_includes;
+                read.iter().find(|read| read.path == *path)?.text.as_str()
+            }
+        };
+        finding_in_words(error.finding(), written, *line, messages)
+    });
+    let finding = refusal
+        .as_deref()
+        .or(in_words.as_deref())
+        .unwrap_or(error.finding());
     // The notice's title says the deck did not run, so its words do not.
     let notice = match show_failure(cx, place.as_ref()) {
         Some((Some(file), line)) => messages.format(

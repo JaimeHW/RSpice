@@ -278,14 +278,14 @@ fn the_checks_segment_marks_only_a_problem_and_is_absent_until_checks_run() {
 /// Findings whose inputs cannot be read are said to be that: nothing is
 /// known to have moved under them.
 #[test]
-fn findings_that_cannot_be_evaluated_are_said_to_be_unavailable() {
+fn findings_that_cannot_be_evaluated_are_said_to_be_unchecked() {
     let counts = DiagnosticCounts {
         unavailable: 2,
         ..DiagnosticCounts::default()
     };
     assert_eq!(
         check_summary(counts).as_deref(),
-        Some("Problems · 0 errors · 0 warnings · 2 unavailable")
+        Some("Problems · 0 errors · 0 warnings · 2 unchecked")
     );
     assert_eq!(check_problem(counts), Some(Problem::Warning));
 }

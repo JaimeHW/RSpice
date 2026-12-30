@@ -12,6 +12,7 @@ use super::{Model, OnDisk, ReferenceLoad, folders};
 use crate::state::CellViewRef;
 use crate::time_compat::Instant;
 use crate::workbench::app::schematic::edit_authority::ReadOnlyCause;
+use rspice_project::library_folder::WriteRefusal;
 
 /// How long a lock found on the cellview in front, or a file found there that
 /// may not be written, stands before it is read again, so the view becomes
@@ -83,9 +84,10 @@ impl Model {
         if state.loaded.is_some() && read && state.other_version().is_some() {
             Some(ReadOnlyCause::ChangedOnDisk)
         } else {
-            state
-                .refuses_writing
-                .then_some(ReadOnlyCause::FileNotWritable)
+            state.write_refusal.map(|refusal| match refusal {
+                WriteRefusal::MarkedReadOnly => ReadOnlyCause::FileMarkedReadOnly,
+                WriteRefusal::NoRight => ReadOnlyCause::FileNotWritable,
+            })
         }
     }
 
@@ -180,8 +182,13 @@ impl Model {
                 seen != front
                     || (read.elapsed() >= READ_LOCK_AGAIN
                         && (self.active_view_locked_elsewhere().is_some()
-                            || self.view_refused_by_its_file(front)
-                                == Some(ReadOnlyCause::FileNotWritable)))
+                            || matches!(
+                                self.view_refused_by_its_file(front),
+                                Some(
+                                    ReadOnlyCause::FileMarkedReadOnly
+                                        | ReadOnlyCause::FileNotWritable
+                                )
+                            )))
             });
         if !due {
             return;
@@ -207,21 +214,21 @@ impl Model {
             .and_then(|session| session.files.get(&file))
             .and_then(|state| state.lock.clone());
         let found = folders::lock_elsewhere(&folder, &file, own.as_ref());
-        let refuses_writing =
-            rspice_project::library_folder::library_file_refuses_writing(&folder, &file);
+        let write_refusal =
+            rspice_project::library_folder::library_file_write_refusal(&folder, &file);
         let known = self
             .library_files
             .library(&library)
             .and_then(|session| session.files.get(&file))
-            .map_or((None, false), |state| {
-                (state.locked_by.as_ref(), state.refuses_writing)
+            .map_or((None, None), |state| {
+                (state.locked_by.as_ref(), state.write_refusal)
             });
-        if known != (found.as_ref(), refuses_writing)
+        if known != (found.as_ref(), write_refusal)
             && let Some(session) = self.library_files.library_mut(&library)
         {
             let state = session.files.entry(file).or_default();
             state.locked_by = found;
-            state.refuses_writing = refuses_writing;
+            state.write_refusal = write_refusal;
         }
     }
 }

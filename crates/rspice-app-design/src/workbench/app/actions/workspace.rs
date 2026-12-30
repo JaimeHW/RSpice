@@ -391,7 +391,13 @@ pub(crate) fn read_only_master_message(model: &Model) -> String {
              over the canvas, to change it",
             view.cell
         ),
-        Some(_) => format!("Read-only - the file of {} cannot be written", view.cell),
+        Some(ReadOnlyCause::FileMarkedReadOnly) => {
+            format!("Read-only - the file of {} is marked read-only", view.cell)
+        }
+        Some(_) => format!(
+            "Read-only - you have no right to write the file of {}",
+            view.cell
+        ),
         None => format!("Read-only - '{}' masters cannot be edited", view.library),
     }
 }

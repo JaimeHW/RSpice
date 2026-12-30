@@ -683,7 +683,12 @@ impl Model {
                 ReadOnlyCause::ChangedOnDisk => {
                     "the cell changed on disk since it was opened here".to_owned()
                 }
-                ReadOnlyCause::FileNotWritable => "the cell's file cannot be written".to_owned(),
+                ReadOnlyCause::FileMarkedReadOnly => {
+                    "the cell's file is marked read-only".to_owned()
+                }
+                ReadOnlyCause::FileNotWritable => {
+                    "you have no right to write the cell's file".to_owned()
+                }
                 // Nothing was written then, and the answer says why.
                 ReadOnlyCause::ReadOnlyLibrary => return outcome,
             });

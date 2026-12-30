@@ -207,7 +207,8 @@ fn choice_row<T: Copy + PartialEq>(
 }
 
 /// [`choice_row`] whose field states `shown`, the current choice's short
-/// name, where one is given. The menu still names every choice in full.
+/// name, where one is given. The menu still names every choice in full, and
+/// where the sheet cannot be edited the row does on hover.
 fn choice_row_showing<T: Copy + PartialEq>(
     ui: &mut Ui,
     editable: bool,
@@ -220,7 +221,10 @@ fn choice_row_showing<T: Copy + PartialEq>(
     let position = choices.iter().position(|(choice, _)| *choice == current);
     if !editable {
         let full = position.map_or("\u{2014}", |index| choices[index].1.as_str());
-        property_row(ui, label, shown.unwrap_or(full));
+        let row = property_row(ui, label, shown.unwrap_or(full));
+        if shown.is_some() {
+            row.on_hover_text(full);
+        }
         return None;
     }
     let mut selected = position.map_or_else(String::new, |index| index.to_string());
@@ -276,7 +280,7 @@ fn schematic_section(ui: &mut Ui, model: &Model, editable: bool, edit: &mut Opti
     // The field names the rule; the characters each allows are in the menu
     // and on hover. Set at the field size, the strict set outran the field at
     // the inspector's default width.
-    let shown = editable.then_some(match policy.net_naming {
+    let shown = Some(match policy.net_naming {
         NetNamingPolicy::StrictCaseSensitive => "Strict",
         NetNamingPolicy::SpiceCompatibleRelaxed => "Relaxed",
     });

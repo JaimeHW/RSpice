@@ -5,6 +5,7 @@
 //! not: they change what this session read, not the design. Nothing here
 //! writes the project file; Save does, after the library files.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use rspice_design::library::folder::{LibraryFile, LibraryMode, LibraryPath, Missing};
@@ -660,10 +661,12 @@ impl Model {
         })
     }
 
-    /// Reload the picked files from disk. A file with edits here is never
+    /// Reload the picked files from disk, and with a cell's views the file
+    /// the cell keeps beside them. A file with edits here is never
     /// overwritten: the whole refresh is refused, naming it, before any
-    /// file is read. Returns how many were reloaded, and the work that
-    /// brings the editor to the drawing in front when it was one of them.
+    /// file is read. Returns how many of those picked were reloaded, and the
+    /// work that brings the editor to the drawing in front when it was one
+    /// of them.
     pub fn refresh_library_files(
         &mut self,
         picked: &[(String, LibraryFile)],
@@ -688,8 +691,26 @@ impl Model {
         if !refused.is_empty() {
             return Err(format!("Nothing was refreshed. {}.", refused.join("; ")));
         }
+        let cells = picked
+            .iter()
+            .filter(|(_, file)| file.view_name().is_some())
+            .filter_map(|(library, file)| {
+                let cell = file.cell_name()?.to_owned();
+                Some((library.clone(), LibraryFile::Cell { cell }))
+            })
+            .filter(|(library, file)| {
+                self.library_files
+                    .library(library)
+                    .and_then(|session| session.files.get(file))
+                    .is_some_and(|state| {
+                        !state.edited
+                            && matches!(state.on_disk, OnDisk::Changed(_) | OnDisk::New(_))
+                    })
+            })
+            .filter(|cell| !picked.contains(cell))
+            .collect::<BTreeSet<_>>();
         let mut restore = false;
-        for (library, file) in picked {
+        for (library, file) in cells.iter().chain(picked) {
             restore |= self.reload_library_file(library, file)?;
         }
         Ok((

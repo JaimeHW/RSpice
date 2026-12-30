@@ -46,6 +46,19 @@ pub(super) fn as_the_reader_sees_them(
     }
 }
 
+/// `finding` about `line` of `text`, counted from 1, as the editor's own
+/// finding there reads: see [`as_the_reader_sees_them`]. `None` when it says
+/// what is wrong in words already.
+pub(crate) fn finding_in_words(
+    finding: &str,
+    text: &str,
+    line: usize,
+    messages: MessageCatalog,
+) -> Option<String> {
+    let lines = text.lines().collect::<Vec<_>>();
+    expected_found_in_words(finding, &lines, line.checked_sub(1)?, messages)
+}
+
 /// One finding as the editor marks it: the stretch of its line it is about,
 /// the same stretch as bytes of the text, and what it says.
 #[derive(Debug, Clone, PartialEq, Eq)]

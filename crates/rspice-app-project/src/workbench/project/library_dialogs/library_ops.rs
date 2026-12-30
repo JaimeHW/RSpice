@@ -236,7 +236,7 @@ impl ProjectFeature {
             )
             .size(DialogSize::Transaction)
             .ghost("Cancel")
-            .hint("Creates an empty writable library")
+            .hint("Creates an empty writable library.")
             .primary_enabled(catalog_current && !dialogs.new_library_name.trim().is_empty())
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
