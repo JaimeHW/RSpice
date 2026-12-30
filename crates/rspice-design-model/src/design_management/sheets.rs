@@ -1158,6 +1158,39 @@ impl SheetCatalog {
         ))
     }
 
+    /// Make `pages` say of every object which sheet it is on: one that it
+    /// does not name is gone. An object on a sheet that this catalog does not
+    /// have goes to the active one. Returns whether that changed anything.
+    pub fn put_objects(
+        &mut self,
+        pages: &BTreeMap<u64, SheetId>,
+    ) -> Result<bool, DesignManagementError> {
+        if *pages == self.object_assignments {
+            return Ok(false);
+        }
+        let default = self
+            .active_sheet_id
+            .or_else(|| self.sheets.first().map(|sheet| sheet.id))
+            .ok_or(DesignManagementError::ActiveSelectionRequired("sheet"))?;
+        let assignments: BTreeMap<u64, SheetId> = pages
+            .iter()
+            .map(|(id, sheet)| (*id, self.find(*sheet).map_or(default, |_| *sheet)))
+            .collect();
+        if assignments == self.object_assignments {
+            return Ok(false);
+        }
+        let mut candidate = self.clone();
+        candidate.cross_sheet_ports.retain(|port| {
+            assignments.contains_key(&port.definition.first.object_id())
+                && assignments.contains_key(&port.definition.second.object_id())
+        });
+        candidate.object_assignments = assignments;
+        candidate.bump_revision("sheet catalog")?;
+        candidate.validate()?;
+        *self = candidate;
+        Ok(true)
+    }
+
     /// Every check reconciliation makes, and what it would change: each
     /// count is found by walking the sorted live identities beside the
     /// assignments, which are sorted too.

@@ -586,6 +586,34 @@ impl ProjectWorkspace {
         }))
     }
 
+    /// Make `pages` say of every object on the drawing under `key` which sheet
+    /// it is on. A drawing whose sheets the project does not count is left as
+    /// it is. Returns how far that moved the revision of its sheets.
+    pub fn put_objects_on_sheets(
+        &mut self,
+        key: &str,
+        pages: &BTreeMap<u64, rspice_design_model::design_management::SheetId>,
+    ) -> Result<u64, ProjectConfigurationMutationError> {
+        let Some(before) = self.design_management.sheet_catalog(key) else {
+            return Ok(0);
+        };
+        let mut catalog = before.clone();
+        let revision = before.revision();
+        if !catalog
+            .put_objects(pages)
+            .map_err(invalid_design_management)?
+        {
+            return Ok(0);
+        }
+        let moved = catalog.revision() - revision;
+        let mut candidate = (*self.design_management).clone();
+        *candidate
+            .sheet_catalog_mut(key)
+            .expect("the cloned catalog retains the validated cell/view key") = catalog;
+        self.replace_design_management(candidate)?;
+        Ok(moved)
+    }
+
     /// Publish the sheet membership `staged` worked out, returning what it
     /// changed.
     pub fn publish_sheet_membership(

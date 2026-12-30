@@ -173,7 +173,7 @@ pub fn open_selected_object_rename(
         target,
         model.design_execution_epoch,
         model.active_schematic_epoch,
-        model.schematic.topology_version(),
+        model.schematic.own_topology_version(),
         model.workspace.content.active_view.display_path(),
     );
     true
@@ -389,7 +389,7 @@ fn rename_session_error(dialog: &RenameSelectionDialogState, model: &Model) -> O
                 .to_owned(),
         );
     }
-    if dialog.topology_version != model.schematic.topology_version() {
+    if dialog.topology_version != model.schematic.own_topology_version() {
         return Some(
             "Schematic connectivity changed while Rename was open. Cancel and reopen the current object."
                 .to_owned(),

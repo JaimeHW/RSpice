@@ -5,6 +5,7 @@
 //! reload; neither is reused after a delete.
 
 use super::*;
+use rspice_design::schematic::owned::ByOthers;
 use std::collections::HashSet;
 
 impl SchematicState {
@@ -30,6 +31,18 @@ impl SchematicState {
     /// to detect when they need to be rebuilt.
     pub fn topology_version(&self) -> u64 {
         self.design.topology_version()
+    }
+
+    /// [`Self::topology_version`] for something begun on the drawing here,
+    /// which goes on when others only drew elsewhere on it.
+    pub fn own_topology_version(&self) -> u64 {
+        self.design.own_topology_version()
+    }
+
+    /// How far others moved the counters of the drawing, away from what was
+    /// begun on it here.
+    pub fn by_others(&self) -> ByOthers {
+        self.design.by_others()
     }
 
     /// The stamp of the document as it stands: equal stamps, equal

@@ -4,6 +4,7 @@
 //! phases validate this complete snapshot so a command can never commit into
 //! a different document, view, grid policy, selection, or geometry revision.
 
+use rspice_design::schematic::owned::ByOthers;
 use rspice_schematic_editor::requests::EditorRequestSource;
 
 use crate::state::write_policy::{LiveEditing, OpenedReadOnly};
@@ -178,6 +179,7 @@ pub struct SchematicEditAuthority {
     pub grid_size: i32,
     pub document_policy: SchematicDocumentPolicy,
     pub snapshot: SchematicSnapshot,
+    by_others: ByOthers,
     pub selection: Selection,
 }
 
@@ -190,6 +192,7 @@ impl SchematicEditAuthority {
             grid_size: model.schematic.document().grid_size,
             document_policy: model.schematic.document().document_policy,
             snapshot: SchematicSnapshot::capture(model.schematic.document()),
+            by_others: model.schematic.by_others(),
             selection: model.schematic.session.editor.selection.clone(),
         }
     }
@@ -204,6 +207,14 @@ impl SchematicEditAuthority {
             && self.source.content_version == current.content_version
             && self.source.topology_version == current.topology_version
             && self.source.sheet == current.sheet
+    }
+
+    /// Whether nothing was drawn since but what others drew, away from what
+    /// is selected: their edits of that move the counters of
+    /// [`Self::source`].
+    pub fn drawing_stands(&self, model: &Model) -> bool {
+        self.by_others != model.schematic.by_others()
+            || self.snapshot.is_equal_document(model.schematic.document())
     }
 
     pub fn validate(&self, state: &impl AsRef<Model>, command: &str) -> Result<(), String> {
@@ -250,14 +261,15 @@ impl SchematicEditAuthority {
         if self.selection != model.schematic.session.editor.selection {
             return Err(reopen("The selected-object set changed"));
         }
-        if !self.snapshot.is_equal_document(model.schematic.document()) {
+        if !self.drawing_stands(model) {
             return Err(reopen("The schematic geometry changed"));
         }
         Ok(())
     }
 }
 
-/// Source identity shared by editor requests and retained edit workflows.
+/// Source identity shared by editor requests and retained edit workflows. It
+/// stays the same while others only draw elsewhere on the drawing.
 pub fn schematic_editor_request_source(state: &impl AsRef<Model>) -> EditorRequestSource {
     let model = state.as_ref();
     let document = model.workspace.content.active_schematic_reference();
@@ -267,16 +279,20 @@ pub fn schematic_editor_request_source(state: &impl AsRef<Model>) -> EditorReque
         .content
         .design_management
         .sheet_catalog(&document_key)
-        .map(|catalog| (catalog.active_sheet_id(), catalog.revision()));
+        .map(|catalog| {
+            let by_others = model.schematic.by_others().pages;
+            let own = catalog.revision().wrapping_sub(by_others);
+            (catalog.active_sheet_id(), own)
+        });
     EditorRequestSource {
         project: model.workspace.content.project.id(),
         document,
         occurrence: model.workspace.content.active_occurrence().cloned(),
         design_epoch: model.design_execution_epoch,
         document_epoch: model.active_schematic_epoch,
-        content_version: model.schematic.content_version(),
-        topology_version: model.schematic.topology_version(),
-        symbol_revision: symbol_context_revision(state),
+        content_version: model.schematic.own_content_version(),
+        topology_version: model.schematic.own_topology_version(),
+        symbol_revision: model.own_symbol_revision(),
         sheet,
     }
 }

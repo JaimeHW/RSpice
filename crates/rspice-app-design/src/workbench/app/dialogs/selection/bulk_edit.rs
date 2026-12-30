@@ -13,6 +13,7 @@ use std::sync::Arc;
 use egui::{Align, Context, Layout, Margin, Rect, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
 use rspice_design::properties::component::parameter_field;
 use rspice_design::properties::field_edit::field_text;
+use rspice_design::schematic::owned::ByOthers;
 use rspice_design::schematic::tolerance::{DISTRIBUTION_KEY, TOLERANCE_KEY};
 use rspice_design::schematic::tolerance::{ToleranceDistribution, supports_tolerance};
 use rspice_ui_kit::icons::Icon;
@@ -99,7 +100,20 @@ pub(crate) struct SelectionBulkEditAuthority {
     active: SchematicEditAuthority,
     active_key: String,
     design_management_revision: u64,
-    project_buffers: Vec<(String, SchematicSnapshot)>,
+    project_buffers: Vec<(String, SchematicSnapshot, ByOthers)>,
+}
+
+/// The revision of what the project says of its drawings, without the steps
+/// that others took by drawing on them.
+fn own_design_management_revision(model: &Model) -> u64 {
+    let content = &model.workspace.content;
+    let in_front = content.active_schematic_reference().key();
+    let elsewhere: u64 = (content.schematic_buffers.iter())
+        .filter(|(key, _)| !key.eq_ignore_ascii_case(&in_front))
+        .map(|(_, drawing)| drawing.by_others().pages)
+        .sum();
+    let by_others = elsewhere + model.schematic.by_others().pages;
+    content.design_management.revision().wrapping_sub(by_others)
 }
 
 impl SelectionBulkEditAuthority {
@@ -115,14 +129,15 @@ impl SelectionBulkEditAuthority {
                 (
                     key.clone(),
                     SchematicSnapshot::capture(schematic.document()),
+                    schematic.by_others(),
                 )
             })
             .collect::<Vec<_>>();
-        project_buffers.sort_by(|(left, _), (right, _)| left.cmp(right));
+        project_buffers.sort_by(|(left, ..), (right, ..)| left.cmp(right));
         Self {
             active: SchematicEditAuthority::capture(model),
             active_key,
-            design_management_revision: model.workspace.content.design_management.revision(),
+            design_management_revision: own_design_management_revision(model),
             project_buffers,
         }
     }
@@ -137,10 +152,7 @@ impl SelectionBulkEditAuthority {
             return Some(reopen("The active schematic buffer changed"));
         }
         if self.active.source.topology_version != current.topology_version
-            || !self
-                .active
-                .snapshot
-                .is_equal_document(model.schematic.document())
+            || !self.active.drawing_stands(model)
         {
             return Some(reopen("The active schematic changed"));
         }
@@ -160,7 +172,7 @@ impl SelectionBulkEditAuthority {
         if self.active.selection != model.schematic.session.editor.selection {
             return Some(reopen("The selected-object set changed"));
         }
-        if self.design_management_revision != model.workspace.content.design_management.revision() {
+        if self.design_management_revision != own_design_management_revision(model) {
             return Some(reopen("The sheet ownership catalog changed"));
         }
         let live_external = model
@@ -173,11 +185,11 @@ impl SelectionBulkEditAuthority {
         if live_external.len() != self.project_buffers.len() {
             return Some(reopen("The project schematic set changed"));
         }
-        for (key, expected) in &self.project_buffers {
+        for (key, expected, by_others) in &self.project_buffers {
             let Some(live) = model.workspace.content.schematic_buffers.get(key) else {
                 return Some(reopen("A project schematic was closed"));
             };
-            if !expected.is_equal_document(live.document()) {
+            if *by_others == live.by_others() && !expected.is_equal_document(live.document()) {
                 return Some(reopen("A project schematic changed"));
             }
         }

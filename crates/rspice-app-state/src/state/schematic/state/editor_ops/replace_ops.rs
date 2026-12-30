@@ -62,7 +62,7 @@ impl SchematicState {
             sheets.with_part(component_id),
             ReplacementContext {
                 selected_component: Some(component_id),
-                topology_version: self.topology_version(),
+                topology_version: self.own_topology_version(),
                 names_elsewhere: sheets.names_elsewhere(component_id),
             },
             source_spec,
@@ -108,7 +108,7 @@ impl SchematicState {
         }
         replacement_edit::review_replacement(
             |part| sheets.with_part(part),
-            self.topology_version(),
+            self.own_topology_version(),
             authorities,
             target,
         )
@@ -137,7 +137,7 @@ impl SchematicState {
         let part = authority.component_id();
         let context = ReplacementContext {
             selected_component: self.session.editor.selection.single_component(),
-            topology_version: self.topology_version(),
+            topology_version: self.own_topology_version(),
             names_elsewhere: sheets.names_elsewhere(part),
         };
         ReplacementTrials::new(sheets.with_part(part), context, authority)

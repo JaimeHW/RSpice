@@ -2,9 +2,11 @@
 //! person at it have, and without the models and results left out of it.
 
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use rspice_design::schematic::change::{Change, DrawnObject, Settings};
+use rspice_design::schematic::document::SchematicDocument;
 use rspice_design::schematic::owned::Schematic;
 use rspice_formats::project_results::{
     PersistedField, ProjectAnalysisResult, ProjectSimulationRun,
@@ -14,6 +16,7 @@ use rspice_results::visualization_document::KeptRun;
 use rspice_vocabulary::product::{ContentDigest, DatasetId};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
 use crate::file_names::{name_files_only, without_folders};
@@ -120,6 +123,108 @@ pub fn drawing_for_another_person(drawing: &Schematic) -> Result<Schematic, Proj
     shared.strip_runtime_connections_for_save();
     shared.forget_waiver_authors();
     files_by_name(&shared)
+}
+
+/// What somebody did to a drawing of a project, as it goes into the drawing
+/// that another person holds.
+pub fn change_for_another_person(change: &Change) -> Result<Change, ProjectIoError> {
+    let mut shared = change.clone();
+    for one in shared.objects_mut() {
+        for placed in one.before.iter_mut().chain(&mut one.after) {
+            placed.object = files_by_name(&placed.object)?;
+        }
+    }
+    if let Some((before, after)) = shared.settings_mut() {
+        for settings in [before, after] {
+            settings.waivers.forget_authors();
+        }
+    }
+    shared.drop_unchanged();
+    Ok(shared)
+}
+
+/// What another person did to what was shared of the drawing `mine`, as it
+/// goes into `mine`. What they left alone stays as `mine` has it, with what
+/// they do not see: the folder of a file, or who accepted a finding.
+pub fn change_by_another_person(
+    mut change: Change,
+    mine: &SchematicDocument,
+) -> Result<Change, ProjectIoError> {
+    let here = change.found_in(mine);
+    for one in change.objects_mut() {
+        let Some(here) = here.get(&one.id) else {
+            continue;
+        };
+        let shared: DrawnObject = files_by_name(here)?;
+        for placed in one.before.iter_mut().chain(&mut one.after) {
+            placed.object = with_mine(&placed.object, &shared, here)?;
+        }
+    }
+    if let Some((before, after)) = change.settings_mut() {
+        let here = Settings::of(mine);
+        let mut shared = here.clone();
+        shared.waivers.forget_authors();
+        for settings in [before, after] {
+            *settings = with_mine(settings, &shared, &here)?;
+        }
+    }
+    Ok(change)
+}
+
+/// `theirs`, with `mine` wherever it still is what was `shared` of that.
+fn with_mine<T: Clone + PartialEq + Serialize + DeserializeOwned>(
+    theirs: &T,
+    shared: &T,
+    mine: &T,
+) -> Result<T, ProjectIoError> {
+    if theirs == shared {
+        return Ok(mine.clone());
+    }
+    if shared == mine {
+        return Ok(theirs.clone());
+    }
+    let value = |held: &T| {
+        serde_json::to_value(held)
+            .map_err(|error| ProjectIoError::SerializeError(error.to_string()))
+    };
+    let mut merged = value(theirs)?;
+    keep(&mut merged, &value(shared)?, &value(mine)?);
+    serde_json::from_value(merged).map_err(|error| ProjectIoError::InvalidData(error.to_string()))
+}
+
+/// Put `mine` back wherever `drawn` still is what was `shared` of it.
+fn keep(drawn: &mut Value, shared: &Value, mine: &Value) {
+    if drawn == shared {
+        *drawn = mine.clone();
+        return;
+    }
+    match (drawn, shared, mine) {
+        (Value::Object(drawn), Value::Object(shared), Value::Object(mine)) => {
+            for (field, value) in drawn {
+                if let (Some(shared), Some(mine)) = (shared.get(field), mine.get(field)) {
+                    keep(value, shared, mine);
+                }
+            }
+        }
+        (Value::Array(drawn), Value::Array(shared), Value::Array(mine))
+            if shared.len() == mine.len() =>
+        {
+            let id = |value: &Value| value.get("id").map(Value::to_string);
+            let by_id: BTreeMap<String, usize> = (shared.iter().enumerate())
+                .filter_map(|(at, value)| Some((id(value)?, at)))
+                .collect();
+            for value in drawn {
+                let at = match id(value) {
+                    Some(id) => by_id.get(&id).copied(),
+                    None => shared.iter().position(|shared| shared == value),
+                };
+                if let Some(at) = at {
+                    keep(value, &shared[at], &mine[at]);
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Makes one run of a project what the project for another person holds.

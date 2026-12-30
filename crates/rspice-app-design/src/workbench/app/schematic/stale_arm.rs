@@ -209,7 +209,7 @@ fn authority_change(authority: &SchematicEditAuthority, model: &Model) -> Option
         "The drawing's grid or settings were changed"
     } else if armed.content_version != current.content_version
         || armed.topology_version != current.topology_version
-        || !authority.snapshot.is_equal_document(document)
+        || !authority.drawing_stands(model)
     {
         "The drawing was edited"
     } else if authority.selection != model.schematic.session.editor.selection {
