@@ -40,6 +40,7 @@ use crate::state::SourceContractFinding;
 use crate::state::stimulus_library::definition::{StimulusDefinition, StimulusId};
 use crate::workbench::localization::MessageCatalog;
 use rspice_core::netlist::SourceRules;
+use rspice_design::stimulus_library::defaults::played_value;
 
 /// Which window the proof surface looks through.
 ///
@@ -1055,7 +1056,8 @@ pub fn read_field_from(
 }
 
 /// The fields a record holds outside its parameter text: its name, its
-/// purpose and its primary value.
+/// purpose and its primary value. A point list with no points of its own
+/// reads as the points its line plays, which the table shows and edits.
 fn own_field(record: &StimulusDefinition, field: &str) -> Option<String> {
     if field == NAME_FIELD {
         return Some(record.name().to_owned());
@@ -1076,7 +1078,13 @@ fn own_field(record: &StimulusDefinition, field: &str) -> Option<String> {
     }
     let primary =
         crate::properties::property_bridge::get_primary_property_name(record.component_type());
-    (field == primary).then(|| record.value.clone())
+    (field == primary).then(|| {
+        if field == POINTS_FIELD {
+            played_value(record.component_type(), field, &record.value).to_owned()
+        } else {
+            record.value.clone()
+        }
+    })
 }
 
 /// Which span the realization is asked for.
@@ -1138,6 +1146,30 @@ mod tests {
         write_field(&mut ramp, "pwl_data.4", "");
         assert_eq!(read_field(&ramp, POINTS_FIELD), "0 0 1u 3.3 2u 0");
         assert!(!ramp.params.contains("pwl_data."));
+    }
+
+    /// A new point list shows the points it plays, and a change to one of
+    /// them keeps the others.
+    #[test]
+    fn a_new_point_list_shows_the_points_it_plays() {
+        for (kind, points, changed) in [
+            (
+                ComponentType::VoltageSourcePwl,
+                "0 0 1u 1 2u 0",
+                "0 0 1u 5 2u 0",
+            ),
+            (
+                ComponentType::CurrentSourcePwl,
+                "0 0 1u 1m 2u 0",
+                "0 0 1u 5 2u 0",
+            ),
+        ] {
+            let mut list = StimulusDefinition::new("list", kind).expect("a PWL source");
+            assert_eq!(read_field(&list, POINTS_FIELD), points);
+            write_field(&mut list, "pwl_data.3", "5");
+            assert_eq!(list.value, changed);
+            assert_eq!(read_field(&list, POINTS_FIELD), changed);
+        }
     }
 
     /// A window chosen on one stimulus goes back to Fit when another is drawn,

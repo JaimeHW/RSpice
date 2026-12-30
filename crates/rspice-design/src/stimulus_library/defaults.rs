@@ -250,6 +250,16 @@ pub fn field_default_or_empty(kind: ComponentType, field: &str) -> &'static str 
     field_default(kind, field).unwrap_or("")
 }
 
+/// `value`, or what the line plays where the field is left empty.
+#[must_use]
+pub fn played_value<'a>(kind: ComponentType, field: &str, value: &'a str) -> &'a str {
+    if value.trim().is_empty() {
+        field_default_or_empty(kind, field)
+    } else {
+        value
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

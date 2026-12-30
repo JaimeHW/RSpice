@@ -33,6 +33,7 @@ use super::{
     evaluate_at, preview_defect, sample_trace, transient_part,
 };
 use crate::state::stimulus_library::definition::{StimulusDefinition, StimulusKind};
+use rspice_design::stimulus_library::defaults::played_value;
 use rspice_results::number_format::fmt_reading;
 
 /// How many columns the instrument asks the engine for.
@@ -259,7 +260,8 @@ impl StimulusRealization {
             guide.time > window.start && guide.time <= window.stop && guide.time.is_finite()
         });
         collapse(&mut guides, resolution, |guide| guide.time);
-        let mut markers = markers(transient, &record.value);
+        let written = played_value(record.component_type(), "pwl_data", &record.value);
+        let mut markers = markers(transient, written);
         markers.retain(|marker| marker.time >= window.start && marker.time <= window.stop);
         collapse(&mut markers, resolution, |marker| marker.time);
         Self {
@@ -2168,6 +2170,26 @@ mod tests {
         assert_eq!(readout(&realization, "repeats"), "never");
         assert_eq!(realization.markers.len(), 3);
         assert_eq!(realization.markers[1].index, 1);
+    }
+
+    /// The points a new list plays are its own to drag, though none is
+    /// written yet.
+    #[test]
+    fn a_new_point_list_marks_the_points_it_plays() {
+        for kind in [
+            ComponentType::VoltageSourcePwl,
+            ComponentType::CurrentSourcePwl,
+        ] {
+            let realization = StimulusRealization::of(
+                &definition(kind, "", ""),
+                SpanChoice::Fit,
+                timing(1e-2),
+                &PreviewVariables::none(),
+                None,
+            );
+            let times = realization.markers.iter().map(|marker| marker.time);
+            assert_eq!(times.collect::<Vec<_>>(), [0.0, 1e-6, 2e-6], "{kind:?}");
+        }
     }
 
     #[test]
