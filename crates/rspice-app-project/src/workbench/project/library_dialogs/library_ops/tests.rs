@@ -165,7 +165,7 @@ fn the_deletion_review_counts_what_the_library_owns() {
     assert_eq!(impact.open_views, 1);
     assert_eq!(impact.dirty_open_views, 1);
     assert_eq!(impact.instance_references, 1);
-    assert_eq!(impact.source_views, "none");
+    assert_eq!(impact.source_views, None);
     assert_eq!(impact.configuration_roots, 0);
 }
 
@@ -189,5 +189,8 @@ fn the_deletion_review_names_each_source_language_it_takes() {
 
     let impact = library_deletion_impact(&harness.model, "models");
 
-    assert_eq!(impact.source_views, "1 Verilog, 2 Verilog-A, 1 Verilog-AMS");
+    assert_eq!(
+        impact.source_views.as_deref(),
+        Some("1 Verilog, 2 Verilog-A, 1 Verilog-AMS")
+    );
 }

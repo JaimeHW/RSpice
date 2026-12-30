@@ -21,18 +21,28 @@ const UNDOABLE: &str = "This can be undone with Undo.";
 /// name what it deletes.
 const CONFIGURATIONS_BINDING: &str = "Configurations binding to it";
 
-/// Those configurations as the row says them: how many, and which.
-fn configurations_shown(names: &[String]) -> String {
-    if names.is_empty() {
-        "0".to_owned()
-    } else {
-        format!("{} ({})", names.len(), names.join(", "))
-    }
+/// A row of a delete review that counts what the deletion touches: none where
+/// it touches nothing.
+fn touched(label: &'static str, count: usize) -> Option<(&'static str, String)> {
+    (count > 0).then(|| (label, count.to_string()))
 }
 
-/// How many open views a deletion closes, and how many hold unsaved work.
-fn open_views_shown(open: usize, unsaved: usize) -> String {
-    format!("{open} ({unsaved} with unsaved changes)")
+/// The row of those configurations: how many, and which.
+fn configurations_row(names: &[String]) -> Option<(&'static str, String)> {
+    let (label, count) = touched(CONFIGURATIONS_BINDING, names.len())?;
+    Some((label, format!("{count} ({})", names.join(", "))))
+}
+
+/// The row of the open views a deletion closes: how many, and how many of
+/// them hold unsaved work.
+fn open_views_row(open: usize, unsaved: usize) -> Option<(&'static str, String)> {
+    let (label, count) = touched("Open views", open)?;
+    let shown = if unsaved > 0 {
+        format!("{count} ({unsaved} with unsaved changes)")
+    } else {
+        count
+    };
+    Some((label, shown))
 }
 
 /// What a refused delete review says beside its buttons, in words short

@@ -953,7 +953,8 @@ fn removing_placements_across_two_drawings_undoes_as_one_step() {
 
 /// The review asks what becomes of the placements in the form, and Delete
 /// carries out the answer: choosing to remove them takes them off both
-/// drawings, and the review's words count unsaved changes as unsaved.
+/// drawings. The review counts the one view and the two placements, and has
+/// no row for what the deletion leaves alone.
 #[test]
 fn the_reviews_placement_choice_is_what_delete_carries_out() {
     let mut replay = Replay::of(app_with_state(
@@ -965,18 +966,16 @@ fn the_reviews_placement_choice_is_what_delete_carries_out() {
         .open_library_cell_deletion_review(&state.model, "user", "amp")
         .expect("the review opens");
     let review = replay.frames(Vec::new());
-    assert!(
-        review
-            .iter()
-            .any(|control| control.value.contains("with unsaved changes")),
-        "the open views are counted with their unsaved changes: {:#?}",
-        review
-            .iter()
-            .map(|control| &control.value)
-            .collect::<Vec<_>>()
-    );
+    let counts = review
+        .iter()
+        .map(|control| control.value.as_str())
+        .skip_while(|value| *value != "user/amp")
+        .skip(1)
+        .take_while(|value| value.parse::<usize>().is_ok())
+        .collect::<Vec<_>>();
+    assert_eq!(counts, ["1", "2"]);
 
-    replay.click("Remove from sheets", Role::RadioButton);
+    replay.click("Remove them from their sheets", Role::RadioButton);
     replay.click("Delete", Role::Button);
     replay.frames(Vec::new());
 

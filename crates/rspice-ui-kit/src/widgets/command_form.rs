@@ -1221,6 +1221,56 @@ impl<'u> FormRows<'u> {
         self.choice_in(label, options, selected, Some(1))
     }
 
+    /// [`Self::stacked_choice`] with a sentence under each option that says
+    /// what choosing it does, so they are weighed before one is chosen. A
+    /// press on the sentence chooses its option too.
+    pub fn explained_choice(
+        &mut self,
+        label: &str,
+        options: &[(&str, &str)],
+        selected: &mut usize,
+    ) -> bool {
+        let line_h = mark_line_height(self.ui);
+        let trim = mark_block_trim(self.ui, line_h);
+        let id = self.ui.id().with(("command-form.explained", label));
+        self.block(label, line_h - 2.0 * trim, |ui, width| {
+            let t = Tokens::get(ui.ctx());
+            let words_left = MARK_SIDE + MARK_GAP;
+            let mut changed = false;
+            for (index, (words, meaning)) in options.iter().enumerate() {
+                if index > 0 {
+                    ui.add_space(ROW_GAP);
+                }
+                let line = allocate_mark_line(ui, width, line_h, trim, 0, 1);
+                let on = *selected == index;
+                let left = line.line.left();
+                let mark = mark_control(ui, id.with(index), left, line, words, on, MarkKind::Radio);
+                ui.ctx().accesskit_node_builder(mark.id, |node| {
+                    node.set_description((*meaning).to_owned());
+                });
+                ui.add_space(DERIVED_GAP);
+                let galley = ui.painter().layout(
+                    (*meaning).to_owned(),
+                    theme::sans(tokens::FS_0, FontWeight::Regular),
+                    t.color.text_faint,
+                    (width - words_left).max(1.0),
+                );
+                let (rect, sentence) =
+                    ui.allocate_exact_size(vec2(width, galley.size().y), egui::Sense::CLICK);
+                ui.painter().galley(
+                    pos2(rect.left() + words_left, rect.top()),
+                    galley,
+                    t.color.text_faint,
+                );
+                if !on && (mark.clicked() || sentence.clicked()) {
+                    *selected = index;
+                    changed = true;
+                }
+            }
+            changed
+        })
+    }
+
     fn choice_in(
         &mut self,
         label: &str,

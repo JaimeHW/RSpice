@@ -157,8 +157,8 @@ pub struct LibraryDeletionImpact {
     pub dirty_open_views: usize,
     pub instance_references: usize,
     /// The library's source views by language, as the review names them:
-    /// "12 Verilog-A, 1 Verilog-AMS", or "none".
-    source_views: String,
+    /// "12 Verilog-A, 1 Verilog-AMS", where it has any.
+    source_views: Option<String>,
     configuration_roots: usize,
 }
 
@@ -185,8 +185,8 @@ fn library_deletion_impact(model: &Model, library: &str) -> LibraryDeletionImpac
 }
 
 /// The source views of `library` by language, in the order the languages
-/// are listed: "12 Verilog-A, 1 Verilog-AMS", or "none".
-fn source_views(library: Option<&crate::state::Library>) -> String {
+/// are listed: "12 Verilog-A, 1 Verilog-AMS", where it has any.
+fn source_views(library: Option<&crate::state::Library>) -> Option<String> {
     let views = library
         .into_iter()
         .flat_map(|library| library.cells.values())
@@ -202,11 +202,7 @@ fn source_views(library: Option<&crate::state::Library>) -> String {
             (count > 0).then(|| format!("{count} {}", language.caption()))
         })
         .collect::<Vec<_>>();
-    if counted.is_empty() {
-        "none".to_owned()
-    } else {
-        counted.join(", ")
-    }
+    (!counted.is_empty()).then(|| counted.join(", "))
 }
 
 fn error_label(ui: &mut egui::Ui, error: &str) {
@@ -374,30 +370,34 @@ impl ProjectFeature {
                     .to_owned(),
             )
         };
-        let cells = impact.cells.to_string();
-        let views = impact.views.to_string();
-        let open_views = super::open_views_shown(impact.open_views, impact.dirty_open_views);
-        let bound = super::configurations_shown(&cx.state.delete_library_bound);
-        let references = impact.instance_references.to_string();
-        let roots = impact.configuration_roots.to_string();
-
-        let labels = [
-            "Library",
-            "Cells removed",
-            "Views removed",
-            "Open views",
-            "Placements outside this library",
-            "Source views",
-            "Configurations starting here",
-            super::CONFIGURATIONS_BINDING,
-        ];
+        // Only what the deletion touches has a row.
+        let facts = [
+            super::touched("Cells removed", impact.cells),
+            super::touched("Views removed", impact.views),
+            super::open_views_row(impact.open_views, impact.dirty_open_views),
+            super::touched(
+                "Placements outside this library",
+                impact.instance_references,
+            ),
+            impact.source_views.map(|views| ("Source views", views)),
+            super::touched("Configurations starting here", impact.configuration_roots),
+            super::configurations_row(&cx.state.delete_library_bound),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+        let labels = std::iter::once("Library")
+            .chain(facts.iter().map(|(label, _)| *label))
+            .collect::<Vec<_>>();
         let refusal = super::refused("library");
         let choice = CommandForm::new("Delete library", "Delete")
             .describe(
                 "Remove this library with every cell and view in it, the sources its views own, and close their tabs.",
             )
+            .reading_column()
             .fit_labels(ctx, &labels)
             .primary_enabled(catalog_current && blocker.is_none())
+            .destructive()
             .status(if displayed_error.is_some() {
                 Err(&refusal)
             } else {
@@ -405,13 +405,9 @@ impl ProjectFeature {
             })
             .show(ctx, |rows| {
                 rows.value("Library", &library);
-                rows.value("Cells removed", &cells);
-                rows.value("Views removed", &views);
-                rows.value("Open views", &open_views);
-                rows.value("Placements outside this library", &references);
-                rows.value("Source views", &impact.source_views);
-                rows.value("Configurations starting here", &roots);
-                rows.value(super::CONFIGURATIONS_BINDING, &bound);
+                for (label, value) in &facts {
+                    rows.value(label, value);
+                }
                 if let Some(error) = displayed_error.as_deref() {
                     rows.derived(error);
                 }

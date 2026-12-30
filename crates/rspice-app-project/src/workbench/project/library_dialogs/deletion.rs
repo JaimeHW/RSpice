@@ -241,13 +241,19 @@ impl ProjectFeature {
         } else {
             target.kind_label().to_ascii_lowercase()
         };
-        let view_count = impact.views.to_string();
-        let open_count = super::open_views_shown(impact.open_views, impact.dirty_open_views);
-        let bound_configurations =
-            super::configurations_shown(&cx.state.library_deletion_review.bound_configurations);
-        let reference_count = placements.to_string();
-        let source_count = impact.source_bundles.to_string();
-        let root_count = impact.configuration_roots.to_string();
+        let of_cell = matches!(target, LibraryDeletionTarget::Cell { .. });
+        // Only what the deletion touches has a row.
+        let facts = [
+            super::touched("Views removed", if of_cell { impact.views } else { 0 }),
+            super::open_views_row(impact.open_views, impact.dirty_open_views),
+            super::touched("Source views", impact.source_bundles),
+            super::touched("Configurations starting here", impact.configuration_roots),
+            super::configurations_row(&cx.state.library_deletion_review.bound_configurations),
+            super::touched("Placements in this project", placements),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
         let stale_error = (!revision_current).then(|| {
             "The library catalog changed after this review opened. Cancel and review the deletion again.".to_owned()
         });
@@ -284,15 +290,15 @@ impl ProjectFeature {
             DeletionInstanceResolution::KeepUnresolved => 0,
             DeletionInstanceResolution::RemoveInstances => 1,
         };
-        let labels = [
-            "Target",
-            "Views removed",
-            "Open views",
-            "Placements in this project",
-            "Source views",
-            "Configurations starting here",
-            super::CONFIGURATIONS_BINDING,
-        ];
+        let kind = if several {
+            format!("{}s", target.kind_label())
+        } else {
+            target.kind_label().to_owned()
+        };
+        let labels = std::iter::once(kind.as_str())
+            .chain(facts.iter().map(|(label, _)| *label))
+            .collect::<Vec<_>>();
+        let [keep, remove] = placement_answers(bound, &object);
         let refusal = super::refused(&object);
         let choice = CommandForm::new(&title, "Delete")
             .describe(description)
@@ -306,31 +312,21 @@ impl ProjectFeature {
                 Ok(Some(UNDOABLE))
             })
             .show(ctx, |rows| {
-                rows.value("Target", &target_path);
-                if matches!(target, LibraryDeletionTarget::Cell { .. }) {
-                    rows.value("Views removed", &view_count);
+                rows.value(&kind, &target_path);
+                for (label, value) in &facts {
+                    rows.value(label, value);
                 }
-                rows.value("Open views", &open_count);
-                rows.value("Source views", &source_count);
-                rows.value("Configurations starting here", &root_count);
-                rows.value(super::CONFIGURATIONS_BINDING, &bound_configurations);
-                rows.value("Placements in this project", &reference_count);
                 if placements > bound {
                     rows.derived(
                         "Placed parts that draw this symbol are drawn with a generated one instead. Their wires follow its pins.",
                     );
                 }
                 if bound > 0 {
-                    rows.choice(
-                        "Placements",
-                        &["Keep, unresolved", "Remove from sheets"],
+                    rows.explained_choice(
+                        "",
+                        &[(keep.0, &keep.1), (remove.0, &remove.1)],
                         &mut placement_choice,
                     );
-                    rows.derived(if placement_choice == 0 {
-                        "They stay on their sheets, still naming this master, and read as unresolved until you rebind or remove them."
-                    } else {
-                        "They come off every sheet with the deletion. Their wires stay where they are."
-                    });
                 }
                 if let Some(error) = displayed_error.as_deref() {
                     rows.derived(error);
@@ -809,6 +805,38 @@ pub fn library_deletion_impact(
         source_bundles,
         configuration_roots,
         project_root,
+    }
+}
+
+/// The two answers to what becomes of the `placements` of the deleted
+/// `object`, a "cell" or "views": each in a few words, and what it does.
+fn placement_answers(placements: usize, object: &str) -> [(&'static str, String); 2] {
+    if placements == 1 {
+        [
+            (
+                "Keep it on its sheet",
+                format!(
+                    "It still names the deleted {object}, and it is unresolved until you replace it or delete it."
+                ),
+            ),
+            (
+                "Remove it from its sheet",
+                "Its wires stay where they are.".to_owned(),
+            ),
+        ]
+    } else {
+        [
+            (
+                "Keep them on their sheets",
+                format!(
+                    "They still name the deleted {object}, and they are unresolved until you replace them or delete them."
+                ),
+            ),
+            (
+                "Remove them from their sheets",
+                "Their wires stay where they are.".to_owned(),
+            ),
+        ]
     }
 }
 
