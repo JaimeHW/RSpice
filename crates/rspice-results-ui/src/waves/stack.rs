@@ -3161,6 +3161,12 @@ fn plot_menu(
             )
         }),
         log_y: Some(log_y),
+        forms_of: chrome
+            .then(|| {
+                let panes = model.unit_panes();
+                panes.iter().position(|held| held.unit == pane.unit)
+            })
+            .flatten(),
         against: against.as_ref().map(|menu| {
             (
                 menu,
@@ -3262,6 +3268,9 @@ fn act_on_plot_choice(
         }
         super::plot_menu::PlotChoice::PlotAgainst(abscissa) => {
             open_xy_strip(ui.ctx(), host.session_mut(), model, pane, abscissa);
+        }
+        super::plot_menu::PlotChoice::ShowAs(strips) => {
+            super::strip_drag::arrange(host, model, Ok(strips));
         }
         _ => {}
     }

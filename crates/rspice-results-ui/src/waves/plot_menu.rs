@@ -6,7 +6,7 @@
 //! keyboard, acting on the middle of the window.
 
 use egui::Ui;
-use rspice_results::visualization_document::Abscissa;
+use rspice_results::visualization_document::{Abscissa, Strip};
 use rspice_ui_kit::plot::CursorId;
 
 use super::StripModel;
@@ -42,6 +42,9 @@ pub(crate) enum PlotChoice {
     Fit,
     /// Turn the pane's Y axis between linear and logarithmic.
     LogY,
+    /// Draw the pane's signals in another form, which these strips list them
+    /// in.
+    ShowAs(Vec<Strip>),
     /// Copy what the readout reads at the X clicked.
     CopyValues,
     /// Hand this curve to the calculator.
@@ -62,6 +65,10 @@ pub(crate) struct MenuOffers<'a> {
     /// Whether the pane's Y axis is logarithmic, and whether it could be:
     /// none of its values positive, it cannot.
     pub log_y: Option<(bool, bool)>,
+    /// The strip the menu is over, by its place among the model's, where its
+    /// signals can be shown in another form: in decibels, as a magnitude or
+    /// as a phase.
+    pub forms_of: Option<usize>,
     /// What the strip's curves may be plotted against, with the strip's
     /// unit and the id the menu keeps a typed expression under.
     pub against: Option<(&'a AbscissaMenu, &'a str, egui::Id)>,
@@ -141,6 +148,12 @@ pub(crate) fn show(
             chosen = Some(PlotChoice::LogY);
             ui.close();
         }
+    }
+    if let Some(strips) = offers
+        .forms_of
+        .and_then(|strip| super::projection::projection_menu(ui, model, strip))
+    {
+        chosen = Some(PlotChoice::ShowAs(strips));
     }
     let copy = ui
         .add_enabled(!place.values.is_empty(), egui::Button::new("Copy values"))
