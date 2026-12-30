@@ -1445,10 +1445,6 @@ fn result_import_page(
             fact_rows(ui, &facts);
             result_import_notes(ui, draft)
         });
-        let t = Tokens::get(ui.ctx());
-        let (rule, _) =
-            ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
-        ui.painter().rect_filled(rule, 0.0, t.color.border);
     }
     result_import_panes(ui, draft, digits);
     choose_log
@@ -1706,8 +1702,9 @@ fn result_import_panes(ui: &mut egui::Ui, draft: &mut ResultImportDialogState, d
     result_import_preview(&mut pane(ui, preview), draft, digits);
     let rule = egui::Stroke::new(1.0, t.color.border);
     if across {
-        ui.painter()
-            .vline(signals.right() - 0.5, rect.y_range(), rule);
+        // Between the tables alone: their strips read as one line.
+        let tables = rect.top() + pane_header_height(ui.ctx())..=rect.bottom();
+        ui.painter().vline(signals.right() - 0.5, tables, rule);
     } else {
         ui.painter()
             .hline(rect.x_range(), signals.bottom() - 0.5, rule);
