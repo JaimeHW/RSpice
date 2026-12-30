@@ -37,9 +37,9 @@ const PILL_DIGIT_W: f32 = 6.5;
 const PILL_GAP: f32 = 4.0;
 /// The unsaved mark after a tab's words, a document tab's dot, its gap from
 /// the words, and the room the two take: a table cell's dot.
-const UNSAVED_DOT: f32 = 6.0;
-const UNSAVED_GAP: f32 = 5.0;
-const UNSAVED_ROOM: f32 = UNSAVED_GAP + UNSAVED_DOT;
+pub(super) const UNSAVED_DOT: f32 = 6.0;
+pub(super) const UNSAVED_GAP: f32 = 5.0;
+pub(super) const UNSAVED_ROOM: f32 = UNSAVED_GAP + UNSAVED_DOT;
 /// A dock action's side, under a pointer or a finger, its icon's, and the
 /// gap after each action.
 const ACTION_SIDE: f32 = 27.0;

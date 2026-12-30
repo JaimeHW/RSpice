@@ -12,7 +12,8 @@
 //! name: a row too narrow for both draws the name whole, and still speaks
 //! the report with it. A row being renamed
 //! holds a field in place of its name. A thing best known by its picture,
-//! such as a stimulus by its waveform, leads with a thumbnail instead.
+//! such as a stimulus by its waveform, leads with a thumbnail instead. The
+//! name of a thing with unsaved changes ends in the dot a document's tab has.
 //!
 //! A row may say more of its thing on a second, muted line under the name,
 //! such as what a test runs; the lead and the report stay on the name's
@@ -25,6 +26,7 @@
 
 use egui::{Rect, Response, Sense, Ui, Vec2, WidgetInfo, WidgetType, pos2, vec2};
 
+use super::dock_strip::{UNSAVED_DOT, UNSAVED_GAP, UNSAVED_ROOM};
 use super::table::EditOutcome;
 use super::{
     CHECK_BOX_SIDE, CheckState, PROBLEM_MARK_ADVANCE, PROBLEM_MARK_SIDE, Problem,
@@ -121,6 +123,8 @@ pub struct ListRow<'a> {
     detail: Option<&'a str>,
     meta: Option<&'a str>,
     problem: Option<Problem>,
+    /// What the row names has unsaved changes.
+    unsaved: bool,
     /// Work under way on the thing, marked where a problem's mark stands.
     busy: bool,
     open: bool,
@@ -141,6 +145,7 @@ impl<'a> ListRow<'a> {
             detail: None,
             meta: None,
             problem: None,
+            unsaved: false,
             busy: false,
             open: false,
             selected: false,
@@ -200,6 +205,14 @@ impl<'a> ListRow<'a> {
         self
     }
 
+    /// While `unsaved`, a dot after the name: what the row names has changes
+    /// not saved, or was never saved.
+    #[must_use]
+    pub const fn unsaved(mut self, unsaved: bool) -> Self {
+        self.unsaved = unsaved;
+        self
+    }
+
     /// Work is under way on the thing, such as its run: a turning mark in
     /// the run-in-progress colour stands before the report, in place of a
     /// problem's mark.
@@ -249,10 +262,13 @@ impl<'a> ListRow<'a> {
         let (rect, response) =
             ui.allocate_exact_size(vec2(ui.available_width().max(1.0), height), Sense::click());
         let spoken = {
-            let words = self.meta.map_or_else(
-                || self.label.to_owned(),
-                |meta| format!("{}, {meta}", self.label),
-            );
+            let mut words = self.label.to_owned();
+            if self.unsaved {
+                words.push_str(", unsaved changes");
+            }
+            if let Some(meta) = self.meta {
+                words = format!("{words}, {meta}");
+            }
             match self.problem {
                 Some(problem) => problem.announce(&words),
                 None => words,
@@ -340,6 +356,7 @@ impl<'a> ListRow<'a> {
                 t.color.text_faint
             };
             let marked = self.busy || self.problem.is_some();
+            let dot = if self.unsaved { UNSAVED_ROOM } else { 0.0 };
             let meta = self.meta.map(|meta| {
                 ui.painter().layout_no_wrap(
                     meta.to_owned(),
@@ -357,6 +374,7 @@ impl<'a> ListRow<'a> {
                         .layout_no_wrap(self.label.to_owned(), font.clone(), ink)
                         .size()
                         .x
+                        + dot
                 };
                 let mark = if marked { PROBLEM_MARK_ADVANCE } else { 0.0 };
                 left + named + LEAD_GAP + mark + galley.size().x <= right
@@ -400,14 +418,24 @@ impl<'a> ListRow<'a> {
                 renamed = closed;
                 rename_response = Some(field);
             } else {
-                let shown = elide_text(ui, self.label, &font, (right - left).max(0.0));
-                ui.painter().text(
+                let shown = elide_text(ui, self.label, &font, (right - left - dot).max(0.0));
+                let named = ui.painter().text(
                     pos2(left, line.center().y),
                     egui::Align2::LEFT_CENTER,
                     shown,
                     font,
                     ink,
                 );
+                if self.unsaved {
+                    ui.painter().circle_filled(
+                        pos2(
+                            named.right() + UNSAVED_GAP + UNSAVED_DOT * 0.5,
+                            line.center().y,
+                        ),
+                        UNSAVED_DOT * 0.5,
+                        t.color.text_dim,
+                    );
+                }
             }
             // The second line runs from the name to the row's right end,
             // under the report as well as the name.

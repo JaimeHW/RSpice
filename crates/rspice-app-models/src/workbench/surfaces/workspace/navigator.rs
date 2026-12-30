@@ -75,16 +75,17 @@ pub(super) fn show(
         } else {
             WorkbenchIcon::File
         };
+        let draft = catalog.draft_in(&source.key).is_some();
         let row = ListRow::new(&source.name)
             .glyph(glyph)
             .meta(&count)
             .problem(problem)
+            .unsaved(draft)
             .open(workspace.scope == source.key && !workspace.editor_shown)
             .show(ui);
         // A right-click chooses the file its menu acts on, which a model not
         // saved yet does not have.
-        let file =
-            matches!(source.key, SourceKey::File(_)) && catalog.draft_in(&source.key).is_none();
+        let file = matches!(source.key, SourceKey::File(_)) && !draft;
         let menu = file && super::menu::asks_for_file_menu(&row.response);
         if row.response.clicked() || menu {
             asked = Some((source.key.clone(), !menu));
