@@ -350,6 +350,9 @@ impl Live {
     pub fn settled(&mut self, open: Option<ProjectId>) {
         if let Some((_, Project::Guests(project))) = &mut self.session {
             project.settled(open);
+            if let Some(following) = &mut self.following {
+                following.settles();
+            }
         }
     }
 

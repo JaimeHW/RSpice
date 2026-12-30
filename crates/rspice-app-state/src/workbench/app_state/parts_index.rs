@@ -43,7 +43,7 @@ pub use search::{Found, MatchRank, MatchTier, PartQuery, SearchTerms};
 pub use users::{DrawnIn, PartUser, by_drawing};
 
 /// Where parts come from, as the navigator lists it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize)]
 pub enum SourceKey {
     /// Every part, from every source.
     #[default]

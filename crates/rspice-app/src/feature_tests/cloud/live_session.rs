@@ -18,12 +18,15 @@ use rspice_app_hardcopy::workbench::app::dialogs::hardcopy::publish::{
 #[cfg(not(target_arch = "wasm32"))]
 use rspice_app_hardcopy::workbench::hardcopy_adapters::sources::ResolvedHardcopyDocument;
 use rspice_app_project::workbench::project::ProjectFeature;
+use rspice_app_project::workbench::project::workspace_state::ProjectPage;
 use rspice_app_project::workbench::workflows::project_workflow::NewProjectParams;
 use rspice_app_runs::workbench::preflight;
 use rspice_app_services::workbench::lifecycle::project_lifecycle::ProjectCloseDestination;
+use rspice_app_state::state::stimulus_library::definition::StimulusDefinition;
 use rspice_app_state::state::{
     AnalysisResult, AnalysisType, Cell, CellViewRef, ComponentType, Point, RetainedTrace,
-    SchematicState, SimulationRun, SimulationRunLifecycle, SimulationRunProvenance, View, ViewType,
+    SchematicState, SimulationPage, SimulationRun, SimulationRunLifecycle, SimulationRunProvenance,
+    VerificationPage, View, ViewType,
 };
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::framework::command_registry::ids;
@@ -40,6 +43,7 @@ use super::super::project::with_cx;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::feature_tests::hardcopy::{hardcopy_parts, resolve_retained_hardcopy_source};
 use crate::workbench::RSpiceApp;
+use crate::workbench::app_state::AppState;
 
 const LOOK: Choices = Choices {
     host_lets_in: false,
@@ -563,6 +567,80 @@ fn a_follower_sees_what_the_other_looks_at_until_a_step_of_their_own() {
     step(&mut room);
     assert!(!room.max.cloud.live.follows());
     assert_ne!(middle(&room.max), middle(&room.ada), "Max stays there");
+}
+
+/// A page of a workspace without tabs comes with what is open on it.
+#[test]
+fn a_follower_sees_what_is_open_on_every_page() {
+    let mut ada = RSpiceApp::test_instance();
+    new_project(&mut ada, "Filter");
+    let stimulus =
+        |name: &str| StimulusDefinition::new(name, ComponentType::VoltageSourcePulse).unwrap();
+    let library = &mut ada.state.model.workspace.content.stimulus_library;
+    for name in ["clock", "reset"] {
+        library.insert(stimulus(name)).unwrap();
+    }
+    let mut room = Room::share(ada, LOOK);
+    let ctx = egui::Context::default();
+    let sees = |room: &mut Room, what: &str, open: &dyn Fn(&AppState) -> bool| {
+        let began = Instant::now();
+        while !open(&room.max.state) {
+            assert!(began.elapsed() < Duration::from_secs(20), "never: {what}");
+            room.ada.meet_live_session(&ctx);
+            room.max.meet_live_session(&ctx);
+            (room.together).carry(&room.ada.cloud.live, &room.max.cloud.live);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(room.max.cloud.live.follows(), "after {what}");
+    };
+    let sees_stimulus = |room: &mut Room, name: &str| {
+        room.ada.state.design.selected_stimulus_definition = Some(name.to_owned());
+        sees(room, name, &|max| {
+            max.workbench.workspace == Workspace::Stimulus
+                && max.design.selected_stimulus_definition.as_deref() == Some(name)
+        });
+    };
+    room.ada.state.workbench.activate(Workspace::Stimulus);
+    room.together.follow(&mut room.max.cloud.live);
+    sees_stimulus(&mut room, "clock");
+    sees_stimulus(&mut room, "reset");
+    // One that is new gets here after Ada has it open.
+    let library = &mut room.ada.state.model.workspace.content.stimulus_library;
+    library.insert(stimulus("ramp")).unwrap();
+    sees_stimulus(&mut room, "ramp");
+
+    let ada = &mut room.ada.state;
+    ada.workbench.activate(Workspace::Simulate);
+    ada.simulate.simulation_page = SimulationPage::Variables;
+    sees(&mut room, "the variables", &|max| {
+        max.workbench.workspace == Workspace::Simulate
+            && max.simulate.simulation_page == SimulationPage::Variables
+    });
+
+    let ada = &mut room.ada.state;
+    ada.workbench.activate(Workspace::Verify);
+    ada.simulate.verification_page = VerificationPage::Corners;
+    sees(&mut room, "the corners", &|max| {
+        max.workbench.workspace == Workspace::Verify
+            && max.simulate.verification_page == VerificationPage::Corners
+    });
+
+    let ada = &mut room.ada.state;
+    ada.workbench.activate(Workspace::Project);
+    ada.project.project_page = ProjectPage::Dependencies;
+    sees(&mut room, "the dependencies", &|max| {
+        max.workbench.workspace == Workspace::Project
+            && max.project.project_page == ProjectPage::Dependencies
+    });
+
+    let ada = &mut room.ada.state;
+    let part = (ada.model.parts_index().at(0)).map(|part| part.key.clone());
+    assert!(part.is_some());
+    ada.workbench.activate(Workspace::Models);
+    ada.models.workspace.selected = part.clone();
+    sees(&mut room, "the part", &|max| {
+        max.workbench.workspace == Workspace::Models && max.models.workspace.selected == part
+    });
 }
 
 /// The page that an export or a print of the sheet in front of `app` makes.

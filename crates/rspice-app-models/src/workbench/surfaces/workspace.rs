@@ -50,12 +50,21 @@ pub use save::save_edit;
 pub(crate) use users::replaceable;
 
 /// The page the part in hand shows under its facts.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub enum DetailTab {
     #[default]
     Curves,
     Parameters,
     Text,
+}
+
+/// The part in hand, as a window on another computer finds it in the same
+/// project.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub struct PartOnShow {
+    scope: SourceKey,
+    key: String,
+    tab: DetailTab,
 }
 
 /// What the Models workspace keeps between frames.
@@ -138,6 +147,37 @@ impl ModelsWorkspace {
     /// The model being edited, while its editor is the page.
     pub(crate) fn edit_in_front(&self) -> Option<&ModelEdit> {
         self.editing.as_ref().filter(|_| self.editor_shown)
+    }
+
+    /// The name of the part in hand, and the part itself unless it is in a
+    /// library folder, which only this computer has.
+    pub fn on_show(&self, model: &Model) -> Option<(String, Option<PartOnShow>)> {
+        let key = self.selected.as_deref()?;
+        let catalog = (self.catalog.clone()).unwrap_or_else(|| model.parts_index());
+        let part = catalog.part(key)?;
+        let is_own = part.in_folder.is_some()
+            || [&part.source, &self.scope]
+                .iter()
+                .any(|source| matches!(source, SourceKey::Folder(_)));
+        let on_show = (!is_own).then(|| PartOnShow {
+            scope: self.scope.clone(),
+            key: part.key.clone(),
+            tab: self.tab,
+        });
+        Some((part.name.clone(), on_show))
+    }
+
+    /// Take `part` in hand, with nothing filtering it away. False when this
+    /// project has no such part.
+    pub fn show_part(&mut self, model: &Model, part: &PartOnShow) -> bool {
+        if held_catalog(self, model).part(&part.key).is_none() {
+            return false;
+        }
+        unfiltered(self);
+        self.scope = part.scope.clone();
+        self.selected = Some(part.key.clone());
+        self.tab = part.tab;
+        true
     }
 
     /// Take back the last change of the model being edited, or with `undo`

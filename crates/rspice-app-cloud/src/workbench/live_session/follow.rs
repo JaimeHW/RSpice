@@ -43,8 +43,9 @@ pub enum Followed {
     Refused,
 }
 
-/// For so many frames a page that came to the front still arranges itself: a
-/// drawing fits its sheet, and a result picks the graph it opens with.
+/// For so many frames a page that came to the front, or whose project changed,
+/// still arranges itself: a drawing fits its sheet, and a result picks the
+/// graph it opens with.
 const ARRANGES: u8 = 4;
 
 /// Somebody who is followed.
@@ -97,6 +98,12 @@ impl Following {
             return false;
         }
         now.camera != stood.camera
+    }
+
+    /// The project here changed under the window, which may now show something
+    /// else in place of what is gone.
+    pub const fn settles(&mut self) {
+        self.arranges = ARRANGES;
     }
 
     /// What this window has to show now that `theirs` is on the other screen,
@@ -195,5 +202,10 @@ mod tests {
         let mut following = followed();
         following.stands(edited.clone(), None);
         assert!(!following.moved(&edited), "an edit of somebody else");
+
+        let mut following = followed();
+        following.settles();
+        assert!(!following.moved(&stand("b", 0.0)), "what was open is gone");
+        assert!(following.next(&view("a", 0.0)).is_some(), "it shows again");
     }
 }

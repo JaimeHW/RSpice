@@ -7,7 +7,11 @@ use rspice_app_cloud::workbench::cloud::CloudFeature;
 use rspice_app_cloud::workbench::live_session::{Followed, OnScreen, Stand, View};
 use rspice_app_design::schematic::view::{part_on_canvas, show_on_canvas};
 use rspice_app_design::workbench::design::surface::canvas_corner;
-use rspice_app_state::state::{CellViewRef, SheetId, ViewType};
+use rspice_app_models::workbench::surfaces::workspace::PartOnShow;
+use rspice_app_project::workbench::project::workspace_state::ProjectPage;
+use rspice_app_state::product::AnalysisInstanceId;
+use rspice_app_state::state::stimulus_library::definition::StimulusId;
+use rspice_app_state::state::{CellViewRef, SheetId, SimulationPage, VerificationPage, ViewType};
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::chrome::document_bar;
 use rspice_app_workbench::workbench::state::WorkspaceDocumentId;
@@ -28,8 +32,9 @@ use crate::workbench::features;
 enum Page {
     /// A page of the drawing under a key.
     Sheet(String, Option<SheetId>),
-    /// The document of a tab, or what a workspace without tabs shows.
-    Document(Workspace, Option<WorkspaceDocumentId>),
+    /// The document of a tab, or what a workspace without tabs shows, and
+    /// what is open on it.
+    Document(Workspace, Option<WorkspaceDocumentId>, Option<Open>),
     Graph {
         document: Option<WorkspaceDocumentId>,
         page: Option<PageId>,
@@ -38,6 +43,17 @@ enum Page {
         /// The plots that are not shown whole.
         zoomed: Vec<SavedPlotView>,
     },
+}
+
+/// What is open on the page of a workspace.
+#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
+enum Open {
+    Project(ProjectPage),
+    Simulate(SimulationPage, Option<AnalysisInstanceId>),
+    Verify(VerificationPage),
+    Stimulus(StimulusId),
+    /// A part of the Models page, unless nobody else has it.
+    Part(Option<PartOnShow>),
 }
 
 impl Page {
@@ -99,7 +115,7 @@ fn on_screen(state: &AppState, ctx: &Context) -> OnScreen {
     let model = &state.model;
     let mut stand = Stand {
         steps: steps(state),
-        in_hand: model.schematic.has_pending_operation(),
+        in_hand: model.schematic.has_pending_operation() || state.simulate.open_draft.is_some(),
         ..Stand::default()
     };
     let mut part = [0.0; 4];
@@ -143,14 +159,17 @@ fn on_screen(state: &AppState, ctx: &Context) -> OnScreen {
         } else {
             let editor = state.workbench.active_source_editor;
             let lines = editor.and_then(|editor| shown_lines(ctx, editor.id));
-            says = Some(match lines {
-                Some(lines) => {
+            let (open, name) =
+                open(state).map_or((None, None), |(open, name)| (Some(open), Some(name)));
+            says = Some(match (name, lines) {
+                (Some(name), _) => format!("{} \u{b7} {name}", workspace.label()),
+                (None, Some(lines)) => {
                     part[1] = lines.top as f32;
                     format!("{label} \u{b7} line {}", lines.caret + 1)
                 }
-                None => label,
+                (None, None) => label,
             });
-            let page = Page::Document(workspace, document);
+            let page = Page::Document(workspace, document, open);
             stand.page = page.name();
             page
         }
@@ -168,6 +187,38 @@ fn on_screen(state: &AppState, ctx: &Context) -> OnScreen {
         run,
         stand,
     }
+}
+
+/// What is open on the page in front, and what it is called.
+fn open(state: &AppState) -> Option<(Open, String)> {
+    let content = &state.model.workspace.content;
+    let (open, name) = match state.workbench.workspace {
+        Workspace::Project => {
+            let page = state.project.project_page;
+            (Open::Project(page), page.label().to_owned())
+        }
+        Workspace::Simulate => {
+            let page = state.simulate.simulation_page;
+            let analysis = (state.simulate.active_analysis_instance)
+                .filter(|_| page == SimulationPage::Analyses);
+            (Open::Simulate(page, analysis), page.label().to_owned())
+        }
+        Workspace::Verify => {
+            let page = state.simulate.verification_page;
+            (Open::Verify(page), page.label().to_owned())
+        }
+        Workspace::Stimulus => {
+            let name = state.design.selected_stimulus_definition.as_deref()?;
+            let stimulus = content.stimulus_library.by_name(name)?;
+            (Open::Stimulus(stimulus.id()), name.to_owned())
+        }
+        Workspace::Models => {
+            let (name, part) = state.models.workspace.on_show(&state.model)?;
+            (Open::Part(part), name)
+        }
+        Workspace::Design | Workspace::Results | Workspace::Netlist => return None,
+    };
+    Some((open, name))
 }
 
 /// The next steps of Undo and Redo, which every edit changes.
@@ -231,7 +282,7 @@ fn show(state: &mut AppState, ctx: &Context, theirs: &View) -> Followed {
     };
     match page {
         Page::Sheet(drawing, sheet) => show_sheet(state, &drawing, sheet, part),
-        Page::Document(workspace, document) => {
+        Page::Document(workspace, document, open) => {
             let was_in_front = state.workbench.workspace == workspace
                 && document_bar::active_document_id(state) == document;
             let shown = show_document(state, workspace, document.as_ref());
@@ -240,7 +291,10 @@ fn show(state: &mut AppState, ctx: &Context, theirs: &View) -> Followed {
             if let Some(editor) = editor.filter(|_| was_in_front) {
                 queue_top_line(ctx, editor.id, part[1].max(0.0) as usize);
             }
-            shown
+            match open {
+                Some(open) if shown == Followed::Shown => show_open(state, open),
+                _ => shown,
+            }
         }
         Page::Graph {
             document,
@@ -293,6 +347,44 @@ fn show_sheet(
         && height > 0.0
     {
         show_on_canvas(&mut state.model, part, size);
+    }
+    Followed::Shown
+}
+
+/// Have `open` open on its page, which is in front.
+fn show_open(state: &mut AppState, open: Open) -> Followed {
+    match open {
+        Open::Project(page) => state.project.project_page = page,
+        Open::Verify(page) => state.simulate.verification_page = page,
+        Open::Simulate(page, analysis) => {
+            state.simulate.simulation_page = page;
+            if let Some(analysis) = analysis {
+                let plan = state.model.sim_setup.stable_analysis_plan();
+                if !plan.is_ok_and(|plan| plan.instance(analysis).is_some()) {
+                    return Followed::NotHere;
+                }
+                state.simulate.active_analysis_instance = Some(analysis);
+            }
+        }
+        Open::Stimulus(stimulus) => {
+            let library = &state.model.workspace.content.stimulus_library;
+            let Some(name) = library.get(stimulus).map(|held| held.name().to_owned()) else {
+                return Followed::NotHere;
+            };
+            state.commit_pending_stimulus_field();
+            state.design.stimulus_browser.select(vec![stimulus]);
+            state.design.selected_stimulus_definition = Some(name);
+        }
+        Open::Part(part) => {
+            let workspace = &mut state.models.workspace;
+            workspace.show_parts();
+            if workspace.editor_shown {
+                return Followed::Refused;
+            }
+            if !part.is_some_and(|part| workspace.show_part(&state.model, &part)) {
+                return Followed::NotHere;
+            }
+        }
     }
     Followed::Shown
 }
