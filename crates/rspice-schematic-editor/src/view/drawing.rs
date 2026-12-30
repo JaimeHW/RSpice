@@ -802,7 +802,7 @@ pub struct WireScreenHit {
     /// visual hit on a malformed/non-integral conductor deliberately has no
     /// attachment.
     pub attachment: Option<Point>,
-    distance_sq: f32,
+    pub(super) distance_sq: f32,
     authored_index: usize,
 }
 

@@ -219,7 +219,7 @@ impl SchematicSymbolContext {
             })
     }
 
-    fn component_stands_at(&self, component: &Component, pos: Point) -> bool {
+    pub(super) fn component_stands_at(&self, component: &Component, pos: Point) -> bool {
         if let Some(symbol) = self.resolved_symbol(component) {
             return resolved_symbol_stands_at(component, symbol, pos);
         }

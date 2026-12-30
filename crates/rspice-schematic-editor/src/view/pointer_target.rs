@@ -8,9 +8,12 @@ use super::drawing::{
 use super::instance_text::instance_texts_at;
 use super::lod;
 use super::net_labels::net_label_at;
+use super::snap_resolution::TARGET_ACQUISITION_RADIUS_POINTS;
 use super::{design_view::DesignView, symbol_context::SchematicSymbolContext, viewport::Viewport};
 use crate::session::selection::SchematicSelectionFilter;
-use rspice_design::schematic::{design_note::DesignNoteRenderContext, wire::Wire};
+use rspice_design::schematic::{
+    component::Component, design_note::DesignNoteRenderContext, wire::Wire,
+};
 use rspice_design_model::Point;
 use rspice_design_model::design_management::SheetTextVariables;
 
@@ -202,15 +205,22 @@ fn collect_targets(
         // Borrowed: a hover frame picks over every instance on the sheet,
         // and copying them was a third of the pick's cost.
         let components = view.visible_objects(&view.document.components, |item| item.id);
-        // The part drawn under the pointer takes the click. A part's name
+        // The part drawn under the pointer takes the click, and beside it a
+        // part's pin end or outline within a few points, where no wire is
+        // nearer: the pointer rounded to the grid stands on a pin all along
+        // a wire one grid step long. A part's name
         // and value are the part's own and take it where no part is drawn,
         // so a neighbour's long value lettered across a part never takes a
         // click meant for that part.
+        let wire_distance = filter
+            .wires
+            .then(|| nearest_wire_distance(view, viewport, pointer_pos, part_reach(ctx)))
+            .flatten();
         let mut parts: Vec<u64> = hits(
             &components,
             all,
             |item| item.id,
-            |rest| symbol_context.component_at_resolved_symbol(rest, hit.grid),
+            |rest| part_at_screen(picks, rest, wire_distance),
         );
         if parts.is_empty() || all {
             for text in instance_texts_at(
@@ -340,6 +350,66 @@ pub fn pick_slop(ctx: &egui::Context) -> f32 {
     }
 }
 
+/// How far from a part's pin end a click still takes the part, in points.
+fn part_reach(ctx: &egui::Context) -> f32 {
+    TARGET_ACQUISITION_RADIUS_POINTS.max(pick_slop(ctx))
+}
+
+/// The topmost of `parts` drawn under the pointer, else the one whose pin
+/// end or outline is nearest within reach. A wire nearer than that, at
+/// `wire_distance` points, is what the pointer is on.
+fn part_at_screen(
+    picks: &PickInputs<'_, '_>,
+    parts: &[&Component],
+    wire_distance: Option<f32>,
+) -> Option<u64> {
+    let PickInputs {
+        query,
+        symbol_context,
+        ctx,
+        viewport,
+        ..
+    } = *picks;
+    let at = query.hit.schematic;
+    let topmost = || parts.iter().rev();
+    if let Some(part) = topmost().find(|part| symbol_context.component_stands_at(part, at)) {
+        return Some(part.id);
+    }
+    let from = |point: Point| viewport.schematic_to_screen(point).distance(query.position);
+    let (reach, slop) = (part_reach(ctx), pick_slop(ctx));
+    let mut nearest: Option<(f32, u64)> = None;
+    for part in topmost() {
+        let pins = symbol_context.terminal_points(part).into_iter().map(from);
+        let pin = pins.filter(|distance| *distance <= reach).reduce(f32::min);
+        let (min, max) = symbol_context.component_bounds(part);
+        let edge = Point::new(at.x.clamp(min.x, max.x), at.y.clamp(min.y, max.y));
+        let outline = (from(edge) <= slop && symbol_context.component_stands_at(part, edge))
+            .then(|| from(edge));
+        let Some(distance) = pin.into_iter().chain(outline).reduce(f32::min) else {
+            continue;
+        };
+        if nearest.is_none_or(|(held, _)| distance < held) {
+            nearest = Some((distance, part.id));
+        }
+    }
+    nearest
+        .filter(|(distance, _)| wire_distance.is_none_or(|wire| *distance <= wire))
+        .map(|(_, id)| id)
+}
+
+/// How far the nearest visible wire's line is from the pointer, in points,
+/// where one lies within `reach`.
+fn nearest_wire_distance(
+    view: &DesignView<'_>,
+    viewport: &Viewport,
+    pointer: egui::Pos2,
+    reach: f32,
+) -> Option<f32> {
+    let candidates = wires_near(view, viewport, pointer, reach);
+    nearest_wire_screen_hit(viewport, &candidates, pointer, reach, None)
+        .map(|hit| hit.distance_sq.sqrt())
+}
+
 /// The visible junctions whose dots, grown by `slop` points, hold the
 /// pointer, nearest first.
 fn junctions_at_screen(
@@ -366,8 +436,7 @@ fn junctions_at_screen(
 }
 
 /// The visible wires whose drawn strokes, grown by `slop` points, hold the
-/// pointer, nearest first; only the nearest unless `all`. Candidates come
-/// from the canvas cache's spatial bins when it is fresh.
+/// pointer, nearest first; only the nearest unless `all`.
 fn wires_at_screen(
     view: &DesignView<'_>,
     viewport: &Viewport,
@@ -376,9 +445,26 @@ fn wires_at_screen(
     all: bool,
 ) -> Vec<u64> {
     let reach = conductor_width_pt(viewport.zoom, 1.0, lod::Emphasis::Plain) * 0.5 + slop;
+    let candidates = wires_near(view, viewport, pointer, reach);
+    hits(
+        &candidates,
+        all,
+        |wire| wire.id,
+        |rest| nearest_wire_screen_hit(viewport, rest, pointer, reach, None).map(|hit| hit.wire_id),
+    )
+}
+
+/// The visible wires that may pass within `reach` points of the pointer,
+/// from the canvas cache's spatial bins when it is fresh.
+fn wires_near(
+    view: &DesignView<'_>,
+    viewport: &Viewport,
+    pointer: egui::Pos2,
+    reach: f32,
+) -> Vec<Wire> {
     let world = super::coordinates::screen_to_schematic(viewport, pointer);
     let margin = reach / viewport.zoom.max(f32::EPSILON) + 1.0;
-    let candidates: Vec<Wire> = match view.canvas_cache {
+    match view.canvas_cache {
         Some(cache) => cache
             .wire_indices_in_world_rect(
                 world.x as f32 - margin,
@@ -394,13 +480,7 @@ fn wires_at_screen(
         None => view
             .objects_on_active_sheet(&view.document.wires, |wire| wire.id)
             .into_owned(),
-    };
-    hits(
-        &candidates,
-        all,
-        |wire| wire.id,
-        |rest| nearest_wire_screen_hit(viewport, rest, pointer, reach, None).map(|hit| hit.wire_id),
-    )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -506,8 +586,7 @@ pub fn select_pointer_target(
 mod tests {
     use super::*;
     use rspice_design::schematic::{
-        component::Component, component_type::ComponentType, document::SchematicDocument,
-        net_label::Junction,
+        component_type::ComponentType, document::SchematicDocument, net_label::Junction,
     };
 
     fn view(document: &SchematicDocument) -> DesignView<'_> {
@@ -646,6 +725,64 @@ mod tests {
             ),
             Some(PointerTarget::Component(2))
         );
+    }
+
+    /// A wire one grid step long between two pins is taken on its line, and
+    /// so is the last bit of a longer one beside the pin it ends on; a pin's
+    /// end and a part's body take the click from there. The pointer's grid
+    /// point is a pin's all along such a wire.
+    #[test]
+    fn a_short_wire_between_two_pins_is_picked() {
+        let mut left = Component::new(1, ComponentType::Resistor, Point::new(0, 0));
+        let ends = |part: &Component| {
+            let mut ends: Vec<Point> = part.terminal_positions().iter().map(|pin| pin.1).collect();
+            ends.sort_by_key(|end| (end.x, end.y));
+            ends
+        };
+        if ends(&left)[0].y != ends(&left)[1].y {
+            left.rotation = rspice_design::schematic::rotation::Rotation::R90;
+        }
+        let mut right = left.clone();
+        right.id = 2;
+        let gap = 10;
+        right.pos.x += ends(&left)[1].x - ends(&left)[0].x + gap;
+        let (from, to) = (ends(&left)[1], ends(&right)[0]);
+        assert_eq!((from.y, to.x - from.x), (to.y, gap));
+        let document = SchematicDocument {
+            components: vec![left, right],
+            wires: vec![Wire::segment(7, from, to)],
+            ..SchematicDocument::default()
+        };
+        for zoom in [1.0, 4.0, 8.0] {
+            let viewport = viewport(zoom);
+            let along = |units: f32, above: f32| {
+                let from = viewport.schematic_to_screen(from);
+                from + egui::vec2(units * zoom, -above)
+            };
+            for units in [3.0, 5.0, 7.0] {
+                assert_eq!(
+                    click(&document, &viewport, along(units, 0.0), true),
+                    Some(PointerTarget::Wire(7)),
+                    "{units} units along at {zoom}"
+                );
+            }
+            for (units, part) in [(0.0, 1), (10.0, 2), (-15.0, 1), (25.0, 2)] {
+                assert_eq!(
+                    click(&document, &viewport, along(units, 0.0), true),
+                    Some(PointerTarget::Component(part)),
+                    "{units} units along at {zoom}"
+                );
+            }
+        }
+        // Beside the outline a part is taken within a few points only.
+        let viewport = viewport(8.0);
+        let (_, min_y, _, _) = document.components[0].bounding_box();
+        let above = |points: f32| {
+            let edge = viewport.schematic_to_screen(Point::new(0, min_y));
+            click(&document, &viewport, edge - egui::vec2(0.0, points), true)
+        };
+        assert_eq!(above(2.0), Some(PointerTarget::Component(1)));
+        assert_eq!(above(20.0), None);
     }
 
     /// Every object under a click, in pick order: the stacked instances
