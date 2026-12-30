@@ -25,7 +25,8 @@ pub struct FollowedPage {
     pub area: Rect,
     /// What stands in the corner of the page, which the words stay clear of.
     pub corner: Option<Rect>,
-    /// It is a drawing, which says itself when it is moved.
+    /// It is a drawing, which says itself when it is moved, and which has
+    /// nothing at its top that the words would cover.
     pub is_drawing: bool,
     pub large_target: bool,
 }
@@ -62,6 +63,11 @@ pub(in crate::workbench) fn show(
     let width = ctx
         .memory(|memory| memory.area_rect(id))
         .map_or(0.0, |shown| shown.width());
+    // Elsewhere the names and controls of the page are at its top, and what is
+    // above it has room in the middle.
+    let window = ctx.content_rect();
+    let is_above = !page.is_drawing && page.area.top() - height >= window.top();
+    let top = page.area.top() - if is_above { height } else { 0.0 };
     let left = page
         .corner
         .map_or(page.area.left(), |corner| corner.right())
@@ -69,7 +75,7 @@ pub(in crate::workbench) fn show(
     let mut right = page.area.right() - CLEAR;
     // They make room for the panel where there is some.
     if let Some(panel) = live_panel::place(ctx)
-        && panel.bottom() > page.area.top()
+        && panel.bottom() > top
         && panel.left() - CLEAR - width >= left
     {
         right = right.min(panel.left() - CLEAR);
@@ -77,8 +83,8 @@ pub(in crate::workbench) fn show(
     let middle = page.area.center().x - width * 0.5;
     let stop = Area::new(id)
         .order(Order::Middle)
-        .fixed_pos(pos2(middle.max(left).min(right - width), page.area.top()))
-        .constrain_to(page.area)
+        .fixed_pos(pos2(middle.max(left).min(right - width), top))
+        .constrain_to(window)
         .show(ctx, |ui| {
             let strong = theme::sans(12.5, FontWeight::SemiBold);
             let small = theme::sans(11.5, FontWeight::SemiBold);
@@ -90,11 +96,13 @@ pub(in crate::workbench) fn show(
             let width = INSET + words.size().x + GAP + button.x + 4.0;
             let (rect, tag) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
             tag.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, &says));
+            // Rounded where it does not hang on the frame.
+            let (upper, lower) = if is_above { (5, 0) } else { (0, 5) };
             let radius = CornerRadius {
-                nw: 0,
-                ne: 0,
-                sw: 5,
-                se: 5,
+                nw: upper,
+                ne: upper,
+                sw: lower,
+                se: lower,
             };
             ui.painter().rect_filled(rect, radius, fill);
             let text = pos2(rect.left() + INSET, rect.center().y - words.size().y * 0.5);
