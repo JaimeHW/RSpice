@@ -205,22 +205,25 @@ impl LocateSignalError {
     }
 }
 
+/// The bus and the index of a projected bit's name, such as `RX#3`.
+pub(crate) fn bus_bit(name: &str) -> Option<(&str, u32)> {
+    let (base, index) = name.rsplit_once('#')?;
+    Some((base, index.parse().ok()?))
+}
+
 /// The drawn segments carrying a projected bit. A bit without a scalar tap
 /// has no wire points of its own, even when it connects several instances.
 pub fn bus_bit_segments<'a>(
     document: &'a SchematicDocument,
     name: &'a str,
 ) -> impl Iterator<Item = &'a Bus> {
-    name.rsplit_once('#')
-        .and_then(|(base, index)| Some((base, index.parse::<u32>().ok()?)))
-        .into_iter()
-        .flat_map(move |(base, index)| {
-            document.buses.iter().filter(move |bus| {
-                bus.declaration.as_ref().is_some_and(|declaration| {
-                    declaration.name.eq_ignore_ascii_case(base) && declaration.contains_index(index)
-                })
+    bus_bit(name).into_iter().flat_map(move |(base, index)| {
+        document.buses.iter().filter(move |bus| {
+            bus.declaration.as_ref().is_some_and(|declaration| {
+                declaration.name.eq_ignore_ascii_case(base) && declaration.contains_index(index)
             })
         })
+    })
 }
 
 /// Select the conductor a result signal names, closing the probe loop from
@@ -263,15 +266,10 @@ pub fn select_signal_conductor(
     for wire in &wires {
         editor.selection.select_wire(*wire);
     }
-    if net.contains('#') {
-        editor
-            .net_highlight
-            .highlight_named_wires(net, wires.into_iter().collect());
-    } else {
-        editor
-            .net_highlight
-            .highlight_wires(wires.into_iter().collect());
-    }
+    // Lit by its name, so that its pins and labels light with its wires.
+    editor
+        .net_highlight
+        .highlight_named_wires(net, wires.into_iter().collect());
     editor.center_request = points
         .iter()
         .copied()
@@ -300,7 +298,7 @@ pub fn select_signal_part(
         .find(|(_, points)| points.contains(&pin))?;
     editor
         .net_highlight
-        .highlight_wires(wires_touching(view, points).into_iter().collect());
+        .highlight_named_wires(net, wires_touching(view, points).into_iter().collect());
     Some(net.clone())
 }
 
@@ -502,9 +500,11 @@ pub fn select_failure_sites(
         selection.devices.push(name);
         points.push(position);
     }
-    editor
-        .net_highlight
-        .highlight_wires(wires.into_iter().collect());
+    let wires = wires.into_iter().collect();
+    match &selection.nets[..] {
+        [net] => editor.net_highlight.highlight_named_wires(net, wires),
+        _ => editor.net_highlight.highlight_wires(wires),
+    }
     editor.center_request = points
         .iter()
         .copied()
@@ -550,6 +550,11 @@ mod tests {
         assert_eq!(net, "OUT");
         assert!(editor.selection.wires.contains(&1));
         assert!(editor.net_highlight.is_wire_highlighted(1));
+        assert_eq!(
+            editor.net_highlight.selected_net_name.as_deref(),
+            Some("OUT"),
+            "lit as the net, whose pins and labels light too"
+        );
         assert_eq!(editor.center_request, Some(Point::new(0, 0)));
     }
 

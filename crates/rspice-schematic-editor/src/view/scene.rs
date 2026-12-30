@@ -10,7 +10,7 @@ use super::{
     drawing::{
         ConductorInk, JunctionPaint, ProbeEmphasis, ProbeVisualStatus, bus_band_width_pt,
         bus_tap_width_pt, chain_conductors, draw_bus, draw_bus_tap, draw_component, draw_conductor,
-        draw_hover_halo, draw_hover_outline, draw_junction, draw_no_connect_marks,
+        draw_hover_halo, draw_hover_outline, draw_junction, draw_lit_pin, draw_no_connect_marks,
         draw_open_pin_marks, draw_probe, draw_stimulus_name, draw_wire_bridge, probe_world_bounds,
         stale_instance_palette,
     },
@@ -198,6 +198,17 @@ pub fn draw_content(
         _ => false,
     });
 
+    // The lit net: its wires, buses and taps, its labels and its pins.
+    let lit_net = view
+        .net_highlighting
+        .lights_selected_net()
+        .then_some(&view.editor.net_highlight);
+    let lit_palette = Palette {
+        wire: palette.canvas_net_highlight,
+        net_label: palette.canvas_net_highlight,
+        ..*palette
+    };
+
     for bus in &view.design.document.buses {
         if !view.design.object_is_visible(bus.id) {
             continue;
@@ -222,6 +233,8 @@ pub fn draw_content(
             };
             draw_bus(painter, viewport, bus, false, &traced);
         } else {
+            let lit = lit_net.is_some_and(|net| net.is_bus_highlighted(bus));
+            let palette = if lit { &lit_palette } else { palette };
             draw_bus(painter, viewport, bus, selected, palette);
         }
     }
@@ -350,6 +363,8 @@ pub fn draw_content(
         }
         let selected = view.editor.selection.has_bus_tap(tap.id)
             || band_wires.is_some_and(|band| band.takes_polyline(&route));
+        let lit = lit_net.is_some_and(|net| net.is_tap_highlighted(tap));
+        let palette = if lit { &lit_palette } else { palette };
         draw_bus_tap(painter, viewport, tap, selected, palette);
     }
 
@@ -445,6 +460,13 @@ pub fn draw_content(
                 palette.wire,
             );
         }
+        if let Some(net) = lit_net.filter(|net| net.is_on_part(component.id)) {
+            for (pin, end) in symbol_context.named_terminal_points(component) {
+                if net.is_pin_highlighted(component.id, &pin) {
+                    draw_lit_pin(painter, viewport, end, palette);
+                }
+            }
+        }
         // The hover outline is the pick bounds the click tests.
         if !is_selected && view.hover == Some(PointerTarget::Component(component.id)) {
             draw_hover_outline(
@@ -536,6 +558,7 @@ pub fn draw_content(
         }
         let selected = view.editor.selection.has_net_label(label.id)
             || band_labels.is_some_and(|band| band.takes_bounds(min, max));
+        let lit = lit_net.is_some_and(|net| net.is_name_highlighted(&label.name));
         draw_net_label_attached(
             painter,
             viewport,
@@ -546,7 +569,7 @@ pub fn draw_content(
                 preview: false,
                 partners: overlays.off_sheet_references.get(&label.id),
             },
-            palette,
+            if lit { &lit_palette } else { palette },
         );
     }
 

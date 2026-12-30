@@ -1805,6 +1805,16 @@ pub fn draw_open_pin_marks(
     }
 }
 
+/// A pin of the lit net: a ring round its end, which shows where a net
+/// joined by a label or by touching pins is, with no wire to light.
+pub fn draw_lit_pin(painter: &Painter, viewport: &Viewport, end: Point, palette: &Palette) {
+    painter.circle_stroke(
+        viewport.schematic_to_screen(end),
+        (lod::open_pin_side_pt(viewport.zoom) * 0.75).max(3.0),
+        Stroke::new(1.5, palette.canvas_net_highlight),
+    );
+}
+
 /// A pin marked no-connect: a cross centred on its end, in the drawing's
 /// wire ink at a wire's weight, reaching
 /// [`drawing_metrics::NO_CONNECT_HALF_WORLD`] each way, so it scales with the
