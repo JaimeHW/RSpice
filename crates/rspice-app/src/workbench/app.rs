@@ -1436,9 +1436,9 @@ fn should_persist_application_state(state: &AppState) -> bool {
     !state.model.safe_mode.hosts_project()
 }
 
-/// Keep the open project's results store with it, and say each run a full store stopped: one
-/// line in the log and one finding, as a run whose volume filled says, and its
-/// outcome announced again where the run had ended.
+/// Keep the open project's results store with it, and say that a full store stopped a run: one
+/// line in the log and one finding, as a run whose volume filled says, and its outcome announced
+/// again where the run had ended. An older run says it where it is listed, and a save names it.
 #[cfg(target_arch = "wasm32")]
 fn follow_browser_results_store(state: &mut AppState, ctx: &Context) {
     use rspice_app_state::diagnostics::{LogSeverity, LogSource};
@@ -1453,12 +1453,6 @@ fn follow_browser_results_store(state: &mut AppState, ctx: &Context) {
         project.clone(),
     );
     for (run_sequence, stop) in browser::follow(&mut state.model.simulation, project, ctx) {
-        let line = format!("{}: {}", stop.analysis, storage_stop_message(&stop));
-        state.record(LogSeverity::Error, LogSource::Run, line);
-        let facts = state.slot_facts();
-        state
-            .model
-            .publish_results_storage_stop(&stop, run_sequence, facts);
         let run = state
             .model
             .simulation
@@ -1467,6 +1461,15 @@ fn follow_browser_results_store(state: &mut AppState, ctx: &Context) {
         if let Some(run_id) = run.map(|run| run.run_id) {
             state.runs.run_watch.outcome_changed(run_id);
         }
+        if !state.model.run_outcome_stands(run_sequence) {
+            continue;
+        }
+        let line = format!("{}: {}", stop.analysis, storage_stop_message(&stop));
+        state.record(LogSeverity::Error, LogSource::Run, line);
+        let facts = state.slot_facts();
+        state
+            .model
+            .publish_results_storage_stop(&stop, run_sequence, facts);
     }
 }
 

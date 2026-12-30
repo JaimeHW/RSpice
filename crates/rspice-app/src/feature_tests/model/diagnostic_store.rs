@@ -376,6 +376,39 @@ fn a_dispatched_run_supersedes_the_failures_earlier_runs_reported() {
     assert_eq!(republished, Some(failed));
 }
 
+/// A browser refuses the results of an older run too, as when a project is
+/// opened there: only the newest run's outcome, and those of the campaign it
+/// is in, still stand to be reported on.
+#[test]
+fn only_the_newest_run_and_its_campaign_still_stand() {
+    use rspice_app_state::state::{SimulationCampaignMembership, SimulationRun};
+
+    let mut state = AppState::default();
+    let campaign = rspice_app_state::product::SimulationCampaignId::new();
+    let member = |sequence, index| {
+        let mut run = SimulationRun::new(sequence);
+        run.set_campaign_membership(
+            SimulationCampaignMembership::new(campaign, index, 2).expect("a valid membership"),
+        )
+        .expect("a fresh run joins its campaign");
+        run
+    };
+    state.model.simulation.retained.runs =
+        vec![SimulationRun::new(1), member(2, 1), member(3, 2)].into();
+    let standing =
+        |state: &AppState| [1, 2, 3, 4].map(|sequence| state.model.run_outcome_stands(sequence));
+    assert_eq!(standing(&state), [false, true, true, false]);
+
+    state.model.simulation.retained.runs = vec![
+        SimulationRun::new(1),
+        member(2, 1),
+        member(3, 2),
+        SimulationRun::new(4),
+    ]
+    .into();
+    assert_eq!(standing(&state), [false, false, false, true]);
+}
+
 /// A run with nothing retained has no outcome left to state.
 #[test]
 fn a_retired_run_takes_its_failure_with_it() {

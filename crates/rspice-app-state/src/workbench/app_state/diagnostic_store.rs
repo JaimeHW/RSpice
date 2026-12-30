@@ -1708,6 +1708,21 @@ impl Model {
         }
     }
 
+    /// Whether the outcome of the run `run_sequence` still stands: no run has
+    /// been dispatched since, but for other members of its own campaign. What
+    /// is learned of an older run later is no finding, for the newer run may
+    /// have found the same.
+    #[must_use]
+    pub fn run_outcome_stands(&self, run_sequence: u64) -> bool {
+        let newest = self.simulation.retained.runs.iter().map(|run| run.id).max();
+        newest.is_some_and(|newest| {
+            newest == run_sequence
+                || self
+                    .run_campaign(newest)
+                    .is_some_and(|campaign| self.run_campaign(run_sequence) == Some(campaign))
+        })
+    }
+
     /// Withdraw every run outcome except the dispatched run's own and, inside
     /// a campaign, the outcomes of that campaign's other members.
     ///
