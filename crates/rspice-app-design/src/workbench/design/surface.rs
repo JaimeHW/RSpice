@@ -734,12 +734,8 @@ fn read_only_banner(
         )),
         _ => None,
     };
-    let (_, clicked) = canvas_banner_with_action(
-        ui,
-        Some(BannerMark::Problem(Problem::Warning)),
-        &message,
-        action,
-    );
+    let (_, clicked) =
+        canvas_banner_with_action(ui, BannerMark::Problem(Problem::Warning), &message, action);
     if !clicked {
         return;
     }
@@ -791,7 +787,7 @@ fn pick_banner(ui: &mut Ui, wb: &mut crate::workbench::state::WorkbenchSession) 
         )
     };
     let (_, pressed) =
-        canvas_banner_with_action(ui, Some(BannerMark::Pick), &message, Some((action, None)));
+        canvas_banner_with_action(ui, BannerMark::Pick, &message, Some((action, None)));
     if pressed && let Some(pick) = wb.schematic_pick.cancel() {
         wb.activate(pick.return_to);
     }
@@ -810,7 +806,7 @@ enum BannerMark {
 /// ordinary tone on the panel's own inset, which runs the page's whole
 /// width however short the words are.
 fn canvas_banner(ui: &mut Ui, problem: Problem, message: &str) -> egui::Response {
-    canvas_banner_with_action(ui, Some(BannerMark::Problem(problem)), message, None).0
+    canvas_banner_with_action(ui, BannerMark::Problem(problem), message, None).0
 }
 
 /// [`canvas_banner`] with a button after the words that lifts what it
@@ -818,7 +814,7 @@ fn canvas_banner(ui: &mut Ui, problem: Problem, message: &str) -> egui::Response
 /// beside its label is greyed, saying it on hover.
 fn canvas_banner_with_action(
     ui: &mut Ui,
-    lead: Option<BannerMark>,
+    lead: BannerMark,
     message: &str,
     action: Option<(&str, Option<&str>)>,
 ) -> (egui::Response, bool) {
@@ -832,18 +828,14 @@ fn canvas_banner_with_action(
             ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = CANVAS_BANNER_MARK_GAP;
-                if let Some(lead) = lead {
-                    let side = egui::Vec2::splat(CANVAS_BANNER_MARK_SIDE);
-                    let (mark, _) = ui.allocate_exact_size(side, egui::Sense::hover());
-                    match lead {
-                        BannerMark::Problem(problem) => {
-                            paint_problem_mark(ui.painter(), mark, problem)
-                        }
-                        BannerMark::Pick => crate::ui::icons::Icon::Select.paint(
-                            ui.painter(),
-                            mark,
-                            t.color.text_dim,
-                        ),
+                let (mark, _) = ui.allocate_exact_size(
+                    egui::vec2(CANVAS_BANNER_MARK_SIDE, CANVAS_BANNER_MARK_SIDE),
+                    egui::Sense::hover(),
+                );
+                match lead {
+                    BannerMark::Problem(problem) => paint_problem_mark(ui.painter(), mark, problem),
+                    BannerMark::Pick => {
+                        crate::ui::icons::Icon::Select.paint(ui.painter(), mark, t.color.text_dim)
                     }
                 }
                 let words = ui.label(message);

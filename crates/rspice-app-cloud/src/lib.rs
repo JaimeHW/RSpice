@@ -38,7 +38,7 @@
 // The model's, the services' and the framework's modules, at the paths the
 // cloud feature has always named them by.
 use rspice_app_services::io;
-use rspice_app_state::{diagnostics, product, state, time_compat};
+use rspice_app_state::{product, state, time_compat};
 use rspice_app_workbench::ui;
 
 pub mod services {
@@ -68,8 +68,6 @@ pub mod workbench {
     pub mod account_organization;
     pub mod app {
         pub mod dialogs {
-            pub(crate) use rspice_app_workbench::workbench::app::dialogs::review_primitives;
-
             pub mod update_check;
         }
     }

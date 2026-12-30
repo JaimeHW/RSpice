@@ -131,8 +131,8 @@ impl RSpiceApp {
             self.state.shortcut_resolver.reset();
             return;
         }
-        // The editor the page drew last frame, as the menus also see it.
         self.escape_closes_live_panel(ctx);
+        // The editor the page drew last frame, as the menus also see it.
         let source_editor_focus = !plot
             && self
                 .state
