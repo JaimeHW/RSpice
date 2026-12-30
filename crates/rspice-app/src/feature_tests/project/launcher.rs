@@ -426,11 +426,14 @@ fn the_launchers_list_is_worked_from_its_search_field_and_each_row_has_its_pin()
         "the upper row's pin is its own"
     );
 
-    // Down twice from the search field stands on the lower row, which Enter
-    // opens.
+    // Down twice from the search field stands on the lower row, which is
+    // ringed and which Enter opens.
+    let ringed = || rspice_app_workbench::ui::theme::keyboard_moved_focus_last(&ctx);
     let field = named(&settle(&mut app, Vec::new()), "Search recent projects")[0];
     settle(&mut app, press(field));
+    assert!(!ringed(), "the pointer rings nothing");
     settle(&mut app, key(Key::ArrowDown).to_vec());
+    assert!(ringed(), "the row the arrow stops at is ringed");
     settle(&mut app, key(Key::ArrowDown).to_vec());
     settle(&mut app, key(Key::Enter).to_vec());
     let opened = |app: &RSpiceApp| app.state.model.workspace.content.project.path.clone();

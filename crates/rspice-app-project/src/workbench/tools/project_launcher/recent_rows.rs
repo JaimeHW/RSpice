@@ -374,7 +374,8 @@ impl SearchKeys {
 }
 
 /// Move the keyboard between `rows`, the ones it can stop at, with Up and
-/// Down, and onto the first where the search field was left with Down.
+/// Down, and onto the first where the search field was left with Down. The
+/// row it stops at is ringed, as one reached with Tab is.
 fn walk_rows(ui: &Ui, rows: &[Response], keys: SearchKeys) {
     let next = if keys.enter_list {
         Some(0)
@@ -398,6 +399,7 @@ fn walk_rows(ui: &Ui, rows: &[Response], keys: SearchKeys) {
         })
     };
     if let Some(row) = next.and_then(|next| rows.get(next)) {
+        theme::note_keyboard_focus(ui.ctx());
         row.request_focus();
         row.scroll_to_me(None);
     }
