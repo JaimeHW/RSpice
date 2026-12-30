@@ -173,7 +173,7 @@ impl Words {
                     None => self.sweep(&noise.fstart, &noise.fstop, &noise.points, points),
                 }
             }
-            AnalysisDraft::PoleZero(pz) => self.from_to(
+            AnalysisDraft::PoleZero(pz) => self.between(
                 &voltage(&pz.input_pos, &pz.input_neg),
                 &voltage(&pz.output_pos, &pz.output_neg),
             ),
@@ -229,7 +229,7 @@ impl Words {
                 sp.sweep_type_idx,
             ),
             AnalysisDraft::Pac(pac) | AnalysisDraft::Hbac(pac) => {
-                self.from_to(
+                self.between(
                     pac.input_source.trim(),
                     &voltage(&pac.output_node, &pac.output_ref),
                 );
@@ -250,7 +250,7 @@ impl Words {
                 );
             }
             AnalysisDraft::Pxf(pxf) => {
-                self.from_to(
+                self.between(
                     pxf.input_source.trim(),
                     &voltage(&pxf.output_node, &pxf.output_ref),
                 );
@@ -262,7 +262,7 @@ impl Words {
                 );
             }
             AnalysisDraft::TransferFunction(xf) => {
-                self.from_to(xf.input_source.trim(), &voltage(&xf.output_expression, ""));
+                self.between(xf.input_source.trim(), &voltage(&xf.output_expression, ""));
                 match xf.swept {
                     true => self.ac(&xf.band),
                     false => self.details.push("at DC".to_owned()),
@@ -290,7 +290,7 @@ impl Words {
                 self.frequencies(&noise.sweep);
             }
             AnalysisDraft::Qpac(qpac) => {
-                self.from_to(
+                self.between(
                     qpac.input_source.trim(),
                     &voltage(&qpac.output_node, &qpac.output_ref),
                 );
@@ -365,7 +365,7 @@ impl Words {
         self.about_what("of", what);
     }
 
-    fn from_to(&mut self, from: &str, to: &str) {
+    fn between(&mut self, from: &str, to: &str) {
         self.about_what("from", from);
         self.about_what("to", to);
     }

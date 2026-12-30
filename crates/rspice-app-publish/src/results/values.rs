@@ -31,7 +31,7 @@ pub(crate) fn measured(run: &SimulationRun, members: &[usize], digits: usize) ->
             Some(producer) => mine.contains(&producer),
             None => members.contains(&0),
         });
-    let mut values: Vec<Measured> = rows.map(|row| limited(row)).collect();
+    let mut values: Vec<Measured> = rows.map(limited).collect();
     let bounded: HashSet<String> = (judged.rows.iter())
         .map(|row| row.measurement.to_ascii_lowercase())
         .collect();

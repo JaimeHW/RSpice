@@ -90,6 +90,9 @@ pub fn build_deck_bundle(
     )
 }
 
+/// The deck as archived and its includes, each with the file it is.
+pub type ArchivedDeck<'a> = (String, Vec<(&'a Path, BundledFile)>);
+
 /// `deck` and the files it includes, laid out for a bundle whose deck is at
 /// `deck_path`: an include inside `deck_folder` at its path relative to the
 /// deck, any other beside the deck by its file name, and every
@@ -98,15 +101,13 @@ pub fn build_deck_bundle(
 /// directive of the deck that already names one of `beside`, the files
 /// written beside the deck, is left as it is, and so is what that file
 /// includes.
-///
-/// Answers the deck as archived and the includes, each with the file it is.
 pub fn bundled_includes<'a>(
     deck: &str,
     deck_folder: Option<&Path>,
     deck_path: &str,
     beside: &[BundledFile],
     includes: &[IncludedFile<'a>],
-) -> Result<(String, Vec<(&'a Path, BundledFile)>), String> {
+) -> Result<ArchivedDeck<'a>, String> {
     let included = includes
         .iter()
         .map(|include| include.path)

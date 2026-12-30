@@ -105,7 +105,7 @@ fn in_unit(bytes: u64, whole: u64) -> String {
     let (kilobytes, megabytes) = (bytes as f64 / 1e3, bytes as f64 / 1e6);
     match whole {
         ..950_000 => format!("{:.0} KB", kilobytes.ceil()),
-        ..10_000_000 => format!("{megabytes:.1} MB"),
+        950_000..10_000_000 => format!("{megabytes:.1} MB"),
         _ => format!("{megabytes:.0} MB"),
     }
 }
