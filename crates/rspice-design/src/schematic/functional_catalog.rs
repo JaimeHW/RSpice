@@ -2451,6 +2451,15 @@ mod tests {
     use super::*;
     use rspice_core_netlist::netlist::{lexer::parse_spice_value_complete, parse_netlist};
 
+    /// The parameters that only a named device's card gives.
+    fn names_of_devices(
+        descriptor: &FunctionalPartDescriptor,
+    ) -> std::collections::BTreeSet<String> {
+        (descriptor.device_parameters().iter())
+            .map(|parameter| parameter.name.to_ascii_uppercase())
+            .collect()
+    }
+
     /// The parts that are subcircuits of the functional library.
     fn library_subcircuits() -> impl Iterator<Item = &'static FunctionalPartDescriptor> {
         functional_parts()
@@ -2662,7 +2671,8 @@ mod tests {
                 assert_eq!(subcircuit.ports, subcircuits[0].ports);
             }
             // The sheet is the part's subcircuits: every parameter they
-            // declare is offered, and nothing is offered that none declares.
+            // declare is offered, or kept for the cards of named devices, and
+            // nothing is offered that none declares.
             let declared = subcircuits
                 .iter()
                 .flat_map(|subcircuit| {
@@ -2682,8 +2692,15 @@ mod tests {
                 "{} offers a parameter twice",
                 descriptor.display_name
             );
+            let of_devices = names_of_devices(descriptor);
+            assert!(
+                offered.is_disjoint(&of_devices),
+                "{} offers a parameter that only a device's card gives",
+                descriptor.display_name
+            );
             assert_eq!(
-                offered, declared,
+                &offered | &of_devices,
+                declared,
                 "{}: the sheet and the subcircuit name different parameters",
                 descriptor.display_name
             );
@@ -2768,8 +2785,8 @@ mod tests {
     }
 
     /// Every part's text declares the ports the engine's parse of the library
-    /// reads and the parameters its sheet offers, so a kept text is read the
-    /// way the library's own is.
+    /// reads, and the parameters its sheet offers and a device's card gives,
+    /// so a kept text is read the way the library's own is.
     #[test]
     fn a_parts_text_declares_the_ports_the_engine_reads_and_its_sheets_parameters() {
         let upper = |names: &[String]| {
@@ -2794,7 +2811,12 @@ mod tests {
             let read = upper(&declared.parameters)
                 .into_iter()
                 .collect::<std::collections::BTreeSet<_>>();
-            assert_eq!(read, offered, "{}", part.name);
+            assert_eq!(
+                read,
+                &offered | &names_of_devices(descriptor),
+                "{}",
+                part.name
+            );
         }
 
         let amp = ".subckt AMP IN OUT PARAMS: GAIN = {2 * K} K='a b'\n+ ROUT=50 ; output\n\
