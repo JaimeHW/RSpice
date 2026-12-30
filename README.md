@@ -22,6 +22,14 @@ noise.
 
 <em>A Verilog PWM controller drives three instances of the same two-sheet gate driver. The plot shows the filtered 400 Hz outputs, 120° apart.</em>
 
+<img src="assets/screenshots/results-sar-adc.png" alt="Results workspace showing a 12-bit SAR ADC with DOUT expanded into twelve logic traces above the sine input and the staircase reconstructed from the output codes" width="100%" />
+
+<em>The 12-bit SAR ADC samples at 1.25 MS/s. The cursors mark two consecutive sample pulses 800 ns apart.</em>
+
+<img src="assets/screenshots/rf-smith-chart.png" alt="Smith chart of an amplifier’s S11 and S22 from 600 MHz to 4.2 GHz with available gain circles and two-port stability measurements" width="100%" />
+
+<em>At 2.4 GHz, the amplifier has an input return loss of 13.43 dB relative to 50 Ω.</em>
+
 </div>
 
 ---
@@ -40,12 +48,6 @@ inserts connect modules where analog and discrete ports share a node.
 The command line, desktop app and browser share `rspice-core`. The
 [capability matrix](crates/rspice-veriloga/README.md#capability-matrix)
 lists which Verilog features depend on the build, model and analysis.
-
-<p align="center">
-  <img src="assets/screenshots/results-sar-adc.png" alt="Results workspace showing a 12-bit SAR ADC with DOUT expanded into twelve logic traces above the sine input and the staircase reconstructed from the output codes" width="100%" />
-  <br />
-  <em>The 12-bit SAR ADC samples at 1.25 MS/s. The cursors mark two consecutive sample pulses 800 ns apart.</em>
-</p>
 
 ## Quick start
 
@@ -161,12 +163,6 @@ Rp pump 0 1k
 .PSTB DEC 40 1 1meg PROBE=Vprobe
 .end
 ```
-
-<p align="center">
-  <img src="assets/screenshots/rf-smith-chart.png" alt="Smith chart of an amplifier’s S11 and S22 from 600 MHz to 4.2 GHz with available gain circles and two-port stability measurements" width="100%" />
-  <br />
-  <em>At 2.4 GHz, the amplifier has an input return loss of 13.43 dB relative to 50 Ω.</em>
-</p>
 
 ## Devices
 
