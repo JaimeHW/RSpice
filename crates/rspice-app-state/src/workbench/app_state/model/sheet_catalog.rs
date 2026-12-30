@@ -283,6 +283,15 @@ impl Model {
         self.schematic.session.editor.selection = selection;
     }
 
+    /// Which sheets a cell view has is the project's, so a guest in a live
+    /// session changes no sheet but by drawing on it.
+    pub(super) fn sheets_may_change(&self) -> Result<(), String> {
+        let refusal = self.safe_mode.read_only_reason();
+        refusal
+            .filter(|_| self.safe_mode.hosts_project())
+            .map_or(Ok(()), Err)
+    }
+
     /// Apply one edit to the active cell view's sheet catalog and publish the
     /// result as a single project transaction, so undo restores the whole
     /// change.
@@ -309,6 +318,7 @@ impl Model {
         &mut self,
         id: SheetId,
     ) -> Result<SheetDeleteReceipt, String> {
+        self.sheets_may_change()?;
         let owner = self.workspace.content.active_schematic_reference();
         let key = owner.key();
         let before = (*self.workspace.content.design_management).clone();
@@ -366,6 +376,7 @@ impl Model {
         source: Option<SheetId>,
         definition: impl FnOnce(&SheetCatalog, SheetId) -> Result<SheetDefinition, String>,
     ) -> Result<SheetId, String> {
+        self.sheets_may_change()?;
         if self.schematic.session.read_only {
             return Err("The schematic is read-only, so its sheets stay as they are.".to_owned());
         }
@@ -491,6 +502,7 @@ impl Model {
         before: DesignManagementCatalog,
         candidate: DesignManagementCatalog,
     ) -> Result<(), String> {
+        self.sheets_may_change()?;
         candidate.validate().map_err(|error| error.to_string())?;
         let owner = self.workspace.content.active_schematic_reference();
         self.workspace

@@ -370,6 +370,10 @@ impl Model {
             let view = cell_view.display_path();
             return Some(match cause {
                 ReadOnlyCause::Project => "The project is read-only".to_owned(),
+                ReadOnlyCause::LiveSession => {
+                    let why = self.live_session_refusal(cell_view).unwrap_or_default();
+                    why.trim_end_matches('.').to_owned()
+                }
                 ReadOnlyCause::HierarchyReference => {
                     format!("{view} is open as a read-only reference")
                 }

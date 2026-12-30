@@ -72,7 +72,7 @@ pub fn results_unsaved(state: &dyn LifecycleSource) -> bool {
 /// open read-only and holds a run its file does not. They are unsaved work
 /// until a save writes them or the reader leaves them.
 pub(super) fn results_held_back(view: &LifecycleView<'_>, compared: &DirtyComparison) -> bool {
-    if !compared.results_unsaved() || view.model.live_write_locks.mirror {
+    if !compared.results_unsaved() || view.model.safe_mode.hosts_project() {
         return false;
     }
     let writes = &view.platform.results_writes;
@@ -146,7 +146,7 @@ fn destination(state: &dyn LifecycleSource) -> Option<PathBuf> {
         && view.platform.results_save.is_none()
         && view.platform.results_writes.stopped != Some(version(view.platform))
         && !view.model.safe_mode.project_read_only()
-        && !view.model.live_write_locks.mirror;
+        && !view.model.safe_mode.hosts_project();
     writable
         .then(|| canonical_native_path(view.platform))
         .flatten()

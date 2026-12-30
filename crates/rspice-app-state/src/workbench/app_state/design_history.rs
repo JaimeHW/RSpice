@@ -2129,7 +2129,10 @@ impl Model {
         if !self.project_open.is_open() {
             return Some("No project is open.".to_owned());
         }
-        if self.safe_mode.project_read_only() {
+        if let Some(refusal) = self.live_session_refusal(reference) {
+            return Some(refusal);
+        }
+        if self.project_keeps_read_only(reference) {
             return Some("The project is open read-only.".to_owned());
         }
         if self
@@ -2162,13 +2165,14 @@ impl Model {
 
 /// Whether the document `reference` names refuses writes.
 ///
-/// The three owners of that refusal are the same ones the active-document
-/// gate consults — safe mode, a read-only hierarchy reference, a read-only
-/// library master — asked about the document a record owns rather than the
+/// The owners of that refusal are the same ones the active-document gate
+/// consults — safe mode, a live session, a read-only hierarchy reference, a
+/// read-only library master — asked about the document a record owns rather
+/// than the
 /// one in front of the operator. A record must fail closed on its own
 /// document, and must not fail on someone else's.
 fn document_read_only(state: &Model, reference: &CellViewRef) -> bool {
-    state.safe_mode.project_read_only()
+    state.project_keeps_read_only(reference)
         || state
             .workspace
             .content

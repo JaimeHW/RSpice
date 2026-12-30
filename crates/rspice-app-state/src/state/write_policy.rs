@@ -1,7 +1,9 @@
-//! What this process may write: the safe-mode policy it was started under and
-//! the documents another live-session participant holds the write lease on.
+//! What this process may write: the safe-mode policy it was started under, how
+//! the project was opened, and who edits what in a live session.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+
+use crate::product::RunId;
 
 /// Safe-mode controls requested for this process. Each option is one the
 /// running process enforces; an option with nothing behind it is not offered.
@@ -41,6 +43,9 @@ pub enum OpenedReadOnly {
     /// project open: who and since when, when that window's record could be
     /// read. A browser tab is never named.
     OpenElsewhere { holder: Option<ProjectHolder> },
+    /// It is the project of the host of a live session, by their name. The
+    /// host decides whether a guest may keep a copy.
+    LiveSession { host: String, may_keep_copy: bool },
 }
 
 /// The window that holds a project open.
@@ -86,6 +91,9 @@ impl OpenedReadOnly {
             }
             Self::OpenElsewhere { holder: None } => {
                 "Opened read-only: another RSpice window has this project open.".to_owned()
+            }
+            Self::LiveSession { host, .. } => {
+                format!("This is {host}\u{2019}s project. Only {host} can change this.")
             }
         }
     }
@@ -134,6 +142,36 @@ impl LocalSafeModeState {
         (self.active && self.applied.open_project_read_only) || self.opened_read_only.is_some()
     }
 
+    /// Whether the open project is that of the host of a live session.
+    pub const fn hosts_project(&self) -> bool {
+        matches!(
+            self.opened_read_only,
+            Some(OpenedReadOnly::LiveSession { .. })
+        )
+    }
+
+    /// Why a guest in a live session does not save the host's project: never
+    /// in its place, and as a `copy` only when the host allows that. `None`
+    /// for a project of one's own.
+    pub fn guest_save_refusal(&self, copy: bool) -> Option<String> {
+        let Some(OpenedReadOnly::LiveSession {
+            host,
+            may_keep_copy,
+        }) = &self.opened_read_only
+        else {
+            return None;
+        };
+        match (may_keep_copy, copy) {
+            (true, true) => None,
+            (true, false) => Some(format!(
+                "This is {host}\u{2019}s project, and {host} saves it. To keep it, save a copy."
+            )),
+            (false, _) => Some(format!(
+                "This is {host}\u{2019}s project, and {host} does not let guests keep a copy."
+            )),
+        }
+    }
+
     /// Why the project is read-only, in the words every refused write gives.
     pub fn read_only_reason(&self) -> Option<String> {
         if self.active && self.applied.open_project_read_only {
@@ -174,23 +212,34 @@ impl LocalSafeModeState {
             OpenedReadOnly::OpenElsewhere { holder: None } => {
                 "the project is open read-only because another RSpice window has it open".to_owned()
             }
+            OpenedReadOnly::LiveSession { host, .. } => {
+                format!("this is {host}\u{2019}s project, and only {host} can change this")
+            }
         })
     }
 }
 
-/// Documents another live-session participant currently holds the write
-/// lease on, projected each frame by the live-session engine. Runtime-only:
-/// empty whenever no live session is attached. Schematic buffers gate
-/// through their own `read_only` flag and use these entries for the deny
-/// message.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct LiveWriteLocks {
-    /// Locked schematic buffers, by cell-view key → holder display name.
-    pub schematic_views: HashMap<String, String>,
-    /// This install is a live-session guest mirroring the host's project,
-    /// so documents without a held lease are read-only wholesale.
-    pub mirror: bool,
-    /// Whether the session policy lets this mirror be saved as a copy.
-    /// Meaningful only while `mirror` is set.
-    pub mirror_save_copy_allowed: bool,
+/// Who edits which sheet of the open project in a live session. Empty while
+/// there is no session. Only the live session writes it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LiveEditing {
+    /// This window is the host's.
+    pub hosting: bool,
+    /// The host lets this window ask to edit a sheet.
+    pub may_edit: bool,
+    /// The sheets that this guest's window edits, by the key of the cell view.
+    pub here: HashSet<String>,
+    /// The sheets that this guest's window has asked to edit.
+    pub asked: HashSet<String>,
+    /// The sheets that somebody else edits, and who does.
+    pub elsewhere: HashMap<String, String>,
+    /// The host's results that this guest's window has, and whether the host's
+    /// app holds them for current. A guest's copy of the project leaves out
+    /// what only the host's computer has, so it cannot say that itself.
+    /// `None` until the host's app has said it.
+    pub hosts_results: HashMap<RunId, Option<bool>>,
+    /// Something that was drawn here has not reached the host.
+    pub unsent: bool,
+    /// Why nothing goes back and forth at the moment, as a sentence.
+    pub waits: Option<String>,
 }

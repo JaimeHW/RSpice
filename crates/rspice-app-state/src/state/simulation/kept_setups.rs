@@ -29,6 +29,12 @@ impl KeptSetups {
         self.current.get(&run).copied()
     }
 
+    /// Every judgement: the runs of the open test that kept a setup.
+    #[must_use]
+    pub const fn judgements(&self) -> &HashMap<RunId, bool> {
+        &self.current
+    }
+
     /// Whether these judgements were made against `against`.
     pub(crate) fn made_against(&self, against: &(u64, Option<ContentDigest>, Vec<RunId>)) -> bool {
         self.against.as_ref() == Some(against)

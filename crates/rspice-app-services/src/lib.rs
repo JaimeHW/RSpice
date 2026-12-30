@@ -26,7 +26,6 @@ pub mod io;
 pub mod services {
     #[cfg(not(target_arch = "wasm32"))]
     mod links;
-    pub mod live_protocol;
     #[cfg(not(target_arch = "wasm32"))]
     pub mod open_windows;
     pub mod recent_files;

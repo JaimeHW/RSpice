@@ -17,6 +17,7 @@ impl Model {
         before: DesignManagementCatalog,
         candidate: DesignManagementCatalog,
     ) -> Result<ObjectRevision, String> {
+        self.sheets_may_change()?;
         candidate.validate().map_err(|error| error.to_string())?;
         let owner = self.workspace.content.active_schematic_reference();
         let committed_revision = self

@@ -77,7 +77,7 @@ pub fn read_only_reason(model: &Model, bundle: &ProjectSourceBundle) -> Option<M
         .cell_views()
         .find_map(|view| model.view_read_only_cause(view))
         .map(|cause| match cause {
-            ReadOnlyCause::Project => MessageId::SourceProjectReadOnly,
+            ReadOnlyCause::Project | ReadOnlyCause::LiveSession => MessageId::SourceProjectReadOnly,
             ReadOnlyCause::HierarchyReference => MessageId::SourceReadOnlyReference,
             ReadOnlyCause::LockedElsewhere => MessageId::SourceLockedElsewhere,
             ReadOnlyCause::ReadOnlyLibrary => MessageId::SourceLibraryReadOnly,

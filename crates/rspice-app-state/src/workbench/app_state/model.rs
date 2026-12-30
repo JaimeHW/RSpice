@@ -154,9 +154,8 @@ pub struct Model {
     /// Safe mode applies only to this process. The prior session remains the
     /// persisted source of truth for the next ordinary launch.
     pub safe_mode: crate::state::write_policy::LocalSafeModeState,
-    /// Live-session write leases held by other participants, projected by
-    /// the live-session engine every frame it is attached.
-    pub live_write_locks: crate::state::write_policy::LiveWriteLocks,
+    /// Who edits which sheet in a live session. Runtime only.
+    pub live: crate::state::write_policy::LiveEditing,
     /// The sheet-membership and generated-symbol failures the drawing sync
     /// last recorded. Runtime only.
     pub recorded_sync_failures: schematic_sync::SyncFailures,

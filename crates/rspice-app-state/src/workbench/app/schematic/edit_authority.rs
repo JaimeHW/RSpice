@@ -6,13 +6,13 @@
 
 use rspice_schematic_editor::requests::EditorRequestSource;
 
-use crate::state::write_policy::OpenedReadOnly;
+use crate::state::write_policy::{LiveEditing, OpenedReadOnly};
 use crate::state::{CellViewRef, SchematicDocumentPolicy, SchematicSnapshot, Selection};
 
 use crate::workbench::app_state::model::Model;
 
-/// Why a cell view refuses writes: one of its four owners, each lifted a
-/// different way.
+/// Why a cell view refuses writes: one of its owners, each lifted a different
+/// way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReadOnlyCause {
     /// Safe mode, or this window, opened the whole project read-only.
@@ -24,6 +24,9 @@ pub enum ReadOnlyCause {
     LockedElsewhere,
     /// The view is a master of a read-only library.
     ReadOnlyLibrary,
+    /// In a live session somebody else edits the sheet, or the project is the
+    /// host's.
+    LiveSession,
 }
 
 impl Model {
@@ -43,14 +46,18 @@ impl Model {
     /// document a cellview stores, its Verilog-A source and its waivers
     /// included.
     ///
-    /// Safe mode is one of the four owners of that refusal, alongside a
-    /// read-only library master, a read-only hierarchy reference and a
-    /// library file another session holds the lock of. It belongs here
+    /// Safe mode is one of the owners of that refusal, alongside a live
+    /// session, a read-only library master, a read-only hierarchy reference and
+    /// a library file another session holds the lock of. It belongs here
     /// rather than only in the schematic gate because every document class
     /// — symbol, layout, hierarchy reference — writes into
     /// the same project that safe mode opened read-only.
     pub fn view_read_only_cause(&self, view: &CellViewRef) -> Option<ReadOnlyCause> {
-        if self.safe_mode.project_read_only() {
+        if self.safe_mode.safe_mode_read_only() {
+            Some(ReadOnlyCause::Project)
+        } else if self.live_session_keeps(view) {
+            Some(ReadOnlyCause::LiveSession)
+        } else if self.project_keeps_read_only(view) {
             Some(ReadOnlyCause::Project)
         } else if self.workspace.content.is_read_only_reference(view) {
             Some(ReadOnlyCause::HierarchyReference)
@@ -67,18 +74,56 @@ impl Model {
         }
     }
 
+    /// Whether the project is read-only and `view` with it. A guest in a live
+    /// session edits sheets of a project that is otherwise the host's.
+    pub fn project_keeps_read_only(&self, view: &CellViewRef) -> bool {
+        self.safe_mode.safe_mode_read_only()
+            || (self.safe_mode.opened_read_only.is_some() && !self.live.here.contains(&view.key()))
+    }
+
+    fn live_session_keeps(&self, view: &CellViewRef) -> bool {
+        let key = view.key();
+        self.live.elsewhere.contains_key(&key)
+            || (self.safe_mode.hosts_project() && !self.live.here.contains(&key))
+    }
+
+    /// Why a live session lets nobody edit `view` here, as a sentence, or
+    /// `None` while it does.
+    pub fn live_session_refusal(&self, view: &CellViewRef) -> Option<String> {
+        if !self.live_session_keeps(view) {
+            return None;
+        }
+        if let Some(name) = self.live.elsewhere.get(&view.key()) {
+            return Some(format!("{name} is editing this sheet."));
+        }
+        let Some(OpenedReadOnly::LiveSession { host, .. }) = &self.safe_mode.opened_read_only
+        else {
+            return None;
+        };
+        let drawing = self
+            .workspace
+            .content
+            .schematic_buffers
+            .contains_key(&view.key());
+        Some(if self.live.may_edit && drawing {
+            format!(
+                "This is {host}\u{2019}s project. To change this sheet, choose \u{201c}Edit this \
+                 sheet\u{201d} above it."
+            )
+        } else {
+            format!("This is {host}\u{2019}s project. Only {host} can change this.")
+        })
+    }
+
     /// Whether the drawing of `view` takes no edit: the project is read-only,
-    /// the view's library is, or somebody else in a live session holds it.
+    /// the view's library is, or somebody else in a live session edits it.
     pub fn drawing_read_only(&self, view: &CellViewRef) -> bool {
-        self.safe_mode.project_read_only()
+        self.project_keeps_read_only(view)
+            || self.live.elsewhere.contains_key(&view.key())
             || self
                 .library_manager
                 .get_library(&view.library)
                 .is_some_and(|library| library.read_only)
-            || self
-                .live_write_locks
-                .schematic_views
-                .contains_key(&view.key())
     }
 
     /// Set why this window does not write the open project, `None` once it
@@ -86,6 +131,18 @@ impl Model {
     /// it was opened with, so each drawing already open takes the new one.
     pub fn set_opened_read_only(&mut self, why: Option<OpenedReadOnly>) {
         self.safe_mode.opened_read_only = why;
+        self.answer_every_drawing();
+    }
+
+    /// Set who edits which sheet in the live session.
+    pub fn set_live_editing(&mut self, live: LiveEditing) {
+        if self.live != live {
+            self.live = live;
+            self.answer_every_drawing();
+        }
+    }
+
+    fn answer_every_drawing(&mut self) {
         let mut answers = std::collections::HashMap::new();
         for key in self.workspace.content.schematic_buffers.keys() {
             if let Some(view) = CellViewRef::from_key(key) {

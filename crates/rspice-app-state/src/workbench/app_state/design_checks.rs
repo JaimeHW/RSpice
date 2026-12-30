@@ -248,7 +248,8 @@ pub struct DesignCheckRuntime {
 }
 
 impl DesignCheckRuntime {
-    fn receipt(&self, subject: &CellViewRef) -> Option<&CellViewCheckReceipt> {
+    /// The last check of `subject`, whether or not it still describes it.
+    pub fn receipt(&self, subject: &CellViewRef) -> Option<&CellViewCheckReceipt> {
         self.receipts.get(&owner_key(subject))
     }
 

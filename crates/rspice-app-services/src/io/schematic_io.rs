@@ -352,11 +352,9 @@ pub(crate) fn serialize_schematic_file(file: &SchematicFile) -> Result<String, S
     Ok(contents)
 }
 
-/// Compact, borrow-based serialization of one schematic buffer for the
-/// live-session wire. The output is the `SchematicFile` shape (metadata
-/// defaulted), so `load_schematic_text` reads it unchanged; saves keep
-/// their pretty-printed form via `save_schematic_file`.
-pub fn serialize_schematic_for_wire(
+/// One drawing as a schematic file on one line, for a live session to send.
+/// [`load_schematic_text`] reads it.
+pub fn serialize_schematic_compact(
     schematic: &rspice_design::schematic::owned::Schematic,
 ) -> Result<Vec<u8>, SchematicIoError> {
     #[derive(Serialize)]

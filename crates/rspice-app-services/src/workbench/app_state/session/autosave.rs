@@ -480,10 +480,7 @@ fn model_edit_stamp(model: &Model) -> Option<u64> {
 fn autosave_home(model: &Model, platform: &PlatformState) -> bool {
     let kept = durable_records::browser_records().is_none()
         || platform.project_lifecycle.binding().is_some();
-    platform.project_lifecycle.is_open()
-        && kept
-        && !model.safe_mode.project_read_only()
-        && !model.live_write_locks.mirror
+    platform.project_lifecycle.is_open() && kept && !model.safe_mode.project_read_only()
 }
 
 /// Whether an autosave written now ([`write_now`]) keeps the open project's

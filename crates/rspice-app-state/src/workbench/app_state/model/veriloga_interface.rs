@@ -668,7 +668,9 @@ impl Model {
         // stands, and the cell keeps the interface it has.
         if let Some(cause) = self.view_read_only_cause(reference) {
             return VerilogAInterfaceOutcome::Refused(match cause {
-                ReadOnlyCause::Project => "the project is read-only".to_owned(),
+                ReadOnlyCause::Project | ReadOnlyCause::LiveSession => {
+                    "the project is read-only".to_owned()
+                }
                 ReadOnlyCause::HierarchyReference => {
                     "the cell is open as a read-only reference".to_owned()
                 }

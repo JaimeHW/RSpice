@@ -38,7 +38,7 @@ impl Model {
             model_library_manager: crate::workbench::workspace::default_model_library_manager(),
             preferences: Default::default(),
             safe_mode: crate::state::write_policy::LocalSafeModeState::default(),
-            live_write_locks: crate::state::write_policy::LiveWriteLocks::default(),
+            live: crate::state::write_policy::LiveEditing::default(),
             recorded_sync_failures: Default::default(),
             frame_sync: Default::default(),
             held_projection: Default::default(),

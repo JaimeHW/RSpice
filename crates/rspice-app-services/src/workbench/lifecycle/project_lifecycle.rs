@@ -116,9 +116,9 @@ struct BrowserConflict {
 pub enum ProjectCloseDestination {
     /// The no-project landing: `Workspace::Project` with nothing open.
     EmptyWorkbench,
-    /// Joining a live session: the same landing, where this install then
-    /// waits for the session host's project snapshot.
-    LiveMirror,
+    /// The same landing, where the project of the live session's host opens
+    /// next.
+    HostsProject,
     /// Safe mode, started with these options once the project has closed.
     SafeMode(crate::state::write_policy::LocalSafeModeOptions),
 }
@@ -214,6 +214,18 @@ pub fn capture_snapshot(
     capture_snapshot_holding(&state.lifecycle_view(), content, RunRecords::Whole)
 }
 
+/// The project as a save writes it, but for what its runs measured: each run
+/// is there by its header.
+pub fn snapshot_with_run_headers(
+    state: &dyn LifecycleSource,
+) -> Result<ProjectSnapshot, ProjectLifecycleError> {
+    capture_snapshot_holding(
+        &state.lifecycle_view(),
+        SnapshotContent::Committed,
+        RunRecords::Headers,
+    )
+}
+
 /// How much of each retained run a capture records.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RunRecords {
@@ -301,12 +313,19 @@ pub fn generated_netlist_input_digest(
 /// keeps work reads [`has_unsaved_changes_fresh`].
 pub fn has_unsaved_changes(state: &dyn LifecycleSource) -> bool {
     let view = state.lifecycle_view();
-    dirty_answer::read(&view, |comparison| holds_unsaved_work(&view, comparison))
+    // A guest of a live session has nothing to save.
+    !view.model.safe_mode.hosts_project()
+        && dirty_answer::read(&view, |comparison| holds_unsaved_work(&view, comparison))
 }
 
 /// Whether the project `comparison` compared holds anything a save would
-/// keep: an edit, or results their own write could not put in the file.
+/// keep: an edit, or results their own write could not put in the file. The
+/// host of a live session saves their project, so a guest has only what has
+/// not reached the host.
 fn holds_unsaved_work(view: &LifecycleView<'_>, comparison: &DirtyComparison) -> bool {
+    if view.model.safe_mode.hosts_project() {
+        return view.model.live.unsent;
+    }
     comparison.has_unsaved_changes() || results_held_back(view, comparison)
 }
 
@@ -408,6 +427,9 @@ pub fn active_document_is_dirty(state: &dyn LifecycleSource) -> bool {
 /// for the working state, for a frame that shows both.
 pub fn unsaved_work(state: &dyn LifecycleSource) -> (bool, Option<bool>) {
     let view = state.lifecycle_view();
+    if view.model.safe_mode.hosts_project() {
+        return (false, Some(false));
+    }
     dirty_answer::read(&view, |comparison| {
         (
             holds_unsaved_work(&view, comparison),
@@ -474,6 +496,8 @@ fn apply_registry_dirty_flags(state: &mut LifecycleParts<'_>) {
             .set_all_views_modified_runtime(true);
         return;
     }
+    // A guest of a live session saves nothing: no sheet waits for a save.
+    let saves = !state.model.safe_mode.hosts_project();
     let cell_dirty = state
         .platform
         .project_lifecycle
@@ -482,7 +506,9 @@ fn apply_registry_dirty_flags(state: &mut LifecycleParts<'_>) {
         .records()
         .iter()
         .filter_map(|record| match &record.id {
-            ProjectDocumentId::CellView(reference) => Some((reference.clone(), record.dirty)),
+            ProjectDocumentId::CellView(reference) => {
+                Some((reference.clone(), record.dirty && saves))
+            }
             _ => None,
         })
         .collect::<Vec<_>>();
@@ -2526,6 +2552,9 @@ fn unsaved_documents(
     view: &LifecycleView<'_>,
     comparison: &DirtyComparison,
 ) -> Vec<ProjectDocumentId> {
+    if view.model.safe_mode.hosts_project() && !view.model.live.unsent {
+        return Vec::new();
+    }
     let mut documents = comparison.dirty_documents();
     if results_held_back(view, comparison) {
         documents.push(ProjectDocumentId::ResultHistory);
