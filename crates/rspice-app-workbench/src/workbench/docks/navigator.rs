@@ -3,6 +3,7 @@
 pub mod rail;
 
 use egui::{Align, Key, Modifiers, Response, ScrollArea, Ui};
+use rspice_ui_kit::arranged::Noted as _;
 
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
@@ -87,7 +88,8 @@ pub fn show(ui: &mut Ui, app: &mut impl WorkbenchHost, header_height: f32) {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 app.contribute(Point::Navigator(workspace), ui);
-            });
+            })
+            .noted(ui.ctx());
     } else {
         app.contribute(Point::Navigator(workspace), ui);
     }

@@ -9,6 +9,7 @@ pub mod transcript;
 use problems::{ProblemCount, active_problem_count, problems};
 
 use egui::{Align, Layout, ScrollArea, Sense, Ui, Vec2};
+use rspice_ui_kit::arranged::Noted as _;
 
 use crate::diagnostics::LogSeverity;
 use crate::state::SimulationState;
@@ -231,7 +232,8 @@ fn header(ui: &mut Ui, app: &mut impl WorkbenchHost, layout: LayoutSpec) {
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                 .show(ui, |ui| {
                     console_tabs(ui, app, problems, header_height, open);
-                });
+                })
+                .noted(ui.ctx());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let control_size = CONSOLE_ACTION_SIZE;
                 ui.add_space(CONSOLE_ACTION_MARGIN_RIGHT);
@@ -1347,7 +1349,8 @@ fn measurement_table(ui: &mut Ui, rows: &[MeasurementTableRow]) {
                     )
                 });
             }
-        });
+        })
+        .noted(ui.ctx());
 }
 
 /// A console table's header band over `rect`: its fill, the cell under the

@@ -19,6 +19,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet, hash_map};
 
 use egui::{Key, Modifiers, Response, ScrollArea, Ui};
+use rspice_ui_kit::arranged::Noted as _;
 
 use crate::schematic::view::sheet_visibility::{self, SheetScope};
 use crate::state::{Point, PortDirection, SavedOutputKind, SheetId};
@@ -495,7 +496,8 @@ pub fn navigator(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
             // needs the whole rail before it can answer, and the row it lands
             // on has to be scrolled to by the area it sits in.
             folded = rail::traverse(ui, enter_rows);
-        });
+        })
+        .noted(ui.ctx());
     // Applied after the rail is painted, exactly as a press on the caret is:
     // every row above was laid out against the position the tree held when the
     // frame began.

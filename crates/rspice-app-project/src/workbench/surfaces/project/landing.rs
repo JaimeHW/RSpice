@@ -8,6 +8,7 @@ use egui::{
     Align, Align2, Frame, Layout, Margin, Rect, Response, ScrollArea, Sense, Stroke, Ui, UiBuilder,
     Vec2, WidgetInfo, WidgetType, pos2, vec2,
 };
+use rspice_ui_kit::arranged::Noted as _;
 
 use crate::services::recent_files::{RecentFile, RecentKind};
 use crate::ui::theme::{self, FontWeight};
@@ -121,7 +122,8 @@ fn landing_body(ui: &mut Ui, cx: &mut Cx<'_, ProjectFeature>, action: &mut Optio
         ScrollArea::vertical()
             .id_salt("workbench.project.landing.rail")
             .auto_shrink([false, false])
-            .show(&mut right, |ui| start_rail(ui, action));
+            .show(&mut right, |ui| start_rail(ui, action))
+            .noted(ui.ctx());
     } else {
         let mut stacked = ui.new_child(
             UiBuilder::new()
@@ -139,7 +141,8 @@ fn landing_body(ui: &mut Ui, cx: &mut Cx<'_, ProjectFeature>, action: &mut Optio
                 continue_column(ui, cx, action, TableHeight::AboveTheRail);
                 ui.add_space(16.0);
                 start_rail(ui, action);
-            });
+            })
+            .noted(ui.ctx());
     }
 }
 

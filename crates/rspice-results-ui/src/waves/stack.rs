@@ -19,6 +19,7 @@ use egui::Ui;
 use rspice_results::result_presentation::{
     AnalysisPresentationKey, ExprTrace, ResultViewer, WavePanePresentationKey,
 };
+use rspice_ui_kit::arranged::Noted as _;
 use rspice_ui_kit::{
     plot::{self, CursorId, CursorPair, XScale, sample::sample_at_with_shape},
     tokens::Tokens,
@@ -1196,7 +1197,8 @@ pub fn show(
         egui::ScrollArea::vertical()
             .id_salt("rspice.results.strips")
             .auto_shrink([false, false])
-            .show(ui, |ui| strips(ui));
+            .show(ui, |ui| strips(ui))
+            .noted(ui.ctx());
     }
 
     // Apply deferred mutations.
@@ -2386,7 +2388,8 @@ fn event_lane_band(
                 .max_height(height)
                 .min_scrolled_height(height)
                 .auto_shrink([false, false])
-                .show(ui, |ui| host.show_event_lanes(ui, model, frame));
+                .show(ui, |ui| host.show_event_lanes(ui, model, frame))
+                .noted(ui.ctx());
         },
     );
     if pane_count == 0 {

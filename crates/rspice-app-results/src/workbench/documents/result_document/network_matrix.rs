@@ -13,6 +13,7 @@ use rspice_results::network_matrix::channel_reference;
 use rspice_results::network_matrix::forms::NetworkForm;
 use rspice_results::network_matrix::{NetworkLayout, resolve};
 use rspice_results_ui::network_matrix as view;
+use rspice_ui_kit::arranged::Noted as _;
 use rspice_vocabulary::product::DatasetId;
 #[cfg(test)]
 use view::{formatted, magnitude_db};
@@ -358,7 +359,8 @@ pub(super) fn show(ui: &mut Ui, context: &mut SheetContext<'_>) {
                     egui::ScrollArea::vertical()
                         .auto_shrink([false, true])
                         .max_height(200.0)
-                        .show(ui, |ui| super::polar::right_panel(ui, context));
+                        .show(ui, |ui| super::polar::right_panel(ui, context))
+                        .noted(ui.ctx());
                 });
                 super::polar::show(ui, context);
             });

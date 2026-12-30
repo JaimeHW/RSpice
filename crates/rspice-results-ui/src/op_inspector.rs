@@ -19,6 +19,7 @@ use rspice_results::operating_point::{
         retained_detail_allows, signal_leaf,
     },
 };
+use rspice_ui_kit::arranged::Noted as _;
 use rspice_ui_kit::{
     panels::{WorkbenchIcon, section_block_gap, section_header},
     plot::{fmt_column_reading, fmt_si_significant, fmt_signed_reading},
@@ -2238,7 +2239,8 @@ fn show_sheet<M: SchematicMapping>(
                 out.selected = Some(None);
             }
             background
-        });
+        })
+        .noted(ui.ctx());
     describe(
         ui,
         &table.inner,

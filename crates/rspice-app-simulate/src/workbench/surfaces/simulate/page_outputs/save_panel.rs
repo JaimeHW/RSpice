@@ -20,6 +20,7 @@ use rspice_simulation_contract::run_set::format_bytes;
 use rspice_simulation_contract::save_blocks::{
     BlockAt, SaveBlockKeep, SaveBlockRule, SaveBlockTarget, rule_for, rule_in_force,
 };
+use rspice_ui_kit::arranged::Noted as _;
 use rspice_vocabulary::quantity::engineering::{
     EngineeringPrecision, format_engineering_display_with, parse_typed_value,
 };
@@ -1001,7 +1002,8 @@ fn blocks(
             for row in &rows[range] {
                 block_row(ui, row, all, &mut view, choice);
             }
-        });
+        })
+        .noted(ui.ctx());
     ui.data_mut(|data| data.insert_temp(blocks_view_id(), view));
 }
 

@@ -11,6 +11,7 @@ use crate::{
 };
 use egui::{Sense, Ui};
 use rspice_results::dc_mismatch::DcMismatchEvidence;
+use rspice_ui_kit::arranged::Noted as _;
 use rspice_ui_kit::{
     panels::section_header,
     theme::{self, FontWeight},
@@ -541,7 +542,8 @@ pub fn show(ui: &mut Ui, source: ActiveMismatch<'_>, plan: Option<&MismatchPlan>
                 theme::paint_focus_ring(ui, &response, rect);
             }
             ui.allocate_space(egui::vec2(width, rows.trailing * row_height));
-        });
+        })
+        .noted(ui.ctx());
 }
 pub fn right_panel(ui: &mut Ui, source: ActiveMismatch<'_>, plan: Option<&MismatchPlan>) {
     let view = match source {

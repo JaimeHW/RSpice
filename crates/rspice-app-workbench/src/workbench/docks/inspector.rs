@@ -8,6 +8,7 @@ use rspice_ui_kit::panels::{PANEL_INSET, panel_body};
 use rspice_ui_kit::widgets::{DockStrip, StripTab};
 
 use egui::{ScrollArea, Ui};
+use rspice_ui_kit::arranged::Noted as _;
 
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
@@ -152,9 +153,11 @@ pub fn show(ui: &mut Ui, app: &mut impl WorkbenchHost, header_height: f32) {
     } else {
         scroll_area
     };
-    let output = scroll_area.show(ui, |ui| {
-        panel_body(ui, |ui| inspector_body(ui, app));
-    });
+    let output = scroll_area
+        .show(ui, |ui| {
+            panel_body(ui, |ui| inspector_body(ui, app));
+        })
+        .noted(ui.ctx());
     scroll_memory.record(scroll_identity, output.state.offset.y);
     ui.ctx().data_mut(|data| {
         data.insert_temp(inspector_scroll_memory_id(), scroll_memory);

@@ -5,6 +5,7 @@
 //! inspector name the two texts, so the list carries no headers of its own.
 
 use egui::{Align2, Color32, Rect, Sense, Stroke, Ui, vec2};
+use rspice_ui_kit::arranged::Noted as _;
 
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::Tokens;
@@ -212,7 +213,8 @@ pub(crate) fn show(ui: &mut Ui, diff: &str, reveal: Option<usize>) {
                         c.text,
                     );
             }
-        });
+        })
+        .noted(ui.ctx());
     });
 }
 

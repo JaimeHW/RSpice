@@ -35,6 +35,7 @@
 //! too short to give it that, which is the one case a list cannot avoid.
 
 use egui::{Rect, Ui, UiBuilder, Vec2};
+use rspice_ui_kit::arranged::Noted as _;
 
 use crate::state::stimulus_library::definition::{
     StimulusDefinition, StimulusFamily, StimulusKind,
@@ -167,7 +168,8 @@ pub(super) fn show(
                 ui.spacing_mut().item_spacing.y = 0.0;
                 bias_column(ui, cx, stage, sheet, actions);
                 shape_column(ui, cx, stage, sheet, actions);
-            });
+            })
+            .noted(ui.ctx());
         return;
     };
     // Two measured rectangles rather than two allocations in a row. A column
@@ -207,7 +209,8 @@ fn column(ui: &mut Ui, rect: Rect, salt: &'static str, content: impl FnOnce(&mut
             // items is part of those statements rather than added to them.
             ui.spacing_mut().item_spacing.y = 0.0;
             content(ui);
-        });
+        })
+        .noted(ui.ctx());
 }
 
 /// The pitch of one grid row: the design system's property row, and the air

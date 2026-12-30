@@ -4,6 +4,7 @@
 
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Align, Layout, Rect, ScrollArea, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
+use rspice_ui_kit::arranged::Noted as _;
 
 use crate::state::model_library::LibraryPartKind;
 use crate::ui::theme::{self, FontWeight};
@@ -795,7 +796,8 @@ fn card_text(ui: &mut Ui, text: &str, first_line: usize) {
                     t.color.text,
                 );
             }
-        });
+        })
+        .noted(ui.ctx());
 }
 
 /// A model file the navigator chose: how the project keeps it, what it

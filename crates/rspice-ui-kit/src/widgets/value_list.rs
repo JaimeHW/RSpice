@@ -23,6 +23,7 @@ use egui::{
     Align, Align2, Id, Key, Modifiers, Rangef, Rect, Response, Sense, Stroke, Ui, pos2, vec2,
 };
 
+use crate::arranged::Noted as _;
 use crate::icons::Icon;
 use crate::theme::{self, FontWeight};
 use crate::tokens::{self, Tokens};
@@ -209,6 +210,7 @@ impl<'a> ValueList<'a> {
                 }
             }
         });
+        let scrolled = scrolled.noted(ui.ctx());
         ui.data_mut(|data| data.insert_temp(offset_id, scrolled.state.offset.y));
         // A row the rows in view did not reach yet, as they grow to show it,
         // takes the caret on a later frame.
@@ -418,7 +420,8 @@ pub fn value_rows(
                     t.color.text,
                 );
             }
-        });
+        })
+        .noted(ui.ctx());
 }
 
 /// Where a list's columns stand across the width it is shown in.

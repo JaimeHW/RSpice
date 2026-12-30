@@ -25,6 +25,7 @@ use crate::diagnostics::display_source_path;
 use std::path::{Path, PathBuf};
 
 use egui::{Context, Rect, Sense, Stroke, Ui, Vec2, WidgetInfo, WidgetType, pos2, vec2};
+use rspice_ui_kit::arranged::Noted as _;
 
 use crate::diagnostics::{LogSeverity, LogSource};
 use crate::state::model_library::file_reading::{
@@ -969,7 +970,8 @@ fn file_list(
                     pressed = Some(Pressed::Row(index));
                 }
             }
-        });
+        })
+        .noted(ui.ctx());
     ui.add_space(LIST_PAD);
     pressed
 }

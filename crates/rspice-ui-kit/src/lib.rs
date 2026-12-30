@@ -4,6 +4,7 @@
 //! composition and feature availability remain with their callers.
 
 pub mod accessibility;
+pub mod arranged;
 pub mod fonts;
 pub mod icons;
 pub mod input;

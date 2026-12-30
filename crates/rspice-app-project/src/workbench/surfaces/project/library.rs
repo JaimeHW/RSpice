@@ -32,6 +32,7 @@ mod columns;
 
 use columns::column_head_height;
 pub use columns::{BrowserColumn, LibraryBrowserState};
+use rspice_ui_kit::arranged::Noted as _;
 
 const MIN_BROWSER_WIDTH: f32 = 680.0;
 const USAGE_REPORT_ID: &str = "workbench.project.library.where-used";
@@ -342,7 +343,8 @@ fn library_browser(ui: &mut Ui, cx: &mut Cx<'_, ProjectFeature>) -> (Option<Libr
             }
             let rules = [library_width, library_width + cell_width];
             resize_columns(ui, &mut browser.split, top, rules, width, browser_height);
-        });
+        })
+        .noted(ui.ctx());
     let asked = browser.asked_menu.take();
     let holds_keyboard = browser.holds_keyboard;
     cx.state.library_browser = browser;

@@ -3,6 +3,7 @@
 //! in view, so a long run history costs a frame what one screen of it does.
 
 use egui::{ScrollArea, Ui};
+use rspice_ui_kit::arranged::Noted as _;
 
 use super::super::super::commands::result_navigation::open_run_log;
 use super::super::super::design_system::WorkbenchIcon;
@@ -147,7 +148,8 @@ pub(super) fn show_datasets(
                     }
                 }
             });
-        });
+        })
+        .noted(ui.ctx());
 }
 
 /// The row of the run at `run_at` in `runs`: a click or Up and Down show a

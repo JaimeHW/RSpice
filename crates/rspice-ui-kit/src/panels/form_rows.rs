@@ -199,8 +199,11 @@ const FOLD_MARK_GAP: f32 = 4.0;
 /// window's other remembered state, else `default_open`.
 #[must_use]
 pub fn fold_is_open(ui: &Ui, id: Id, default_open: bool) -> bool {
-    ui.data_mut(|data| data.get_persisted::<bool>(id))
-        .unwrap_or(default_open)
+    let open = ui
+        .data_mut(|data| data.get_persisted::<bool>(id))
+        .unwrap_or(default_open);
+    crate::arranged::note_fold(ui.ctx(), id, open);
+    open
 }
 
 /// Remember the reader's choice for the fold `id`.

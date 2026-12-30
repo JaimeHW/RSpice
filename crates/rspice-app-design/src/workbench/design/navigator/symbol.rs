@@ -6,6 +6,7 @@
 
 use egui::{ScrollArea, Ui};
 use rspice_schematic_editor::symbol_editor::session::shape_summary;
+use rspice_ui_kit::arranged::Noted as _;
 
 use crate::state::{
     PortSpec, SymbolAttributeKind, SymbolDocument, SymbolEditorMetadata, SymbolPin, SymbolShape,
@@ -50,7 +51,8 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
             pins_section(ui, cx, &document, &ports);
             body_section(ui, cx.state, &document);
             labels_section(ui, cx.state, &document, &metadata);
-        });
+        })
+        .noted(ui.ctx());
 }
 
 /// The pins, in the order the interface declares its ports: the order a

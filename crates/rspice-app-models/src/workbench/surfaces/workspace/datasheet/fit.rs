@@ -13,6 +13,7 @@ use rspice_simulation::model_curves::{
     CurveDevice, CurveModel, CurveRunError, DatasheetPoints, FitAnswer, FitOutcome, FitParameter,
     FitRequest, FitTask, Fixture, four_figures, text_at,
 };
+use rspice_ui_kit::arranged::Noted as _;
 
 use crate::ui::tokens::{MENU_ROW_HEIGHT, Tokens};
 use crate::ui::widgets::{
@@ -526,7 +527,8 @@ impl FitView {
                                 pressed = Some(offer.row.name.clone());
                             }
                         }
-                    });
+                    })
+                    .noted(ui.ctx());
             },
         );
         if let Some(name) = pressed {

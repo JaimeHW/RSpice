@@ -4,6 +4,7 @@
 pub mod overflow;
 
 use egui::{Align, Context, Frame, Layout, Panel, Ui, Vec2};
+use rspice_ui_kit::arranged::Noted as _;
 
 use crate::state::command_catalog::CommandKey;
 use crate::ui::theme::{self, FontWeight};
@@ -108,7 +109,8 @@ pub fn show<H: WorkbenchHost>(root: &mut Ui, app: &mut H, layout: LayoutSpec) {
                             workspace_tools(ui, app, layout);
                             overflow::more_tools(ui, app, layout);
                         });
-                    });
+                    })
+                    .noted(ui.ctx());
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = TOOLBAR_CONTEXT_GAP;

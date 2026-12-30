@@ -2,6 +2,7 @@
 //! virtualized quantity list, and the painting of each kind of row.
 
 use egui::{Response, ScrollArea, Ui};
+use rspice_ui_kit::arranged::Noted as _;
 
 use crate::state::{BusNotations, bus_notations};
 use crate::ui::accessibility::{counted, plural_suffix};
@@ -1557,7 +1558,8 @@ pub(super) fn show_virtualized_result_signals(
                     );
                 }
             });
-        });
+        })
+        .noted(ui.ctx());
 
     paint_browser_drag(ui.ctx());
     // A running run lists what its live plot draws; the rest of its signals are written as it

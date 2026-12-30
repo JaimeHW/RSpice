@@ -6,6 +6,7 @@
 //! its column, Esc to let go. A click opens the row too.
 
 use egui::{Align, Key, Layout, Modifiers, ScrollArea, Sense, Ui, Vec2};
+use rspice_ui_kit::arranged::Noted as _;
 
 use super::{
     CONSOLE_BODY_PADDING_X, CONSOLE_CELL_INSET, CONSOLE_FONT_SIZE, CONSOLE_ROW_MIN_HEIGHT,
@@ -261,6 +262,7 @@ fn table(ui: &mut Ui, list: &mut SourceReferences) -> Option<DiagnosticRoute> {
             }
         }
     });
+    let output = output.noted(ui.ctx());
     ui.data_mut(|data| data.insert_temp(offset_id, output.state.offset.y));
 
     let response = body(ui, output.inner_rect, current);

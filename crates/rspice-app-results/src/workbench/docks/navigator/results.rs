@@ -2,6 +2,7 @@
 //! the dataset rows, and the row model the quantity list is built from.
 
 use egui::{Response, ScrollArea, Ui};
+use rspice_ui_kit::arranged::Noted as _;
 
 use crate::product::DatasetId;
 use crate::ui::theme::{self, FontWeight};
@@ -759,7 +760,8 @@ pub(in crate::workbench) fn results(
                     }
                 }
             }
-        });
+        })
+        .noted(ui.ctx());
 }
 
 /// The ticked quantities, kept between frames with what they were read
@@ -1186,8 +1188,8 @@ impl TickedFacts {
 /// Which content the results data browser shows. Stored in egui memory like
 /// the pane log toggles: browser focus is a session gesture, not document
 /// state.
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
-enum ResultsBrowserTab {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum ResultsBrowserTab {
     #[default]
     Signals,
     Datasets,
@@ -2139,11 +2141,19 @@ fn results_browser_view_menu(ui: &mut Ui, facets: BrowserFacets) {
     response.on_hover_text(format!("{order}, {shown}"));
 }
 
-fn results_browser_active_tab(ctx: &egui::Context) -> ResultsBrowserTab {
+/// The tab of the data browser in front.
+pub fn results_browser_active_tab(ctx: &egui::Context) -> ResultsBrowserTab {
     ctx.data(|data| {
         data.get_temp::<ResultsBrowserTab>(egui::Id::new("workbench.results.browser-tab"))
     })
     .unwrap_or_default()
+}
+
+/// Bring `tab` of the data browser to the front.
+pub fn show_results_browser_tab(ctx: &egui::Context, tab: ResultsBrowserTab) {
+    ctx.data_mut(|data| {
+        data.insert_temp(egui::Id::new("workbench.results.browser-tab"), tab);
+    });
 }
 
 pub fn result_browser_dataset_expanded(

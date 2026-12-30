@@ -27,6 +27,8 @@ pub struct SimulateState {
     /// transient widget memory prevents a committed form edit from snapping
     /// the editor back to the top when the selected instance is rebuilt.
     pub simulation_surface_scroll_y: f32,
+    /// The list that [`Self::simulation_surface_scroll_y`] scrolls.
+    pub simulation_surface_list: Option<egui::Id>,
     /// One-frame correction for structural edits above the stacked analysis
     /// editor. It is consumed after egui reports the current ScrollArea offset.
     pub simulation_surface_pending_scroll_delta_y: f32,
@@ -151,6 +153,7 @@ impl Default for SimulateState {
             analysis_list: Default::default(),
             tests_list: Default::default(),
             simulation_surface_scroll_y: 0.0,
+            simulation_surface_list: None,
             simulation_surface_pending_scroll_delta_y: 0.0,
             simulation_surface_editor_anchor_y: None,
             simulation_workflow: None,

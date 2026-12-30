@@ -14,6 +14,7 @@
 
 use egui::{Align, Layout, Rect, Response, Sense, Ui, UiBuilder, pos2, vec2};
 use rspice_simulation_contract::soa_draft::SoaConfig;
+use rspice_ui_kit::arranged::Noted as _;
 
 use crate::simulation::dialog::SoaDialogState;
 use crate::simulation::dialog::soa::{SoaEnvelopeDraft, SoaRuleDraft};
@@ -489,7 +490,8 @@ fn rules(
                 ui.add_enabled_ui(enabled, |ui| {
                     rule_terms(ui, index, &mut setup.rules[index]);
                 });
-            });
+            })
+            .noted(ui.ctx());
     }
 }
 

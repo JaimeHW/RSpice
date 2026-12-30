@@ -7,6 +7,7 @@ use super::{
 use crate::session::ViewGesture;
 use egui::{Ui, WidgetInfo, WidgetType};
 use rspice_results::result_presentation::ResultViewer;
+use rspice_ui_kit::arranged::Noted as _;
 use rspice_ui_kit::{
     panels::WorkbenchIcon,
     theme::{self, FontWeight},
@@ -565,7 +566,8 @@ fn show_structured_result_strip(ui: &mut Ui, host: &mut impl SheetBarHost) {
                             result_viewer_actions(ui, host);
                             host.domain_controls(ui);
                         });
-                    });
+                    })
+                    .noted(ui.ctx());
             },
         );
     });

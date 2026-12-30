@@ -58,6 +58,7 @@ pub use tests_list::TestsListState;
 use std::collections::HashSet;
 
 use egui::{Align, Align2, Layout, Rect, ScrollArea, Sense, Stroke, Ui, vec2};
+use rspice_ui_kit::arranged::Noted as _;
 
 use crate::product::{AnalysisInstanceId, ContentDigest, SimulationPlanId};
 use crate::simulation::SimulationController;
@@ -234,7 +235,8 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     pages::show(ui, cx, page);
-                });
+                })
+                .noted(ui.ctx());
             return;
         }
         let output = ScrollArea::vertical()
@@ -256,7 +258,9 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
                 } else {
                     pages::show(ui, cx, page);
                 }
-            });
+            })
+            .noted(ui.ctx());
+        cx.state.simulation_surface_list = Some(output.id);
         settle_surface_scroll(ui, cx.state, output.state.offset.y);
     });
 }
@@ -336,7 +340,8 @@ fn split_analysis_route(
         .show(&mut stack, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             analysis_list(ui, cx, &participation);
-        });
+        })
+        .noted(ui.ctx());
 
     // The editor's height follows its width, so it withholds the scrollbar's
     // gutter whether or not a bar is up, for the reason `show` gives.
@@ -355,7 +360,9 @@ fn split_analysis_route(
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.set_width(editor_width);
             analysis_editor(ui, cx, scroll_content_origin_y, &participation);
-        });
+        })
+        .noted(ui.ctx());
+    cx.state.simulation_surface_list = Some(output.id);
     settle_surface_scroll(ui, cx.state, output.state.offset.y);
     ui.advance_cursor_after_rect(body);
 }

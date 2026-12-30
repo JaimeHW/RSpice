@@ -15,6 +15,7 @@ use egui::Ui;
 use rspice_results::result_presentation::{
     AnalysisPresentationKey, MarkerKind, WavePanePresentationKey,
 };
+use rspice_ui_kit::arranged::Noted as _;
 use rspice_ui_kit::plot::CursorPair;
 use rspice_ui_kit::tokens::Tokens;
 use rspice_vocabulary::quantity::QuantityPresentationPolicy;
@@ -200,7 +201,8 @@ pub fn cursors_page(
             rspice_ui_kit::panels::panel_body(ui, |ui| {
                 actions = cursor_table::paint_page(ui, state, source, tables);
             });
-        });
+        })
+        .noted(ui.ctx());
     Some(actions)
 }
 

@@ -56,6 +56,7 @@ use std::collections::BTreeSet;
 
 use egui::{Key, Modifiers, Rect, Sense, Ui, pos2, vec2};
 
+use crate::arranged::Noted as _;
 use crate::icons::Icon;
 use crate::panels::{elide_at_words, elide_middle, elide_path_front};
 use crate::theme;
@@ -3003,6 +3004,7 @@ impl<'a> DataTable<'a> {
             }
             view
         });
+        let output = output.noted(ui.ctx());
         let view = View {
             offset: if scrolls_x {
                 output.state.offset.x

@@ -48,6 +48,7 @@ mod strip;
 use std::borrow::Cow;
 
 use egui::{Key, Modifiers, Ui};
+use rspice_ui_kit::arranged::Noted as _;
 
 use super::{
     CONSOLE_BODY_PADDING_TOP, CONSOLE_BODY_PADDING_X, CONSOLE_FONT_SIZE, CONSOLE_ROW_MIN_HEIGHT,
@@ -457,6 +458,7 @@ fn table(
             }
         },
     );
+    let output = output.noted(ui.ctx());
 
     // The table's one keyboard stop, laid over the rows it moves through.
     let response = grid::body(ui, output.inner_rect, pressed_row.or(cursor_row));

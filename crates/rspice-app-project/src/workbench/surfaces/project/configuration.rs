@@ -43,7 +43,8 @@ pub fn configuration(ui: &mut Ui, cx: &mut Cx<'_, ProjectFeature>) {
             ui.allocate_ui_with_layout(size, Layout::top_down(Align::Min), |ui| {
                 page(ui, cx);
             });
-        });
+        })
+        .noted(ui.ctx());
 }
 
 fn page(ui: &mut Ui, cx: &mut Cx<'_, ProjectFeature>) {
@@ -122,6 +123,7 @@ fn refusal_strip(ui: &mut Ui, refusal: &str) {
 /// Side of a problem mark set in front of a line on this page, and the
 /// advance from its left edge to the text after it: read from the kit.
 use crate::ui::widgets::{PROBLEM_MARK_ADVANCE as MARK_ADVANCE, PROBLEM_MARK_SIDE as MARK_SIDE};
+use rspice_ui_kit::arranged::Noted as _;
 
 /// A mark and then neutral words, laid out inside whatever frame the caller
 /// has already opened.

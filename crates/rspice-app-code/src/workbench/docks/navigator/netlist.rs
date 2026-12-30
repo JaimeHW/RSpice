@@ -17,6 +17,7 @@ use std::collections::BTreeSet;
 
 use super::*;
 use egui::{Response, ScrollArea, Ui};
+use rspice_ui_kit::arranged::Noted as _;
 
 use crate::state::OutlineEntry;
 use crate::state::{OutlineSection, OutlineSectionKind};
@@ -534,7 +535,8 @@ fn outline(ui: &mut Ui, parts: &mut NetlistNavigator<'_>) -> NetlistNavigatorAsk
                     });
                 }
             }
-        });
+        })
+        .noted(ui.ctx());
 
     if let Some(section) = toggled {
         // Collapsing is stored, expanding clears the store, so the default for
@@ -683,7 +685,8 @@ fn reading_outline(ui: &mut Ui, parts: &NetlistNavigator<'_>, reading: bool) {
                     }
                 },
             );
-        });
+        })
+        .noted(ui.ctx());
 }
 
 /// What the outline's rows are worked out from, besides the index.
@@ -1819,7 +1822,8 @@ pub(super) fn netlist_diff(ui: &mut Ui, parts: &mut NetlistNavigator<'_>) {
                     goto = Some(hunk.line);
                 }
             });
-        });
+        })
+        .noted(ui.ctx());
 
     if let Some(line) = goto {
         parts.netlist.cursor_line = line.saturating_sub(1);

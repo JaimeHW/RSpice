@@ -10,6 +10,7 @@
 //! heading. Nothing scrolls the rail as a whole.
 
 use egui::{Rect, ScrollArea, Sense, Ui, UiBuilder};
+use rspice_ui_kit::arranged::Noted as _;
 
 use crate::state::{PreflightRemediation, PreflightReport, SimulationPage};
 use crate::ui::tokens::Tokens;
@@ -107,6 +108,7 @@ pub(in crate::workbench) fn simulate(
                 .show(ui, |ui| {
                     asked.tests = tests_list(ui, navigator.model, navigator.report, tests);
                 })
+                .noted(ui.ctx())
                 .content_size
                 .y
         })
@@ -138,7 +140,8 @@ pub(in crate::workbench) fn simulate(
                         asked.open = Some(page);
                     }
                 }
-            });
+            })
+            .noted(ui.ctx());
     });
     asked.tests_height = divider(ui, rail, split, (least, most));
     ui.advance_cursor_after_rect(rail);

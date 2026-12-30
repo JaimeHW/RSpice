@@ -7,6 +7,7 @@ pub mod pinned_readout;
 
 use egui::{Ui, WidgetInfo, WidgetType};
 use rspice_results::result_presentation::ResultViewer;
+use rspice_ui_kit::arranged::Noted as _;
 use rspice_ui_kit::{
     panels::WorkbenchIcon,
     theme::{self, FontWeight},
@@ -106,7 +107,8 @@ pub fn viewer_tab_scroller(ui: &mut Ui, salt: &'static str, add_tabs: impl FnOnc
                 node.set_role(egui::accesskit::Role::TabList);
                 node.set_label("Compatible result viewers");
             });
-        });
+        })
+        .noted(ui.ctx());
     if overflowing && viewer_tab_overflow_chevron(ui, 1.0, !at_end) {
         step += SCROLL_STEP;
     }

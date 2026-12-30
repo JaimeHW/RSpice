@@ -16,6 +16,7 @@ pub use toolbar::toolbar;
 use std::sync::Arc;
 
 use egui::{Align, Align2, Key, Modifiers, Rect, ScrollArea, Sense, Ui, pos2, vec2};
+use rspice_ui_kit::arranged::Noted as _;
 
 use super::log_anchor;
 use super::{
@@ -355,7 +356,8 @@ fn body(ui: &mut Ui, state: &impl ConsoleHost, view: &mut ConsoleView) -> Intent
                     cursor = Some((outcome.id, rect));
                 }
             }
-        });
+        })
+        .noted(ui.ctx());
     if remeasured {
         ui.ctx().request_repaint();
     }

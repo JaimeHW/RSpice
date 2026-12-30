@@ -1304,6 +1304,8 @@ pub fn show(
         ui.pixels_per_point(),
     );
 
+    crate::arranged::note_plot(ui.ctx(), response.id, plot_rect);
+
     let mut out = PlotResponse {
         response,
         clicked_x: None,

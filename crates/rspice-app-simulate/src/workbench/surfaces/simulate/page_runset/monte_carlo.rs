@@ -17,6 +17,7 @@ use rspice_simulation_contract::run_set::{
     MonteCarloEdit, RunSetAction, SamplingMethod, StatisticalDistribution, StatisticalParameter,
     Variation, VariesIn,
 };
+use rspice_ui_kit::arranged::Noted as _;
 use rspice_vocabulary::quantity::StatedUnit;
 
 use rspice_ui_kit::panels::{
@@ -892,7 +893,8 @@ fn pickers(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>) {
                                             });
                                         }
                                     }
-                                });
+                                })
+                                .noted(ui.ctx());
                         });
                     }
                 })

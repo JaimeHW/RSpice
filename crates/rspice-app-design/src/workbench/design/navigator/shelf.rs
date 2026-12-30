@@ -34,6 +34,7 @@ use rspice_design::schematic::converter_catalog::{
 use rspice_design::schematic::nport_catalog::{
     NPORT_DISPLAY_NAME, NPORT_KEYWORDS, nport_file_binding, nport_library_binding,
 };
+use rspice_ui_kit::arranged::Noted as _;
 
 use crate::schematic::symbols::SymbolLibrary;
 use crate::schematic::view::SchematicShelfDragPayload;
@@ -418,6 +419,7 @@ pub(super) fn component_shelf(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
                 let _unmoved = rail::traverse(ui, keys.rows);
                 clicked
             })
+            .noted(ui.ctx())
             .inner;
         // Enter in the field places the best answer, as a click on it would.
         let submitted = keys
@@ -462,7 +464,8 @@ pub(super) fn component_shelf(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
                 _unmoved.is_none(),
                 "the shelf keeps every fold position under its own row"
             );
-        });
+        })
+        .noted(ui.ctx());
     if let Some(arm) = band.or(catalog).or(files) {
         apply_shelf_arm(cx, arm, ui.ctx());
     } else if let Some(name) = stimulus {

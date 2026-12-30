@@ -11,6 +11,7 @@
 use super::rail;
 use super::*;
 use egui::{Response, ScrollArea, Ui, Vec2};
+use rspice_ui_kit::arranged::Noted as _;
 
 use crate::ui::panels::{WorkbenchIcon, section_header};
 use crate::ui::theme::{self, FontWeight};
@@ -548,7 +549,8 @@ fn show_rail(ui: &mut Ui, parts: &mut SourceRail<'_>, rail: Rail) -> Option<Rail
             // Inside the area and below the last row: the keys need the whole
             // rail, and the row they land on is scrolled to by this area.
             let _ = rail::traverse(ui, false);
-        });
+        })
+        .noted(ui.ctx());
 
     match request {
         None => {}

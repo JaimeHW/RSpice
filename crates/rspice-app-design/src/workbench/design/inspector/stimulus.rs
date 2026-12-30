@@ -19,6 +19,7 @@
 //! [`Model::tests_choosing`]: crate::workbench::app_state::Model::tests_choosing
 
 use egui::{Sense, Ui};
+use rspice_ui_kit::arranged::Noted as _;
 
 use crate::state::stimulus_library::definition::StimulusDefinition;
 use crate::ui::theme::{self, FontWeight};
@@ -430,6 +431,7 @@ fn notes_area(
                             .interactive(writable),
                     )
                 })
+                .noted(ui.ctx())
                 .inner
         })
         .inner;

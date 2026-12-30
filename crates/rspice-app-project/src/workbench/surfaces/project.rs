@@ -15,6 +15,7 @@ use egui::{
     Align, Align2, Color32, Context, Key, Layout, Margin, Modifiers, Rect, ScrollArea, Sense,
     Stroke, Ui, WidgetInfo, WidgetType, pos2, vec2,
 };
+use rspice_ui_kit::arranged::Noted as _;
 
 use crate::diagnostics::{LogSeverity, LogSource};
 use crate::ui::theme::{self, FontWeight};
@@ -159,6 +160,7 @@ pub fn chrome(cx: &mut Cx<'_, ProjectFeature>, ui: &mut Ui) {
                         ui.allocate_ui(vec2(wanted, height), |ui| strip.show(ui).tab)
                             .inner
                     })
+                    .noted(ui.ctx())
                     .inner
             }
         })

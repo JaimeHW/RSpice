@@ -4,6 +4,7 @@
 //! value per member of a family, and the history with the kept expressions.
 
 use egui::Ui;
+use rspice_ui_kit::arranged::Noted as _;
 
 use crate::analysis::calculator::catalogue::{
     FUNCTIONS, FunctionGroup, FunctionSpec, MEASUREMENTS, MeasureGroup, MeasureSpec, split_call,
@@ -465,7 +466,8 @@ impl CalculatorPanel {
                         ui.weak("No function matches the search");
                     });
                 }
-            });
+            })
+            .noted(ui.ctx());
         match picked {
             Some(Entry::Measure(spec)) => self.open_form(spec),
             Some(Entry::Function(spec)) => {
@@ -562,7 +564,8 @@ impl CalculatorPanel {
                         ui.add_space(8.0);
                         argument_rows(&mut FormRows::in_ui(ui), &mut draft, &preview);
                     });
-            });
+            })
+            .noted(ui.ctx());
         if let Some(form) = self.form.as_mut() {
             form.arguments = draft.arguments;
         }

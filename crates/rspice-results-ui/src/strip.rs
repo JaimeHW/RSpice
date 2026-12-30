@@ -2,6 +2,7 @@
 //! actions) over a document-well body. Every plot in the product wears this.
 
 use egui::{Label, Rect, Sense, Stroke, Ui, WidgetInfo, WidgetType, vec2};
+use rspice_ui_kit::arranged::Noted as _;
 
 use rspice_ui_kit::icons::Icon;
 use rspice_ui_kit::theme::{self, FontWeight, mix};
@@ -727,7 +728,8 @@ impl<'a> StripHeader<'a> {
                         }
                     }
                 });
-            });
+            })
+            .noted(ui.ctx());
 
         if self.pane_actions {
             // The window controls stand in their places from the right.

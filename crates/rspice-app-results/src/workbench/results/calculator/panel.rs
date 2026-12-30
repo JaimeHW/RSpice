@@ -7,6 +7,7 @@
 //! rendering stays with the renderer, session data stays with the session.
 
 use egui::Ui;
+use rspice_ui_kit::arranged::Noted as _;
 
 use crate::state::SimulationState;
 use crate::ui::theme::{self, FontWeight, mix};
@@ -118,7 +119,8 @@ impl CalculatorPanel {
                         );
                     });
                 }
-            });
+            })
+            .noted(ui.ctx());
     }
 
     // -----------------------------------------------------------------

@@ -4,6 +4,7 @@
 //! opening from its row, with New deck and Open deck on its header.
 
 use egui::Ui;
+use rspice_ui_kit::arranged::Noted as _;
 
 use super::{
     NETLIST_OUTLINE_CARET_COLUMN, NETLIST_OUTLINE_ICON_SIZE, NETLIST_OUTLINE_PADDING_X,
@@ -171,7 +172,8 @@ pub(super) fn panel(ui: &mut Ui, parts: &mut NetlistNavigator<'_>) -> NetlistNav
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     list_rows(ui, parts, &rows, &actions, height, &mut listed);
-                });
+                })
+                .noted(ui.ctx());
         });
         if !outline_closed {
             split_at = Some(ui.cursor().min.y);

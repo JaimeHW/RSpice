@@ -11,6 +11,7 @@
 use std::borrow::Cow;
 
 use egui::Ui;
+use rspice_ui_kit::arranged::Noted as _;
 use rspice_ui_kit::icons::Icon;
 use rspice_ui_kit::widgets::{Button, CHECK_BOX_SIDE, CheckState, paint_check_box};
 use rspice_ui_kit::{plot::paint_trace_swatch, theme, tokens::Tokens};
@@ -395,6 +396,7 @@ pub(super) fn show_list(
             ui.weak("No curve matches");
         }
     });
+    let shown = shown.noted(ui.ctx());
     ui.data_mut(|data| data.insert_temp(input.id.with("offset"), shown.state.offset.y));
     ui.data_mut(|data| match place {
         Some(place) => {

@@ -5,6 +5,7 @@ use rspice_results::number_format::fmt_si_significant;
 use rspice_results::visualization_document::{
     Annotation, FamilyMeasurementSummary, FamilyStatistic, PageLayout, PaneId,
 };
+use rspice_ui_kit::arranged::Noted as _;
 use rspice_ui_kit::{
     theme::{self, FontWeight},
     tokens::{self, Tokens},
@@ -298,7 +299,8 @@ pub fn evidence_bar(
                             );
                         }
                     });
-                });
+                })
+                .noted(ui.ctx());
         });
 }
 

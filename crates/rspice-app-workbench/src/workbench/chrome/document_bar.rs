@@ -2,6 +2,7 @@
 //! the shell never fabricates datasets, source files, or verification records.
 
 use egui::{Frame, Layout, Panel, Rect, Sense, Ui, Vec2};
+use rspice_ui_kit::arranged::Noted as _;
 
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
@@ -211,6 +212,7 @@ pub fn show(root: &mut Ui, app: &mut impl WorkbenchHost, layout: LayoutSpec) {
                                     }
                                     tabs.rects
                                 })
+                                .noted(ui.ctx())
                         },
                     )
                     .inner;

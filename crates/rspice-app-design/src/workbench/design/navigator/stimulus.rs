@@ -34,6 +34,7 @@ use std::sync::Arc;
 
 use egui::{Key, Modifiers, Rect, ScrollArea, Sense, Ui, UiBuilder};
 use rspice_core::netlist::SourceRules;
+use rspice_ui_kit::arranged::Noted as _;
 use rspice_vocabulary::natural_order::natural_cmp;
 
 use crate::properties::source_preview;
@@ -362,7 +363,8 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
                         &mut shown,
                         &mut asked,
                     );
-                });
+                })
+                .noted(ui.ctx());
         });
     }
     if counts.problems > 0 {
