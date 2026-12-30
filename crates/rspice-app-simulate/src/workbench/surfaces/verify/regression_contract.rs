@@ -440,6 +440,28 @@ pub(super) fn format_tolerance_rule(rule: &crate::state::RegressionToleranceRule
     text
 }
 
+/// How far a rule lets a value in `unit` move, as the table and the plot's
+/// legend state it: "150 mV", "2 %", "20 mV + 2 %".
+pub(super) fn allowance_words(rule: &crate::state::RegressionToleranceRule, unit: &str) -> String {
+    let percent = format!("{:.6}", rule.relative_tolerance * 100.0);
+    let relative = format!("{} %", percent.trim_end_matches('0').trim_end_matches('.'));
+    let absolute = format_value(rule.absolute_tolerance, unit);
+    match rule.method {
+        crate::state::RegressionComparisonMethod::PointwiseRelative => {
+            format!("max({absolute}, {relative})")
+        }
+        crate::state::RegressionComparisonMethod::AbsoluteRelativeEnvelope => {
+            if rule.relative_tolerance == 0.0 {
+                absolute
+            } else if rule.absolute_tolerance == 0.0 {
+                relative
+            } else {
+                format!("{absolute} + {relative}")
+            }
+        }
+    }
+}
+
 pub(super) fn parse_regression_window(
     text: &str,
 ) -> Result<Option<crate::state::RegressionComparisonWindow>, String> {

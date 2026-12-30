@@ -6,13 +6,11 @@
 
 use crate::ui::widgets::table::{Cell, Tone};
 
-/// A result's judgment of one value.
-///
-/// A failure is painted in the error tone and a value near its limit in the
-/// warning tone. A pass is neutral: success is the absence of a problem.
+/// What is wrong with one value: a failure is painted in the error tone and
+/// a value near its limit in the warning tone. A pass has no verdict here:
+/// success is the absence of a problem.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Verdict {
-    Pass,
     Near,
     Fail,
 }
@@ -21,17 +19,15 @@ impl Verdict {
     /// The word a pass/fail column states.
     pub(super) const fn label(self) -> &'static str {
         match self {
-            Self::Pass => "Pass",
             Self::Near => "Near",
             Self::Fail => "Fail",
         }
     }
 
     /// The tone the verdict inks a value in, which a status sort orders by:
-    /// a failure before a near miss before a pass.
+    /// a failure before a near miss.
     const fn tone(self) -> Tone {
         match self {
-            Self::Pass => Tone::Neutral,
             Self::Near => Tone::Caution,
             Self::Fail => Tone::Error,
         }
@@ -42,7 +38,7 @@ impl Verdict {
 pub(super) trait VerdictCell {
     /// A pass/fail column's word for `verdict`.
     fn verdict(verdict: Verdict) -> Self;
-    /// The same words, judged: coloured only when the verdict is not a pass.
+    /// The same words in the tone of `verdict`.
     fn judged(self, verdict: Verdict) -> Self;
 }
 

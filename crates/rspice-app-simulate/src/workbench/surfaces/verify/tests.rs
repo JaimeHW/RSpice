@@ -6,9 +6,10 @@
 
 use super::raster::{sealed_run, seed_corner};
 use super::reference_rows::{
-    Found, ReferenceRow, ReferenceTally, RegressionVerdict, Runs, Values, compare_waveforms,
-    measurement_verdict, reference_rows, waveform_verdict,
+    Found, ReferenceRow, RegressionVerdict, Runs, Values, compare_waveforms, measurement_verdict,
+    reference_rows, waveform_verdict,
 };
+use super::reference_signals::Signals;
 use super::*;
 use crate::product::{AnalysisInstanceId, ContentDigest, ObjectRevision};
 use crate::state::{AnalysisResult, AnalysisType, RetainedTrace, SimulationRun};
@@ -264,7 +265,7 @@ fn regression_evidence_uses_only_aligned_finite_measurements() {
             ("baseline_only", "Run 41 did not measure it."),
         ]
     );
-    assert_eq!(ReferenceTally::of(&rows).differ, 2);
+    assert_eq!(Signals::of(&rows).tally().differ, 2);
 }
 
 #[test]
@@ -584,7 +585,7 @@ fn coverage_union_blocks_dropped_measurement_waveform_analysis_and_orphan_rule()
         .map(|row| row.target.clone())
         .collect::<Vec<_>>();
     assert_eq!(orphans, [Some(orphan)]);
-    let tally = ReferenceTally::of(&all);
+    let tally = Signals::of(&all).tally();
     assert_eq!(tally.not_compared, 4);
     assert!(!tally.holds());
 

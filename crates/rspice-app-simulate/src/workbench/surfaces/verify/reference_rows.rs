@@ -7,7 +7,7 @@
 //! comes. A row that could not be compared says why and is counted; it is
 //! never quietly taken for a pass.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -63,6 +63,8 @@ pub(super) struct Found {
     pub(super) envelope: Envelope,
     pub(super) reference: (f64, f64),
     pub(super) current: (f64, f64),
+    /// The least and the greatest value of the reference.
+    pub(super) values: (f64, f64),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -107,9 +109,36 @@ impl ReferenceRow {
         }
     }
 
+    /// Whether it is of the nominal point, or of a run that names none.
+    pub(super) fn at_nominal(&self) -> bool {
+        self.point
+            .as_ref()
+            .is_none_or(|point| point.kind == PointKind::Nominal)
+    }
+
+    /// By how much the two runs differ at most, without its sign; `None`
+    /// where that is not known.
+    pub(super) fn change(&self) -> Option<f64> {
+        match &self.values {
+            Values::Measurement { reference, current } => Some((current - reference).abs()),
+            Values::Waveform { .. } => Some(self.found()?.envelope.largest?.difference),
+            Values::Gap { .. } => None,
+        }
+    }
+
+    /// The least and the greatest value the reference run holds here; `None`
+    /// where that is not known.
+    pub(super) fn reference_values(&self) -> Option<(f64, f64)> {
+        match &self.values {
+            Values::Measurement { reference, .. } => Some((*reference, *reference)),
+            Values::Waveform { .. } => Some(self.found()?.values),
+            Values::Gap { .. } => None,
+        }
+    }
+
     /// Whether the two runs hold the same here; `None` where that is not
     /// known.
-    fn differs(&self) -> Option<bool> {
+    pub(super) fn differs(&self) -> Option<bool> {
         match &self.values {
             Values::Measurement { reference, current } => {
                 Some(reference.to_bits() != current.to_bits())
@@ -144,76 +173,6 @@ impl ReferenceRow {
     }
 }
 
-/// How a comparison stands, in rows.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct ReferenceTally {
-    /// The two runs hold different values.
-    pub(crate) differ: usize,
-    pub(crate) passed: usize,
-    /// Outside the tolerance.
-    pub(crate) outside: usize,
-    /// Compared, with no tolerance to judge by.
-    pub(crate) no_tolerance: usize,
-    /// Missing from one run, not readable, or a tolerance with no target.
-    pub(crate) not_compared: usize,
-    /// Still being compared.
-    pub(crate) pending: usize,
-}
-
-impl ReferenceTally {
-    pub(super) fn of(rows: &[ReferenceRow]) -> Self {
-        let mut tally = Self::default();
-        for row in rows {
-            tally.differ += usize::from(row.differs() == Some(true));
-            *match &row.verdict {
-                Some(RegressionVerdict::Pass { .. }) => &mut tally.passed,
-                Some(RegressionVerdict::Fail { .. }) => &mut tally.outside,
-                Some(RegressionVerdict::NotConfigured) => &mut tally.no_tolerance,
-                Some(RegressionVerdict::NotEvaluated(_)) => &mut tally.not_compared,
-                None if row.pending() => &mut tally.pending,
-                None => &mut tally.not_compared,
-            } += 1;
-        }
-        tally
-    }
-
-    /// Whether a tolerance was met and nothing else is open: none is broken,
-    /// and no row is missing or still being compared.
-    pub(crate) const fn holds(self) -> bool {
-        self.passed > 0 && self.outside + self.not_compared + self.pending == 0
-    }
-
-    /// "1 differs" or "5 differ".
-    pub(crate) fn differ_words(self) -> String {
-        let verb = if self.differ == 1 {
-            "differs"
-        } else {
-            "differ"
-        };
-        format!("{} {verb}", self.differ)
-    }
-
-    /// The tally in words: "1 outside tolerance · 5 differ · 2 without a
-    /// tolerance · 1 could not be compared".
-    pub(crate) fn words(self) -> String {
-        let mut parts = Vec::new();
-        if self.outside > 0 {
-            parts.push(format!("{} outside tolerance", self.outside));
-        }
-        parts.push(self.differ_words());
-        for (count, words) in [
-            (self.no_tolerance, "without a tolerance"),
-            (self.not_compared, "could not be compared"),
-            (self.pending, "being compared"),
-        ] {
-            if count > 0 {
-                parts.push(format!("{count} {words}"));
-            }
-        }
-        parts.join(" \u{b7} ")
-    }
-}
-
 /// The numbers of the reference and the current run, for the sentences that
 /// name them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -243,7 +202,7 @@ fn selector(
 /// The names in order, each with how many of the same came before it: what
 /// tells two measurements of one name apart. Names differ in more than case.
 fn occurrences<'a>(names: impl Iterator<Item = &'a str>) -> Vec<(String, usize)> {
-    let mut seen = std::collections::HashMap::<String, usize>::new();
+    let mut seen = HashMap::<String, usize>::new();
     names
         .map(|name| {
             let name = name.to_ascii_lowercase();
@@ -314,16 +273,26 @@ pub(super) fn reference_rows(
             }),
     );
     rows.extend(missing_rows(&alone, &matched));
-    for rule in rules {
-        let compared = waveforms || rule.target.kind == RegressionTargetKind::Measurement;
-        let mut known = false;
-        for row in rows
-            .iter_mut()
-            .filter(|row| row.target.as_ref() == Some(&rule.target))
+    // A target has a row at every point, so its rule is looked up once a row
+    // rather than its rows once a rule.
+    let of_target = rules
+        .iter()
+        .enumerate()
+        .map(|(index, rule)| (TargetKey::of(&rule.target), index))
+        .collect::<HashMap<_, _>>();
+    let mut known = vec![false; rules.len()];
+    for row in &mut rows {
+        if let Some(rule) = row
+            .target
+            .as_ref()
+            .and_then(|target| of_target.get(&TargetKey::of(target)).copied())
         {
-            row.rule = Some(rule.clone());
-            known = true;
+            row.rule = Some(rules[rule].clone());
+            known[rule] = true;
         }
+    }
+    for (rule, known) in rules.iter().zip(known) {
+        let compared = waveforms || rule.target.kind == RegressionTargetKind::Measurement;
         if compared && !known && !holds(reference, &rule.target) && !holds(current, &rule.target) {
             rows.push(ReferenceRow {
                 target: Some(rule.target.clone()),
@@ -353,7 +322,30 @@ pub(super) fn reference_rows(
     rows
 }
 
-/// The section of the table a point stands in, as Corners groups them.
+/// A target as a map looks it up: everything that tells it from another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) struct TargetKey<'a> {
+    source_domain: AnalysisResultSourceDomain,
+    source_instance_id: crate::product::AnalysisInstanceId,
+    waveform: bool,
+    name: &'a str,
+    occurrence: u32,
+}
+
+impl<'a> TargetKey<'a> {
+    pub(super) fn of(target: &'a RegressionTargetSelector) -> Self {
+        Self {
+            source_domain: target.source_domain,
+            source_instance_id: target.source_instance_id,
+            waveform: target.kind == RegressionTargetKind::Waveform,
+            name: &target.name,
+            occurrence: target.occurrence,
+        }
+    }
+}
+
+/// The kind of point a row is of, in the order a signal lists its points, as
+/// Corners groups them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Section {
     Nominal,
@@ -488,6 +480,7 @@ fn analysis_rows(
         )
     };
     let (own, theirs) = (named(current), named(reference));
+    let mut others = places(&theirs);
     let mut measured = Vec::new();
     for (index, (name, occurrence)) in own.iter().enumerate() {
         let target = selector(
@@ -496,7 +489,7 @@ fn analysis_rows(
             name,
             *occurrence,
         );
-        let Some(other) = theirs.iter().position(|key| *key == own[index]) else {
+        let Some(other) = others.remove(&own[index]) else {
             gap(
                 target,
                 name.clone(),
@@ -535,7 +528,7 @@ fn analysis_rows(
             (Err(why), _) | (_, Err(why)) => gap(target, name.clone(), why),
         }
     }
-    for key in theirs.iter().filter(|key| !own.contains(key)) {
+    for key in theirs.iter().filter(|key| others.contains_key(key)) {
         gap(
             selector(reference, RegressionTargetKind::Measurement, &key.0, key.1),
             key.0.clone(),
@@ -555,15 +548,11 @@ fn analysis_rows(
             )
         };
         let (own, theirs) = (named(current), named(reference));
-        let places = theirs
-            .iter()
-            .enumerate()
-            .map(|(index, key)| (key, index))
-            .collect::<std::collections::HashMap<_, _>>();
+        let mut others = places(&theirs);
         for (index, key) in own.iter().enumerate() {
             let waveform = &current.waveforms[index];
             let target = selector(current, RegressionTargetKind::Waveform, &key.0, key.1);
-            let Some(other) = places.get(key).copied() else {
+            let Some(other) = others.remove(key) else {
                 gap(
                     target,
                     waveform.name.clone(),
@@ -599,9 +588,8 @@ fn analysis_rows(
                     .unwrap_or_default(),
             ));
         }
-        let own = own.iter().collect::<HashSet<_>>();
         for (index, key) in theirs.iter().enumerate() {
-            if !own.contains(key) {
+            if others.contains_key(key) {
                 gap(
                     selector(reference, RegressionTargetKind::Waveform, &key.0, key.1),
                     reference.waveforms[index].name.clone(),
@@ -611,6 +599,15 @@ fn analysis_rows(
         }
     }
     rows.append(&mut gaps);
+}
+
+/// Where each of `names` stands in its list.
+fn places(names: &[(String, usize)]) -> HashMap<&(String, usize), usize> {
+    names
+        .iter()
+        .enumerate()
+        .map(|(index, name)| (name, index))
+        .collect()
 }
 
 /// The number `measurement` gave in a run, or why it gave none.
@@ -865,6 +862,12 @@ pub(super) fn compare_waveforms(
     let reference = read(reference, runs.reference)?;
     let current = read(current, runs.current)?;
     let span = |held: &HeldWaveform| (held.x[0], held.x[held.x.len() - 1]);
+    let values = reference
+        .y
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), value| {
+            (low.min(*value), high.max(*value))
+        });
     let envelope = departure(
         Curve::new(&current.x, &current.y),
         Curve::new(&reference.x, &reference.y),
@@ -886,6 +889,7 @@ pub(super) fn compare_waveforms(
         envelope,
         reference: span(&reference),
         current: span(&current),
+        values,
     })
 }
 
@@ -961,14 +965,23 @@ impl Comparing {
         })
     }
 
-    /// Put what has been found since into `rows`; whether more is to come.
-    pub(super) fn advance(&mut self, rows: &mut [ReferenceRow], runs: Runs) -> bool {
+    /// Put what has been found since into `rows`, and which of them it was
+    /// for into `answered`; whether more is to come.
+    pub(super) fn advance(
+        &mut self,
+        rows: &mut [ReferenceRow],
+        runs: Runs,
+        answered: &mut Vec<usize>,
+    ) -> bool {
         match self {
             Self::Thread { job, found } => {
                 let found = found.lock().unwrap_or_else(PoisonError::into_inner);
                 loop {
                     match found.try_recv() {
-                        Ok((row, answer)) => rows[row].answer(answer, runs),
+                        Ok((row, answer)) => {
+                            rows[row].answer(answer, runs);
+                            answered.push(row);
+                        }
                         Err(TryRecvError::Empty) => return true,
                         Err(TryRecvError::Disconnected) => break,
                     }
@@ -978,8 +991,9 @@ impl Comparing {
                     Some(JobOutcome::Failed(why)) => why,
                     _ => "The comparison stopped before it reached this waveform.".to_owned(),
                 };
-                for row in rows.iter_mut().filter(|row| row.pending()) {
+                for (index, row) in rows.iter_mut().enumerate().filter(|(_, row)| row.pending()) {
                     row.answer(Err(why.clone()), runs);
+                    answered.push(index);
                 }
                 false
             }
@@ -987,7 +1001,10 @@ impl Comparing {
                 if let Some(task) = tasks.pop() {
                     match task.compare() {
                         Err(why) if why == BEING_READ => tasks.push(task),
-                        answer => rows[task.row].answer(answer, runs),
+                        answer => {
+                            rows[task.row].answer(answer, runs);
+                            answered.push(task.row);
+                        }
                     }
                 }
                 !tasks.is_empty()

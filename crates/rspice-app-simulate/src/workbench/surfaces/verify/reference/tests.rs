@@ -5,8 +5,11 @@
 use super::*;
 use crate::product::{AnalysisInstanceId, ObjectRevision};
 use crate::state::{AnalysisResult, AnalysisType, RegressionComparisonMethod};
+use crate::ui::widgets::table::{Sort, SortDirection};
 use crate::workbench::framework::feature::harness::FeatureHarness;
 use crate::workbench::simulate::test_host::SimulateTestHost;
+use crate::workbench::state::workbench_session::ConsolePage;
+use reference_plot::ReferencePlot;
 
 /// Run 4 read against its reference, Run 3.
 fn compared() -> FeatureHarness<SimulateFeature> {
@@ -30,17 +33,67 @@ fn draw(harness: &mut FeatureHarness<SimulateFeature>) {
     settle(harness);
 }
 
-/// Wait until the waveforms are compared.
+/// Wait until the waveforms are compared, and put the lines in order.
 fn settle(harness: &mut FeatureHarness<SimulateFeature>) {
     let mut comparison = std::mem::take(&mut harness.state.verification.reference);
     comparison.settle(&harness.model, &harness.state);
     harness.state.verification.reference = comparison;
+    let session = &mut harness.state.verification;
+    let comparison = &session.reference;
+    session.reference_view.lines.arrange(
+        (&comparison.rows, &comparison.signals, comparison.revision),
+        session.reference_table.sort,
+        session.reference_view.outside_only,
+        &session.reference_view.open,
+    );
 }
 
-const RUNS: Runs = Runs {
-    reference: 3,
-    current: 4,
-};
+/// One frame of the dock's Plot page over the Reference view.
+fn draw_plot(harness: &mut FeatureHarness<SimulateFeature>) {
+    use super::super::raster::{page_input, page_pass};
+    let ctx = egui::Context::default();
+    crate::ui::Theme::default().apply(&ctx);
+    let _ = page_pass(&ctx, page_input(Vec::new()), |ui| {
+        plot_page(ui, &harness.model, &mut harness.state);
+    });
+}
+
+/// The lines the table shows, each as its cells state it.
+fn lines(harness: &FeatureHarness<SimulateFeature>) -> Vec<Vec<String>> {
+    let session = &harness.state.verification;
+    let table = Table {
+        comparison: &session.reference,
+        runs: session.reference.compared().expect("a pair").runs,
+        open: &session.reference_view.open,
+    };
+    let lines = &session.reference_view.lines.list;
+    lines
+        .iter()
+        .map(|line| {
+            let cells = table.cells(*line);
+            cells.iter().map(|cell| cell.text.clone()).collect()
+        })
+        .collect()
+}
+
+/// The cells of the line named `name`.
+fn line(harness: &FeatureHarness<SimulateFeature>, name: &str) -> Vec<String> {
+    lines(harness)
+        .into_iter()
+        .find(|line| line[0] == name)
+        .unwrap_or_else(|| panic!("a line named {name}"))
+}
+
+/// Select the line named `name`, as a press on it does.
+fn select(harness: &mut FeatureHarness<SimulateFeature>, name: &str) {
+    let index = lines(harness)
+        .iter()
+        .position(|line| line[0] == name)
+        .unwrap_or_else(|| panic!("a line named {name}"));
+    let session = &mut harness.state.verification;
+    let key = session.reference_view.lines.keys[index].clone();
+    session.reference_table.select(index, Some(key));
+}
 
 /// The navigator's row of the comparison.
 fn navigator(
@@ -111,9 +164,9 @@ fn plan_revision(harness: &FeatureHarness<SimulateFeature>) -> ObjectRevision {
         .revision()
 }
 
-/// Every check the two runs share is a row: the measurements, then the
-/// waveform. Bandwidth moved outside its 2 % and overshoot has no rule; the
-/// toolbar counts what changed and names the reference.
+/// Every check the two runs share is a row, what is outside its tolerance
+/// first, then the largest share of its range. Bandwidth moved outside its
+/// 2 % and overshoot has no rule; the toolbar says what that comes to.
 #[test]
 fn the_reference_view_compares_every_shared_check() {
     let mut harness = compared();
@@ -129,38 +182,35 @@ fn the_reference_view_compares_every_shared_check() {
         .iter()
         .map(result_word)
         .collect::<Vec<_>>();
-    assert_eq!(words, ["Fail", "Pass", "No tolerance", "Pass", "Pass"]);
+    assert_eq!(words, ["Fail", "Pass", "Not judged", "Pass", "Pass"]);
 
-    let cells = row_cells(row(&harness, "bw"), false, RUNS);
-    let texts = cells
-        .iter()
-        .map(|cell| cell.text.clone())
-        .collect::<Vec<_>>();
     assert_eq!(
-        texts,
-        [
-            "bw".to_owned(),
-            "18.2 MHz".to_owned(),
-            "17.1 MHz".to_owned(),
-            "\u{2212}1.1 MHz".to_owned(),
-            "-6.04 %".to_owned(),
-            "rel 2 %".to_owned(),
-            "Fail".to_owned(),
-        ]
+        line(&harness, "bw"),
+        ["bw", "\u{2212}1.1 MHz", "6.0 %", "\u{2014}", "2 %", "Fail"]
     );
-    // Each value carries the unit its producer states, and one it states none
-    // for is bare.
-    let text = |name: &str, column: usize| {
-        row_cells(row(&harness, name), false, RUNS)[column]
-            .text
-            .clone()
-    };
-    assert_eq!(text("tsettle", 1), "1.62 \u{00b5}s");
-    assert_eq!(text("overshoot", 1), "12.6");
+    let shown = lines(&harness);
+    assert_eq!(shown[0][0], "bw", "what is outside its tolerance leads");
+    let shares = shown[1..]
+        .iter()
+        .map(|line| {
+            let share = line[2].trim_end_matches(" %").trim_start_matches("< ");
+            share.parse::<f64>().expect("a share")
+        })
+        .collect::<Vec<_>>();
     assert!(
-        text("V(out)", 3).starts_with("max ") && text("V(out)", 3).ends_with('V'),
-        "a waveform's change is in its trace's unit: {}",
-        text("V(out)", 3)
+        shares.is_sorted_by(|left, right| left >= right),
+        "{shares:?}"
+    );
+    let output = line(&harness, "V(out)");
+    assert!(
+        output[1].ends_with('V'),
+        "in its trace's unit: {}",
+        output[1]
+    );
+    assert!(
+        output[3].starts_with("at ") && output[3].ends_with('s'),
+        "where along the sweep: {}",
+        output[3]
     );
     let (tally, reference) = comparison(&harness).tally().expect("a pair");
     assert_eq!(
@@ -177,7 +227,26 @@ fn the_reference_view_compares_every_shared_check() {
         tally.words(),
         "1 outside tolerance \u{b7} 5 differ \u{b7} 1 without a tolerance"
     );
+    assert_eq!(tally.verdict("signal"), "1 of 5 signals outside tolerance");
     assert_eq!(reference, 3);
+
+    let sort = |harness: &mut FeatureHarness<SimulateFeature>, field: Field, direction| {
+        harness.state.verification.reference_table.sort = Some(Sort {
+            column: field.column(),
+            direction,
+        });
+        settle(harness);
+        lines(harness)
+            .into_iter()
+            .map(|line| line[0].clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        sort(&mut harness, Field::Name, SortDirection::Ascending),
+        ["bw", "gain", "overshoot", "tsettle", "V(out)"]
+    );
+    let by_change = sort(&mut harness, Field::Change, SortDirection::Descending);
+    assert_eq!(by_change[0], "bw", "1.1 MHz is the largest number");
 }
 
 /// The navigator ticks a reference only where a tolerance was met and nothing
@@ -198,11 +267,9 @@ fn a_comparison_that_judged_nothing_is_not_ticked() {
         "5 differ \u{b7} 5 without a tolerance \u{b7} against Run 3"
     );
     // A row without a tolerance states what was measured all the same.
-    assert!(
-        row_cells(row(&harness, "V(out)"), false, RUNS)[3]
-            .text
-            .starts_with("max ")
-    );
+    let output = line(&harness, "V(out)");
+    assert!(output[1].ends_with('V'), "{output:?}");
+    assert_eq!((&*output[4], &*output[5]), ("Set\u{2026}", "Not judged"));
 
     *plan_tolerances(&mut harness) = rules
         .into_iter()
@@ -225,12 +292,12 @@ fn a_comparison_that_judged_nothing_is_not_ticked() {
     );
 }
 
-/// A run of several points has a row for a check at each of them, grouped as
-/// Corners groups them, held against the reference's solve at the same
-/// conditions wherever it stood in the list; a tolerance entered on one of
-/// them is the check's at all.
+/// A run of several points has one row for each signal, which unfolds to its
+/// points, each held against the reference's solve at the same conditions
+/// wherever it stood in the list; the tolerance entered on the signal is its
+/// own at all of them.
 #[test]
-fn a_tolerance_holds_at_every_point_and_each_row_names_its_own() {
+fn a_tolerance_holds_at_every_point_and_a_signal_unfolds_to_them() {
     use super::super::raster::seed_reference_at_points;
 
     let mut harness = SimulateTestHost::harness();
@@ -265,29 +332,31 @@ fn a_tolerance_holds_at_every_point_and_each_row_names_its_own() {
     assert_eq!(
         stated(&harness),
         said(&[
-            ("Nominal", "gain", "No tolerance"),
-            ("Nominal", "V(out)", "No tolerance"),
-            ("SS_hot", "gain", "No tolerance"),
-            ("SS_hot", "V(out)", "No tolerance"),
+            ("Nominal", "gain", "Not judged"),
+            ("Nominal", "V(out)", "Not judged"),
+            ("SS_hot", "gain", "Not judged"),
+            ("SS_hot", "V(out)", "Not judged"),
             ("FF_cold", "Step", "Not compared"),
         ])
     );
-    let shown = comparison(&harness);
     assert_eq!(
-        shown
-            .groups
-            .iter()
-            .map(|group| (group.label.as_str(), group.first_row))
-            .collect::<Vec<_>>(),
-        [("Nominal", 0), ("Corners", 2)]
+        lines(&harness).len(),
+        3,
+        "gain, V(out) and the analysis one run lacks"
     );
-    let missing = row_cells(&shown.rows[4], true, RUNS);
-    assert_eq!(missing[1].text, "FF_cold");
+    let missing = line(&harness, "Step");
+    assert_eq!(missing[3], "FF_cold");
     assert_eq!(
-        missing[7].text,
+        missing[5],
         "Not compared \u{b7} Run 3 has no result at this point"
     );
+    // The gain moved most at the hot corner: by 1 of the 42 dB it spans.
+    assert_eq!(
+        line(&harness, "gain")[..5],
+        ["gain", "\u{2212}1 dB", "2.4 %", "SS_hot", "Set\u{2026}"]
+    );
 
+    let shown = comparison(&harness);
     let target = shown.rows[2].target.clone().expect("a target");
     set_tolerance(&mut harness.cx(), &target, "gain", "rel 1 %").expect("the tolerance is entered");
     settle(&mut harness);
@@ -301,6 +370,60 @@ fn a_tolerance_holds_at_every_point_and_each_row_names_its_own() {
     );
     let (junit, _) = documents(&harness.model, comparison(&harness)).expect("the documents");
     assert!(junit.contains("::gain[0]::SS_hot"), "{junit}");
+    assert_eq!(line(&harness, "gain")[5], "1 of 2 points fails");
+
+    // Unfolded, the point outside the tolerance leads.
+    let gain = comparison(&harness)
+        .signals
+        .list
+        .iter()
+        .position(|signal| signal.unfolds() && signal.outside == 1)
+        .expect("the gain");
+    let key = comparison(&harness).signals.list[gain].key.clone();
+    harness.state.verification.reference_view.open.insert(key);
+    settle(&mut harness);
+    let points = lines(&harness)
+        .into_iter()
+        .take(3)
+        .map(|line| (line[0].clone(), line[1].clone(), line[5].clone()))
+        .collect::<Vec<_>>();
+    let said = |cells: [&str; 3]| {
+        let [name, change, result] = cells.map(str::to_owned);
+        (name, change, result)
+    };
+    assert_eq!(
+        points,
+        [
+            said(["gain", "\u{2212}1 dB", "1 of 2 points fails"]),
+            said(["SS_hot", "\u{2212}1 dB", "Fail"]),
+            said(["Nominal", "+0.1 dB", "Pass"]),
+        ]
+    );
+
+    // The panel counts the points of the signal, and states one of them whole.
+    select(&mut harness, "gain");
+    let facts = selected_reference(&harness.state.verification).expect("the gain is selected");
+    assert_eq!(
+        facts.points,
+        [
+            ("Compared", "2 of 2".to_owned()),
+            ("Outside tolerance", "1".to_owned()),
+            ("Within tolerance", "1".to_owned()),
+        ]
+    );
+    select(&mut harness, "Nominal");
+    let facts = selected_reference(&harness.state.verification).expect("a point is selected");
+    assert_eq!(facts.result, "Pass");
+    assert!(facts.points.is_empty());
+
+    // Only what is outside: the gain, and of its points the one that fails.
+    harness.state.verification.reference_view.outside_only = true;
+    settle(&mut harness);
+    let shown = lines(&harness)
+        .into_iter()
+        .map(|line| line[0].clone())
+        .collect::<Vec<_>>();
+    assert_eq!(shown, ["gain", "SS_hot"]);
 }
 
 /// Which runs may be the reference is asked of what they hold by name, never
@@ -527,7 +650,7 @@ fn entering_a_tolerance_judges_its_row_by_it_at_once() {
     assert_eq!(plan_revision(&harness).get(), before.get() + 1);
     // An empty cell leaves the target without a rule.
     set_tolerance(&mut harness.cx(), &target, "bw", "").expect("the rule is removed");
-    assert_eq!(result_word(row(&harness, "bw")), "No tolerance");
+    assert_eq!(result_word(row(&harness, "bw")), "Not judged");
     // What is not a tolerance is refused, and the plan keeps what it held.
     assert!(set_tolerance(&mut harness.cx(), &target, "bw", "wide").is_err());
     assert_eq!(plan_revision(&harness).get(), before.get() + 2);
@@ -669,17 +792,11 @@ fn a_tolerance_reads_back_as_it_is_stated() {
 fn the_selected_row_states_its_rule_and_allowance() {
     let mut harness = compared();
     draw(&mut harness);
-    let index = comparison(&harness)
-        .rows
-        .iter()
-        .position(|row| row.name == "bw")
-        .expect("bw");
-    let key = comparison(&harness).keys[index].clone();
-    harness
-        .state
-        .verification
-        .reference_table
-        .select(index, Some(key));
+    // With no row selected it is of the first, which is outside its
+    // tolerance.
+    let first = selected_reference(&harness.state.verification).expect("the first row");
+    assert_eq!(first.title, "bw");
+    select(&mut harness, "bw");
     let facts = selected_reference(&harness.state.verification).expect("a row is selected");
     assert_eq!((facts.title.as_str(), facts.result), ("bw", "Fail"));
     for (label, value) in [
@@ -700,28 +817,33 @@ fn the_selected_row_states_its_rule_and_allowance() {
     }
 }
 
-/// Reference is one table of every compared check, and a selected waveform's
-/// overlay directly under it. Nothing of the comparison is stored with the
-/// session.
+/// Reference is one table of every compared check, and opens the dock on the
+/// selected waveform's plot once. Nothing of the comparison is stored with
+/// the session.
 #[test]
-fn the_reference_view_is_one_table_and_the_selected_waveform() {
+fn the_reference_view_is_one_table_and_opens_the_dock_once() {
     use super::super::raster::{PAGE_WIDTH, page_geometry};
 
     let mut harness = compared();
-    refresh(&mut harness.cx());
-    let index = comparison(&harness)
-        .rows
-        .iter()
-        .position(|row| row.name == "V(out)")
-        .expect("the waveform");
-    let key = comparison(&harness).keys[index].clone();
-    harness
-        .state
-        .verification
-        .reference_table
-        .select(index, Some(key));
+    assert!(!offers_plot(&harness.state));
+    draw(&mut harness);
+    assert!(offers_plot(&harness.state));
+    assert!(harness.wb.dock_shows(ConsolePage::Plot));
+    harness.wb.collapse_dock();
+    draw(&mut harness);
+    assert!(
+        !harness.wb.dock_shows(ConsolePage::Plot),
+        "closed by the reader, it stays closed"
+    );
+    select(&mut harness, "V(out)");
     let serialized = serde_json::to_value(&harness.state.verification).expect("the session");
-    for field in ["reference", "reference_table", "reference_edit"] {
+    for field in [
+        "reference",
+        "reference_table",
+        "reference_edit",
+        "reference_view",
+        "reference_plot",
+    ] {
         assert!(serialized.get(field).is_none(), "{field} is stored");
     }
 
@@ -741,15 +863,6 @@ fn the_reference_view_is_one_table_and_the_selected_waveform() {
             .all(|row| row.height() == crate::ui::widgets::table::TABLE_ROW_H)
     );
     assert_eq!(rows[0].top(), head.bottom());
-    let detail = geometry.one("split").expect("the waveform's overlay");
-    let last = rows.last().expect("rows");
-    assert_eq!(
-        detail.top(),
-        last.bottom() + 1.0,
-        "the overlay sits under the table"
-    );
-    assert_eq!(detail.left(), 0.0);
-    assert_eq!(detail.right(), PAGE_WIDTH);
     for (column, edges) in geometry.right_edges() {
         assert_eq!(edges.len(), 1, "{column}: numbers end on one edge");
     }
@@ -762,12 +875,10 @@ fn the_reference_view_is_one_table_and_the_selected_waveform() {
 fn a_unitless_change_is_spelled_as_its_values_are() {
     let mut harness = compared();
     draw(&mut harness);
-    let texts = row_cells(row(&harness, "overshoot"), false, RUNS)
-        .iter()
-        .take(4)
-        .map(|cell| cell.text.clone())
-        .collect::<Vec<_>>();
-    assert_eq!(texts, ["overshoot", "12.6", "12.1", "\u{2212}0.5"]);
+    assert_eq!(
+        line(&harness, "overshoot")[..2],
+        ["overshoot", "\u{2212}0.5"]
+    );
 }
 
 /// A waveform that never changes, a supply rail in both runs with no
@@ -785,21 +896,11 @@ fn a_waveform_that_never_changes_is_drawn() {
         }
         harness.state.verification.reference = ReferenceComparison::default();
         harness.state.verification.reference_plot = ReferencePlot::default();
-        refresh(&mut harness.cx());
-        let index = comparison(&harness)
-            .rows
-            .iter()
-            .position(|row| row.name == "V(out)")
-            .expect("the waveform");
-        let key = comparison(&harness).keys[index].clone();
-        harness
-            .state
-            .verification
-            .reference_table
-            .select(index, Some(key));
         draw(&mut harness);
+        select(&mut harness, "V(out)");
+        draw_plot(&mut harness);
         harness.state.verification.reference_plot.settle();
-        draw(&mut harness);
+        draw_plot(&mut harness);
         assert!(
             harness.state.verification.reference_plot.is_drawn(),
             "a level of {level} V is drawn"

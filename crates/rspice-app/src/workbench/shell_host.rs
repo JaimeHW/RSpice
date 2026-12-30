@@ -1099,7 +1099,21 @@ impl ConsoleHost for AppState {
         self.results.calculator_panel = panel;
     }
 
+    fn offers_page_plot(&self) -> bool {
+        use rspice_app_workbench::workbench::routing::surface_catalog::SurfaceId;
+        let workbench = &self.workbench;
+        workbench.workspace == Workspace::Verify
+            && workbench.current_route().surface_id()
+                == SurfaceId::from_workspace(Workspace::Verify)
+            && rspice_app_simulate::workbench::surfaces::verify::reference_plot_offered(
+                &self.simulate,
+            )
+    }
+
     fn plot_status(&mut self) -> Option<rspice_results_ui::operational::ResultOperationalStatus> {
+        if self.offers_page_plot() {
+            return None;
+        }
         rspice_app_results::workbench::documents::result_document::plot_page_status(
             &mut self.results_parts(),
         )
@@ -1110,6 +1124,14 @@ impl ConsoleHost for AppState {
         ui: &mut egui::Ui,
         run_plan: rspice_app_workbench::workbench::framework::command_registry::CommandAvailability,
     ) {
+        if self.offers_page_plot() {
+            rspice_app_simulate::workbench::surfaces::verify::show_reference_plot(
+                ui,
+                &self.model,
+                &mut self.simulate,
+            );
+            return;
+        }
         // A press on the page gives it the window's keys and the Inspector;
         // one anywhere else in the window takes the keys back.
         let press = ui.input(|input| {

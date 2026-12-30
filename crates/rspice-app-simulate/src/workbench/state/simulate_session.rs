@@ -328,6 +328,10 @@ pub struct VerificationSessionState {
     /// its reference or the plan's tolerances change.
     #[serde(skip)]
     pub(crate) reference: crate::workbench::surfaces::verify::reference::ReferenceComparison,
+    /// What the Reference view shows of it: its filter, the signals that are
+    /// unfolded and the lines they come to.
+    #[serde(skip)]
+    pub(crate) reference_view: crate::workbench::surfaces::verify::reference::ReferenceView,
     /// The selected waveform over its reference: the reader's zoom and
     /// cursors, and the curves as they were last worked out.
     #[serde(skip)]

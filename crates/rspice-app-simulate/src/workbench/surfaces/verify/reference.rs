@@ -1,15 +1,15 @@
 //! Reference: the run Verify reads, against a reference run of the same plan.
 //!
-//! One table of every check the two runs share — each measurement and, when
-//! the plan compares them, each waveform — stating the reference value, the
-//! current one, the change, the tolerance and whether the change is inside
-//! it. A tolerance is edited in its cell and is the plan's as soon as it is
-//! entered; a rule whose target neither run holds is a row with a problem
-//! mark, deleted from its menu or with Delete. A selected waveform row opens
-//! its overlay under the table.
-//!
-//! A run of several points has a row for each check at each of them, grouped
-//! as Corners groups them, and a tolerance is the check's at all of them.
+//! One table with a row for each signal the two runs share — each
+//! measurement and, when the plan compares them, each waveform — stating its
+//! largest change, what share of its range that is, where it is, the
+//! tolerance and whether the change is inside it. What is outside its
+//! tolerance leads, the largest share first. Where the runs solved several
+//! points, a row unfolds to a line for each, and the tolerance is the
+//! signal's at all of them. A tolerance is edited in its cell and is the
+//! plan's as soon as it is entered; a rule whose target neither run holds is
+//! a row with a problem mark, deleted from its menu or with Delete. The
+//! selected waveform is drawn over its reference on the dock's Plot page.
 //!
 //! The comparison is built again only when the run read, the reference or the
 //! plan's tolerances change, never on a frame that changed none of them. It
@@ -17,7 +17,7 @@
 //! verdict; the waveforms are compared off the frame, and their rows fill in
 //! as they are.
 
-use std::collections::HashMap;
+use std::collections::BTreeSet;
 
 use rspice_results::number_format::grouped_count;
 use rspice_results::result_presentation::AnalysisPresentationKey;
@@ -30,23 +30,28 @@ use crate::state::{
 use crate::workbench::state::ReferenceToleranceDraft;
 
 use super::checks::row_menu;
-use super::reference_plot::{self, ReferencePlot, Shown};
+use super::reference_plot::{self, Shown};
 use super::reference_rows::{
-    Comparing, ReferenceRow, ReferenceTally, RegressionVerdict, Runs, Section, Values,
-    coverage_words, reference_rows, section,
+    Comparing, ReferenceRow, RegressionVerdict, Runs, Values, coverage_words, reference_rows,
 };
-use super::toolbar::{PageToolbar, RunChoice, RunRole, Summary, ToolbarAction, empty_line};
-use super::verdict::{Verdict, VerdictCell};
+use super::reference_signals::{
+    Field, Line, Lines, ReferenceTally, Signal, Signals, Standing, change_at, missing_kinds,
+};
+use super::toolbar::{
+    PageToolbar, RunChoice, RunRole, Summary, ToolbarAction, ToolbarViews, empty_line,
+};
 use super::*;
+use crate::ui::widgets::Outcome;
 use crate::ui::widgets::table::{
-    Cell, CellEditor, Column, DataTable, EditOutcome, Group, LineHeights, RowKey, SortKey,
+    Cell, CellEditor, Column, DataTable, EditOutcome, RowKey, TextRun, Tone,
 };
 
-/// Least and greatest height of the overlay under the table.
-const DETAIL_MIN_H: f32 = 220.0;
-const DETAIL_MAX_H: f32 = 320.0;
 /// The toolbar's one action.
-const EXPORT: &str = "Export JUnit / TAP";
+const EXPORT: &str = "Export\u{2026}";
+/// What the toolbar's filter shows.
+const VIEWS: [&str; 2] = ["All", "Outside"];
+/// The share column's width: its bar beside its figures.
+const SHARE_W: f32 = 132.0;
 /// How soon a page looks again at a comparison that is still being made.
 pub(crate) const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_millis(50);
 
@@ -60,16 +65,29 @@ pub struct ReferenceComparison {
     basis: Option<Basis>,
     /// The pair compared, or why there is none.
     pair: Option<Result<Compared, NoPair>>,
-    /// The rows, in the order the table lists them, and the band over each
-    /// run of them; no band where the runs solved one point.
+    /// A row for each signal at each point, the nominal point's first.
     rows: Vec<ReferenceRow>,
-    keys: Vec<RowKey>,
-    groups: Vec<Group>,
-    tally: ReferenceTally,
+    /// Whether a row is of a waveform, which the dock's Plot page draws.
+    has_waveforms: bool,
+    /// The rows by the signal they are of, and what each comes to.
+    signals: Signals,
+    /// Raised each time a row or a signal changes.
+    revision: u64,
+    /// What the compared things are called in the toolbar's sentence.
+    noun: &'static str,
     /// The waveforms still being compared.
     comparing: Option<Comparing>,
     /// How many times the comparison has been built.
     builds: u64,
+}
+
+/// What the Reference view shows of its comparison: the filter, the signals
+/// that are unfolded, and the lines they come to.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ReferenceView {
+    outside_only: bool,
+    open: BTreeSet<String>,
+    lines: Lines,
 }
 
 /// Two are one while they state the same.
@@ -189,7 +207,7 @@ impl ReferenceComparison {
     /// while the run read and its reference make no pair.
     pub(crate) fn tally(&self) -> Option<(ReferenceTally, u64)> {
         self.compared()
-            .map(|compared| (self.tally, compared.runs.reference))
+            .map(|compared| (self.signals.tally(), compared.runs.reference))
     }
 
     fn compared(&self) -> Option<&Compared> {
@@ -235,10 +253,14 @@ impl ReferenceComparison {
             self.build(model, simulate, pairing.policy, same_runs);
         }
         if let (Some(comparing), Some(Ok(compared))) = (&mut self.comparing, &self.pair) {
-            if !comparing.advance(&mut self.rows, compared.runs) {
+            let mut answered = Vec::new();
+            if !comparing.advance(&mut self.rows, compared.runs, &mut answered) {
                 self.comparing = None;
             }
-            self.tally = ReferenceTally::of(&self.rows);
+            if !answered.is_empty() {
+                self.signals.take(&self.rows, &answered);
+                self.revision += 1;
+            }
         }
     }
 
@@ -281,19 +303,10 @@ impl ReferenceComparison {
         if let Some(comparing) = self.comparing.take() {
             comparing.cancel();
         }
-        let rows = std::mem::take(&mut self.rows);
-        let kept = if same_runs {
-            std::mem::take(&mut self.keys)
-                .into_iter()
-                .zip(rows)
-                .filter(|(_, row)| matches!(row.values, Values::Waveform { found: Some(_), .. }))
-                .collect::<HashMap<_, _>>()
-        } else {
-            HashMap::new()
-        };
-        self.keys.clear();
-        self.groups.clear();
-        self.tally = ReferenceTally::default();
+        let known = std::mem::take(&mut self.rows);
+        self.has_waveforms = false;
+        self.signals = Signals::default();
+        self.revision += 1;
         let (reference, current) = match regression_run_pair(model, simulate) {
             Ok(pair) => pair,
             Err(why) => {
@@ -302,16 +315,38 @@ impl ReferenceComparison {
             }
         };
         self.rows = reference_rows(reference, current, plan_rules(model), policy);
-        self.keys = row_keys(&self.rows);
-        for (row, key) in self.rows.iter_mut().zip(&self.keys) {
-            if let Some(known) = kept.get(key)
-                && row.rule == known.rule
-            {
-                *row = known.clone();
+        if same_runs {
+            // The same runs give the same rows in the same order, but for
+            // those of rules with no target, which stand last.
+            for (row, known) in self.rows.iter_mut().zip(known) {
+                if matches!(known.values, Values::Waveform { found: Some(_), .. })
+                    && row.pending()
+                    && (&row.target, &row.point, &row.rule)
+                        == (&known.target, &known.point, &known.rule)
+                {
+                    *row = known;
+                }
             }
         }
-        self.groups = sections(&self.rows);
-        self.tally = ReferenceTally::of(&self.rows);
+        self.has_waveforms = self
+            .rows
+            .iter()
+            .any(|row| matches!(row.values, Values::Waveform { .. }));
+        self.signals = Signals::of(&self.rows);
+        self.signals.tell_apart(&self.rows, |id| {
+            current
+                .analyses
+                .iter()
+                .chain(&reference.analyses)
+                .find(|analysis| {
+                    analysis
+                        .provenance
+                        .as_ref()
+                        .is_some_and(|own| own.authored_source_instance_id() == id)
+                })
+                .map(|analysis| analysis.label.clone())
+        });
+        self.noun = Signals::noun(&self.rows);
         self.comparing = Comparing::start(&self.rows, reference, current);
         self.pair = Some(Ok(Compared {
             runs: Runs {
@@ -323,9 +358,52 @@ impl ReferenceComparison {
         }));
     }
 
-    /// Whether the runs solved more than one point, so a row names its own.
+    /// Whether the runs solved more than one point, so an exported case names
+    /// its own.
     fn has_points(&self) -> bool {
-        !self.groups.is_empty()
+        !self.rows.iter().all(ReferenceRow::at_nominal)
+    }
+
+    /// The line the inspector and the plot are of: the selected one, or with
+    /// none selected the first, for the plot the first of a waveform. None is
+    /// taken for the reader while the lines still move as their waveforms are
+    /// compared.
+    fn subject<'c>(
+        &'c self,
+        session: &VerificationSessionState,
+        plotted: bool,
+    ) -> Option<(Line, &'c Signal, &'c ReferenceRow)> {
+        self.selected(session).or_else(|| {
+            self.compared()?;
+            if self.comparing.is_some() {
+                return None;
+            }
+            let lines = &session.reference_view.lines.list;
+            lines.iter().find_map(|line| {
+                let signal = self.signals.list.get(line.signal())?;
+                let row = self.rows.get(line.row(&self.signals))?;
+                (!plotted || matches!(row.values, Values::Waveform { .. }))
+                    .then_some((*line, signal, row))
+            })
+        })
+    }
+
+    /// The selected line, the signal it is of and the row it states; the line
+    /// of a signal states its largest change.
+    fn selected<'c>(
+        &'c self,
+        session: &VerificationSessionState,
+    ) -> Option<(Line, &'c Signal, &'c ReferenceRow)> {
+        self.compared()?;
+        let row = session.reference_table.selected_row()?;
+        let line = *session.reference_view.lines.list.get(row)?;
+        // The lines are made again as the page is drawn: until then they may
+        // be of another comparison, whose signals stood elsewhere.
+        if Some(&line.key(&self.signals, &self.rows)?) != session.reference_table.selected_key() {
+            return None;
+        }
+        let signal = self.signals.list.get(line.signal())?;
+        Some((line, signal, self.rows.get(line.row(&self.signals))?))
     }
 
     /// Wait until every waveform is compared, for a test that reads the rows.
@@ -344,87 +422,27 @@ impl ReferenceComparison {
     }
 }
 
-/// What each row is known by when the rows change: what it compares, and at
-/// which point.
-fn row_keys(rows: &[ReferenceRow]) -> Vec<RowKey> {
-    let mut seen = HashMap::<String, usize>::new();
-    rows.iter()
-        .map(|row| {
-            let kind = match row.values {
-                Values::Measurement { .. } => "measurement",
-                Values::Waveform { .. } => "waveform",
-                Values::Gap { .. } => "gap",
-            };
-            let mut identity = row.target.as_ref().map_or_else(
-                || format!("{kind} {}", row.name),
-                |target| {
-                    format!(
-                        "{kind} {:?} {} {} {}",
-                        target.source_domain,
-                        target.source_instance_id,
-                        target.name,
-                        target.occurrence
-                    )
-                },
-            );
-            if let Some(point) = row.point.as_ref().and_then(|point| point.name.as_deref()) {
-                identity.push_str(" @ ");
-                identity.push_str(point);
-            }
-            let count = seen.entry(identity.clone()).or_default();
-            *count += 1;
-            RowKey::Text(if *count == 1 {
-                identity
-            } else {
-                format!("{identity} #{count}")
-            })
-        })
-        .collect()
-}
-
-/// The band over each section's rows, as Corners groups its points; none
-/// where every row is of the nominal point.
-fn sections(rows: &[ReferenceRow]) -> Vec<Group> {
-    let mut groups = Vec::new();
-    let mut last = None;
-    for (index, row) in rows.iter().enumerate() {
-        let own = row.point.as_ref().map(|point| section(point.kind));
-        if index > 0 && last == Some(own) {
-            continue;
-        }
-        last = Some(own);
-        groups.push(Group::new(
-            match own {
-                Some(Section::Nominal) => "Nominal",
-                Some(Section::Corners) => "Corners",
-                Some(Section::SweepPoints) => "Sweep points",
-                Some(Section::Trials) => "Trials",
-                None => "No target",
-            },
-            index,
-        ));
-    }
-    if rows.iter().any(|row| {
-        row.point
-            .as_ref()
-            .is_some_and(|point| section(point.kind) != Section::Nominal)
-    }) {
-        groups
-    } else {
-        Vec::new()
-    }
-}
-
-pub(super) fn reference_view(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
-    if refresh(cx) {
-        ui.ctx().request_repaint_after(LOOK_AGAIN);
-    }
-    let comparison = &cx.state.verification.reference;
+/// The summary line, the filter and Export over the table, and what the
+/// reader chose there.
+fn toolbar(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
+    let session = &cx.state.verification;
+    let comparison = &session.reference;
     let reference = active_regression_baseline(cx.model, cx.state);
+    let current = cx.model.simulation.active_run().map(|run| run.id);
+    let named = |label: &str| match current {
+        Some(current) => format!("Run {current} against {label}"),
+        None => label.to_owned(),
+    };
     let candidates = comparison
         .references
         .as_ref()
-        .map(|found| found.runs.clone())
+        .map(|found| {
+            found
+                .runs
+                .iter()
+                .map(|(index, label)| (*index, named(label)))
+                .collect::<Vec<_>>()
+        })
         .unwrap_or_default();
     let runs = RunChoice {
         selected: reference
@@ -440,18 +458,16 @@ pub(super) fn reference_view(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         candidates,
         role: RunRole::Reference,
     };
-    let summary = comparison.tally().map(|(tally, reference)| {
-        let form = |text: String| {
-            if tally.outside > 0 {
-                Summary::failing(text)
-            } else {
-                Summary::plain(text)
-            }
-        };
-        let words = tally.words();
-        form(format!("{words} \u{00b7} against Run {reference}"))
-            .or_shorter(vec![form(words)])
-            .of_run(cx.model.changed_since_shown_run())
+    let summary = comparison.tally().map(|(tally, _)| {
+        let words = tally.verdict(comparison.noun);
+        if tally.outside > 0 {
+            Summary::failing(words)
+        } else if tally.not_compared > 0 {
+            Summary::warning(words)
+        } else {
+            Summary::plain(words)
+        }
+        .of_run(cx.model.changed_since_shown_run())
     });
     let actions = [ToolbarAction::new(EXPORT)
         .enabled(comparison.compared().is_some() && comparison.comparing.is_none())
@@ -465,9 +481,15 @@ pub(super) fn reference_view(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         runs: &runs,
         summary,
         actions: &actions,
-        views: None,
+        views: comparison.compared().map(|_| ToolbarViews {
+            names: &VIEWS,
+            shown: usize::from(session.reference_view.outside_only),
+        }),
     }
     .show(ui);
+    if let Some(view) = output.view {
+        cx.state.verification.reference_view.outside_only = view == 1;
+    }
     if let Some(index) = output.run
         && Some(index) != runs.selected
     {
@@ -479,6 +501,13 @@ pub(super) fn reference_view(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     {
         cx.state.verification.action_problem = Some(problem);
     }
+}
+
+pub(super) fn reference_view(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
+    if refresh(cx) {
+        ui.ctx().request_repaint_after(LOOK_AGAIN);
+    }
+    toolbar(ui, cx);
     action_problem_line(ui, cx.model, cx.state);
 
     let session = &mut cx.state.verification;
@@ -496,49 +525,64 @@ pub(super) fn reference_view(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         );
         return;
     }
+    if comparison.has_waveforms && cx.wb.open_page_plot() {
+        ui.ctx().request_repaint();
+    }
 
-    let points = comparison.has_points();
-    let tolerance = tolerance_column(points);
-    // A check is a row at each point, so the row being edited is known by its
-    // key.
-    let row_of = |key: &RowKey| comparison.keys.iter().position(|own| own == key);
+    let view = &mut session.reference_view;
+    view.lines.arrange(
+        (rows, &comparison.signals, comparison.revision),
+        session.reference_table.sort,
+        view.outside_only,
+        &view.open,
+    );
+    if view.lines.list.is_empty() {
+        let _ = empty_line(
+            ui,
+            if comparison.comparing.is_some() {
+                "Nothing is outside its tolerance so far."
+            } else {
+                "Nothing is outside its tolerance."
+            },
+            None,
+        );
+        return;
+    }
+    let lines = &view.lines;
+    let shown = Table {
+        comparison,
+        runs: compared.runs,
+        open: &view.open,
+    };
+    let tolerance = Field::Tolerance.column();
+    // The row being edited is known by its key: a line is made again, and
+    // moves, as the comparison goes on.
+    let line_of = |key: &RowKey| lines.keys.iter().position(|own| own == key);
     let mut draft = session.reference_edit.take().filter(|draft| {
-        row_of(&draft.row).is_some_and(|row| {
-            rows[row].editable() && rows[row].target.as_ref() == Some(&draft.target)
+        line_of(&draft.row).is_some_and(|line| {
+            let row = &rows[lines.list[line].row(&comparison.signals)];
+            row.editable() && row.target.as_ref() == Some(&draft.target)
         })
     });
     let editor = draft.as_mut().and_then(|draft| {
         Some(CellEditor {
-            row: row_of(&draft.row)?,
+            row: line_of(&draft.row)?,
             column: tolerance,
             text: &mut draft.text,
             focus: std::mem::take(&mut draft.focus),
         })
     });
-    let overlay = session
-        .reference_table
-        .selected_row()
-        .and_then(|row| rows.get(row))
-        .is_some_and(|row| matches!(row.values, Values::Waveform { .. }));
-    let body = ui.available_height();
-    let detail = if overlay {
-        (body * 0.45).clamp(DETAIL_MIN_H, DETAIL_MAX_H)
-    } else {
-        0.0
-    };
-    let columns = reference_columns(points);
-    let response = DataTable::new("verify.reference", &columns, rows.len())
+    let columns = reference_columns(comparison);
+    let response = DataTable::new("verify.reference", &columns, lines.list.len())
         .state(&mut session.reference_table)
-        .keys(&comparison.keys)
-        .groups(&comparison.groups)
-        .freeze(1 + usize::from(points))
-        .pin_when_narrow(tolerance + 1)
+        .keys(&lines.keys)
+        .ordered()
+        .revision(lines.revision)
+        .freeze(1)
+        .pin_when_narrow(Field::Result.column())
         .editing(editor)
-        .max_height((body - detail - 1.0).max({
-            let lines = LineHeights::grid(&Tokens::get(ui.ctx()));
-            lines.head + lines.row
-        }))
-        .show(ui, |index| row_cells(&rows[index], points, compared.runs));
+        .max_height(ui.available_height())
+        .show(ui, |index| shown.cells(lines.list[index]));
     if response.selection_changed {
         ui.ctx().request_repaint();
     }
@@ -555,9 +599,14 @@ pub(super) fn reference_view(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         }
         None => {}
     }
+    // The row of the signal whose line a table answer names.
+    let signal_row = |index: usize| match lines.list.get(index)? {
+        Line::Signal(signal) => rows.get(comparison.signals.list[*signal].rows[0]),
+        Line::Point { .. } => None,
+    };
     if let Some((index, column)) = response.edit
         && column == tolerance
-        && let Some(row) = rows.get(index).filter(|row| row.editable())
+        && let Some(row) = signal_row(index)
         && let Some(target) = row.target.clone()
     {
         let seed = row
@@ -566,7 +615,7 @@ pub(super) fn reference_view(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
             .map(format_tolerance_rule)
             .unwrap_or_default();
         draft = Some(ReferenceToleranceDraft {
-            row: comparison.keys[index].clone(),
+            row: lines.keys[index].clone(),
             target,
             text: seed.clone(),
             seed,
@@ -574,61 +623,57 @@ pub(super) fn reference_view(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         });
     }
 
+    let orphan = |index: usize| signal_row(index).is_some_and(ReferenceRow::orphan);
     let mut deleted = None;
     let request = response
         .context_menu
-        .filter(|request| rows.get(request.cell.row).is_some_and(ReferenceRow::orphan));
-    if let Some((row, _)) = row_menu(ui, "verify.reference", request, |_| vec![("Delete", ())]) {
-        deleted = Some(row);
+        .filter(|request| orphan(request.cell.row));
+    if let Some((index, _)) = row_menu(ui, "verify.reference", request, |_| vec![("Delete", ())]) {
+        deleted = Some(index).filter(|index| orphan(*index));
     }
-    let selected = session.reference_table.selected_row();
-    if response.delete
-        && let Some(row) = selected.filter(|row| rows.get(*row).is_some_and(ReferenceRow::orphan))
-    {
-        deleted = Some(row);
+    if response.delete {
+        deleted = deleted.or(session
+            .reference_table
+            .selected_row()
+            .filter(|index| orphan(*index)));
     }
-    let deleted = deleted.and_then(|row| rows.get(row)?.target.clone());
-    let named = |target: &RegressionTargetSelector| {
-        rows.iter()
-            .find(|row| row.target.as_ref() == Some(target))
-            .map_or_else(|| target.name.clone(), |row| row.name.clone())
-    };
+    let deleted = deleted.and_then(|index| signal_row(index)?.target.clone());
     let entered = entered.map(|open| {
-        let name = named(&open.target);
+        let name = rows
+            .iter()
+            .find(|row| row.target.as_ref() == Some(&open.target))
+            .map_or_else(|| open.target.name.clone(), |row| row.name.clone());
         (open, name)
     });
 
-    if let Some((index, row)) = selected.and_then(|index| Some((index, rows.get(index)?)))
-        && let Values::Waveform {
-            reference,
-            current,
-            x_unit,
-            ..
-        } = &row.values
-        && let Some((reference_run, current_run)) =
-            runs_of(cx.model, comparison).filter(|(reference_run, current_run)| {
-                reference_run.dataset_id == compared.reference
-                    && current_run.dataset_id == compared.current
-            })
+    if let Some((index, opens)) = response.expand
+        && let Some(signal) = lines.list.get(index).map(|line| line.signal())
     {
-        let (of_reference, of_current) = (
-            &reference_run.analyses[reference.analysis],
-            &current_run.analyses[current.analysis],
-        );
-        let shown = Shown {
-            row: &comparison.keys[index],
-            results: (
-                AnalysisPresentationKey::new(compared.reference, of_reference),
-                AnalysisPresentationKey::new(compared.current, of_current),
-            ),
-            reference: &of_reference.waveforms[reference.waveform],
-            current: &of_current.waveforms[current.waveform],
-            point: row.point_name().filter(|_| points),
-            x_unit,
-            unit: &row.unit,
-            rule: row.rule.as_ref(),
-        };
-        waveform_detail(ui, &mut session.reference_plot, &shown);
+        let key = comparison.signals.list[signal].key.clone();
+        // The selection stays in view: a point's goes to its signal's line
+        // as the line folds.
+        let parent = lines
+            .list
+            .iter()
+            .position(|line| *line == Line::Signal(signal));
+        if !opens
+            && let Some(parent) = parent
+            && session
+                .reference_table
+                .selected_row()
+                .and_then(|row| lines.list.get(row))
+                .is_some_and(|line| line.signal() == signal)
+        {
+            session
+                .reference_table
+                .select(parent, Some(lines.keys[parent].clone()));
+        }
+        if opens {
+            view.open.insert(key);
+        } else {
+            view.open.remove(&key);
+        }
+        ui.ctx().request_repaint();
     }
     session.reference_edit = draft;
 
@@ -655,6 +700,68 @@ pub(super) fn reference_view(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         record_action(&mut cx.state.verification, result);
         ui.ctx().request_repaint();
     }
+}
+
+/// Whether the Reference view holds a comparison the dock's Plot page draws:
+/// it is the page Verify shows, and two runs are compared.
+pub fn offers_plot(simulate: &SimulateState) -> bool {
+    simulate.verification_page == VerificationPage::Reference
+        && simulate.verification.reference.has_waveforms
+}
+
+/// The dock's Plot page while the Reference view is shown: the selected
+/// waveform over its reference, at the point of its largest change where the
+/// line of the signal is selected.
+pub fn plot_page(ui: &mut Ui, model: &Model, simulate: &mut SimulateState) {
+    let session = &mut simulate.verification;
+    let mut plot = std::mem::take(&mut session.reference_plot);
+    let comparison = &session.reference;
+    let subject = comparison.subject(session, true);
+    let shown = subject.and_then(|(_, signal, row)| {
+        let compared = comparison.compared()?;
+        let Values::Waveform {
+            reference,
+            current,
+            x_unit,
+            ..
+        } = &row.values
+        else {
+            return None;
+        };
+        let (reference_run, current_run) =
+            runs_of(model, comparison).filter(|(reference_run, current_run)| {
+                reference_run.dataset_id == compared.reference
+                    && current_run.dataset_id == compared.current
+            })?;
+        let (of_reference, of_current) = (
+            &reference_run.analyses[reference.analysis],
+            &current_run.analyses[current.analysis],
+        );
+        Some(Shown {
+            waveforms: (reference.waveform, current.waveform),
+            kind: of_current.analysis_type.short_label(),
+            results: (
+                AnalysisPresentationKey::new(compared.reference, of_reference),
+                AnalysisPresentationKey::new(compared.current, of_current),
+            ),
+            runs: (compared.runs.reference, compared.runs.current),
+            reference: &of_reference.waveforms[reference.waveform],
+            current: &of_current.waveforms[current.waveform],
+            point: row.point_name().filter(|_| signal.unfolds()),
+            x_unit,
+            unit: &row.unit,
+            rule: row.rule.as_ref(),
+        })
+    });
+    let nothing = match subject {
+        Some((_, _, row)) if matches!(row.values, Values::Measurement { .. }) => {
+            "A measurement has no curve. Select a waveform to see it over its reference."
+        }
+        Some(_) => "It was not compared, so there is nothing to plot.",
+        None => "Select a waveform to see it over its reference.",
+    };
+    reference_plot::page(ui, &mut plot, shown.as_ref(), nothing);
+    session.reference_plot = plot;
 }
 
 /// What the page says when there is no pair to compare.
@@ -765,32 +872,6 @@ fn runs_of<'m>(
     ))
 }
 
-/// The column a reader edits; the Result column stands after it.
-const fn tolerance_column(points: bool) -> usize {
-    5 + points as usize
-}
-
-fn reference_columns(points: bool) -> Vec<Column> {
-    let mut columns = vec![
-        Column::name("Check", 88.0),
-        Column::number("Reference", 88.0),
-        Column::number("Current", 88.0),
-        Column::number("\u{0394}", 96.0).tooltip("Current minus reference"),
-        Column::number("\u{0394} %", 64.0).tooltip("The change as a share of the reference"),
-        // A waveform's rule is a whole phrase, "abs 20m + rel 2 % · skew 20n
-        // · 0 … 3u": the column grows to it, and never past it, so the result
-        // stays in view beside a shorter one or none.
-        Column::name("Tolerance", 120.0),
-        Column::words("Result", 112.0),
-    ];
-    if points {
-        columns.insert(1, Column::name("Point", 72.0));
-        columns[tolerance_column(points)] =
-            Column::name("Tolerance", 120.0).tooltip("A tolerance applies at every point");
-    }
-    columns
-}
-
 /// The change from `reference` to `current`, no finer than the coarser of
 /// the two as printed.
 fn change_text(reference: f64, current: f64, unit: &str) -> String {
@@ -801,80 +882,260 @@ fn change_text(reference: f64, current: f64, unit: &str) -> String {
     )
 }
 
-fn row_cells(row: &ReferenceRow, with_point: bool, runs: Runs) -> Vec<Cell> {
-    let unit = row.unit.as_str();
-    let number =
-        |value: f64| Cell::number(format_value(value, unit)).sort_by(SortKey::Number(value));
-    let tolerance = row
-        .rule
-        .as_ref()
-        .map_or_else(Cell::empty, |rule| Cell::text(format_tolerance_rule(rule)));
-    let points = |count: usize| {
-        Cell::number(format!("{} pts", grouped_count(count))).sort_by(SortKey::Number(count as f64))
-    };
-    let (reference, current, delta, percent, tolerance) = match &row.values {
-        Values::Measurement { reference, current } => {
-            let delta = current - reference;
-            let percent = (*reference != 0.0).then(|| delta / reference.abs() * 100.0);
-            (
-                number(*reference),
-                number(*current),
-                Cell::number(change_text(*reference, *current, unit))
-                    .sort_by(SortKey::Number(delta)),
-                percent.map_or_else(Cell::absent, |percent| {
-                    Cell::number(format!("{percent:+.2} %")).sort_by(SortKey::Number(percent))
-                }),
-                tolerance.editable(),
-            )
-        }
-        Values::Waveform {
-            reference,
-            current,
-            x_unit,
-            ..
-        } => (
-            points(reference.points),
-            points(current.points),
-            row.found()
-                .and_then(|found| found.envelope.largest)
-                .map_or_else(Cell::absent, |largest| {
-                    Cell::number(format!("max {}", format_value(largest.difference, unit)))
-                        .hint(format!(
-                            "The largest change, at {}",
-                            format_value(largest.x, x_unit)
-                        ))
-                        .sort_by(SortKey::Number(largest.difference))
-                }),
-            Cell::absent(),
-            tolerance.editable(),
+fn reference_columns(comparison: &ReferenceComparison) -> Vec<Column> {
+    let several = comparison.signals.list.iter().any(Signal::unfolds);
+    let place = Column::name("Where", 88.0);
+    let tolerance = Column::name("Tolerance", 96.0);
+    vec![
+        Column::name(
+            if comparison.noun == "signal" {
+                "Signal"
+            } else {
+                "Measurement"
+            },
+            120.0,
         ),
-        Values::Gap { .. } => (
-            Cell::absent(),
-            Cell::absent(),
-            Cell::absent(),
-            Cell::absent(),
-            tolerance,
+        Column::number("Largest change", 104.0).tooltip(if several {
+            "Of the points outside the tolerance, or of all points when none is"
+        } else {
+            "The current run less the reference, where they are furthest apart"
+        }),
+        Column::words("Of its range", SHARE_W).tooltip(
+            "The change as a share of the range of values the reference run holds, zero included",
         ),
-    };
-    let mut cells = vec![
-        Cell::text(&row.name),
-        reference,
-        current,
-        delta,
-        percent,
-        tolerance,
-        result_cell(row, runs),
-    ];
-    if with_point {
-        cells.insert(1, row.point_name().map_or_else(Cell::absent, Cell::text));
-    }
-    cells
+        if several {
+            place.tooltip("The point of the largest change")
+        } else {
+            place
+        },
+        if several {
+            tolerance.tooltip("A tolerance applies at every point")
+        } else {
+            tolerance
+        },
+        Column::words("Result", 136.0),
+    ]
 }
+
+/// The change of `row` as its cell states it: a measurement's with its sign.
+fn row_change(row: &ReferenceRow) -> Option<String> {
+    match &row.values {
+        Values::Measurement { reference, current } => {
+            Some(change_text(*reference, *current, &row.unit))
+        }
+        Values::Waveform { .. } => row.change().map(|change| format_value(change, &row.unit)),
+        Values::Gap { .. } => None,
+    }
+}
+
+/// Where along its sweep `row` changes most: "at 802 µs"; `None` where it
+/// does not change, and for a measurement.
+fn row_place(row: &ReferenceRow) -> Option<String> {
+    let Values::Waveform { x_unit, .. } = &row.values else {
+        return None;
+    };
+    let x = change_at(row).filter(|_| row.change().is_some_and(|change| change > 0.0))?;
+    Some(format!("at {}", format_value(x, x_unit)))
+}
+
+/// A share as its cell states it: its bar and its figure to one place, so
+/// every bar of the column is one length.
+fn share_cell(share: Option<f64>, fails: bool) -> Cell {
+    let Some(share) = share else {
+        return Cell::absent();
+    };
+    let percent = share * 100.0;
+    let figure = if percent > 0.0 && percent < 0.05 {
+        "< 0.1".to_owned()
+    } else {
+        format!("{percent:.1}")
+    };
+    let cell = Cell::progress(
+        format!("{figure} %"),
+        Some(share as f32),
+        vec![TextRun::Value(figure), TextRun::Muted(" %".to_owned())],
+    );
+    if fails { cell.toned(Tone::Error) } else { cell }
+}
+
+/// A tolerance as its cell states it, on values in `unit` swept over `x_unit`:
+/// "150 mV", "20 mV + 2 %", then the skew and the window it is judged in.
+fn tolerance_words(rule: &RegressionToleranceRule, unit: &str, x_unit: &str) -> String {
+    let mut words = allowance_words(rule, unit);
+    if rule.target.kind == RegressionTargetKind::Waveform {
+        if rule.time_skew_allowance > 0.0 {
+            words.push_str(&format!(
+                " \u{b7} skew {}",
+                format_value(rule.time_skew_allowance, x_unit)
+            ));
+        }
+        if let Some(window) = rule.comparison_window {
+            words.push_str(&format!(
+                " \u{b7} {} \u{2026} {}",
+                format_value(window.start, x_unit),
+                format_value(window.end, x_unit)
+            ));
+        }
+    }
+    words
+}
+
+/// The table as a frame draws it: a line's cells are made as it comes into
+/// view, from what the comparison came to.
+struct Table<'a> {
+    comparison: &'a ReferenceComparison,
+    runs: Runs,
+    open: &'a BTreeSet<String>,
+}
+
+impl Table<'_> {
+    fn cells(&self, line: Line) -> Vec<Cell> {
+        let signals = &self.comparison.signals;
+        let signal = &signals.list[line.signal()];
+        let row = &self.comparison.rows[line.row(signals)];
+        match line {
+            Line::Signal(_) => self.signal_cells(signal, row),
+            Line::Point { .. } => self.point_cells(signal, row),
+        }
+    }
+
+    /// A signal's line: what its largest change comes to, over its points.
+    fn signal_cells(&self, signal: &Signal, row: &ReferenceRow) -> Vec<Cell> {
+        let name = match &signal.analysis {
+            Some(analysis) => Cell::runs(vec![
+                TextRun::Value(row.name.clone()),
+                TextRun::Muted(format!("  {analysis}")),
+            ]),
+            None => Cell::text(&row.name),
+        };
+        let name = if signal.unfolds() {
+            name.twist(self.open.contains(&signal.key))
+        } else if self.comparison.signals.list.iter().any(Signal::unfolds) {
+            name.leaf()
+        } else {
+            name
+        };
+        // A signal of one point names it where that is not the nominal one;
+        // one of several, the point of its largest change.
+        let point = row.point_name().filter(|_| {
+            if signal.unfolds() {
+                row.change().is_some_and(|change| change > 0.0)
+            } else {
+                !row.at_nominal()
+            }
+        });
+        let place = match (point, row_place(row)) {
+            (Some(point), Some(at)) => Cell::text(point).hint(format!("{point}, {at}")),
+            (Some(point), None) => Cell::text(point),
+            (None, Some(at)) => Cell::text(at),
+            (None, None) => Cell::absent(),
+        };
+        let x_unit = match &row.values {
+            Values::Waveform { x_unit, .. } => x_unit.as_str(),
+            Values::Measurement { .. } | Values::Gap { .. } => "",
+        };
+        // A signal one run lacks at a point is still compared at the others,
+        // so its tolerance is entered on the signal's line all the same.
+        let first = &self.comparison.rows[signal.rows[0]];
+        let editable = signal
+            .rows
+            .iter()
+            .any(|row| self.comparison.rows[*row].editable());
+        let tolerance = match &first.rule {
+            Some(rule) => {
+                let words = tolerance_words(rule, &row.unit, x_unit);
+                Cell::text(words).hint(format_tolerance_rule(rule))
+            }
+            None if editable => Cell::text("Set\u{2026}").secondary(),
+            None => Cell::absent(),
+        };
+        vec![
+            name,
+            row_change(row).map_or_else(Cell::absent, Cell::number),
+            share_cell(signal.worst_share(), signal.outside > 0),
+            place,
+            if editable {
+                tolerance.editable()
+            } else {
+                tolerance
+            },
+            self.signal_result(signal, row),
+        ]
+    }
+
+    /// One point of a signal: its mark, its change and where along the sweep
+    /// that is.
+    fn point_cells(&self, signal: &Signal, row: &ReferenceRow) -> Vec<Cell> {
+        let name = Cell::text(row.point_name().unwrap_or("Nominal")).indent(1);
+        let standing = Standing::of(row);
+        let change = row.change();
+        vec![
+            match standing {
+                Standing::Outside => name.outcome(Outcome::Failed),
+                Standing::Passed => name.outcome(Outcome::Passed),
+                Standing::NotCompared => name.marked(Problem::Warning),
+                Standing::NotJudged | Standing::Pending => name.leaf(),
+            },
+            row_change(row).map_or_else(Cell::absent, Cell::number),
+            share_cell(
+                change.and_then(|change| signal.share(change)),
+                standing == Standing::Outside,
+            ),
+            row_place(row).map_or_else(Cell::absent, Cell::text),
+            Cell::empty(),
+            row_result(row, self.runs, false),
+        ]
+    }
+
+    /// What a signal came to over its points: how many are outside the
+    /// tolerance, or were not compared, where it has several.
+    fn signal_result(&self, signal: &Signal, row: &ReferenceRow) -> Cell {
+        if !signal.unfolds() {
+            return row_result(row, self.runs, true);
+        }
+        let points = signal.rows.len();
+        match signal.standing() {
+            Standing::Outside => {
+                let verb = if signal.outside == 1 { "fails" } else { "fail" };
+                Cell::text(format!("{} of {points} points {verb}", signal.outside))
+                    .toned(Tone::Error)
+            }
+            Standing::NotCompared => {
+                let kinds = missing_kinds(&self.comparison.rows, signal);
+                let cell = Cell::problem(
+                    format!("{} of {points} points not compared", signal.not_compared),
+                    Problem::Warning,
+                );
+                match kinds.first() {
+                    Some((why, _)) => cell.hint(why),
+                    None => cell,
+                }
+            }
+            Standing::Pending => {
+                let done = points - signal.pending;
+                Cell::text(format!("{done} of {points} points compared"))
+            }
+            Standing::NotJudged => Cell::text(NOT_JUDGED),
+            Standing::Passed => Cell::text("Pass"),
+        }
+    }
+}
+
+/// What the Result column says of a target with no tolerance.
+const NOT_JUDGED: &str = "Not judged";
 
 /// A row's result: a change outside its tolerance in the error colour, one
 /// inside neutral, a target with no tolerance plain, and a target that could
-/// not be compared, or a rule with no target, behind a warning mark.
-fn result_cell(row: &ReferenceRow, runs: Runs) -> Cell {
+/// not be compared, or a rule with no target, behind a warning mark where the
+/// line has none of its own (`marked`).
+fn row_result(row: &ReferenceRow, runs: Runs, marked: bool) -> Cell {
+    let problem = |words: String| {
+        if marked {
+            Cell::problem(words, Problem::Warning)
+        } else {
+            Cell::text(words)
+        }
+    };
     match (&row.values, &row.verdict) {
         (
             Values::Gap {
@@ -882,62 +1143,98 @@ fn result_cell(row: &ReferenceRow, runs: Runs) -> Cell {
                 detail,
             },
             _,
-        ) => Cell::problem("No target", Problem::Warning).hint(detail),
+        ) => problem("No target".to_owned()).hint(detail),
         (Values::Gap { detail, .. }, _) | (_, Some(RegressionVerdict::NotEvaluated(detail))) => {
-            Cell::problem(
-                format!("Not compared \u{00b7} {}", detail.trim_end_matches('.')),
-                Problem::Warning,
-            )
+            problem(format!(
+                "Not compared \u{00b7} {}",
+                detail.trim_end_matches('.')
+            ))
         }
-        (_, Some(RegressionVerdict::Pass { .. })) => Cell::verdict(Verdict::Pass),
+        (_, Some(RegressionVerdict::Pass { .. })) => Cell::text("Pass"),
         (_, Some(RegressionVerdict::Fail { detail, .. })) => {
-            Cell::verdict(Verdict::Fail).hint(detail)
+            Cell::text("Fail").toned(Tone::Error).hint(detail)
         }
         (Values::Waveform { x_unit, .. }, Some(RegressionVerdict::NotConfigured)) => {
-            let cell = Cell::text("No tolerance");
+            let cell = Cell::text(NOT_JUDGED);
             match row.found().filter(|found| !found.envelope.covered) {
                 Some(found) => cell.hint(coverage_words(found, x_unit, runs)),
                 None => cell,
             }
         }
-        (_, Some(RegressionVerdict::NotConfigured)) => Cell::text("No tolerance"),
+        (_, Some(RegressionVerdict::NotConfigured)) => Cell::text(NOT_JUDGED),
         (_, None) => Cell::text("Being compared"),
     }
 }
 
 /// The one word a row's result states.
 fn result_word(row: &ReferenceRow) -> &'static str {
-    match (&row.values, &row.verdict) {
-        (Values::Gap { orphan: true, .. }, _) => "No target",
-        (Values::Gap { .. }, _) | (_, Some(RegressionVerdict::NotEvaluated(_))) => "Not compared",
-        (_, Some(RegressionVerdict::Pass { .. })) => "Pass",
-        (_, Some(RegressionVerdict::Fail { .. })) => "Fail",
-        (_, Some(RegressionVerdict::NotConfigured)) => "No tolerance",
-        (_, None) => "Being compared",
+    match Standing::of(row) {
+        Standing::NotCompared if row.orphan() => "No target",
+        Standing::NotCompared => "Not compared",
+        Standing::Passed => "Pass",
+        Standing::Outside => "Fail",
+        Standing::NotJudged => NOT_JUDGED,
+        Standing::Pending => "Being compared",
     }
 }
 
-/// What the inspector states of the row selected in the Reference view.
+/// What the inspector states of the line selected in the Reference view.
 pub(crate) struct ReferenceFacts {
     pub(crate) title: String,
     pub(crate) result: &'static str,
     pub(crate) rows: Vec<(&'static str, String)>,
+    /// Over the points of the signal, where it was compared at several: how
+    /// many came to what.
+    pub(crate) points: Vec<(&'static str, String)>,
 }
 
-/// The facts of the row selected in the Reference view that its cells do not
-/// state in full.
+/// How many points of `signal` came to what, and what kept the others from
+/// being compared.
+fn point_counts(rows: &[ReferenceRow], signal: &Signal) -> Vec<(&'static str, String)> {
+    let total = signal.rows.len();
+    let compared = total - signal.not_compared - signal.pending;
+    let mut counts = vec![(
+        "Compared",
+        format!("{} of {}", grouped_count(compared), grouped_count(total)),
+    )];
+    for (count, label) in [
+        (signal.outside, "Outside tolerance"),
+        (signal.passed, "Within tolerance"),
+        (signal.not_judged, NOT_JUDGED),
+        (signal.pending, "Being compared"),
+    ] {
+        if count > 0 {
+            counts.push((label, grouped_count(count)));
+        }
+    }
+    counts.extend(missing_kinds(rows, signal).into_iter().map(|(why, count)| {
+        (
+            "Not compared",
+            format!(
+                "{} \u{b7} {}",
+                grouped_count(count),
+                why.trim_end_matches('.')
+            ),
+        )
+    }));
+    counts
+}
+
+/// The facts of the line selected in the Reference view that its cells do
+/// not state in full: a signal's at the point of its largest change.
 pub(crate) fn selected_reference(session: &VerificationSessionState) -> Option<ReferenceFacts> {
     let comparison = &session.reference;
     let Runs {
         reference: reference_run,
         current: current_run,
     } = comparison.compared()?.runs;
-    let row = comparison
-        .rows
-        .get(session.reference_table.selected_row()?)?;
+    let (line, signal, row) = comparison.subject(session, false)?;
     let mut rows = Vec::new();
     let unit = row.unit.as_str();
     let of_run = |value: String, run: u64| format!("{value} \u{00b7} Run {run}");
+    if let Some(analysis) = &signal.analysis {
+        rows.push(("Analysis", analysis.clone()));
+    }
     if let Some(point) = row.point_name().filter(|_| comparison.has_points()) {
         rows.push(("Point", point.to_owned()));
     }
@@ -969,14 +1266,14 @@ pub(crate) fn selected_reference(session: &VerificationSessionState) -> Option<R
             rows.push((
                 "Reference",
                 of_run(
-                    format!("{} points", grouped_count(reference.points)),
+                    format!("{} samples", grouped_count(reference.points)),
                     reference_run,
                 ),
             ));
             rows.push((
                 "Current",
                 of_run(
-                    format!("{} points", grouped_count(current.points)),
+                    format!("{} samples", grouped_count(current.points)),
                     current_run,
                 ),
             ));
@@ -1059,34 +1356,11 @@ pub(crate) fn selected_reference(session: &VerificationSessionState) -> Option<R
         title: row.name.clone(),
         result: result_word(row),
         rows,
+        points: match line {
+            Line::Signal(_) if signal.unfolds() => point_counts(&comparison.rows, signal),
+            Line::Signal(_) | Line::Point { .. } => Vec::new(),
+        },
     })
-}
-
-/// The selected waveform's overlay, in a pane directly under the table.
-fn waveform_detail(ui: &mut Ui, plot: &mut ReferencePlot, shown: &Shown<'_>) {
-    let t = Tokens::get(ui.ctx());
-    let top = ui.cursor().top();
-    let left = ui.max_rect().left();
-    let width = ui.available_width();
-    ui.painter().hline(
-        left..=left + width,
-        top + 0.5,
-        egui::Stroke::new(1.0, t.color.border),
-    );
-    ui.add_space(1.0);
-    let height = ui.available_height().clamp(DETAIL_MIN_H, DETAIL_MAX_H);
-    let pane = egui::Rect::from_min_size(egui::pos2(left, top + 1.0), egui::vec2(width, height));
-    let _ = ui.allocate_exact_size(pane.size(), egui::Sense::hover());
-    #[cfg(any(test, feature = "test-support"))]
-    super::raster::probe(ui, "split", pane);
-    ui.painter().rect_filled(pane, 0.0, t.color.bg_panel);
-    let mut plot_ui = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(pane)
-            .layout(egui::Layout::top_down(egui::Align::Min)),
-    );
-    plot_ui.set_clip_rect(pane.intersect(ui.clip_rect()));
-    reference_plot::show(&mut plot_ui, plot, shown);
 }
 
 #[cfg(test)]

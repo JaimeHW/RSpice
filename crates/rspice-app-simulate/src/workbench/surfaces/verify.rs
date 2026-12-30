@@ -13,6 +13,7 @@ mod monte_carlo;
 pub(crate) mod reference;
 pub(crate) mod reference_plot;
 mod reference_rows;
+mod reference_signals;
 mod regression_contract;
 pub(crate) mod specification_edit;
 pub(crate) mod specifications;
@@ -46,6 +47,7 @@ pub(crate) use corners::{FactSection, corners_facts, corners_line, failing_point
 pub(crate) use monte_carlo::contributors::ContributorsState;
 pub(crate) use monte_carlo::inspector as monte_carlo_inspector;
 pub(crate) use monte_carlo::{monte_carlo_gate, yields_below_gate};
+pub use reference::{offers_plot as reference_plot_offered, plot_page as show_reference_plot};
 
 pub fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     super::simulate::open_asked_page(cx);

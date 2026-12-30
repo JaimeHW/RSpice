@@ -1,50 +1,58 @@
-//! The selected waveform over its reference, under the Reference table.
+//! The selected waveform over its reference, on the dock's Plot page while
+//! the Reference view is shown.
 //!
-//! It is drawn by the plot every result is drawn by: the reference and the
-//! current run as two curves, the tolerance as a band about the reference, a
-//! mark where the two differ most, and the same zoom, cursors and readout.
+//! It is drawn by the plot every result is drawn by, under the header and
+//! the tools every plot has: the current and the reference run as the first
+//! two curves, the tolerance as a quiet band about the reference, a mark
+//! where the two differ most, and the same zoom, cursors and readout.
 //! What is drawn is worked out once, off the frame, when the row or its
 //! tolerance changes; a frame reads no sample but those under the pointer
 //! and the cursors.
 
 use std::sync::Arc;
 
-use egui::{Align2, Color32, Pos2, Rect, Stroke, Ui, pos2, vec2};
+use egui::{Align2, Pos2, Rect, Ui, pos2, vec2};
 use rspice_app_services::workbench::results_job::{JobOutcome, JobStop, ResultsJob};
+use rspice_app_workbench::workbench::docks::console;
 use rspice_results::number_format::grouped_count;
 use rspice_results::result_presentation::{AnalysisPresentationKey, ResultIdentity};
 use rspice_results::verification::format_value;
 use rspice_results::waveform::BEING_READ;
 use rspice_results::waveform_comparison::AxisWarp;
 use rspice_results::waveform_walk::{Curve, WalkRow, WalkRule, is_degrees, row_at, value_at};
+use rspice_results_ui::chrome::instrument::{
+    self, InstrumentAction, InstrumentControls, ResultPlotTool, WaveInstrumentHost,
+};
+use rspice_results_ui::chrome::{ExportRequests, instrument_separator};
+use rspice_results_ui::presentation::well_hint;
+use rspice_results_ui::strip::{LegendChip, LegendGlyph, StripHeader};
 use rspice_ui_kit::plot::{
-    self, Axis, BandMember, CursorId, CursorPair, DecimationCache, InteractionMode, Marker,
-    PlotSpec, ReadoutRow, Trace, TraceView, XScale, fmt_reading, padded_fit,
+    self, Axis, BandMember, CursorId, CursorPair, DecimationCache, Marker, PlotSpec, ReadoutRow,
+    Trace, TraceView, XBound, XScale, bounded_x, fmt_reading, padded_fit,
 };
 use rspice_ui_kit::widgets::Button;
 
+use super::allowance_words;
 use super::reference_rows::{
     HeldWaveform, departure, held_waveform, permitted_delta, validate_held_waveform,
 };
 use crate::state::{RegressionToleranceRule, RetainedTrace};
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
-use crate::ui::widgets::table::{RowKey, TABLE_EDGE_INSET};
+use crate::ui::widgets::table::TABLE_EDGE_INSET;
 
-/// The row over the plot: the waveform's name and what each line is.
-const HEADER_H: f32 = 24.0;
 /// One cursor's readings under the header.
 const READING_H: f32 = 24.0;
 /// Significant digits of a reading.
 const DIGITS: usize = 4;
-const CURVE_WIDTH: f32 = 1.5;
+/// The gap between two items of the page's band, as on the plot of a run.
+const BAND_GAP: f32 = 6.0;
 
 /// The two waveforms a plot is of.
 #[derive(Debug, Clone, PartialEq)]
 struct Subject {
-    row: RowKey,
-    reference: AnalysisPresentationKey,
-    current: AnalysisPresentationKey,
+    results: (AnalysisPresentationKey, AnalysisPresentationKey),
+    waveforms: (usize, usize),
 }
 
 /// One waveform as it is drawn.
@@ -248,6 +256,13 @@ pub(crate) struct ReferencePlot {
     x: Option<(f64, f64)>,
     y: Option<(f64, f64)>,
     cursors: CursorPair,
+    horizontal: [Option<f64>; 2],
+    /// What a press on the plot does, and whether the cursor tool is put
+    /// down: the reader's, whatever waveform is shown.
+    tool: ResultPlotTool,
+    cursors_put_down: bool,
+    /// The curves and the band the reader hid on the legend, in its order.
+    hidden: [bool; 3],
     /// The curves as the plot reduced them, and which picture they are of.
     cache: DecimationCache,
     drawn: u64,
@@ -260,6 +275,17 @@ impl PartialEq for ReferencePlot {
             && self.rule == other.rule
             && self.failed == other.failed
             && (self.x, self.y, self.cursors) == (other.x, other.y, other.cursors)
+            && (
+                self.horizontal,
+                self.tool,
+                self.cursors_put_down,
+                self.hidden,
+            ) == (
+                other.horizontal,
+                other.tool,
+                other.cursors_put_down,
+                other.hidden,
+            )
             && match (&self.picture, &other.picture) {
                 (Some(left), Some(right)) => Arc::ptr_eq(left, right),
                 (None, None) => true,
@@ -270,10 +296,13 @@ impl PartialEq for ReferencePlot {
 
 /// The waveform a frame shows.
 pub(super) struct Shown<'a> {
-    /// The row it is of, and the results it is in: the reference's and the
-    /// current run's.
-    pub(super) row: &'a RowKey,
+    /// The results it is in, its place in each and the numbers of their
+    /// runs: the reference's, then the current run's.
     pub(super) results: (AnalysisPresentationKey, AnalysisPresentationKey),
+    pub(super) waveforms: (usize, usize),
+    pub(super) runs: (u64, u64),
+    /// What kind of analysis it is of, as a strip's header says it.
+    pub(super) kind: &'a str,
     pub(super) reference: &'a RetainedTrace,
     pub(super) current: &'a RetainedTrace,
     /// The point it was solved at, where the runs solved several.
@@ -290,14 +319,15 @@ impl ReferencePlot {
     /// while its samples are being read or it is being worked out.
     fn picture(&mut self, shown: &Shown<'_>) -> Result<Option<Arc<Picture>>, String> {
         let subject = Subject {
-            row: shown.row.clone(),
-            reference: shown.results.0,
-            current: shown.results.1,
+            results: shown.results,
+            waveforms: shown.waveforms,
         };
         if self.subject.as_ref() != Some(&subject) {
             *self = Self {
                 subject: Some(subject),
                 drawn: self.drawn,
+                tool: self.tool,
+                cursors_put_down: self.cursors_put_down,
                 ..Self::default()
             };
         }
@@ -367,15 +397,138 @@ impl ReferencePlot {
     }
 }
 
+/// The plot's tools, as every plot's bar has them, acting on this one.
+struct Tools<'a> {
+    state: &'a mut ReferencePlot,
+}
+
+impl WaveInstrumentHost for Tools<'_> {
+    fn controls(&self) -> InstrumentControls {
+        InstrumentControls {
+            plot_tool: self.state.tool,
+            cursor_armed: !self.state.cursors_put_down,
+            show_spec_limits: false,
+            show_family_envelope: false,
+            show_minor_grid: false,
+        }
+    }
+
+    fn request(&mut self, action: InstrumentAction) {
+        let state = &mut *self.state;
+        match action {
+            // As in Results: the tool in hand is put down, and takes its
+            // cursors with it.
+            InstrumentAction::Cursor => {
+                state.cursors_put_down =
+                    state.tool == ResultPlotTool::Cursor && !state.cursors_put_down;
+                state.tool = ResultPlotTool::Cursor;
+                if state.cursors_put_down {
+                    state.cursors.clear();
+                }
+            }
+            InstrumentAction::Tool(ResultPlotTool::HorizontalCursor)
+                if state.tool == ResultPlotTool::HorizontalCursor =>
+            {
+                state.tool = ResultPlotTool::Cursor;
+                state.horizontal = [None; 2];
+            }
+            InstrumentAction::Tool(tool) => state.tool = tool,
+            InstrumentAction::View(gesture) => match gesture.zoom_factor() {
+                Some(factor) => state.zoom(factor),
+                None => (state.x, state.y) = (None, None),
+            },
+            InstrumentAction::ToggleLimits
+            | InstrumentAction::ToggleEnvelope
+            | InstrumentAction::ToggleGrid
+            | InstrumentAction::DropMarker
+            | InstrumentAction::RestoreStrips
+            | InstrumentAction::AddExpression
+            | InstrumentAction::ToggleLogX
+            | InstrumentAction::ToggleMaximize => {}
+        }
+    }
+
+    fn export(&mut self, _requests: ExportRequests) {}
+
+    fn inline_cursor_readout(&mut self) -> Option<String> {
+        None
+    }
+
+    fn hidden_strip_count(&self) -> usize {
+        0
+    }
+
+    fn active_strip(&self) -> Option<String> {
+        None
+    }
+}
+
+impl ReferencePlot {
+    /// Zoom both axes by `factor` about the middle of what is shown.
+    fn zoom(&mut self, factor: f64) {
+        let Some(picture) = &self.picture else {
+            return;
+        };
+        let zoomed = |range: (f64, f64), scale: XScale| {
+            let edge = |share: f64| scale.denormalize(share, range.0, range.1);
+            (edge(0.5 - 0.5 * factor), edge(0.5 + 0.5 * factor))
+        };
+        let x = zoomed(self.x.unwrap_or(picture.x), picture.x_scale);
+        self.x = bounded_x(x, picture.x, picture.x_scale, XBound::Slide);
+        self.y = Some(zoomed(self.y.unwrap_or(picture.y), XScale::Linear));
+    }
+}
+
+/// The dock's Plot page over the Reference view: the tools' band, then
+/// `shown` flush to the dock's sides and foot, or `nothing` to say what would
+/// be there.
+pub(super) fn page(
+    ui: &mut Ui,
+    state: &mut ReferencePlot,
+    shown: Option<&Shown<'_>>,
+    nothing: &str,
+) {
+    console::toolbar(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = BAND_GAP;
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                instrument::show_plot_view_tools(ui, &mut Tools { state });
+                instrument_separator(ui);
+                let rest = ui.available_size();
+                ui.allocate_ui_with_layout(
+                    rest,
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
+                        instrument::show_plot_tools(ui, &mut Tools { state });
+                    },
+                );
+            });
+        });
+    });
+    let well = ui.available_rect_before_wrap();
+    ui.allocate_ui(well.size(), |ui| {
+        ui.set_min_height(well.height());
+        match shown {
+            Some(shown) => show(ui, state, shown),
+            None => {
+                ui.painter()
+                    .rect_filled(well, 0.0, Tokens::get(ui.ctx()).color.canvas_bg);
+                well_hint(ui, nothing);
+            }
+        }
+    });
+}
+
 /// Draw `shown` in the whole of `ui`.
-pub(super) fn show(ui: &mut Ui, state: &mut ReferencePlot, shown: &Shown<'_>) {
+fn show(ui: &mut Ui, state: &mut ReferencePlot, shown: &Shown<'_>) {
     let t = Tokens::get(ui.ctx());
     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
     let name = match shown.point {
         Some(point) => format!("{} at {point}", shown.current.name),
         None => shown.current.name.clone(),
     };
-    header(ui, &name, shown.rule.is_some());
+    header(ui, state, shown);
     let picture = match state.picture(shown) {
         Ok(Some(picture)) => picture,
         Ok(None) => {
@@ -412,21 +565,27 @@ pub(super) fn show(ui: &mut Ui, state: &mut ReferencePlot, shown: &Shown<'_>) {
         .accessible_name(&name)
         .with_x_bounds(picture.x)
         .with_significant_digits(DIGITS);
+    spec.horizontal_cursors = state.horizontal;
+    spec.horizontal_cursor_interactive = state.tool == ResultPlotTool::HorizontalCursor;
     state.cache.ensure_version(state.drawn);
     let (reference, current) = shown.results;
+    // The current run is drawn last, over the reference.
     let curves = [
-        (&picture.reference, reference, t.color.text_dim),
-        (&picture.current, current, t.color.traces[0]),
+        (&picture.reference, reference, 1),
+        (&picture.current, current, 0),
     ];
-    for (drawn, result, color) in curves {
+    for (drawn, result, place) in curves {
+        if state.hidden[place] {
+            continue;
+        }
         spec.traces.push(
-            Trace::new(&drawn.held.x, &drawn.held.y, color)
-                .width(CURVE_WIDTH)
+            Trace::new(&drawn.held.x, &drawn.held.y, t.color.traces[place])
+                .palette_slot(place)
                 .cache_key(ResultIdentity::new(result, state.drawn).part("curve"))
                 .show_single_point(),
         );
     }
-    if let Some((low, high)) = &picture.allowed {
+    if let Some((low, high)) = picture.allowed.as_ref().filter(|_| !state.hidden[2]) {
         let columns = plot::display_columns(
             plot::plot_rect(ui, &spec).width(),
             ui.ctx().pixels_per_point(),
@@ -482,7 +641,7 @@ pub(super) fn show(ui: &mut Ui, state: &mut ReferencePlot, shown: &Shown<'_>) {
         ));
     }
     let readout = |x: f64| picture.readings(x, units, shown.rule);
-    plot::set_interaction_mode(ui.ctx(), InteractionMode::All);
+    plot::set_interaction_mode(ui.ctx(), state.tool.interaction_mode());
     let response = plot::show(
         ui,
         &spec,
@@ -504,51 +663,68 @@ pub(super) fn show(ui: &mut Ui, state: &mut ReferencePlot, shown: &Shown<'_>) {
             state.y = view.y;
         }
     }
-    let placed = match (response.cursor_drag, response.clicked_x) {
+    let places = state.tool == ResultPlotTool::Cursor && !state.cursors_put_down;
+    let mut placed = match (response.cursor_drag, response.clicked_x) {
         (Some((cursor, x)), _) => {
             state.cursors.set(cursor, x);
             true
         }
-        (None, Some(x)) => state.cursors.place(x).is_some(),
-        (None, None) => false,
+        (None, Some(x)) if places => state.cursors.place(x).is_some(),
+        (None, _) => false,
     };
+    if let Some((slot, y)) = response.horizontal_cursor
+        && let Some(cursor) = state.horizontal.get_mut(slot)
+    {
+        *cursor = Some(y);
+        placed = true;
+    }
     if view.any() || placed {
         ui.ctx().request_repaint();
     }
 }
 
-/// The waveform's name, and what each line of the plot is.
-fn header(ui: &mut Ui, name: &str, tolerance: bool) {
+/// The header every plot has: the analysis and the point, and a legend entry
+/// for each run's curve and for the tolerance, which shows and hides it.
+fn header(ui: &mut Ui, state: &mut ReferencePlot, shown: &Shown<'_>) {
     let t = Tokens::get(ui.ctx());
-    let (row, _) =
-        ui.allocate_exact_size(vec2(ui.available_width(), HEADER_H), egui::Sense::hover());
-    let row = row.shrink2(vec2(TABLE_EDGE_INSET, 0.0));
-    let painter = ui.painter().with_clip_rect(row.intersect(ui.clip_rect()));
-    painter.text(
-        row.left_center(),
-        Align2::LEFT_CENTER,
-        name,
-        theme::sans(tokens::FS_0, FontWeight::SemiBold),
-        t.color.text,
-    );
-    let entries: [(&str, Color32, f32); 3] = [
-        ("current", t.color.traces[0], CURVE_WIDTH),
-        ("reference", t.color.text_dim, CURVE_WIDTH),
-        ("tolerance", t.color.text_faint.gamma_multiply(0.4), 8.0),
+    let name = &shown.current.name;
+    let words = [
+        format!("{name} \u{b7} Run {}", shown.runs.1),
+        format!("{name} \u{b7} Run {} (reference)", shown.runs.0),
+        shown
+            .rule
+            .map(|rule| format!("{} tolerance", allowance_words(rule, shown.unit)))
+            .unwrap_or_default(),
     ];
-    let font = theme::sans(tokens::FS_0, FontWeight::Regular);
-    let mut right = row.right();
-    for (label, color, thick) in &entries[..if tolerance { 3 } else { 2 }] {
-        let words = painter.layout_no_wrap((*label).to_owned(), font.clone(), t.color.text_dim);
-        right -= words.size().x;
-        let top = row.center().y - words.size().y * 0.5;
-        painter.galley(pos2(right, top), words, t.color.text_dim);
-        let swatch = [
-            pos2(right - 20.0, row.center().y),
-            pos2(right - 6.0, row.center().y),
-        ];
-        painter.line_segment(swatch, Stroke::new(*thick, *color));
-        right -= 34.0;
+    let looks = [
+        (t.color.traces[0], LegendGlyph::Line),
+        (t.color.traces[1], LegendGlyph::Line),
+        (t.color.text_faint, LegendGlyph::Band),
+    ];
+    let shows = if shown.rule.is_some() { 3 } else { 2 };
+    let legend = words[..shows]
+        .iter()
+        .zip(looks)
+        .zip(state.hidden)
+        .map(|((name, (color, glyph)), hidden)| LegendChip {
+            name,
+            color,
+            on: !hidden,
+            glyph,
+        })
+        .collect::<Vec<_>>();
+    let response = StripHeader::new(shown.kind, shown.point.unwrap_or_default(), &legend)
+        .id_salt("verify.reference.plot")
+        .pane_actions(false)
+        .show(ui);
+    // Nothing on this plot is selected, so a press anywhere on an entry shows
+    // or hides what it names.
+    if let Some(entry) = response
+        .legend_visibility_clicked
+        .or(response.legend_clicked)
+    {
+        state.hidden[entry] = !state.hidden[entry];
+        ui.ctx().request_repaint();
     }
 }
 

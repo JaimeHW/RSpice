@@ -576,6 +576,69 @@ fn a_stored_session_reopens_on_its_verify_view() {
     }
 }
 
+/// Reference draws the selected waveform over its reference on the dock's
+/// Plot page, under the header and with the legend every plot has; another
+/// view of Verify offers no such page.
+#[test]
+fn the_reference_view_plots_in_the_dock() {
+    use rspice_app_simulate::workbench::surfaces::verify::raster::{page_pass, seed_reference};
+    use rspice_app_state::workbench::workspace::Workspace;
+    use rspice_app_workbench::workbench::docks::console::plot_offered;
+    use rspice_app_workbench::workbench::state::workbench_session::ConsolePage;
+
+    let mut app = RSpiceApp::test_instance();
+    app.state.open_project_session();
+    seed_reference(&mut app.state.model);
+    app.state.workbench.activate(Workspace::Verify);
+    app.state.simulate.verification_page = VerificationPage::Reference;
+    let ctx = egui::Context::default();
+    rspice_app_workbench::ui::Theme::default().apply(&ctx);
+    ctx.enable_accesskit();
+    let mut frame = eframe::Frame::_new_kittest();
+    let mut labels = |app: &mut RSpiceApp| {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1440.0, 900.0),
+            )),
+            ..Default::default()
+        };
+        let (output, _) = page_pass(&ctx, input, |ui| eframe::App::ui(app, ui, &mut frame));
+        output
+            .platform_output
+            .accesskit_update
+            .expect("AccessKit tree update")
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().map(str::to_owned))
+            .collect::<Vec<_>>()
+    };
+    let drawn = |labels: &[String]| {
+        labels
+            .iter()
+            .any(|label| label.starts_with("Waveform V(out): reference"))
+    };
+    // The waveforms are compared, and their picture made, off the frame.
+    let from = std::time::Instant::now();
+    let mut seen = labels(&mut app);
+    while !drawn(&seen) && from.elapsed() < std::time::Duration::from_secs(60) {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        seen = labels(&mut app);
+    }
+    assert!(drawn(&seen), "{seen:?}");
+    assert!(app.state.workbench.dock_shows(ConsolePage::Plot));
+    for entry in ["V(out) \u{b7} Run 4", "V(out) \u{b7} Run 3 (reference)"] {
+        assert!(
+            seen.iter().any(|label| label.contains(entry)),
+            "{entry} in {seen:?}"
+        );
+    }
+
+    app.state.simulate.verification_page = VerificationPage::Corners;
+    let _ = labels(&mut app);
+    assert!(!plot_offered(&app), "Corners has no plot of its own");
+}
+
 /// The shell's filter field narrows the open view's rows, so it names them:
 /// specifications on the views listed by specification, checks on the rest.
 #[test]
