@@ -29,6 +29,7 @@ pub mod properties;
 mod redrawn;
 pub use redrawn::{SettledRedraw, SheetRoom, moved_to_keep_nets};
 pub mod references;
+mod shared;
 pub mod sheet_topology;
 mod stimuli;
 mod symbols;
@@ -48,9 +49,21 @@ pub struct Schematic {
     identity: SchematicIdentity,
     topology_version: u64,
     content_version: u64,
+    by_others: ByOthers,
     history: EditHistory,
     /// Where the content stands in its history.
     position: Position,
+}
+
+/// How far the counters of a drawing went with what others drew on it, where
+/// that is of no concern to whoever works on it here. What was begun on the
+/// drawing goes on when nothing but these moved.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ByOthers {
+    pub content: u64,
+    pub topology: u64,
+    /// The revisions of the drawing's pages, which the project counts.
+    pub pages: u64,
 }
 
 /// The name of the content the last step through the history left, with
@@ -107,6 +120,7 @@ impl Schematic {
             identity: SchematicIdentity::with_cursor(1),
             topology_version: 0,
             content_version: 0,
+            by_others: ByOthers::default(),
             history: EditHistory::default(),
             position: Position::UNNAMED,
         }
@@ -215,6 +229,18 @@ impl Schematic {
     }
     pub const fn content_version(&self) -> u64 {
         self.content_version
+    }
+    pub const fn by_others(&self) -> ByOthers {
+        self.by_others
+    }
+    /// [`Self::topology_version`] for something begun here that others need
+    /// not disturb: what they draw elsewhere on the drawing does not move it.
+    pub const fn own_topology_version(&self) -> u64 {
+        self.topology_version.wrapping_sub(self.by_others.topology)
+    }
+    /// [`Self::content_version`], in the same way.
+    pub const fn own_content_version(&self) -> u64 {
+        self.content_version.wrapping_sub(self.by_others.content)
     }
     pub const fn identity_cursor(&self) -> u64 {
         self.identity.cursor()
@@ -392,24 +418,44 @@ impl Schematic {
         }
     }
 
-    pub fn undo(&mut self) -> Option<DocumentRepair> {
-        if !self.history.committed.can_undo() {
-            return None;
-        }
-        let state = self.name_current();
-        let current = SchematicSnapshot::capture(&self.document);
-        let restored = self.history.committed.undo(current, Some(state))?;
-        Some(self.restore(&restored))
+    /// Take the last step back.
+    pub fn undo(&mut self) -> Option<TakenStep> {
+        self.take_step(true)
     }
 
-    pub fn redo(&mut self) -> Option<DocumentRepair> {
-        if !self.history.committed.can_redo() {
+    /// Make the step again that was taken back last.
+    pub fn redo(&mut self) -> Option<TakenStep> {
+        self.take_step(false)
+    }
+
+    fn take_step(&mut self, undo: bool) -> Option<TakenStep> {
+        let history = &self.history.committed;
+        if !(if undo {
+            history.can_undo()
+        } else {
+            history.can_redo()
+        }) {
             return None;
         }
         let state = self.name_current();
         let current = SchematicSnapshot::capture(&self.document);
-        let restored = self.history.committed.redo(current, Some(state))?;
-        Some(self.restore(&restored))
+        let history = &mut self.history.committed;
+        let restored = if undo {
+            history.undo(current, Some(state))
+        } else {
+            history.redo(current, Some(state))
+        }?;
+        let beside_others = !restored.changed_by_others.is_empty();
+        let names = beside_others.then(|| self.part_names());
+        let repair = self.restore(&restored);
+        if let Some(names) = names {
+            self.settle_step_beside_others(&names, &restored.changed_by_others, undo);
+        }
+        Some(TakenStep {
+            repair,
+            beside_others,
+            kept: restored.kept,
+        })
     }
 
     /// Make the content what an undo or redo restores, and stand at its name.
@@ -443,6 +489,17 @@ impl Schematic {
 pub struct PreparedBaseline {
     stamp: u64,
     snapshot: SchematicSnapshot,
+}
+
+/// A step that was taken back or made again.
+pub struct TakenStep {
+    pub repair: DocumentRepair,
+    /// Others drew since the step. The records of which wire ends on which pin
+    /// do not know of that, and have to be made anew.
+    pub beside_others: bool,
+    /// What the step would have moved or taken away, but left because
+    /// somebody else changed it or connected something to it since.
+    pub kept: Vec<u64>,
 }
 
 /// Identifies the editor baseline to restore and any runtime repair to reconcile.

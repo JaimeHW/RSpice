@@ -25,6 +25,7 @@ use crate::workbench::state::{
 };
 use rspice_app_runs::simulation::SimulationController;
 use rspice_app_runs::workbench::slots::runs::RunsState;
+use rspice_design::schematic::document::SchematicDocument;
 
 use super::symbol_document::{
     SymbolUiState, redo_active_symbol_document, take_joined_symbol_steps,
@@ -32,8 +33,8 @@ use super::symbol_document::{
 };
 use super::waivers::restate_waived_findings;
 use super::{
-    SchematicRestoreParts, bump_active_schematic_epoch, restore_active_schematic_from_workspace,
-    sync_active_schematic,
+    SchematicRestoreParts, bump_active_schematic_epoch, rebuild_active_connections_from_symbols,
+    restore_active_schematic_from_workspace, sync_active_schematic,
 };
 
 /// What an inspector draft is bound to: the project, the document, the
@@ -718,33 +719,55 @@ fn take_document_history_step(
         return false;
     }
     let history = parts.model.schematic.history();
+    let drawing = parts.model.schematic.document();
     let (restores, joined) = match direction {
-        HistoryDirection::Undo => (history.undo_snapshot(), history.undo_sequence()),
-        HistoryDirection::Redo => (history.redo_snapshot(), history.redo_sequence()),
+        HistoryDirection::Undo => (history.undo_snapshot(drawing), history.undo_sequence()),
+        HistoryDirection::Redo => (history.redo_snapshot(drawing), history.redo_sequence()),
     };
-    let sheet = restores.and_then(|drawing| parts.model.sheet_a_step_changes(drawing));
+    let sheet = restores.and_then(|drawing| parts.model.sheet_a_step_changes(&drawing));
     show_sheet_of_step(parts.model, parts.wb, sheet, direction.label());
     // A step one gesture also recorded elsewhere (the symbol edit whose
     // wires this sheet carried, the port edit in a cell this sheet places)
     // is taken there with it, so the design never stands half undone.
     let stepped = crate::state::one_undo_step(|| {
         let undo = matches!(direction, HistoryDirection::Undo);
-        let stepped = if undo {
-            parts.model.schematic.undo()
-        } else {
-            parts.model.schematic.redo()
-        };
-        if stepped && let Some(joined) = joined {
+        let stepped = parts.model.schematic.take_step(undo);
+        if stepped.is_some()
+            && let Some(joined) = joined
+        {
             parts.model.take_joined_sheet_steps(joined, undo);
             take_joined_symbol_steps(parts.design.restore.symbol, parts.model, joined, undo);
         }
         stepped
     });
-    if stepped {
-        *parts.design.restore.snap = parts.model.schematic.session.editor.snap_engine.clone();
-        sync_active_schematic(parts.model, parts.wb);
+    let Some(step) = stepped else {
+        return false;
+    };
+    *parts.design.restore.snap = parts.model.schematic.session.editor.snap_engine.clone();
+    if step.beside_others {
+        rebuild_active_connections_from_symbols(parts.model);
     }
-    stepped
+    if let Some(says) = says_what_stays(parts.model.schematic.document(), &step.kept) {
+        parts.wb.prompt(says);
+    }
+    sync_active_schematic(parts.model, parts.wb);
+    true
+}
+
+/// Say which objects a step left as they are, because somebody else changed
+/// them since. `None` where it left none.
+fn says_what_stays(drawing: &SchematicDocument, kept: &[u64]) -> Option<String> {
+    let mut names = kept.iter().filter_map(|id| drawing.object_name(*id));
+    let first = names.next()?;
+    Some(match names.count() {
+        0 => format!("Somebody else changed {first} since, so it stays as it is."),
+        1 => format!(
+            "Somebody else changed {first} and one more object since, so they stay as they are."
+        ),
+        more => format!(
+            "Somebody else changed {first} and {more} more objects since, so they stay as they are."
+        ),
+    })
 }
 
 /// Which stack Undo and Redo act on.

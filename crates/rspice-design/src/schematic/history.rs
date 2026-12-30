@@ -1,14 +1,22 @@
 //! Undoable schematic snapshots, bounded committed history, and shared transaction order.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use rspice_design_model::design_management::SheetId;
 
+mod others;
+
+use others::Others;
+
 use super::bus::{Bus, BusTap};
+use super::change::Change;
+use super::change::object::Lists;
 use super::component::Component;
 use super::design_note::DesignNote;
+use super::document::SchematicDocument;
 use super::documentation_shape::DocumentationShape;
 use super::net_label::{Junction, NetLabel};
 use super::probe::SchematicProbe;
@@ -148,7 +156,7 @@ pub struct SchematicSnapshot {
 
 impl SchematicSnapshot {
     /// Create a snapshot from the current schematic state
-    pub fn capture(state: &super::document::SchematicDocument) -> Self {
+    pub fn capture(state: &SchematicDocument) -> Self {
         #[cfg(feature = "work-observation")]
         rspice_design_model::work_tally::record(|work| work.document_snapshots += 1);
         Self {
@@ -172,7 +180,7 @@ impl SchematicSnapshot {
 
     /// Restore undoable document fields and report whether electrical content changed.
     /// The project sheet catalog is not restored.
-    pub fn apply(&self, state: &mut super::document::SchematicDocument) -> bool {
+    pub fn apply(&self, state: &mut SchematicDocument) -> bool {
         let electrical_changed = self.document_policy != state.document_policy
             || self.grid_size != state.grid_size
             || self.components != state.components
@@ -223,7 +231,7 @@ impl SchematicSnapshot {
     /// without allocating another full snapshot. Modal authority checks run on
     /// every preview frame, so an allocation-free comparison is essential for
     /// large schematics.
-    pub fn is_equal_document(&self, state: &super::document::SchematicDocument) -> bool {
+    pub fn is_equal_document(&self, state: &SchematicDocument) -> bool {
         self.holds_design_of(state) && self.connections == state.connections
     }
 
@@ -232,7 +240,7 @@ impl SchematicSnapshot {
     /// wires and the symbols' pins, rebuilt whenever an editor takes a
     /// drawing up, and never saved, so a drawing put back and taken up again
     /// is still the drawing it was.
-    pub fn holds_design_of(&self, state: &super::document::SchematicDocument) -> bool {
+    pub fn holds_design_of(&self, state: &SchematicDocument) -> bool {
         self.document_policy == state.document_policy
             && self.grid_size == state.grid_size
             && self.components == state.components
@@ -247,28 +255,40 @@ impl SchematicSnapshot {
             && self.waivers == state.waivers
     }
 
+    /// Whether somebody who has `other` would see nothing change with this in
+    /// its place: the same objects on the same pages, in whatever order.
+    fn looks_like(&self, other: &Self) -> bool {
+        self.document_policy == other.document_policy
+            && self.grid_size == other.grid_size
+            && self.waivers == other.waivers
+            && self.sheet_assignments == other.sheet_assignments
+            && objects_differing(self.into(), other.into()).is_empty()
+    }
+
     /// The objects `document` holds otherwise than this snapshot does: each
     /// object of any kind that one of the two holds alone or with another
     /// value. Order alone is no difference, and the document's policy, grid,
     /// connections and waivers belong to no one object.
-    pub fn objects_differing_from(
-        &self,
-        document: &super::document::SchematicDocument,
-    ) -> BTreeSet<u64> {
-        let mut differing = BTreeSet::new();
-        let out = &mut differing;
-        differing_objects(&self.components, &document.components, |o| o.id, out);
-        differing_objects(&self.wires, &document.wires, |o| o.id, out);
-        differing_objects(&self.buses, &document.buses, |o| o.id, out);
-        differing_objects(&self.bus_taps, &document.bus_taps, |o| o.id, out);
-        differing_objects(&self.junctions, &document.junctions, |o| o.id, out);
-        differing_objects(&self.net_labels, &document.net_labels, |o| o.id, out);
-        differing_objects(&self.design_notes, &document.design_notes, |o| o.id, out);
-        let shapes = &document.documentation_shapes;
-        differing_objects(&self.documentation_shapes, shapes, |o| o.id, out);
-        differing_objects(&self.probes, &document.probes, |o| o.id, out);
-        differing
+    pub fn objects_differing_from(&self, document: &SchematicDocument) -> BTreeSet<u64> {
+        objects_differing(self.into(), document.into())
     }
+}
+
+/// The objects that the two do not hold alike.
+fn objects_differing(before: Lists<'_>, after: Lists<'_>) -> BTreeSet<u64> {
+    let mut differing = BTreeSet::new();
+    let out = &mut differing;
+    differing_objects(before.components, after.components, |o| o.id, out);
+    differing_objects(before.wires, after.wires, |o| o.id, out);
+    differing_objects(before.buses, after.buses, |o| o.id, out);
+    differing_objects(before.bus_taps, after.bus_taps, |o| o.id, out);
+    differing_objects(before.junctions, after.junctions, |o| o.id, out);
+    differing_objects(before.net_labels, after.net_labels, |o| o.id, out);
+    differing_objects(before.design_notes, after.design_notes, |o| o.id, out);
+    let shapes = (before.documentation_shapes, after.documentation_shapes);
+    differing_objects(shapes.0, shapes.1, |o| o.id, out);
+    differing_objects(before.probes, after.probes, |o| o.id, out);
+    differing
 }
 
 /// Add to `differing` each object of one kind that `before` and `after`
@@ -321,6 +341,9 @@ struct UndoEntry {
     /// The name of the content `before` restores, as the document's owner
     /// gave it when that content was live; `None` when it has none.
     state: Option<u64>,
+    /// Where `before` stands among the changes of others. What they did after
+    /// it is brought in when the step is taken.
+    since: u64,
 }
 
 /// What an undo or redo restores: the snapshot, the step's description and
@@ -330,6 +353,11 @@ pub struct Restored {
     pub snapshot: SchematicSnapshot,
     pub description: String,
     pub state: Option<u64>,
+    /// What others changed since the step.
+    pub changed_by_others: crate::fast_hash::FastSet<u64>,
+    /// What the step would take back, but stays where it is because somebody
+    /// else changed it or connected something to it since.
+    pub kept: Vec<u64>,
 }
 
 /// Bounded committed schematic history with shared immutable snapshots.
@@ -359,6 +387,8 @@ pub struct SchematicHistory {
     /// The newest step dropped from the oldest end of the undo stack, or
     /// [`UNSTAMPED_UNDO_SEQUENCE`] while none has been.
     horizon: UndoSequence,
+    /// What others did to the drawing between the steps held here.
+    others: Others,
 }
 
 impl Default for SchematicHistory {
@@ -386,6 +416,7 @@ impl SchematicHistory {
             live_sheet_assignments: BTreeMap::new(),
             restored_sheet_assignments: BTreeMap::new(),
             horizon: UNSTAMPED_UNDO_SEQUENCE,
+            others: Others::default(),
         }
     }
 
@@ -396,6 +427,7 @@ impl SchematicHistory {
         self.initialized = true;
         self.committed = UNSTAMPED_UNDO_SEQUENCE;
         self.restored_sheet_assignments.clear();
+        self.others.clear();
     }
 
     /// Check if history has been initialized
@@ -418,7 +450,8 @@ impl SchematicHistory {
         }
 
         // Create undo entry with the "before" snapshot
-        let entry = Self::stamped(before_snapshot, before_state, description);
+        let since = self.others.now();
+        let entry = Self::stamped(before_snapshot, before_state, description, since);
         self.committed = entry.sequence;
 
         self.undo_stack.push_back(entry);
@@ -432,6 +465,7 @@ impl SchematicHistory {
 
         // Clear redo stack - new operation invalidates redo
         self.redo_stack.clear();
+        self.forget_old_changes_of_others();
 
         true
     }
@@ -445,12 +479,18 @@ impl SchematicHistory {
 
     /// The only way an [`UndoEntry`] comes into existence, so no stack can
     /// hold one that arbitration would sort as oldest by accident.
-    fn stamped(before: SchematicSnapshot, state: Option<u64>, description: String) -> UndoEntry {
+    fn stamped(
+        before: SchematicSnapshot,
+        state: Option<u64>,
+        description: String,
+        since: u64,
+    ) -> UndoEntry {
         let entry = UndoEntry {
             before: Arc::new(before),
             description,
             sequence: next_undo_sequence(),
             state,
+            since,
         };
         debug_assert_ne!(
             entry.sequence, UNSTAMPED_UNDO_SEQUENCE,
@@ -459,7 +499,7 @@ impl SchematicHistory {
         entry
     }
 
-    /// Undo the last operation
+    /// Undo the last operation, and leave what others did since.
     ///
     /// # Arguments
     /// * `current_snapshot` - Current state snapshot (for redo)
@@ -483,21 +523,25 @@ impl SchematicHistory {
             .undo_stack
             .pop_back()
             .expect("the non-empty undo stack still holds its newest entry");
+        let restored = self.bring_up_to_date(entry, &current_snapshot);
 
         // Save current state for redo. The redo entry takes a fresh sequence:
         // Redo has to reverse the order things were undone in, which is not
         // the order they were authored in.
+        let since = self.others.now();
         self.redo_stack.push(Self::stamped(
             current_snapshot,
             current_state,
-            entry.description.clone(),
+            restored.description.clone(),
+            since,
         ));
 
-        self.adopt_restored_sheet_assignments(&entry.before.sheet_assignments);
-        Some(entry.restored())
+        self.adopt_restored_sheet_assignments(&restored.snapshot.sheet_assignments);
+        self.forget_old_changes_of_others();
+        Some(restored)
     }
 
-    /// Redo the last undone operation
+    /// Redo the last undone operation, and leave what others did since.
     ///
     /// # Arguments
     /// * `current_snapshot` - Current state snapshot (for undo)
@@ -521,17 +565,148 @@ impl SchematicHistory {
             .redo_stack
             .pop()
             .expect("the non-empty redo stack still holds its newest entry");
+        let restored = self.bring_up_to_date(entry, &current_snapshot);
 
         // Save current state for undo, freshly stamped for the same reason
         // `undo` restamps: the redone step is now the most recent one.
+        let since = self.others.now();
         self.undo_stack.push_back(Self::stamped(
             current_snapshot,
             current_state,
-            entry.description.clone(),
+            restored.description.clone(),
+            since,
         ));
 
-        self.adopt_restored_sheet_assignments(&entry.before.sheet_assignments);
-        Some(entry.restored())
+        self.adopt_restored_sheet_assignments(&restored.snapshot.sheet_assignments);
+        self.forget_old_changes_of_others();
+        Some(restored)
+    }
+
+    /// The step's drawing as if what others did since had always been there.
+    fn bring_up_to_date(&mut self, entry: UndoEntry, current: &SchematicSnapshot) -> Restored {
+        let UndoEntry {
+            before,
+            description,
+            sequence: _,
+            state,
+            since,
+        } = entry;
+        let snapshot = unwrap_snapshot(before);
+        if !self.others.did_something_since(since) {
+            return Restored {
+                snapshot,
+                description,
+                state,
+                changed_by_others: Default::default(),
+                kept: Vec::new(),
+            };
+        }
+        let changed_by_others = self.others.touched_since(since);
+        let restored = self.others.bring_up_to_date(snapshot, since, current);
+        let kept = restored.kept.objects().iter().map(|one| one.id).collect();
+        if !restored.kept.is_empty() {
+            // The older steps have to leave it there as well.
+            self.note_beside_the_steps(&restored.kept);
+        }
+        Restored {
+            snapshot: restored.drawing,
+            description,
+            state: None,
+            changed_by_others,
+            kept,
+        }
+    }
+
+    /// Bring what somebody else did into every step, as if it had been there
+    /// all along: no step takes it back. It is no step of its own.
+    pub fn take_in(&mut self, change: &Change, current: &SchematicDocument) {
+        for object in change.objects() {
+            match object.after.as_ref().map(|after| after.page) {
+                Some(Some(page)) => {
+                    self.live_sheet_assignments.insert(object.id, page);
+                }
+                Some(None) => {}
+                None => {
+                    self.live_sheet_assignments.remove(&object.id);
+                }
+            }
+        }
+        if self.undo_stack.is_empty() && self.redo_stack.is_empty() {
+            return;
+        }
+        self.others.note(change);
+        self.forget_states();
+        let contested = |entry: Option<&UndoEntry>| {
+            entry.is_some_and(|entry| Others::may_undo_themselves(change, &entry.before))
+        };
+        if contested(self.undo_stack.back()) || contested(self.redo_stack.last()) {
+            self.drop_empty_steps(current);
+        }
+    }
+
+    /// Note what came of the step that was just undone or redone beyond what
+    /// it restored, so that the older steps do not take it back.
+    pub fn note_after_the_step(&mut self, change: &Change, undone: bool) {
+        self.note_beside_the_steps(change);
+        let since = self.others.now();
+        let newest = if undone {
+            self.redo_stack.last_mut()
+        } else {
+            self.undo_stack.back_mut()
+        };
+        if let Some(newest) = newest {
+            newest.since = since;
+        }
+    }
+
+    fn note_beside_the_steps(&mut self, change: &Change) {
+        self.others.now();
+        self.others.note(change);
+        self.others.now();
+    }
+
+    /// Drop the next steps that would change nothing in the drawing
+    /// `current`, because of what others did since: an undo that does nothing
+    /// helps nobody.
+    pub fn drop_empty_steps(&mut self, current: &SchematicDocument) {
+        let touched = |entry: &UndoEntry| self.others.did_something_since(entry.since);
+        if !self.undo_stack.back().is_some_and(touched)
+            && !self.redo_stack.last().is_some_and(touched)
+        {
+            return;
+        }
+        let current = self.current_snapshot(current);
+        while let Some(entry) = self.undo_stack.back()
+            && self.is_empty_step(entry, &current)
+        {
+            self.undo_stack.pop_back();
+        }
+        while let Some(entry) = self.redo_stack.last()
+            && self.is_empty_step(entry, &current)
+        {
+            self.redo_stack.pop();
+        }
+        self.forget_old_changes_of_others();
+    }
+
+    fn is_empty_step(&self, entry: &UndoEntry, current: &SchematicSnapshot) -> bool {
+        self.others.did_something_since(entry.since) && {
+            let step = (*entry.before).clone();
+            let step = self.others.bring_up_to_date(step, entry.since, current);
+            step.drawing.looks_like(current)
+        }
+    }
+
+    fn current_snapshot(&self, current: &SchematicDocument) -> SchematicSnapshot {
+        let mut current = SchematicSnapshot::capture(current);
+        self.capture_sheet_assignments(&mut current);
+        current
+    }
+
+    fn forget_old_changes_of_others(&mut self) {
+        let steps = self.undo_stack.iter().chain(&self.redo_stack);
+        let oldest = steps.map(|entry| entry.since).min();
+        self.others.forget_before(oldest);
     }
 
     /// Drop the name of every content this history can restore, for a
@@ -565,16 +740,32 @@ impl SchematicHistory {
         self.redo_stack.last().map(|entry| entry.sequence)
     }
 
-    /// The drawing the next undo puts back, with where each of its objects
-    /// sat.
-    pub fn undo_snapshot(&self) -> Option<&SchematicSnapshot> {
-        self.undo_stack.back().map(|entry| &*entry.before)
+    /// The drawing the next undo puts back in place of `current`, with where
+    /// each of its objects sat.
+    pub fn undo_snapshot(&self, current: &SchematicDocument) -> Option<Cow<'_, SchematicSnapshot>> {
+        let entry = self.undo_stack.back()?;
+        Some(self.up_to_date_snapshot(entry, current))
     }
 
-    /// The drawing the next redo puts back, with where each of its objects
-    /// sat.
-    pub fn redo_snapshot(&self) -> Option<&SchematicSnapshot> {
-        self.redo_stack.last().map(|entry| &*entry.before)
+    /// The drawing the next redo puts back in place of `current`, with where
+    /// each of its objects sat.
+    pub fn redo_snapshot(&self, current: &SchematicDocument) -> Option<Cow<'_, SchematicSnapshot>> {
+        let entry = self.redo_stack.last()?;
+        Some(self.up_to_date_snapshot(entry, current))
+    }
+
+    fn up_to_date_snapshot<'a>(
+        &'a self,
+        entry: &'a UndoEntry,
+        current: &SchematicDocument,
+    ) -> Cow<'a, SchematicSnapshot> {
+        if !self.others.did_something_since(entry.since) {
+            return Cow::Borrowed(&*entry.before);
+        }
+        let current = self.current_snapshot(current);
+        let step = (*entry.before).clone();
+        let step = self.others.bring_up_to_date(step, entry.since, &current);
+        Cow::Owned(step.drawing)
     }
 
     /// The newest step this history dropped from its oldest end, or `None`
@@ -598,6 +789,7 @@ impl SchematicHistory {
             kept
         });
         self.horizon = self.horizon.max(dropped);
+        self.forget_old_changes_of_others();
     }
 
     /// Where the newest step committed here sits in the global order. A
@@ -651,22 +843,14 @@ impl SchematicHistory {
         self.initialized = false;
         self.committed = UNSTAMPED_UNDO_SEQUENCE;
         self.restored_sheet_assignments.clear();
+        self.others.clear();
     }
 
     /// A committed project transaction starts a new branch of this document's
     /// history without discarding the preceding local undo steps.
     pub fn clear_redo(&mut self) {
         self.redo_stack.clear();
-    }
-}
-
-impl UndoEntry {
-    fn restored(self) -> Restored {
-        Restored {
-            snapshot: unwrap_snapshot(self.before),
-            description: self.description,
-            state: self.state,
-        }
+        self.forget_old_changes_of_others();
     }
 }
 
@@ -680,7 +864,6 @@ fn unwrap_snapshot(snapshot: Arc<SchematicSnapshot>) -> SchematicSnapshot {
 #[cfg(test)]
 mod tests {
     use super::super::component_type::ComponentType;
-    use super::super::document::SchematicDocument;
     use super::*;
     use rspice_design_model::Point;
 

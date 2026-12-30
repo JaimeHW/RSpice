@@ -2,12 +2,16 @@
 
 use super::{component_type::ComponentType, document::SchematicDocument};
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 
 /// Runtime allocation state for one schematic, independent of its editor.
 /// The zero default preserves the loaded-state cursor; allocation starts at one.
 #[derive(Debug, Clone, Default)]
 pub struct SchematicIdentity {
     next_id: u64,
+    /// The ids that new objects get, while several people draw: each has
+    /// their own, so that no two give one id.
+    range: Option<Range<u64>>,
     component_counters: HashMap<&'static str, u32>,
 }
 
@@ -67,13 +71,53 @@ impl SchematicIdentity {
     /// [`Self::allocate`] for a drawing that is being rewritten and has not
     /// been written back yet: `in_use` says which ids it holds.
     pub(crate) fn allocate_unless(&mut self, in_use: impl Fn(u64) -> bool) -> u64 {
+        let (first, end) = self.bounds();
         loop {
-            let id = self.next_id.max(1);
-            self.next_id = id.checked_add(1).unwrap_or(1);
+            let id = self.next_id.max(first);
+            self.next_id = following(id, first, end);
             if !in_use(id) {
                 return id;
             }
         }
+    }
+
+    /// The first id this app gives, and the end of those it gives.
+    fn bounds(&self) -> (u64, u64) {
+        self.range
+            .as_ref()
+            .map_or((1, u64::MAX), |range| (range.start.max(1), range.end))
+    }
+
+    /// Give new objects ids from `range`, from `next` on; or any free one
+    /// again. An id from the range is not given twice, even if its object is
+    /// gone: somebody else may still bring that back.
+    pub fn give_ids_from(
+        &mut self,
+        range: Option<Range<u64>>,
+        next: u64,
+        drawing: &SchematicDocument,
+    ) {
+        if self.range == range && (range.is_none() || self.next_id >= next) {
+            return;
+        }
+        if self.range != range {
+            self.range = range;
+            self.next_id = 0;
+        }
+        self.next_id = self.next_id.max(next);
+        self.pass(live_ids(drawing));
+    }
+
+    /// Go on behind the highest of the ids `in_use` that this app gives.
+    fn pass(&mut self, in_use: impl IntoIterator<Item = u64>) {
+        let (first, end) = self.bounds();
+        let highest = in_use
+            .into_iter()
+            .filter(|id| (first..end).contains(id))
+            .max();
+        let next = highest.map_or(first, |id| following(id, first, end));
+        let given = self.range.is_some() && (first..end).contains(&self.next_id);
+        self.next_id = if given { self.next_id.max(next) } else { next };
     }
 
     /// Current allocator cursor used to key immutable transaction previews.
@@ -138,48 +182,7 @@ impl SchematicIdentity {
     /// Returns the original number of electrical topology invalidations.
     pub fn recalculate(&mut self, document: &mut SchematicDocument) -> u64 {
         let mut topology_changes = 0;
-        // Find the maximum ID currently in use across every collection that
-        // allocates from the shared counter (components, wires, junctions,
-        // and net labels).
-        let max_component_id = document.components.iter().map(|c| c.id).max().unwrap_or(0);
-        let max_wire_id = document.wires.iter().map(|w| w.id).max().unwrap_or(0);
-        let max_junction_id = document.junctions.iter().map(|j| j.id).max().unwrap_or(0);
-        let max_label_id = document.net_labels.iter().map(|l| l.id).max().unwrap_or(0);
-        let max_bus_id = document.buses.iter().map(|bus| bus.id).max().unwrap_or(0);
-        let max_bus_tap_id = document
-            .bus_taps
-            .iter()
-            .map(|tap| tap.id)
-            .max()
-            .unwrap_or(0);
-        let max_design_note_id = document
-            .design_notes
-            .iter()
-            .map(|note| note.id)
-            .max()
-            .unwrap_or(0);
-        let max_documentation_shape_id = document
-            .documentation_shapes
-            .iter()
-            .map(|shape| shape.id)
-            .max()
-            .unwrap_or(0);
-        let max_probe_id = document
-            .probes
-            .iter()
-            .map(|probe| probe.id)
-            .max()
-            .unwrap_or(0);
-        let max_id = max_component_id
-            .max(max_wire_id)
-            .max(max_junction_id)
-            .max(max_label_id)
-            .max(max_bus_id)
-            .max(max_bus_tap_id)
-            .max(max_design_note_id)
-            .max(max_documentation_shape_id)
-            .max(max_probe_id);
-        self.next_id = max_id.checked_add(1).unwrap_or(1);
+        self.pass(live_ids(document));
 
         // Repair duplicate component IDs left behind by earlier counter
         // collisions: later duplicates get fresh IDs. Their wire
@@ -374,6 +377,11 @@ impl SchematicIdentity {
 
         topology_changes
     }
+}
+
+/// The id behind `id`, or the first one again behind the last.
+fn following(id: u64, first: u64, end: u64) -> u64 {
+    id.checked_add(1).filter(|&id| id < end).unwrap_or(first)
 }
 
 /// The number after `prefix` in a reference name such as `R10` or `r10`.

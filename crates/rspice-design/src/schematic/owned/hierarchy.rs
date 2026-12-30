@@ -33,6 +33,7 @@ impl Schematic {
                 .topology_version
                 .wrapping_add(candidate.topology_changes),
             content_version: self.content_version,
+            by_others: self.by_others,
             history: self.history.clone(),
             position: super::Position::UNNAMED,
         }
@@ -44,6 +45,7 @@ impl Schematic {
             identity: candidate.identity,
             topology_version: candidate.topology_changes,
             content_version: 0,
+            by_others: super::ByOthers::default(),
             history: EditHistory::default(),
             position: super::Position::UNNAMED,
         }

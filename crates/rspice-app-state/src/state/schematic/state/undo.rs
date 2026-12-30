@@ -7,7 +7,7 @@
 use super::*;
 
 use crate::state::LibraryManager;
-use rspice_design::schematic::owned::PreparedBaseline;
+use rspice_design::schematic::owned::{PreparedBaseline, TakenStep};
 
 impl SchematicState {
     /// Restore document history while updating editor invalidation and selection.
@@ -114,6 +114,12 @@ impl SchematicState {
         self.design.content_version()
     }
 
+    /// [`Self::content_version`] for something begun on the drawing here,
+    /// which goes on when others only drew elsewhere on it.
+    pub fn own_content_version(&self) -> u64 {
+        self.design.own_content_version()
+    }
+
     /// Restore a pending operation's baseline without creating an undo entry.
     ///
     /// Use this if an operation was started but then cancelled (e.g., user
@@ -190,28 +196,29 @@ impl SchematicState {
     ///
     /// Returns `true` if undo was successful, `false` if nothing to undo.
     pub fn undo(&mut self) -> bool {
-        let Some(repaired) = self.design.undo() else {
-            return false;
-        };
-        self.session.is_dirty = true;
-        self.session.editor.snap_engine.grid_size = self.design.document().grid_size;
-        self.remove_stale_runtime_references(&repaired);
-        self.keep_standing_parts_selected();
-        true
+        self.take_step(true).is_some()
     }
 
     /// Redo the last undone operation
     ///
     /// Returns `true` if redo was successful, `false` if nothing to redo.
     pub fn redo(&mut self) -> bool {
-        let Some(repaired) = self.design.redo() else {
-            return false;
-        };
+        self.take_step(false).is_some()
+    }
+
+    /// Undo the last operation, or redo the last one undone. `None` with
+    /// nothing to undo or redo.
+    pub fn take_step(&mut self, undo: bool) -> Option<TakenStep> {
+        let step = if undo {
+            self.design.undo()
+        } else {
+            self.design.redo()
+        }?;
         self.session.is_dirty = true;
         self.session.editor.snap_engine.grid_size = self.design.document().grid_size;
-        self.remove_stale_runtime_references(&repaired);
+        self.remove_stale_runtime_references(&step.repair);
         self.keep_standing_parts_selected();
-        true
+        Some(step)
     }
 
     /// Keep the parts selected that the step of Undo or Redo leaves

@@ -281,7 +281,7 @@ impl Schematic {
                 }
                 let context = ReplacementContext {
                     selected_component: Some(authority.component_id()),
-                    topology_version: self.topology_version,
+                    topology_version: self.own_topology_version(),
                     names_elsewhere: &names_elsewhere,
                 };
                 let document = &mut candidate.document;

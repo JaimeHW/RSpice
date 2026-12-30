@@ -3,6 +3,7 @@
 //! A placed component on the schematic with position, rotation, and properties.
 
 mod card_names;
+mod drawn;
 mod named_definition;
 mod no_connect;
 mod pin_net;
