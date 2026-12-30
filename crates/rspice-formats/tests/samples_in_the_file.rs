@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use rspice_formats::project_results::{
     ProjectSimulationResults, ProjectSimulationResultsData, ProjectSimulationRun,
-    ProjectWaveformData, saving_file, writing_samples,
+    ProjectWaveformData, TextWithSamples, saving_file,
 };
 use rspice_results::analysis_result::AnalysisResult;
 use rspice_results::analysis_type::AnalysisType;
@@ -53,8 +53,15 @@ fn a_file_with_its_samples_reads_back_the_same_and_holds_each_axis_once() {
         next_run_id: 3,
         ..Default::default()
     });
-    let written =
-        writing_samples(|| saving_file(|| serde_json::to_string(&results))).expect("it is written");
+    let written = TextWithSamples::of(|text| {
+        saving_file(|| serde_json::to_writer_pretty(text, &results)).map_err(Into::into)
+    })
+    .expect("it is written");
+    // Three samples for each of the two signals and their axis, in each run.
+    assert_eq!(written.sample_count(), 18);
+    let pieces = written.pieces().map(|piece| piece.expect("it is read").text);
+    let written = String::from_utf8(pieces.flat_map(|text| text.into_owned()).collect())
+        .expect("it is text");
     assert_eq!(written.matches("1.25e-9").count(), 1);
     assert_eq!(written.matches("3.5e-9").count(), 1);
 

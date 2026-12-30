@@ -8,9 +8,8 @@
 //! them: every run is in the store before its file is written. Outside it (a hardcopy worker's
 //! snapshot, a command-line artifact) samples in memory are written as they are, and a snapshot
 //! for a reader in another memory writes each stored window with the rows it reads
-//! ([`super::carrying_rows`]). A file for another person has no results store beside it: inside
-//! [`writing_samples`] every stored waveform is written as its samples, and the x axis the signals
-//! of a run share is written once.
+//! ([`super::carrying_rows`]). A file for another person has no results store beside it and holds
+//! the samples ([`super::TextWithSamples`]).
 
 use std::cell::{Cell, RefCell};
 
@@ -20,13 +19,11 @@ use serde::de::{MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::carried_windows::{WindowWire, carried_values, carrying};
+use super::with_samples::{self, holds_samples};
 use crate::numeric::sample_serde;
 
 thread_local! {
     static SAVING_FILE: Cell<bool> = const { Cell::new(false) };
-    /// The x axes the run being written has had written whole, in order; `None` outside
-    /// [`writing_samples`].
-    static WRITTEN_AXES: RefCell<Option<Vec<SharedWaveformValues>>> = const { RefCell::new(None) };
     /// The x axes the run being read has had whole, in order.
     static READ_AXES: RefCell<Option<Vec<SharedWaveformValues>>> = const { RefCell::new(None) };
     /// The x axis windows the run being read has met, each read as one waveform: every signal of
@@ -57,26 +54,8 @@ fn saving() -> bool {
     SAVING_FILE.with(Cell::get)
 }
 
-/// Run `write` as a project another person opens is written: every stored waveform and event
-/// history as the samples it reads, so the file needs no results store beside it.
-pub fn writing_samples<T>(write: impl FnOnce() -> T) -> T {
-    struct Restore(Option<Vec<SharedWaveformValues>>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            let outer = self.0.take();
-            WRITTEN_AXES.with(|axes| *axes.borrow_mut() = outer);
-        }
-    }
-    let _restore = Restore(WRITTEN_AXES.with(|axes| axes.borrow_mut().replace(Vec::new())));
-    write()
-}
-
-fn samples_written() -> bool {
-    WRITTEN_AXES.with(|axes| axes.borrow().is_some())
-}
-
 /// Whether two waveforms are one x axis: the same samples in memory, or the same stored window.
-fn same_axis(a: &SharedWaveformValues, b: &SharedWaveformValues) -> bool {
+pub(super) fn same_axis(a: &SharedWaveformValues, b: &SharedWaveformValues) -> bool {
     match (ColumnReference::of(a), ColumnReference::of(b)) {
         (Some(a), Some(b)) => a == b,
         (None, None) => SharedWaveformValues::ptr_eq(a, b),
@@ -89,11 +68,8 @@ pub fn serialize_run_analyses<S: Serializer, T: Serialize>(
     analyses: &[T],
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
-    if samples_written() {
-        writing_samples(|| analyses.serialize(serializer))
-    } else {
-        analyses.serialize(serializer)
-    }
+    with_samples::next_run();
+    analyses.serialize(serializer)
 }
 
 /// An x axis: its stored window, or, outside [`saving_file`], its values.
@@ -101,20 +77,8 @@ pub fn serialize_axis<S: Serializer>(
     values: &SharedWaveformValues,
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
-    if samples_written() {
-        let known = WRITTEN_AXES.with(|axes| {
-            let mut axes = axes.borrow_mut();
-            let axes = axes.get_or_insert_default();
-            let known = axes.iter().position(|axis| same_axis(axis, values));
-            if known.is_none() {
-                axes.push(values.clone());
-            }
-            known
-        });
-        return match known {
-            Some(index) => serializer.serialize_u64(index as u64),
-            None => sample_serde::serialize_shared(values, serializer),
-        };
+    if holds_samples() {
+        return with_samples::serialize_axis(values, serializer);
     }
     match ColumnReference::of(values) {
         Some(reference) => serialize_window(reference, values, serializer),
@@ -129,8 +93,8 @@ pub fn serialize_samples<S: Serializer>(
     values: &SharedWaveformValues,
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
-    if samples_written() {
-        return sample_serde::serialize_shared(values, serializer);
+    if holds_samples() {
+        return with_samples::serialize_column(values, serializer);
     }
     match ColumnReference::of(values) {
         Some(reference) => serialize_window(reference, values, serializer),
@@ -231,7 +195,7 @@ pub fn serialize_payload<T: Serialize, S: Serializer>(
     payload: &T,
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
-    if carrying() || samples_written() {
+    if carrying() || holds_samples() {
         return payload.serialize(serializer);
     }
     writing_references(|| payload.serialize(serializer))
