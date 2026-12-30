@@ -291,3 +291,54 @@ fn stopping_a_run_ends_the_reading_of_its_points() {
     .expect("the run is stopped");
     assert!(refusal.is_aborted(), "{refusal}");
 }
+
+/// A saved output of a cell's port reads the net the port is on. The points
+/// of a run that differ by a value have the same nets, and are bound by one
+/// reading of the deck; a deck whose cards depend on the value is read at
+/// each point, so the output reads the net the port is on at that point.
+#[test]
+fn an_output_of_a_port_reads_the_net_it_is_on_at_each_point() {
+    use crate::output_contract::SourceCandidate;
+    use rspice_simulation_contract::saved_output::{SavedOutput, SavedOutputCompatibility};
+
+    let nets = |placed: &str| {
+        let mut run = parts();
+        run.executable_netlist = format!(
+            "a port\n.param MODE=0\n.subckt cell out\nR1 out 0 1k\n.ends cell\n\
+             V1 first 0 1\nV2 second 0 2\n{placed}.op\n.end\n"
+        );
+        let output = SavedOutput::new(
+            "port",
+            "V(X1.out)",
+            SavedOutputCompatibility::AllCompatibleAnalyses,
+        )
+        .expect("a valid output");
+        let mut op = prepared("op", "DC Operating Point", task());
+        let contract = PreparedSavedOutput::prepare(&output, op.instance_id, &op.task.spec)
+            .expect("the output prepares")
+            .expect("it applies to an operating point");
+        op = op.with_saved_output_contracts(vec![contract]);
+        run.tasks = vec![op];
+        run.run_set = Some(global_parameter_run_set("MODE", &["0", "1"]));
+        let snapshot = PreparedRunSnapshot::new(run).expect("both points prepare");
+        snapshot
+            .tasks
+            .iter()
+            .map(|task| {
+                let candidates = task.saved_output_contracts[0].source_candidates("v(x1.out)");
+                ["V(FIRST)", "V(SECOND)"].map(|net| {
+                    candidates.iter().any(|candidate| {
+                        matches!(candidate, SourceCandidate::Probe(probe)
+                            if probe.eq_ignore_ascii_case(net))
+                    })
+                })
+            })
+            .collect::<Vec<_>>()
+    };
+    let (first, second) = ([true, false], [false, true]);
+    assert_eq!(nets("X1 first cell\n"), [first, first]);
+    assert_eq!(
+        nets(".if (MODE == 1)\nX1 second cell\n.else\nX1 first cell\n.endif\n"),
+        [first, second]
+    );
+}

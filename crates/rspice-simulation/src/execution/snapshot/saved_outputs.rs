@@ -3,40 +3,46 @@
 
 use super::*;
 
-/// One deck of a run, and the saved outputs of every task that executes it.
+/// Decks of a run that name one set of nets, and the saved outputs of every
+/// task that executes one of them.
 struct BoundDeck<'a> {
-    /// `None` for the deck the run was prepared from, parsed already.
+    /// The deck read for them all. `None` where the deck the run was
+    /// prepared from, parsed already, is one of them.
     deck: Option<&'a TaskDeck>,
     outputs: Vec<&'a mut [PreparedSavedOutput]>,
 }
 
 /// Bind each task's saved outputs to the deck it executes.
 ///
-/// A Run Set repeats a few decks many times: every analysis at a point runs
-/// its point's deck, and points that differ only in temperature or supply
-/// share one. Each distinct deck is parsed once, however many tasks run it,
-/// and several at once, under `limits`, the limits the run executes under;
-/// on a PDK whose model cards make a parse cost most of a second, the parses
-/// are most of what preparing the run costs. A parsed deck is let go as soon
-/// as its tasks are bound.
+/// What an output binds to is where a net goes by the subcircuits it runs
+/// through. The points and trials of a run set values in cards beside one
+/// text ([`TaskDeck`]), which moves no net, so one parse binds them all,
+/// however many they are. Only a text whose cards stand or fall by a value
+/// is parsed again for each deck of it. Several are parsed at once, under
+/// `limits`, the limits the run executes under; on a PDK whose model cards
+/// make a parse cost most of a second, the parses are most of what preparing
+/// the run costs. A parsed deck is let go as soon as its tasks are bound.
 ///
 /// It is still the stage that costs most, so it is the one that reports: a
 /// point counts as prepared once a deck of its tasks is bound, or from the
-/// start when none of them saves an output. `task_bytes` is what one task of
-/// the run needs, and `abort` is honoured before each deck.
+/// start when none of them saves an output. `run` is the run's own deck,
+/// which `parsed_netlist` is; `task_bytes` is what one task of the run needs,
+/// and `abort` is honoured before each deck.
 pub(super) fn bind_decks(
     tasks: &mut [PreparedTask],
-    parsed_netlist: &rspice_core::Netlist,
+    (run, parsed_netlist): (&TaskDeck, &rspice_core::Netlist),
     limits: rspice_core::ResourceLimits,
     task_bytes: u64,
     abort: &dyn rspice_core::abort_signal::AbortSignal,
     progress: &dyn Fn(PreparationProgress),
 ) -> Result<(), PreparationError> {
-    let mut points = Vec::new();
+    let mut points = HashMap::new();
     let mut decks: Vec<BoundDeck<'_>> = Vec::new();
     // The points whose tasks execute each deck.
     let mut deck_points: Vec<Vec<usize>> = Vec::new();
     let mut known = HashMap::new();
+    // Whether each shared text holds cards that stand or fall by a value.
+    let mut chosen = HashMap::new();
     for task in tasks {
         let PreparedTask {
             saved_output_contracts,
@@ -45,21 +51,24 @@ pub(super) fn bind_decks(
             ..
         } = task;
         let point = pvt_point.as_ref().map(|point| {
-            points
-                .iter()
-                .position(|known| *known == point)
-                .unwrap_or_else(|| {
-                    points.push(point);
-                    points.len() - 1
-                })
+            let next = points.len();
+            *points.entry(point).or_insert(next)
         });
         if saved_output_contracts.is_empty() {
             continue;
         }
         let own = executable_netlist_override.as_ref();
-        let deck = *known.entry(own.map(|deck| deck.key())).or_insert_with(|| {
+        let changes = own.map_or(&[][..], |deck| deck.changes());
+        let text = own.unwrap_or(run).shared();
+        let text_key = Arc::as_ptr(text).cast::<u8>().addr();
+        let by_value = !changes.is_empty()
+            && *chosen
+                .entry(text_key)
+                .or_insert_with(|| holds_chosen_cards(text));
+        let key = (text_key, if by_value { changes } else { &[] });
+        let deck = *known.entry(key).or_insert_with(|| {
             decks.push(BoundDeck {
-                deck: own,
+                deck: own.filter(|own| by_value || !own.shares_text_with(run)),
                 outputs: Vec::new(),
             });
             deck_points.push(Vec::new());
@@ -128,6 +137,22 @@ pub(super) fn bind_decks(
         },
     )?;
     Ok(())
+}
+
+/// Whether cards of `text` stand or fall by a value a deck of it may set: a
+/// conditional, in either of the languages a deck is written in, or a file
+/// it includes, which may hold one.
+fn holds_chosen_cards(text: &str) -> bool {
+    text.lines().any(|line| {
+        let line = line.trim_start().trim_start_matches('.');
+        let word = line
+            .split(|letter: char| !(letter.is_ascii_alphanumeric() || letter == '_'))
+            .next()
+            .unwrap_or_default();
+        ["if", "include", "inc", "lib"]
+            .iter()
+            .any(|card| word.eq_ignore_ascii_case(card))
+    })
 }
 
 pub(super) fn validate_task(task: &PreparedTask) -> Result<(), PreparationError> {

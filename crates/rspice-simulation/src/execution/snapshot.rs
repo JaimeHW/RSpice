@@ -1965,7 +1965,7 @@ impl PreparedRunSnapshot {
         );
         saved_outputs::bind_decks(
             &mut parts.tasks,
-            &parsed_netlist,
+            (&run_deck, &parsed_netlist),
             limits,
             task_memory_bytes,
             abort,

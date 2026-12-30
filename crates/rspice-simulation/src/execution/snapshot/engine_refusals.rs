@@ -4,10 +4,17 @@
 //! A structural refusal stated before a run has to be the refusal the engine
 //! makes, and nothing the engine accepts may be refused. A second reading of
 //! the drawing cannot promise either: it refused coupling capacitors the engine
-//! solves and missed loops the engine cannot. So each distinct deck a task
-//! dispatches is parsed and built the way the runner builds it, and the built
-//! circuit — or the build's own error — says what the engine will refuse.
-//! Nothing is solved.
+//! solves and missed loops the engine cannot. So decks the tasks dispatch are
+//! parsed and built the way the runner builds them, and the built circuit — or
+//! the build's own error — says what the engine will refuse. Nothing is solved.
+//!
+//! A run of many trials or swept values has a deck for each, which differ by
+//! those values alone. Building every one of them here would hold the first
+//! result back until the whole run had been built once, so each analysis is
+//! built at its nominal point for each choice of model sections, and at the
+//! coldest and hottest temperature it runs there. What the engine refuses of
+//! another value alone it refuses as that point's task builds its circuit to
+//! solve it, and the task's failure names the point.
 
 use std::collections::{HashMap, HashSet};
 
@@ -119,13 +126,70 @@ pub struct EngineCheck {
     pub converters: Vec<DeckConverters>,
 }
 
+/// The tasks of one analysis that differ by the values of their points, by
+/// what sets them apart from the others: the analysis and what it runs as,
+/// the cards only its decks carry, and the model sections the point reads.
+type AlikeKey<'a> = (
+    AnalysisInstanceId,
+    std::mem::Discriminant<AnalysisSpec>,
+    &'a [String],
+    Option<&'a ModelSections>,
+);
+
+/// Of the tasks of one [`AlikeKey`], those whose decks are built before the
+/// run, by their places in dispatch order.
+struct AlikeTasks {
+    /// The nominal point, or the first where none is.
+    nominal: (bool, usize),
+    coldest: (f64, usize),
+    hottest: (f64, usize),
+}
+
+/// The places in `dispatched` of the tasks whose decks are built before the
+/// run starts.
+fn built_before_the_run(dispatched: &[(&PreparedTask, DispatchedDeck<'_>)]) -> HashSet<usize> {
+    let mut alike: HashMap<AlikeKey<'_>, AlikeTasks> = HashMap::new();
+    for (place, (task, deck)) in dispatched.iter().enumerate() {
+        let point = task.pvt_point.as_ref();
+        let nominal = point.is_none_or(|point| point.is_nominal() && point.trial().is_none());
+        let celsius = deck
+            .temperature
+            .celsius()
+            .or_else(|| point.map(|point| point.temperature_celsius()))
+            .unwrap_or_default();
+        let key = (
+            task.authored_instance_id,
+            std::mem::discriminant(&task.task.spec),
+            task.bound_observation_cards.as_slice(),
+            point.map(|point| point.sections_by_file()),
+        );
+        let tasks = alike.entry(key).or_insert(AlikeTasks {
+            nominal: (nominal, place),
+            coldest: (celsius, place),
+            hottest: (celsius, place),
+        });
+        if nominal && !tasks.nominal.0 {
+            tasks.nominal = (nominal, place);
+        }
+        if celsius < tasks.coldest.0 {
+            tasks.coldest = (celsius, place);
+        }
+        if celsius > tasks.hottest.0 {
+            tasks.hottest = (celsius, place);
+        }
+    }
+    alike
+        .into_values()
+        .flat_map(|tasks| [tasks.nominal.1, tasks.coldest.1, tasks.hottest.1])
+        .collect()
+}
+
 /// How far a pass over a run's decks has got.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct DeckBuildProgress {
     /// Distinct decks built so far.
     pub built: usize,
-    /// Distinct decks the pass builds: one per deck and temperature the run
-    /// dispatches.
+    /// Distinct decks the pass builds.
     pub total: usize,
 }
 
@@ -198,11 +262,12 @@ impl<'a> DispatchedDeck<'a> {
 }
 
 impl PreparedRunSnapshot {
-    /// Every refusal the engine makes when it builds the decks this run
-    /// dispatches, each with the tasks it refuses.
+    /// Every refusal the engine makes when it builds the decks this run is
+    /// checked by before it starts, each with the tasks it refuses.
     ///
     /// One build per distinct deck and temperature. A refusal that holds at
-    /// several points is reported once, listing every task it refuses.
+    /// several of the points built is reported once, listing every task of
+    /// them it refuses.
     pub fn engine_refusals(
         &self,
         abort: &dyn rspice_core::abort_signal::AbortSignal,
@@ -220,8 +285,7 @@ impl PreparedRunSnapshot {
     ) -> EngineCheck {
         let mut check = EngineCheck::default();
 
-        // Every deck every task dispatches, in dispatch order, so the pass can
-        // say how many it builds before it builds the first. A recorded FFT
+        // Every deck every task dispatches, in dispatch order. A recorded FFT
         // transforms its producer's waveform and builds no circuit of its own.
         // A corner run or temperature step whose points were expanded is not
         // dispatched either: its turn assembles the results of its points,
@@ -241,16 +305,19 @@ impl PreparedRunSnapshot {
             })
             .map(|task| (task, self.dispatched_deck(task)))
             .collect();
-        // Each distinct deck once, in dispatch order, with the Verilog-A its
-        // first task's runner installs.
+        // Each distinct deck built here once, in dispatch order, with the
+        // Verilog-A its first task's runner installs, so the pass can say how
+        // many it builds before it builds the first.
+        let before = built_before_the_run(&dispatched);
         let mut known = HashSet::new();
         let decks: Vec<(
             DispatchedDeck<'_>,
             &crate::veriloga::PreparedVerilogARuntimeSet,
         )> = dispatched
             .iter()
-            .filter(|(_, deck)| known.insert(deck.key()))
-            .map(|(task, deck)| {
+            .enumerate()
+            .filter(|(place, (_, deck))| before.contains(place) && known.insert(deck.key()))
+            .map(|(_, (task, deck))| {
                 let runtimes = task
                     .veriloga_runtimes
                     .as_ref()
@@ -313,7 +380,7 @@ impl PreparedRunSnapshot {
         }
 
         for (task, deck) in dispatched {
-            let Some(verdict) = &verdicts[&deck.key()] else {
+            let Some(Some(verdict)) = verdicts.get(&deck.key()) else {
                 continue;
             };
             let refused = refused_task(task);

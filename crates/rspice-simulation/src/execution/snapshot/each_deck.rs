@@ -1,10 +1,9 @@
 //! One piece of work on each distinct deck of a run, several at once.
 //!
-//! Preparing a run reads every deck its tasks execute twice: to bind what
-//! each saves, and to build it as the engine will. A Monte Carlo run has a
-//! deck for every trial, and on a process kit each takes most of a second to
-//! parse, so one after another they were most of the wait between pressing
-//! Run and the first result.
+//! Preparing a run parses decks to bind what its tasks save and builds decks
+//! to learn what the engine refuses. On a process kit each takes most of a
+//! second to parse, so for a run at many corners, one after another, they
+//! would be most of the wait between pressing Run and the first result.
 
 use rspice_core::abort_signal::AbortSignal;
 

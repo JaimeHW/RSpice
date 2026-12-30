@@ -150,18 +150,19 @@ fn a_loop_of_voltage_sources_alone_is_refused_where_a_dc_point_is_solved() {
     );
 }
 
-/// The run's own deck is covered, so preparation accepts it. One Run Set
-/// point shortens the device below every bin, and the build of that point's
-/// deck is refused: the refusal names the instance, its evaluated geometry,
-/// the nearest bin, and only the task at that point.
+/// A run of many swept values is checked before it starts by the deck of its
+/// nominal point alone, however many values it runs at: building each value's
+/// deck first would hold the first result back for as long as they all take.
+/// A value the engine refuses is refused as its own point is run, by the
+/// instance it refuses, and the task's name gives the value.
 ///
 /// The device sits in a cell, as a drawn transistor does below the root, and
 /// its geometry is evaluated when the cell is placed, against the deck's
 /// parameters as the point's override card leaves them.
 #[test]
-fn an_instance_outside_its_bins_at_one_point_is_refused_at_that_point_only() {
+fn a_swept_value_outside_its_bins_is_refused_as_its_point_is_run() {
     let mut run = parts();
-    run.executable_netlist = "binned at one point\n\
+    run.executable_netlist = "binned at all but one point\n\
 .param LVAL=0.5u\n\
 .subckt cell d\n\
 M1 d d 0 0 NCH W=1u L={LVAL}\n\
@@ -173,27 +174,39 @@ X1 d cell\n\
 .op\n\
 .end\n"
         .to_owned();
-    run.run_set = Some(global_parameter_run_set("LVAL", &["0.5u", "0.1u"]));
+    run.run_set = Some(global_parameter_run_set(
+        "LVAL",
+        &["0.5u", "0.45u", "0.4u", "0.35u", "0.3u", "0.1u"],
+    ));
     let snapshot = PreparedRunSnapshot::new(run).expect("the reference deck is covered");
 
-    let refusals = snapshot.engine_refusals(&rspice_core::NoAbort);
+    let builds = std::cell::Cell::new(0);
+    let check = snapshot.engine_check_reporting(&rspice_core::NoAbort, &|progress| {
+        builds.set(progress.total);
+    });
 
-    assert_eq!(refusals.len(), 1, "{refusals:?}");
-    let EngineRefusalKind::UncoveredModelBin(gap) = &refusals[0].kind else {
-        panic!("{refusals:?}");
-    };
-    assert!(gap.element.to_ascii_lowercase().ends_with("m1"), "{gap:?}");
-    assert!(
-        gap.length
-            .is_some_and(|length| (length - 0.1e-6).abs() < 1e-15),
-        "{gap:?}"
-    );
-    assert!(gap.nearest.model.eq_ignore_ascii_case("nch.0"), "{gap:?}");
-    assert_eq!(refusals[0].tasks.len(), 1, "{refusals:?}");
-    assert!(
-        refusals[0].tasks[0].label.contains("param LVAL=0.1u"),
-        "{refusals:?}"
-    );
+    assert_eq!(check.refusals, []);
+    assert_eq!(builds.get(), 1);
+    assert_eq!(snapshot.tasks.len(), 6);
+    for task in &snapshot.tasks {
+        let ran = crate::engine_bridge::EngineBridge::new()
+            .run_with_abort_and_source_path_and_environment(
+                task.task
+                    .config
+                    .as_ref()
+                    .expect("an operating point runs through its configuration"),
+                &task.deck(&snapshot.executable_netlist).text(),
+                None,
+                task.execution_environment.clone(),
+                &rspice_core::NoAbort,
+            );
+        let outside = task.label.contains("param LVAL=0.1u");
+        assert_eq!(ran.is_err(), outside, "{}: {:?}", task.label, ran.err());
+        if let Err(refusal) = ran {
+            let refusal = refusal.to_string().to_ascii_lowercase();
+            assert!(refusal.contains("m1"), "{refusal}");
+        }
+    }
 }
 
 /// A Run Set point's deck is built at the temperature the runner writes into
