@@ -891,8 +891,12 @@ impl SimulationController {
                     .unwrap_or_default();
                 facts
             });
+            // A deck's run goes by its deck, as a test's goes by its test.
             if let Some(again) = again.as_ref() {
                 run.rename(&again.name(run.id));
+            } else if let Some(deck) = run.deck_name() {
+                let name = format!("Run {} \u{b7} {deck}", run.id);
+                run.rename(&name);
             }
         }
         let run_id = run.id;

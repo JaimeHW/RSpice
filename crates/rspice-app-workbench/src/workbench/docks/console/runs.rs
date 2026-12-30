@@ -122,10 +122,10 @@ pub struct TaskRow {
     pub task: RunTask,
     /// The run's number, as its name says it.
     pub run: u64,
-    /// The run's name where it is not just its number: a run of some tasks
-    /// of another is named after that one.
+    /// The name the run has beside its number: a run of some tasks of
+    /// another is named after that one, and a deck's run by its deck.
     pub run_name: String,
-    /// The test the run ran; empty for a run of a deck.
+    /// The test the run ran, or the deck.
     pub test: String,
     /// The analysis, by its name in the test.
     pub analysis: String,
@@ -222,6 +222,22 @@ impl TaskRow {
     }
 }
 
+/// What `run` ran, by its name: its test, `plan`, or its deck.
+fn made_by(
+    model: &Model,
+    run: &SimulationRun,
+    plan: Option<crate::product::SimulationPlanId>,
+) -> String {
+    match plan {
+        Some(plan) => model
+            .sim_setup
+            .plan_name(plan)
+            .map_or("", |name| name.as_str()),
+        None => run.deck_name().unwrap_or_default(),
+    }
+    .to_owned()
+}
+
 /// The test plan `plan` is, by its name, and the analysis `instance` of it,
 /// by its name in the test.
 fn analysis_name(
@@ -273,7 +289,7 @@ pub struct SavedState {
     /// the run's row in Results lists the state.
     pub label: String,
     /// The name its file is offered under, without the extension:
-    /// `<test>-<analysis>-<time>`, then the corner when the run saved the
+    /// `<test or deck>-<analysis>-<time>`, then the corner when the run saved the
     /// analysis at several points.
     pub stem: String,
 }
@@ -284,9 +300,7 @@ pub fn saved_states(model: &Model, run: &SimulationRun) -> Vec<SavedState> {
     let plan = run
         .prepared_receipt()
         .and_then(crate::state::PreparedRunReceipt::simulation_plan_id);
-    let test = plan
-        .and_then(|plan| model.sim_setup.plan_name(plan))
-        .map_or_else(String::new, |name| name.as_str().to_owned());
+    let test = made_by(model, run, plan);
     let time = file_time(run.timestamp);
     let held = run
         .analyses
@@ -414,13 +428,9 @@ fn run_rows(model: &Model, run: &SimulationRun, rows: &mut Vec<TaskRow>) {
     let plan = run
         .prepared_receipt()
         .and_then(crate::state::PreparedRunReceipt::simulation_plan_id);
-    let test = plan
-        .and_then(|plan| model.sim_setup.plan_name(plan))
-        .map_or_else(String::new, |name| name.as_str().to_owned());
+    let test = made_by(model, run, plan);
     let live = !run.lifecycle.is_terminal();
-    let run_name = Some(run.name())
-        .filter(|name| *name != format!("Run {}", run.id))
-        .map_or_else(String::new, str::to_owned);
+    let run_name = run.own_name().unwrap_or_default().to_owned();
     // The run the runner owns now.
     let executing = live
         && execution.active_execution.is_some()

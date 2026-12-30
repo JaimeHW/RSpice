@@ -38,12 +38,7 @@ pub(super) fn lines(
     executed: Option<&[String]>,
     file: &str,
 ) -> Option<usize> {
-    let name = (!file.is_empty()).then(|| {
-        std::path::Path::new(file)
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or(file)
-    });
+    let name = (!file.is_empty()).then(|| rspice_results::run::deck_file_name(file));
     let Some(sources) = executed else {
         let why = format!(
             "RSpice keeps the decks of the last {} runs",

@@ -85,6 +85,30 @@ fn deck_host(deck: &str, simultaneous: u32) -> RunTestHost {
     host
 }
 
+/// A deck's run is listed by its deck's file, as a test's is by its test, so
+/// the runs of two decks read apart wherever runs are named.
+#[test]
+fn a_decks_run_goes_by_its_deck() {
+    let folder = std::env::temp_dir().join(format!("rspice-deck-run-name-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).expect("a scratch directory");
+    let deck = "* bias\nV1 in 0 1\nR1 in 0 1k\n.op\n.end\n";
+    let path = folder.join("amp_tb.cir");
+    std::fs::write(&path, deck).expect("write the deck");
+    let run = rspice_app_runs::simulation::controller::test_execution::run_manual_batch_at(
+        deck,
+        &path,
+        SimulationRunLifecycle::Completed,
+    );
+    let _ = std::fs::remove_dir_all(&folder);
+    assert_eq!(run.name(), format!("Run {} \u{b7} amp_tb.cir", run.id));
+    let mut host = RunTestHost::default();
+    host.model.simulation.retained.runs.push(run);
+    let rows = runs::task_rows(&host.model);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].test, "amp_tb.cir");
+    assert_eq!(rows[0].run_name, "amp_tb.cir");
+}
+
 /// Press Run on the deck `host` holds, as the Run button does.
 fn press_run(host: &mut RunTestHost, controller: &mut SimulationController) {
     controller

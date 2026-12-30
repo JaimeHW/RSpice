@@ -1201,6 +1201,13 @@ impl<A> SimulationRun<A> {
         (!deck.is_empty()).then_some(deck)
     }
 
+    /// The name of the deck the run ran, as lists give it: its file's, or
+    /// the one the project keeps its text under.
+    #[must_use]
+    pub fn deck_name(&self) -> Option<&str> {
+        self.deck().map(deck_file_name)
+    }
+
     /// The result of one task of this run, by the identity the task ran
     /// under: one point of an analysis that solved several.
     pub fn find_analysis_by_execution<W>(
@@ -1297,6 +1304,20 @@ impl<A> SimulationRun<A> {
             None => name.to_owned(),
         };
     }
+}
+
+/// The file's name in `deck`, a whole path written on any system; a deck kept
+/// under a name of its own has it whole, whatever it is written with.
+#[must_use]
+pub fn deck_file_name(deck: &str) -> &str {
+    let whole_path = deck.starts_with(['/', '\\']) || deck.as_bytes().get(1) == Some(&b':');
+    if !whole_path {
+        return deck;
+    }
+    deck.rsplit(['/', '\\'])
+        .next()
+        .filter(|name| !name.is_empty())
+        .unwrap_or(deck)
 }
 
 /// The proleptic Gregorian `(year, month, day)` of a day count since
