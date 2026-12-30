@@ -24,14 +24,13 @@ use crate::workbench::{MessageCatalog, MessageId};
 pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) {
     let messages = cx.wb.messages();
     if disk_moment(ui) {
-        for notice in deck_files::check_disk(
+        let notices = deck_files::check_disk(
             cx.model,
             &mut cx.state.netlist,
             &mut cx.state.disk_looks,
             messages,
-        ) {
-            cx.wb.prompt(notice);
-        }
+        );
+        crate::workbench::code::deck_run::say_disk_looks(cx, notices);
     }
     // A deck whose file is missing, or one being read, says so in the
     // page's body alone.

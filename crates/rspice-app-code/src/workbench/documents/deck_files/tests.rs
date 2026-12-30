@@ -85,12 +85,14 @@ pub(super) fn opened(path: &Path) -> SourceHarness {
 /// Look at the disk, as the page does when it is shown.
 pub(super) fn look(harness: &mut SourceHarness) -> Vec<String> {
     let messages = harness.wb.messages();
-    check_disk(
+    let mut said = check_disk(
         &mut harness.model,
         &mut harness.state.netlist,
         &mut harness.state.disk_looks,
         messages,
-    )
+    );
+    said.extend(harness.state.disk_looks.take_warnings());
+    said
 }
 
 pub(super) fn root(harness: &SourceHarness) -> &OpenFile {
@@ -202,6 +204,11 @@ fn a_file_grown_on_disk_past_the_machines_memory_is_not_read_again() {
                    the 16 MB this computer has. Open it on a computer with more memory.";
 
     assert_eq!(look(&mut harness), vec![refusal.to_owned()]);
+    assert_eq!(
+        look(&mut harness),
+        Vec::<String>::new(),
+        "it is said once for each change"
+    );
     assert_eq!(root(&harness).text, DECK);
     assert!(!root(&harness).dirty);
     assert!(root(&harness).disk_change.is_none());
@@ -344,4 +351,118 @@ fn an_open_deck_goes_by_the_copy_that_the_project_reads() {
     save_shown_file(netlist, messages).expect("it is saved");
     assert_eq!(std::fs::read_to_string(copy).unwrap(), edited);
     assert_eq!(std::fs::read_to_string(original).unwrap(), DECK);
+}
+
+/// A file that goes back on disk to what the tab was read from leaves no
+/// question about the change seen in between, and Run no longer waits. One
+/// put back with the time it had is noticed too.
+#[test]
+fn a_file_put_back_as_it_was_withdraws_the_question_about_it() {
+    let folder = Folder::new("put-back");
+    let path = folder.write("back.cir", DECK.as_bytes());
+    let read_at = std::fs::metadata(&path)
+        .and_then(|metadata| metadata.modified())
+        .expect("the file's time");
+    let mut harness = opened(&path);
+    let messages = harness.wb.messages();
+    let edited = format!("{DECK}* mine\n");
+    assert!(edit_deck_file(
+        &mut harness.model,
+        &mut harness.state.netlist,
+        edited.clone()
+    ));
+    for keeps_its_time in [false, true] {
+        std::fs::write(&path, format!("{DECK}* theirs\n")).expect("another writer");
+        look(&mut harness);
+        assert!(root(&harness).disk_change.is_some());
+
+        std::fs::write(&path, DECK).expect("the file put back");
+        if keeps_its_time {
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .and_then(|file| file.set_modified(read_at))
+                .expect("the time put back");
+        }
+        assert_eq!(look(&mut harness), Vec::<String>::new());
+        assert!(root(&harness).disk_change.is_none(), "{keeps_its_time}");
+        assert_eq!(root(&harness).text, edited.as_str());
+        assert!(root(&harness).dirty);
+    }
+    let before = sync_before_run(
+        &mut harness.model,
+        &mut harness.state.netlist,
+        &mut harness.state.disk_looks,
+        true,
+        messages,
+    )
+    .expect("the run goes on");
+    assert!(before.waits.is_none());
+}
+
+/// A file written while it is read is read again until it holds still; one
+/// written without pause is read a few times only, and what stands for it
+/// is told from the file at the next look.
+#[test]
+fn a_file_written_while_it_is_read_is_read_again() {
+    use std::io::Write as _;
+    let folder = Folder::new("moving");
+    let path = folder.write("moving.cir", b"* first\n");
+    let append = |path: &Path| {
+        std::fs::File::options()
+            .append(true)
+            .open(path)
+            .and_then(|mut file| file.write_all(b"* more\n"))
+    };
+    let mut reads = 0;
+    let (bytes, seen) = read_settled(&path, |path| {
+        reads += 1;
+        let bytes = std::fs::read(path)?;
+        if reads == 1 {
+            append(path)?;
+        }
+        Ok(bytes)
+    })
+    .expect("the file reads");
+    assert_eq!((reads, bytes.as_slice()), (2, &b"* first\n* more\n"[..]));
+    assert_eq!(Some(seen), read_seen(&path));
+
+    let mut reads = 0;
+    let (_, seen) = read_settled(&path, |path| {
+        reads += 1;
+        let bytes = std::fs::read(path)?;
+        append(path)?;
+        Ok(bytes)
+    })
+    .expect("the file reads");
+    assert_eq!(reads, READS_OF_A_MOVING_FILE);
+    assert_ne!(Some(seen), read_seen(&path), "the next look reads it again");
+}
+
+/// Run says which file it could not check on disk, and takes the text its
+/// tab shows.
+#[test]
+fn run_says_which_file_it_could_not_check() {
+    let folder = Folder::new("unchecked");
+    let path = folder.write("held.cir", DECK.as_bytes());
+    let mut harness = opened(&path);
+    let messages = harness.wb.messages();
+    std::fs::write(&path, b"\xef\xbb\xbf* \xff\xfe\n").expect("another writer");
+    let before = sync_before_run(
+        &mut harness.model,
+        &mut harness.state.netlist,
+        &mut harness.state.disk_looks,
+        true,
+        messages,
+    )
+    .expect("the run goes on");
+    assert!(before.waits.is_none());
+    assert_eq!(
+        harness.state.disk_looks.take_warnings(),
+        [
+            "The text shown is used, because held.cir could not be checked on disk: the file could \
+             not be read as text: invalid utf-8 sequence of 1 bytes from index 2"
+        ]
+    );
+    assert_eq!(root(&harness).text, DECK);
 }

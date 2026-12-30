@@ -154,6 +154,11 @@ fn run_waits_while_a_file_changed_on_disk_holds_edits() {
     );
     assert_eq!(std::fs::read_to_string(&path).expect("the deck"), ON_DISK);
     assert_eq!(root(state).text, EDITED);
+    let painted = painted_text(&frame(&themed_context(), &mut app, DESKTOP));
+    assert!(
+        painted.contains("Waiting: amp.cir changed on disk"),
+        "the run state says what it waits for: {painted}"
+    );
 }
 
 /// Reload drops the tab's edits for the file on disk.

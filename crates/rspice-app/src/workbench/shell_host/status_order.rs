@@ -532,8 +532,11 @@ fn engine_cell<'a>(app: &RSpiceApp, readings: &'a StatusReadings) -> Option<Stat
     let text = engine_words(app, availability);
     let outcome = run_outcome(app, availability);
     let (text, mark) = match (text, &outcome) {
-        // A run held for memory or paused for disk space is a warning to answer, not a run going.
-        (Some(text), _) if held_for_memory(app) || paused_for_disk(app) => {
+        // A run held for memory or for a file changed on disk, or paused for
+        // disk space, is a warning to answer, not a run going.
+        (Some(text), _)
+            if held_for_memory(app) || paused_for_disk(app) || held_for_a_changed_file(app) =>
+        {
             (text, StatusMark::Problem(Problem::Warning))
         }
         (Some(text), _) => (
@@ -583,9 +586,15 @@ fn engine_cell<'a>(app: &RSpiceApp, readings: &'a StatusReadings) -> Option<Stat
             warning.numbers()
         ))
     } else if let Some(deck) = &app.state.runs.preparing_deck {
-        Cow::Owned(match deck.action {
-            DeckAction::Run => format!("Preparing the run of {}. Stop drops it.", deck.name),
-            DeckAction::Check => format!("Checking {}. Stop drops it.", deck.name),
+        Cow::Owned(match (deck.waits_for_answer(), deck.action) {
+            (Some(file), _) => format!(
+                "The run of {} waits until the question above {file} is answered. Stop drops it.",
+                deck.name
+            ),
+            (None, DeckAction::Run) => {
+                format!("Preparing the run of {}. Stop drops it.", deck.name)
+            }
+            (None, DeckAction::Check) => format!("Checking {}. Stop drops it.", deck.name),
         })
     } else if !app.state.runs.waiting.is_empty() {
         Cow::Borrowed("Waits for the Verilog-A compile running in the background. Stop drops it.")
@@ -846,13 +855,26 @@ fn engine_words(app: &RSpiceApp, availability: &EngineAvailability) -> Option<St
 }
 
 /// What the bar says while a deck's run is prepared away from the frame:
-/// the phase, as a run set's preparation names it.
+/// the phase, as a run set's preparation names it, or the file changed on
+/// disk that it waits for the reader to answer.
 fn deck_preparing_words(app: &RSpiceApp) -> Option<String> {
-    app.state
-        .runs
-        .preparing_deck
-        .as_ref()
-        .map(|_| "Preparing".to_owned())
+    app.state.runs.preparing_deck.as_ref().map(|deck| {
+        deck.waits_for_answer().map_or_else(
+            || "Preparing".to_owned(),
+            |file| format!("Waiting: {file} changed on disk"),
+        )
+    })
+}
+
+/// Whether the deck's run waits for an answer about a file changed on disk.
+fn held_for_a_changed_file(app: &RSpiceApp) -> bool {
+    preflight_checking(app).is_none()
+        && app
+            .state
+            .runs
+            .preparing_deck
+            .as_ref()
+            .is_some_and(|deck| deck.waits_for_answer().is_some())
 }
 
 /// What a run waiting for more memory than is free needs, against what is

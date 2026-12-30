@@ -839,6 +839,7 @@ define_messages! {
     NetlistRunShadowedInclude => "{requested} resolves to {resolved}. The edited file {shadowed} is shadowed. Choose the intended file in the include line before running.",
     NetlistRunChangedWhileChecking => "The deck changed while checking files. Press Run again.",
     NetlistRunNewerSaveFailed => "Run stopped. A newer save of {path} did not complete or the file changed again.",
+    NetlistRunUnchecked => "The text shown is used, because {name} could not be checked on disk: {why}",
     NetlistRunWaitsOnDisk => "Run is waiting: {name} changed on disk. Reload it, keep yours or compare the two.",
     NetlistNoDeckOpen => "No deck is open.",
     NetlistAddFileNeedsStoredDeck => "Open the deck kept in the project to add a file to it.",

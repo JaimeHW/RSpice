@@ -689,25 +689,67 @@ pub fn read_file(path: &Path, messages: MessageCatalog) -> Result<OpenFile, Stri
         return Err(refused);
     }
     source_file::clear_leftovers_away(path.to_owned(), reads_away());
-    let bytes = std::fs::read(path)
+    let (bytes, seen) = read_settled(path, |path| std::fs::read(path))
         .map_err(|error| unreadable(messages, &path.display().to_string(), &error))?;
     let mut file = OpenFile::from_bytes(path.to_path_buf(), &bytes, messages)?;
-    file.disk = Some(disk_stamp(path, &file.text, &bytes));
+    file.disk = Some(stamp_of(path, &file.text, &bytes, Some(seen)));
     Ok(file)
 }
 
+/// A file's length and time on disk.
+type Seen = (u64, Option<std::time::SystemTime>);
+
+/// How many times a file is read that another program writes meanwhile.
+#[cfg(not(target_arch = "wasm32"))]
+const READS_OF_A_MOVING_FILE: usize = 3;
+
+/// The bytes `read` gives of the file at `path`, and the length and time
+/// that stand for them. A file written while it was read is read again, a
+/// few times only, since a log may be written without pause: what was read
+/// last then stands under the time from before that read, so the next look
+/// sees that the file has moved.
+#[cfg(not(target_arch = "wasm32"))]
+fn read_settled(
+    path: &Path,
+    mut read: impl FnMut(&Path) -> std::io::Result<Vec<u8>>,
+) -> std::io::Result<(Vec<u8>, Seen)> {
+    let seen = || -> std::io::Result<Seen> {
+        let metadata = std::fs::metadata(path)?;
+        Ok((metadata.len(), metadata.modified().ok()))
+    };
+    let mut before = seen()?;
+    let mut reads = 1;
+    loop {
+        let bytes = read(path)?;
+        let after = seen()?;
+        let len = bytes.len() as u64;
+        if before == after && after.0 == len {
+            return Ok((bytes, after));
+        }
+        if reads == READS_OF_A_MOVING_FILE {
+            return Ok((bytes, (len, before.1)));
+        }
+        reads += 1;
+        before = after;
+    }
+}
+
+/// The stamp of the file at `path`, just written with `bytes`.
 #[cfg(not(target_arch = "wasm32"))]
 fn disk_stamp(path: &Path, text: &str, bytes: &[u8]) -> DiskStamp {
+    stamp_of(path, text, bytes, read_seen(path))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn stamp_of(path: &Path, text: &str, bytes: &[u8], seen: Option<Seen>) -> DiskStamp {
     use sha2::Digest as _;
-    let metadata = std::fs::metadata(path).ok();
+    let (len, modified) = seen.unwrap_or_default();
     DiskStamp {
         identity: file_identity(path),
         digest: crate::state::content_digest(text),
         bytes: sha2::Sha256::digest(bytes).into(),
-        modified: metadata
-            .as_ref()
-            .and_then(|metadata| metadata.modified().ok()),
-        len: metadata.map_or(0, |metadata| metadata.len()),
+        modified,
+        len,
         text_len: text.len(),
     }
 }
@@ -791,8 +833,8 @@ enum OnDisk {
     /// Other text.
     Changed(DiskChange),
     /// A file too large for this machine to read, as an open would refuse
-    /// it: why, in the words the open says it in.
-    Refused(String),
+    /// it: why, in the words the open says it in, and its length and time.
+    Refused(String, Option<Seen>),
     /// No file there: it was deleted, or moved away.
     Missing,
     /// A file there that did not read, or not as text: why.
@@ -809,12 +851,16 @@ enum ByMetadata<'a> {
     Missing(&'a DiskStamp),
     /// They moved since the stamp was taken: the file's text decides.
     Moved(&'a DiskStamp),
+    /// They could not be read: why.
+    Unreadable(&'a DiskStamp, String),
 }
 
 /// Look at the file's length and time on disk: the same as when it was
 /// last read or written means unchanged. Nothing of the file is read. A
 /// file known to be deleted that is there again is read whatever its
-/// length and time, as a file put back where it was keeps both.
+/// length and time, as a file put back where it was keeps both. One whose
+/// change waits for the reader's answer is held against that change, so a
+/// file put back as it was is noticed.
 #[cfg(not(target_arch = "wasm32"))]
 fn by_metadata(file: &OpenFile) -> ByMetadata<'_> {
     if file.pending_save.is_some() {
@@ -825,12 +871,20 @@ fn by_metadata(file: &OpenFile) -> ByMetadata<'_> {
     };
     let metadata = match std::fs::metadata(&file.path) {
         Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound && !file.deleted => {
-            return ByMetadata::Missing(stamp);
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return if file.deleted {
+                ByMetadata::Settled
+            } else {
+                ByMetadata::Missing(stamp)
+            };
         }
-        Err(_) => return ByMetadata::Settled,
+        Err(error) => return ByMetadata::Unreadable(stamp, error.to_string()),
     };
-    if !file.deleted && metadata.len() == stamp.len && metadata.modified().ok() == stamp.modified {
+    let known = file
+        .disk_change
+        .as_ref()
+        .map_or(stamp, |change| &change.stamp);
+    if !file.deleted && metadata.len() == known.len && metadata.modified().ok() == known.modified {
         return ByMetadata::Settled;
     }
     ByMetadata::Moved(stamp)
@@ -839,7 +893,7 @@ fn by_metadata(file: &OpenFile) -> ByMetadata<'_> {
 /// The length and time on disk of the file at `path`, as a check that read
 /// it notes them; none where there is no such file.
 #[must_use]
-pub fn read_seen(path: &Path) -> Option<(u64, Option<std::time::SystemTime>)> {
+pub fn read_seen(path: &Path) -> Option<Seen> {
     let metadata = std::fs::metadata(path).ok()?;
     Some((metadata.len(), metadata.modified().ok()))
 }
@@ -850,10 +904,10 @@ pub fn read_seen(path: &Path) -> Option<(u64, Option<std::time::SystemTime>)> {
 #[cfg(not(target_arch = "wasm32"))]
 fn read_against(path: &Path, since: &DiskStamp, messages: MessageCatalog) -> OnDisk {
     if let Some(refused) = super::deck_memory::refusal_before_reading(path, messages) {
-        return OnDisk::Refused(refused);
+        return OnDisk::Refused(refused, read_seen(path));
     }
-    let bytes = match std::fs::read(path) {
-        Ok(bytes) => bytes,
+    let (bytes, seen) = match read_settled(path, |path| std::fs::read(path)) {
+        Ok(read) => read,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return OnDisk::Missing,
         Err(error) => return OnDisk::Unreadable(error.to_string()),
     };
@@ -861,7 +915,7 @@ fn read_against(path: &Path, since: &DiskStamp, messages: MessageCatalog) -> OnD
         Ok(decoded) => decoded,
         Err(why) => return OnDisk::Unreadable(why),
     };
-    let now = disk_stamp(path, &text, &bytes);
+    let now = stamp_of(path, &text, &bytes, Some(seen));
     if now.bytes == since.bytes && now.identity == since.identity {
         return OnDisk::Touched(now);
     }
@@ -888,9 +942,24 @@ pub struct DiskLooks {
     resolved: Option<Result<Resolved, String>>,
     #[cfg(not(target_arch = "wasm32"))]
     failure: Option<String>,
+    /// Whether the look under way is made for a run, which then says which
+    /// of its files could not be checked.
+    #[cfg(not(target_arch = "wasm32"))]
+    before_run: bool,
+    /// The files too large to read, by their length and time when that was
+    /// said: it is said once for each change.
+    #[cfg(not(target_arch = "wasm32"))]
+    refused: std::collections::HashMap<PathBuf, Option<Seen>>,
+    /// Why files could not be checked, to be said.
+    warnings: Vec<String>,
 }
 
 impl DiskLooks {
+    /// Why files looked at could not be checked, each said once.
+    pub fn take_warnings(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.warnings)
+    }
+
     #[must_use]
     pub fn is_empty(&self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
@@ -993,7 +1062,11 @@ fn look_at_disk(
         .filter(|deck| !netlist.decks.contains(deck.id))
         .filter_map(|deck| Some((deck.id, deck.file_path(folder)?)))
         .collect::<Vec<_>>();
-    if (decks.is_empty() && unopened.is_empty()) || looks.checking.is_some() {
+    if looks.checking.is_some() {
+        return Vec::new();
+    }
+    if decks.is_empty() && unopened.is_empty() {
+        looks.before_run = false;
         return Vec::new();
     }
     looks.failure = None;
@@ -1017,6 +1090,7 @@ fn look_at_disk(
                     ByMetadata::Settled => continue,
                     ByMetadata::Missing(since) => (since, OnDisk::Missing),
                     ByMetadata::Moved(since) => (since, read_against(&file.path, since, messages)),
+                    ByMetadata::Unreadable(since, why) => (since, OnDisk::Unreadable(why)),
                 };
                 changes.push(DiskLook {
                     id: deck.id,
@@ -1083,6 +1157,11 @@ pub fn land_disk_looks(
         return Vec::new();
     };
     looks.checking = None;
+    let before_run = std::mem::take(&mut looks.before_run);
+    let run_deck = netlist
+        .run_deck()
+        .map(|deck| deck.id)
+        .filter(|_| before_run);
     let (changes, moved, missing) = match result {
         Ok(found) => found,
         Err(error) => {
@@ -1107,6 +1186,13 @@ pub fn land_disk_looks(
                     && file.disk.as_ref() == Some(&look.since)
             });
         if current {
+            looks.warnings.extend(unchecked(
+                netlist,
+                &look,
+                run_deck == Some(look.id),
+                &mut looks.refused,
+                messages,
+            ));
             notices.extend(take_look(
                 model,
                 netlist,
@@ -1131,15 +1217,51 @@ pub fn land_disk_looks(
     Vec::new()
 }
 
+/// What is said of the file `look` could not check. Made for a run, it says
+/// that the run takes the text shown; a file with edits is saved first, and
+/// that says why it cannot be. Otherwise only a file grown past what this
+/// machine can read is told, once for each change (`refused`): one that did
+/// not read may be held by another program for a moment.
+#[cfg(not(target_arch = "wasm32"))]
+fn unchecked(
+    netlist: &NetlistDocumentState,
+    look: &DiskLook,
+    before_run: bool,
+    refused: &mut std::collections::HashMap<PathBuf, Option<Seen>>,
+    messages: MessageCatalog,
+) -> Option<String> {
+    let (why, told) = match &look.found {
+        OnDisk::Unreadable(why) => (why, true),
+        OnDisk::Refused(why, seen) => (
+            why,
+            refused.insert(look.path.clone(), *seen).as_ref() == Some(seen),
+        ),
+        OnDisk::Touched(_) | OnDisk::Changed(_) | OnDisk::Missing => {
+            refused.remove(&look.path);
+            return None;
+        }
+    };
+    let edited = netlist
+        .decks
+        .file(look.id, look.include.as_deref())
+        .is_some_and(|file| file.dirty);
+    if before_run && !edited {
+        return Some(messages.format(
+            MessageId::NetlistRunUnchecked,
+            &[("name", &file_name(&look.path)), ("why", why)],
+        ));
+    }
+    (!told).then(|| why.clone())
+}
+
 /// Take what a look at the disk found for the file `include` names (the
 /// deck for `None`) of the open deck `deck`: the stamp of the same text
 /// written again; a change on
 /// disk read into a tab with no edits, or shown on one holding edits; a
 /// file deleted, whose tab keeps its text and says so until Save writes it
-/// again or the file is back. The notice to show for a file read again,
-/// for one deleted, or for one grown past what this machine can read, whose
-/// tab keeps its text. A file that did not read is passed over: another
-/// program may hold it for a moment, and a save says why it cannot.
+/// again or the file is back. The notice to show for a file read again or
+/// for one deleted. A file that could not be read keeps what its tab holds
+/// ([`unchecked`] says so).
 #[cfg(not(target_arch = "wasm32"))]
 fn take_look(
     model: &mut Model,
@@ -1151,8 +1273,7 @@ fn take_look(
 ) -> Option<String> {
     let file = netlist.decks.file_mut(deck, include)?;
     match found {
-        OnDisk::Unreadable(_) => None,
-        OnDisk::Refused(why) => Some(why),
+        OnDisk::Unreadable(_) | OnDisk::Refused(..) => None,
         OnDisk::Missing if file.deleted => None,
         OnDisk::Missing => {
             // What changed on disk under the edits is gone with the file.
@@ -1164,7 +1285,10 @@ fn take_look(
             ))
         }
         OnDisk::Touched(stamp) => {
+            // The disk holds what the tab was read from, so nothing is left
+            // to ask about a change seen before.
             file.deleted = false;
+            file.disk_change = None;
             file.disk = Some(stamp);
             None
         }
@@ -1427,7 +1551,7 @@ fn validate_write(
         match read_against(target, stamp, messages) {
             OnDisk::Touched(_) | OnDisk::Missing => return Ok(()),
             OnDisk::Changed(change) => edit.conflict = Some(Box::new(change)),
-            OnDisk::Refused(why) => return Err(why),
+            OnDisk::Refused(why, _) => return Err(why),
             OnDisk::Unreadable(why) => {
                 return Err(messages.format(
                     MessageId::NetlistSaveUnreadable,
@@ -2193,6 +2317,7 @@ pub fn sync_before_run(
                 job.cancel();
             }
             looks.resolved = None;
+            looks.before_run = true;
             check_disk(model, netlist, looks, messages)
         } else {
             Vec::new()

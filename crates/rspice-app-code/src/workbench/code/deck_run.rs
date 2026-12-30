@@ -137,9 +137,7 @@ fn take_deck(
             waits,
             unfit,
         }) => {
-            for notice in notices {
-                cx.wb.prompt(notice);
-            }
+            say_disk_looks(cx, notices);
             if cx
                 .state
                 .ask_for_utf8(unfit, AfterUtf8::Command(ids::RUN_SIMULATION))
@@ -459,13 +457,23 @@ fn reveal_conflict(cx: &mut Cx<'_, SourceFeature>, path: Option<&std::path::Path
 /// changed on disk is read again into a tab with no edits, or shown on one
 /// holding edits, as when the page is shown, and the notice says so.
 fn land_disk_looks(cx: &mut Cx<'_, SourceFeature>) {
-    for notice in deck_files::land_disk_looks(
+    let notices = deck_files::land_disk_looks(
         cx.model,
         &mut cx.state.netlist,
         &mut cx.state.disk_looks,
         cx.wb.messages(),
-    ) {
+    );
+    say_disk_looks(cx, notices);
+}
+
+/// Say what looks at the disk found: `notices` as done, and each file that
+/// could not be checked as a warning.
+pub fn say_disk_looks(cx: &mut Cx<'_, SourceFeature>, notices: Vec<String>) {
+    for notice in notices {
         cx.wb.prompt(notice);
+    }
+    for warning in cx.state.disk_looks.take_warnings() {
+        cx.wb.prompt_warning(warning);
     }
 }
 

@@ -70,6 +70,19 @@ pub enum DiskWait {
 }
 
 impl PreparingDeck {
+    /// The name of the file whose change on disk the press waits for the
+    /// reader to answer, when it waits for that.
+    #[must_use]
+    pub fn waits_for_answer(&self) -> Option<String> {
+        match &self.disk {
+            Some(DiskWait::Answer(_, path)) => Some(path.file_name().map_or_else(
+                || path.display().to_string(),
+                |name| name.to_string_lossy().into_owned(),
+            )),
+            Some(DiskWait::Opening(_) | DiskWait::Reading(_)) | None => None,
+        }
+    }
+
     /// What Stop says of it.
     #[must_use]
     pub fn stopped(&self) -> String {
