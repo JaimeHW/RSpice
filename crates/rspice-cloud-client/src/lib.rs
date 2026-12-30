@@ -9,7 +9,6 @@
 
 mod artifacts;
 mod auth;
-mod circuits;
 mod client;
 mod clock;
 mod config;
@@ -20,8 +19,8 @@ mod live_sessions;
 #[cfg(not(target_arch = "wasm32"))]
 mod native_transfer;
 mod pagination;
+mod projects;
 mod publications;
-mod simulations;
 mod transfer;
 mod validation;
 #[cfg(target_arch = "wasm32")]
@@ -30,7 +29,6 @@ mod wasm_transfer;
 mod wasm_transport;
 
 pub use auth::{BearerToken, CredentialError};
-pub use circuits::CreatedCircuitRevision;
 pub use client::{CloudClient, CloudResponse};
 pub use config::{ClientConfig, ConfigurationError, EndpointMode};
 pub use error::{CloudError, ProtocolFailure, ResponseMetadata, TransportFailure};

@@ -31,9 +31,24 @@ much has been sent. Everything above the transport is shared.
    version. After a lost connection, send the same request with the same key:
    it tells what happened, and publishes only if it had not.
 
+## Saving a project
+
+1. `save_project` with the digests and sizes of all files. Files over
+   `MAX_ARTIFACT_BYTES` are cut into parts. The answer holds the new version, or
+   the digests that the server does not have.
+2. Upload these like the files of a page, with the kind `ProjectFile`, and call
+   `save_project` again with the same request and key.
+3. Repeat both steps until the version is saved. A second round is rare: it
+   happens when another computer deletes a version with one of the files in
+   between.
+
+`get_project_version` answers with the files of a version, and
+`download_artifact` with the address of each part. A part that is on this
+computer already, with the same digest, needs no download.
+
 `CloudError::Problem` holds the server's `ProblemDetails`. Its `title` and `detail`
 can be shown as they are, and `code()` names the cases an app answers in its
-own way, such as a newer version from another computer.
+own way, such as a newer version from another computer or a full account.
 
 ```text
 cargo test -p rspice-cloud-client

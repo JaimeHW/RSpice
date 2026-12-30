@@ -3,8 +3,8 @@ use std::collections::{BTreeMap, HashSet};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use http::{HeaderName, HeaderValue};
 use rspice_cloud_contract::{
-    Artifact, ArtifactDownload, ArtifactKind, ArtifactState, ArtifactUpload,
-    CreateArtifactUploadRequest, Uuid,
+    Artifact, ArtifactDownload, ArtifactState, ArtifactUpload, CreateArtifactUploadRequest,
+    MAX_ARTIFACT_BYTES, Uuid,
 };
 use time::{Date, Duration, Month, OffsetDateTime, PrimitiveDateTime, Time};
 use url::{Host, Url};
@@ -14,7 +14,6 @@ use crate::{
     validation::{decode_lower_hex_sha256, parse_timestamp_text},
 };
 
-const MAX_ARTIFACT_BYTES: u64 = 53_687_091_200;
 const MAX_FILE_NAME_BYTES: usize = 255;
 const MAX_CONTENT_TYPE_BYTES: usize = 255;
 const MAX_UPLOAD_HEADER_BYTES: usize = 64 * 1024;
@@ -120,7 +119,7 @@ pub(crate) fn artifact_matches_request(
         && decode_lower_hex_sha256(normalized_digest).is_some()
         && artifact.file_name.as_deref() == normalized_file_name
         && artifact.content_type == normalized_content_type
-        && artifact.kind == ArtifactKind::from(request.kind)
+        && artifact.kind == request.kind
         && artifact.content_length == request.content_length
         && artifact.content_sha256 == normalized_digest
 }
@@ -192,16 +191,8 @@ pub(crate) fn valid_transfer_artifact_upload(
     mode: EndpointMode,
     object_storage_origin: &Url,
 ) -> bool {
-    use rspice_cloud_contract::ClientUploadArtifactKind;
-
-    let kind = match upload.artifact.kind {
-        ArtifactKind::CircuitAttachment => ClientUploadArtifactKind::CircuitAttachment,
-        ArtifactKind::ModelLibrary => ClientUploadArtifactKind::ModelLibrary,
-        ArtifactKind::PublicationFile => ClientUploadArtifactKind::PublicationFile,
-        ArtifactKind::SimulationResult => return false,
-    };
     let request = CreateArtifactUploadRequest {
-        kind,
+        kind: upload.artifact.kind,
         file_name: upload.artifact.file_name.clone(),
         content_type: upload.artifact.content_type.clone(),
         content_length: upload.artifact.content_length,
@@ -529,7 +520,7 @@ fn valid_upload_headers(headers: &BTreeMap<String, String>, artifact: &Artifact)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rspice_cloud_contract::{ClientUploadArtifactKind, CreateArtifactUploadRequest};
+    use rspice_cloud_contract::{ArtifactKind, CreateArtifactUploadRequest};
 
     const TEST_SIGNATURE: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
@@ -570,8 +561,8 @@ mod tests {
 
     fn request() -> CreateArtifactUploadRequest {
         CreateArtifactUploadRequest {
-            kind: ClientUploadArtifactKind::ModelLibrary,
-            file_name: Some("models.lib".to_owned()),
+            kind: ArtifactKind::PublicationFile,
+            file_name: Some("part-1.bin".to_owned()),
             content_type: "text/plain".to_owned(),
             content_length: 128,
             content_sha256: "00".repeat(32),
@@ -582,9 +573,9 @@ mod tests {
         ArtifactUpload {
             artifact: Artifact {
                 id: Uuid::from_u128(1),
-                kind: ArtifactKind::ModelLibrary,
+                kind: ArtifactKind::PublicationFile,
                 state: ArtifactState::Uploading,
-                file_name: Some("models.lib".to_owned()),
+                file_name: Some("part-1.bin".to_owned()),
                 content_type: "text/plain".to_owned(),
                 content_length: 128,
                 content_sha256: "00".repeat(32),
@@ -615,9 +606,9 @@ mod tests {
         artifact.updated_at = "2026-07-19T00:00:01Z".to_owned();
         assert!(valid_artifact(&artifact, None));
 
-        artifact.file_name = Some("../models.lib".to_owned());
+        artifact.file_name = Some("../part-1.bin".to_owned());
         assert!(!valid_artifact(&artifact, None));
-        artifact.file_name = Some("models.lib".to_owned());
+        artifact.file_name = Some("part-1.bin".to_owned());
         artifact.content_type = "Text/Plain".to_owned();
         assert!(!valid_artifact(&artifact, None));
         artifact.content_type = "text/plain".to_owned();
@@ -792,8 +783,8 @@ mod tests {
     fn download_capabilities_require_exact_inert_non_cacheable_response_policy() {
         let safe = ArtifactDownload {
             artifact_id: Uuid::from_u128(2),
-            kind: ArtifactKind::ModelLibrary,
-            file_name: Some("models.lib".to_owned()),
+            kind: ArtifactKind::PublicationFile,
+            file_name: Some("part-1.bin".to_owned()),
             content_type: "text/plain".to_owned(),
             content_length: 128,
             content_sha256: "01".repeat(32),
@@ -816,7 +807,7 @@ mod tests {
             &production_object_storage_origin(),
         ));
         let mut invalid_metadata = safe.clone();
-        invalid_metadata.file_name = Some("../models.lib".to_owned());
+        invalid_metadata.file_name = Some("../part-1.bin".to_owned());
         assert!(!valid_artifact_download(
             &invalid_metadata,
             Uuid::from_u128(2),
@@ -964,8 +955,8 @@ mod tests {
 
         let download = ArtifactDownload {
             artifact_id: Uuid::from_u128(2),
-            kind: ArtifactKind::ModelLibrary,
-            file_name: Some("models.lib".to_owned()),
+            kind: ArtifactKind::PublicationFile,
+            file_name: Some("part-1.bin".to_owned()),
             content_type: "text/plain".to_owned(),
             content_length: 128,
             content_sha256: "01".repeat(32),

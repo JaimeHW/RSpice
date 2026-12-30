@@ -95,7 +95,6 @@ mod tests {
         LiveSession {
             id: session_id,
             host_principal_id,
-            circuit_id: None,
             policy: LiveSessionPolicy {
                 default_capability: LiveSessionCapability::Edit,
                 approve_joins: false,

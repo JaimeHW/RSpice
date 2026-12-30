@@ -15,17 +15,8 @@ pub use live::{
     LIVE_SESSION_TICKET_PROTOCOL_PREFIX, LiveArrival, LiveFrameClass, LiveRole, SentLiveFrame,
 };
 
-pub use rspice_cloud_domain::{
-    CURRENT_SIMULATION_EXECUTION_MANIFEST_VERSION, CURRENT_SIMULATION_REQUEST_DIGEST_VERSION,
-    CloudFeature, LEGACY_SIMULATION_EXECUTION_MANIFEST_VERSION, MAX_SIMULATION_ATTEMPTS,
-    MAX_SIMULATION_EXECUTION_ARTIFACT_BYTES, MAX_SIMULATION_EXECUTION_ARTIFACTS,
-    MAX_SIMULATION_EXECUTION_MANIFEST_BYTES, PublicationVisibility, SimulationExecutionArtifact,
-    SimulationExecutionEngine, SimulationExecutionManifest, SimulationExecutionRequest,
-    SimulationExecutionRevision, SimulationExecutionRuntimeMode, SimulationRunStatus,
-    VERIFIED_ADAPTER_SIMULATION_EXECUTION_MANIFEST_VERSION, is_valid_simulation_execution_manifest,
-};
+pub use rspice_cloud_domain::{CloudFeature, PublicationVisibility};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 pub use uuid::Uuid;
 
 pub const API_VERSION: &str = "v1";
@@ -85,9 +76,15 @@ pub struct ProblemDetails {
     /// With [`ProblemCode::NewerVersion`]: the newest version.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub newer_version: Option<NewerVersion>,
+    /// With [`ProblemCode::NewerSave`]: the newest version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub newer_save: Option<NewerSave>,
     /// With [`ProblemCode::PageTooLarge`] and [`ProblemCode::AccountFull`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub storage: Option<StorageUse>,
+    /// With [`ProblemCode::AccountFull`]: how much more the request needs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needed_bytes: Option<u64>,
 }
 
 impl ProblemDetails {
@@ -98,7 +95,8 @@ impl ProblemDetails {
     }
 }
 
-/// The problems of publishing that an app answers in a way of its own.
+/// The problems of publishing and saving that an app answers in a way of its
+/// own.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ProblemCode {
     /// 409: someone published a newer version in the meantime.
@@ -117,12 +115,18 @@ pub enum ProblemCode {
     TooManyVersions,
     /// 409: the only open version. Unpublish the page instead.
     LastVersion,
-    /// 413: the account has no room for the file.
+    /// 413: the account has no room for the file, or for the files of a version
+    /// of a project.
     AccountFull,
+    /// 403: the person's plan does not include cloud saves. What they saved can
+    /// still be opened and deleted.
+    PlanWithoutCloudSaves,
+    /// 409: the project has a newer version than the one the save follows.
+    NewerSave,
 }
 
 impl ProblemCode {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 10] = [
         Self::NewerVersion,
         Self::PlanWithoutPublishing,
         Self::PageTooLarge,
@@ -131,6 +135,8 @@ impl ProblemCode {
         Self::TooManyVersions,
         Self::LastVersion,
         Self::AccountFull,
+        Self::PlanWithoutCloudSaves,
+        Self::NewerSave,
     ];
 
     /// The last part of the problem's type.
@@ -145,6 +151,8 @@ impl ProblemCode {
             Self::TooManyVersions => "too-many-versions",
             Self::LastVersion => "last-version",
             Self::AccountFull => "account-full",
+            Self::PlanWithoutCloudSaves => "plan-without-cloud-saves",
+            Self::NewerSave => "newer-save",
         }
     }
 
@@ -158,6 +166,15 @@ impl ProblemCode {
 pub struct NewerVersion {
     pub number: u32,
     pub published_at: String,
+}
+
+/// The version of a project that was saved in the meantime.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct NewerSave {
+    pub number: u32,
+    /// The computer that saved it.
+    pub computer: String,
+    pub saved_at: String,
 }
 
 /// How much is used and how much is allowed.
@@ -199,66 +216,6 @@ impl Entitlements {
     }
 }
 
-/// Creates a circuit and its initial immutable revision.
-#[derive(Clone, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct CreateCircuitRequest {
-    pub title: String,
-    pub schema_version: u32,
-    pub document: Value,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub artifact_ids: Option<Vec<Uuid>>,
-}
-
-/// Applies an optimistic-concurrency update to mutable circuit metadata.
-#[derive(Clone, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct UpdateCircuitRequest {
-    pub expected_row_version: i64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub title: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub archived: Option<bool>,
-}
-
-/// Creates an immutable successor revision under optimistic concurrency.
-#[derive(Clone, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct CreateCircuitRevisionRequest {
-    pub expected_row_version: i64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub parent_revision_id: Option<Uuid>,
-    pub schema_version: u32,
-    pub document: Value,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub artifact_ids: Option<Vec<Uuid>>,
-}
-
-/// Mutable circuit metadata and its current immutable head revision.
-#[derive(Clone, Deserialize, PartialEq, Serialize)]
-pub struct Circuit {
-    pub id: Uuid,
-    pub title: String,
-    pub head_revision_id: Option<Uuid>,
-    pub row_version: i64,
-    pub archived_at: Option<String>,
-    pub created_at: String,
-    pub updated_at: String,
-}
-
-/// One sealed, content-addressed circuit revision.
-#[derive(Clone, Deserialize, PartialEq, Serialize)]
-pub struct CircuitRevision {
-    pub id: Uuid,
-    pub parent_revision_id: Option<Uuid>,
-    pub schema_version: i32,
-    pub content_digest_version: i16,
-    pub document: Value,
-    pub artifact_ids: Vec<Uuid>,
-    pub content_sha256: String,
-    pub created_at: String,
-}
-
 /// A live session's guest capability vocabulary.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -285,13 +242,10 @@ pub struct LiveSessionPolicy {
     pub allow_save_copy: bool,
 }
 
-/// Creation request for a live session. The optional circuit reference is
-/// provenance only; a session over a local project omits it.
+/// Creation request for a live session.
 #[derive(Deserialize, Eq, PartialEq, Serialize)]
 pub struct CreateLiveSessionRequest {
     pub policy: LiveSessionPolicy,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub circuit_id: Option<Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_instance_id: Option<Uuid>,
 }
@@ -320,8 +274,6 @@ pub struct LiveSessionParticipant {
 pub struct LiveSession {
     pub id: Uuid,
     pub host_principal_id: Uuid,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub circuit_id: Option<Uuid>,
     pub policy: LiveSessionPolicy,
     pub created_at: String,
     pub participants: Vec<LiveSessionParticipant>,
@@ -386,18 +338,14 @@ pub struct LiveSessionTicketProtocol {
     pub expires_at: String,
 }
 
-/// Artifact kinds visible through the customer control plane.
+/// What an uploaded file is for.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ArtifactKind {
-    /// File attached to an immutable circuit revision.
-    CircuitAttachment,
-    /// Reusable device-model or process-model library.
-    ModelLibrary,
-    /// Result generated only by a lease-owning simulation worker.
-    SimulationResult,
     /// The description or a part of a published page.
     PublicationFile,
+    /// A file of a saved project, or a part of one.
+    ProjectFile,
 }
 
 impl ArtifactKind {
@@ -405,10 +353,8 @@ impl ArtifactKind {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::CircuitAttachment => "circuit_attachment",
-            Self::ModelLibrary => "model_library",
-            Self::SimulationResult => "simulation_result",
             Self::PublicationFile => "publication_file",
+            Self::ProjectFile => "project_file",
         }
     }
 
@@ -416,39 +362,16 @@ impl ArtifactKind {
     #[must_use]
     pub const fn from_wire_name(value: &str) -> Option<Self> {
         match value.as_bytes() {
-            b"circuit_attachment" => Some(Self::CircuitAttachment),
-            b"model_library" => Some(Self::ModelLibrary),
-            b"simulation_result" => Some(Self::SimulationResult),
             b"publication_file" => Some(Self::PublicationFile),
+            b"project_file" => Some(Self::ProjectFile),
             _ => None,
         }
     }
 }
 
-/// Artifact kinds a customer client may upload directly.
-///
-/// Simulation results are intentionally absent because only a simulation
-/// worker may create them after engine output verification.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ClientUploadArtifactKind {
-    /// File attached to an immutable circuit revision.
-    CircuitAttachment,
-    /// Reusable device-model or process-model library.
-    ModelLibrary,
-    /// The description or a part of a published page.
-    PublicationFile,
-}
-
-impl From<ClientUploadArtifactKind> for ArtifactKind {
-    fn from(value: ClientUploadArtifactKind) -> Self {
-        match value {
-            ClientUploadArtifactKind::CircuitAttachment => Self::CircuitAttachment,
-            ClientUploadArtifactKind::ModelLibrary => Self::ModelLibrary,
-            ClientUploadArtifactKind::PublicationFile => Self::PublicationFile,
-        }
-    }
-}
+/// The most bytes of one uploaded file. The way to the server lets through
+/// 100 MB at once, so RSpice cuts a larger file into parts.
+pub const MAX_ARTIFACT_BYTES: u64 = 95 * 1024 * 1024;
 
 /// Durable artifact lifecycle state.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -482,7 +405,7 @@ impl ArtifactState {
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateArtifactUploadRequest {
-    pub kind: ClientUploadArtifactKind,
+    pub kind: ArtifactKind,
     pub file_name: Option<String>,
     pub content_type: String,
     pub content_length: u64,
@@ -515,40 +438,6 @@ pub struct ArtifactUpload {
     pub upload_url: Option<String>,
     pub upload_headers: Option<BTreeMap<String, String>>,
     pub upload_expires_at: Option<String>,
-}
-
-/// Queues one immutable-revision simulation request.
-#[derive(Clone, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct CreateSimulationRunRequest {
-    /// Omit to resolve the circuit's sealed head revision transactionally.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub revision_id: Option<Uuid>,
-    /// Versioned solver analysis configuration interpreted by the engine.
-    pub analysis: Value,
-}
-
-/// Durable customer-visible state and provenance for one remote simulation.
-#[derive(Clone, Deserialize, PartialEq, Serialize)]
-pub struct SimulationRun {
-    pub id: Uuid,
-    pub circuit_id: Uuid,
-    pub revision_id: Uuid,
-    pub status: SimulationRunStatus,
-    pub analysis: Value,
-    pub request_digest_version: i16,
-    pub request_sha256: String,
-    pub queued_at: String,
-    pub started_at: Option<String>,
-    pub completed_at: Option<String>,
-    pub cancellation_requested_at: Option<String>,
-    pub execution_manifest: Option<Value>,
-    pub result_manifest: Option<Value>,
-    pub result_artifact_ids: Vec<Uuid>,
-    pub failure_code: Option<String>,
-    pub failure_detail: Option<String>,
-    pub created_at: String,
-    pub updated_at: String,
 }
 
 /// Characters of [`CreatePublicationRequest::what_changed`].
@@ -590,7 +479,7 @@ pub fn new_publication_slug(random: Uuid) -> String {
 /// Publishes a page, or a new version of one.
 ///
 /// RSpice uploads the description and the parts first, each as a
-/// [`ClientUploadArtifactKind::PublicationFile`]. A file belongs to one
+/// [`ArtifactKind::PublicationFile`]. A file belongs to one
 /// version only.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -684,6 +573,201 @@ pub struct PublicationVersion {
     pub removed_at: Option<String>,
 }
 
+/// Characters of a project's name.
+pub const MAX_PROJECT_NAME: usize = 200;
+/// Characters of the name of a computer.
+pub const MAX_COMPUTER_NAME: usize = 120;
+/// Bytes of the name of a file.
+const MAX_FILE_NAME_BYTES: usize = 255;
+/// Bytes of the path of a linked file.
+const MAX_LINKED_PATH_BYTES: usize = 1024;
+
+/// What a file of a saved project is.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectFileRole {
+    /// The project itself. Every version has exactly one.
+    Project,
+    /// Results of a run.
+    Results,
+    /// A file beside the project file, or in a folder there, that the project
+    /// reads: a model, a library or data.
+    Linked,
+}
+
+impl ProjectFileRole {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Project => "project",
+            Self::Results => "results",
+            Self::Linked => "linked",
+        }
+    }
+
+    #[must_use]
+    pub fn from_wire_name(value: &str) -> Option<Self> {
+        match value {
+            "project" => Some(Self::Project),
+            "results" => Some(Self::Results),
+            "linked" => Some(Self::Linked),
+            _ => None,
+        }
+    }
+
+    /// Whether a file of this role can have this name. The name of a linked
+    /// file is its path from the folder of the project file, with `/` between
+    /// the folders. No name leads out of the folder it belongs to.
+    #[must_use]
+    pub fn allows_name(self, name: &str) -> bool {
+        let one = |name: &str| {
+            !matches!(name, "" | "." | "..")
+                && name.len() <= MAX_FILE_NAME_BYTES
+                && name.trim() == name
+                // A colon leads to another place on Windows.
+                && !name.contains(['/', '\\', ':'])
+                && !name.chars().any(char::is_control)
+        };
+        match self {
+            Self::Project | Self::Results => one(name),
+            Self::Linked => name.len() <= MAX_LINKED_PATH_BYTES && name.split('/').all(one),
+        }
+    }
+}
+
+/// Saves a version of a project.
+///
+/// RSpice sends this first. When the server does not have all the files, it
+/// saves nothing and answers which ones are missing. RSpice uploads these, each
+/// as a [`ArtifactKind::ProjectFile`], and sends the same request again.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SaveProjectRequest {
+    /// The newest version this computer knows, or nothing for a project that is
+    /// not in the cloud. When there is a newer one, the server answers
+    /// [`ProblemCode::NewerSave`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_version: Option<u32>,
+    /// The name of a project that is not in the cloud, and nothing otherwise.
+    /// [`RenameProjectRequest`] changes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The name of this computer.
+    pub computer: String,
+    pub files: Vec<ProjectFile>,
+}
+
+/// A file of a project. The server does not open it.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectFile {
+    pub role: ProjectFileRole,
+    /// See [`ProjectFileRole::allows_name`]. No two files of one folder have
+    /// the same name.
+    pub name: String,
+    /// The file, cut into parts of at most [`MAX_ARTIFACT_BYTES`].
+    pub parts: Vec<ProjectFilePart>,
+}
+
+/// A part of a file of a project.
+#[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectFilePart {
+    /// 64 lowercase hexadecimal digits.
+    pub sha256: String,
+    pub size_bytes: u64,
+}
+
+/// The answer to [`SaveProjectRequest`]: the new version, or what to upload
+/// first.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct SaveProjectAnswer {
+    pub saved: Option<ProjectVersion>,
+    /// The digests of the parts that the server does not have. Empty when the
+    /// version is saved.
+    pub missing: Vec<String>,
+}
+
+/// Goes back to an earlier version by saving its files once more as the newest
+/// version. Nothing is lost.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RestoreProjectVersionRequest {
+    /// The newest version this computer knows.
+    pub after_version: u32,
+    /// The name of this computer.
+    pub computer: String,
+}
+
+/// Gives a project another name.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RenameProjectRequest {
+    pub name: String,
+}
+
+/// A project in the cloud, as its owner sees it.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Project {
+    /// RSpice makes it. It is written in the project file.
+    pub id: Uuid,
+    pub name: String,
+    pub created_at: String,
+    pub newest: ProjectVersion,
+    /// How many versions there are.
+    pub versions: u32,
+    /// What all versions take together. A file that several of them share
+    /// counts once.
+    pub stored_bytes: u64,
+    /// What deleting the project frees. It is less than `stored_bytes` when
+    /// another project has some of the same files.
+    pub frees_bytes: u64,
+}
+
+/// One version of a project in the cloud.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ProjectVersion {
+    /// 1 for the first version, and one more for each after it.
+    pub number: u32,
+    pub saved_at: String,
+    /// The computer that saved it.
+    pub computer: String,
+    /// When the version that this one repeats was saved, if someone went back
+    /// to that one.
+    pub same_as: Option<String>,
+    pub with_results: bool,
+    /// The size of its files.
+    pub size_bytes: u64,
+    /// What deleting it frees. Nothing for the newest version, which can only
+    /// be deleted with the project.
+    pub frees_bytes: Option<u64>,
+}
+
+/// A version of a project with its files, to open it.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ProjectVersionFiles {
+    pub version: ProjectVersion,
+    pub files: Vec<StoredProjectFile>,
+}
+
+/// A file of a version of a project.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct StoredProjectFile {
+    pub role: ProjectFileRole,
+    pub name: String,
+    /// The parts, in their order.
+    pub parts: Vec<StoredProjectFilePart>,
+}
+
+/// A part of a file, as it is stored.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct StoredProjectFilePart {
+    /// The uploaded file to download.
+    pub artifact_id: Uuid,
+    pub sha256: String,
+    pub size_bytes: u64,
+}
+
 /// Short-lived, self-verifying object-storage download handoff.
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ArtifactDownload {
@@ -726,7 +810,7 @@ mod tests {
             title: "Conflicting change".to_owned(),
             status: 409,
             detail: "The request conflicts with durable state.".to_owned(),
-            instance: "/api/v1/circuits".to_owned(),
+            instance: "/api/v1/publications".to_owned(),
             ..ProblemDetails::default()
         };
         assert_eq!(problem.code(), None);
@@ -750,38 +834,15 @@ mod tests {
 
     #[test]
     fn mutation_requests_reject_unknown_fields() {
-        let unknown_circuit = serde_json::from_value::<CreateCircuitRequest>(json!({
-            "title": "Precision amplifier",
-            "schema_version": 1,
-            "document": {},
-            "unexpected": true
-        }));
-        assert!(unknown_circuit.is_err());
-
         let unknown_artifact = serde_json::from_value::<CreateArtifactUploadRequest>(json!({
-            "kind": "model_library",
-            "file_name": "models.lib",
-            "content_type": "text/plain",
+            "kind": "publication_file",
+            "file_name": "part-1.bin",
+            "content_type": "application/octet-stream",
             "content_length": 128,
             "content_sha256": "00".repeat(32),
             "unexpected": true
         }));
         assert!(unknown_artifact.is_err());
-
-        let unknown_simulation = serde_json::from_value::<CreateSimulationRunRequest>(json!({
-            "revision_id": Uuid::from_u128(10),
-            "analysis": {"kind": "transient", "stop": "1ms"},
-            "unexpected": true
-        }));
-        assert!(unknown_simulation.is_err());
-        assert_eq!(
-            serde_json::to_value(CreateSimulationRunRequest {
-                revision_id: None,
-                analysis: json!({"kind": "operating_point"}),
-            })
-            .expect("serialize simulation command"),
-            json!({"analysis": {"kind": "operating_point"}})
-        );
 
         let publish = CreatePublicationRequest {
             slug: "k7q2m9xdab3c".to_owned(),
@@ -810,64 +871,20 @@ mod tests {
         assert!(unknown_visibility.is_err());
 
         let artifact = CreateArtifactUploadRequest {
-            kind: ClientUploadArtifactKind::ModelLibrary,
-            file_name: Some("models.lib".to_owned()),
-            content_type: "text/plain".to_owned(),
+            kind: ArtifactKind::PublicationFile,
+            file_name: Some("part-1.bin".to_owned()),
+            content_type: "application/octet-stream".to_owned(),
             content_length: 128,
             content_sha256: "00".repeat(32),
         };
         assert_eq!(
             serde_json::to_value(artifact).expect("serialize artifact command"),
             json!({
-                "kind": "model_library",
-                "file_name": "models.lib",
-                "content_type": "text/plain",
+                "kind": "publication_file",
+                "file_name": "part-1.bin",
+                "content_type": "application/octet-stream",
                 "content_length": 128,
                 "content_sha256": "00".repeat(32)
-            })
-        );
-
-        let circuit = CreateCircuitRequest {
-            title: "Precision amplifier".to_owned(),
-            schema_version: 1,
-            document: json!({"components": []}),
-            artifact_ids: None,
-        };
-        assert_eq!(
-            serde_json::to_value(circuit).expect("serialize circuit command"),
-            json!({
-                "title": "Precision amplifier",
-                "schema_version": 1,
-                "document": {"components": []}
-            })
-        );
-
-        let revision = CreateCircuitRevisionRequest {
-            expected_row_version: 2,
-            parent_revision_id: None,
-            schema_version: 1,
-            document: json!({"components": []}),
-            artifact_ids: None,
-        };
-        assert_eq!(
-            serde_json::to_value(revision).expect("serialize revision command"),
-            json!({
-                "expected_row_version": 2,
-                "schema_version": 1,
-                "document": {"components": []}
-            })
-        );
-
-        let update = UpdateCircuitRequest {
-            expected_row_version: 3,
-            title: None,
-            archived: Some(true),
-        };
-        assert_eq!(
-            serde_json::to_value(update).expect("serialize circuit update"),
-            json!({
-                "expected_row_version": 3,
-                "archived": true
             })
         );
     }
@@ -884,76 +901,6 @@ mod tests {
         }))
         .expect("additive response field remains compatible");
         assert_eq!(principal.id, Uuid::from_u128(5));
-
-        let circuit = serde_json::from_value::<Circuit>(json!({
-            "id": Uuid::from_u128(8),
-            "title": "Precision amplifier",
-            "head_revision_id": Uuid::from_u128(10),
-            "row_version": 3,
-            "archived_at": null,
-            "created_at": "2026-07-19T00:00:00Z",
-            "updated_at": "2026-07-19T00:01:00Z",
-            "future_lock_owner": null
-        }))
-        .expect("additive circuit response field remains compatible");
-        assert_eq!(circuit.id, Uuid::from_u128(8));
-
-        let revision = serde_json::from_value::<CircuitRevision>(json!({
-            "id": Uuid::from_u128(10),
-            "parent_revision_id": null,
-            "schema_version": 1,
-            "content_digest_version": 2,
-            "document": {"components": []},
-            "artifact_ids": [],
-            "content_sha256": "00".repeat(32),
-            "created_at": "2026-07-19T00:00:00Z",
-            "future_solver_compatibility": ["v2"]
-        }))
-        .expect("additive circuit-revision response field remains compatible");
-        assert_eq!(revision.id, Uuid::from_u128(10));
-        assert_eq!(revision.content_digest_version, 2);
-
-        let simulation = serde_json::from_value::<SimulationRun>(json!({
-            "id": Uuid::from_u128(14),
-            "circuit_id": Uuid::from_u128(8),
-            "revision_id": Uuid::from_u128(10),
-            "status": "succeeded",
-            "analysis": {"kind": "transient", "future_tolerance": "default"},
-            "request_digest_version": CURRENT_SIMULATION_REQUEST_DIGEST_VERSION,
-            "request_sha256": "0a".repeat(32),
-            "queued_at": "2026-07-19T00:00:00Z",
-            "started_at": "2026-07-19T00:00:01Z",
-            "completed_at": "2026-07-19T00:00:02Z",
-            "cancellation_requested_at": null,
-            "execution_manifest": {
-                "protocol_version": 3,
-                "engine_protocol_version": 3,
-                "attempt": 1,
-                "worker_class": "shared",
-                "engine": {
-                    "name": "rspice-engine",
-                    "build": "2026.07.20",
-                    "runtime_mode": "self_contained",
-                    "adapter_sha256": "ab".repeat(32),
-                    "solver_sha256": null,
-                    "model_library_sha256": null,
-                },
-                "revision": {"content_digest_version": 2},
-                "request": {"digest_version": 1},
-                "artifacts": [],
-                "future_host": "isolated",
-            },
-            "result_manifest": {"format": "rspice-result-v1", "future_index": []},
-            "result_artifact_ids": [Uuid::from_u128(15)],
-            "failure_code": null,
-            "failure_detail": null,
-            "created_at": "2026-07-19T00:00:00Z",
-            "updated_at": "2026-07-19T00:00:02Z",
-            "future_queue_class": "precision",
-        }))
-        .expect("additive simulation response fields remain compatible");
-        assert_eq!(simulation.id, Uuid::from_u128(14));
-        assert_eq!(simulation.status, SimulationRunStatus::Succeeded);
 
         let publication = serde_json::from_value::<Publication>(json!({
             "slug": "k7q2m9xdab3c",
@@ -999,10 +946,10 @@ mod tests {
         let artifact = serde_json::from_value::<ArtifactUpload>(json!({
             "artifact": {
                 "id": Uuid::from_u128(12),
-                "kind": "model_library",
+                "kind": "publication_file",
                 "state": "uploading",
-                "file_name": "models.lib",
-                "content_type": "text/plain",
+                "file_name": "part-1.bin",
+                "content_type": "application/octet-stream",
                 "content_length": 128,
                 "content_sha256": "00".repeat(32),
                 "verified_at": null,
@@ -1012,7 +959,7 @@ mod tests {
             },
             "upload_url": "https://objects.rspice.test/presigned",
             "upload_headers": {
-                "content-type": "text/plain",
+                "content-type": "application/octet-stream",
                 "x-amz-checksum-sha256": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
             },
             "upload_expires_at": "2026-07-19T00:05:00Z",
@@ -1020,13 +967,13 @@ mod tests {
         }))
         .expect("additive artifact-upload response fields remain compatible");
         assert_eq!(artifact.artifact.id, Uuid::from_u128(12));
-        assert_eq!(artifact.artifact.kind, ArtifactKind::ModelLibrary);
+        assert_eq!(artifact.artifact.kind, ArtifactKind::PublicationFile);
         assert_eq!(artifact.artifact.state, ArtifactState::Uploading);
         assert!(artifact.upload_url.is_some());
 
         assert_eq!(
-            ArtifactKind::from_wire_name(ArtifactKind::SimulationResult.as_str()),
-            Some(ArtifactKind::SimulationResult)
+            ArtifactKind::from_wire_name(ArtifactKind::PublicationFile.as_str()),
+            Some(ArtifactKind::PublicationFile)
         );
         assert_eq!(ArtifactKind::from_wire_name("future_kind"), None);
         assert_eq!(
@@ -1037,9 +984,9 @@ mod tests {
 
         let download = serde_json::from_value::<ArtifactDownload>(json!({
             "artifact_id": Uuid::from_u128(12),
-            "kind": "model_library",
-            "file_name": "models.lib",
-            "content_type": "text/plain",
+            "kind": "publication_file",
+            "file_name": "part-1.bin",
+            "content_type": "application/octet-stream",
             "content_length": 128,
             "content_sha256": "01".repeat(32),
             "download_url": "https://objects.rspice.test/presigned",

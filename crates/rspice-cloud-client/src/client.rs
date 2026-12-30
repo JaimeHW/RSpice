@@ -9,12 +9,12 @@ use http::{
 use reqwest::RequestBuilder;
 use rspice_cloud_contract::{
     API_VERSION, AnswerPublicationRemovalRequest, Artifact, ArtifactDownload, ArtifactState,
-    ArtifactUpload, BuildInfo, Circuit, CircuitRevision, CreateArtifactUploadRequest,
-    CreateCircuitRequest, CreateCircuitRevisionRequest, CreateLiveSessionRequest,
-    CreateLiveSessionTicketRequest, CreatePublicationRequest, CreateSimulationRunRequest,
-    CreatedLiveSession, CurrentPrincipal, Entitlements, JoinLiveSessionRequest, JoinedLiveSession,
-    LiveSession, LiveSessionPolicy, LiveSessionTicketProtocol, Page, ProblemDetails, Publication,
-    SimulationRun, UpdateCircuitRequest, UpdateLiveSessionParticipantRequest,
+    ArtifactUpload, BuildInfo, CreateArtifactUploadRequest, CreateLiveSessionRequest,
+    CreateLiveSessionTicketRequest, CreatePublicationRequest, CreatedLiveSession, CurrentPrincipal,
+    Entitlements, JoinLiveSessionRequest, JoinedLiveSession, LiveSession, LiveSessionPolicy,
+    LiveSessionTicketProtocol, Page, ProblemDetails, Project, ProjectVersion, ProjectVersionFiles,
+    Publication, RenameProjectRequest, RestoreProjectVersionRequest, SaveProjectAnswer,
+    SaveProjectRequest, StorageUse, UpdateLiveSessionParticipantRequest,
     UpdateLiveSessionPolicyRequest, UpdatePublicationRequest, Uuid,
 };
 use serde::{Serialize, de::DeserializeOwned};
@@ -23,27 +23,22 @@ use url::Url;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::error::map_transport;
 use crate::{
-    BearerToken, ClientConfig, CloudError, CreatedCircuitRevision, IdempotencyKey, PageRequest,
-    ProtocolFailure, ResponseMetadata, TransportFailure,
+    BearerToken, ClientConfig, CloudError, IdempotencyKey, PageRequest, ProtocolFailure,
+    ResponseMetadata, TransportFailure,
     artifacts::{
         valid_artifact, valid_artifact_download, valid_artifact_list, valid_artifact_upload,
-    },
-    circuits::{
-        circuit_matches_create_request, circuit_matches_revision_request,
-        circuit_matches_update_request, revision_id_from_location, valid_circuit,
-        valid_circuit_list, valid_circuit_revision, valid_circuit_revision_list,
     },
     identity::{valid_build_info, valid_current_principal, valid_entitlements},
     live_sessions::{
         joined_session_is_coherent, valid_join_code, valid_live_session, valid_live_session_ticket,
     },
     pagination::valid_page_shape,
+    projects::{
+        valid_project, valid_project_list, valid_save, valid_version, valid_version_files,
+        valid_version_list,
+    },
     publications::{
         PublicationSlug, Published, published, valid_publication, valid_publication_list,
-    },
-    simulations::{
-        simulation_run_api_path, simulation_run_matches_request, valid_simulation_run,
-        valid_simulation_run_list,
     },
 };
 
@@ -265,230 +260,6 @@ impl CloudClient {
             .await
     }
 
-    /// Lists the account's active circuits.
-    pub async fn list_circuits(
-        &self,
-        token: &BearerToken<'_>,
-        page: PageRequest<'_>,
-    ) -> Result<CloudResponse<Page<Circuit>>, CloudError> {
-        let mut url = self.url(["api", API_VERSION, "circuits"])?;
-        add_page_query(&mut url, page);
-        let response: CloudResponse<Page<Circuit>> =
-            self.get_json(url, Some(token), &[StatusCode::OK]).await?;
-        if !valid_page_shape(&response.body, page.limit())
-            || !valid_circuit_list(&response.body.items)
-        {
-            return Err(CloudError::Protocol {
-                failure: ProtocolFailure::InvalidSuccessResponse,
-                status: Some(StatusCode::OK.as_u16()),
-                metadata: response.metadata,
-            });
-        }
-        Ok(response)
-    }
-
-    /// Gets one visible circuit by its public identifier.
-    pub async fn get_circuit(
-        &self,
-        token: &BearerToken<'_>,
-        circuit_id: Uuid,
-    ) -> Result<CloudResponse<Circuit>, CloudError> {
-        let circuit_id_path = circuit_id.to_string();
-        let url = self.url(["api", API_VERSION, "circuits", circuit_id_path.as_str()])?;
-        let response: CloudResponse<Circuit> =
-            self.get_json(url, Some(token), &[StatusCode::OK]).await?;
-        require_valid_circuit(response, circuit_id, StatusCode::OK)
-    }
-
-    /// Creates or exactly replays a circuit and its initial revision.
-    ///
-    /// The caller durably owns the key and complete command and controls all
-    /// retry scheduling. This method makes one network attempt and requires
-    /// explicit replay metadata from an idempotency-capable API.
-    pub async fn create_circuit_idempotent(
-        &self,
-        token: &BearerToken<'_>,
-        key: &IdempotencyKey<'_>,
-        request: &CreateCircuitRequest,
-    ) -> Result<CloudResponse<Circuit>, CloudError> {
-        let url = self.url(["api", API_VERSION, "circuits"])?;
-        let http_request = self
-            .request(Method::POST, url.clone(), Some(token))
-            .header(IDEMPOTENCY_KEY, key.value())
-            .json(request);
-        let response: CloudResponse<Circuit> = self
-            .execute_json(http_request, url, &[StatusCode::CREATED])
-            .await?;
-        let Some(replayed) = response.metadata.idempotency_replayed() else {
-            return Err(CloudError::Protocol {
-                failure: ProtocolFailure::InvalidMetadata,
-                status: Some(StatusCode::CREATED.as_u16()),
-                metadata: response.metadata,
-            });
-        };
-        if !circuit_matches_create_request(&response.body, request, replayed) {
-            return Err(CloudError::Protocol {
-                failure: ProtocolFailure::InvalidSuccessResponse,
-                status: Some(StatusCode::CREATED.as_u16()),
-                metadata: response.metadata,
-            });
-        }
-        Ok(response)
-    }
-
-    /// Applies one optimistic-concurrency circuit metadata update.
-    ///
-    /// This method never retries. Callers must refetch after an ambiguous
-    /// result or precondition failure before deciding on another command.
-    pub async fn update_circuit(
-        &self,
-        token: &BearerToken<'_>,
-        circuit_id: Uuid,
-        request: &UpdateCircuitRequest,
-    ) -> Result<CloudResponse<Circuit>, CloudError> {
-        let circuit_id_path = circuit_id.to_string();
-        let url = self.url(["api", API_VERSION, "circuits", circuit_id_path.as_str()])?;
-        let response: CloudResponse<Circuit> = self
-            .mutation_json(Method::PATCH, url, token, request, &[StatusCode::OK])
-            .await?;
-        if !circuit_matches_update_request(&response.body, circuit_id, request) {
-            return Err(CloudError::Protocol {
-                failure: ProtocolFailure::InvalidSuccessResponse,
-                status: Some(StatusCode::OK.as_u16()),
-                metadata: response.metadata,
-            });
-        }
-        Ok(response)
-    }
-
-    /// Lists sealed immutable revisions for one visible circuit.
-    pub async fn list_circuit_revisions(
-        &self,
-        token: &BearerToken<'_>,
-        circuit_id: Uuid,
-        page: PageRequest<'_>,
-    ) -> Result<CloudResponse<Page<CircuitRevision>>, CloudError> {
-        let circuit_id_path = circuit_id.to_string();
-        let mut url = self.url([
-            "api",
-            API_VERSION,
-            "circuits",
-            circuit_id_path.as_str(),
-            "revisions",
-        ])?;
-        add_page_query(&mut url, page);
-        let response: CloudResponse<Page<CircuitRevision>> =
-            self.get_json(url, Some(token), &[StatusCode::OK]).await?;
-        if !valid_page_shape(&response.body, page.limit())
-            || !valid_circuit_revision_list(&response.body.items)
-        {
-            return Err(CloudError::Protocol {
-                failure: ProtocolFailure::InvalidSuccessResponse,
-                status: Some(StatusCode::OK.as_u16()),
-                metadata: response.metadata,
-            });
-        }
-        Ok(response)
-    }
-
-    /// Gets one sealed immutable circuit revision.
-    pub async fn get_circuit_revision(
-        &self,
-        token: &BearerToken<'_>,
-        circuit_id: Uuid,
-        revision_id: Uuid,
-    ) -> Result<CloudResponse<CircuitRevision>, CloudError> {
-        let circuit_id_path = circuit_id.to_string();
-        let revision_id_path = revision_id.to_string();
-        let url = self.url([
-            "api",
-            API_VERSION,
-            "circuits",
-            circuit_id_path.as_str(),
-            "revisions",
-            revision_id_path.as_str(),
-        ])?;
-        let response: CloudResponse<CircuitRevision> =
-            self.get_json(url, Some(token), &[StatusCode::OK]).await?;
-        if !valid_circuit_revision(&response.body, Some(revision_id)) {
-            return Err(CloudError::Protocol {
-                failure: ProtocolFailure::InvalidSuccessResponse,
-                status: Some(StatusCode::OK.as_u16()),
-                metadata: response.metadata,
-            });
-        }
-        Ok(response)
-    }
-
-    /// Creates or exactly replays one immutable successor revision.
-    ///
-    /// The caller durably owns the key and complete command. A successful
-    /// response must identify the original immutable revision through a
-    /// validated, circuit-bound `Location`, even when a replay returns a
-    /// newer current circuit projection. This method makes one network attempt.
-    pub async fn create_circuit_revision_idempotent(
-        &self,
-        token: &BearerToken<'_>,
-        key: &IdempotencyKey<'_>,
-        circuit_id: Uuid,
-        request: &CreateCircuitRevisionRequest,
-    ) -> Result<CloudResponse<CreatedCircuitRevision>, CloudError> {
-        let circuit_id_path = circuit_id.to_string();
-        let url = self.url([
-            "api",
-            API_VERSION,
-            "circuits",
-            circuit_id_path.as_str(),
-            "revisions",
-        ])?;
-        let http_request = self
-            .request(Method::POST, url.clone(), Some(token))
-            .header(IDEMPOTENCY_KEY, key.value())
-            .json(request);
-        let response: CloudResponse<Circuit> = self
-            .execute_json(http_request, url, &[StatusCode::CREATED])
-            .await?;
-        let Some(replayed) = response.metadata.idempotency_replayed() else {
-            return Err(CloudError::Protocol {
-                failure: ProtocolFailure::InvalidMetadata,
-                status: Some(StatusCode::CREATED.as_u16()),
-                metadata: response.metadata,
-            });
-        };
-        let Some(location) = response.metadata.location() else {
-            return Err(CloudError::Protocol {
-                failure: ProtocolFailure::InvalidMetadata,
-                status: Some(StatusCode::CREATED.as_u16()),
-                metadata: response.metadata,
-            });
-        };
-        let Some(revision_id) = revision_id_from_location(location, circuit_id) else {
-            return Err(CloudError::Protocol {
-                failure: ProtocolFailure::InvalidSuccessResponse,
-                status: Some(StatusCode::CREATED.as_u16()),
-                metadata: response.metadata,
-            });
-        };
-        if !circuit_matches_revision_request(
-            &response.body,
-            circuit_id,
-            revision_id,
-            request,
-            replayed,
-        ) {
-            return Err(CloudError::Protocol {
-                failure: ProtocolFailure::InvalidSuccessResponse,
-                status: Some(StatusCode::CREATED.as_u16()),
-                metadata: response.metadata,
-            });
-        }
-        Ok(CloudResponse {
-            body: CreatedCircuitRevision::new(response.body, revision_id),
-            status: response.status,
-            metadata: response.metadata,
-        })
-    }
-
     /// Goes live: creates the caller's single live session, or exactly
     /// replays it with a freshly rotated join code under the same key. A
     /// creation under a new key supersedes whatever session the host still
@@ -499,13 +270,11 @@ impl CloudClient {
         token: &BearerToken<'_>,
         key: &IdempotencyKey<'_>,
         policy: LiveSessionPolicy,
-        circuit_id: Option<Uuid>,
         client_instance_id: Uuid,
     ) -> Result<CloudResponse<CreatedLiveSession>, CloudError> {
         let url = self.url(["api", API_VERSION, "live-sessions"])?;
         let request = CreateLiveSessionRequest {
             policy,
-            circuit_id,
             client_instance_id: Some(client_instance_id),
         };
         let http_request = self
@@ -769,119 +538,195 @@ impl CloudClient {
             .await
     }
 
-    /// Lists durable remote-simulation runs for one visible circuit.
-    pub async fn list_circuit_simulation_runs(
+    /// Lists the person's projects in the cloud. The one that was saved last
+    /// comes first.
+    pub async fn list_projects(
         &self,
         token: &BearerToken<'_>,
-        circuit_id: Uuid,
         page: PageRequest<'_>,
-    ) -> Result<CloudResponse<Page<SimulationRun>>, CloudError> {
-        let circuit_id_path = circuit_id.to_string();
-        let mut url = self.url([
-            "api",
-            API_VERSION,
-            "circuits",
-            circuit_id_path.as_str(),
-            "simulation-runs",
-        ])?;
+    ) -> Result<CloudResponse<Page<Project>>, CloudError> {
+        let mut url = self.url(["api", API_VERSION, "projects"])?;
         add_page_query(&mut url, page);
-        let response: CloudResponse<Page<SimulationRun>> =
-            self.get_json(url, Some(token), &[StatusCode::OK]).await?;
-        if !valid_page_shape(&response.body, page.limit())
-            || !valid_simulation_run_list(&response.body.items, circuit_id)
-        {
-            return Err(CloudError::Protocol {
-                failure: ProtocolFailure::InvalidSuccessResponse,
-                status: Some(StatusCode::OK.as_u16()),
-                metadata: response.metadata,
-            });
-        }
-        Ok(response)
+        let response = self.get_json(url, Some(token), &[StatusCode::OK]).await?;
+        require(response, |projects: &Page<Project>| {
+            valid_page_shape(projects, page.limit()) && valid_project_list(&projects.items)
+        })
     }
 
-    /// Queues or exactly replays one remote simulation under a durable key.
-    ///
-    /// The caller owns the complete request, idempotency key, and retry
-    /// schedule. This method makes one attempt, requires replay metadata plus
-    /// an exact resource Location, and binds the returned run to the requested
-    /// circuit, optional revision, and analysis payload. A fresh response must
-    /// be queued; an exact replay may return any later lifecycle state.
-    pub async fn queue_simulation_run_idempotent(
+    /// Gets one project of the person, without its versions.
+    pub async fn get_project(
         &self,
         token: &BearerToken<'_>,
+        project_id: Uuid,
+    ) -> Result<CloudResponse<Project>, CloudError> {
+        let id = project_id.to_string();
+        let url = self.url(["api", API_VERSION, "projects", id.as_str()])?;
+        let response = self.get_json(url, Some(token), &[StatusCode::OK]).await?;
+        require(response, |project: &Project| {
+            project.id == project_id && valid_project(project)
+        })
+    }
+
+    /// Gives a project another name in the cloud. Its files stay the same.
+    pub async fn rename_project(
+        &self,
+        token: &BearerToken<'_>,
+        project_id: Uuid,
+        request: &RenameProjectRequest,
+    ) -> Result<CloudResponse<Project>, CloudError> {
+        let id = project_id.to_string();
+        let url = self.url(["api", API_VERSION, "projects", id.as_str()])?;
+        let response = self
+            .mutation_json(Method::PATCH, url, token, request, &[StatusCode::OK])
+            .await?;
+        require(response, |project: &Project| {
+            project.id == project_id && valid_project(project)
+        })
+    }
+
+    /// Deletes a project from the cloud with all its versions, for good.
+    pub async fn delete_project(
+        &self,
+        token: &BearerToken<'_>,
+        project_id: Uuid,
+    ) -> Result<CloudResponse<()>, CloudError> {
+        let id = project_id.to_string();
+        let url = self.url(["api", API_VERSION, "projects", id.as_str()])?;
+        let request = self.request(Method::DELETE, url.clone(), Some(token));
+        self.execute_empty(request, url, &[StatusCode::NO_CONTENT])
+            .await
+    }
+
+    /// Lists the versions of a project, newest first.
+    pub async fn list_project_versions(
+        &self,
+        token: &BearerToken<'_>,
+        project_id: Uuid,
+        page: PageRequest<'_>,
+    ) -> Result<CloudResponse<Page<ProjectVersion>>, CloudError> {
+        let id = project_id.to_string();
+        let mut url = self.url(["api", API_VERSION, "projects", id.as_str(), "versions"])?;
+        add_page_query(&mut url, page);
+        let response = self.get_json(url, Some(token), &[StatusCode::OK]).await?;
+        require(response, |versions: &Page<ProjectVersion>| {
+            valid_page_shape(versions, page.limit()) && valid_version_list(versions)
+        })
+    }
+
+    /// Saves a version of a project, or answers which parts of its files to
+    /// upload first.
+    ///
+    /// Make a new key for each version, and keep it until the version is saved.
+    /// When the connection is lost, send the same request with the same key
+    /// again: it tells what the first one did, or does it now.
+    pub async fn save_project(
+        &self,
+        token: &BearerToken<'_>,
+        project_id: Uuid,
         key: &IdempotencyKey<'_>,
-        circuit_id: Uuid,
-        request: &CreateSimulationRunRequest,
-    ) -> Result<CloudResponse<SimulationRun>, CloudError> {
-        let circuit_id_path = circuit_id.to_string();
+        request: &SaveProjectRequest,
+    ) -> Result<CloudResponse<SaveProjectAnswer>, CloudError> {
+        let id = project_id.to_string();
+        let url = self.url(["api", API_VERSION, "projects", id.as_str(), "versions"])?;
+        let http_request = self
+            .request(Method::POST, url.clone(), Some(token))
+            .header(IDEMPOTENCY_KEY, key.value())
+            .json(request);
+        let response = self
+            .execute_json(http_request, url, &[StatusCode::OK, StatusCode::CREATED])
+            .await?;
+        let created = response.status == StatusCode::CREATED;
+        require(response, |answer: &SaveProjectAnswer| {
+            created == answer.saved.is_some() && valid_save(answer, request)
+        })
+    }
+
+    /// Gets the files of a version, to open it. Each part is downloaded with
+    /// [`Self::download_artifact`].
+    pub async fn get_project_version(
+        &self,
+        token: &BearerToken<'_>,
+        project_id: Uuid,
+        version: u32,
+    ) -> Result<CloudResponse<ProjectVersionFiles>, CloudError> {
+        let (id, number) = (project_id.to_string(), version.to_string());
         let url = self.url([
             "api",
             API_VERSION,
-            "circuits",
-            circuit_id_path.as_str(),
-            "simulation-runs",
+            "projects",
+            id.as_str(),
+            "versions",
+            number.as_str(),
+        ])?;
+        let response = self.get_json(url, Some(token), &[StatusCode::OK]).await?;
+        require(response, |files: &ProjectVersionFiles| {
+            valid_version_files(files, version)
+        })
+    }
+
+    /// Goes back to an earlier version by saving it once more as the newest
+    /// one. The key works as in [`Self::save_project`].
+    pub async fn restore_project_version(
+        &self,
+        token: &BearerToken<'_>,
+        project_id: Uuid,
+        version: u32,
+        key: &IdempotencyKey<'_>,
+        request: &RestoreProjectVersionRequest,
+    ) -> Result<CloudResponse<ProjectVersion>, CloudError> {
+        let (id, number) = (project_id.to_string(), version.to_string());
+        let url = self.url([
+            "api",
+            API_VERSION,
+            "projects",
+            id.as_str(),
+            "versions",
+            number.as_str(),
+            "restore",
         ])?;
         let http_request = self
             .request(Method::POST, url.clone(), Some(token))
             .header(IDEMPOTENCY_KEY, key.value())
             .json(request);
-        let response: CloudResponse<SimulationRun> = self
+        let response = self
             .execute_json(http_request, url, &[StatusCode::CREATED])
             .await?;
-        let Some(replayed) = response.metadata.idempotency_replayed() else {
-            return Err(CloudError::Protocol {
-                failure: ProtocolFailure::InvalidMetadata,
-                status: Some(StatusCode::CREATED.as_u16()),
-                metadata: response.metadata,
-            });
-        };
-        if response.metadata.location() != Some(simulation_run_api_path(response.body.id).as_str())
-            || !simulation_run_matches_request(&response.body, circuit_id, request, replayed)
-        {
-            return Err(CloudError::Protocol {
-                failure: ProtocolFailure::InvalidSuccessResponse,
-                status: Some(StatusCode::CREATED.as_u16()),
-                metadata: response.metadata,
-            });
-        }
-        Ok(response)
+        require(response, |saved: &ProjectVersion| {
+            valid_version(saved)
+                && saved.number == request.after_version.saturating_add(1)
+                && saved.same_as.is_some()
+        })
     }
 
-    /// Gets one durable remote-simulation run by its public identifier.
-    pub async fn get_simulation_run(
+    /// Deletes an earlier version of a project for good. The newest one can
+    /// only be deleted with the project.
+    pub async fn delete_project_version(
         &self,
         token: &BearerToken<'_>,
-        run_id: Uuid,
-    ) -> Result<CloudResponse<SimulationRun>, CloudError> {
-        let run_id_path = run_id.to_string();
-        let url = self.url(["api", API_VERSION, "simulation-runs", run_id_path.as_str()])?;
-        let response: CloudResponse<SimulationRun> =
-            self.get_json(url, Some(token), &[StatusCode::OK]).await?;
-        if response.body.id != run_id || !valid_simulation_run(&response.body) {
-            return Err(CloudError::Protocol {
-                failure: ProtocolFailure::InvalidSuccessResponse,
-                status: Some(StatusCode::OK.as_u16()),
-                metadata: response.metadata,
-            });
-        }
-        Ok(response)
-    }
-
-    /// Cancels a queued run or requests cancellation of a running run.
-    ///
-    /// The server operation is idempotent, but this method still makes one
-    /// network attempt. Reconcile an ambiguous result with
-    /// [`Self::get_simulation_run`] before scheduling another call.
-    pub async fn cancel_simulation_run(
-        &self,
-        token: &BearerToken<'_>,
-        run_id: Uuid,
+        project_id: Uuid,
+        version: u32,
     ) -> Result<CloudResponse<()>, CloudError> {
-        let run_id_path = run_id.to_string();
-        let url = self.url(["api", API_VERSION, "simulation-runs", run_id_path.as_str()])?;
+        let (id, number) = (project_id.to_string(), version.to_string());
+        let url = self.url([
+            "api",
+            API_VERSION,
+            "projects",
+            id.as_str(),
+            "versions",
+            number.as_str(),
+        ])?;
         let request = self.request(Method::DELETE, url.clone(), Some(token));
         self.execute_empty(request, url, &[StatusCode::NO_CONTENT])
             .await
+    }
+
+    /// Gets what the account's files take in the cloud, and how much they may.
+    pub async fn get_storage_use(
+        &self,
+        token: &BearerToken<'_>,
+    ) -> Result<CloudResponse<StorageUse>, CloudError> {
+        let url = self.url(["api", API_VERSION, "storage"])?;
+        self.get_json(url, Some(token), &[StatusCode::OK]).await
     }
 
     /// Lists the person's open and removed pages, newest first, each with its
@@ -1214,19 +1059,19 @@ impl CloudClient {
     }
 }
 
-fn require_valid_circuit(
-    response: CloudResponse<Circuit>,
-    expected_id: Uuid,
-    status: StatusCode,
-) -> Result<CloudResponse<Circuit>, CloudError> {
-    if !valid_circuit(&response.body, Some(expected_id)) {
-        return Err(CloudError::Protocol {
-            failure: ProtocolFailure::InvalidSuccessResponse,
-            status: Some(status.as_u16()),
-            metadata: response.metadata,
-        });
+/// Passes on an answer that makes sense for its request.
+fn require<T>(
+    response: CloudResponse<T>,
+    valid: impl FnOnce(&T) -> bool,
+) -> Result<CloudResponse<T>, CloudError> {
+    if valid(&response.body) {
+        return Ok(response);
     }
-    Ok(response)
+    Err(CloudError::Protocol {
+        failure: ProtocolFailure::InvalidSuccessResponse,
+        status: Some(response.status.as_u16()),
+        metadata: response.metadata,
+    })
 }
 
 fn require_artifact(
@@ -1558,7 +1403,7 @@ mod tests {
 
     #[test]
     fn response_locations_are_strict_single_values_and_debug_redacted() {
-        let location = "/api/v1/circuits/00000000-0000-0000-0000-000000000001/revisions/00000000-0000-0000-0000-000000000002";
+        let location = "/api/v1/publications/k7q2m9xdab3c/versions/2";
         let mut headers = HeaderMap::new();
         headers.insert(LOCATION, HeaderValue::from_static(location));
         let metadata =
@@ -1578,7 +1423,7 @@ mod tests {
 
         unsafe_headers.insert(
             LOCATION,
-            HeaderValue::from_static("/api/v1/circuits/../secrets"),
+            HeaderValue::from_static("/api/v1/publications/../secrets"),
         );
         assert!(parse_metadata(&unsafe_headers, StatusCode::CREATED).is_err());
 
