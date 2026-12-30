@@ -278,7 +278,20 @@ pub fn open_selection_bulk_edit_dialog(
     filters: &SelectionBulkFilterSession,
     model: &Model,
 ) {
-    let filter = filters.active.clone();
+    // Parts were selected to be edited: a filter left from another edit would
+    // hide them.
+    let filter = if model
+        .schematic
+        .session
+        .editor
+        .selection
+        .components
+        .is_empty()
+    {
+        filters.active.clone()
+    } else {
+        SelectionBulkFilter::default()
+    };
     let authority = SelectionBulkEditAuthority::capture(model);
     let property = SelectionBulkProperty::default();
     let rows = build_rows(model, &filter);
@@ -1342,6 +1355,7 @@ fn build_rows_and_kinds(
         })
         .flatten();
     let mut rows = Vec::new();
+    let stimuli = &model.workspace.content.stimulus_library;
     for (view_key, schematic, writable) in drawings {
         append_buffer_rows(
             &mut rows,
@@ -1351,6 +1365,7 @@ fn build_rows_and_kinds(
             filter,
             active_sheet,
             design_management,
+            stimuli,
         );
     }
     let mut kinds = rows.iter().map(|row| row.kind.clone()).collect::<Vec<_>>();
@@ -1389,7 +1404,12 @@ fn name_order(left: &str, right: &str) -> std::cmp::Ordering {
 }
 
 /// The parts of one drawing the filter finds. A ground symbol or a port is
-/// not a part: nothing here edits it.
+/// not a part: nothing here edits it. A source is found by what it drives,
+/// from the stimulus it follows where it follows one.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one drawing, what the filter asks of it and the two stores it reads"
+)]
 fn append_buffer_rows(
     rows: &mut Vec<SelectionBulkRow>,
     view_key: &str,
@@ -1398,6 +1418,7 @@ fn append_buffer_rows(
     filter: &SelectionBulkFilter,
     active_sheet: Option<crate::state::SheetId>,
     design_management: &crate::state::DesignManagementCatalog,
+    stimuli: &StimulusLibrary,
 ) {
     for component in &schematic.components {
         if matches!(component.kind, ComponentType::Ground | ComponentType::Port)
@@ -1405,7 +1426,10 @@ fn append_buffer_rows(
                 design_management.sheet_for_object_or_active(view_key, component.id) != Some(sheet)
             })
             || !component_matches_model_cell(component, &filter.model_cell)
-            || !component_matches_current_property(component, &filter.current_property)
+            || !component_matches_current_property(
+                &stimuli.driven(component),
+                &filter.current_property,
+            )
         {
             continue;
         }
@@ -1462,8 +1486,10 @@ fn component_matches_current_property(component: &Component, expression: &str) -
 }
 
 fn component_named_property(component: &Component, name: &str) -> Option<String> {
-    let name = name.trim().to_ascii_lowercase().replace(['_', '-'], " ");
-    match name.as_str() {
+    let name = name.trim();
+    // The fixed properties are known by either spelling; a parameter only by
+    // its own, which may hold an underscore.
+    match name.to_ascii_lowercase().replace(['_', '-'], " ").as_str() {
         "display" => Some(component.display_mode.label().to_owned()),
         "model" | "cell" => component
             .library_cell
@@ -1472,9 +1498,9 @@ fn component_named_property(component: &Component, name: &str) -> Option<String>
             .or_else(|| Some(component.value.clone())),
         "value" => Some(component.value.clone()),
         "name" | "part" => Some(component.name.clone()),
-        other => parse_replacement_parameters_strict(&component.params)
+        _ => parse_replacement_parameters_strict(&component.params)
             .ok()
-            .and_then(|parameters| parameters.get(other).cloned()),
+            .and_then(|parameters| parameters.get(&name.to_ascii_lowercase()).cloned()),
     }
 }
 

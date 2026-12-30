@@ -1011,3 +1011,58 @@ fn a_source_that_follows_a_stimulus_is_passed_over_for_what_the_stimulus_sets() 
         .expect("the series resistance is the source's own");
     assert_eq!(params(&state), ["rs=2", "rs=2"]);
 }
+
+/// Where finds a parameter by its own name, underscores and all.
+#[test]
+fn where_finds_a_parameter_with_an_underscore_in_its_name() {
+    let mut drawn = resistor(1, "R1", "1k");
+    drawn.params = "tol_dist=uniform w_drawn=1u".to_owned();
+    let mut state = DesignTestHost::default();
+    state.model.schematic.document_mut_for_test().components = vec![drawn, resistor(2, "R2", "1k")];
+    for (asked, found) in [
+        ("tol_dist = uniform", vec!["R1"]),
+        ("W_drawn = 1u", vec!["R1"]),
+        ("w_drawn = 2u", vec![]),
+        ("w drawn", vec![]),
+    ] {
+        let filter = SelectionBulkFilter {
+            current_property: asked.to_owned(),
+            ..SelectionBulkFilter::default()
+        };
+        assert_eq!(names(&build_rows(&state.model, &filter)), found, "{asked}");
+    }
+}
+
+/// Parts selected on the canvas are listed and ticked whatever was filtered
+/// for the last time; with nothing selected the last filter is kept.
+#[test]
+fn a_filter_of_the_last_edit_hides_none_of_the_selected_parts() {
+    let mut state = DesignTestHost::default();
+    state.model.schematic.document_mut_for_test().components = vec![
+        resistor(1, "R1", "1k"),
+        Component::new(2, ComponentType::Capacitor, Point::new(200, 0)).with_name_value("C1", "1n"),
+    ];
+    state.design.schematic_bulk_edit_filters.active.kind = "Resistor".to_owned();
+    let open = |state: &mut DesignTestHost| {
+        open_selection_bulk_edit_dialog(
+            &mut state.design.selection_bulk_edit,
+            &state.design.schematic_bulk_edit_filters,
+            &state.model,
+        );
+        let dialog = &state.design.selection_bulk_edit;
+        let rows = build_rows(&state.model, &dialog.filter);
+        let ticked = dialog.selected.iter().map(|key| key.object_id);
+        (
+            rows.into_iter().map(|row| row.object).collect::<Vec<_>>(),
+            ticked.collect::<Vec<_>>(),
+        )
+    };
+    let selection = &mut state.model.schematic.session.editor.selection;
+    selection.select_component(2);
+    assert_eq!(
+        open(&mut state),
+        (vec!["C1".to_owned(), "R1".to_owned()], vec![2])
+    );
+    state.model.schematic.session.editor.selection.clear();
+    assert_eq!(open(&mut state), (vec!["R1".to_owned()], vec![]));
+}
