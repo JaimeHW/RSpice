@@ -1102,6 +1102,8 @@ define_messages! {
     // Under a title that already says the deck did not or cannot run.
     NetlistDeckRefused => "{name}: {error}",
     NetlistDeckRefusedAt => "{name}, line {line}: {error}",
+    NetlistRefusalUsedIn => "{error}, used by {name} in {file}, line {line}",
+    NetlistRefusalUsedOnLine => "{error}, used by {name} on line {line}",
     NetlistDeckEmpty => "The deck {name} is empty.",
     NetlistDeckChecked => "{name} checked · 0 blocking errors · {warnings} · {tasks}",
     NetlistDeckCheckedWarning => "1 warning",

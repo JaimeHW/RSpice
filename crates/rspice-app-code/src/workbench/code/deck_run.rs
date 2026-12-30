@@ -883,8 +883,18 @@ fn refuse(
         .as_deref()
         .or(in_words.as_deref())
         .unwrap_or(error.finding());
+    let (finding, names_deck) = with_reader(cx, finding, place.as_ref());
+    let finding = finding.as_str();
     // The notice's title says the deck did not run, so its words do not.
     let notice = match show_failure(cx, place.as_ref()) {
+        Some((Some(file), line)) if names_deck => messages.format(
+            MessageId::NetlistDeckRefusedAt,
+            &[
+                ("name", &file),
+                ("line", &line.to_string()),
+                ("error", finding),
+            ],
+        ),
         Some((Some(file), line)) => messages.format(
             MessageId::NetlistDeckRefusedInFile,
             &[
@@ -958,6 +968,62 @@ fn failure_place(
         include,
         line: source.line,
     })
+}
+
+/// `finding`, what is wrong at `place`, with the card that reads the one there
+/// named as the page names a line: by its line in the same file, by its file
+/// and line in another. And whether that names the deck.
+fn with_reader(
+    cx: &Cx<'_, SourceFeature>,
+    finding: &str,
+    place: Option<&FailurePlace>,
+) -> (String, bool) {
+    let (Some(place), Some((words, reader, card)), Some(deck)) = (
+        place,
+        rspice_core::netlist::CardPlace::read_by(finding),
+        cx.state.netlist.run_deck(),
+    ) else {
+        return (finding.to_owned(), false);
+    };
+    // The part at `place` is one of the reader's, so its line and the reader
+    // name it.
+    let words = words
+        .split_once(": ")
+        .filter(|(part, _)| {
+            part.rsplit_once('.')
+                .is_some_and(|(within, _)| within.eq_ignore_ascii_case(reader))
+        })
+        .map_or(words, |(_, words)| words);
+    let include = card.path.filter(|path| !is_deck_file(deck, path));
+    let same_file = match (&place.include, &include) {
+        (Some(place), Some(include)) => {
+            deck_files::file_identity(place) == deck_files::file_identity(include)
+        }
+        (None, None) => true,
+        _ => false,
+    };
+    let messages = cx.wb.messages();
+    let line = card.line.to_string();
+    let error = words.trim_end_matches('.');
+    let said = if same_file {
+        messages.format(
+            MessageId::NetlistRefusalUsedOnLine,
+            &[("error", error), ("name", reader), ("line", &line)],
+        )
+    } else {
+        let file = include.as_deref().unwrap_or(&deck.root.path).file_name();
+        let file = file.unwrap_or_default().to_string_lossy();
+        messages.format(
+            MessageId::NetlistRefusalUsedIn,
+            &[
+                ("error", error),
+                ("name", reader),
+                ("file", &file),
+                ("line", &line),
+            ],
+        )
+    };
+    (said, !same_file && include.is_none())
 }
 
 /// List in Problems that the deck Run runs was refused at `place`, in the

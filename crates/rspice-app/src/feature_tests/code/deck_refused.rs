@@ -170,6 +170,47 @@ fn edit(replay: &mut Replay, text: &str) {
     ));
 }
 
+/// A refusal names the card that reads the refused one as the page names any
+/// line: by its file's name and its line in another file, by its line alone
+/// in the same one. The deck's name is said once.
+#[test]
+fn a_refusal_names_what_reads_the_line_by_its_files_name_and_line() {
+    let folder = Folder::new();
+    folder.write(
+        "stage.inc",
+        "* stage\n.subckt cell a b\nR1 a b {2*rload}\n.ends\n",
+    );
+    for (name, body, row, notice) in [
+        (
+            "amp.cir",
+            "* amp\n.include stage.inc\nV1 in 0 1\nX1 in 0 cell\n.op\n.end\n",
+            "Undefined parameter: RLOAD, used by X1 in amp.cir, line 4",
+            "stage.inc, line 3: Undefined parameter: RLOAD, used by X1 in amp.cir, line 4",
+        ),
+        (
+            "one.cir",
+            "* one\n.subckt cell a b\nR1 a b {2*rload}\n.ends\nV1 in 0 1\nX1 in 0 cell\n.op\n.end\n",
+            "Undefined parameter: RLOAD, used by X1 on line 6",
+            "one.cir, line 3: Undefined parameter: RLOAD, used by X1 on line 6",
+        ),
+    ] {
+        let deck = folder.write(name, body);
+        let mut replay = Replay::of(app_with_deck(&deck));
+        replay.app.state.workbench.activate(Workspace::Netlist);
+        replay.frames(Vec::new());
+        replay.app.execute_command_key(ids::RUN_SIMULATION);
+        replay.frames(Vec::new());
+        {
+            let listed = listing(&replay.app.state);
+            assert_eq!(listed.row(0).expect("the row").message, row);
+        }
+        assert_eq!(
+            super::notices_said(&mut replay.app),
+            [("Deck did not run".to_owned(), notice.to_owned())]
+        );
+    }
+}
+
 /// A diode in an included file whose model nothing defines parses, so the
 /// check of the deck finds nothing; Run refuses it, and Problems lists why at
 /// the include and its own line, and opens it there. An edit of the include
