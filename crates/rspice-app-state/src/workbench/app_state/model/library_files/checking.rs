@@ -89,6 +89,9 @@ struct FileOnDisk {
 #[derive(Debug, Clone)]
 pub(super) struct Checking {
     found: Arc<OnceLock<Vec<CheckedLibrary>>>,
+    /// Whether the edits here were looked for again since it began, so what
+    /// it finds of them is the older answer.
+    edits_found_since: bool,
 }
 
 impl Model {
@@ -109,16 +112,21 @@ impl Model {
     }
 
     pub(super) fn check_library_files_on_disk(&mut self) {
+        // A check still under way on its thread began before this one.
+        self.library_files.checking = None;
         let checked = check(self.libraries_to_check(true, false));
-        self.hold_checked_libraries(&checked);
+        self.hold_checked_libraries(&checked, true);
     }
 
     /// Mark each file of each editable library read here whose parts encode
     /// to other bytes than it loaded as edited, and each part this session
     /// made as a file to write. Never on a frame.
     pub fn refresh_library_edits(&mut self) {
+        if let Some(checking) = &mut self.library_files.checking {
+            checking.edits_found_since = true;
+        }
         let checked = check(self.libraries_to_check(false, true));
-        self.hold_checked_libraries(&checked);
+        self.hold_checked_libraries(&checked, true);
     }
 
     /// Check the referenced files as [`Self::check_library_files`] does, on a
@@ -131,7 +139,10 @@ impl Model {
         }
         let found = Arc::new(OnceLock::new());
         let on = Arc::clone(&found);
-        self.library_files.checking = Some(Checking { found });
+        self.library_files.checking = Some(Checking {
+            found,
+            edits_found_since: false,
+        });
         let work = move || {
             // A check that fails has found nothing, which ends the wait for it.
             let check = std::panic::AssertUnwindSafe(|| check(libraries));
@@ -160,7 +171,7 @@ impl Model {
             return true;
         };
         self.library_files.checking = None;
-        self.hold_checked_libraries(found);
+        self.hold_checked_libraries(found, !checking.edits_found_since);
         self.hold_library_edit_locks(false);
         false
     }
@@ -263,7 +274,9 @@ impl Model {
         (!files.is_empty()).then_some(EditsToFind { image, files })
     }
 
-    fn hold_checked_libraries(&mut self, checked: &[CheckedLibrary]) {
+    /// Hold what a check found of the files on disk and, with `edits`, of the
+    /// edits here.
+    fn hold_checked_libraries(&mut self, checked: &[CheckedLibrary], edits: bool) {
         for library in checked {
             let Some(session) = self.library_files.library_mut(&library.name) else {
                 continue;
@@ -279,7 +292,7 @@ impl Model {
                     state.locked_by.clone_from(&found.locked_by);
                 }
             }
-            for (file, taken_at, encoded) in &library.encoded {
+            for (file, taken_at, encoded) in library.encoded.iter().filter(|_| edits) {
                 let state = session.files.entry(file.clone()).or_default();
                 state.encoded = *encoded;
                 state.encoded_at = Some(*taken_at);

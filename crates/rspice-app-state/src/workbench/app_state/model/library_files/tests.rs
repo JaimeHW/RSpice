@@ -553,13 +553,16 @@ fn a_check_beside_the_frames_finds_the_same_and_encodes_only_what_changed() {
     let (mut first, folder) = moved_out(&scratch);
     first.release_library_locks();
     saved_by_another(&scratch, &folder, "theirs");
-    let checked = |model: &mut Model| {
+    let follow = |model: &mut Model| {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        model.start_checking_library_files();
         while model.follow_library_files_check() {
             assert!(std::time::Instant::now() < deadline, "the check ends");
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
+    };
+    let checked = |model: &mut Model| {
+        model.start_checking_library_files();
+        follow(model);
     };
     checked(&mut first);
     assert_eq!(first.refresh_rows().len(), 1);
@@ -575,6 +578,28 @@ fn a_check_beside_the_frames_finds_the_same_and_encodes_only_what_changed() {
             on_disk: 2
         })
     );
+
+    // One still under way when a save ends found what was here before it.
+    first
+        .keep_my_library_file(LIBRARY, &schematic_file())
+        .unwrap();
+    let edited = |model: &Model| {
+        let session = model.library_files.library(LIBRARY).unwrap();
+        session.files[&schematic_file()].edited
+    };
+    annotate(&mut first, "in work");
+    first.start_checking_library_files();
+    annotate(&mut first, "saved");
+    assert_eq!(write(&mut first), Vec::<String>::new());
+    follow(&mut first);
+    assert!(!edited(&first), "the save wrote every edit");
+
+    annotate(&mut first, "in work again");
+    first.start_checking_library_files();
+    annotate(&mut first, "saved");
+    first.refresh_library_edits();
+    follow(&mut first);
+    assert!(!edited(&first), "the drawing is as the save wrote it");
 }
 
 #[test]
