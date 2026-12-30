@@ -117,8 +117,15 @@ wasm-bindgen --target web --out-name rspice-ui-worker --out-dir crates/rspice-ap
 python3 tools/ci/check_wasm_jit_browser.py
 ```
 
-For production delivery, apply the [worker packaging steps](../rspice-worker/README.md#building-and-testing)
-after binding the worker and before running the JIT check.
+For production delivery, take the repeated functions out of both images before
+running the JIT check. This needs Binaryen 130's `wasm-opt` on `PATH`. The page
+shares only equal functions, because sharing similar ones would slow its frames
+down; see [the worker](../rspice-worker/README.md#building-and-testing).
+
+```bash
+python3 tools/ci/share_wasm_functions.py crates/rspice-app/web/pkg/rspice-ui_bg.wasm
+python3 tools/ci/share_wasm_functions.py --similar crates/rspice-app/web/pkg/rspice-ui-worker_bg.wasm
+```
 
 Functional browser qualification swaps the application bindings for an image
 built with `browser-qualification` and drives it through WebDriver. It needs a

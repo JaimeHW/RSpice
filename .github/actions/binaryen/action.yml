@@ -1,0 +1,16 @@
+name: Install Binaryen
+description: Put the pinned wasm-opt on PATH for tools/ci/share_wasm_functions.py
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        # Pin the native tool, including its archive.
+        dir=$(mktemp -d "$RUNNER_TEMP/binaryen.XXXXXX")
+        curl --fail --silent --show-error --location --retry 3 \
+          https://github.com/WebAssembly/binaryen/releases/download/version_130/binaryen-version_130-x86_64-linux.tar.gz \
+          -o "$dir/binaryen.tar.gz"
+        echo "0a18362361ad05465118cd8eeb72edaeec89de6894bc283576ef4e07aa3babcc  $dir/binaryen.tar.gz" | sha256sum --check
+        tar -xzf "$dir/binaryen.tar.gz" -C "$dir" --strip-components=2 binaryen-version_130/bin/wasm-opt
+        rm "$dir/binaryen.tar.gz"
+        echo "$dir" >> "$GITHUB_PATH"

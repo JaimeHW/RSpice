@@ -1163,6 +1163,7 @@ jobs:
           cache: wasm-ui-size
           target: wasm32-unknown-unknown
           bindgen: true
+      - uses: ./.github/actions/binaryen
       - name: Browser and driver versions
         run: google-chrome --version && chromedriver --version
       - name: Build production browser UI image
@@ -1176,6 +1177,7 @@ jobs:
           wasm-bindgen --target web --out-name rspice-ui
           --out-dir crates/rspice-app/web/pkg
           target/wasm32-unknown-unknown/web-release/rspice-app.wasm
+          && python3 tools/ci/share_wasm_functions.py crates/rspice-app/web/pkg/rspice-ui_bg.wasm
       # rspice.app's static host refuses any file over 25 MiB, and the deploy
       # compresses each module with the same script: the cap is that limit, not a
       # budget.
@@ -1196,7 +1198,12 @@ jobs:
       - name: Generate production browser worker bindings
         if: ${{ !cancelled() && steps.worker.outcome == 'success' }}
         id: worker-js
-        uses: ./.github/actions/wasm-worker
+        run: >-
+          wasm-bindgen --target web --out-name rspice-ui-worker
+          --out-dir crates/rspice-app/web/pkg
+          target/wasm32-unknown-unknown/web-release/rspice-worker.wasm
+          && python3 tools/ci/share_wasm_functions.py --similar
+          crates/rspice-app/web/pkg/rspice-ui-worker_bg.wasm
       - name: Report browser worker image size
         if: ${{ !cancelled() && steps.worker-js.outcome == 'success' }}
         run: >-

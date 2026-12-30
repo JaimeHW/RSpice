@@ -61,7 +61,9 @@ Set `RSPICE_BSIM4_VA` to a separately supplied model to exercise them.
 An absent model leaves those comparisons unverified.
 
 Each production browser image (UI, simulation worker and import worker) must
-fit **25 MiB** as `tools/ci/pack_wasm.py` compresses it. Chromium checks the
+fit **25 MiB** as `tools/ci/pack_wasm.py` compresses it.
+`tools/ci/share_wasm_functions.py` first takes the repeated functions out of
+the UI and simulation worker images. Chromium checks the
 staged production build, worker readiness and immutable paths before the
 instrumented workbench exercises drawing-sheet edits, accessibility,
 cancellation and recovery.
