@@ -5,6 +5,7 @@
 use super::{
     AnalysisPresentationKey, ResultViewer, ResultsParts, ResultsReads, create_document, instrument,
     operational_state, waves,
+    working_view::{self, KeptAnalysis},
 };
 use crate::product::{AnalysisInstanceId, DatasetId};
 use crate::state::{AnalysisResult, SimulationRun};
@@ -490,9 +491,10 @@ fn settle_shown(state: &mut ResultsParts<'_>, offered: &[OfferedAnalysis]) {
 
 /// The analysis the page shows of a run the reader has not chosen one in:
 /// the one last probed, plotted or picked on the page, as the authored
-/// analysis this run solved; else the run's lead analysis, the one the
-/// toolbar's run chip names; else the first offered. With whether it is the
-/// first of those, which a run still writing does not wait past.
+/// analysis this run solved; else the one the run's view keeps, which the
+/// reader last picked in the data browser; else the run's lead analysis, the
+/// one the toolbar's run chip names; else the first offered. With whether it
+/// is the first of those, which a run still writing does not wait past.
 fn chosen(state: ResultsReads<'_>, offered: &[OfferedAnalysis]) -> Option<(usize, bool)> {
     let followed = state.results.plot_page_followed;
     if let Some(found) =
@@ -500,10 +502,23 @@ fn chosen(state: ResultsReads<'_>, offered: &[OfferedAnalysis]) -> Option<(usize
     {
         return Some((found.index, true));
     }
+    let kept = state
+        .model
+        .simulation
+        .active_run()
+        .and_then(|run| working_view::kept_analysis(state, run));
+    if let Some(KeptAnalysis::Solved(index)) = kept
+        && offered.iter().any(|analysis| analysis.draws(index))
+    {
+        return Some((index, followed.is_none()));
+    }
     let leading = state.model.sim_setup.leading_analysis_instances();
     for (rank, lead) in leading.iter().enumerate() {
         if let Some(found) = offered.iter().find(|analysis| analysis.solved(lead.id())) {
-            return Some((found.index, followed.is_none() && rank == 0));
+            return Some((
+                found.index,
+                followed.is_none() && kept.is_none() && rank == 0,
+            ));
         }
     }
     offered.first().map(|analysis| (analysis.index, false))

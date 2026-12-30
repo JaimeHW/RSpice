@@ -28,6 +28,7 @@ use rspice_app_results::workbench::documents::result_document::{
 };
 use rspice_app_services::workbench::lifecycle::recovery::unique_temp_dir;
 use rspice_app_simulate::workbench::simulate::commands::SimulateCommand;
+use rspice_app_state::product::{DatasetId, RunId};
 use rspice_app_state::results::visualization_document::TraceColor;
 use rspice_app_state::state::{AnalysisResult, AnalysisType, SimulationRun};
 use rspice_app_state::workbench::workspace::Workspace;
@@ -154,6 +155,22 @@ impl Window {
             std::thread::sleep(Duration::from_millis(5));
             self.frame();
         }
+    }
+
+    /// Tick every signal of the shown run's analysis of `kind`.
+    fn plot_all(&mut self, kind: AnalysisType) {
+        let (run, analysis) = self.shown(kind);
+        let key = AnalysisPresentationKey::new(run.dataset_id, analysis);
+        let signals: Vec<_> = analysis
+            .waveforms
+            .iter()
+            .map(|trace| SourceWaveformPresentationKey::new(key, &trace.name))
+            .collect();
+        let session = &mut self.app.state.results.results.session;
+        for signal in signals {
+            session.waveform_visibility.insert(signal, true);
+        }
+        self.results();
     }
 
     fn frame(&mut self) -> egui::FullOutput {
@@ -405,7 +422,7 @@ fn an_edited_deck_run_again_is_drawn_with_everything_made_of_its_last_run() {
         .expect("the deck's view");
 
     window.pick(AnalysisType::Ac);
-    window.results();
+    window.plot_all(AnalysisType::Ac);
     window.edit(&divider("3k", ".op\n"));
     window.run();
     window.results();
@@ -494,6 +511,50 @@ fn an_edited_deck_run_again_is_drawn_with_everything_made_of_its_last_run() {
     assert!(other_view.is_some_and(|other| other != view));
     assert!(ticks.iter().all(|(_, ticked)| !ticked), "{ticks:?}");
     assert!(nothing_plotted);
+}
+
+/// A run that has ended before the plot under the deck draws any of it, as a
+/// short one has, is shown there on the analysis the reader last turned to in
+/// Results, as a run drawn while it was solved is, and not on its first.
+#[test]
+fn a_run_that_ended_undrawn_opens_on_the_analysis_turned_to() {
+    let root = unique_temp_dir("deck-undrawn");
+    let deck = root.join("divider.cir");
+    std::fs::write(&deck, divider("1k", "")).expect("the deck is written");
+    let mut window = Window::over(&deck);
+    window.run();
+    let _ = std::fs::remove_dir_all(&root);
+    window.plot_all(AnalysisType::Ac);
+    window.plot_all(AnalysisType::Transient);
+    let simulation = &window.app.state.model.simulation;
+    let first = simulation.active_run().expect("a run is shown").clone();
+    let turned_to = first.analyses.last().expect("two analyses").analysis_type;
+    assert_ne!(first.analyses[0].analysis_type, turned_to);
+    window.pick(turned_to);
+    window.results();
+
+    let mut second = first.clone();
+    second.id += 1;
+    second.run_id = RunId::new();
+    second.dataset_id = DatasetId::new();
+    let model = &mut window.app.state.model;
+    model.simulation.retained.runs = vec![second.clone(), first].into();
+    assert!(model.show_ended_run(second.id));
+    window.app.state.workbench.activate(Workspace::Netlist);
+    window.app.state.workbench.show_plot_page();
+    window.frame();
+    window.frame();
+    let simulation = &window.app.state.model.simulation;
+    assert_eq!(
+        simulation.active_run().map(|run| run.run_id),
+        Some(second.run_id)
+    );
+    assert_eq!(
+        simulation
+            .active_analysis()
+            .map(|analysis| analysis.analysis_type),
+        Some(turned_to)
+    );
 }
 
 /// A 1 V clock drives 4 pF through 50 \u{3a9}, which settles within each 2 ns
