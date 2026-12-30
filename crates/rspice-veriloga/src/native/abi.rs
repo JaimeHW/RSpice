@@ -2319,6 +2319,20 @@ pub unsafe extern "C" fn rspice_zi_step_native(
         return 0.0;
     };
     let filter_id = layout.filter_id;
+    let operands = unsafe { std::slice::from_raw_parts(operands, operand_count) };
+    let input = operands[operands.len() - 2];
+    if let Some(output) = unsafe {
+        framed_primal(
+            ctx,
+            crate::vm::PeriodicOperatorKind::Sampled,
+            filter_id,
+            input,
+            None,
+            None,
+        )
+    } {
+        return output;
+    }
     if ctx.zi_filters.is_null() {
         set_native_context_error(
             ctx,
@@ -2339,7 +2353,6 @@ pub unsafe extern "C" fn rspice_zi_step_native(
         return 0.0;
     }
 
-    let operands = unsafe { std::slice::from_raw_parts(operands, operand_count) };
     let filters = unsafe { std::slice::from_raw_parts_mut(ctx.zi_filters, ctx.zi_filters_len) };
     if ctx.static_dae_probe != 0 || samples_landing(ctx) {
         return match crate::vm::observe_zi_state(
@@ -2371,7 +2384,6 @@ pub unsafe extern "C" fn rspice_zi_step_native(
             }
         }
     }
-    let input = operands[operands.len() - 2];
     let transition = operands[operands.len() - 1];
     match filters[filter_id].eval_with_transition_constraint(
         input,
@@ -2451,6 +2463,15 @@ pub unsafe extern "C" fn rspice_zi_derivative_native(
         return 0.0;
     };
     let filter_id = layout.filter_id;
+    // The frame supplies the output, which nothing here moves.
+    if ctx.small_signal_tape.is_null()
+        && let Some(frame) = unsafe { ctx.periodic_frame.as_ref() }
+        && frame
+            .site(crate::vm::PeriodicOperatorKind::Sampled, filter_id)
+            .is_some()
+    {
+        return 0.0;
+    }
     if operands.is_null() || ctx.zi_filters.is_null() || filter_id >= ctx.zi_filters_len {
         set_native_context_error(
             ctx,

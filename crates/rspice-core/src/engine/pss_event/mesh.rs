@@ -243,13 +243,18 @@ impl Orbit<'_> {
             ends.get(index).map(|(end, _)| end - start)
         };
         // A smooth stretch runs from the start of one restart to the start of
-        // the next.
-        let restarts = |point: &Accepted| point.restart;
+        // the next, or to the point before a filter's output jumps.
+        let ends_before = |point: &Accepted| point.restart || point.jumps;
         let mut begin = 0;
         while begin + 1 < accepted.len() {
+            // The sliver that holds a jump is as long as it is laid.
+            if accepted[begin + 1].jumps {
+                begin += 1;
+                continue;
+            }
             let end = accepted[begin + 2..]
                 .iter()
-                .position(restarts)
+                .position(ends_before)
                 .map_or(accepted.len(), |offset| begin + 2 + offset);
             let stretch = &accepted[begin..end];
             let times: Vec<Value> = stretch.iter().map(|point| point.time).collect();

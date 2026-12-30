@@ -113,6 +113,8 @@ pub(super) struct Accepted {
     /// Whether the step into it restarts the integration
     /// ([`AcceptedStep::restart`]).
     pub(super) restart: bool,
+    /// Whether a `zi_*` filter's output jumps there.
+    pub(super) jumps: bool,
     /// The orbit's states there: the unknowns of [`Orbit::states`], and then
     /// the part of each `laplace_*` filter's output that its states hold.
     pub(super) state: Vec<Value>,
@@ -442,6 +444,7 @@ impl Orbit<'_> {
             return Err(SimulationError::Aborted);
         }
         let start = self.basis.write(image, z)?;
+        let mesh = self.sampled_mesh(&start, mesh);
         let angles = self.basis.angles();
         // Each angle's last reading, its first, its value unwrapped since,
         // each step's change read within half a turn, and that value's peak
@@ -461,13 +464,18 @@ impl Orbit<'_> {
                 let step = step.as_ref().filter(|step| step.step > 0.0);
                 let order = step.map(StepOrder::of);
                 let restart = step.is_some_and(|step| step.restart);
-                probes.borrow_mut().push(probe);
+                let mut probes = probes.borrow_mut();
+                let jumps = probes
+                    .last()
+                    .is_some_and(|earlier| probe.jumped_since(earlier));
+                probes.push(probe);
                 let mut accepted = accepted.borrow_mut();
                 // An instant accepted twice keeps its later state and the step
                 // that reached it.
                 match accepted.last_mut() {
                     Some(last) if time <= last.time => {
                         last.state = state;
+                        last.jumps |= jumps;
                         if order.is_some() {
                             last.order = order;
                             last.restart = restart;
@@ -477,6 +485,7 @@ impl Orbit<'_> {
                         time,
                         order,
                         restart,
+                        jumps,
                         state,
                     }),
                 }
@@ -503,7 +512,7 @@ impl Orbit<'_> {
         let (result, end) = self.engine.run_tran_segment_from_image(
             self.netlist,
             &start,
-            (mesh, None),
+            (&mesh, None),
             self.max_step,
             Some(observer),
             self.abort,

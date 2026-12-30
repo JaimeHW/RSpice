@@ -1434,13 +1434,7 @@ fn a_flux_form_module_reaches_its_closed_form_by_shooting() {
 fn shooting_refuses_each_operator_with_state_by_name() {
     const STATE: &str = "whose history PSS does not carry from one period to the next. Run a \
                          transient analysis long enough to settle instead.";
-    for (operator, body) in [
-        (
-            "zi_nd",
-            "I(out) <+ 1.0e-3 * zi_nd(V(in), '{1.0}, '{1.0, -0.5}, 1.0e-7);",
-        ),
-        ("absdelay", "I(out) <+ 1.0e-3 * absdelay(V(in), 1.0e-7);"),
-    ] {
+    for (operator, body) in [("absdelay", "I(out) <+ 1.0e-3 * absdelay(V(in), 1.0e-7);")] {
         let module = "va_pss_refused";
         let model = write_model(
             &format!("pss_refused_{operator}"),

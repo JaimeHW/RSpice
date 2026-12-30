@@ -6677,7 +6677,7 @@ impl VerilogADevice {
             .collect()
     }
 
-    /// The `idt`, `idtmod`, `laplace_*` and `absdelay` sites of the analog
+    /// The `idt`, `idtmod`, `laplace_*`, `zi_*` and `absdelay` sites of the analog
     /// body, and its `ddt` sites that are not the derivative of a charge it
     /// contributes
     /// (see [`crate::codegen::CompiledModel::periodic_derivative_slots`]),
@@ -6707,6 +6707,9 @@ impl VerilogADevice {
                     }
                     Instruction::LaplaceState(filter)
                     | Instruction::LaplaceStateDerivative(filter) => (Kind::Laplace, *filter),
+                    Instruction::ZiState(layout) | Instruction::ZiStateDerivative(layout) => {
+                        (Kind::Sampled, layout.filter_id)
+                    }
                     Instruction::AbsDelayState(buffer)
                     | Instruction::AbsDelayStateMax(buffer)
                     | Instruction::AbsDelayStateDerivative(buffer)
@@ -7053,6 +7056,40 @@ impl VerilogADevice {
     /// balance applies at each harmonic.
     pub fn laplace_filter(&self, filter: usize) -> Option<&crate::laplace::StateSpaceFilter> {
         self.context.laplace_filters.get(filter)
+    }
+
+    /// `zi_*` filter `filter`, whose definition is fixed once the module has
+    /// run it.
+    pub fn zi_filter(&self, filter: usize) -> Option<&crate::zfilter::ZiFilter> {
+        self.context.zi_filters.get(filter)
+    }
+
+    /// The sampling period and the first sampling instant of each `zi_*`
+    /// filter the module runs, by its slot, in a circuit of `unknowns`
+    /// unknowns. Constants and parameters alone
+    /// give them (LRM 4.5.12), so one evaluation at rest does.
+    pub fn sampling_clocks(&self, unknowns: usize) -> Vec<(usize, f64, f64)> {
+        let clocks = |filters: &[crate::zfilter::ZiFilter]| {
+            filters
+                .iter()
+                .enumerate()
+                .filter(|(_, filter)| filter.definition_is_frozen())
+                .map(|(slot, filter)| {
+                    let (_, _, period, first) = filter.definition();
+                    (slot, period, first)
+                })
+                .collect::<Vec<_>>()
+        };
+        let known = clocks(&self.context.zi_filters);
+        if known.len() == self.context.zi_filters.len() {
+            return known;
+        }
+        let mut probe = self.clone();
+        probe.context.record_task_effects = false;
+        // A module that has no value at rest may still have run its filters.
+        let rest = vec![0.0; unknowns];
+        let _ = probe.try_stamp(&rest, |_, _, _| {}, |_, _| {});
+        clocks(&probe.context.zi_filters)
     }
 
     /// Resolve each explicit control once, after state renumbering and

@@ -1,4 +1,4 @@
-//! Verilog-A `laplace_*` filters in a shooting periodic steady state and the
+//! Verilog-A `laplace_*` and `zi_*` filters in a shooting periodic steady state and the
 //! small-signal analyses around it, against closed forms.
 
 use num_complex::Complex64;
@@ -36,6 +36,11 @@ struct Orbit {
 impl Orbit {
     /// `body` with the module `source`, driven at `a` by `V1` through `Rs`.
     fn of(body: &str, source: &str) -> Self {
+        Self::solved(body, source).unwrap_or_else(|(error, deck)| panic!("{error}\n{deck}"))
+    }
+
+    /// [`Orbit::of`], or why there is none and the deck.
+    fn solved(body: &str, source: &str) -> Result<Self, (String, String)> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let path = std::env::temp_dir().join(format!(
             "rspice-periodic-filter-{}-{}.va",
@@ -51,19 +56,19 @@ impl Orbit {
         );
         let netlist = Netlist::parse(&deck).unwrap_or_else(|error| panic!("{error}\n{deck}"));
         let engine = Engine::new(SimulationConfig::default());
-        let point = engine
-            .run_pss_operating_point_with_abort(
-                &netlist,
-                PssConfig::new(F0).with_harmonics(8),
-                &NoAbort,
-            )
-            .unwrap_or_else(|error| panic!("{error}\n{deck}"));
-        Self {
-            path,
-            engine,
-            netlist,
-            point,
-            deck,
+        let config = PssConfig::new(F0).with_harmonics(8);
+        match engine.run_pss_operating_point_with_abort(&netlist, config, &NoAbort) {
+            Ok(point) => Ok(Self {
+                path,
+                engine,
+                netlist,
+                point,
+                deck,
+            }),
+            Err(error) => {
+                let _ = std::fs::remove_file(&path);
+                Err((error.to_string(), deck))
+            }
         }
     }
 
@@ -463,4 +468,209 @@ fn a_loop_through_a_filter_has_its_transfer_for_gain() {
         let want = gain(Complex64::new(0.0, TAU * frequency));
         assert_answer(&format!("loop gain at {frequency} Hz"), got, want);
     }
+}
+
+/// A `zi_*` filter's coefficients in powers of `z⁻¹`, how many samples it
+/// takes a period, its first, and how long its output is on the way to each.
+struct Sampler<'a> {
+    num: &'a [f64],
+    den: &'a [f64],
+    samples: usize,
+    first: f64,
+    transition: f64,
+}
+
+impl Sampler<'_> {
+    fn interval(&self) -> f64 {
+        1.0 / (F0 * self.samples as f64)
+    }
+
+    /// The module that has it between `a` and `c`.
+    fn module(&self) -> String {
+        module(&format!(
+            "y = zi_nd(V(a), {}, {}, {:e}, {:e}, {:e});\nV(c) <+ y;",
+            array(self.num),
+            array(self.den),
+            self.interval(),
+            self.transition,
+            self.first,
+        ))
+    }
+
+    /// What it makes of `e^(jωt)` at the frequency `out` radians a second,
+    /// which lies a whole number of sampling frequencies from `input`: the
+    /// samples through its transfer, each held to the next and reached by a
+    /// ramp.
+    fn transfer(&self, input: f64, out: f64) -> Complex64 {
+        let turn = |angle: f64| Complex64::from_polar(1.0, angle);
+        // The mean over the last `span` seconds.
+        let mean = |span: f64| {
+            let angle = out * span;
+            if angle == 0.0 {
+                Complex64::new(1.0, 0.0)
+            } else {
+                (1.0 - turn(-angle)) / Complex64::new(0.0, angle)
+            }
+        };
+        ratio(self.num, self.den, turn(-input * self.interval()))
+            * mean(self.interval())
+            * mean(self.transition)
+            * turn((input - out) * self.first)
+    }
+
+    /// The drive's harmonic `k` through it: every harmonic of the drive a
+    /// whole number of sampling frequencies below `k`.
+    fn harmonic(&self, k: i32) -> Complex64 {
+        let w = TAU * F0;
+        let sine = Complex64::new(0.0, -0.5 * SINE);
+        [(0, Complex64::new(MEAN, 0.0)), (1, sine), (-1, sine.conj())]
+            .into_iter()
+            .filter(|(from, _)| (k - from) % self.samples as i32 == 0)
+            .map(|(from, size)| size * self.transfer(w * f64::from(from), w * f64::from(k)))
+            .sum::<Complex64>()
+            * if k == 0 { 1.0 } else { 2.0 }
+    }
+}
+
+/// A pole by jumps and by ramps, four averaged samples, two poles, a first
+/// sample beside the period's start, an output that never rests, one sample a
+/// period, and a pole that settles in a thousand periods.
+const SAMPLERS: [(&str, Sampler<'static>); 8] = [
+    (
+        "a pole",
+        Sampler {
+            num: &[0.2],
+            den: &[1.0, -0.8],
+            samples: 8,
+            first: 0.0,
+            transition: 0.0,
+        },
+    ),
+    (
+        "ramps",
+        Sampler {
+            num: &[0.2],
+            den: &[1.0, -0.8],
+            samples: 8,
+            first: 0.0,
+            transition: 2.5e-5,
+        },
+    ),
+    (
+        "average",
+        Sampler {
+            num: &[0.25; 4],
+            den: &[1.0],
+            samples: 16,
+            first: 0.0,
+            transition: 0.0,
+        },
+    ),
+    (
+        "two poles",
+        Sampler {
+            num: &[0.05, 0.1, 0.05],
+            den: &[1.0, -1.6, 0.8],
+            samples: 10,
+            first: 0.0,
+            transition: 0.0,
+        },
+    ),
+    (
+        "offset",
+        Sampler {
+            num: &[0.2],
+            den: &[1.0, -0.8],
+            samples: 10,
+            first: 3.0e-5,
+            transition: 0.0,
+        },
+    ),
+    (
+        "no rest",
+        Sampler {
+            num: &[0.2],
+            den: &[1.0, -0.8],
+            samples: 10,
+            first: 0.0,
+            transition: 1.0e-4,
+        },
+    ),
+    (
+        "one sample",
+        Sampler {
+            num: &[0.2],
+            den: &[1.0, -0.8],
+            samples: 1,
+            first: 1.0e-4,
+            transition: 0.0,
+        },
+    ),
+    (
+        "slow",
+        Sampler {
+            num: &[1.0e-4],
+            den: &[1.0, -0.9999],
+            samples: 10,
+            first: 0.0,
+            transition: 0.0,
+        },
+    ),
+];
+
+/// A sampled filter's orbit is the drive's samples through its transfer, held.
+/// Its answer to a small sine beside the drive is that of the same transfer,
+/// at the sideband where the sine is and at those a whole number of sampling
+/// frequencies away.
+#[test]
+fn a_sampled_filter_holds_its_transfer_of_the_samples() {
+    for (label, sampler) in SAMPLERS {
+        let orbit = Orbit::of("X1 a c shape", &sampler.module());
+        let peak = (0..=1).map(|k| sampler.harmonic(k).norm()).sum::<f64>();
+        // A waveform within `ε` of the exact one, as in `assert_orbit`.
+        let within = RELTOL * peak + VNTOL;
+        for (k, got) in orbit.harmonics(9).into_iter().enumerate() {
+            let want = sampler.harmonic(k as i32);
+            let allowed = if k == 0 { within } else { 2.0 * within };
+            assert!(
+                (got - want).norm() <= allowed,
+                "{label}, harmonic {k}: {got} against {want}, beyond {allowed:e}\n{}",
+                orbit.deck
+            );
+        }
+        let frequencies = [100.0, 1.2e3, 2.3e3];
+        for (frequency, answers) in frequencies.into_iter().zip(orbit.transfers(&frequencies)) {
+            for (sideband, got) in (-1..=1).zip(answers) {
+                let input = TAU * frequency;
+                let want = if sideband % sampler.samples as i32 == 0 {
+                    sampler.transfer(input, input + TAU * F0 * f64::from(sideband))
+                } else {
+                    Complex64::new(0.0, 0.0)
+                };
+                assert_answer(
+                    &format!("{label} at {frequency} Hz, sideband {sideband}"),
+                    got,
+                    want,
+                );
+            }
+        }
+    }
+}
+
+/// A period that holds no whole number of samples is no period of the filter.
+#[test]
+fn shooting_refuses_a_filter_whose_samples_do_not_repeat_with_the_period() {
+    let source = module("y = zi_nd(V(a), {0.2}, {1, -0.8}, 3e-4);\nV(c) <+ y;");
+    let Err((refusal, deck)) = Orbit::solved("X1 a c shape", &source) else {
+        panic!("a period holds three samples and a third");
+    };
+    assert!(
+        refusal.contains(
+            "PSS cannot find a steady state with zi_nd in 'X1' (module 'shape'): it takes a \
+             sample every 300 us, and the PSS period of 1 ms is not a whole number of those. Set \
+             the fundamental frequency (fund) so that a period holds a whole number of samples, \
+             or change the filter's sampling period."
+        ),
+        "{refusal}\n{deck}"
+    );
 }

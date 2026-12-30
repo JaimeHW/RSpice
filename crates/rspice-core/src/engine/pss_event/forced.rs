@@ -277,11 +277,20 @@ impl Orbit<'_> {
     }
 }
 
-/// A change whose instant noise reaches through rows that hold no charge
+/// What noise reaches through rows that hold no charge
 /// ([`ForcedPeriod::unbounded_jitter`]).
+pub(super) enum Reached<'a> {
+    /// The instant of a change, by its crossing's gradient: the nodes whose
+    /// difference changes state.
+    Change(&'a [(usize, Value)]),
+    /// The samples of a `zi_*` filter, by what a sentence calls it.
+    Samples(&'a str),
+}
+
+/// A change's instant, or a filter's samples, that noise reaches through rows
+/// that hold no charge ([`ForcedPeriod::unbounded_jitter`]).
 pub(super) struct UnboundedJitter<'a> {
-    /// The crossing's gradient: the nodes whose difference changes state.
-    pub(super) gradient: &'a [(usize, Value)],
+    pub(super) reached: Reached<'a>,
     /// Each noise source that reaches it, by its place at the instant's
     /// point.
     pub(super) sources: Vec<usize>,
@@ -534,8 +543,9 @@ impl ForcedPeriod {
     }
 
     /// Each change whose instant noise reaches through rows that hold no
-    /// charge ([`Recurrence::instantaneous_reach`]). Such noise moves the
-    /// instant by its own value there, a sample of white noise, whose spread
+    /// charge ([`Recurrence::instantaneous_reach`]), and each `zi_*` filter
+    /// whose samples it reaches so. Such noise moves the instant or the sample
+    /// by its own value there, a sample of white noise, whose spread
     /// has no bound: a step of length `h` reads it as `1/h` times its
     /// density. A reach within the rounding of the solve that finds it, 64ε
     /// of the largest at a source's largest gain, is none.
@@ -547,14 +557,12 @@ impl ForcedPeriod {
     /// until no noise reaches it, and every source and row met is named:
     /// charge at all of those rows cuts every path.
     pub(super) fn unbounded_jitter(&self) -> Vec<UnboundedJitter<'_>> {
-        let mut found = Vec::new();
-        for index in 0..self.recurrence.len() {
-            let noise = self.point_noise(index);
+        // The sources that reach what `reach` reads with some rows held, and the
+        // rows they reach it through.
+        let through = |noise: &[PointNoise], reach: &dyn Fn(&[usize]) -> Option<Vec<Value>>| {
             let mut sources: Vec<usize> = Vec::new();
             let mut rows: Vec<usize> = Vec::new();
-            let mut gradient = None;
-            while let Some((crossing, reach)) = self.recurrence.instantaneous_reach(index, &rows) {
-                gradient = Some(crossing);
+            while let Some(reach) = reach(&rows) {
                 let largest = reach
                     .iter()
                     .fold(0.0, |most: Value, value| most.max(value.abs()));
@@ -582,16 +590,38 @@ impl ForcedPeriod {
                 }
                 rows.extend(more);
             }
-            if let (Some(gradient), false) = (gradient, sources.is_empty()) {
-                sources.sort_unstable();
-                rows.sort_unstable();
+            sources.sort_unstable();
+            rows.sort_unstable();
+            (sources, rows)
+        };
+        let mut found = Vec::new();
+        for index in 0..self.recurrence.len() {
+            if let Some((gradient, _)) = self.recurrence.instantaneous_reach(index, &[]) {
+                let (sources, rows) = through(self.point_noise(index), &|held| {
+                    let (_, reach) = self.recurrence.instantaneous_reach(index, held)?;
+                    Some(reach)
+                });
                 found.push(UnboundedJitter {
-                    gradient,
+                    reached: Reached::Change(gradient),
+                    sources,
+                    rows,
+                });
+            }
+            for &input in self.recurrence.sampled_inputs(index) {
+                let Some(name) = self.recurrence.sampler(input) else {
+                    continue;
+                };
+                let (sources, rows) = through(self.point_noise(index + 1), &|held| {
+                    self.recurrence.end_reach(index, &[(input, 1.0)], held)
+                });
+                found.push(UnboundedJitter {
+                    reached: Reached::Samples(name),
                     sources,
                     rows,
                 });
             }
         }
+        found.retain(|jitter| !jitter.sources.is_empty());
         found
     }
 

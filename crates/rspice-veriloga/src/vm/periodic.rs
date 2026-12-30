@@ -74,10 +74,14 @@ pub enum PeriodicOperatorKind {
     /// as an `idt`'s output is, and the site pushes it wrapped into
     /// `[offset, offset + modulus)` (LRM 2.4 section 4.5.5).
     WrappedIntegral,
+    /// A sampled `zi_*` filter: its output is supplied, held or on a ramp
+    /// between two samples. It gives no tangents: a solver reads its input's
+    /// partials, and those in its output, as differences.
+    Sampled,
 }
 
 /// One operator site, by family and the slot its instructions address: the
-/// integration slot of an `idt`, the filter of a `laplace_*`, the buffer of an
+/// integration slot of an `idt`, the filter of a `laplace_*` or `zi_*`, the buffer of an
 /// `absdelay`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PeriodicOperatorSite {

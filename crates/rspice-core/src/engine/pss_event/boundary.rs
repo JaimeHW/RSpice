@@ -182,6 +182,39 @@ pub(super) fn choose(
         })
 }
 
+/// `candidates` moved between the samples of `clocks`, each a sampling period
+/// and its first instant: each stays between the two samples it lies between,
+/// in the middle half and at its own share of the way. Candidates spread
+/// evenly over a period would all fall on the samples of a filter that takes
+/// a multiple of their number. Those that leave `window` are left out.
+pub(super) fn between_samples(
+    candidates: Vec<Value>,
+    window: (Value, Value),
+    clocks: &[(Value, Value)],
+) -> Vec<Value> {
+    // The multiples of the golden section are as far apart as any.
+    const SECTION: Value = 0.618_033_988_749_894_9;
+    let mut moved: Vec<Value> = candidates
+        .iter()
+        .enumerate()
+        .map(|(place, &time)| {
+            let (before, after) = clocks.iter().fold(
+                (Value::NEG_INFINITY, Value::INFINITY),
+                |(before, after), &(every, first)| {
+                    let last = first + ((time - first) / every).floor() * every;
+                    (before.max(last), after.min(last + every))
+                },
+            );
+            let share = 0.25 + 0.5 * ((place + 1) as Value * SECTION).fract();
+            before + share * (after - before)
+        })
+        .filter(|&time| time > window.0 && time < window.1)
+        .collect();
+    moved.sort_by(Value::total_cmp);
+    moved.dedup();
+    if moved.is_empty() { candidates } else { moved }
+}
+
 /// The last whole multiple of the period at or before `end`, as the double
 /// nearest the exact multiple. It is formed by dividing by the frequency, not
 /// multiplying by the period, so it is the instant a source's repetition

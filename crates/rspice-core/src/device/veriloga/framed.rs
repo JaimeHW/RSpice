@@ -231,6 +231,7 @@ impl FramedInstance {
                 None => format!("`{}`", origin.operator),
             },
             None if site.kind == PeriodicOperatorKind::Laplace => "`laplace_*`".to_owned(),
+            None if site.kind == PeriodicOperatorKind::Sampled => "`zi_*`".to_owned(),
             None => format!("`{family}`"),
         }
     }
@@ -594,6 +595,7 @@ pub(crate) fn operator_family(kind: PeriodicOperatorKind) -> &'static str {
         PeriodicOperatorKind::Delay => "absdelay",
         PeriodicOperatorKind::Derivative => "ddt",
         PeriodicOperatorKind::WrappedIntegral => "idtmod",
+        PeriodicOperatorKind::Sampled => "zi",
     }
 }
 

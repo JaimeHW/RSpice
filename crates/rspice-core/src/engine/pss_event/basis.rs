@@ -6,15 +6,15 @@
 //! voltage and branch current, from which a segment takes the native
 //! reactive histories exactly as a run takes them from its starting point),
 //! followed by each runtime Verilog-A instance's integrator states (`ddt`
-//! charges, `idt` outputs), the states of its `laplace_*` filters
+//! charges, `idt` outputs), the states of its `laplace_*` and `zi_*` filters
 //! ([`filters`]) and its real-valued retained variables, and by
 //! the real state each code model event shooting carries keeps (a logic
 //! output's slewing source). `σ`, the combinatorial state the iteration
 //! holds fixed, is everything else the image carries; it is compared through
 //! a [`DiscreteFingerprint`]: switch states, the integer-valued retained and
-//! event-written Verilog-A variables, the code models' discrete words (a
-//! logic output's level, a flip-flop's state) and the sides of the `cross`
-//! detectors.
+//! event-written Verilog-A variables, the sample each `zi_*` takes next, the
+//! code models' discrete words (a logic output's level, a flip-flop's state)
+//! and the sides of the `cross` detectors.
 //!
 //! A retained Verilog-A variable whose accepted value is an exact integer is
 //! discrete: a level an event block set (an output state, a count, a flag).
@@ -39,8 +39,13 @@ use crate::engine::transient::state_capture::CapturedTransientState;
 use crate::{CircuitData, Value};
 
 mod filters;
+#[cfg(feature = "veriloga")]
 use filters::FilterReading;
+pub(super) use filters::sample_landings;
 pub(super) use filters::{FilterCoordinates, FilterPeaks};
+use filters::{InstanceReadings, SampleClock};
+#[cfg(feature = "veriloga")]
+pub(super) use filters::{ramp_progress, sampled_output};
 
 /// What a coordinate measures, for its tolerances.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -169,6 +174,8 @@ pub(super) struct Probe {
     switches: Vec<u64>,
     /// Exact four-state words and real nets from every mixed participant.
     signals: Vec<u64>,
+    /// The clock of every `zi_*` filter that runs, in device order.
+    clocks: Vec<SampleClock>,
     /// Every runtime Verilog-A instance's retained variables, in device order.
     retained: Vec<Value>,
     /// Every carried code model's discrete words, in instance order.
@@ -181,9 +188,8 @@ pub(super) struct Probe {
     /// Every runtime Verilog-A `idtmod`'s integral since its origin was last
     /// reset: its carried model's index, its slot, and the integral.
     phases: Vec<(usize, usize, Value)>,
-    /// Every runtime Verilog-A instance's `laplace_*` filters, each instance
-    /// that has any by its carried model's index.
-    filters: Vec<(usize, Vec<FilterReading>)>,
+    /// The filters of every runtime Verilog-A instance that has any.
+    filters: Vec<InstanceReadings>,
 }
 
 #[cfg(test)]
@@ -194,6 +200,7 @@ impl Probe {
             time,
             switches: Vec::new(),
             signals: Vec::new(),
+            clocks: Vec::new(),
             retained: Vec::new(),
             words: Vec::new(),
             crossings: Vec::new(),
@@ -221,7 +228,7 @@ struct ModelCoordinates {
     device: usize,
     /// Integrator state slots in `z`, each with an `idtmod`'s wrap.
     states: Vec<(usize, Option<Wrap>)>,
-    /// `laplace_*` filters whose states are in `z`.
+    /// `laplace_*` and then `zi_*` filters whose states are in `z`.
     filters: Vec<FilterCoordinates>,
     /// Real-valued retained variable slots in `z`.
     reals: Vec<usize>,
@@ -253,6 +260,9 @@ pub(super) struct ShootingBasis {
     /// How many switches lead the discrete fingerprint.
     switches: usize,
     signals: usize,
+    /// How many samples each running `zi_*` filter takes over a period, once
+    /// [`Self::fix_clocks`] has told.
+    clocks: Vec<u64>,
     /// Indices into [`Probe::retained`] of the discrete retained variables.
     discrete_retained: Vec<usize>,
     /// How many code model words follow them.
@@ -291,6 +301,7 @@ pub(super) fn probe(time: Value, circuit: &CircuitData) -> Result<Probe, Simulat
         time,
         switches,
         signals: Vec::new(),
+        clocks: Vec::new(),
         retained: Vec::new(),
         words: Vec::new(),
         crossings: Vec::new(),
@@ -313,7 +324,9 @@ pub(super) fn probe(time: Value, circuit: &CircuitData) -> Result<Probe, Simulat
 }
 
 #[cfg(feature = "veriloga")]
-fn models(circuit: &CircuitData) -> impl Iterator<Item = &crate::device::veriloga::VerilogADevice> {
+pub(super) fn models(
+    circuit: &CircuitData,
+) -> impl Iterator<Item = &crate::device::veriloga::VerilogADevice> {
     circuit.veriloga_devices().iter().chain(
         circuit
             .mixed_signal_hosts
@@ -387,16 +400,31 @@ fn probe_models(
         if ramping && probe.ramping.is_none() {
             probe.ramping = Some(live.name.to_string());
         }
-        if !accepted.laplace_filters.is_empty() {
-            let readings = accepted
-                .laplace_filters
-                .into_iter()
-                .map(|filter| FilterReading {
-                    state: filter.state,
-                    rate: filter.derivative,
-                })
-                .collect();
-            probe.filters.push((device, readings));
+        probe.clocks.extend(
+            accepted
+                .zi_filters
+                .iter()
+                .filter(|kept| kept.transient_active)
+                .map(|kept| SampleClock {
+                    next: kept.next_sample_index,
+                    ramping: filters::ramping(kept, time),
+                }),
+        );
+        if !accepted.laplace_filters.is_empty() || !accepted.zi_filters.is_empty() {
+            let sampled = accepted.zi_filters.iter();
+            probe.filters.push(InstanceReadings {
+                device,
+                sampled: sampled.map(filters::sampled_reading).collect(),
+                laplace: accepted
+                    .laplace_filters
+                    .into_iter()
+                    .map(|filter| FilterReading {
+                        state: filter.state,
+                        rate: filter.derivative,
+                        visible: 0.0,
+                    })
+                    .collect(),
+            });
         }
     }
     Ok(())
@@ -428,6 +456,16 @@ pub(super) fn retained_slots(device: &crate::device::veriloga::VerilogADevice) -
         })
         .map(|(slot, _)| slot)
         .collect()
+}
+
+impl Probe {
+    /// Whether the output of a `zi_*` filter jumped since `earlier`.
+    pub(super) fn jumped_since(&self, earlier: &Self) -> bool {
+        self.clocks
+            .iter()
+            .zip(&earlier.clocks)
+            .any(|(now, before)| now.next != before.next && !now.ramping)
+    }
 }
 
 impl ShootingBasis {
@@ -478,11 +516,12 @@ impl ShootingBasis {
             units,
             switches: circuit.vswitches.len() + circuit.iswitches.len(),
             signals: 0,
+            clocks: Vec::new(),
             discrete_retained: Vec::new(),
             words: 0,
             discrete_names,
         };
-        basis.lay_out_models(circuit)?;
+        basis.lay_out_models(circuit, image.time)?;
         basis.lay_out_code_models(circuit);
         Ok(basis)
     }
@@ -517,7 +556,7 @@ impl ShootingBasis {
                 slots,
             });
         }
-        let at = self.switches + self.signals + self.discrete_retained.len();
+        let at = self.crossing_offset();
         self.words = names.len();
         self.discrete_names.splice(at..at, names);
     }
@@ -545,13 +584,23 @@ impl ShootingBasis {
                 model
                     .filters
                     .iter()
-                    .map(|filter| (model.device, filter.slot))
+                    .map(|filter| (model.device, filter.site()))
             })
-            .map(|(device, slot)| {
-                let filter = live.get(device).and_then(|live| live.laplace_filter(slot));
+            .map(|(device, site)| {
+                let live = live.get(device);
+                let transfer = |frequency: Value| {
+                    if site.kind == rspice_veriloga::vm::PeriodicOperatorKind::Sampled {
+                        let filter = live?.zi_filter(site.slot)?;
+                        filter
+                            .frequency_response_rectangular(frequency / std::f64::consts::TAU)
+                            .ok()
+                    } else {
+                        live?.laplace_filter(site.slot)?.transfer_at(frequency).ok()
+                    }
+                };
                 frequencies
                     .iter()
-                    .filter_map(|&frequency| filter?.transfer_at(frequency).ok())
+                    .filter_map(|&frequency| transfer(frequency))
                     .map(|(re, im)| re.hypot(im))
                     .filter(|gain| gain.is_finite())
                     .fold(0.0, Value::max)
@@ -841,8 +890,31 @@ impl ShootingBasis {
         self.code_models.iter().map(|model| model.slots.len()).sum()
     }
 
+    /// Give each running `zi_*` filter of `circuit` the number of samples it
+    /// takes over `period`, which its clock repeats after.
+    pub(super) fn fix_clocks(&mut self, circuit: &CircuitData, period: Value) {
+        #[cfg(feature = "veriloga")]
+        {
+            let clocks: Vec<u64> = models(circuit)
+                .filter_map(|live| live.checkpoint_state().ok())
+                .flat_map(|state| state.accepted.zi_filters)
+                .filter(|kept| kept.transient_active)
+                .map(|kept| (period / kept.period).round() as u64)
+                .collect();
+            for (clock, samples) in self.clocks.iter_mut().zip(clocks) {
+                *clock = samples.max(1);
+            }
+        }
+        #[cfg(not(feature = "veriloga"))]
+        let _ = (circuit, period);
+    }
+
     #[cfg(feature = "veriloga")]
-    fn lay_out_models(&mut self, circuit: &CircuitData) -> Result<(), SimulationError> {
+    fn lay_out_models(
+        &mut self,
+        circuit: &CircuitData,
+        time: Value,
+    ) -> Result<(), SimulationError> {
         if circuit.veriloga_devices().is_empty() && !circuit.has_mixed_signal_hosts() {
             return Ok(());
         }
@@ -905,12 +977,25 @@ impl ShootingBasis {
                 let Some(filter) = FilterCoordinates::of(slot, name.clone(), filter)? else {
                     continue;
                 };
-                for state in 1..=filter.weights.len() {
-                    self.names
-                        .push(format!("{EVENT_BASIS_PREFIX}{name}, state {state}"));
-                    self.units.push(CoordinateUnit::Model);
-                }
+                self.name_filter(&name, &filter);
                 coordinates.filters.push(filter);
+            }
+            for (slot, kept) in accepted.zi_filters.iter().enumerate() {
+                if !kept.transient_active {
+                    continue;
+                }
+                let written = live
+                    .analog_operator_origin("zi", slot)
+                    .map_or("zi_*", |origin| origin.operator.as_str());
+                let name = format!("{instance}: {written} filter {}", slot + 1);
+                let filter = FilterCoordinates::sampled(slot, name.clone(), kept, time);
+                self.name_filter(&name, &filter);
+                coordinates.filters.push(filter);
+                // Its clock stands before the discrete variables.
+                let at = self.switches + self.signals + self.clocks.len();
+                self.discrete_names
+                    .insert(at, format!("the clock of {name}"));
+                self.clocks.push(u64::MAX);
             }
             let variable_names: Vec<&str> = live.variables().map(|(name, _)| name).collect();
             for slot in retained_slots(live) {
@@ -937,8 +1022,23 @@ impl ShootingBasis {
     }
 
     #[cfg(not(feature = "veriloga"))]
-    fn lay_out_models(&mut self, _circuit: &CircuitData) -> Result<(), SimulationError> {
+    fn lay_out_models(
+        &mut self,
+        _circuit: &CircuitData,
+        _time: Value,
+    ) -> Result<(), SimulationError> {
         Ok(())
+    }
+
+    /// Name the coordinates of `filter`, which is called `name`.
+    #[cfg(feature = "veriloga")]
+    fn name_filter(&mut self, name: &str, filter: &FilterCoordinates) {
+        for state in 0..filter.weights.len() {
+            let state = filter.state_name(state);
+            self.names
+                .push(format!("{EVENT_BASIS_PREFIX}{name}, {state}"));
+            self.units.push(CoordinateUnit::Model);
+        }
     }
 
     /// How many coordinates `z` has.
@@ -979,9 +1079,14 @@ impl ShootingBasis {
         quantity < self.switches || quantity >= offset - self.words
     }
 
+    /// Whether a `zi_*` filter runs in the circuit.
+    pub(super) fn samples(&self) -> bool {
+        !self.clocks.is_empty()
+    }
+
     /// Where the crossing detectors start in the fingerprint.
     pub(super) fn crossing_offset(&self) -> usize {
-        self.switches + self.signals + self.discrete_retained.len() + self.words
+        self.switches + self.signals + self.clocks.len() + self.discrete_retained.len() + self.words
     }
 
     /// The discrete state a probe read.
@@ -989,6 +1094,18 @@ impl ShootingBasis {
         let mut values = Vec::with_capacity(self.discrete_names.len());
         values.extend_from_slice(&probe.switches);
         values.extend_from_slice(&probe.signals);
+        // A sample, and the end of the ramp that follows it, are each a change.
+        values.extend(
+            probe
+                .clocks
+                .iter()
+                .zip(&self.clocks)
+                .map(|(clock, &samples)| {
+                    (clock.next % samples)
+                        .wrapping_mul(2)
+                        .wrapping_add(u64::from(clock.ramping))
+                }),
+        );
         values.extend(self.discrete_retained.iter().map(|&index| {
             probe
                 .retained
@@ -1066,10 +1183,18 @@ impl ShootingBasis {
                 z.push(accepted.state_values_prev.get(slot).copied().unwrap_or(0.0));
             }
             for filter in &model.filters {
-                let kept = accepted
-                    .laplace_filters
-                    .get(filter.slot)
-                    .map_or(&[][..], |kept| kept.state.as_slice());
+                let sampled;
+                let kept = match filter.site().kind {
+                    rspice_veriloga::vm::PeriodicOperatorKind::Sampled => {
+                        let kept = accepted.zi_filters.get(filter.slot);
+                        sampled = kept.map_or_else(Vec::new, filters::kept_samples);
+                        &sampled
+                    }
+                    _ => accepted
+                        .laplace_filters
+                        .get(filter.slot)
+                        .map_or(&[][..], |kept| kept.state.as_slice()),
+                };
                 z.extend(
                     filter
                         .weights
@@ -1174,6 +1299,12 @@ impl ShootingBasis {
             for filter in &model.filters {
                 let coordinates = &z[cursor..cursor + filter.weights.len()];
                 cursor += coordinates.len();
+                if filter.site().kind == rspice_veriloga::vm::PeriodicOperatorKind::Sampled {
+                    if let Some(kept) = accepted.zi_filters.get_mut(filter.slot) {
+                        filters::write_samples(kept, coordinates);
+                    }
+                    continue;
+                }
                 let Some(kept) = accepted.laplace_filters.get_mut(filter.slot) else {
                     continue;
                 };

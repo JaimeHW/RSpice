@@ -326,6 +326,9 @@ impl HbVerilogADevice {
                     (Some(delay), HbOperatorTransfer::Delay(delay))
                 }
                 PeriodicOperatorKind::Derivative => (None, HbOperatorTransfer::Derivative),
+                PeriodicOperatorKind::Sampled => {
+                    return Err(refuse("the spectrum does not carry its samples"));
+                }
             };
             networks.push(HbOperatorNetwork {
                 name: format!("{name}:{family}{}", site.slot),
@@ -784,7 +787,9 @@ impl HbVerilogADevice {
                         f.stamp_rhs(ports.output + 1, wrap.rate);
                     }
                 }
-                PeriodicOperatorKind::Laplace | PeriodicOperatorKind::Derivative => {}
+                PeriodicOperatorKind::Laplace
+                | PeriodicOperatorKind::Derivative
+                | PeriodicOperatorKind::Sampled => {}
             }
             f.stamp_rhs(ports.input + 1, input - solution[ports.input]);
             f.stamp(ports.input + 1, ports.input + 1, 1.0);

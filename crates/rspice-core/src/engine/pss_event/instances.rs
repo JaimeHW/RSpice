@@ -10,7 +10,9 @@
 //! - an `idt` or `idtmod` of `u`: `dy/dt − u(x, y) = 0`;
 //! - a `ddt` of `u` that is no charge's derivative: `du(x, y)/dt − y = 0`;
 //! - a `laplace_*` filter of `u`, whose input and states `s` are unknowns
-//!   too: `u − u(x, y) = 0`, `ds/dt − A·s − B·u = 0`, `y − C·s − D·u = 0`.
+//!   too: `u − u(x, y) = 0`, `ds/dt − A·s − B·u = 0`, `y − C·s − D·u = 0`;
+//! - a `zi_*` filter of `u`, whose input and new sample are unknowns too, and
+//!   whose last inputs and outputs the steps hold ([`HeldMove`]).
 //!
 //! The companion each step integrated the circuit's charges on integrates
 //! these too, which every step is held to. An `idtmod`'s unknown is its
@@ -70,6 +72,45 @@ pub(super) struct Stamped {
     pub(super) integrals: Vec<(usize, usize, Value)>,
     /// The part it takes from the `ddt` slots: the charges of the equations.
     pub(super) charges: Vec<(usize, usize, Value)>,
+    /// What the step to the point does to each value they hold, in order.
+    pub(super) held: Vec<HeldMove>,
+    /// How fast the balance of a row moves with time alone, as the step's end
+    /// moves: a filter's output on a ramp.
+    pub(super) rates: Vec<(usize, Value)>,
+}
+
+/// What a step does to a value an instance holds from one of its samples to
+/// the next.
+#[derive(Clone, Debug)]
+#[cfg_attr(not(feature = "veriloga"), allow(dead_code))]
+pub(super) struct HeldMove {
+    /// The held value whose place it takes over, by its place among them.
+    pub(super) from: Option<usize>,
+    /// The unknown at the step's end it takes instead, where that is a
+    /// sample.
+    pub(super) takes: Option<usize>,
+    /// What a unit of it at the step's start adds to the balance of each row
+    /// at the step's end.
+    pub(super) enters: Vec<(usize, Value)>,
+    /// Whether the step ends at a sample the output jumps at.
+    pub(super) jumps: bool,
+    /// The unknown that is the input of the filter whose sample the step ends
+    /// at, beside the first of that filter's values.
+    pub(super) samples: Option<usize>,
+}
+
+#[cfg_attr(not(feature = "veriloga"), allow(dead_code))]
+impl HeldMove {
+    /// The value at `place`, over a step that moves none.
+    fn stays(place: usize) -> Self {
+        Self {
+            from: Some(place),
+            takes: None,
+            enters: Vec::new(),
+            jumps: false,
+            samples: None,
+        }
+    }
 }
 
 /// How a coordinate of `z` that an instance holds meets the recurrence.
@@ -85,6 +126,8 @@ pub(super) enum SlotMap {
         /// Its partials in the unknowns where a period ends.
         reads: Vec<(usize, Value)>,
     },
+    /// It is a value the steps hold, by its place among the instances'.
+    Held(usize),
 }
 
 /// How far a carried instance's equations may move where an `idtmod` wraps
@@ -114,6 +157,14 @@ impl Instance {
     }
 
     fn unknowns(&self) -> usize {
+        match *self {}
+    }
+
+    fn held(&self) -> usize {
+        match *self {}
+    }
+
+    fn samplers(&self) -> std::iter::Empty<(usize, String)> {
         match *self {}
     }
 
@@ -186,17 +237,18 @@ impl Instances {
         })
     }
 
-    /// The absolute tolerance of each `laplace_*` filter's output, in `z`'s
+    /// The absolute tolerances of each filter's input and output, in `z`'s
     /// order: what the absolute tolerances of the circuit's voltages and
-    /// currents leave its input, times the most it amplifies `frequencies`.
-    /// An input whose slopes are not known is taken as one voltage.
+    /// currents leave the input, and that times the most the filter amplifies
+    /// `frequencies`. An input whose slopes are not known is taken as one
+    /// voltage.
     pub(super) fn filter_tolerances(
         start: &CapturedTransientState,
         basis: &ShootingBasis,
         interval: Value,
         tolerances: StepTolerances,
         frequencies: &[Value],
-    ) -> Vec<Value> {
+    ) -> Vec<(Value, Value)> {
         let count = basis.filter_outputs().count();
         if count == 0 {
             return Vec::new();
@@ -221,7 +273,7 @@ impl Instances {
                 } else {
                     tolerances.voltage
                 };
-                input * if gain > 0.0 { gain } else { 1.0 }
+                (input, input * if gain > 0.0 { gain } else { 1.0 })
             })
             .collect()
     }
@@ -233,6 +285,17 @@ impl Instances {
     /// How many unknowns they add to the circuit's.
     pub(super) fn unknowns(&self) -> usize {
         self.list.iter().map(Instance::unknowns).sum()
+    }
+
+    /// How many values they hold from one sample to the next.
+    pub(super) fn held(&self) -> usize {
+        self.list.iter().map(Instance::held).sum()
+    }
+
+    /// Each `zi_*` filter's input, by its unknown, and what a sentence calls
+    /// the filter.
+    pub(super) fn samplers(&self) -> Vec<(usize, String)> {
+        self.list.iter().flat_map(Instance::samplers).collect()
     }
 
     /// Every entry their operators may fill.

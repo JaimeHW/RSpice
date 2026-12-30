@@ -63,7 +63,7 @@
 //!   orbit's own Richardson rule ([`super::certify::MeshConvergence`]), as
 //!   PAC's response is.
 
-use super::forced::{ForcedPeriod, Functional, HeldBecause};
+use super::forced::{ForcedPeriod, Functional, HeldBecause, Reached};
 use super::instances::Instances;
 use super::pac::{
     LinearPeriod, RESPONSES_PER_BLOCK, SMALL_SIGNAL_MESH_UNCERTIFIED, input_excitation,
@@ -106,9 +106,9 @@ fn listed(items: &[String]) -> String {
     }
 }
 
-/// Refuse noise that reaches a change's instant through nodes that hold no
-/// charge ([`ForcedPeriod::unbounded_jitter`]), in one sentence for each
-/// threshold it reaches, naming the noise's devices and the nodes.
+/// Refuse noise that reaches a change's instant, or a filter's samples,
+/// through nodes that hold no charge ([`ForcedPeriod::unbounded_jitter`]), in
+/// one sentence for each it reaches, naming the noise's devices and the nodes.
 fn refuse_unbounded_jitter(
     period: &ForcedPeriod,
     circuit: &CircuitData,
@@ -120,10 +120,20 @@ fn refuse_unbounded_jitter(
     }
     let labels = catalog.labels();
     let names = circuit.node_names_sorted();
-    // Each threshold, the devices whose noise reaches it and the nodes.
+    // Each threshold, the devices whose noise reaches it and the nodes, and
+    // the same of each filter that samples.
     let mut causes: Vec<(String, Vec<String>, Vec<String>)> = Vec::new();
+    let mut samplers: Vec<String> = Vec::new();
     for jitter in found {
-        let threshold = threshold_name(circuit, jitter.gradient, &names);
+        let threshold = match jitter.reached {
+            Reached::Change(gradient) => threshold_name(circuit, gradient, &names),
+            Reached::Samples(filter) => {
+                if !samplers.iter().any(|known| known == filter) {
+                    samplers.push(filter.to_owned());
+                }
+                filter.to_owned()
+            }
+        };
         let at = match causes.iter().position(|(name, ..)| *name == threshold) {
             Some(at) => at,
             None => {
@@ -157,11 +167,13 @@ fn refuse_unbounded_jitter(
         a == b
     };
     let mut entries: Vec<(Vec<String>, Vec<String>, Vec<String>)> = Vec::new();
+    let samples = |name: &String| samplers.contains(name);
     for (threshold, devices, nodes) in causes {
-        match entries
-            .iter_mut()
-            .find(|(_, known, through)| same(known, &devices) && same(through, &nodes))
-        {
+        match entries.iter_mut().find(|(named, known, through)| {
+            same(known, &devices)
+                && same(through, &nodes)
+                && named.first().is_some_and(samples) == samples(&threshold)
+        }) {
             Some((thresholds, ..)) => thresholds.push(threshold),
             None => entries.push((vec![threshold], devices, nodes)),
         }
@@ -178,6 +190,19 @@ fn refuse_unbounded_jitter(
                 ),
             };
             let named = listed(thresholds);
+            if thresholds.first().is_some_and(samples) {
+                let (each, input) = if thresholds.len() == 1 {
+                    ("each of its samples holds", "its input")
+                } else {
+                    ("each of their samples holds", "their inputs")
+                };
+                return format!(
+                    "Noise from {} reaches {named} through {through}, so {each} white noise, \
+                     which has no finite value. Add capacitance at {those}, or filter {input}, \
+                     to run this PNOISE.",
+                    listed(devices)
+                );
+            }
             let (reach, change, jitter, compare) = if thresholds.len() == 1 {
                 (
                     format!("the threshold of {named}"),
@@ -212,7 +237,10 @@ fn refuse_unbounded_jitter(
             listed(&thresholds),
             sentences.join(" ")
         ),
-        thresholds.first().map(String::as_str),
+        thresholds
+            .first()
+            .filter(|name| !samples(name))
+            .map(String::as_str),
     ))
 }
 

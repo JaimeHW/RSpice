@@ -1,23 +1,166 @@
-//! The states of the Verilog-A `laplace_*` filters among the shooting
-//! coordinates.
+//! The states of the Verilog-A `laplace_*` and `zi_*` filters among the
+//! shooting coordinates.
 //!
-//! A filter keeps the states `x` of `dx/dt = A·x + B·u`, `y = C·x + D·u`,
+//! A `laplace_*` keeps the states `x` of `dx/dt = A·x + B·u`, `y = C·x + D·u`,
 //! each the rate of the one before it, so the states of a filter whose poles
 //! lie near `ρ` are powers of `ρ` apart. The coordinate of a state is `w·x`:
 //! with `w` as [`weights`] gives it, no coordinate moves the output by more
 //! than itself, and no rate is faster than `ρ`. A coordinate is then of the
 //! output's size and in its units. The weights are powers of two, so a state
 //! is read and written without rounding.
+//!
+//! A `zi_*` keeps the inputs and the outputs of its last samples, and the
+//! value its output's ramp left. They change at its sampling instants alone,
+//! which its period and its first sample fix. Which of those comes next is
+//! discrete state, the same after a period that holds a whole number of its
+//! samples.
 
 use super::{Probe, ShootingBasis};
-use crate::Value;
+use crate::engine::pss_event::samples::Landing;
+use crate::{CircuitData, Value};
+#[cfg(feature = "veriloga")]
+use rspice_veriloga::vm::{PeriodicOperatorKind, PeriodicOperatorSite};
+#[cfg(feature = "veriloga")]
+use rspice_veriloga::zfilter::ZiCheckpoint;
 
-/// What an accepted point holds of one filter: its states and their rates.
+/// What an accepted point holds of one filter.
 #[derive(Clone, Debug)]
 #[cfg_attr(not(feature = "veriloga"), allow(dead_code))]
 pub(super) struct FilterReading {
+    /// A `laplace_*`'s states, or what a `zi_*` keeps: its inputs, its
+    /// outputs, each the latest first, and the value its ramp left.
     pub(super) state: Vec<Value>,
+    /// The rates of a `laplace_*`'s states.
     pub(super) rate: Vec<Value>,
+    /// A `zi_*`'s output.
+    pub(super) visible: Value,
+}
+
+/// What an accepted point holds of one instance's filters.
+#[derive(Clone, Debug)]
+#[cfg_attr(not(feature = "veriloga"), allow(dead_code))]
+pub(super) struct InstanceReadings {
+    /// Its carried model's index.
+    pub(super) device: usize,
+    pub(super) laplace: Vec<FilterReading>,
+    pub(super) sampled: Vec<FilterReading>,
+}
+
+/// Where a `zi_*` stands on its clock at an accepted point.
+#[derive(Clone, Copy, Debug)]
+#[cfg_attr(not(feature = "veriloga"), allow(dead_code))]
+pub(super) struct SampleClock {
+    /// The sample it takes next.
+    pub(super) next: u64,
+    /// Whether its output is on its way to the last one.
+    pub(super) ramping: bool,
+}
+
+/// What a `zi_*` keeps from one sample to the next.
+#[cfg(feature = "veriloga")]
+pub(super) fn kept_samples(kept: &ZiCheckpoint) -> Vec<Value> {
+    let outputs = if kept.y_hist.is_empty() {
+        std::slice::from_ref(&kept.held)
+    } else {
+        &kept.y_hist
+    };
+    let mut values = kept.x_hist.clone();
+    values.extend_from_slice(outputs);
+    values.push(kept.ramp_start_value);
+    values
+}
+
+/// Have `kept` keep `values`, its [`kept_samples`] with or without the last.
+#[cfg(feature = "veriloga")]
+pub(super) fn write_samples(kept: &mut ZiCheckpoint, values: &[Value]) {
+    let (inputs, outputs) = values.split_at(kept.x_hist.len().min(values.len()));
+    kept.x_hist.copy_from_slice(inputs);
+    let (outputs, ramp) = outputs.split_at(kept.y_hist.len().max(1).min(outputs.len()));
+    if let Some(&held) = outputs.first() {
+        kept.held = held;
+    }
+    for (kept, output) in kept.y_hist.iter_mut().zip(outputs) {
+        *kept = *output;
+    }
+    if let Some(&start) = ramp.first() {
+        kept.ramp_start_value = start;
+    }
+}
+
+/// Whether the output of `kept` is on a ramp at `time`.
+#[cfg(feature = "veriloga")]
+pub(super) fn ramping(kept: &ZiCheckpoint, time: Value) -> bool {
+    kept.ramp_end_time > kept.ramp_start_time && kept.ramp_end_time > time
+}
+
+/// The instants up to `end` that the `zi_*` filters of `circuit` land a run on:
+/// each sample, and the end of each ramp that follows one. A transition is as
+/// long as a filter's last one was.
+pub(in crate::engine::pss_event) fn sample_landings(
+    circuit: &CircuitData,
+    end: Value,
+) -> Vec<Landing> {
+    #[cfg(feature = "veriloga")]
+    {
+        let mut landings = Vec::new();
+        for kept in super::models(circuit)
+            .filter_map(|live| live.checkpoint_state().ok())
+            .flat_map(|state| state.accepted.zi_filters)
+            .filter(|kept| kept.transient_active)
+        {
+            let transition = (kept.ramp_end_time - kept.ramp_start_time).max(0.0);
+            let ramp_end =
+                |time: Value| (transition > 0.0).then_some(Landing { time, jumps: false });
+            landings.extend(ramp_end(kept.ramp_end_time));
+            for index in kept.next_sample_index.. {
+                let time = kept.first_transition + index as Value * kept.period;
+                if time > end {
+                    break;
+                }
+                landings.push(Landing {
+                    time,
+                    jumps: transition == 0.0,
+                });
+                landings.extend(ramp_end(time + transition));
+            }
+        }
+        landings
+    }
+    #[cfg(not(feature = "veriloga"))]
+    {
+        let _ = (circuit, end);
+        Vec::new()
+    }
+}
+
+/// How far the output of `kept` is on its way to the value it holds at
+/// `time`: one where no ramp is under way.
+#[cfg(feature = "veriloga")]
+pub(in crate::engine::pss_event) fn ramp_progress(ramp: (Value, Value), time: Value) -> Value {
+    let (start, end) = ramp;
+    if end <= start || time >= end {
+        1.0
+    } else {
+        ((time - start) / (end - start)).max(0.0)
+    }
+}
+
+/// The output of the `zi_*` that keeps `kept`, where it was last accepted.
+#[cfg(feature = "veriloga")]
+pub(in crate::engine::pss_event) fn sampled_output(kept: &ZiCheckpoint) -> Value {
+    let time = kept.accepted_time.unwrap_or(0.0);
+    let done = ramp_progress((kept.ramp_start_time, kept.ramp_end_time), time);
+    (1.0 - done).mul_add(kept.ramp_start_value, done * kept.held)
+}
+
+/// The reading of the `zi_*` that keeps `kept`.
+#[cfg(feature = "veriloga")]
+pub(super) fn sampled_reading(kept: &ZiCheckpoint) -> FilterReading {
+    FilterReading {
+        state: kept_samples(kept),
+        rate: Vec::new(),
+        visible: sampled_output(kept),
+    }
 }
 
 /// One filter's place in `z`.
@@ -30,16 +173,27 @@ pub(in crate::engine::pss_event) struct FilterCoordinates {
     pub(super) name: String,
     /// What multiplies each state.
     pub(in crate::engine::pss_event) weights: Vec<Value>,
-    /// `C`.
-    output: Vec<Value>,
-    /// What of the output its input gives directly, `D·u`, read from the
-    /// states and their rates.
-    direct: Option<Direct>,
+    law: Law,
     /// How large each coordinate is over a period.
     sizes: Vec<Value>,
-    /// The absolute tolerance of its output: the one its module gives it, or
-    /// what the circuit's tolerances leave.
-    floor: Value,
+    /// The absolute tolerances of its input and of its output: the output's is
+    /// the one its module gives it, or what the circuit's tolerances leave.
+    floors: (Value, Value),
+}
+
+/// How a filter's states meet its output.
+#[derive(Clone, Debug)]
+#[cfg_attr(not(feature = "veriloga"), allow(dead_code))]
+enum Law {
+    Laplace {
+        /// `C`.
+        output: Vec<Value>,
+        /// What of the output its input gives directly, `D·u`, read from the
+        /// states and their rates.
+        direct: Option<Direct>,
+    },
+    /// A `zi_*`, with how many inputs it keeps, which come before its outputs.
+    Sampled { inputs: usize },
 }
 
 /// `D·u = gain·(ẋ_i − Σ row·x)`, of a state `i` the input drives.
@@ -83,21 +237,75 @@ impl FilterCoordinates {
             slot,
             name,
             weights: weights(realization.a, realization.c),
-            output: realization.c.to_vec(),
-            direct,
+            law: Law::Laplace {
+                output: realization.c.to_vec(),
+                direct,
+            },
             sizes: vec![1.0; realization.c.len()],
-            floor: filter.output_abstol().unwrap_or(0.0),
+            floors: (0.0, filter.output_abstol().unwrap_or(0.0)),
         }))
     }
 
-    /// The part of its output that its states hold, `C·x`.
+    /// The coordinates of the `zi_*` that keeps `kept` at `time`, the
+    /// `slot`th of its instance. What a finished ramp left is none: nothing
+    /// reads it again.
+    #[cfg(feature = "veriloga")]
+    pub(super) fn sampled(slot: usize, name: String, kept: &ZiCheckpoint, time: Value) -> Self {
+        let count = kept_samples(kept).len() - usize::from(!ramping(kept, time));
+        Self {
+            slot,
+            name,
+            weights: vec![1.0; count],
+            law: Law::Sampled {
+                inputs: kept.x_hist.len(),
+            },
+            sizes: vec![1.0; count],
+            floors: (0.0, 0.0),
+        }
+    }
+
+    /// Its place among its instance's operators.
+    #[cfg(feature = "veriloga")]
+    pub(in crate::engine::pss_event) fn site(&self) -> PeriodicOperatorSite {
+        let kind = match self.law {
+            Law::Laplace { .. } => PeriodicOperatorKind::Laplace,
+            Law::Sampled { .. } => PeriodicOperatorKind::Sampled,
+        };
+        PeriodicOperatorSite {
+            kind,
+            slot: self.slot,
+        }
+    }
+
+    /// What a coordinate's name says it is.
+    #[cfg(feature = "veriloga")]
+    pub(super) fn state_name(&self, state: usize) -> String {
+        let Law::Sampled { inputs } = self.law else {
+            return format!("state {}", state + 1);
+        };
+        match state.checked_sub(inputs) {
+            None => format!("input {} samples ago", state + 1),
+            Some(0) => "last sample".to_owned(),
+            Some(output) => format!("output {} samples ago", output + 1),
+        }
+    }
+
+    /// The part of its output that its states hold: `C·x`, or a `zi_*`'s
+    /// whole output.
     fn held(&self, reading: &FilterReading) -> Value {
-        dot(&self.output, &reading.state)
+        match &self.law {
+            Law::Laplace { output, .. } => dot(output, &reading.state),
+            Law::Sampled { .. } => reading.visible,
+        }
     }
 
     /// Its output.
     fn output(&self, reading: &FilterReading) -> Value {
-        let direct = self.direct.as_ref().map_or(0.0, |direct| {
+        let direct = match &self.law {
+            Law::Laplace { direct, .. } => direct.as_ref(),
+            Law::Sampled { .. } => None,
+        };
+        let direct = direct.map_or(0.0, |direct| {
             let rate = reading.rate.get(direct.state).copied().unwrap_or(0.0);
             direct.gain * (rate - dot(&direct.row, &reading.state))
         });
@@ -208,7 +416,11 @@ impl ShootingBasis {
     /// The absolute tolerance of coordinate `index` where a filter gives it
     /// one.
     pub(in crate::engine::pss_event) fn filter_floor(&self, index: usize) -> Option<Value> {
-        Some(self.filter_at(index)?.0.floor)
+        let (filter, state) = self.filter_at(index)?;
+        Some(match filter.law {
+            Law::Sampled { inputs } if state < inputs => filter.floors.0,
+            _ => filter.floors.1,
+        })
     }
 
     /// Each filter's name and its output's absolute tolerance, in `z` order.
@@ -216,7 +428,7 @@ impl ShootingBasis {
         &self,
     ) -> impl Iterator<Item = (&str, Value)> {
         self.filters()
-            .map(|(_, _, filter)| (filter.name.as_str(), filter.floor))
+            .map(|(_, _, filter)| (filter.name.as_str(), filter.floors.1))
     }
 
     /// Each filter beside what `probe` read of it.
@@ -225,13 +437,18 @@ impl ShootingBasis {
         probe: &'a Probe,
     ) -> impl Iterator<Item = (&'a FilterCoordinates, &'a FilterReading)> {
         self.filters().filter_map(move |(_, device, filter)| {
-            let (_, readings) = probe.filters.iter().find(|(owner, _)| *owner == device)?;
+            let read = probe.filters.iter().find(|read| read.device == device)?;
+            let readings = match filter.law {
+                Law::Laplace { .. } => &read.laplace,
+                Law::Sampled { .. } => &read.sampled,
+            };
             Some((filter, readings.get(filter.slot)?))
         })
     }
 
-    /// The part of each filter's output that its states hold, `C·x`, where
-    /// `probe` read them. A step of the input moves the output but not this.
+    /// The part of each filter's output that its states hold where `probe`
+    /// read them. A step of a `laplace_*`'s input moves the output but not
+    /// this.
     pub(in crate::engine::pss_event) fn held_outputs<'a>(
         &'a self,
         probe: &'a Probe,
@@ -270,12 +487,13 @@ impl ShootingBasis {
     }
 
     /// Take each filter coordinate's size from `probes`, accepted points of
-    /// the stabilization's last period, and the absolute tolerance of each
-    /// filter whose module gives none from `floors`, in `z` order.
+    /// the stabilization's last period, and the absolute tolerances of its
+    /// input and, where its module gives none, of its output from `floors`, in
+    /// `z` order.
     pub(in crate::engine::pss_event) fn size_filters(
         &mut self,
         probes: &[Probe],
-        floors: &[Value],
+        floors: &[(Value, Value)],
     ) {
         let mut peaks = self.filter_peaks(probes).coordinates.into_iter();
         #[cfg(feature = "veriloga")]
@@ -285,8 +503,9 @@ impl ShootingBasis {
             .flat_map(|model| &mut model.filters)
             .zip(floors)
         {
-            if filter.floor == 0.0 {
-                filter.floor = *floor;
+            filter.floors.0 = floor.0;
+            if filter.floors.1 == 0.0 {
+                filter.floors.1 = floor.1;
             }
             for (size, peak) in filter.sizes.iter_mut().zip(&mut peaks) {
                 // A filter at rest moves by a unit of its output.

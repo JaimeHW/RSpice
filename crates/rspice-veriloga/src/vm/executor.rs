@@ -125,6 +125,11 @@ pub(crate) fn execute_zi_state(
     let input = operands[operands.len() - 2];
     let transition = operands[operands.len() - 1];
     let filter_id = layout.filter_id;
+    if let Some(frame) = context.periodic_frame.as_deref_mut()
+        && let Some(site) = frame.site(PeriodicOperatorKind::Sampled, filter_id)
+    {
+        return Ok(frame.primal(site, input, None, None));
+    }
     let observe = !context.evaluation_mode.dynamic_operators_enabled() || context.samples_landing();
     let filter = context
         .zi_filters
@@ -181,6 +186,15 @@ pub(crate) fn execute_zi_state_derivative(
     let derivative = operands[operands.len() - 2];
     let transition = operands[operands.len() - 1];
     let filter_id = layout.filter_id;
+    // The frame supplies the output, which nothing here moves.
+    if context.small_signal_tape.is_none()
+        && let Some(frame) = context.periodic_frame.as_deref()
+        && frame
+            .site(PeriodicOperatorKind::Sampled, filter_id)
+            .is_some()
+    {
+        return Ok(0.0);
+    }
     let observe = !context.evaluation_mode.dynamic_operators_enabled() || context.samples_landing();
     let filter = context
         .zi_filters

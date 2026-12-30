@@ -45,6 +45,7 @@ mod monodromy;
 mod newton;
 mod pac;
 mod pnoise;
+mod samples;
 mod stb;
 mod variational;
 
@@ -698,7 +699,7 @@ pub(in crate::engine) fn admission_refusal(
     unrepeated_source(circuit, config)
         .or_else(|| jumping_winding_current(circuit))
         .or_else(|| unresolved_source(circuit, config))
-        .or_else(|| opaque_veriloga_refusal(circuit))
+        .or_else(|| opaque_veriloga_refusal(circuit, config))
 }
 
 /// `netlist` as event shooting integrates it: without the transient noise a
@@ -892,7 +893,7 @@ fn source_refusal(name: &str, detail: String) -> SimulationError {
 /// A runtime Verilog-A instance whose operator state is a history no
 /// shooting coordinate carries.
 #[cfg(feature = "veriloga")]
-fn opaque_veriloga_refusal(circuit: &CircuitData) -> Option<SimulationError> {
+fn opaque_veriloga_refusal(circuit: &CircuitData, config: &PssConfig) -> Option<SimulationError> {
     if let Some(refusal) =
         crate::engine::analysis_capability::event_shooting_operator_refusal(circuit)
     {
@@ -903,8 +904,6 @@ fn opaque_veriloga_refusal(circuit: &CircuitData) -> Option<SimulationError> {
         let accepted = &checkpoint.accepted;
         let operator = if !accepted.delay_buffers.is_empty() {
             "absdelay"
-        } else if !accepted.zi_filters.is_empty() {
-            "a zi_* filter"
         } else {
             continue;
         };
@@ -926,7 +925,55 @@ fn opaque_veriloga_refusal(circuit: &CircuitData) -> Option<SimulationError> {
             .into(),
         );
     }
-    unfixed_idtmod_refusal(circuit)
+    unfixed_idtmod_refusal(circuit).or_else(|| unrepeated_samples_refusal(circuit, config.period()))
+}
+
+/// A `zi_*` filter that takes no whole number of samples in the period, so
+/// that its samples fall elsewhere in the next one.
+#[cfg(feature = "veriloga")]
+fn unrepeated_samples_refusal(circuit: &CircuitData, period: Value) -> Option<SimulationError> {
+    basis::models(circuit).find_map(|device| {
+        let (slot, own, _) = device
+            .sampling_clocks(circuit.matrix_size())
+            .into_iter()
+            .find(|&(_, own, _)| !crate::numerics::is_integral_cycle_count(period / own))?;
+        let operator = device
+            .analog_operator_origin("zi", slot)
+            .map_or("zi_*", |origin| origin.operator.as_str());
+        let (own, every) = (instant(own), instant(period));
+        Some(
+            UnsupportedCapabilityError::new(
+                OPAQUE_MODEL_STATE,
+                format!(
+                    "PSS cannot find a steady state with {operator} in '{}' (module '{}'): it \
+                     takes a sample every {own}, and the PSS period of {every} is not a whole \
+                     number of those. Set the fundamental frequency (fund) so that a period \
+                     holds a whole number of samples, or change the filter's sampling period.",
+                    device.name,
+                    device.model_name()
+                ),
+            )
+            .for_analysis_kind(AnalysisKind::Pss)
+            .for_instance(device.name.to_string())
+            .for_module(device.model_name().to_owned())
+            .into(),
+        )
+    })
+}
+
+/// The sampling period and the first instant of every `zi_*` filter that
+/// `circuit` runs.
+fn sampling_clocks(circuit: &CircuitData) -> Vec<(Value, Value)> {
+    #[cfg(feature = "veriloga")]
+    return basis::models(circuit)
+        .flat_map(|device| device.sampling_clocks(circuit.matrix_size()))
+        .map(|(_, every, first)| (every, first))
+        .collect();
+    #[cfg(not(feature = "veriloga"))]
+    {
+        let _ = circuit;
+        Vec::new()
+    }
 }
 
 /// An `idtmod` whose modulus or offset reads more than constants and
@@ -971,7 +1018,7 @@ fn unfixed_idtmod_refusal(circuit: &CircuitData) -> Option<SimulationError> {
 }
 
 #[cfg(not(feature = "veriloga"))]
-fn opaque_veriloga_refusal(_circuit: &CircuitData) -> Option<SimulationError> {
+fn opaque_veriloga_refusal(_circuit: &CircuitData, _config: &PssConfig) -> Option<SimulationError> {
     None
 }
 
@@ -1128,9 +1175,23 @@ impl Engine {
         let points = config.points_per_period.max(2);
         let max_step = period / points as Value;
         let tstab = config.effective_tstab().max(2.0 * period);
+        // The run goes on one period past the last candidate, so the window
+        // from any of them is accepted instants of its own.
+        let tstop = tstab + period;
+        let built = match built {
+            Some(circuit) => resolved.transient_circuit_from(netlist, *circuit, tstop, abort)?,
+            None => resolved.build_transient_circuit_with_abort(netlist, tstop, abort)?,
+        };
         let candidates: Vec<Value> = (0..BOUNDARY_CANDIDATES)
             .map(|k| tstab - period + (k as Value + 0.5) * period / BOUNDARY_CANDIDATES as Value)
             .collect();
+        let clocks = sampling_clocks(&built);
+        let candidates = if clocks.is_empty() {
+            candidates
+        } else {
+            boundary::between_samples(candidates, (tstab - period, tstab), &clocks)
+        };
+        let built = Some(Box::new(built));
         let history_start = tstab - (DISCRETE_ITERATIONS as Value + 2.0) * period;
         let recorded = std::cell::RefCell::new(Vec::new());
         let observer = |time: Value,
@@ -1143,16 +1204,6 @@ impl Engine {
             Ok(())
         };
         let observer: &AcceptedPointObserver<'_> = &observer;
-        // The run goes on one period past the last candidate, so the window
-        // from any of them is accepted instants of its own.
-        let tstop = tstab + period;
-        let built = built
-            .map(|circuit| {
-                resolved
-                    .transient_circuit_from(netlist, *circuit, tstop, abort)
-                    .map(Box::new)
-            })
-            .transpose()?;
         // The sources keep the timing a PSS gives them, as native shooting's
         // do: a default that reads the stop time reads one period.
         let sources = Self::pss_source_basis(config);
@@ -1227,10 +1278,13 @@ impl Engine {
         // The preflight refuses this before the stabilization; a caller
         // that reaches the orbit without it is refused here.
         #[cfg(feature = "veriloga")]
-        if let Some(refusal) = unfixed_idtmod_refusal(&image.circuit) {
+        if let Some(refusal) = unfixed_idtmod_refusal(&image.circuit)
+            .or_else(|| unrepeated_samples_refusal(&image.circuit, period))
+        {
             return Err(refusal);
         }
         let mut basis = ShootingBasis::of(&image)?;
+        basis.fix_clocks(&image.circuit, period);
         basis
             .count_turns(
                 &probes,
