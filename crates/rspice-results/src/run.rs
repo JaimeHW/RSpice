@@ -351,9 +351,22 @@ pub struct ResultsStorageStop {
     pub folder: String,
     /// The plan's storage budget, when it stopped the run rather than the volume.
     pub budget: Option<ResultsStorageBudget>,
+    /// Why the store took none of the run, in its words, when it was not full.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<String>,
 }
 
 impl ResultsStorageStop {
+    /// What kept the store from keeping any of the run, in two words.
+    #[must_use]
+    pub fn unkept_cause(&self) -> &'static str {
+        if self.refused.is_some() {
+            "storage failed"
+        } else {
+            "storage full"
+        }
+    }
+
     /// Whether the store kept none of the run: it filled before the run's first row, and no
     /// plan budget stopped it.
     #[must_use]

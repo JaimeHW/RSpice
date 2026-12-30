@@ -1261,20 +1261,24 @@ pub fn storage_stop_message(stop: &ResultsStorageStop) -> String {
         .map(|free| format!(", {} free", format_bytes(free)))
         .unwrap_or_default();
     // A browser keeps a project's results in the storage it gives the page, not on a volume.
-    let filled = if cfg!(target_arch = "wasm32") {
+    let filled = if let Some(reason) = &stop.refused {
+        format!("{} did not take it ({reason})", stop.folder)
+    } else if cfg!(target_arch = "wasm32") {
         format!("{} is full", stop.folder)
     } else {
         format!("the volume holding {} filled", stop.folder)
     };
-    // The store kept none of the run: the page holds its samples, and a save keeps them, in the
-    // store once it has room or in the project file.
+    // The store kept none of the run: the page holds its samples, and a save offers them to the
+    // store again.
     if stop.kept_nothing() {
-        let shown = if cfg!(target_arch = "wasm32") {
-            ", so only this page holds this run's results until the project is saved"
+        return if cfg!(target_arch = "wasm32") {
+            format!(
+                "Not kept: {filled}. Only this page holds this run's results: keep it open and \
+                 save the project again, or export them"
+            )
         } else {
-            ""
+            format!("Not kept: {filled}; 0 points kept{free}")
         };
-        return format!("Not kept: {filled}; 0 points kept{shown}{free}");
     }
     format!(
         "Stopped{at}: {filled}; {} points kept ({}){free}",

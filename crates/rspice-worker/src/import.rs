@@ -139,7 +139,9 @@ async fn read_into(
     import.finish()?;
     send(import, write, store).await?;
     match ask(store, &ResultsStoreRequest::Finish { write }, Array::new()).await? {
-        ResultsStoreResponse::Finished { full: true, .. } => Err(FULL.to_owned()),
+        ResultsStoreResponse::Full | ResultsStoreResponse::Finished { full: true, .. } => {
+            Err(FULL.to_owned())
+        }
         ResultsStoreResponse::Finished { record, .. } => Ok(record),
         other => Err(refusal(other)),
     }

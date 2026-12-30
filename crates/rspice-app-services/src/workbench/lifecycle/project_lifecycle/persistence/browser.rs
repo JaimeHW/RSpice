@@ -185,6 +185,10 @@ pub(super) async fn run_browser_write_locked(
     {
         return BrowserWriteResult::Failed(error.into());
     }
+    // The file names the segments its runs read, so the project's results
+    // store has them first. Asked for after the permission, which the press
+    // allows for a few seconds only.
+    rspice_app_state::state::run_store::browser::until_settled().await;
     if persist_binding
         && browser_binding_store_supported()
         && let Err(error) = indexed_db_validate_generation(

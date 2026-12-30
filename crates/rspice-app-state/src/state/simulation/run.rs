@@ -185,6 +185,14 @@ impl SimulationRun {
         self.data.results_storage_stop = Some(stop);
     }
 
+    /// Its results storage took at a later offer what it had kept none of.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn results_storage_kept_all(&mut self) {
+        if (self.results_storage_stop()).is_some_and(ResultsStorageStop::kept_nothing) {
+            self.data.results_storage_stop = None;
+        }
+    }
+
     /// How the segment the analysis `label` is kept in ends: stopped as the run's results
     /// storage stopped it, for the analysis it stopped, else completed.
     #[must_use]

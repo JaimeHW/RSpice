@@ -44,6 +44,7 @@ use rspice_simulation_contract::worker_transport::{
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 
+use super::unkept;
 use crate::state::{AnalysisResult, ResultsStorageStop, SimulationState};
 
 mod import;
@@ -91,6 +92,8 @@ struct Cut {
     rows: u64,
     bytes: u64,
     at: Option<f64>,
+    /// Why the store took none of it, when it was not full.
+    refused: Option<String>,
 }
 
 #[derive(Default)]
@@ -104,6 +107,12 @@ struct Client {
     queued: VecDeque<(String, Arc<Segment>)>,
     writing: bool,
     cuts: Vec<Cut>,
+    /// The segments the store took nothing of, and why when it was not full. Each is offered
+    /// again by the next save, and by nothing else: a worker that failed on one would fail on it
+    /// again.
+    refused: HashMap<[u8; 32], Option<String>>,
+    /// The segments the store took when they were offered again.
+    taken: Vec<[u8; 32]>,
     loading: HashSet<[u8; 32]>,
     /// Kept segments that could not be loaded, and why.
     unloadable: HashMap<[u8; 32], String>,
@@ -214,6 +223,8 @@ pub fn follow(
             };
             client.kept.clear();
             client.queued.clear();
+            client.refused.clear();
+            client.taken.clear();
             client.loading.clear();
             client.unloadable.clear();
             client.sought.clear();
@@ -291,7 +302,10 @@ pub async fn preload(bytes: &[u8]) {
         });
     } else {
         // The open project's own store: what it copied in, it keeps now.
-        with(|client| client.kept.extend(kept));
+        with(|client| {
+            client.standing = standing;
+            client.kept.extend(kept);
+        });
     }
     with(|client| {
         client.preloaded = Some((store, held));
@@ -432,9 +446,14 @@ fn open_store(project: Option<String>) {
             client.kept = kept;
             client.queued.clear();
             if let Some(store) = &project {
+                let refused = &client.refused;
+                let offered = open.into_iter().filter(|segment| {
+                    let digest = segment.reader().digest();
+                    digest.is_none_or(|digest| !refused.contains_key(&digest.0))
+                });
                 client
                     .queued
-                    .extend(open.into_iter().map(|segment| (store.clone(), segment)));
+                    .extend(offered.map(|segment| (store.clone(), segment)));
             }
             client.standing = standing;
         });
@@ -488,6 +507,9 @@ fn write_queued() {
                         .map(|meta| meta.analysis)
                         .unwrap_or_default()
                 );
+                if let Some(digest) = segment.reader().digest() {
+                    not_kept(digest, Some(reason));
+                }
             }
         }
         with(|client| client.writing = false);
@@ -520,11 +542,57 @@ pub fn settled() -> bool {
     with(|client| !client.writing && client.queued.is_empty())
 }
 
-/// Wait until [`settled`]: a save waits for it, so the segments its file names are kept.
+/// Offer the store again what it did not take, and wait until every segment made so far has been
+/// written or given up on: a save waits for it, so the segments its file names are kept, or are
+/// known not to be ([`saved_without`]).
 pub async fn until_settled() {
-    while !settled() {
+    with(|client| {
+        let Some(store) = client.store.clone() else {
+            return;
+        };
+        for segment in rspice_results::store_reader::open_segments() {
+            let digest = segment.reader().digest();
+            if digest.is_some_and(|digest| client.refused.contains_key(&digest.0)) {
+                client.queued.push_back((store.clone(), segment));
+            }
+        }
+    });
+    write_queued();
+    let waiting = || {
+        with(|client| {
+            let unwritten = client.writing || !client.queued.is_empty();
+            client.preloading
+                || client.standing == Standing::Opening
+                || (client.standing == Standing::Held && unwritten)
+        })
+    };
+    while waiting() {
         sleep(20).await;
     }
+}
+
+/// What a save says of the runs whose results the open project's store does not keep, if any:
+/// its file names their segments, and only this page holds them.
+pub fn saved_without(simulation: &SimulationState) -> Option<String> {
+    let (names, why) = with(|client| {
+        let names = unkept::runs_not_kept(simulation, |digest| {
+            client.standing == Standing::Held && client.kept.contains_key(digest)
+        });
+        let why = match &client.standing {
+            Standing::HeldElsewhere => {
+                "another tab of this browser holds the project's results store".to_owned()
+            }
+            Standing::Unavailable(reason) => {
+                format!("this browser keeps no results store ({reason})")
+            }
+            _ => match client.refused.values().flatten().next() {
+                Some(reason) => format!("{STORE_FOLDER} did not take them ({reason})"),
+                None => format!("{STORE_FOLDER} is full"),
+            },
+        };
+        (names, why)
+    });
+    (!names.is_empty()).then(|| unkept::saved_without(&names, &why))
 }
 
 async fn sleep(milliseconds: i32) {
@@ -565,11 +633,12 @@ async fn write(segment: &Arc<Segment>) -> Result<(), String> {
                 let bytes = client.kept.entry(digest.0).or_default();
                 *bytes = (*bytes).max(record.bytes);
             });
+            taken(digest);
             return Ok(());
         }
         // The store has no room to begin it: it keeps none of it, and the run says so.
         ResultsStoreResponse::Full => {
-            not_kept(digest);
+            not_kept(digest, None);
             return Ok(());
         }
         other => return Err(refusal(other)),
@@ -602,12 +671,16 @@ async fn write(segment: &Arc<Segment>) -> Result<(), String> {
         .0
     {
         ResultsStoreResponse::Finished { record, full } => (record, full),
+        ResultsStoreResponse::Full => {
+            not_kept(digest, None);
+            return Ok(());
+        }
         other => return Err(refusal(other)),
     };
     let kept = rspice_results::store_reader::parse_digest(&record.digest)?;
     with(|client| client.kept.insert(kept.0, record.bytes));
     if full && record.rows == 0 {
-        not_kept(digest);
+        not_kept(digest, None);
     } else if full {
         let cut = cut(segment, record.rows)?;
         if cut.reader().digest() != Some(kept) {
@@ -627,9 +700,13 @@ async fn write(segment: &Arc<Segment>) -> Result<(), String> {
                 rows: record.rows,
                 bytes: record.bytes,
                 at,
+                refused: None,
             });
+            client.refused.remove(&digest.0);
         });
         repaint();
+    } else {
+        taken(digest);
     }
     Ok(())
 }
@@ -773,19 +850,32 @@ async fn compare_in_worker(
     }
 }
 
-/// The store kept none of the page's segment `digest`: the page keeps its samples, and the run
-/// that reads it says they are not kept.
-fn not_kept(digest: SegmentDigest) {
+/// The store kept none of the page's segment `digest`, being full or for the reason `refused`:
+/// the page keeps its samples, and the run that reads it says they are not kept, once.
+fn not_kept(digest: SegmentDigest, refused: Option<String>) {
     with(|client| {
-        client.cuts.push(Cut {
-            from: digest,
-            to: None,
-            rows: 0,
-            bytes: 0,
-            at: None,
-        });
+        if client.refused.insert(digest.0, refused.clone()).is_none() {
+            client.cuts.push(Cut {
+                from: digest,
+                to: None,
+                rows: 0,
+                bytes: 0,
+                at: None,
+                refused,
+            });
+        }
     });
     repaint();
+}
+
+/// The store keeps the page's segment `digest` whole: the run that said it did not says so no
+/// longer.
+fn taken(digest: SegmentDigest) {
+    with(|client| {
+        if client.refused.remove(&digest.0).is_some() {
+            client.taken.push(digest.0);
+        }
+    });
 }
 
 fn refusal(response: ResultsStoreResponse) -> String {
@@ -848,7 +938,21 @@ fn cut(segment: &Segment, rows: u64) -> Result<Arc<Segment>, String> {
 /// Cut every waveform that reads a segment a full store stopped to the rows the store kept, and
 /// mark the run that holds it.
 fn apply_cuts(simulation: &mut SimulationState) -> Vec<(u64, ResultsStorageStop)> {
-    let cuts = with(|client| std::mem::take(&mut client.cuts));
+    let (cuts, taken) = with(|client| {
+        (
+            std::mem::take(&mut client.cuts),
+            std::mem::take(&mut client.taken),
+        )
+    });
+    if !taken.is_empty() {
+        for run in &mut simulation.retained.runs {
+            let read = unkept::segments_of(run);
+            let refused = with(|client| read.iter().any(|one| client.refused.contains_key(one)));
+            if !refused && taken.iter().any(|digest| read.contains(digest)) {
+                run.results_storage_kept_all();
+            }
+        }
+    }
     let mut stops = Vec::new();
     for cut in cuts {
         for run in &mut simulation.retained.runs {
@@ -897,6 +1001,7 @@ fn apply_cuts(simulation: &mut SimulationState) -> Vec<(u64, ResultsStorageStop)
                     free: None,
                     folder: STORE_FOLDER.to_owned(),
                     budget: None,
+                    refused: cut.refused.clone(),
                 };
                 run.stop_on_results_storage(stop.clone());
                 stops.push((run.id, stop));
@@ -1235,7 +1340,7 @@ thread_local! {
 pub async fn bring_in(analyses: &[AnalysisResult]) {
     let mut digests = HashSet::new();
     for analysis in analyses {
-        segments_of(analysis, &mut digests);
+        unkept::segments_of_analysis(analysis, &mut digests);
     }
     let segments: Vec<([u8; 32], u64)> = with(|client| {
         let stubs = digests.intersection(&client.stubs);
@@ -1630,51 +1735,10 @@ pub fn saved(
 /// Every segment the history's runs read (`unread_only`: only the runs that cannot read their
 /// samples), by digest.
 fn segments_read(simulation: &SimulationState, unread_only: bool) -> HashSet<[u8; 32]> {
-    let mut read = HashSet::new();
-    for run in &*simulation.retained.runs {
-        if unread_only && run.unread_results().is_none() {
-            continue;
-        }
-        for analysis in &run.data.analyses {
-            segments_of(analysis, &mut read);
-        }
-    }
-    read
-}
-
-/// Every segment `analysis` reads, by digest.
-fn segments_of(analysis: &AnalysisResult, read: &mut HashSet<[u8; 32]>) {
-    use rspice_results::analysis_payload::AnalysisResultPayload;
-    for waveform in &analysis.data.waveforms {
-        let waveform = &waveform.data;
-        let complex = waveform
-            .complex
-            .iter()
-            .flat_map(|complex| [&complex.real, &complex.imag]);
-        for values in [&waveform.x, &waveform.y].into_iter().chain(complex) {
-            if let Some((source, _)) = values.stored_window()
-                && let Some((digest, _)) = source.identity()
-            {
-                read.insert(digest);
-            }
-        }
-    }
-    if let Some(AnalysisResultPayload::TransientEvents {
-        digital_traces,
-        real_traces,
-        ..
-    }) = analysis.data.result_payload.as_ref()
-    {
-        let digital = digital_traces
-            .iter()
-            .map(|trace| trace.points.stored_source());
-        let real = real_traces.iter().map(|trace| trace.points.stored_source());
-        for source in digital.chain(real).flatten() {
-            if let Some((digest, _)) = source.identity() {
-                read.insert(digest);
-            }
-        }
-    }
+    (simulation.retained.runs.iter())
+        .filter(|run| !unread_only || run.unread_results().is_some())
+        .flat_map(unkept::segments_of)
+        .collect()
 }
 
 // The worker that keeps the stores, and the requests it has not answered.
@@ -1762,7 +1826,7 @@ fn answered(data: &JsValue) {
 }
 
 /// Refuse every unanswered request with `reason`, and let the worker go: the next request
-/// starts another.
+/// starts another, which holds no store until it opens one, so the project's is opened again.
 fn fail_link(reason: String) {
     let Some(link) = LINK.with(|link| link.borrow_mut().take()) else {
         return;
@@ -1770,6 +1834,18 @@ fn fail_link(reason: String) {
     link.worker.terminate();
     for (_, (_, reject)) in link.pending {
         let _ = reject.call1(&JsValue::UNDEFINED, &JsValue::from_str(&reason));
+    }
+    // A store that was still being opened is refused by the answer above, and one opened for a
+    // project about to be read is opened again by what reads it.
+    let lost = with(|client| {
+        let lost = client.standing == Standing::Held && !client.preloading;
+        if lost {
+            client.standing = Standing::Opening;
+        }
+        lost.then(|| client.store.clone()).flatten()
+    });
+    if lost.is_some() {
+        open_store(lost);
     }
 }
 

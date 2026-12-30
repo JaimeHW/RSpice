@@ -468,6 +468,11 @@ async fn finish(store: &mut Store, write: u32) -> Result<ResultsStoreResponse, S
         }
         Err(error) => {
             let _ = store.dir.remove_segment(index).await;
+            // A store that fills as it closes the segment keeps none of it, as one that has no
+            // room to begin it does.
+            if matches!(error, StoreError::DiskFull) {
+                return Ok(ResultsStoreResponse::Full);
+            }
             return Err(error.to_string());
         }
     };
@@ -511,6 +516,9 @@ async fn finish(store: &mut Store, write: u32) -> Result<ResultsStoreResponse, S
     });
     if let Err(error) = store.dir.save_manifest(&manifest).await {
         let _ = store.dir.remove_segment(index).await;
+        if matches!(error, StoreError::DiskFull) {
+            return Ok(ResultsStoreResponse::Full);
+        }
         return Err(format!(
             "the results store's manifest could not be saved: {error}"
         ));

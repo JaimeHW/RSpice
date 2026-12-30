@@ -931,18 +931,14 @@ fn run_notice(state: &AppState, run_id: rspice_app_state::product::RunId) -> Opt
         // the notice says where it stopped.
         Lifecycle::Completed | Lifecycle::Failed if run.results_storage_stop().is_some() => (
             ToastKind::Error,
-            if run
-                .results_storage_stop()
-                .is_some_and(|stop| stop.budget.is_some())
-            {
-                format!("Run {sequence} stopped: storage limit reached")
-            } else if run
-                .results_storage_stop()
-                .is_some_and(rspice_app_state::state::ResultsStorageStop::kept_nothing)
-            {
-                format!("Run {sequence} results not kept: storage full")
-            } else {
-                format!("Run {sequence} stopped: results storage full")
+            match run.results_storage_stop() {
+                Some(stop) if stop.budget.is_some() => {
+                    format!("Run {sequence} stopped: storage limit reached")
+                }
+                Some(stop) if stop.kept_nothing() => {
+                    format!("Run {sequence} results not kept: {}", stop.unkept_cause())
+                }
+                _ => format!("Run {sequence} stopped: results storage full"),
             },
             run.results_storage_stop()
                 .map(rspice_app_state::workbench::app_state::diagnostic_store::run_notices::storage_stop_message)
@@ -2008,6 +2004,7 @@ mod tests {
             free: Some(84 << 20),
             folder: "/Volumes/X/rspice-results/7-1-0".to_owned(),
             budget: None,
+            refused: None,
         });
         run.lifecycle = Lifecycle::Completed;
         let run_id = run.run_id;
@@ -2043,6 +2040,7 @@ mod tests {
             free: Some(84 << 20),
             folder: "/Volumes/X/rspice-results/7-1-0".to_owned(),
             budget: None,
+            refused: None,
         });
         run.lifecycle = Lifecycle::Completed;
         let run_id = run.run_id;

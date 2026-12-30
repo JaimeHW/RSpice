@@ -371,7 +371,7 @@ pub(crate) fn run_state_words(run: &SimulationRun) -> String {
 /// the run stopped and why, or that none of it was kept.
 fn storage_stop_state_words(stop: &crate::state::ResultsStorageStop) -> String {
     if stop.kept_nothing() {
-        return "Results not kept: storage full".to_owned();
+        return format!("Results not kept: {}", stop.unkept_cause());
     }
     let at = stop
         .at
@@ -969,6 +969,7 @@ mod tests {
             free: Some(0),
             folder: "store".to_owned(),
             budget: None,
+            refused: None,
         };
         let run = &mut state.model.simulation.retained.runs[0];
         assert_eq!(run_state_words(run), "Completed");

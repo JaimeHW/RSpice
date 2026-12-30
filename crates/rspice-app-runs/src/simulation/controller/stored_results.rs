@@ -29,6 +29,7 @@ impl SimulationController {
                 .unwrap_or(&receipt.path)
                 .display()
                 .to_string(),
+            refused: None,
             budget: stop.budget.map(|reached| ResultsStorageBudget {
                 budget: reached.budget,
                 written: reached.written,

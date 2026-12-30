@@ -889,6 +889,21 @@ thread_local! {
 #[cfg(target_arch = "wasm32")]
 pub fn poll_browser_project_save(mut parts: SaveParts<'_>) -> Option<SaveContinuationEvent> {
     let completion = BROWSER_PROJECT_SAVE_RESULTS.with(|queue| queue.borrow_mut().pop_front())?;
+    // What the file names and the browser's store could not be given is said
+    // with every save that wrote it, or a project reopened without its
+    // results would be the first to say so.
+    if matches!(
+        completion.result,
+        crate::workbench::lifecycle::project_lifecycle::BrowserWriteResult::Saved { .. }
+            | crate::workbench::lifecycle::project_lifecycle::BrowserWriteResult::SavedSessionOnly { .. }
+    ) && let Some(without) =
+        rspice_app_state::state::run_store::browser::saved_without(&parts.lifecycle.model.simulation)
+    {
+        parts
+            .lifecycle
+            .model
+            .report_warning("Results not saved", without);
+    }
     let project_copy = completion.prepared.save.is_project_copy();
     let transaction = completion.prepared.save.transaction();
     let named_from = completion.prepared.named_from.clone();

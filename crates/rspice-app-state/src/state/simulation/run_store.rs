@@ -331,3 +331,5 @@ pub mod browser;
 pub mod named;
 #[cfg(test)]
 mod tests;
+#[cfg(any(test, target_arch = "wasm32"))]
+mod unkept;

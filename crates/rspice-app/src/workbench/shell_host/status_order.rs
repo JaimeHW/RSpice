@@ -689,13 +689,11 @@ fn run_outcome(app: &RSpiceApp, availability: &EngineAvailability) -> Option<Run
                 "results storage full"
             };
             // A run the store kept none of did not stop: its results are not kept.
-            let verdict = if run
-                .results_storage_stop()
-                .is_some_and(rspice_app_state::state::ResultsStorageStop::kept_nothing)
-            {
-                "results not kept: storage full".to_owned()
-            } else {
-                format!("stopped{at}: {cause}")
+            let verdict = match run.results_storage_stop() {
+                Some(stop) if stop.kept_nothing() => {
+                    format!("results not kept: {}", stop.unkept_cause())
+                }
+                _ => format!("stopped{at}: {cause}"),
             };
             (
                 Cow::Owned(verdict),
@@ -1345,6 +1343,7 @@ mod tests {
             free: Some(84 << 20),
             folder: "/Volumes/X/rspice-results/7-1-0".to_owned(),
             budget: None,
+            refused: None,
         });
         run.lifecycle = SimulationRunLifecycle::Completed;
         run.elapsed_time = 0.52;

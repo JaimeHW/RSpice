@@ -99,6 +99,46 @@ fn assert_kept(make: fn(&mut RetainedAnalysisResult<RetainedWaveform>) -> Result
     assert!(holds_samples_in_memory(&before));
 }
 
+/// A save names the runs whose samples the browser's store could not be
+/// given, and no other: not a run the store keeps whole.
+#[test]
+fn a_save_names_the_runs_whose_samples_the_store_does_not_keep() {
+    let mut simulation = crate::state::SimulationState::default();
+    for _ in 0..5 {
+        let run = simulation.start_run();
+        // Samples of its own, and so a segment of its own.
+        let samples = vec![1.0, 0.5, run.id as f64];
+        run.keep_analysis(
+            crate::state::AnalysisResult::new(1, AnalysisType::Ac, "AC").with_waveforms(vec![
+                crate::state::RetainedTrace::new(
+                    "V(out)",
+                    vec![1.0, 10.0, 100.0],
+                    samples,
+                    "#ffffff",
+                ),
+            ]),
+        );
+    }
+    let runs = &simulation.retained.runs;
+    let of_newest = unkept::segments_of(&runs[0]);
+    assert!(!of_newest.is_empty());
+    let named = |kept: &dyn Fn(&[u8; 32]) -> bool| unkept::runs_not_kept(&simulation, kept);
+    assert_eq!(named(&|_| true), Vec::<String>::new());
+    assert_eq!(
+        named(&|digest| !of_newest.contains(digest)),
+        [runs[0].name()]
+    );
+    assert_eq!(named(&|_| false).len(), 5);
+
+    let two = ["Run 1".to_owned(), "Run 2".to_owned()];
+    assert_eq!(
+        unkept::saved_without(&two, "the storage is full"),
+        "The saved project does not include the results of \u{201c}Run 1\u{201d} and \
+         \u{201c}Run 2\u{201d}, because the storage is full. Only this page holds them: keep it \
+         open and save again, or export them."
+    );
+}
+
 #[test]
 fn a_finished_analysis_keeps_every_sample_in_the_process_store() {
     assert_kept(store_analysis);
