@@ -104,6 +104,7 @@ pub fn dock_page(ui: &mut Ui, panel: &mut CalculatorPanel, state: &mut ResultsPa
         let catalogue = (page * 0.5).floor();
         (catalogue, page - catalogue - 1.0)
     };
+    let mut picked = None;
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
         column(ui, egui::vec2(catalogue, height), |ui| {
@@ -114,7 +115,7 @@ pub fn dock_page(ui: &mut Ui, panel: &mut CalculatorPanel, state: &mut ResultsPa
         column(ui, egui::vec2(form, height), |ui| {
             ui.add_space(8.0);
             if !panel.form(ui, simulation) {
-                panel.signals(ui, simulation);
+                picked = panel.signals(ui, simulation);
             }
         });
         if listed {
@@ -126,6 +127,11 @@ pub fn dock_page(ui: &mut Ui, panel: &mut CalculatorPanel, state: &mut ResultsPa
             });
         }
     });
+    if let Some((run, analysis)) = state.model.simulation.active_run_index().zip(picked) {
+        crate::workbench::docks::navigator::results_actions::select_result_analysis(
+            state, run, analysis,
+        );
+    }
 }
 
 /// Hand the expression to the waves strips as an expression trace on the

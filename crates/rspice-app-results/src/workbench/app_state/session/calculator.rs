@@ -395,6 +395,11 @@ pub struct CalculatorPanel {
     pub(in crate::workbench) kept: Vec<KeptExpression>,
     /// Where a waveform result is plotted.
     pub(in crate::workbench) plot_into: PlotInto,
+    /// The columns of the shown analysis the signal list draws, and what they
+    /// were filtered from.
+    listed: Option<(ShownResult, String, Arc<[usize]>)>,
+    /// The analyses the list's choice offers of the run shown.
+    offered: Option<(ShownResult, Arc<[usize]>)>,
     /// The significant digits results read to: the reader's preference,
     /// which the page sets as it draws. Copying takes the exact value.
     pub(in crate::workbench) digits: Option<usize>,
@@ -741,6 +746,73 @@ impl CalculatorPanel {
         elsewhere.then(|| format!("Read from {}, the active analysis", analysis.label))
     }
 
+    /// The run's analyses that hold signals, by their place in it, found once
+    /// per result shown. The members of a family hold the same ones, so the
+    /// family stands once: by the member shown, else by its first.
+    pub(in crate::workbench) fn offered_analyses(
+        &mut self,
+        simulation: &SimulationState,
+    ) -> Arc<[usize]> {
+        let shown = ShownResult::of(simulation);
+        if let Some((of, offered)) = &self.offered
+            && *of == shown
+        {
+            return Arc::clone(offered);
+        }
+        let authored = |analysis: &crate::state::AnalysisResult| {
+            analysis
+                .provenance()
+                .map(|provenance| provenance.authored_source_instance_id())
+        };
+        let active = simulation.view.active_analysis_idx;
+        let of_shown = simulation.active_analysis().and_then(authored);
+        let mut seen = std::collections::HashSet::new();
+        let offered: Arc<[usize]> = simulation
+            .active_run()
+            .map_or(&[][..], |run| &run.analyses[..])
+            .iter()
+            .enumerate()
+            .filter(|(_, analysis)| !analysis.waveforms.is_empty())
+            .filter(|&(at, analysis)| match authored(analysis) {
+                Some(authored) if Some(authored) == of_shown => Some(at) == active,
+                Some(authored) => seen.insert(authored),
+                None => true,
+            })
+            .map(|(at, _)| at)
+            .collect();
+        self.offered = Some((shown, Arc::clone(&offered)));
+        offered
+    }
+
+    /// The columns of the shown analysis whose names hold the filter's text,
+    /// found once per filter and result: an analysis may hold a hundred
+    /// thousand.
+    pub(in crate::workbench) fn listed_columns(
+        &mut self,
+        simulation: &SimulationState,
+    ) -> Arc<[usize]> {
+        let shown = ShownResult::of(simulation);
+        if let Some((of, filter, columns)) = &self.listed
+            && *of == shown
+            && *filter == self.signal_filter
+        {
+            return Arc::clone(columns);
+        }
+        let needle = self.signal_filter.to_lowercase();
+        let columns: Arc<[usize]> = simulation
+            .active_analysis()
+            .map_or(&[][..], |analysis| &analysis.waveforms[..])
+            .iter()
+            .enumerate()
+            .filter(|(_, waveform)| {
+                needle.is_empty() || waveform.name.to_lowercase().contains(&needle)
+            })
+            .map(|(column, _)| column)
+            .collect();
+        self.listed = Some((shown, self.signal_filter.clone(), Arc::clone(&columns)));
+        columns
+    }
+
     /// Clear the editor and what was found.
     pub fn clear(&mut self) {
         self.stop();
@@ -1002,6 +1074,38 @@ mod tests {
         assert!(left.is_cancelled());
         assert!(panel.progress().is_none());
         hold_jobs_for_tests(false);
+    }
+
+    /// The signal list holds what the expression reads, the shown analysis's
+    /// signals, and is filtered once for the text typed and the result shown.
+    #[test]
+    fn the_signal_list_is_the_shown_analysis_filtered_once() {
+        let trace = |name: &str| RetainedTrace::new(name, vec![0.0, 1.0], vec![0.0, 1.0], "#fff");
+        let mut run = SimulationRun::new(1);
+        run.add_analysis(
+            AnalysisResult::new(1, AnalysisType::Transient, "TRAN")
+                .with_waveforms(vec![trace("V(in)"), trace("V(out)")]),
+        );
+        run.add_analysis(
+            AnalysisResult::new(2, AnalysisType::Ac, "AC").with_waveforms(vec![
+                trace("V(out)"),
+                trace("V(out2)"),
+                trace("V(in)"),
+            ]),
+        );
+        let mut simulation = SimulationState::default();
+        simulation.retained.runs = vec![run].into();
+        assert!(simulation.select_run(0));
+        assert!(simulation.select_analysis(0));
+        let mut panel = CalculatorPanel::new();
+        assert_eq!(panel.listed_columns(&simulation)[..], [0, 1]);
+        assert_eq!(panel.offered_analyses(&simulation)[..], [0, 1]);
+        panel.signal_filter = "OUT".to_owned();
+        let listed = panel.listed_columns(&simulation);
+        assert_eq!(listed[..], [1]);
+        assert!(Arc::ptr_eq(&listed, &panel.listed_columns(&simulation)));
+        assert!(simulation.select_analysis(1));
+        assert_eq!(panel.listed_columns(&simulation)[..], [0, 1]);
     }
 
     /// The line under the field speaks only when the signal list's head does

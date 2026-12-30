@@ -737,14 +737,14 @@ impl CalculatorPanel {
             .show(ui, |index| rows[index].clone());
     }
 
-    /// The run's signals, filtered as typed; a press puts the signal's name
-    /// in at the caret.
-    pub(super) fn signals(&mut self, ui: &mut Ui, simulation: &SimulationState) {
-        let mut insert = None;
-        self.signals_pane(ui, simulation, &mut insert);
+    /// The shown analysis's signals, filtered as typed; a press puts the
+    /// signal's name in at the caret. Returns the analysis picked instead.
+    pub(super) fn signals(&mut self, ui: &mut Ui, simulation: &SimulationState) -> Option<usize> {
+        let (insert, picked) = self.signals_pane(ui, simulation);
         if let Some(name) = insert {
             self.put_in(ui.ctx(), |_| after(name));
         }
+        picked
     }
 
     /// Put `name`'s call in at the caret: around the selection when there is
