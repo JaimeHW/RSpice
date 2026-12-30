@@ -581,7 +581,8 @@ fn a_failed_save_over_another_version_leaves_the_question_for_the_next_save() {
 }
 
 /// A file another program wrote with every document as this window opened
-/// it holds nobody else's work: the save goes ahead.
+/// it holds nobody else's work: the save goes ahead. Written by a later
+/// RSpice, it may hold settings this one does not read, and the save asks.
 #[test]
 fn a_file_rewritten_with_the_same_documents_is_saved_without_a_question() {
     let (mut app, root) = saved_project("save-same-documents");
@@ -600,6 +601,18 @@ fn a_file_rewritten_with_the_same_documents_is_saved_without_a_question() {
             &app.state
         )
     );
+
+    let mut newer: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    newer["version"]["minor"] = (rspice_project::ProjectVersion::current().minor + 1).into();
+    newer["a_later_setting"] = "kept".into();
+    let newer = serde_json::to_vec_pretty(&newer).unwrap();
+    std::fs::write(&path, &newer).unwrap();
+    place_part(&mut app, 2);
+    let met = app.state.save_project_scope(SaveScope::AllDocuments);
+    assert!(matches!(met, SaveRequestOutcome::Failed(_)), "{met:?}");
+    assert!(app.state.platform.project_lifecycle.save_conflict.is_some());
+    assert_eq!(std::fs::read(&path).unwrap(), newer, "nothing was written");
     let _ = std::fs::remove_dir_all(&root);
 }
 

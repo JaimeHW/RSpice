@@ -76,7 +76,8 @@ impl SavedVersion {
 ///
 /// A file written elsewhere since, in which every document is as this window
 /// `opened` it or as it is `here`, holds nobody's work but this window's, and
-/// is replaced unasked. Any other stops the save.
+/// is replaced unasked. Any other stops the save, and so does one a later
+/// RSpice wrote: it may hold settings no document compared here shows.
 pub(super) fn version_to_replace(
     binding: &PersistenceBinding,
     over: Option<SavedVersion>,
@@ -96,7 +97,7 @@ pub(super) fn version_to_replace(
             .map(|differences| differences.is_empty())
             .map_err(ProjectLifecycleError::InvalidState)
     };
-    if same_as(opened)? || same_as(here)? {
+    if !saved.project.file.version.is_newer() && (same_as(opened)? || same_as(here)?) {
         return Ok(Some(saved));
     }
     Err(PersistenceError::ExternalChange.into())
