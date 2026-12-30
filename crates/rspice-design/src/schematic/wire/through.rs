@@ -60,6 +60,26 @@ impl<'a> WiresThrough<'a> {
         index
     }
 
+    /// The positions in the wire list of every wire that may have a stretch
+    /// in common with the straight run from `start` to `end`, in list order.
+    pub(crate) fn along(&self, start: Point, end: Point) -> Vec<usize> {
+        let (line, from, to) = if start.y == end.y {
+            (self.rows.get(&start.y), start.x, end.x)
+        } else if start.x == end.x {
+            (self.columns.get(&start.x), start.y, end.y)
+        } else {
+            (None, 0, 0)
+        };
+        let (from, to) = (from.min(to), from.max(to));
+        let beside = line.into_iter().flatten();
+        let beside = beside.filter(|(low, high, _)| *low < to && *high > from);
+        let mut found = self.others.clone();
+        found.extend(beside.map(|(_, _, position)| *position));
+        found.sort_unstable();
+        found.dedup();
+        found
+    }
+
     /// The positions in the wire list of every wire through `point`, in
     /// list order.
     pub(crate) fn indices(&self, point: Point) -> Vec<usize> {

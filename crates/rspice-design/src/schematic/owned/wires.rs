@@ -37,6 +37,14 @@ impl Schematic {
         }
         changed
     }
+    /// See [`wire_edit::split_wires_at`].
+    pub fn split_wires_at(&mut self, points: &[Point]) -> bool {
+        let changed = wire_edit::split_wires_at(&mut self.document, &mut self.identity, points);
+        if changed {
+            self.invalidate_topology();
+        }
+        changed
+    }
     /// See [`wire_edit::merge_collinear_wires`].
     pub fn merge_collinear_wires(
         &mut self,

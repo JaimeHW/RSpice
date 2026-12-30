@@ -8,12 +8,13 @@ use super::{
     design_note::DesignNote,
     document::SchematicDocument,
     documentation_shape::{DocumentationShape, clamped_documentation_shape_translation},
-    identity::SchematicIdentity,
+    identity::{FreshIdentities, SchematicIdentity},
     junction_candidates::{collect_junction_candidates, nearest_junction_candidate},
     net_label::{Junction, NetLabel},
     probe::SchematicProbe,
-    wire::Wire,
+    wire::{Wire, WiresThrough},
 };
+use crate::fast_hash::FastSet;
 use rspice_design_model::Point;
 use std::collections::HashSet;
 
@@ -40,7 +41,7 @@ pub struct CopySelection<'a> {
 pub fn capture_complete_selection(
     document: &SchematicDocument,
     selection: CopySelection<'_>,
-    junctions: impl Iterator<Item = Point> + Clone,
+    junctions: impl Iterator<Item = Point>,
     mut terminal_points_for: impl FnMut(&Component) -> Vec<Point>,
     on_sheet: &dyn Fn(u64) -> bool,
 ) -> ClipboardData {
@@ -52,7 +53,7 @@ pub fn capture_complete_selection(
         .collect();
 
     // Get all terminal positions for selected components
-    let selected_terminals: Vec<Point> = selected_comps
+    let selected_terminals: FastSet<Point> = selected_comps
         .iter()
         .flat_map(&mut terminal_points_for)
         .collect();
@@ -85,15 +86,14 @@ pub fn capture_complete_selection(
 
     // Junction dots that sit on a copied wire travel with the selection;
     // a pasted multi-way joint must keep its explicit connection dots.
+    let selected_junctions: FastSet<Point> = junctions.collect();
+    let copied = WiresThrough::new(&wires_to_copy);
     let mut junctions_to_copy: Vec<Point> = document
         .junctions
         .iter()
         .filter(|junction| on_sheet(junction.id))
         .map(|j| j.pos)
-        .filter(|pos| {
-            junctions.clone().any(|selected| selected == *pos)
-                || wires_to_copy.iter().any(|wire| wire.contains_point(*pos))
-        })
+        .filter(|pos| selected_junctions.contains(pos) || !copied.indices(*pos).is_empty())
         .collect();
     junctions_to_copy.sort_by_key(|point| (point.x, point.y));
     junctions_to_copy.dedup();
@@ -378,16 +378,17 @@ impl<'document, 'clipboard> ClipboardPaste<'document, 'clipboard> {
 
         let mut electrical_committed = false;
 
+        let mut fresh = FreshIdentities::of(identity, document);
         // Allocate every identity before remapping references within the copy.
         let mut copied_components = Vec::with_capacity(clipboard_components.len());
         for comp in clipboard_components {
             electrical_committed = true;
-            let new_id = identity.allocate(document);
+            let new_id = fresh.id(document);
             let mut new_comp = comp;
             new_comp.id = new_id;
             new_comp.pos.x = new_comp.pos.x.saturating_add(offset_x);
             new_comp.pos.y = new_comp.pos.y.saturating_add(offset_y);
-            new_comp.name = identity.generate_copy_name(document, &new_comp);
+            new_comp.name = fresh.name_of_copy(document, &new_comp);
             copied_components.push(new_comp);
         }
         references.apply(&mut copied_components);
@@ -396,7 +397,7 @@ impl<'document, 'clipboard> ClipboardPaste<'document, 'clipboard> {
         // Paste wires with new IDs
         for wire in clipboard_wires {
             electrical_committed = true;
-            let new_id = identity.allocate(document);
+            let new_id = fresh.id(document);
             let new_points: Vec<Point> = wire
                 .points
                 .iter()
@@ -409,7 +410,7 @@ impl<'document, 'clipboard> ClipboardPaste<'document, 'clipboard> {
         // document identities and translated attachment anchors.
         for mut label in clipboard_net_labels {
             electrical_committed = true;
-            let new_id = identity.allocate(document);
+            let new_id = fresh.id(document);
             label.id = new_id;
             label.pos = Point::new(
                 label.pos.x.saturating_add(offset_x),
@@ -428,7 +429,7 @@ impl<'document, 'clipboard> ClipboardPaste<'document, 'clipboard> {
                 note.pos.x.saturating_add(offset_x),
                 note.pos.y.saturating_add(offset_y),
             );
-            let new_id = identity.allocate(document);
+            let new_id = fresh.id(document);
             let Ok(new_note) = DesignNote::new(new_id, target, note.kind, note.text) else {
                 continue;
             };
@@ -443,7 +444,7 @@ impl<'document, 'clipboard> ClipboardPaste<'document, 'clipboard> {
             if shape.validate().is_err() {
                 continue;
             }
-            let new_id = identity.allocate(document);
+            let new_id = fresh.id(document);
             shape.id = new_id;
             document.documentation_shapes.push(shape);
         }
@@ -463,7 +464,7 @@ impl<'document, 'clipboard> ClipboardPaste<'document, 'clipboard> {
                 continue;
             }
             electrical_committed = true;
-            let new_id = identity.allocate(document);
+            let new_id = fresh.id(document);
             bus.id = new_id;
             document.buses.push(bus);
             bus_id_map.entry(old_id).or_insert(new_id);
@@ -480,7 +481,7 @@ impl<'document, 'clipboard> ClipboardPaste<'document, 'clipboard> {
             };
             if tap.validate_against_bus(source).is_ok() {
                 electrical_committed = true;
-                tap.id = identity.allocate(document);
+                tap.id = fresh.id(document);
                 document.bus_taps.push(tap);
             }
         }
@@ -490,6 +491,10 @@ impl<'document, 'clipboard> ClipboardPaste<'document, 'clipboard> {
         // without ever manufacturing an electrically meaningless floating
         // marker; another sheet's wires and dots at the same point are not
         // this sheet's.
+        let here = document.junctions.iter();
+        let here = here.filter(|junction| !elsewhere.contains(&junction.id));
+        let mut marked: FastSet<Point> = here.map(|junction| junction.pos).collect();
+        let mut through = None;
         for junction in clipboard_junctions {
             let target = Point::new(
                 junction.x.saturating_add(offset_x),
@@ -498,23 +503,14 @@ impl<'document, 'clipboard> ClipboardPaste<'document, 'clipboard> {
             let valid_target = if let Some(candidates) = &junction_candidates {
                 nearest_junction_candidate(candidates, target, 0) == Some(target)
             } else {
-                document
-                    .wires
-                    .iter()
-                    .filter(|wire| !elsewhere.contains(&wire.id) && wire.contains_point(target))
-                    .map(|wire| wire.id)
-                    .collect::<HashSet<_>>()
-                    .len()
-                    >= 2
+                let through = through.get_or_insert_with(|| WiresThrough::new(&document.wires));
+                let wires = through.indices(target).into_iter();
+                let meeting = wires.filter(|at| !elsewhere.contains(&document.wires[*at].id));
+                meeting.count() >= 2
             };
-            if valid_target
-                && !document
-                    .junctions
-                    .iter()
-                    .any(|junction| junction.pos == target && !elsewhere.contains(&junction.id))
-            {
+            if valid_target && marked.insert(target) {
                 electrical_committed = true;
-                let id = identity.allocate(document);
+                let id = fresh.id(document);
                 document.junctions.push(Junction::new(id, target));
             }
         }
@@ -595,6 +591,58 @@ mod tests {
         assert_eq!(identity.cursor(), 10);
         assert_eq!(document.components.len(), 2);
         assert_eq!(serde_json::to_value(&clipboard).unwrap(), clipboard_before);
+    }
+
+    /// Each part of a block takes a name nothing in the drawing or the block
+    /// has, in any case and past any number written by hand, and each object
+    /// an id of its own.
+    #[test]
+    fn a_pasted_block_takes_names_and_ids_nothing_has() {
+        let part = |id: u64, name: &str| {
+            let mut part =
+                Component::new(id, ComponentType::Resistor, Point::new(0, 40 * id as i32));
+            part.name = name.to_owned();
+            part
+        };
+        let mut document = SchematicDocument {
+            components: vec![
+                part(1, "R1"),
+                part(2, "r7"),
+                part(3, "R_load1"),
+                part(900, "R3"),
+            ],
+            wires: vec![Wire::new(12, vec![Point::new(0, 0), Point::new(100, 0)])],
+            ..SchematicDocument::default()
+        };
+        let clipboard = ClipboardData {
+            components: vec![
+                part(1, "R1"),
+                part(2, "r7"),
+                part(3, "R_load1"),
+                part(4, "R2"),
+            ],
+            wires: vec![Wire::new(5, vec![Point::new(0, 0), Point::new(0, 100)])],
+            ..ClipboardData::default()
+        };
+        let mut identity = SchematicIdentity::with_cursor(12);
+        let pasted = ClipboardPaste::prepare(
+            &mut document,
+            &mut identity,
+            &clipboard,
+            Point::new(500, 500),
+            |_| false,
+        )
+        .expect("it pastes")
+        .expect("something")
+        .commit();
+        let names: Vec<&str> = (pasted.components.iter())
+            .map(|part| part.name.as_str())
+            .collect();
+        let ids: Vec<u64> = (pasted.components.iter().map(|part| part.id))
+            .chain(pasted.wires.iter().map(|wire| wire.id))
+            .collect();
+        assert_eq!(names, ["R8", "R9", "R10", "R11"]);
+        assert_eq!(ids, [13, 14, 15, 16, 17], "past the wire that has 12");
     }
 
     /// A copy of a placed cell keeps the letters the cell was placed with,

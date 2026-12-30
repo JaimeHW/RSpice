@@ -10,7 +10,7 @@ use super::super::super::clipboard_edit;
 #[cfg(test)]
 use super::super::super::{BusDeclaration, BusSlice, BusTapOrientation, DesignNoteKind};
 use super::super::*;
-use rspice_design::schematic::wire::Wire;
+use rspice_design::schematic::wire_edit;
 
 impl SchematicState {
     // =========================================================================
@@ -159,21 +159,7 @@ impl SchematicState {
         scope: &ActiveSheetTopology,
     ) {
         let selection = self.session.editor.selection.clone();
-        let wires = &self.design.document().wires;
-        let ends = |wire: &Wire| [wire.points[0], wire.points[wire.points.len() - 1]];
-        let (pasted, others): (Vec<&Wire>, Vec<&Wire>) = wires
-            .iter()
-            .filter(|wire| wire.points.len() >= 2)
-            .partition(|wire| selection.has_wire(wire.id));
-        let mut joints: Vec<Point> = pasted.iter().flat_map(|wire| ends(wire)).collect();
-        joints.extend(
-            others
-                .iter()
-                .flat_map(|wire| ends(wire))
-                .filter(|end| pasted.iter().any(|wire| wire.contains_point(*end))),
-        );
-        joints.sort_by_key(|point| (point.x, point.y));
-        joints.dedup();
+        let joints = wire_edit::joints_of(self.design.document(), &selection.wires);
         // The pins first, while the pasted wires still have the ids the
         // selection knows them by: a wire pasted with a part stays across it.
         self.split_wires_under_pins(
@@ -182,8 +168,8 @@ impl SchematicState {
             &mut terminal_points_for,
             scope,
         );
-        for joint in joints {
-            self.split_wires_at_t_junction(joint, scope);
+        if self.design.split_wires_at(&joints) {
+            self.session.is_dirty = true;
         }
         let automatic_junctions = self.session.editor.automatic_junctions;
         self.cleanup_wire_topology_with_junction_policy(automatic_junctions, scope);

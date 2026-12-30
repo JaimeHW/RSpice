@@ -5,6 +5,7 @@ use super::{
     identity::SchematicIdentity,
     wire::{Wire, WireSegment, WiresThrough},
 };
+use crate::fast_hash::FastMap;
 use rspice_design_model::Point;
 use std::collections::{HashMap, HashSet};
 
@@ -42,8 +43,24 @@ pub fn split_wire(
 ) -> Option<(u64, u64)> {
     // Find the wire
     let wire_idx = document.wires.iter().position(|w| w.id == wire_id)?;
-    let wire = &document.wires[wire_idx];
+    let (before_points, after_points) = halves(&document.wires[wire_idx], at_point)?;
 
+    // Remove original wire
+    document.wires.remove(wire_idx);
+
+    // Create two new wires
+    let id1 = identity.allocate(document);
+    let id2 = identity.allocate(document);
+
+    document.wires.push(Wire::new(id1, before_points));
+    document.wires.push(Wire::new(id2, after_points));
+
+    Some((id1, id2))
+}
+
+/// The points of `wire` up to `at_point` and from it on, both with
+/// `at_point` itself; `None` where there is nothing to split.
+fn halves(wire: &Wire, at_point: Point) -> Option<(Vec<Point>, Vec<Point>)> {
     // Validate that the point is on the wire
     if !wire.contains_point(at_point) {
         return None;
@@ -98,17 +115,7 @@ pub fn split_wire(
         return None;
     }
 
-    // Remove original wire
-    document.wires.remove(wire_idx);
-
-    // Create two new wires
-    let id1 = identity.allocate(document);
-    let id2 = identity.allocate(document);
-
-    document.wires.push(Wire::new(id1, before_points));
-    document.wires.push(Wire::new(id2, after_points));
-
-    Some((id1, id2))
+    Some((before_points, after_points))
 }
 
 /// Does `points` contain any interior vertex that `simplify_wire_path` would
@@ -472,55 +479,140 @@ pub fn split_wires_under_pins(
 ) -> bool {
     let crossings = super::junction_edit::CrossingIndex::new(&document.wires, &document.junctions);
     let splits = |pin: Point| !crossings.is_unmarked_crossing(pin);
-    let mut changed = false;
-    let mut attached = None;
-    for pins in parts {
-        let on_wires = pins
-            .iter()
-            .copied()
-            .filter(|pin| splits(*pin))
-            .filter(|pin| {
-                let mut met = document.wires.iter();
-                met.any(|wire| !laid_with.contains(&wire.id) && wire.contains_point(*pin))
-            })
-            .collect::<Vec<_>>();
-        for (index, &first) in on_wires.iter().enumerate() {
-            for &second in &on_wires[index + 1..] {
-                let run = WireSegment::new(first, second);
-                if !covers(document, laid_with, run) {
-                    continue;
-                }
-                let attached = attached.get_or_insert_with(|| {
-                    super::junction_edit::placed_pins(document)
-                        .into_iter()
-                        .chain(parts.iter().flatten().copied())
-                        .chain(document.junctions.iter().map(|junction| junction.pos))
-                        .chain(document.net_labels.iter().map(|label| label.pos))
-                        .chain(document.bus_taps.iter().map(|tap| tap.connection_point))
-                        .collect::<Vec<_>>()
-                });
-                let met = attached.iter().any(|point| strictly_inside(run, *point))
-                    || document.wires.iter().any(|wire| {
-                        branches_inside(wire, run)
-                            || laid_with.contains(&wire.id)
-                                && wire.points.iter().any(|point| strictly_inside(run, *point))
-                    });
-                if !met {
-                    take_out_run(document, identity, laid_with, run);
-                    changed = true;
+    // The runs from pin to pin of one part that wires already there cover.
+    // Taking one out covers no other, so none has to be looked for again.
+    let runs = {
+        let through = WiresThrough::new(&document.wires);
+        let there = |at: &usize| !laid_with.contains(&document.wires[*at].id);
+        let mut runs = Vec::new();
+        for pins in parts {
+            let on_wires = pins.iter().copied().filter(|pin| splits(*pin));
+            let on_wires = on_wires
+                .filter(|pin| through.indices(*pin).iter().any(there))
+                .collect::<Vec<_>>();
+            for (index, &first) in on_wires.iter().enumerate() {
+                for &second in &on_wires[index + 1..] {
+                    let run = WireSegment::new(first, second);
+                    let along = through.along(run.start, run.end);
+                    if covers(along.iter().map(|at| &document.wires[*at]), laid_with, run) {
+                        runs.push(run);
+                    }
                 }
             }
         }
-    }
-    for &pin in parts.iter().flatten() {
-        if !splits(pin) {
+        runs
+    };
+    let mut changed = false;
+    let mut attached = None;
+    for run in runs {
+        if changed && !covers(&document.wires, laid_with, run) {
             continue;
         }
-        for wire in wires_to_split_at(document, pin) {
-            changed |= split_wire(document, identity, wire, pin).is_some();
+        let attached = attached.get_or_insert_with(|| {
+            super::junction_edit::placed_pins(document)
+                .into_iter()
+                .chain(parts.iter().flatten().copied())
+                .chain(document.junctions.iter().map(|junction| junction.pos))
+                .chain(document.net_labels.iter().map(|label| label.pos))
+                .chain(document.bus_taps.iter().map(|tap| tap.connection_point))
+                .collect::<Vec<_>>()
+        });
+        let met = attached.iter().any(|point| strictly_inside(run, *point))
+            || document.wires.iter().any(|wire| {
+                branches_inside(wire, run)
+                    || laid_with.contains(&wire.id)
+                        && wire.points.iter().any(|point| strictly_inside(run, *point))
+            });
+        if !met {
+            take_out_run(document, identity, laid_with, run);
+            changed = true;
         }
     }
-    changed
+    let pins = parts.iter().flatten().copied();
+    let pins = pins.filter(|pin| splits(*pin)).collect::<Vec<_>>();
+    split_wires_at(document, identity, &pins) || changed
+}
+
+/// Split every wire that runs through one of `points` without a vertex
+/// there. Says whether any did.
+pub fn split_wires_at(
+    document: &mut SchematicDocument,
+    identity: &mut SchematicIdentity,
+    points: &[Point],
+) -> bool {
+    // Every piece is a piece of one of the drawing's wires, so only what is
+    // left of the wires through a point is asked about it.
+    let through = WiresThrough::new(&document.wires);
+    // The pieces in the order they were made, each `None` once split again.
+    let mut pieces: Vec<Option<Wire>> = Vec::new();
+    let mut left_of: FastMap<usize, Vec<usize>> = FastMap::default();
+    let mut in_use = None;
+    let inside =
+        |wire: &Wire, point: Point| wire.contains_point(point) && !wire.points.contains(&point);
+    for &point in points {
+        // The wires not split yet come first, then the pieces, each in the
+        // order the drawing would hold them.
+        let mut whole = Vec::new();
+        let mut parted = Vec::new();
+        for at in through.indices(point) {
+            if let Some(left) = left_of.get(&at) {
+                let left = left.iter().copied();
+                parted.extend(left.map(|piece| (piece, at)));
+            } else if inside(&document.wires[at], point) {
+                whole.push(at);
+            }
+        }
+        parted.retain(|(piece, _)| {
+            let piece = pieces[*piece].as_ref();
+            piece.is_some_and(|piece| inside(piece, point))
+        });
+        parted.sort_unstable();
+        let whole = whole.into_iter().map(|at| (None, at));
+        let parted = parted.into_iter().map(|(piece, at)| (Some(piece), at));
+        for (piece, at) in whole.chain(parted) {
+            let wire = match piece {
+                Some(piece) => pieces[piece].as_ref(),
+                None => Some(&document.wires[at]),
+            };
+            let Some((before, after)) = wire.and_then(|wire| halves(wire, point)) else {
+                continue;
+            };
+            let in_use = in_use.get_or_insert_with(|| super::identity::live_ids(document));
+            let left = left_of.entry(at).or_default();
+            if let Some(piece) = piece {
+                pieces[piece] = None;
+                left.retain(|other| *other != piece);
+            }
+            for half in [before, after] {
+                let id = identity.allocate_unless(|id| in_use.binary_search(&id).is_ok());
+                left.push(pieces.len());
+                pieces.push(Some(Wire::new(id, half)));
+            }
+        }
+    }
+    let mut at = 0..;
+    document
+        .wires
+        .retain(|_| at.next().is_some_and(|at| !left_of.contains_key(&at)));
+    document.wires.extend(pieces.into_iter().flatten());
+    !left_of.is_empty()
+}
+
+/// Where the wires `laid`, just put down, meet the wiring around them: every
+/// end of theirs, and every end of another wire that lies on one of them.
+/// Each point once, in (x, y) order.
+pub fn joints_of(document: &SchematicDocument, laid: &HashSet<u64>) -> Vec<Point> {
+    let through = WiresThrough::new(&document.wires);
+    let on_one = |end: &Point| {
+        let mut wires = through.indices(*end).into_iter();
+        wires.any(|at| laid.contains(&document.wires[at].id))
+    };
+    let wires = document.wires.iter().filter(|wire| wire.points.len() >= 2);
+    let ends = wires.flat_map(|wire| [wire.points[0], wire.points[wire.points.len() - 1]]);
+    let mut joints = ends.filter(on_one).collect::<Vec<_>>();
+    joints.sort_unstable_by_key(|point| (point.x, point.y));
+    joints.dedup();
+    joints
 }
 
 /// Whether `point` lies on `run` and on neither of its ends.
@@ -552,10 +644,13 @@ fn shared_stretch(run: WireSegment, segment: WireSegment) -> Option<(i128, i128)
 }
 
 /// Whether the wires outside `laid_with` cover every point of `run`.
-fn covers(document: &SchematicDocument, laid_with: &HashSet<u64>, run: WireSegment) -> bool {
-    let mut stretches = document
-        .wires
-        .iter()
+fn covers<'d>(
+    wires: impl IntoIterator<Item = &'d Wire>,
+    laid_with: &HashSet<u64>,
+    run: WireSegment,
+) -> bool {
+    let mut stretches = wires
+        .into_iter()
         .filter(|wire| !laid_with.contains(&wire.id))
         .flat_map(Wire::segments)
         .filter_map(|segment| shared_stretch(run, segment))
@@ -1009,6 +1104,86 @@ pub fn wires_to_split_at(document: &SchematicDocument, point: Point) -> Vec<u64>
 mod tests {
     use super::super::net_label::Junction;
     use super::*;
+
+    /// A drawing of short wires laid on a small grid at random, so that they
+    /// cross, touch and lie on each other in every way.
+    fn tangle(seed: u64) -> SchematicDocument {
+        let mut state = seed;
+        let mut next = |below: u64| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            ((state >> 33) % below) as i32
+        };
+        let mut document = SchematicDocument::default();
+        for id in 1..=60 {
+            let from = Point::new(next(12) * 10, next(12) * 10);
+            let reach = (next(4) + 1) * 10;
+            let to = match next(5) {
+                0 | 1 => Point::new(from.x + reach, from.y),
+                2 | 3 => Point::new(from.x, from.y + reach),
+                _ => Point::new(from.x + reach, from.y + reach),
+            };
+            let mut points = vec![from, to];
+            if next(3) == 0 {
+                points.push(Point::new(to.x, to.y + 20));
+            }
+            document.wires.push(Wire::new(id, points));
+        }
+        document
+    }
+
+    /// Where a block of wires meets the others is what comparing each end with
+    /// each wire finds, and splitting at all of those points leaves the wires
+    /// that splitting at one after another does.
+    #[test]
+    fn a_block_of_wires_joins_as_wire_by_wire() {
+        for seed in 0..40 {
+            let mut document = tangle(seed);
+            let laid: HashSet<u64> = (1..=20).collect();
+            let ends = |wire: &Wire| [wire.points[0], wire.points[wire.points.len() - 1]];
+            let mut expected = Vec::new();
+            for wire in &document.wires {
+                for end in ends(wire) {
+                    let mut others = document.wires.iter().filter(|wire| laid.contains(&wire.id));
+                    if laid.contains(&wire.id) || others.any(|other| other.contains_point(end)) {
+                        expected.push(end);
+                    }
+                }
+            }
+            expected.sort_by_key(|point| (point.x, point.y));
+            expected.dedup();
+            let joints = joints_of(&document, &laid);
+            assert_eq!(joints, expected, "drawing {seed}");
+
+            let mut one_by_one = document.clone();
+            let mut identity = SchematicIdentity::with_cursor(61);
+            for &joint in &joints {
+                for wire in wires_to_split_at(&one_by_one, joint) {
+                    split_wire(&mut one_by_one, &mut identity, wire, joint).expect("inside");
+                }
+            }
+            // The runs a walk over every wire says are covered are the ones
+            // the wires on their line cover.
+            let through = WiresThrough::new(&document.wires);
+            for &first in joints.iter().step_by(3) {
+                for &second in joints.iter().step_by(3) {
+                    let run = WireSegment::new(first, second);
+                    let along = through.along(first, second);
+                    assert_eq!(
+                        covers(along.iter().map(|at| &document.wires[*at]), &laid, run),
+                        covers(&document.wires, &laid, run),
+                        "drawing {seed}, {run:?}"
+                    );
+                }
+            }
+
+            let mut identity = SchematicIdentity::with_cursor(61);
+            let split = split_wires_at(&mut document, &mut identity, &joints);
+            assert_eq!(split, document.wires.len() > 60, "drawing {seed}");
+            assert_eq!(document.wires, one_by_one.wires, "drawing {seed}");
+        }
+    }
 
     /// A point can carry a junction without any wire holding a vertex there —
     /// a junction left behind by an earlier edit is the common way. Dragging

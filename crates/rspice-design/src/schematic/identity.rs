@@ -1,6 +1,7 @@
 //! Schematic object identity, reference counters, and deterministic load repair.
 
 use super::{component::Component, component_type::ComponentType, document::SchematicDocument};
+use crate::fast_hash::{FastMap, FastSet};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
@@ -137,20 +138,12 @@ impl SchematicIdentity {
         self.next_name(document, kind.spice_prefix())
     }
 
-    /// The next free reference name for a copy of `part` in `document`.
-    pub fn generate_copy_name(&mut self, document: &SchematicDocument, part: &Component) -> String {
-        self.next_name(document, &part.name_prefix())
-    }
-
     /// The next free name that starts with `prefix`.
     ///
     /// A number written by a rename or an import counts as used, so the next
     /// name follows the highest one present, and a name already present in
     /// any letter case is never handed out again.
     fn next_name(&mut self, document: &SchematicDocument, prefix: &str) -> String {
-        if prefix.is_empty() {
-            return String::new();
-        }
         let highest = document
             .components
             .iter()
@@ -159,16 +152,31 @@ impl SchematicIdentity {
             .map(|(_, number)| number)
             .max()
             .unwrap_or(0);
+        self.next_name_after(prefix, highest, |candidate| {
+            document
+                .components
+                .iter()
+                .any(|component| component.name.trim().eq_ignore_ascii_case(candidate))
+        })
+    }
+
+    /// [`Self::next_name`] in a drawing whose highest number after `prefix`
+    /// is `highest`; `taken` says whether a part there has a name.
+    fn next_name_after(
+        &mut self,
+        prefix: &str,
+        highest: u32,
+        taken: impl Fn(&str) -> bool,
+    ) -> String {
+        if prefix.is_empty() {
+            return String::new();
+        }
         self.record_component_number(prefix, highest);
         let counter = self.counter(prefix);
         loop {
             *counter = counter.saturating_add(1);
             let candidate = format!("{prefix}{counter}");
-            let taken = document
-                .components
-                .iter()
-                .any(|component| component.name.trim().eq_ignore_ascii_case(&candidate));
-            if !taken || *counter == u32::MAX {
+            if !taken(&candidate) || *counter == u32::MAX {
                 return candidate;
             }
         }
@@ -392,6 +400,72 @@ impl SchematicIdentity {
 /// The id behind `id`, or the first one again behind the last.
 fn following(id: u64, first: u64, end: u64) -> u64 {
     id.checked_add(1).filter(|&id| id < end).unwrap_or(first)
+}
+
+/// Fresh ids and names for the many objects one step adds to a drawing. What
+/// the drawing uses is gathered once: asked again for each object, a block
+/// would take the time of its size multiplied by the drawing's.
+pub(crate) struct FreshIdentities<'a> {
+    identity: &'a mut SchematicIdentity,
+    highest_id: u64,
+    names: Option<NamesInUse>,
+}
+
+/// The names of the parts of a drawing, in capitals.
+struct NamesInUse {
+    all: FastSet<String>,
+    /// The highest number after each prefix.
+    highest: FastMap<String, u32>,
+}
+
+impl NamesInUse {
+    fn of(document: &SchematicDocument) -> Self {
+        let mut highest = FastMap::default();
+        let parts = &document.components;
+        for (prefix, number) in parts.iter().filter_map(|part| numbered_name(&part.name)) {
+            let held = highest.entry(prefix.to_ascii_uppercase()).or_insert(0);
+            *held = number.max(*held);
+        }
+        let all = parts.iter().map(|part| part.name.trim());
+        Self {
+            all: all.map(str::to_ascii_uppercase).collect(),
+            highest,
+        }
+    }
+}
+
+impl<'a> FreshIdentities<'a> {
+    pub(crate) fn of(identity: &'a mut SchematicIdentity, document: &SchematicDocument) -> Self {
+        Self {
+            identity,
+            highest_id: live_ids(document).last().copied().unwrap_or(0),
+            names: None,
+        }
+    }
+
+    /// The next free id of `document`, the drawing this was made for with
+    /// what the step has added to it.
+    pub(crate) fn id(&mut self, document: &SchematicDocument) -> u64 {
+        let highest = self.highest_id;
+        self.identity
+            .allocate_unless(|id| id <= highest && live_id_in_use(document, id))
+    }
+
+    /// The next free reference name for a copy of `part` in `document`, to
+    /// which the step has added no part yet.
+    pub(crate) fn name_of_copy(
+        &mut self,
+        document: &SchematicDocument,
+        part: &Component,
+    ) -> String {
+        let names = (self.names).get_or_insert_with(|| NamesInUse::of(document));
+        let prefix = part.name_prefix();
+        let highest = names.highest.get(&prefix.to_ascii_uppercase());
+        self.identity
+            .next_name_after(&prefix, highest.copied().unwrap_or(0), |name| {
+                names.all.contains(&name.to_ascii_uppercase())
+            })
+    }
 }
 
 /// The letters and the number of a reference name such as `R10` or `r10`.
