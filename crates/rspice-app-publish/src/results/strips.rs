@@ -27,6 +27,7 @@ use rspice_results_ui::waves::stack::pane_log_y;
 use rspice_results_ui::waves::{
     SHARED_X_SLOT, StripModel, StripTrace, TraceKind, UnitPane, anchor_key,
 };
+use rspice_schematic_editor::view::cross_probe::wrapped_signal_name;
 
 use super::curves::{Picture, Sheaves, axis, colour};
 use super::{Drawn, Writer};
@@ -67,14 +68,24 @@ pub(super) fn strips(
     for pane in model.unit_panes() {
         let log = pane_log_y(session, model, &pane);
         let mut strip = writing.strip(&pane.traces, &pane.expressions);
-        strip.y = axis("", pane.unit, scale(log), shown(pane.slot).y);
+        strip.y = axis(
+            writing.quantity(&pane.traces),
+            pane.axis_unit(),
+            scale(log),
+            shown(pane.slot).y,
+        );
         strip.height = if pane.weight > 0.0 { pane.weight } else { 1.0 };
         strip.marks = writing.marks(&pane);
         strips.push(strip);
         // A second axis is a graph of its own here: one graph has one axis.
         for second in &pane.secondary {
             let mut strip = writing.strip(&second.traces, &second.expressions);
-            strip.y = axis("", second.unit, XScale::Linear, shown(second.slot).y);
+            strip.y = axis(
+                writing.quantity(&second.traces),
+                second.unit,
+                XScale::Linear,
+                shown(second.slot).y,
+            );
             strips.push(strip);
         }
     }
@@ -94,7 +105,12 @@ pub(super) fn strips(
         picture: picture.draw(),
         ..Drawn::new(Content::Strips(Strips {
             x: axis(
-                &model.x_label,
+                match model.x_label.as_str() {
+                    "t" => "Time",
+                    "f" => "Frequency",
+                    "x" => "",
+                    name => name,
+                },
                 &model.x_unit,
                 model.x_scale,
                 shown(SHARED_X_SLOT).x,
@@ -134,6 +150,28 @@ struct Writing<'a, 'w> {
 }
 
 impl Writing<'_, '_> {
+    /// What the curves of a graph are, where their unit alone does not say
+    /// it: decibels are a gain when each is the voltage of a net.
+    fn quantity(&self, traces: &[usize]) -> &'static str {
+        let mut traces = traces
+            .iter()
+            .filter_map(|index| self.model.traces.get(*index))
+            .filter(|trace| trace.visible && !trace.overlay);
+        let Some(first) = traces.next() else {
+            return "";
+        };
+        let is_voltage = |trace: &StripTrace| {
+            wrapped_signal_name(trace.source_waveform_name.trim(), 'V').is_some()
+        };
+        match first.kind {
+            TraceKind::GroupDelay => "Group delay",
+            TraceKind::PhaseDeg => "Phase",
+            TraceKind::MagnitudeDb if is_voltage(first) && traces.all(is_voltage) => "Gain",
+            TraceKind::MagnitudeDb => "Magnitude",
+            _ => "",
+        }
+    }
+
     fn strip(&mut self, traces: &[usize], expressions: &[usize]) -> Strip {
         let mut drawn = Vec::<Trace>::new();
         // The runs of a stepped signal are one trace.

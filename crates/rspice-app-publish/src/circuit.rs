@@ -106,7 +106,26 @@ impl Circuit {
                 });
             }
         }
+        circuit.tell_sheets_apart();
         circuit
+    }
+
+    /// Sheets of one name are different drawings, so each says the block that
+    /// opens it: "filter (XF1)".
+    fn tell_sheets_apart(&mut self) {
+        let mut seen = HashMap::<String, usize>::new();
+        for sheet in &self.sheets {
+            *seen.entry(sheet.name.to_ascii_lowercase()).or_default() += 1;
+        }
+        for sheet in &mut self.sheets {
+            let path = self.masters[sheet.master]
+                .copies
+                .first()
+                .map_or("", |copy| copy.path.trim_end_matches('.'));
+            if seen[&sheet.name.to_ascii_lowercase()] > 1 && !path.is_empty() {
+                sheet.name = format!("{} ({path})", sheet.name);
+            }
+        }
     }
 
     /// What the page calls the net that the simulator calls `engine`.
@@ -124,6 +143,10 @@ impl Circuit {
     /// The part that the simulator calls `engine`.
     pub fn part(&self, engine: &str) -> Option<&Part> {
         self.part_index(engine).map(|index| &self.parts[index])
+    }
+
+    pub fn parts(&self) -> &[Part] {
+        &self.parts
     }
 
     /// The first page of the drawing `key` names.

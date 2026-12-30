@@ -322,6 +322,10 @@ impl<'a> Build<'a> {
             }
         }
         if set.figures.is_empty() {
+        // The name of its one kind of view says nothing the result does not.
+        if let [only] = set.figures.as_mut_slice() {
+            only.name.clone_from(&set.name);
+        }
             let why = why.unwrap_or_else(|| "There is nothing to show".to_owned());
             self.left_out
                 .push((result.name.clone(), why.trim_end_matches('.').to_owned()));

@@ -213,13 +213,40 @@ pub(crate) fn colour(colour: egui::Color32) -> Colour {
     Colour([colour.r(), colour.g(), colour.b()])
 }
 
+/// An axis; one without a name takes the name of what its unit measures.
 pub(crate) fn axis(name: &str, unit: &str, scale: XScale, range: Option<(f64, f64)>) -> Axis {
     Axis {
-        name: name.to_owned(),
+        name: match name.trim() {
+            "" => quantity(unit).to_owned(),
+            name => name.to_owned(),
+        },
         unit: unit.to_owned(),
         log: scale == XScale::Log10,
         range: range
             .filter(|(from, to)| from.is_finite() && to.is_finite() && from < to)
             .map(|(from, to)| [from, to]),
+    }
+}
+
+/// What is measured in `unit`, or nothing for a unit that says too little.
+fn quantity(unit: &str) -> &'static str {
+    match unit {
+        "V" => "Voltage",
+        "A" => "Current",
+        "W" => "Power",
+        "\u{3a9}" => "Impedance",
+        "S" => "Admittance",
+        "F" => "Capacitance",
+        "H" => "Inductance",
+        "C" => "Charge",
+        "s" => "Time",
+        "Hz" => "Frequency",
+        "\u{b0}C" => "Temperature",
+        "\u{b0}" | "rad" => "Phase",
+        "%" => "Share",
+        "dBc/Hz" => "Phase noise",
+        unit if unit.starts_with("dB") => "Level",
+        unit if unit.ends_with("/Hz") || unit.ends_with("/\u{221a}Hz") => "Noise density",
+        _ => "",
     }
 }

@@ -281,15 +281,16 @@ impl Items<'_> {
         if !under.is_empty() {
             items.push(Item::Other { shapes: under });
         }
-        items.extend(nets.into_iter().map(|(name, shapes)| Item::Net {
-            name: name.to_owned(),
-            shapes,
-        }));
         items.extend(
             parts
                 .into_iter()
                 .filter_map(|(id, body, labels)| self.part(id, body, labels)),
         );
+        // The page fills the box of a part, so the names of nets go over it.
+        items.extend(nets.into_iter().map(|(name, shapes)| Item::Net {
+            name: name.to_owned(),
+            shapes,
+        }));
         if !over.is_empty() {
             items.push(Item::Other { shapes: over });
         }
