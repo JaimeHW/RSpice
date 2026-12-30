@@ -228,7 +228,16 @@ pub(crate) fn cursors_section(ui: &mut Ui, state: &mut ResultsParts<'_>) {
     answer_section(ui, state, requests);
 }
 
-/// Carry out what the reader asked of the Cursors section.
+/// The rows of the menu the box that reads the cursors has.
+pub(super) fn cursor_menu(ui: &mut Ui, state: &mut ResultsParts<'_>) {
+    let requests = with_readout(state, &Tokens::get(ui.ctx()), true, |session, source| {
+        cursor_section::box_menu(ui, session, source)
+    });
+    answer_section(ui, state, requests);
+}
+
+/// Carry out what the reader asked of the Cursors section or of the box's
+/// menu.
 fn answer_section(
     ui: &Ui,
     state: &mut ResultsParts<'_>,

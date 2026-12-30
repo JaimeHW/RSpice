@@ -6,7 +6,11 @@
 //! It stands on the pane the reader works in, one box for a document, in
 //! the quarter of the plot with the least drawn, clear of the cursor just
 //! placed, until the reader drags it by its head to a place of their own.
-//! Closing it leaves the cursors, and the plot's menu shows it again.
+//!
+//! While it stands, the details panel leaves out what it reads. Closing it
+//! leaves the cursors and brings their values to the panel, and the plot's
+//! menu shows the box again. A right click on it offers what the panel's
+//! section does: typing where a cursor stands, adding a marker, copying.
 //!
 //! It takes up half the height of its plot at most. A plot of more signals
 //! than that lists as many as fit, the selected one always among them, and
@@ -83,6 +87,20 @@ pub struct CursorBox {
     grabbed: Option<Vec2>,
     /// Whether it was drawn since the bar last asked.
     drawn: bool,
+    /// The pane it was last drawn on, and the pass it was drawn in.
+    stood: Option<(WavePanePresentationKey, u64)>,
+    /// The pass the details panel last asked in, and what it was told.
+    asked: Option<(u64, bool)>,
+    /// What the reader types in its menu for where A and B stand.
+    pub(super) typed: [Option<TypedPosition>; 2],
+}
+
+/// Where a cursor stands as the reader types it in the box's menu.
+#[derive(Debug, Clone, Default)]
+pub(super) struct TypedPosition {
+    pub text: String,
+    /// Why the text was not taken, until it is typed in again.
+    pub refused: Option<String>,
 }
 
 impl CursorBox {
@@ -123,6 +141,21 @@ impl CursorBox {
     /// the cursors itself only while the box does not.
     pub fn take_drawn(&mut self) -> bool {
         std::mem::take(&mut self.drawn)
+    }
+
+    /// Whether the box reads the cursors on `pane`, so that the details
+    /// panel, asking in `pass`, leaves them out. The panel is laid out before
+    /// the plot, so this answers of the pass before. A panel that was not
+    /// shown then is told what it last was, and does not change on its second
+    /// frame.
+    pub(super) fn reads_for_panel(&mut self, pane: &WavePanePresentationKey, pass: u64) -> bool {
+        let last = |held: u64| held + 1 >= pass;
+        let told = match self.asked {
+            Some((asked, told)) if !last(asked) => told,
+            _ => (self.stood.as_ref()).is_some_and(|(stood, held)| stood == pane && last(*held)),
+        };
+        self.asked = Some((pass, told));
+        told
     }
 
     /// What each document keeps, for the window that shows them to save.
@@ -638,10 +671,7 @@ pub(crate) fn show(ui: &mut Ui, host: &mut impl StackHost, frame: &BoxFrame<'_>)
     let slack = room.size() - size;
     let place = session.cursor_box.place(document);
     let shares = place.at.unwrap_or_else(|| {
-        let key = WavePanePresentationKey {
-            analysis: model.analysis_key,
-            unit: frame.pane.unit.to_owned(),
-        };
+        let key = pane_key(frame);
         let line = placed_line(session, frame);
         let chosen = session
             .cursor_box
@@ -671,12 +701,16 @@ pub(crate) fn show(ui: &mut Ui, host: &mut impl StackHost, frame: &BoxFrame<'_>)
             Vec2::splat(CLOSE_SIDE),
         )
     };
-    let _ = ui.interact(Rect::from_min_size(min, size), id, Sense::click_and_drag());
+    let body = ui.interact(Rect::from_min_size(min, size), id, Sense::click_and_drag());
     let mut handle = head(min);
     handle.max.x = close(min).left();
     let handle = ui
         .interact(handle, id.with("head"), Sense::click_and_drag())
-        .on_hover_cursor(egui::CursorIcon::Grab);
+        .on_hover_cursor(egui::CursorIcon::Grab)
+        .on_hover_text(
+            "Drag to move this box. Right-click it to type where a cursor stands, add a marker, \
+             or copy the values.",
+        );
     let mut min = min;
     if let Some(pointer) = handle.interact_pointer_pos().filter(|_| handle.dragged()) {
         let hold = *session
@@ -779,7 +813,7 @@ pub(crate) fn show(ui: &mut Ui, host: &mut impl StackHost, frame: &BoxFrame<'_>)
     if IconButton::new(Icon::Close)
         .side(CLOSE_SIDE)
         .plain()
-        .tooltip("Close the cursor values. The plot's menu shows them again.")
+        .tooltip("Close this box. The details panel shows the values instead.")
         .show(&mut corner)
         .clicked()
     {
@@ -787,9 +821,38 @@ pub(crate) fn show(ui: &mut Ui, host: &mut impl StackHost, frame: &BoxFrame<'_>)
         ui.ctx().request_repaint();
     }
     session.cursor_box.drawn = true;
+    let pass = ui.ctx().cumulative_pass_nr();
+    let stood = &mut session.cursor_box.stood;
+    match stood {
+        Some((pane, held)) if is_pane(pane, frame) => *held = pass,
+        _ => *stood = Some((pane_key(frame), pass)),
+    }
     // What is absent of samples still being read off the frame is asked for
     // again.
     session.cursor_box.reading = arrived.then_some(reading);
+
+    // Its head and its body are one box to a right click.
+    if body.secondary_clicked() || handle.secondary_clicked() {
+        session.cursor_box.typed = Default::default();
+    }
+    if handle.secondary_clicked()
+        && let Some(at) = handle.interact_pointer_pos()
+    {
+        rspice_ui_kit::widgets::raise_context_menu(&body, at);
+    }
+    crate::context_menu::context_menu_with_fields(&body, |ui| host.cursor_menu(ui));
+}
+
+fn pane_key(frame: &BoxFrame<'_>) -> WavePanePresentationKey {
+    WavePanePresentationKey {
+        analysis: frame.model.analysis_key,
+        unit: frame.pane.unit.to_owned(),
+    }
+}
+
+/// Whether `key` names the pane `frame` tells of.
+fn is_pane(key: &WavePanePresentationKey, frame: &BoxFrame<'_>) -> bool {
+    key.analysis == frame.model.analysis_key && key.unit == frame.pane.unit
 }
 
 /// Where the line of the cursor just placed or moved stands on the screen,

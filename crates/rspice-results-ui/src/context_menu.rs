@@ -2,7 +2,9 @@
 //! widget that has the keyboard opens what a right click opens, as every
 //! desktop toolkit does, so a plot's or a trace's menu needs no pointer.
 
-use egui::{InnerResponse, Key, Modifiers, Popup, Response, SetOpenCommand, Ui};
+use egui::{
+    InnerResponse, Key, Modifiers, Popup, PopupCloseBehavior, Response, SetOpenCommand, Ui,
+};
 
 /// Show `add_contents` as `response`'s context menu: opened by a right click
 /// on it, or by Shift+F10 or the Menu key while it has the keyboard, then
@@ -11,13 +13,36 @@ pub(crate) fn context_menu<R>(
     response: &Response,
     add_contents: impl FnOnce(&mut Ui) -> R,
 ) -> Option<InnerResponse<R>> {
+    show(response, PopupCloseBehavior::CloseOnClick, add_contents)
+}
+
+/// [`context_menu`] for a menu with fields to type in: a click inside does
+/// not close it, so each of its rows closes it itself.
+pub(crate) fn context_menu_with_fields<R>(
+    response: &Response,
+    add_contents: impl FnOnce(&mut Ui) -> R,
+) -> Option<InnerResponse<R>> {
+    show(
+        response,
+        PopupCloseBehavior::CloseOnClickOutside,
+        add_contents,
+    )
+}
+
+fn show<R>(
+    response: &Response,
+    close_behavior: PopupCloseBehavior,
+    add_contents: impl FnOnce(&mut Ui) -> R,
+) -> Option<InnerResponse<R>> {
     let from_keys = response.has_focus()
         && (response
             .ctx
             .input_mut(|input| input.consume_key(Modifiers::SHIFT, Key::F10))
             || rspice_ui_kit::input::menu_key_pressed(&response.ctx));
     let id = Popup::default_response_id(response);
-    let mut popup = rspice_ui_kit::widgets::context_menu_popup(response).id(id);
+    let mut popup = rspice_ui_kit::widgets::context_menu_popup(response)
+        .id(id)
+        .close_behavior(close_behavior);
     if from_keys {
         popup = popup.open_memory(Some(SetOpenCommand::Bool(true)));
     }

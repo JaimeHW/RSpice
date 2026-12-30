@@ -612,12 +612,30 @@ fn an_offset_marker_three_db_below_a_low_pass_peak_reads_where_it_falls() {
     }
 }
 
+/// Close the box on the plot, or show it.
+fn open_box(state: &mut ResultsTestHost, open: bool) {
+    let session = &mut state.results.results.session;
+    let document = rspice_results_ui::waves::cursor_box::document_drawn(session);
+    session.cursor_box.set_open(document, open);
+}
+
+const fn key(key: egui::Key) -> egui::Event {
+    egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
 /// A cursor's X is typed in place: a click on it in the Cursors section opens
 /// it, and the typed value is where the cursor then stands.
 #[test]
 fn a_typed_cursor_value_lands_on_that_x() {
     let mut state = host_on(damped_run());
     place_cursors(&mut state, Some(1.0e-3), Some(2.0e-3));
+    open_box(&mut state, false);
     let ctx = theme_context();
     whole_frame(&ctx, &mut state.results_parts(), Vec::new());
     let shapes = whole_frame(&ctx, &mut state.results_parts(), Vec::new());
@@ -644,13 +662,6 @@ fn a_typed_cursor_value_lands_on_that_x() {
             }],
         );
     }
-    let key = |key: egui::Key| egui::Event::Key {
-        key,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers: egui::Modifiers::default(),
-    };
     // The field opens on the printed X and takes the keyboard.
     whole_frame(&ctx, &mut state.results_parts(), Vec::new());
     let mut typing = vec![key(egui::Key::End)];
@@ -1064,9 +1075,9 @@ fn the_cursors_section_reads_the_active_pane_alone() {
 }
 
 /// The box on the plot reads each signal at A and at B and how much it
-/// changes, under where the cursors stand and how far apart. Its button
-/// closes it and leaves the cursors, and the bar states them until the box
-/// is back.
+/// changes, under where the cursors stand and how far apart, and the panel
+/// leaves them out. Its button closes it and leaves the cursors, and the
+/// panel and the bar state them until the box is back.
 #[test]
 fn the_box_reads_the_cursors_on_the_plot_and_closing_it_leaves_them() {
     let mut state = host_on(damped_run());
@@ -1093,6 +1104,14 @@ fn the_box_reads_the_cursors_on_the_plot_and_closing_it_leaves_them() {
     for word in ["\u{0394}", "1/\u{0394}t", "1.000 kHz"] {
         assert!(reads(&shapes, word), "{word}: {:?}", on_plot(&shapes));
     }
+    let in_panel = |shapes: &[ClippedShape]| {
+        placed_texts(shapes)
+            .into_iter()
+            .filter(|(_, rect)| rect.top() > FRAME.y - 240.0)
+            .map(|(text, _)| text)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(in_panel(&shapes), [""; 0], "the panel repeats nothing");
     let t = Tokens::get(&ctx);
     assert_eq!(
         super::super::inline_cursor_readout(&mut state.results_parts(), &t),
@@ -1112,6 +1131,11 @@ fn the_box_reads_the_cursors_on_the_plot_and_closing_it_leaves_them() {
     click_at(&ctx, &mut state, close);
     let shapes = whole_frame(&ctx, &mut state.results_parts(), Vec::new());
     assert!(!reads(&shapes, "1.000 kHz"), "the box is closed");
+    let panel = in_panel(&whole_frame(&ctx, &mut state.results_parts(), Vec::new()));
+    assert!(
+        panel.contains(&"Cursors".to_owned()) && panel.contains(&"1.000 ms".to_owned()),
+        "the panel reads them instead: {panel:?}"
+    );
     assert_eq!(
         (cursors.a, cursors.b),
         (
@@ -1124,13 +1148,107 @@ fn the_box_reads_the_cursors_on_the_plot_and_closing_it_leaves_them() {
         .expect("the bar states them");
     assert!(inline.starts_with("A "), "{inline}");
 
-    let session = &mut state.results.results.session;
-    let document = rspice_results_ui::waves::cursor_box::document_drawn(session);
-    session.cursor_box.set_open(document, true);
+    open_box(&mut state, true);
     let shapes = whole_frame(&ctx, &mut state.results_parts(), Vec::new());
     assert!(
         reads(&shapes, "1.000 kHz"),
         "the plot's menu brings it back"
+    );
+}
+
+/// A marker is read in the panel, where the box has no room for it, and the
+/// cursors the box reads are not repeated beside it.
+#[test]
+fn the_panel_reads_a_marker_while_the_box_reads_the_cursors() {
+    let mut state = host_on(damped_run());
+    place_cursors(&mut state, Some(1.0e-3), Some(2.0e-3));
+    let ctx = theme_context();
+    whole_frame(&ctx, &mut state.results_parts(), Vec::new());
+    super::super::readout::add_named(&mut state.results_parts(), "Vertical marker");
+    let shapes = whole_frame(&ctx, &mut state.results_parts(), Vec::new());
+    let panel: Vec<String> = placed_texts(&shapes)
+        .into_iter()
+        .filter(|(_, rect)| rect.top() > FRAME.y - 240.0)
+        .map(|(text, _)| text)
+        .collect();
+    assert!(panel.contains(&"Markers".to_owned()), "{panel:?}");
+    assert!(
+        panel.iter().any(|text| text.starts_with("M1")),
+        "the marker has a column: {panel:?}"
+    );
+    assert!(
+        !panel.iter().any(|text| text == "A" || text == "B"),
+        "the cursors have none: {panel:?}"
+    );
+}
+
+/// A right click on the box offers where each cursor stands to type, and
+/// Enter moves the cursor there; what does not read as a value moves
+/// nothing.
+#[test]
+fn where_a_cursor_stands_is_typed_in_the_boxs_menu() {
+    let mut state = host_on(damped_run());
+    place_cursors(&mut state, Some(1.0e-3), Some(2.0e-3));
+    let ctx = theme_context();
+    whole_frame(&ctx, &mut state.results_parts(), Vec::new());
+    let shapes = whole_frame(&ctx, &mut state.results_parts(), Vec::new());
+    let (_, line) = placed_texts(&shapes)
+        .into_iter()
+        .find(|(text, _)| text == "1/\u{0394}t")
+        .expect("the box stands");
+    let at = line.center();
+    let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Secondary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    for events in [
+        vec![egui::Event::PointerMoved(at)],
+        vec![button(true)],
+        vec![button(false)],
+    ] {
+        whole_frame(&ctx, &mut state.results_parts(), events);
+    }
+    let shapes = whole_frame(&ctx, &mut state.results_parts(), Vec::new());
+    let menu = texts(&shapes);
+    for row in ["Add", "Snap to samples", "Copy this pane"] {
+        assert!(menu.contains(&row.to_owned()), "{row}: {menu:?}");
+    }
+    // The field for A is over the menu's rows, over the one for B.
+    let (_, field) = placed_texts(&shapes)
+        .into_iter()
+        .filter(|(text, rect)| text == "1.000 ms" && rect.top() > at.y)
+        .min_by(|(_, one), (_, other)| one.top().total_cmp(&other.top()))
+        .expect("A's field");
+    click_at(&ctx, &mut state, field.center());
+    let type_in = |state: &mut ResultsTestHost, text: &str| {
+        let mut typing = vec![key(egui::Key::End)];
+        typing.extend(std::iter::repeat_with(|| key(egui::Key::Backspace)).take(12));
+        typing.push(egui::Event::Text(text.to_owned()));
+        whole_frame(&ctx, &mut state.results_parts(), typing);
+        whole_frame(
+            &ctx,
+            &mut state.results_parts(),
+            vec![key(egui::Key::Enter)],
+        );
+        state.results.results.session.cursors
+    };
+    let refused = type_in(&mut state, "somewhere");
+    assert_eq!((refused.a, refused.b), (Some(1.0e-3), Some(2.0e-3)));
+    let shown = texts(&whole_frame(&ctx, &mut state.results_parts(), Vec::new()));
+    assert!(
+        shown.contains(&"somewhere".to_owned()),
+        "what was typed stays to be put right: {shown:?}"
+    );
+    let moved = type_in(&mut state, "1.25 ms");
+    let a = moved.a.expect("A stands");
+    assert!((a - 1.25e-3).abs() < 1e-15, "A stands at {a}");
+    assert_eq!(moved.b, Some(2.0e-3));
+    let shown = texts(&whole_frame(&ctx, &mut state.results_parts(), Vec::new()));
+    assert!(
+        !shown.contains(&"Snap to samples".to_owned()),
+        "Enter closes the menu"
     );
 }
 

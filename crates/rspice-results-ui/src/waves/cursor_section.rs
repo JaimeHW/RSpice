@@ -11,6 +11,10 @@
 //! The pane's horizontal cursors follow in a table of their own: the levels
 //! in its head, and where each trace crosses them.
 //!
+//! While the box on the plot reads A and B ([`super::cursor_box`]), the
+//! section leaves their columns out, and with no marker and no horizontal
+//! cursor to read, itself. The box's menu ([`box_menu`]) offers the rest.
+//!
 //! What the table reads is kept until a cursor, a marker, the strips or how
 //! a value is printed changes, so a frame that changes none of them reads no
 //! sample, however many traces the pane has.
@@ -22,13 +26,17 @@ use rspice_results::number_format::typed::FieldUnit;
 use rspice_results::result_presentation::WavePanePresentationKey;
 use rspice_ui_kit::panels::inspector::muted_inspector_copy;
 use rspice_ui_kit::panels::section_header_action;
+use rspice_ui_kit::plot::CursorId;
 use rspice_ui_kit::theme::{self, FontWeight};
 use rspice_ui_kit::tokens::{self, Tokens};
-use rspice_ui_kit::widgets::menu_popup;
 use rspice_ui_kit::widgets::table::{
     CELL_PAD, Cell, CellEditor, Column, DataTable, EditOutcome, TABLE_EDGE_INSET, TableState,
 };
+use rspice_ui_kit::widgets::{
+    MENU_FIELD_GAP, menu_button, menu_field, menu_popup, menu_radio_rows, menu_separator,
+};
 
+use super::cursor_box::TypedPosition;
 use super::cursor_table::{
     ADD_CHOICES, CursorTable, HorizontalSection, ReadingColumn, column_menu, crossings_text,
     cursor_tables, horizontal_section, move_column, pane_table, reading_columns, same_x,
@@ -90,6 +98,8 @@ struct TableOf {
     lanes: Option<EventLaneLayout>,
     /// The families the pane draws as one curve.
     coincident: Arc<Vec<Vec<usize>>>,
+    /// Whether the box on the plot reads A and B, and the table does not.
+    boxed: bool,
 }
 
 /// What the pane's horizontal cursors last read, and of what. Finding where
@@ -208,16 +218,33 @@ pub fn show(
         return requests;
     };
     let t = Tokens::get(ui.ctx());
-    let more = section_header_action(ui, "Cursors", "More", true);
+    let pass = ui.ctx().cumulative_pass_nr();
+    let boxed = state.cursor_box.reads_for_panel(&subject.key, pass);
     let columns = columns_on(state, source, &subject, &t);
-    let shown = (!columns.is_empty()).then(|| kept_table(ui, state, source, &subject, columns));
-    menu_popup(&more).show(|ui| section_menu(ui, state, source, shown.as_deref(), &mut requests));
+    let levels = levels(state, &subject.key);
+    let levelled = levels.iter().any(Option::is_some);
+    let marked = columns.iter().any(|column| !is_cursor(column.id));
+    let title = match (boxed, marked, levelled) {
+        (false, ..) => "Cursors",
+        (true, true, _) => "Markers",
+        (true, false, true) => "Y cursors",
+        (true, false, false) => return requests,
+    };
+    let more = section_header_action(ui, title, "More", true);
+    let placed = !columns.is_empty();
+    let shown = (if boxed { marked } else { placed })
+        .then(|| kept_table(ui, state, source, &subject, columns, boxed));
+    menu_popup(&more).show(|ui| {
+        add_menu(ui, &mut requests);
+        base_menu(ui, state, shown.as_deref());
+        snap_row(ui, state);
+        copy_rows(ui, state, source, placed, &mut requests);
+    });
 
     if let Some(shown) = &shown {
         paint(ui, state, source, shown, &mut requests.markers);
     }
-    let levels = levels(state, &subject.key);
-    if levels.iter().any(Option::is_some) {
+    if levelled {
         let section = kept_levels(state, source, &subject, levels);
         let name_width = shown.as_ref().map_or(0.0, |shown| shown.name_width);
         paint_horizontal(ui, state, &section, name_width);
@@ -227,17 +254,105 @@ pub fn show(
     requests
 }
 
-/// The section's menu: what adds a cursor or a marker, the column the
-/// differences are read against, whether cursors snap, and the readings as
-/// text.
-fn section_menu(
+const fn is_cursor(id: ReadingColumnId) -> bool {
+    matches!(id, ReadingColumnId::Cursor(_))
+}
+
+/// The menu a right click on the box that reads the cursors opens: where A
+/// and B stand, to type, then what the section's own menu offers of them.
+pub fn box_menu(
     ui: &mut Ui,
     state: &mut ResultViewerState,
     source: ReadoutInput<'_>,
-    shown: Option<&Shown>,
-    requests: &mut SectionRequests,
+) -> SectionRequests {
+    let mut requests = SectionRequests::default();
+    let mut columns = reading_columns(state, source, &Tokens::get(ui.ctx()));
+    columns.retain(|column| is_cursor(column.id));
+    for column in &columns {
+        position_field(ui, state, source, column, &mut requests.markers);
+    }
+    menu_separator(ui);
+    add_menu(ui, &mut requests);
+    snap_row(ui, state);
+    copy_rows(ui, state, source, !columns.is_empty(), &mut requests);
+    requests
+}
+
+/// How wide a field for where a cursor stands is on the box's menu.
+const POSITION_FIELD: f32 = 140.0;
+
+/// Where the cursor `column` stands, in a field that moves it: on Enter,
+/// which closes the menu too, or once the reader goes on to another.
+fn position_field(
+    ui: &mut Ui,
+    state: &mut ResultViewerState,
+    source: ReadoutInput<'_>,
+    column: &ReadingColumn,
+    requests: &mut MarkerActions,
 ) {
-    use rspice_ui_kit::widgets::{menu_button, menu_radio_rows, menu_separator};
+    let (ReadingColumnId::Cursor(id), Ok(x)) = (column.id, &column.x) else {
+        return;
+    };
+    let place = usize::from(id == CursorId::B);
+    let model = &source.models[column.model];
+    let digits = usize::from(source.presentation.displayed_significant_digits().get());
+    let typed = state.cursor_box.typed[place].take();
+    let was_typed = typed.is_some();
+    let TypedPosition { mut text, refused } = typed.unwrap_or_else(|| TypedPosition {
+        text: model.format_x(*x, digits, source.quantity_policy),
+        refused: None,
+    });
+    ui.add_space(MENU_FIELD_GAP);
+    let field = menu_field(ui, refused.as_deref(), |ui| {
+        ui.horizontal(|ui| {
+            let letter = egui::RichText::new(&column.name).font(cell_font());
+            ui.label(letter.color(column.color));
+            ui.add(
+                egui::TextEdit::singleline(&mut text)
+                    .font(theme::field_mono())
+                    .desired_width(POSITION_FIELD),
+            )
+        })
+        .inner
+    })
+    .on_hover_text(format!(
+        "Where cursor {} stands: type a value and press Enter",
+        column.name
+    ));
+    ui.add_space(MENU_FIELD_GAP);
+    let changed = field.changed();
+    if !was_typed && !changed {
+        return;
+    }
+    let pressed = |key| ui.input(|input| input.key_pressed(key));
+    if !field.lost_focus() || pressed(egui::Key::Escape) {
+        state.cursor_box.typed[place] = Some(TypedPosition {
+            text,
+            refused: refused.filter(|_| !changed),
+        });
+        return;
+    }
+    let unit = FieldUnit::shown(&model.x_unit, source.quantity_policy);
+    match unit.read(&text) {
+        Ok(x) => {
+            move_column(state, source, column, x, requests);
+            if pressed(egui::Key::Enter) {
+                ui.close();
+            }
+        }
+        // An entry that does not read stays to be put right.
+        Err(reason) => {
+            state.cursor_box.typed[place] = Some(TypedPosition {
+                text,
+                refused: Some(reason),
+            });
+            field.request_focus();
+        }
+    }
+}
+
+/// What adds a cursor or a marker.
+fn add_menu(ui: &mut Ui, requests: &mut SectionRequests) {
     menu_button(ui, "Add", |ui| {
         for (index, choice) in ADD_CHOICES.iter().enumerate() {
             if ui.button(*choice).clicked() {
@@ -246,6 +361,10 @@ fn section_menu(
             }
         }
     });
+}
+
+/// The column the differences are read against.
+fn base_menu(ui: &mut Ui, state: &mut ResultViewerState, shown: Option<&Shown>) {
     let bases = shown.filter(|shown| shown.table.columns.len() > 1);
     ui.add_enabled_ui(bases.is_some(), |ui| {
         menu_button(ui, "Base", |ui| {
@@ -261,6 +380,10 @@ fn section_menu(
             }
         });
     });
+}
+
+/// Whether the cursors stand on samples.
+fn snap_row(ui: &mut Ui, state: &mut ResultViewerState) {
     let mut snap = state.snap_to_samples;
     if ui
         .checkbox(&mut snap, "Snap to samples")
@@ -273,14 +396,29 @@ fn section_menu(
         state.snap_to_samples = snap;
         ui.close();
     }
+}
+
+/// The readings as text: this pane's, where a cursor or a marker is
+/// `placed` on it, and every strip's.
+fn copy_rows(
+    ui: &mut Ui,
+    state: &mut ResultViewerState,
+    source: ReadoutInput<'_>,
+    placed: bool,
+    requests: &mut SectionRequests,
+) {
     menu_separator(ui);
     let none = "No cursor or marker is placed";
     let copy = ui
-        .add_enabled(shown.is_some(), egui::Button::new("Copy this pane"))
-        .on_hover_text("Copy the table as tab-separated text, as a spreadsheet pastes it")
+        .add_enabled(placed, egui::Button::new("Copy this pane"))
+        .on_hover_text(
+            "Copy what this pane's traces read as tab-separated text, as a spreadsheet pastes it",
+        )
         .on_disabled_hover_text(none);
     if copy.clicked() {
-        requests.copy = shown.map(|shown| shown.table.tsv());
+        let t = Tokens::get(ui.ctx());
+        let table = readings(state, source, &t, Some(ui.ctx()));
+        requests.copy = table.as_ref().map(CursorTable::tsv);
         ui.close();
     }
     let any = !reading_columns(state, source, &Tokens::get(ui.ctx())).is_empty();
@@ -329,14 +467,15 @@ fn text_width(ui: &Ui, text: &str) -> f32 {
         .x
 }
 
-/// The table for `columns`: the one last drawn while nothing it reads
-/// changed.
+/// The table for `columns`, without those of A and B where the box is
+/// `boxed`: the one last drawn while nothing it reads changed.
 fn kept_table(
     ui: &Ui,
     state: &mut ResultViewerState,
     source: ReadoutInput<'_>,
     subject: &Subject<'_>,
     columns: Vec<ReadingColumn>,
+    boxed: bool,
 ) -> Arc<Shown> {
     let analysis = subject.key.analysis;
     let of = TableOf {
@@ -357,6 +496,7 @@ fn kept_table(
         quantity: source.quantity_policy,
         lanes: state.event_lanes.get(&analysis).cloned(),
         coincident: super::pane::coincident_members(ui.ctx(), analysis, subject.pane.unit),
+        boxed,
     };
     if let Some(kept) = state.cursor_section.as_ref().filter(|kept| kept.of == of) {
         return Arc::clone(&kept.shown);
@@ -383,7 +523,7 @@ fn kept_table(
         .iter()
         .find_map(|column| column.x.as_ref().ok());
     let reading = model.reading || absent() && placed.is_some_and(awaits);
-    let shown = Arc::new(lay_out(ui, table));
+    let shown = Arc::new(lay_out(ui, table, boxed));
     state.cursor_section = (!reading).then(|| {
         Box::new(Kept {
             of,
@@ -428,9 +568,10 @@ fn kept_levels(
 }
 
 /// Order the table's columns for a narrow panel, A and B with their
-/// difference and then each marker with its own, state a column's one unit
-/// in its head, and size each to what it holds.
-fn lay_out(ui: &Ui, table: CursorTable) -> Shown {
+/// difference, unless the box is `boxed` to read them, and then each marker
+/// with its own, state a column's one unit in its head, and size each to
+/// what it holds.
+fn lay_out(ui: &Ui, table: CursorTable, boxed: bool) -> Shown {
     let readings = table.columns.len();
     let base = table.columns[table.base].name.clone();
     let mut order: Vec<(usize, Option<usize>)> = Vec::new();
@@ -441,12 +582,12 @@ fn lay_out(ui: &Ui, table: CursorTable) -> Shown {
             .position(|&held| held == column)
             .map(|place| (readings + place, None))
     };
-    let is_cursor =
-        |column: &usize| matches!(table.columns[*column].id, ReadingColumnId::Cursor(_));
-    let cursors: Vec<usize> = (0..readings).filter(is_cursor).collect();
-    order.extend(cursors.iter().map(|&column| (column, Some(column))));
-    order.extend(cursors.iter().filter_map(|&column| delta(column)));
-    for column in (0..readings).filter(|column| !is_cursor(column)) {
+    let cursors = |column: &usize| is_cursor(table.columns[*column].id);
+    if !boxed {
+        order.extend((0..readings).filter(cursors).map(|at| (at, Some(at))));
+        order.extend((0..readings).filter(cursors).filter_map(delta));
+    }
+    for column in (0..readings).filter(|column| !cursors(column)) {
         order.push((column, Some(column)));
         order.extend(delta(column));
     }

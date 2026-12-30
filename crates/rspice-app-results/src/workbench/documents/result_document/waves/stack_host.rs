@@ -15,6 +15,9 @@ impl StackHost for WaveStackHost<'_, '_> {
     fn session_mut(&mut self) -> &mut ResultViewerState {
         &mut self.0.results.session
     }
+    fn cursor_menu(&mut self, ui: &mut Ui) {
+        super::readout::cursor_menu(ui, self.0);
+    }
     fn expression_is_complex(&self, analysis: AnalysisPresentationKey, text: &str) -> bool {
         self.0
             .results

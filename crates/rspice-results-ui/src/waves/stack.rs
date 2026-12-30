@@ -117,6 +117,9 @@ pub trait StackHost {
     fn family_envelopes(&mut self, model: &StripModel, pane: &UnitPane) -> Arc<FamilyEnvelopePlan>;
     fn place_marker(&mut self, model: &StripModel, trace: &StripTrace, x: f64);
     fn note_sample_reads(&mut self, overview: usize, extrema: usize);
+    /// Draw the rows of the menu a right click on the box that reads the
+    /// cursors opens, and carry out what the reader picks.
+    fn cursor_menu(&mut self, _ui: &mut Ui) {}
     /// Say why an arrangement of the strips the reader asked for cannot be
     /// made: a fifth unit on a strip, say.
     fn refuse(&mut self, _reason: String) {}

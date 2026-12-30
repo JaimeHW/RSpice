@@ -93,7 +93,10 @@ pub(crate) fn show(
                 placed,
                 egui::Checkbox::new(&mut checked, CURSOR_VALUES_ITEM),
             )
-            .on_hover_text("Show what each signal reads at A and B, on the plot")
+            .on_hover_text(
+                "Show what each signal reads at A and B in a box on the plot. Without the box, \
+                 the details panel shows it.",
+            )
             .on_disabled_hover_text("Neither cursor A nor B is placed");
         if response.changed() {
             chosen = Some(PlotChoice::CursorValues(checked));
