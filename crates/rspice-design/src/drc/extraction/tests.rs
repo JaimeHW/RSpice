@@ -1848,6 +1848,210 @@ fn part(id: u64, kind: ComponentType, name: &str) -> Component {
     Component::new(id, kind, Point::new(400 * id as i32, 0)).with_name_value(name, "1")
 }
 
+/// A supply symbol gives its net no voltage. One no source reaches is said
+/// once, however many parts and symbols are on it, and in place of the count
+/// of its connections. A source sets it at once, through a part that carries a
+/// current, through a converter, from another cellview, or as a card on the
+/// sheet; what only senses it, or takes from it, does not.
+#[test]
+fn a_supply_nothing_drives_is_said_once() {
+    use crate::schematic::design_note::{DesignNote, DesignNoteKind};
+    use crate::schematic::net_label::{NetLabelKind, SupplyGlyph};
+    use ComponentType as Kind;
+
+    type Drawn = (Kind, Vec<(&'static str, &'static str)>);
+    let sheet = |parts: Vec<Drawn>| {
+        let parts = (1..).zip(parts).map(|(id, (kind, nodes))| {
+            let name = format!("{}{id}", kind.spice_prefix());
+            (part(id, kind, &name), nodes)
+        });
+        let mut document = labelled(parts.collect());
+        for label in document
+            .net_labels
+            .iter_mut()
+            .filter(|label| label.name == "5V")
+        {
+            label.kind = NetLabelKind::supply(SupplyGlyph::Bar);
+        }
+        document
+    };
+    let ends = |kind: Kind, plus, minus| -> Drawn {
+        let pins = kind.terminal_offsets();
+        (kind, vec![(pins[0].0, plus), (pins[1].0, minus)])
+    };
+    let checked = |top: SchematicDocument| {
+        let views = buffers([("top", top)]);
+        let libraries = LibraryCatalog::default();
+        let hierarchy = HierarchySource::from_workspace(&libraries, &views);
+        let top = &views["work/top/schematic"];
+        let result = run_check_with_hierarchy(top, &hierarchy, DrcConfig::default());
+        let said = of_type(&result, DrcViolationType::SupplyWithoutSource);
+        let said = said.iter().map(|finding| finding.message.clone());
+        let global = of_type(&result, DrcViolationType::FloatingNode)
+            .iter()
+            .filter(|finding| finding.message.starts_with("Global node"))
+            .count();
+        (said.collect::<Vec<_>>(), global)
+    };
+    let load = || ends(Kind::Resistor, "5V", "0");
+    let none = vec!["Supply 5V has no source; place a voltage source on it".to_owned()];
+
+    let without: [Vec<Drawn>; 6] = [
+        vec![load()],
+        vec![load(), load()],
+        // A source elsewhere, and one a gate or a capacitor keeps apart.
+        vec![load(), ends(Kind::VoltageSource, "in", "0")],
+        vec![
+            (
+                Kind::Nmos,
+                vec![("D", "5V"), ("G", "in"), ("S", "0"), ("B", "0")],
+            ),
+            ends(Kind::VoltageSource, "in", "0"),
+        ],
+        vec![
+            load(),
+            ends(Kind::Capacitor, "5V", "in"),
+            ends(Kind::VoltageSource, "in", "0"),
+        ],
+        // A divider from it into an amplifier.
+        vec![
+            ends(Kind::Resistor, "5V", "half"),
+            ends(Kind::Resistor, "half", "0"),
+            (
+                Kind::OpAmp,
+                vec![("in+", "half"), ("in-", "out"), ("out", "out")],
+            ),
+        ],
+    ];
+    for parts in without {
+        let kinds = parts.iter().map(|part| part.0).collect::<Vec<_>>();
+        assert_eq!(checked(sheet(parts)), (none.clone(), 0), "{kinds:?}");
+    }
+
+    let source = |net| ends(Kind::VoltageSource, net, "0");
+    let with: [Vec<Drawn>; 7] = [
+        vec![load(), source("5V")],
+        vec![load(), ends(Kind::BehavioralSource, "5V", "0")],
+        vec![load(), ends(Kind::Inductor, "in", "5V"), source("in")],
+        // A series pass regulator.
+        vec![
+            load(),
+            (Kind::NpnBjt, vec![("C", "in"), ("B", "base"), ("E", "5V")]),
+            ends(Kind::Resistor, "in", "base"),
+            source("in"),
+        ],
+        // A charge pump.
+        vec![
+            load(),
+            ends(Kind::Diode, "pump", "5V"),
+            ends(Kind::Diode, "0", "pump"),
+            ends(Kind::Capacitor, "pump", "clock"),
+            source("clock"),
+        ],
+        // A flyback converter on coupled windings.
+        vec![
+            load(),
+            ends(Kind::Diode, "second", "5V"),
+            ends(Kind::Inductor, "0", "second"),
+            ends(Kind::Inductor, "in", "switch"),
+            (Kind::CoupledInductor, Vec::new()),
+            source("in"),
+        ],
+        // A cell whose drawing and pins are not known here.
+        vec![load(), ends(Kind::CellInstance, "5V", "0")],
+    ];
+    for parts in with {
+        let kinds = parts.iter().map(|part| part.0).collect::<Vec<_>>();
+        assert_eq!(checked(sheet(parts)), (Vec::new(), 0), "{kinds:?}");
+    }
+
+    let mut carded = sheet(vec![load()]);
+    let note = |text| {
+        let kind = DesignNoteKind::SpiceDirective;
+        DesignNote::new(900, Point::new(0, 900), kind, text).expect("a directive")
+    };
+    carded.design_notes = vec![note(".print tran v(5V!)")];
+    assert_eq!(checked(carded.clone()).0, none);
+    carded.design_notes = vec![note("Vsup 5V! 0 5")];
+    assert_eq!(checked(carded).0, Vec::<String>::new());
+}
+
+/// A supply is one node of the design: a source in a placed cell drives it for
+/// every drawing, and so does one that comes in through a pin of the cell.
+#[test]
+fn a_supply_is_driven_from_any_cellview_of_the_design() {
+    use crate::schematic::net_label::{NetLabelKind, SupplyGlyph};
+
+    let supplied = |mut document: SchematicDocument| {
+        for label in document
+            .net_labels
+            .iter_mut()
+            .filter(|label| label.name == "5V")
+        {
+            label.kind = NetLabelKind::supply(SupplyGlyph::Bar);
+        }
+        document
+    };
+    let two = |id, kind, name: &str, plus: &'static str, minus: &'static str| {
+        (part(id, kind, name), vec![("+", plus), ("-", minus)])
+    };
+    let port = |id: u64, net: &'static str| {
+        let port = part(id, ComponentType::Port, "").with_name_value("", net);
+        (port, vec![("P", net)])
+    };
+    // X1 of the cell between `net` and ground, a source on `in`, and a load
+    // on the supply.
+    let said = |cell: SchematicDocument, net: &'static str| {
+        let mut binding = LibraryCellInstance::new("work", "cell", "schematic");
+        binding.bind_interface(&["a", "b"].map(|name| PortSpec {
+            name: name.to_owned(),
+            direction: PortDirection::InOut,
+        }));
+        let instance = Component::new(1, ComponentType::CellInstance, Point::new(400, 0))
+            .with_library_cell(binding)
+            .with_name_value("X1", "cell");
+        let libraries = LibraryCatalog::default();
+        let cell = supplied(cell);
+        // Its pins stand where the cell's symbol has them.
+        let cells = buffers([("cell", cell.clone())]);
+        let cells = HierarchySource::from_workspace(&libraries, &cells);
+        let pins = terminal_positions_with_hierarchy(&instance, Some(&cells));
+        let mut top = labelled(vec![
+            two(2, ComponentType::VoltageSource, "V1", "in", "0"),
+            two(3, ComponentType::Resistor, "R1", "5V", "0"),
+        ]);
+        for (pin, net) in [("a", net), ("b", "0")] {
+            let at = pins.iter().find(|(name, _)| name == pin);
+            let at = at
+                .unwrap_or_else(|| panic!("X1 has a pin {pin}: {pins:?}"))
+                .1;
+            let id = 100 + top.net_labels.len() as u64;
+            top.net_labels.push(NetLabel::new(id, at, net));
+        }
+        top.components.push(instance);
+        let views = buffers([("top", supplied(top)), ("cell", cell)]);
+        let hierarchy = HierarchySource::from_workspace(&libraries, &views);
+        let top = &views["work/top/schematic"];
+        let result = run_check_with_hierarchy(top, &hierarchy, DrcConfig::default());
+        of_type(&result, DrcViolationType::SupplyWithoutSource).len()
+    };
+    let through = labelled(vec![
+        port(1, "a"),
+        port(2, "b"),
+        two(3, ComponentType::Resistor, "R1", "a", "5V"),
+        two(4, ComponentType::Resistor, "R2", "b", "0"),
+    ]);
+    assert_eq!(said(through.clone(), "in"), 0);
+    assert_eq!(said(through, "x"), 1);
+    let inside = labelled(vec![
+        port(1, "a"),
+        port(2, "b"),
+        two(3, ComponentType::VoltageSource, "V1", "5V", "0"),
+        two(4, ComponentType::Resistor, "R2", "a", "b"),
+    ]);
+    assert_eq!(said(inside, "x"), 0);
+}
+
 /// A global continues into every cellview that names it, so a terminal on one
 /// is connected only if something else in the design names it too. Touched
 /// once in the whole design, it is floating; touched once in each of two

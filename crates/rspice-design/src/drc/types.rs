@@ -159,6 +159,8 @@ pub enum DrcViolationType {
     /// A global is wired to ground or to a pin of the cell in one cellview,
     /// while the rest of the design uses it apart from that net.
     SplitGlobalNet,
+    /// A supply symbol names a net that nothing in the design drives.
+    SupplyWithoutSource,
 
     //-------------------------------------------------------------------------
     // Hierarchy Issues
@@ -237,7 +239,7 @@ impl DrcViolationType {
     /// The array's fixed length does not make it exhaustive — a variant added
     /// to the enum and not here still compiles — so a test in `rules` holds it
     /// to the variants serde's derive declares.
-    pub const ALL: [Self; 43] = [
+    pub const ALL: [Self; 44] = [
         Self::FloatingNode,
         Self::UnconnectedPin,
         Self::UndrivenInput,
@@ -263,6 +265,7 @@ impl DrcViolationType {
         Self::JoinedNetNames,
         Self::UndrivenNet,
         Self::SplitGlobalNet,
+        Self::SupplyWithoutSource,
         Self::RecursiveInstantiation,
         Self::UnusedCellView,
         Self::DuplicateName,
@@ -310,7 +313,8 @@ impl DrcViolationType {
             | Self::TiedInterfacePin
             | Self::JoinedNetNames
             | Self::UndrivenNet
-            | Self::SplitGlobalNet => DrcRuleCategory::Electrical,
+            | Self::SplitGlobalNet
+            | Self::SupplyWithoutSource => DrcRuleCategory::Electrical,
             Self::RecursiveInstantiation | Self::UnusedCellView => DrcRuleCategory::Hierarchy,
             Self::DuplicateName
             | Self::EmptyName
@@ -399,6 +403,7 @@ impl DrcViolationType {
             Self::ShortedOutputs => "Multiple logic outputs connected to the same net",
             Self::UndrivenNet => "Net joins declared inputs and nothing drives it",
             Self::SplitGlobalNet => "Global net is wired to another net in only one cellview",
+            Self::SupplyWithoutSource => "Supply has no source and runs at 0 V",
             Self::RecursiveInstantiation => "Cellview reaches itself through its instances",
             Self::UnusedCellView => "Cellview is not reached from the simulation root",
             Self::MissingGround => "Circuit has no ground reference (node 0)",
@@ -463,6 +468,10 @@ impl DrcViolationType {
             }
             Self::SplitGlobalNet => {
                 "Take the connection away, or make the two nets one in the whole design"
+            }
+            Self::SupplyWithoutSource => {
+                "Place a voltage source between the supply and ground, or connect the supply to \
+                 what drives it"
             }
             Self::RecursiveInstantiation => {
                 "Remove the instance that reaches its own cellview, or bind it to another view"

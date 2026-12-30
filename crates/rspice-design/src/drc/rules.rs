@@ -390,6 +390,18 @@ impl DrcViolationType {
                 max_severity: DrcSeverity::Critical,
                 waivable: false,
             },
+            Self::SupplyWithoutSource => &DrcRule {
+                code: "DRC-SUPPLY-WITHOUT-SOURCE",
+                title: "Supply without a source",
+                explanation: "A supply symbol names a net and gives it no voltage. Nothing in the \
+                    design sets the voltage of this one: no source stands on it, and none reaches \
+                    it through other parts. The run solves the net at 0 V, or at what the rest of \
+                    the circuit leaves on it. Place a voltage source on the supply.",
+                default_severity: DrcSeverity::Warning,
+                floor: ANY,
+                max_severity: DrcSeverity::Critical,
+                waivable: true,
+            },
             Self::RecursiveInstantiation => &DrcRule {
                 code: "DRC-RECURSIVE-INSTANTIATION",
                 title: "Recursive instantiation",
@@ -690,6 +702,7 @@ mod tests {
             DrcViolationType::TiedInterfacePin => "DRC-TIED-INTERFACE-PIN",
             DrcViolationType::UndrivenNet => "DRC-UNDRIVEN-NET",
             DrcViolationType::SplitGlobalNet => "DRC-SPLIT-GLOBAL-NET",
+            DrcViolationType::SupplyWithoutSource => "DRC-SUPPLY-WITHOUT-SOURCE",
             DrcViolationType::RecursiveInstantiation => "DRC-RECURSIVE-INSTANTIATION",
             DrcViolationType::UnusedCellView => "DRC-UNUSED-CELLVIEW",
             DrcViolationType::DuplicateName => "DRC-DUPLICATE-NAME",

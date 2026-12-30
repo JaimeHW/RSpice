@@ -32,7 +32,9 @@ use rspice_vocabulary::hierarchy_path::InstancePath;
 use rspice_vocabulary::natural_order::natural_cmp;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+mod supply_nets;
 mod walk;
+use supply_nets::SupplyNets;
 use walk::{InstanceGraph, MAX_REPORTED_OCCURRENCE_PATHS, Occurrences, ReachedView, SUBJECT};
 
 /// How much of the instantiated hierarchy one check states.
@@ -337,22 +339,23 @@ pub const LIVE_RULES: [DrcViolationType; 14] = [
 ///
 /// A global is one node across the design, so whether ideal sources close a
 /// loop through one, whether two declared outputs drive one, whether anything
-/// else in the design touches one, and whether a cellview ties one to ground
-/// that another reaches as a node of its own, are answered over every
-/// cellview the walk reaches and every occurrence of each — and the answer
-/// depends on where the walk starts. Such a finding is stated inside the
-/// cellview it is drawn in, beside that cellview's own findings of the same
-/// rules.
+/// else in the design touches one, whether a cellview ties one to ground that
+/// another reaches as a node of its own, and whether a supply has a source,
+/// are answered over every cellview the walk reaches and every occurrence of
+/// each — and the answer depends on where the walk starts. Such a finding is
+/// stated inside the cellview it is drawn in, beside that cellview's own
+/// findings of the same rules.
 ///
 /// A check of one cellview's contents computes none of them, and a check that
 /// starts from another subject computes them for another design. Neither can
 /// say that a finding of these rules stated by the walk from the configured
 /// root is gone; only that walk can.
-pub const HIERARCHY_RULES: [DrcViolationType; 4] = [
+pub const HIERARCHY_RULES: [DrcViolationType; 5] = [
     DrcViolationType::SourceToSource,
     DrcViolationType::ShortedOutputs,
     DrcViolationType::FloatingNode,
     DrcViolationType::SplitGlobalNet,
+    DrcViolationType::SupplyWithoutSource,
 ];
 
 /// Check one cellview's drawing against the [`LIVE_RULES`] alone.
@@ -512,6 +515,7 @@ fn check_subject(
     let mut reports = Vec::with_capacity(graph.views.len());
     let mut drives = GlobalDrives::default();
     let mut touches = GlobalTouches::default();
+    let mut supplies = SupplyNets::default();
     let mut shared = SharedNodes::of(&graph);
     let mut design_reaches_ground = false;
     let mut subject_inputs = None;
@@ -560,6 +564,14 @@ fn check_subject(
         }
         if reach == CheckReach::Hierarchy && config.check_floating_nodes {
             touches.collect(index, &components);
+            supplies.collect(
+                index,
+                view.document,
+                &connectivity,
+                &components,
+                &globals,
+                hierarchy,
+            );
         }
         if reach == CheckReach::Hierarchy && config.check_missing_ground {
             shared.collect(index, view.document, &connectivity, &components, hierarchy);
@@ -662,13 +674,18 @@ fn check_subject(
         // A global touched once has its one terminal in exactly one
         // occurrence, and the finding is stated there; a global wired to
         // another net is stated where it is drawn.
+        let without_source = supplies.without_source(&graph);
         for (view, mut finding) in touches
-            .floating(&occurrences, config.min_connections)
+            .floating(&occurrences, config.min_connections, &without_source)
             .into_iter()
             .chain(split.iter().cloned())
+            .chain(without_source.into_values())
         {
             if let Some(severity) = config.severity_overrides.get(&finding.violation_type) {
                 finding.severity = *severity;
+            }
+            if finding.severity == DrcSeverity::Off {
+                continue;
             }
             let occurrence = graph.views[view].reference.as_ref().and_then(|reference| {
                 (view != SUBJECT).then(|| (&occurrences[view].paths[0], reference))
@@ -1755,14 +1772,20 @@ impl GlobalTouches {
     }
 
     /// Each global the design touches fewer than `min_connections` times, at
-    /// the cellview that touches it first.
+    /// the cellview that touches it first. One of `without_source` is said to
+    /// have none already, and the source it asks for is the connection it is
+    /// short of.
     fn floating(
         &self,
         occurrences: &[Occurrences],
         min_connections: usize,
+        without_source: &BTreeMap<String, (usize, DrcViolation)>,
     ) -> Vec<(usize, DrcViolation)> {
         let mut findings = Vec::new();
-        for touched in self.nodes.values() {
+        for (key, touched) in &self.nodes {
+            if without_source.contains_key(key) {
+                continue;
+            }
             let Some(first) = touched.touches.first() else {
                 continue;
             };
