@@ -12,7 +12,9 @@
 //! its menu copies and exports ([`cursor_tables`]).
 
 use super::cursor_values::{marker_x, slope_text, x_delta, x_reciprocal};
-use super::dock::{MarkerActions, MarkerMove, ReadoutInput, marker_color, visible_markers};
+use super::dock::{
+    MarkerActions, MarkerMove, ReadoutInput, marker_color, marker_label, visible_markers,
+};
 use super::readout::{
     READOUT_ABSENT, ReadingLayout, TableRow, flat_resolution, reading_difference,
     readout_branch_note, readout_traces, trace_table_rows,
@@ -29,11 +31,15 @@ use rspice_ui_kit::tokens::Tokens;
 
 /// One vertical reading of the table: a cursor or a marker, and where it
 /// stands.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ReadingColumn {
     pub id: ReadingColumnId,
     /// What its head says: A, B, or the marker's id.
     pub name: String,
+    /// What a list calls it: its name, and the note written on a marker.
+    pub label: String,
+    /// What a list says it reads: the trace a marker rides, or every one.
+    pub reads: String,
     /// What its head says on hover.
     pub hover: String,
     pub color: egui::Color32,
@@ -54,6 +60,9 @@ pub struct ReadingColumn {
 pub struct TableBand {
     pub title: String,
     pub rows: Vec<TableRow>,
+    /// The trace each row reads, by its place in the strip; `None` for a
+    /// lane, and for the row of the markers' own readings.
+    pub traces: Vec<Option<usize>>,
 }
 
 /// The cursors and markers that read one X, and every strip on screen
@@ -76,9 +85,34 @@ pub struct CursorTable {
     /// A pair's 1/Δx, named: `1/Δx 1.00 kHz`.
     pub reciprocal: Option<String>,
     pub bands: Vec<TableBand>,
+    /// Whether the first band is the markers': the one row that reads each
+    /// on the trace it rides.
+    pub pointed: bool,
 }
 
 impl CursorTable {
+    /// What each marker that is a point reads on the trace it rides.
+    pub fn points(&self) -> Option<&TableRow> {
+        self.pointed
+            .then(|| self.bands.first()?.rows.first())
+            .flatten()
+    }
+
+    /// Every trace's row and lane's, each with the place of its trace.
+    pub fn trace_rows(&self) -> impl Iterator<Item = (Option<usize>, &TableRow)> {
+        self.bands
+            .iter()
+            .skip(usize::from(self.pointed))
+            .flat_map(|band| band.traces.iter().copied().zip(&band.rows))
+    }
+
+    /// The cell of every row that holds `column` less the base; `None` for
+    /// the base itself.
+    pub fn difference_cell(&self, column: usize) -> Option<usize> {
+        let place = self.deltas.iter().position(|&held| held == column)?;
+        Some(self.columns.len() + place)
+    }
+
     /// Every trace's row, whichever strip it is of.
     pub fn rows(&self) -> impl Iterator<Item = &TableRow> {
         self.bands.iter().flat_map(|band| &band.rows)
@@ -178,6 +212,8 @@ pub fn reading_columns(
             columns.push(ReadingColumn {
                 id: ReadingColumnId::Cursor(id),
                 name: id.letter().to_string(),
+                label: id.letter().to_string(),
+                reads: String::new(),
                 hover: format!(
                     "Cursor {}. Click to move it with the arrow keys; right-click to make it \
                      the base, snap or delete it. Click its X to type where it stands.",
@@ -216,6 +252,14 @@ pub fn reading_columns(
         columns.push(ReadingColumn {
             id: ReadingColumnId::Marker(marker.selector()),
             name: marker.display_id(),
+            label: marker_label(marker),
+            reads: match kind {
+                MarkerKind::Vertical => "all signals".to_owned(),
+                _ if kind.rides_a_trace() => {
+                    (source.display_name)(marker.trace_name()).into_owned()
+                }
+                _ => kind.label().to_owned(),
+            },
             hover,
             color: marker_color(kind, t),
             model,
@@ -414,9 +458,11 @@ fn headed_table(
         .map(|row| TableBand {
             title: "Markers".to_owned(),
             rows: vec![row],
+            traces: vec![None],
         })
         .into_iter()
         .collect();
+    let pointed = !bands.is_empty();
     CursorTable {
         x_label,
         columns,
@@ -426,6 +472,7 @@ fn headed_table(
         x_cells,
         reciprocal,
         bands,
+        pointed,
     }
 }
 
@@ -451,6 +498,7 @@ fn strip_band(
         pair: table.pair,
     };
     let mut rows = Vec::new();
+    let mut traces = Vec::new();
     let (folded, named) = ctx.map_or_else(Default::default, |ctx| {
         coincident_rows(ctx, model, source.display_name)
     });
@@ -478,8 +526,10 @@ fn strip_band(
                 row.name.clone_from(name);
             }
         }
+        traces.resize(rows.len(), Some(index));
     }
     rows.extend(lane_table_rows(state, source, model, &layout));
+    traces.resize(rows.len(), None);
     let mut title = if model.subtitle.is_empty() || model.subtitle == model.kind_tag {
         model.kind_tag.clone()
     } else {
@@ -488,7 +538,11 @@ fn strip_band(
     if let Some(note) = readout_branch_note(model) {
         title.push_str(&format!(" · {note}"));
     }
-    TableBand { title, rows }
+    TableBand {
+        title,
+        rows,
+        traces,
+    }
 }
 
 /// The row that reads each point marker's Y on the trace it rides, with
@@ -1005,12 +1059,20 @@ pub(super) fn column_menu(
     requests: &mut MarkerActions,
 ) {
     let reading = &table.columns[column];
+    let based = state.readout_base == Some(reading.id);
+    let (label, hint) = if based {
+        ("Clear base", "Read no marker's difference from it")
+    } else {
+        ("Make base", "Read each marker's difference from it")
+    };
+    // Between the cursors alone, A is the base until B is made it.
+    let changes = based || column != table.base || !visible_markers(state, source).is_empty();
     if ui
-        .add_enabled(column != table.base, egui::Button::new("Make base"))
-        .on_hover_text("Read the other columns' differences against this one")
+        .add_enabled(changes, egui::Button::new(label))
+        .on_hover_text(hint)
         .clicked()
     {
-        state.readout_base = Some(reading.id);
+        state.readout_base = (!based).then_some(reading.id);
         ui.close();
     }
     let snapped =

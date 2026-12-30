@@ -1226,9 +1226,13 @@ pub struct ResultViewerState {
     /// axis of the pane it was placed on: placing them on one pane leaves
     /// another pane's where they were.
     pub horizontal_cursors: HashMap<WavePanePresentationKey, HorizontalCursors>,
-    /// The column the Cursors section reads every other column's differences
-    /// against: the first column while `None` or once it is gone.
+    /// The cursor or marker the markers' differences are read from: no
+    /// marker shows one while `None` or once it is gone. The cursors' own
+    /// difference, and a copied table's, are then from the first of them.
     pub readout_base: Option<ReadingColumnId>,
+    /// The markers whose line in the details panel the reader opened, or
+    /// closed where it starts open. Transient.
+    pub(crate) folded_markers: Vec<MarkerSelector>,
     /// Cursors and placed markers stand on retained samples rather than
     /// between them: the Cursors section's Snap.
     pub snap_to_samples: bool,

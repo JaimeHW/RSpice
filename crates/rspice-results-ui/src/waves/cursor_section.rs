@@ -1,19 +1,20 @@
-//! The details panel's Cursors section.
+//! The details panel's Cursors and Markers sections.
 //!
-//! What every trace of the pane the reader works in reads at A, at B and
-//! between them, as a kit table: its first row is where each cursor stands,
-//! typed in place to move it, and a marker on the pane's X has a column of
-//! its own after them, with its difference from the base. A column whose
-//! values all print in one unit says so once, in its head. The section's
-//! menu adds a cursor or a marker, chooses the base, snaps, copies and
-//! exports; a right click in a column offers that column's own.
+//! Cursors is what every trace of the pane the reader works in reads at A,
+//! at B and between them, as a kit table: its first row is where each cursor
+//! stands, typed in place to move it. A column whose values all print in one
+//! unit says so once, in its head. The pane's horizontal cursors follow in a
+//! table of their own: the levels in its head, and where each trace crosses
+//! them. Markers lists each marker on the pane's X, a line each
+//! ([`markers`]).
 //!
-//! The pane's horizontal cursors follow in a table of their own: the levels
-//! in its head, and where each trace crosses them.
+//! The menu on the first heading drawn adds a cursor or a marker, chooses
+//! the base, snaps, copies and exports; a right click on a cursor's column
+//! or a marker's line offers its own.
 //!
 //! While the box on the plot reads A and B ([`super::cursor_box`]), the
-//! section leaves their columns out, and with no marker and no horizontal
-//! cursor to read, itself. The box's menu ([`box_menu`]) offers the rest.
+//! panel leaves their table out, and with no horizontal cursor to read, the
+//! section. The box's menu ([`box_menu`]) offers the rest.
 //!
 //! What the table reads is kept until a cursor, a marker, the strips or how
 //! a value is printed changes, so a frame that changes none of them reads no
@@ -25,12 +26,13 @@ use egui::Ui;
 use rspice_results::number_format::typed::FieldUnit;
 use rspice_results::result_presentation::WavePanePresentationKey;
 use rspice_ui_kit::panels::inspector::muted_inspector_copy;
-use rspice_ui_kit::panels::section_header_action;
+use rspice_ui_kit::panels::{panel_bleed, section_header, section_header_action};
 use rspice_ui_kit::plot::CursorId;
 use rspice_ui_kit::theme::{self, FontWeight};
 use rspice_ui_kit::tokens::{self, Tokens};
 use rspice_ui_kit::widgets::table::{
-    CELL_PAD, Cell, CellEditor, Column, DataTable, EditOutcome, TABLE_EDGE_INSET, TableState,
+    CELL_PAD, Cell, CellEditor, Column, DataTable, EditOutcome, TABLE_EDGE_INSET, TableResponse,
+    TableState,
 };
 use rspice_ui_kit::widgets::{
     MENU_FIELD_GAP, menu_button, menu_field, menu_popup, menu_radio_rows, menu_separator,
@@ -48,6 +50,8 @@ use super::stack::{StripSurface, active_pane};
 use super::{ReadoutPolicy, UnitPane};
 use crate::session::{HorizontalCursors, ReadingColumnId, ResultViewerState};
 use rspice_vocabulary::quantity::QuantityPresentationPolicy;
+
+mod markers;
 
 /// The section with nothing to read.
 pub const NO_CURSORS: &str =
@@ -77,20 +81,21 @@ pub struct SectionRequests {
     pub export: Option<String>,
 }
 
-/// What the table last read, and of what.
+/// What the sections last read, and of what.
 #[derive(Debug, Clone)]
 pub(crate) struct Kept {
     of: TableOf,
     shown: Arc<Shown>,
 }
 
-/// Everything the table's words depend on.
+/// Everything the sections' words depend on.
 #[derive(Debug, Clone, PartialEq)]
 struct TableOf {
     generation: u64,
     pane: WavePanePresentationKey,
-    /// Each column, and where it stands or why it stands nowhere.
-    columns: Vec<(ReadingColumnId, String, Result<u64, String>)>,
+    /// Each cursor and marker, what it is called and reads, and where it
+    /// stands or why it stands nowhere.
+    columns: Vec<(ReadingColumnId, String, String, Result<u64, String>)>,
     base: Option<ReadingColumnId>,
     readout: ReadoutPolicy,
     quantity: QuantityPresentationPolicy,
@@ -98,8 +103,8 @@ struct TableOf {
     lanes: Option<EventLaneLayout>,
     /// The families the pane draws as one curve.
     coincident: Arc<Vec<Vec<usize>>>,
-    /// Whether the box on the plot reads A and B, and the table does not.
-    boxed: bool,
+    /// Whether the panel reads A and B, and the box on the plot does not.
+    cursored: bool,
 }
 
 /// What the pane's horizontal cursors last read, and of what. Finding where
@@ -123,10 +128,17 @@ struct LevelsOf {
     quantity: QuantityPresentationPolicy,
 }
 
-/// The table as it is drawn: its readings, and the order and widths of its
-/// columns.
+/// The sections as they are drawn.
 #[derive(Debug)]
 struct Shown {
+    cursors: Option<CursorColumns>,
+    markers: Option<markers::Listed>,
+}
+
+/// The cursors' table: its readings, and the order and widths of its
+/// columns.
+#[derive(Debug)]
+struct CursorColumns {
     table: CursorTable,
     columns: Vec<ShownColumn>,
     /// The width the widest name takes.
@@ -138,7 +150,7 @@ struct Shown {
 struct ShownColumn {
     /// Its cell in each of the table's rows.
     cell: usize,
-    /// The reading it is, for a cursor's or a marker's own column.
+    /// The reading it is, for a cursor's own column.
     reading: Option<usize>,
     head: String,
     /// The unit its values all print in, which its head states for them.
@@ -207,7 +219,7 @@ fn levels(state: &ResultViewerState, pane: &WavePanePresentationKey) -> Horizont
     state.pane_horizontal_cursors(pane)
 }
 
-/// Draw the section, and return what the reader asked of it.
+/// Draw the sections, and return what the reader asked of them.
 pub fn show(
     ui: &mut Ui,
     state: &mut ResultViewerState,
@@ -224,32 +236,49 @@ pub fn show(
     let levels = levels(state, &subject.key);
     let levelled = levels.iter().any(Option::is_some);
     let marked = columns.iter().any(|column| !is_cursor(column.id));
-    let title = match (boxed, marked, levelled) {
-        (false, ..) => "Cursors",
-        (true, true, _) => "Markers",
-        (true, false, true) => "Y cursors",
-        (true, false, false) => return requests,
+    let cursored = !boxed && columns.iter().any(|column| is_cursor(column.id));
+    // With nothing placed at all, the Cursors section says how to begin.
+    let cursors = cursored || levelled || !boxed && !marked;
+    if !cursors && !marked {
+        return requests;
+    }
+
+    let bases: Vec<(ReadingColumnId, String)> = columns
+        .iter()
+        .map(|column| (column.id, column.name.clone()))
+        .collect();
+    let markers = markers::title(state.readout_base, &bases);
+    let title = match (cursors, boxed) {
+        (true, false) => "Cursors",
+        (true, true) => "Y cursors",
+        (false, _) => &markers,
     };
     let more = section_header_action(ui, title, "More", true);
-    let placed = !columns.is_empty();
-    let shown = (if boxed { marked } else { placed })
-        .then(|| kept_table(ui, state, source, &subject, columns, boxed));
+    let shown =
+        (cursored || marked).then(|| kept_readings(ui, state, source, &subject, columns, cursored));
     menu_popup(&more).show(|ui| {
         add_menu(ui, &mut requests);
-        base_menu(ui, state, shown.as_deref());
+        base_menu(ui, state, &bases, marked);
         snap_row(ui, state);
-        copy_rows(ui, state, source, placed, &mut requests);
+        copy_rows(ui, state, source, !bases.is_empty(), &mut requests);
     });
 
-    if let Some(shown) = &shown {
-        paint(ui, state, source, shown, &mut requests.markers);
+    let table = shown.as_ref().and_then(|shown| shown.cursors.as_ref());
+    if let Some(table) = table {
+        paint(ui, state, source, table, &mut requests.markers);
     }
     if levelled {
         let section = kept_levels(state, source, &subject, levels);
-        let name_width = shown.as_ref().map_or(0.0, |shown| shown.name_width);
+        let name_width = table.map_or(0.0, |table| table.name_width);
         paint_horizontal(ui, state, &section, name_width);
-    } else if shown.is_none() {
+    } else if cursors && table.is_none() {
         muted_inspector_copy(ui, NO_CURSORS);
+    }
+    if let Some(listed) = shown.as_ref().and_then(|shown| shown.markers.as_ref()) {
+        if cursors {
+            section_header(ui, &markers, None);
+        }
+        markers::show(ui, state, source, listed, &mut requests.markers);
     }
     requests
 }
@@ -363,20 +392,26 @@ fn add_menu(ui: &mut Ui, requests: &mut SectionRequests) {
     });
 }
 
-/// The column the differences are read against.
-fn base_menu(ui: &mut Ui, state: &mut ResultViewerState, shown: Option<&Shown>) {
-    let bases = shown.filter(|shown| shown.table.columns.len() > 1);
-    ui.add_enabled_ui(bases.is_some(), |ui| {
+/// What the differences are read from: of the markers, where any is
+/// `marked`, nothing until the reader picks one of `bases`; of the cursors
+/// alone, A.
+fn base_menu(
+    ui: &mut Ui,
+    state: &mut ResultViewerState,
+    bases: &[(ReadingColumnId, String)],
+    marked: bool,
+) {
+    ui.add_enabled_ui(bases.len() > 1, |ui| {
         menu_button(ui, "Base", |ui| {
-            let Some(shown) = bases else { return };
-            let names: Vec<&str> = shown
-                .table
-                .columns
+            let none = usize::from(marked);
+            let mut names = vec!["None"; none];
+            names.extend(bases.iter().map(|(_, name)| name.as_str()));
+            let picked = bases
                 .iter()
-                .map(|column| column.name.as_str())
-                .collect();
-            if let Some(picked) = menu_radio_rows(ui, &names, shown.table.base, false) {
-                state.readout_base = Some(shown.table.columns[picked].id);
+                .position(|(id, _)| state.readout_base == Some(*id))
+                .map_or(0, |place| place + none);
+            if let Some(picked) = menu_radio_rows(ui, &names, picked, false) {
+                state.readout_base = picked.checked_sub(none).map(|place| bases[place].0);
             }
         });
     });
@@ -467,15 +502,15 @@ fn text_width(ui: &Ui, text: &str) -> f32 {
         .x
 }
 
-/// The table for `columns`, without those of A and B where the box is
-/// `boxed`: the one last drawn while nothing it reads changed.
-fn kept_table(
+/// What the panel reads of `columns`, A and B among them only where it is
+/// `cursored`: as last read while nothing it reads changed.
+fn kept_readings(
     ui: &Ui,
     state: &mut ResultViewerState,
     source: ReadoutInput<'_>,
     subject: &Subject<'_>,
     columns: Vec<ReadingColumn>,
-    boxed: bool,
+    cursored: bool,
 ) -> Arc<Shown> {
     let analysis = subject.key.analysis;
     let of = TableOf {
@@ -486,7 +521,8 @@ fn kept_table(
             .map(|column| {
                 (
                     column.id,
-                    column.name.clone(),
+                    column.label.clone(),
+                    column.reads.clone(),
                     column.x.clone().map(f64::to_bits),
                 )
             })
@@ -496,34 +532,45 @@ fn kept_table(
         quantity: source.quantity_policy,
         lanes: state.event_lanes.get(&analysis).cloned(),
         coincident: super::pane::coincident_members(ui.ctx(), analysis, subject.pane.unit),
-        boxed,
+        cursored,
     };
     if let Some(kept) = state.cursor_section.as_ref().filter(|kept| kept.of == of) {
         return Arc::clone(&kept.shown);
     }
-    let table = pane_table(
-        state,
-        source,
-        (subject.model, &subject.pane),
-        columns,
-        Some(ui.ctx()),
-    );
-    // Samples still being read off the frame have no value yet: the table is
-    // read again until they have. Any other trace that reads nothing has
+    let base = state.readout_base;
+    let placed = columns.iter().find_map(|column| column.x.clone().ok());
+    let marked = columns.iter().any(|column| !is_cursor(column.id));
+    let own: Vec<ReadingColumn> = columns
+        .iter()
+        .filter(|column| cursored && is_cursor(column.id))
+        .cloned()
+        .collect();
+    let mut read = |columns: Vec<ReadingColumn>| {
+        let pane = (subject.model, &subject.pane);
+        pane_table(state, source, pane, columns, Some(ui.ctx()))
+    };
+    // The cursors' difference is between the two of them, whatever the
+    // markers' are read from.
+    let cursors = cursored.then(|| read(own));
+    let markers = marked.then(|| read(columns));
+
+    // Samples still being read off the frame have no value yet: the tables
+    // are read again until they have. Any other trace that reads nothing has
     // nothing where the cursors stand.
     let model = &source.models[subject.model];
     let absent = || {
-        table
-            .rows()
+        cursors
+            .iter()
+            .chain(&markers)
+            .flat_map(CursorTable::rows)
             .any(|row| row.cells.iter().all(|cell| cell == READOUT_ABSENT))
     };
-    let awaits = |x: &f64| model.traces.iter().any(|trace| trace.awaits_samples(*x));
-    let placed = table
-        .columns
-        .iter()
-        .find_map(|column| column.x.as_ref().ok());
+    let awaits = |x: f64| model.traces.iter().any(|trace| trace.awaits_samples(x));
     let reading = model.reading || absent() && placed.is_some_and(awaits);
-    let shown = Arc::new(lay_out(ui, table, boxed));
+    let shown = Arc::new(Shown {
+        cursors: cursors.map(|table| lay_out(ui, table)),
+        markers: markers.map(|table| markers::lay_out(ui, source, (subject.model, base), table)),
+    });
     state.cursor_section = (!reading).then(|| {
         Box::new(Kept {
             of,
@@ -567,30 +614,17 @@ fn kept_levels(
     section
 }
 
-/// Order the table's columns for a narrow panel, A and B with their
-/// difference, unless the box is `boxed` to read them, and then each marker
-/// with its own, state a column's one unit in its head, and size each to
-/// what it holds.
-fn lay_out(ui: &Ui, table: CursorTable, boxed: bool) -> Shown {
+/// Order the cursors' columns, A and B and then their difference, state a
+/// column's one unit in its head, and size each to what it holds.
+fn lay_out(ui: &Ui, table: CursorTable) -> CursorColumns {
     let readings = table.columns.len();
     let base = table.columns[table.base].name.clone();
-    let mut order: Vec<(usize, Option<usize>)> = Vec::new();
-    let delta = |column: usize| {
-        table
-            .deltas
-            .iter()
-            .position(|&held| held == column)
-            .map(|place| (readings + place, None))
-    };
-    let cursors = |column: &usize| is_cursor(table.columns[*column].id);
-    if !boxed {
-        order.extend((0..readings).filter(cursors).map(|at| (at, Some(at))));
-        order.extend((0..readings).filter(cursors).filter_map(delta));
-    }
-    for column in (0..readings).filter(|column| !cursors(column)) {
-        order.push((column, Some(column)));
-        order.extend(delta(column));
-    }
+    let mut order: Vec<(usize, Option<usize>)> = (0..readings).map(|at| (at, Some(at))).collect();
+    order.extend(
+        (0..readings)
+            .filter_map(|at| table.difference_cell(at))
+            .map(|cell| (cell, None)),
+    );
     let columns = order
         .into_iter()
         .map(|(cell, reading)| {
@@ -639,7 +673,7 @@ fn lay_out(ui: &Ui, table: CursorTable, boxed: bool) -> Shown {
         .map(|text| text_width(ui, text))
         .fold(0.0_f32, f32::max)
         + CELL_PAD * 2.0;
-    Shown {
+    CursorColumns {
         table,
         columns,
         name_width,
@@ -685,8 +719,8 @@ fn reading_cell(text: &str) -> Cell {
     }
 }
 
-/// A column's X as the reader types it in the table's X row, and as it
-/// read when they began.
+/// Where a cursor or a marker stands as the reader types it in its cell, and
+/// as it read when they began.
 #[derive(Clone)]
 struct XDraft {
     /// The table's reading column.
@@ -698,27 +732,138 @@ struct XDraft {
     refused: Option<(String, String)>,
 }
 
-fn x_draft_id() -> egui::Id {
-    egui::Id::new("rspice.results.cursor-section.x-draft")
+impl XDraft {
+    fn id(table_id: &str) -> egui::Id {
+        egui::Id::new((table_id, "x-draft"))
+    }
+
+    /// What is being typed in the table `table_id`, of a reading it still
+    /// has.
+    fn held(ui: &Ui, table_id: &str, table: &CursorTable) -> Option<Self> {
+        ui.data(|data| data.get_temp::<Self>(Self::id(table_id)))
+            .filter(|draft| place_of(table, draft.column).is_some())
+    }
+
+    fn keep(ui: &Ui, table_id: &str, draft: Option<Self>) {
+        ui.data_mut(|data| match draft {
+            Some(draft) => {
+                data.insert_temp(Self::id(table_id), draft);
+            }
+            None => {
+                data.remove::<Self>(Self::id(table_id));
+            }
+        });
+    }
+
+    /// Why what is typed was not taken, until it is changed.
+    fn refusal(&self) -> Option<String> {
+        let (text, reason) = self.refused.as_ref()?;
+        (*text == self.text).then(|| reason.clone())
+    }
 }
 
-/// The column menu a right click in the table asked for: the column and
-/// where.
-fn column_menu_id() -> egui::Id {
-    egui::Id::new("rspice.results.cursor-section.column-menu")
+/// The place of the reading `id` among `table`'s columns.
+fn place_of(table: &CursorTable, id: ReadingColumnId) -> Option<usize> {
+    table.columns.iter().position(|column| column.id == id)
+}
+
+/// Answer what the reader did to a cell that says where a reading stands:
+/// Enter, or a click elsewhere, moves the reading to the X typed for it, and
+/// the cell of the reading `opened` opens for entry.
+fn answer_entry(
+    state: &mut ResultViewerState,
+    source: ReadoutInput<'_>,
+    table: &CursorTable,
+    (response, opened): (&TableResponse, Option<usize>),
+    draft: &mut Option<XDraft>,
+    requests: &mut MarkerActions,
+) {
+    if let Some((open, outcome)) = response.take_closed(draft)
+        && outcome != EditOutcome::Cancel
+        && open.text.trim() != open.seed.trim()
+        && let Some(reading) = place_of(table, open.column).map(|column| &table.columns[column])
+    {
+        // The X is read in the unit the table prints it in.
+        let unit = FieldUnit::shown(&source.models[reading.model].x_unit, source.quantity_policy);
+        match unit.read(&open.text) {
+            Ok(x) => move_column(state, source, reading, x, requests),
+            // An entry that does not read stays open to be put right.
+            Err(reason) => {
+                *draft = Some(XDraft {
+                    focus: true,
+                    refused: Some((open.text.clone(), reason)),
+                    ..open
+                });
+            }
+        }
+    }
+    // Another cell waits while one that does not read is still open.
+    let unread = response.edited.is_some() && draft.is_some();
+    if !unread
+        && let Some(column) = opened
+        && table.columns[column].x.is_ok()
+    {
+        let seed = table.x_cells[column].clone();
+        *draft = Some(XDraft {
+            column: table.columns[column].id,
+            text: seed.clone(),
+            seed,
+            focus: true,
+            refused: None,
+        });
+    }
+}
+
+/// The menu of the reading a right click in the table `table_id` `asked`
+/// for, and where; it stays open until the reader is done with it.
+fn reading_menu(
+    ui: &Ui,
+    table_id: &str,
+    state: &mut ResultViewerState,
+    source: ReadoutInput<'_>,
+    table: &CursorTable,
+    asked: Option<(usize, egui::Pos2)>,
+    requests: &mut MarkerActions,
+) {
+    let menu = egui::Id::new((table_id, "reading-menu"));
+    let ctx = ui.ctx().clone();
+    // The menu opens from the layer it is asked on: egui hides every
+    // tooltip on a layer that holds an open menu, so a menu naming its own
+    // layer would never say why a greyed row is greyed.
+    let layer = ui.layer_id();
+    if let Some((column, position)) = asked {
+        let id = table.columns[column].id;
+        ctx.data_mut(|data| data.insert_temp(menu, (id, position)));
+        egui::Popup::open_id(&ctx, menu);
+    }
+    if egui::Popup::is_id_open(&ctx, menu)
+        && let Some((id, position)) =
+            ctx.data(|data| data.get_temp::<(ReadingColumnId, egui::Pos2)>(menu))
+        && let Some(column) = place_of(table, id)
+    {
+        rspice_ui_kit::widgets::menu_popup_at(
+            menu,
+            ctx.clone(),
+            egui::PopupAnchor::Position(position),
+            layer,
+        )
+        .open_memory(None)
+        .show(|ui| column_menu(ui, state, source, table, column, requests));
+    }
 }
 
 /// The width the name column takes beside `values`: what the panel leaves
-/// it, never less than a short name's.
+/// it, never less than a short name's. A table runs to the panel's edges.
 fn name_room(ui: &Ui, values: f32) -> f32 {
-    (ui.available_width() - SWATCH_W - values).max(NAME_LEAST)
+    let table = panel_bleed(ui, ui.available_rect_before_wrap()).intersect(ui.clip_rect());
+    (table.width() - SWATCH_W - values).max(NAME_LEAST)
 }
 
 fn paint(
     ui: &mut Ui,
     state: &mut ResultViewerState,
     source: ReadoutInput<'_>,
-    shown: &Shown,
+    shown: &CursorColumns,
     requests: &mut MarkerActions,
 ) {
     let table = &shown.table;
@@ -783,22 +928,14 @@ fn paint(
     let mut table_state = ui
         .data(|data| data.get_temp::<TableState>(state_id))
         .unwrap_or_default();
-    let reading_of = |id: ReadingColumnId| table.columns.iter().position(|held| held.id == id);
-    let place_of = |reading: usize| {
-        shown
+    let mut draft = XDraft::held(ui, ID, table);
+    let refusal = draft.as_ref().and_then(XDraft::refusal);
+    let editor = draft.as_mut().and_then(|draft| {
+        let reading = place_of(table, draft.column)?;
+        let column = shown
             .columns
             .iter()
-            .position(|column| column.reading == Some(reading))
-    };
-    let mut draft = ui
-        .data(|data| data.get_temp::<XDraft>(x_draft_id()))
-        .filter(|draft| reading_of(draft.column).is_some());
-    let refusal = draft.as_ref().and_then(|draft| {
-        let (text, reason) = draft.refused.as_ref()?;
-        (*text == draft.text).then(|| reason.clone())
-    });
-    let editor = draft.as_mut().and_then(|draft| {
-        let column = reading_of(draft.column).and_then(place_of)?;
+            .position(|column| column.reading == Some(reading))?;
         Some(CellEditor {
             row: 0,
             column: column + LEAD_COLUMNS,
@@ -817,83 +954,27 @@ fn paint(
         });
     ui.data_mut(|data| data.insert_temp(state_id, table_state));
 
-    // Enter, or a click elsewhere, moves a reading to the X typed for it.
-    if let Some((open, outcome)) = response.take_closed(&mut draft)
-        && outcome != EditOutcome::Cancel
-        && open.text.trim() != open.seed.trim()
-        && let Some(reading) = reading_of(open.column).map(|column| &table.columns[column])
-    {
-        // The X is read in the unit the table prints it in.
-        let unit = FieldUnit::shown(&source.models[reading.model].x_unit, source.quantity_policy);
-        match unit.read(&open.text) {
-            Ok(x) => move_column(state, source, reading, x, requests),
-            // An entry that does not read stays open to be put right.
-            Err(reason) => {
-                draft = Some(XDraft {
-                    focus: true,
-                    refused: Some((open.text.clone(), reason)),
-                    ..open
-                });
-            }
-        }
-    }
     let reading_at = |column: usize| {
         let place = column.checked_sub(LEAD_COLUMNS)?;
         shown.columns.get(place)?.reading
     };
-    // A reading's X opens for entry, unless one that does not read is still
-    // open.
-    let unread = response.edited.is_some() && draft.is_some();
-    if !unread
-        && let Some((0, column)) = response.edit
-        && let Some(column) = reading_at(column)
-        && table.columns[column].x.is_ok()
-    {
-        let seed = table.x_cells[column].clone();
-        draft = Some(XDraft {
-            column: table.columns[column].id,
-            text: seed.clone(),
-            seed,
-            focus: true,
-            refused: None,
-        });
-    }
-    ui.data_mut(|data| match draft {
-        Some(draft) => {
-            data.insert_temp(x_draft_id(), draft);
-        }
-        None => {
-            data.remove::<XDraft>(x_draft_id());
-        }
-    });
-
-    // A right click in a reading's column asks for its menu.
-    let ctx = ui.ctx().clone();
-    // The menu opens from the layer it is asked on: egui hides every
-    // tooltip on a layer that holds an open menu, so a menu naming its own
-    // layer would never say why a greyed row is greyed.
-    let layer = ui.layer_id();
-    if let Some(asked) = response.context_menu
-        && let Some(column) = asked.cell.column.and_then(reading_at)
-    {
-        let id = table.columns[column].id;
-        ctx.data_mut(|data| data.insert_temp(column_menu_id(), (id, asked.position)));
-        egui::Popup::open_id(&ctx, column_menu_id());
-    }
-    if egui::Popup::is_id_open(&ctx, column_menu_id())
-        && let Some((id, position)) =
-            ctx.data(|data| data.get_temp::<(ReadingColumnId, egui::Pos2)>(column_menu_id()))
-        && let Some(column) = reading_of(id)
-    {
-        rspice_ui_kit::widgets::menu_popup_at(
-            column_menu_id(),
-            ctx.clone(),
-            egui::PopupAnchor::Position(position),
-            layer,
-        )
-        .open_memory(None)
-        .show(|ui| column_menu(ui, state, source, table, column, requests));
-    }
+    let opened = response
+        .edit
+        .filter(|(row, _)| *row == 0)
+        .and_then(|(_, column)| reading_at(column));
+    answer_entry(
+        state,
+        source,
+        table,
+        (&response, opened),
+        &mut draft,
+        requests,
+    );
+    XDraft::keep(ui, ID, draft);
+    let asked = response
+        .context_menu
+        .and_then(|asked| Some((asked.cell.column.and_then(reading_at)?, asked.position)));
+    reading_menu(ui, ID, state, source, table, asked, requests);
 }
 
 /// The pane's horizontal cursors: each level in its column's head, where

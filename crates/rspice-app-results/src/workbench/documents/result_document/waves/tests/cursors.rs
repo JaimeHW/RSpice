@@ -302,19 +302,13 @@ fn a_base_marker_reads_the_analytic_differences() {
             digits,
             quantity,
         );
-        // The unit every value of the column has stands in its head.
-        let (figure, unit) = dy.rsplit_once(' ').expect("a level with its unit");
-        let head = format!(
-            "M{}\u{2212}M{} ({unit})",
-            ids[index].marker_id.get(),
-            ids[0].marker_id.get()
+        // The line under the marker, below a heading that names the base.
+        let base = format!("Markers \u{b7} \u{394} from M{}", ids[0].marker_id.get());
+        let line = ["\u{394}", &dx, &dy];
+        assert!(
+            painted.contains(&base) && painted.windows(3).any(|texts| texts == line),
+            "{base}: {line:?} in {painted:?}"
         );
-        for expected in [head.as_str(), &dx, figure] {
-            assert!(
-                painted.iter().any(|text| text == expected),
-                "{head} reads {expected}: {painted:?}"
-            );
-        }
     }
 }
 
