@@ -242,12 +242,6 @@ pub struct SoaCurrentEnvelopeEvidence {
     pub curve: SoaCurrentEnvelope,
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct SoaEnvelopeSamples {
-    pub voltages_v: Vec<f64>,
-    pub limits_a: Vec<f64>,
-}
-
 pub fn soa_envelope_voltage_waveform_name(device: &str, parameter: SoAParameter) -> String {
     format!("SOA_{}_CURVE_VOLTAGE({device})", parameter.stress_code())
 }

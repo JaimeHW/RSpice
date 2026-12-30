@@ -60,19 +60,6 @@ pub(crate) fn netlist_has_independent_source_named_with_abort(
     Ok(false)
 }
 
-pub(super) fn normalize_voltage_signal_name(name: &str) -> String {
-    let trimmed = name.trim();
-    let voltage_body = trimmed
-        .get(..2)
-        .filter(|head| head.eq_ignore_ascii_case("V("))
-        .and_then(|_| trimmed.strip_suffix(')'))
-        .and_then(|body| body.get(2..));
-    if let Some(body) = voltage_body {
-        return body.trim().to_ascii_uppercase();
-    }
-    trimmed.to_ascii_uppercase()
-}
-
 pub(crate) fn generate_freq_points_with_limit_and_abort(
     start: Value,
     stop: Value,
@@ -321,13 +308,5 @@ mod tests {
 
         assert_eq!(nominal.params.get("delta"), Some(2.0));
         assert_ne!(sampled.params.get("delta"), Some(2.0));
-    }
-
-    #[test]
-    fn voltage_signal_normalization_accepts_arbitrary_unicode_without_panicking() {
-        assert_eq!(normalize_voltage_signal_name("é"), "é");
-        assert_eq!(normalize_voltage_signal_name("💥)"), "💥)");
-        assert_eq!(normalize_voltage_signal_name("💥V(out)"), "💥V(OUT)");
-        assert_eq!(normalize_voltage_signal_name("V(Δnode)"), "ΔNODE");
     }
 }

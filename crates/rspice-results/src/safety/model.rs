@@ -454,29 +454,8 @@ impl SoADefinition {
 }
 
 // =============================================================================
-// SOA Violations
+// SOA Verdicts
 // =============================================================================
-
-/// Details of a safety limit violation
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SoAViolation {
-    pub device_id: String,
-    pub parameter: SoAParameter,
-    pub limit_value: f64,
-    pub actual_value: f64,
-    pub time: f64, // Simulation time of violation
-    pub severity: ViolationSeverity,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub enum ViolationSeverity {
-    /// Near limit (e.g. > 90%)
-    Warning,
-    /// Limit exceeded
-    Violation,
-    /// Significant exceedence / Fatal path
-    Critical,
-}
 
 /// Verdict for one completely evaluated SOA rule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

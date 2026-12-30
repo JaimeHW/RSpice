@@ -49,12 +49,6 @@ impl SoaPowerDeratingEvidence {
     }
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct SoaDeratingSamples {
-    pub temperatures_kelvin: Vec<f64>,
-    pub limits_w: Vec<f64>,
-}
-
 pub fn soa_power_limit_waveform_name(device: &str) -> String {
     format!("SOA_PDISS_LIMIT({device})")
 }

@@ -88,7 +88,6 @@ pub(crate) use hbnoise::{
 pub(crate) use helpers::parse_runner_netlist_with_abort;
 use helpers::{
     build_voltage_output_expr, is_ground_like, netlist_has_independent_source_named_with_abort,
-    normalize_voltage_signal_name,
 };
 pub(crate) use monte_carlo::{MonteCarloData, finish_monte_carlo_result};
 pub(crate) use optimization::run_optimization_analysis_with_context;

@@ -49,7 +49,6 @@ mod js_error;
 mod partial_transient;
 pub mod point_family;
 pub mod runner;
-pub mod soa_duration;
 pub mod status;
 #[cfg(any(target_arch = "wasm32", test))]
 mod streamed_rows;

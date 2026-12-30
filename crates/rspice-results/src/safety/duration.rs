@@ -333,3 +333,201 @@ pub fn scan_soa_duration_with_mode(
         excursions,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn soa_duration_cumulative_exposure_recovers_only_between_excursions() {
+        // Excursions [0.25, 1.75] and [2.5, 5.5]: widths 1.5 and 3, gap 0.75.
+        let time = [0., 1., 2., 3., 4., 5., 6.];
+        let stress = [0., 4., 0., 2., 2., 2., 0.];
+        for (recovery_time_s, qualified) in [(None, 1), (Some(0.1), 0), (Some(3.), 1)] {
+            let scan = scan_soa_duration_with_mode(
+                &time,
+                &stress,
+                SoaLimitTrace::Constant(1.),
+                4.,
+                SoaDurationMode::Cumulative { recovery_time_s },
+                || false,
+            )
+            .unwrap();
+            let evidence = scan.evidence.cumulative.unwrap();
+            let peak = recovery_time_s.map_or(4.5, |tau| 3. + 1.5 * (-0.75 / tau).exp());
+            let final_exposure = recovery_time_s.map_or(peak, |tau| peak * (-0.5 / tau).exp());
+            assert!((evidence.peak_exposure_s - peak).abs() < 1e-14);
+            assert!((evidence.final_exposure_s - final_exposure).abs() < 1e-14);
+            assert_eq!(scan.evidence.qualified_excursions, qualified);
+            assert_eq!(scan.evidence.rejected_excursions, 2 - qualified);
+            assert!(
+                !scan.qualified_samples[1],
+                "later exposure must not reclassify the first pulse"
+            );
+            assert_eq!(scan.qualified_samples[4], qualified == 1);
+        }
+        // Starting inside an excursion cannot infer earlier stress, and a long gap
+        // lets a later excursion fall below threshold even after a qualified one.
+        let clipped = scan_soa_duration_with_mode(
+            &[5., 6., 7., 8., 20., 21.],
+            &[2., 2., 0., 0., 0., 2.],
+            SoaLimitTrace::Constant(1.),
+            1.,
+            SoaDurationMode::Cumulative {
+                recovery_time_s: Some(1.),
+            },
+            || false,
+        )
+        .unwrap();
+        assert_eq!(clipped.evidence.clipped_excursions, 2);
+        assert!(clipped.excursions[0].qualified);
+        assert!(!clipped.excursions[1].qualified);
+        assert!(
+            (clipped.evidence.cumulative.unwrap().final_exposure_s - (0.5 + 1.5 * (-14_f64).exp()))
+                .abs()
+                < 1e-14
+        );
+        let no_stress = scan_soa_duration_with_mode(
+            &[0., 1.],
+            &[0., 0.],
+            SoaLimitTrace::Constant(1.),
+            1.,
+            SoaDurationMode::Cumulative {
+                recovery_time_s: None,
+            },
+            || false,
+        )
+        .unwrap();
+        assert_eq!(no_stress.evidence.cumulative.unwrap().peak_exposure_s, 0.);
+        for recovery_time_s in [Some(0.), Some(-1.), Some(f64::INFINITY), Some(f64::NAN)] {
+            assert!(
+                SoaDurationMode::Cumulative { recovery_time_s }
+                    .validate(Some(1.))
+                    .is_err()
+            );
+        }
+        assert!(
+            SoaDurationMode::Cumulative {
+                recovery_time_s: None
+            }
+            .validate(None)
+            .is_err()
+        );
+        assert!(matches!(
+            scan_soa_duration_with_mode(
+                &time,
+                &stress,
+                SoaLimitTrace::Constant(1.),
+                4.,
+                SoaDurationMode::Cumulative {
+                    recovery_time_s: None
+                },
+                || true,
+            ),
+            Err(SoaDurationScanError::Aborted)
+        ));
+        assert!(matches!(
+            scan_soa_duration_with_mode(
+                &time,
+                &stress,
+                SoaLimitTrace::Constant(1.),
+                0.,
+                SoaDurationMode::PerExcursion,
+                || false,
+            ),
+            Err(SoaDurationScanError::InvalidMinimumDuration(0.))
+        ));
+        assert!(matches!(
+            scan_soa_duration_with_mode(
+                &time,
+                &stress[..2],
+                SoaLimitTrace::Constant(1.),
+                1.,
+                SoaDurationMode::PerExcursion,
+                || false,
+            ),
+            Err(SoaDurationScanError::InvalidInput(message))
+                if message == "SOA duration traces have incomplete sample coverage"
+        ));
+    }
+
+    #[test]
+    fn soa_duration_qualifies_interpolated_excursions() {
+        let time = [0., 1., 2., 3., 4., 5., 6.];
+        let stress = [0., 4., 0., 2., 2., 2., 0.];
+        let scan = scan_soa_duration_with_mode(
+            &time,
+            &stress,
+            SoaLimitTrace::Constant(1.),
+            2.,
+            SoaDurationMode::PerExcursion,
+            || false,
+        )
+        .unwrap();
+        assert_eq!(scan.evidence.total_exceedance_s, 4.5);
+        assert_eq!(scan.evidence.longest_excursion_s, 3.0);
+        assert_eq!(scan.evidence.qualified_excursions, 1);
+        assert_eq!(scan.evidence.rejected_excursions, 1);
+        assert_eq!(scan.evidence.clipped_excursions, 0);
+        assert_eq!(
+            scan.qualified_samples,
+            vec![false, false, false, true, true, true, false]
+        );
+        assert_eq!(
+            (scan.excursions[0].start_s, scan.excursions[0].end_s),
+            (0.25, 1.75)
+        );
+        assert_eq!(
+            (scan.excursions[1].start_s, scan.excursions[1].end_s),
+            (2.5, 5.5)
+        );
+        let varying = scan_soa_duration_with_mode(
+            &[0., 1., 2., 3.],
+            &[0.5; 4],
+            SoaLimitTrace::Samples(&[1., 0., 0., 1.]),
+            2.,
+            SoaDurationMode::PerExcursion,
+            || false,
+        )
+        .unwrap();
+        assert_eq!(varying.evidence.longest_excursion_s, 2.);
+        assert_eq!(varying.qualified_samples, vec![false, true, true, false]);
+        let extreme = scan_soa_duration_with_mode(
+            &[0., 1., 2.],
+            &[0., f64::MAX, 0.],
+            SoaLimitTrace::Samples(&[f64::MAX, 0., f64::MAX]),
+            1.,
+            SoaDurationMode::PerExcursion,
+            || false,
+        )
+        .unwrap();
+        assert_eq!(
+            (extreme.excursions[0].start_s, extreme.excursions[0].end_s),
+            (0.5, 1.5)
+        );
+        let clipped = scan_soa_duration_with_mode(
+            &[0., 1., 2.],
+            &[2., 1., 2.],
+            SoaLimitTrace::Constant(1.),
+            1.5,
+            SoaDurationMode::PerExcursion,
+            || false,
+        )
+        .unwrap();
+        assert_eq!(clipped.evidence.rejected_excursions, 2);
+        assert_eq!(clipped.evidence.clipped_excursions, 2);
+        assert_eq!(clipped.evidence.total_exceedance_s, 2.);
+        assert_eq!(clipped.evidence.longest_excursion_s, 1.);
+        assert!(matches!(
+            scan_soa_duration_with_mode(
+                &time,
+                &stress,
+                SoaLimitTrace::Constant(1.),
+                2.,
+                SoaDurationMode::PerExcursion,
+                || true,
+            ),
+            Err(SoaDurationScanError::Aborted)
+        ));
+    }
+}
