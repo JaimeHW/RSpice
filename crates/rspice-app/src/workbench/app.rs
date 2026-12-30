@@ -493,6 +493,7 @@ impl RSpiceApp {
                 .any(|event| matches!(event, egui::Event::WindowFocused(true)))
         }) {
             self.state.model.start_checking_library_files();
+            self.state.model.start_looking_at_table_files();
         }
         if self.state.model.follow_library_files_check() {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
@@ -502,6 +503,10 @@ impl RSpiceApp {
         self.state.model.watch_library_edits();
         // So is a look at the linked model files, until it is done.
         if self.state.model.follow_model_files_look() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        }
+        // And at the table files the design reads.
+        if self.state.model.follow_table_files_look() {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
 

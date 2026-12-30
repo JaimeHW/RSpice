@@ -9,7 +9,9 @@ use std::borrow::Cow;
 use super::*;
 use rspice_design::projection::DesignProjection;
 use rspice_design::stimulus_library::definition::StimulusKind;
-use rspice_design::stimulus_library::test_choice::{TestStimuli, design_with_stimuli};
+use rspice_design::stimulus_library::test_choice::{
+    StimulusRead, TestStimuli, design_with_stimuli,
+};
 use rspice_design_model::stimulus::{StimulusChoice, StimulusId, TestbenchSource};
 use rspice_results::run_setup::RunStimulus;
 
@@ -38,6 +40,19 @@ pub struct TestChoosing {
     pub sources: Vec<String>,
 }
 
+/// The record a run keeps of each source that reads a stimulus.
+fn run_stimuli(read: &[StimulusRead<'_>]) -> Vec<RunStimulus> {
+    read.iter()
+        .map(|read| RunStimulus {
+            source: read.source.clone(),
+            stimulus: read.stimulus.name().to_owned(),
+            id: read.stimulus.id().as_uuid(),
+            fingerprint: read.stimulus.fingerprint(),
+            chosen: read.chosen,
+        })
+        .collect()
+}
+
 impl Model {
     /// What drives each source in the open test: the drawing, with the
     /// test's own choices in force on its testbench. The one answer to
@@ -64,19 +79,77 @@ impl Model {
     /// run reads and every table file it reads folded in, and the record of
     /// each source that reads a stimulus. The digest is what a run keeps as
     /// the design it ran, and what every check of whether the design changed
-    /// since compares.
+    /// since compares. Every table file is read from the disk as it is now.
     #[must_use]
     pub fn design_read(
         &self,
         projection: &DesignProjection,
         choices: &[StimulusChoice],
     ) -> (Option<ContentDigest>, Vec<RunStimulus>) {
-        let stimuli = TestStimuli::of_test(
+        let stimuli = self.stimuli_of(projection, choices);
+        let read = stimuli.stimuli_read(projection);
+        let design = self.design_digest(
+            projection,
+            &stimuli,
+            &read,
+            crate::simulation::table_route::named_file_digest,
+        );
+        (design, run_stimuli(&read))
+    }
+
+    /// The record of each source of `projection`'s design that reads a
+    /// stimulus in a run of a test making `choices`.
+    #[must_use]
+    pub fn stimuli_read(
+        &self,
+        projection: &DesignProjection,
+        choices: &[StimulusChoice],
+    ) -> Vec<RunStimulus> {
+        run_stimuli(
+            &self
+                .stimuli_of(projection, choices)
+                .stimuli_read(projection),
+        )
+    }
+
+    /// The digest of [`Self::design_read`] for a frame, which asks the disk
+    /// nothing: with each table file as it was last looked at. `None` too
+    /// while one it reads has not been.
+    #[must_use]
+    pub(super) fn design_as_looked_at(
+        &self,
+        projection: &DesignProjection,
+        choices: &[StimulusChoice],
+    ) -> Option<ContentDigest> {
+        let stimuli = self.stimuli_of(projection, choices);
+        let read = stimuli.stimuli_read(projection);
+        self.design_digest(projection, &stimuli, &read, |path| {
+            self.table_files.digest(path)
+        })
+        .filter(|_| !self.table_files.has_unseen())
+    }
+
+    fn stimuli_of<'a>(
+        &'a self,
+        projection: &'a DesignProjection,
+        choices: &'a [StimulusChoice],
+    ) -> TestStimuli<'a> {
+        TestStimuli::of_test(
             &self.workspace.content.stimulus_library,
             Cow::Borrowed(projection.root()),
             choices,
-        );
-        let read = stimuli.stimuli_read(projection);
+        )
+    }
+
+    /// The digest of `projection`'s design with the stimuli `read` and every
+    /// table file, which `held` reads, folded in.
+    fn design_digest(
+        &self,
+        projection: &DesignProjection,
+        stimuli: &TestStimuli<'_>,
+        read: &[StimulusRead<'_>],
+        held: impl Fn(&str) -> Option<ContentDigest>,
+    ) -> Option<ContentDigest> {
         let tables = stimuli
             .file_sources(projection)
             .iter()
@@ -92,31 +165,23 @@ impl Model {
                         .content
                         .stimulus_library
                         .stored_data_file(source),
+                    &held,
                 )
             })
             .collect::<Vec<_>>();
-        let design = projection
+        projection
             .content_digest()
-            .map(|design| design_with_stimuli(design, &read, &tables));
-        let record = read
-            .iter()
-            .map(|read| RunStimulus {
-                source: read.source.clone(),
-                stimulus: read.stimulus.name().to_owned(),
-                id: read.stimulus.id().as_uuid(),
-                fingerprint: read.stimulus.fingerprint(),
-                chosen: read.chosen,
-            })
-            .collect();
-        (design, record)
+            .map(|design| design_with_stimuli(design, read, &tables))
     }
 
-    /// The design a run of the open test would keep as the one it ran,
-    /// by its digest, now.
+    /// The design a run of the open test would keep as the one it ran, by
+    /// its digest, with each table file as it was last looked at. `None`
+    /// where the design does not resolve, and until every table file it
+    /// reads has been looked at.
     #[must_use]
     pub fn test_design_digest(&self) -> Option<ContentDigest> {
         let projection = self.plan_inspect_design_projection().ok()?;
-        self.design_read(&projection, self.open_test_choices()).0
+        self.design_as_looked_at(&projection, self.open_test_choices())
     }
 
     /// Drop from `payload` each stimulus choice this project cannot hold:

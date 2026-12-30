@@ -24,7 +24,7 @@ pub use rspice_results::noise::{
     NoiseContributorRow, NoiseSummary, PeriodicNoiseConversionEvidence,
 };
 mod kept_setups;
-pub(crate) use kept_setups::JudgedAgainst;
+pub(crate) use kept_setups::{JudgedAgainst, JudgedAt};
 pub use kept_setups::{KeptSetups, RunChanges};
 mod late_outputs;
 pub use late_outputs::LateOutputs;

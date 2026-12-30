@@ -462,22 +462,24 @@ pub(crate) fn parsed_table(
 /// stored reference, not the file it resolves to, so a project moved or
 /// opened from another folder reads the same table alike.
 ///
-/// Remembered per file as it stands, as [`engine_refusal`] is, so a check
-/// asked every frame reads a file once and an edited file again.
+/// `held` says what the file at a path holds: [`named_file_digest`] for a
+/// run, which reads the file, and what the last look found for a frame.
 #[must_use]
 pub fn table_fingerprint(
     stored: &str,
     data_root: Option<&Path>,
     table: Option<&StoredDataFile>,
+    held: impl Fn(&str) -> Option<ContentDigest>,
 ) -> Option<(String, ContentDigest)> {
-    named_file_digest(&resolved(stored, data_root))
+    held(&resolved(stored, data_root))
         .or_else(|| table.map(StoredDataFile::fingerprint))
         .map(|digest| (stored.trim().to_owned(), digest))
 }
 
-/// The digest of the file `named`, read once per file as it stands.
+/// The digest of the file `named`, read once per file as it stands: a file
+/// as long and as old as it was is not read again.
 #[cfg(not(target_arch = "wasm32"))]
-fn named_file_digest(named: &str) -> Option<ContentDigest> {
+pub(crate) fn named_file_digest(named: &str) -> Option<ContentDigest> {
     /// More files than this at once is not a working set; start over.
     const REMEMBERED: usize = 64;
     static READ: OnceLock<Mutex<HashMap<TableStamp, ContentDigest>>> = OnceLock::new();
@@ -508,7 +510,7 @@ fn named_file_digest(named: &str) -> Option<ContentDigest> {
 /// The browser reads no file a line names: its tables are the ones its
 /// stimuli store.
 #[cfg(target_arch = "wasm32")]
-fn named_file_digest(_: &str) -> Option<ContentDigest> {
+pub(crate) fn named_file_digest(_: &str) -> Option<ContentDigest> {
     None
 }
 
@@ -771,7 +773,8 @@ mod tests {
         let (here, moved) = (folder("here"), folder("moved"));
         std::fs::write(here.join("data/in.csv"), "0 0\n1 1\n").expect("a table");
         std::fs::write(moved.join("data/in.csv"), "0 0\n1 1\n").expect("a table");
-        let read = |root: &Path| table_fingerprint("data/in.csv", Some(root), None);
+        let read =
+            |root: &Path| table_fingerprint("data/in.csv", Some(root), None, named_file_digest);
         assert!(read(&here).is_some());
         assert_eq!(read(&here), read(&moved));
         std::fs::write(moved.join("data/in.csv"), "0 0\n1 20\n").expect("a rewrite");

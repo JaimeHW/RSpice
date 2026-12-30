@@ -85,6 +85,24 @@ fn source_named(source: &RunSource) -> String {
     }
 }
 
+/// Where everything a judgement of the kept runs reads stood: the stamp each
+/// part of the project issues on every edit. A frame compares this first, and
+/// reads the setup and the design only once it has moved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct JudgedAt {
+    /// Everything the project holds but the parts below.
+    pub(crate) content: u64,
+    pub(crate) drawing: u64,
+    /// The libraries' content, then the folders they are read from.
+    pub(crate) libraries: (u64, u64),
+    pub(crate) models: u64,
+    pub(crate) tests: u64,
+    /// The last look at the table files that found one changed.
+    pub(crate) tables: u64,
+    /// The runs that keep a setup, in order.
+    pub(crate) runs: Vec<RunId>,
+}
+
 /// What the judgements of the kept runs were made against.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct JudgedAgainst {
@@ -101,6 +119,7 @@ pub(crate) struct JudgedAgainst {
 /// The kept runs of the open test, each with what has changed since.
 #[derive(Debug, Clone, Default)]
 pub struct KeptSetups {
+    at: Option<JudgedAt>,
     against: Option<JudgedAgainst>,
     changes: HashMap<RunId, RunChanges>,
 }
@@ -127,14 +146,39 @@ impl KeptSetups {
         &self.changes
     }
 
+    /// Whether these judgements were made, or last found to stand, with
+    /// everything where `at` says.
+    pub(crate) fn made_at(&self, at: &JudgedAt) -> bool {
+        self.at.as_ref() == Some(at)
+    }
+
+    /// These judgements stand with everything where `at` says.
+    pub(crate) fn stand_at(&mut self, at: JudgedAt) {
+        self.at = Some(at);
+    }
+
+    /// No run to judge, or no test to judge one against.
+    pub(crate) fn nothing_to_judge(at: JudgedAt) -> Self {
+        Self {
+            at: Some(at),
+            ..Self::default()
+        }
+    }
+
     /// Whether these judgements were made against `against`.
     pub(crate) fn made_against(&self, against: &JudgedAgainst) -> bool {
         self.against.as_ref() == Some(against)
     }
 
-    /// The judgements `changes`, made against `against`.
-    pub(crate) fn judged(against: JudgedAgainst, changes: HashMap<RunId, RunChanges>) -> Self {
+    /// The judgements `changes`, made against `against` with everything
+    /// where `at` says.
+    pub(crate) fn judged(
+        at: JudgedAt,
+        against: JudgedAgainst,
+        changes: HashMap<RunId, RunChanges>,
+    ) -> Self {
         Self {
+            at: Some(at),
             against: Some(against),
             changes,
         }

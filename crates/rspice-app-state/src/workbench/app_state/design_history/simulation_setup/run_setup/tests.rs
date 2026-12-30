@@ -191,6 +191,44 @@ fn an_edit_taken_back_leaves_the_run_current() {
     );
 }
 
+/// A frame in which nothing moved judges no run again, and each kind of edit
+/// is judged once.
+#[test]
+fn a_kept_run_is_judged_again_only_after_something_moved() {
+    use crate::state::{ComponentType, Point};
+    use rspice_simulation_contract::cost_probe::{Derivation, count, reset};
+
+    let mut model = model();
+    let resistor = Point::new(40, 40);
+    model
+        .schematic
+        .add_component(ComponentType::Resistor, resistor);
+    let run = run_on_the_design(&mut model);
+    let judged = |model: &mut Model| {
+        reset();
+        let first = changed(model, run);
+        assert_eq!(changed(model, run), first);
+        (first.is_some(), count(Derivation::KeptSetups))
+    };
+    assert_eq!(judged(&mut model), (false, 1));
+    assert_eq!(judged(&mut model), (false, 0), "nothing moved");
+
+    set_stop(&mut model, "2u");
+    assert_eq!(judged(&mut model), (true, 1), "the test was edited");
+    assert!(model.undo_simulation_setup().is_some());
+    assert_eq!(judged(&mut model), (false, 1), "and put back");
+    add_variable(&mut model, "rload", "1k");
+    assert_eq!(judged(&mut model), (true, 1), "a variable was added");
+    let capacitor = Point::new(200, 40);
+    model
+        .schematic
+        .add_component(ComponentType::Capacitor, capacitor);
+    assert_eq!(judged(&mut model), (true, 1), "the drawing was edited");
+    let second = run_on_the_design(&mut model);
+    assert_eq!(changed(&mut model, second), None, "a new run is judged");
+    assert_eq!(judged(&mut model), (true, 0));
+}
+
 /// A run is out of date once a model file or a model of the project it read
 /// holds something else, and by nothing added since, which it did not read.
 #[test]

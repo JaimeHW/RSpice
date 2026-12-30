@@ -43,6 +43,7 @@ mod shared_drawing;
 mod sheet_catalog;
 mod sheet_move;
 mod symbol_context;
+mod table_files;
 mod touchstone_files;
 mod veriloga_compile;
 mod veriloga_compile_log;
@@ -193,6 +194,9 @@ pub struct Model {
     /// The modules the last runs compiled, until each module's cell has
     /// taken it in. Runtime only.
     run_compiled_modules: Vec<veriloga_run_sources::RunCompiledModule>,
+    /// What the table files the design names held when they were last looked
+    /// at. Runtime only.
+    pub(in crate::workbench::app_state) table_files: table_files::TableFiles,
     /// The section each ticked model file of the open test runs, as last
     /// read, and what it was read from. Runtime only.
     sections_in_effect_memo: sections_in_effect::SectionsInEffectMemo,

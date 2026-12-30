@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use super::*;
 use crate::product::RunId;
-use crate::state::{JudgedAgainst, KeptSetups, RunChanges};
+use crate::state::{JudgedAgainst, JudgedAt, KeptSetups, RunChanges};
 use rspice_simulation_contract::design_variable::DesignVariable;
 use rspice_simulation_contract::run_setup::TestSetup;
 
@@ -98,9 +98,7 @@ impl Model {
                 &self.schematic,
             )
             .ok()?;
-        let now = self
-            .design_read(&projection, &setup.payload.stimulus_choices)
-            .0?;
+        let now = self.design_as_looked_at(&projection, &setup.payload.stimulus_choices)?;
         Some(now != ran)
     }
 
@@ -131,22 +129,25 @@ impl Model {
     /// changed, whether each kept run of the open test computes what a run
     /// of it would now: its setup computes alike, on the design it ran, with
     /// the models it read. Asked once a frame; a frame that changes none of
-    /// them judges nothing.
+    /// them reads only where each stood, and one whose design names a table
+    /// file nobody has looked at yet leaves the last judgement standing until
+    /// somebody has.
     pub fn refresh_kept_setups(&mut self) {
-        let kept = self
-            .simulation
-            .retained
-            .runs
-            .iter()
-            .filter(|run| run.setup.is_some())
-            .map(|run| run.run_id)
-            .collect::<Vec<_>>();
+        let at = self.judged_at();
+        let kept_setups = &self.simulation.retained.kept_setups;
+        if self.table_files.has_unseen() || kept_setups.made_at(&at) {
+            return;
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        rspice_simulation_contract::cost_probe::record(
+            rspice_simulation_contract::cost_probe::Derivation::KeptSetups,
+        );
         let now = self
             .sim_setup
             .stable_analysis_plan()
             .ok()
             .map(|plan| plan.id())
-            .filter(|_| !kept.is_empty())
+            .filter(|_| !at.runs.is_empty())
             .and_then(|open| {
                 TestSetup::of(
                     &self.sim_setup,
@@ -156,7 +157,7 @@ impl Model {
                 .ok()
             });
         let Some(now) = now else {
-            self.simulation.retained.kept_setups = KeptSetups::default();
+            self.simulation.retained.kept_setups = KeptSetups::nothing_to_judge(at);
             return;
         };
         let setup = serde_json::to_vec(&now).map_or(0, |written| {
@@ -168,15 +169,20 @@ impl Model {
         let projection = self.plan_inspect_design_projection().ok();
         let design = projection
             .as_ref()
-            .and_then(|projection| self.design_read(projection, self.open_test_choices()).0);
+            .and_then(|projection| self.design_as_looked_at(projection, self.open_test_choices()));
+        if self.table_files.has_unseen() {
+            return;
+        }
         let against = JudgedAgainst {
             setup,
             design,
-            models: self.model_library_manager.content_stamp(),
+            models: at.models,
             veriloga: projection.map(|projection| Arc::clone(projection.veriloga_sources())),
-            runs: kept,
+            runs: at.runs.clone(),
         };
-        if self.simulation.retained.kept_setups.made_against(&against) {
+        let kept_setups = &mut self.simulation.retained.kept_setups;
+        if kept_setups.made_against(&against) {
+            kept_setups.stand_at(at);
             return;
         }
         let changes = self
@@ -204,7 +210,30 @@ impl Model {
                 ))
             })
             .collect();
-        self.simulation.retained.kept_setups = KeptSetups::judged(against, changes);
+        self.simulation.retained.kept_setups = KeptSetups::judged(at, against, changes);
+    }
+
+    /// Where everything a judgement of the kept runs reads stands now.
+    fn judged_at(&self) -> JudgedAt {
+        JudgedAt {
+            content: self.workspace.content.stamp(),
+            drawing: self.schematic.content_stamp(),
+            libraries: (
+                self.library_manager.content_stamp(),
+                self.library_manager.references_stamp(),
+            ),
+            models: self.model_library_manager.content_stamp(),
+            tests: self.sim_setup.setup.content_stamp(),
+            tables: self.table_files.stamp(),
+            runs: self
+                .simulation
+                .retained
+                .runs
+                .iter()
+                .filter(|run| run.setup.is_some())
+                .map(|run| run.run_id)
+                .collect(),
+        }
     }
 
     /// What has changed since the run `run`; `None` where that cannot be

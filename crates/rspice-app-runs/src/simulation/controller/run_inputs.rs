@@ -469,8 +469,7 @@ fn stimuli_read(model: &Model) -> BTreeMap<String, ContentDigest> {
         return BTreeMap::new();
     };
     model
-        .design_read(&projection, model.open_test_choices())
-        .1
+        .stimuli_read(&projection, model.open_test_choices())
         .into_iter()
         .map(|read| (read.id.to_string(), read.fingerprint))
         .collect()

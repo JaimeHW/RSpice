@@ -51,6 +51,7 @@ impl Model {
             test_followers_memo: Default::default(),
             veriloga_compile_log: Default::default(),
             run_compiled_modules: Vec::new(),
+            table_files: Default::default(),
             sections_in_effect_memo: Default::default(),
             nominal_memo: Default::default(),
             section_clashes_memo: Default::default(),

@@ -46,10 +46,13 @@ pub enum Derivation {
     /// much as whole drawings and model files. A frame that changed nothing
     /// has nothing to compare.
     ProjectStepStanding,
+    /// Judging every kept run against the open test and its design: the
+    /// whole setup is written out and the design digested.
+    KeptSetups,
 }
 
 /// How many derivations are counted.
-const SLOTS: usize = 9;
+const SLOTS: usize = 10;
 
 thread_local! {
     static COUNTS: Cell<[usize; SLOTS]> = const { Cell::new([0; SLOTS]) };
@@ -66,6 +69,7 @@ const fn slot(derivation: Derivation) -> usize {
         Derivation::TableParse => 6,
         Derivation::SelectedObjects => 7,
         Derivation::ProjectStepStanding => 8,
+        Derivation::KeptSetups => 9,
     }
 }
 

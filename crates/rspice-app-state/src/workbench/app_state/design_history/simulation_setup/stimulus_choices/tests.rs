@@ -151,7 +151,8 @@ fn a_choice_the_test_cannot_make_is_refused_in_words() {
 
 /// A table file a source reads is part of the design a run keeps: the
 /// digest moves when the file is rewritten, so a run of the old table is no
-/// longer current.
+/// longer current. A frame never reads the file: it has no answer until the
+/// file has been looked at, and the last one until it is looked at again.
 #[test]
 fn rewriting_a_table_a_source_reads_changes_the_design_a_run_keeps() {
     let (mut model, _, _, _) = bench();
@@ -173,15 +174,23 @@ fn rewriting_a_table_a_source_reads_changes_the_design_a_run_keeps() {
         .document_mut_for_test()
         .components
         .push(table);
+    let ran = |model: &Model| {
+        let projection = model.plan_inspect_design_projection().expect("it projects");
+        model.design_read(&projection, model.open_test_choices()).0
+    };
+    assert_eq!(model.test_design_digest(), None, "nothing has looked yet");
+    model.look_at_table_files();
     let first = model.test_design_digest().expect("the design projects");
-    assert_eq!(
-        model.test_design_digest(),
-        Some(first),
-        "a table read twice is one table"
-    );
+    assert_eq!(ran(&model), Some(first), "a run reads the same table");
 
     std::fs::write(&file, "0 0\n1m 2.5\n").expect("the table is rewritten");
-    let rewritten = model.test_design_digest();
+    assert_eq!(model.test_design_digest(), Some(first));
+    let now = ran(&model);
+    assert_ne!(now, Some(first), "a run reads the file as it is");
+    model.start_looking_at_table_files();
+    while model.follow_table_files_look() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     let _ = std::fs::remove_file(&file);
-    assert_ne!(rewritten, Some(first));
+    assert_eq!(model.test_design_digest(), now);
 }

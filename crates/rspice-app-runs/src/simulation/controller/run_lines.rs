@@ -173,6 +173,8 @@ fn netlisted_under(
 /// time is sealed. The counts are the log's own Error and Warning findings,
 /// as Problems counts them, taken before the summary is added.
 pub(super) fn announce_run_end(model: &mut Model, run_sequence: u64) {
+    // A table file may have been written again while the run was reading it.
+    model.start_looking_at_table_files();
     let Some(run) = model.simulation.retained.run_by_sequence_mut(run_sequence) else {
         return;
     };
