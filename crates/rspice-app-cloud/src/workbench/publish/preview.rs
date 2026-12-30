@@ -103,12 +103,12 @@ pub(super) fn show(
             if Button::new("Back").show(&mut ui).clicked() {
                 chosen = Chosen::Back;
             }
-            let words = match leaves_out {
-                Some(leaves_out) => format!("{ONLY_YOU} {}", trouble_words(leaves_out)),
-                None => ONLY_YOU.to_owned(),
-            };
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                ui.add(egui::Label::new(plain(&words).color(t.color.text)).truncate());
+                ui.add(egui::Label::new(plain(ONLY_YOU).color(t.color.text_dim)).truncate());
+                if let Some(leaves_out) = leaves_out {
+                    let words = plain(&trouble_words(leaves_out)).color(t.color.text);
+                    ui.add(egui::Label::new(words).truncate());
+                }
             });
         });
     if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
