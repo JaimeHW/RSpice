@@ -30,7 +30,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use sha2::Digest as _;
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use crate::configuration_set::ConfigurationSetCatalog;
@@ -327,9 +327,10 @@ impl DesignProjection {
     }
 
     /// The digest of the design as projected: the project's configuration
-    /// and design-management authorities and what every cell view draws, the
-    /// open editor's buffer among them. Equal digests, the same design.
-    /// `None` where the design could not be digested.
+    /// and design-management authorities, what every cell view draws, the
+    /// open editor's buffer among them, and the source of every Verilog,
+    /// Verilog-A and Verilog-AMS module the design places. Equal digests, the
+    /// same design. `None` where the design could not be digested.
     ///
     /// A run keeps this digest in the project file, so it says only what the
     /// design is. Where the project lies, whether it may be written and where
@@ -342,7 +343,24 @@ impl DesignProjection {
                 .iter()
                 .map(|(key, drawing)| Some((key.clone(), drawing.content_digest()?)))
                 .collect::<Option<BTreeMap<_, _>>>()?;
-            Some(DesignInputs::fold(self.authority?, &cell_views))
+            let drawn = DesignInputs::fold(self.authority?, &cell_views);
+            let modules = self
+                .plan
+                .distinct_bindings()
+                .filter_map(|binding| binding.project_veriloga())
+                .map(|module| (module.selected_module(), module.source_closure_digest()))
+                .collect::<BTreeSet<_>>();
+            if modules.is_empty() {
+                return Some(drawn);
+            }
+            let mut hasher = sha2::Sha256::new();
+            hasher.update(drawn.as_bytes());
+            for (module, source) in modules {
+                hasher.update((module.len() as u64).to_le_bytes());
+                hasher.update(module.as_bytes());
+                hasher.update(source.as_bytes());
+            }
+            Some(ContentDigest::from_bytes(hasher.finalize().into()))
         })
     }
 

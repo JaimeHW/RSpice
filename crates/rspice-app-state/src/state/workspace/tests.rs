@@ -1376,6 +1376,9 @@ fn configuration_veriloga_binding_uses_exact_project_bundle_on_all_targets() {
         .unwrap();
     assert_eq!(rebound.source_closure_digest(), digest);
     assert_ne!(rebound.source_key(), behavioral.source_key());
+    // A run keeps the design's digest, so one of the module as it was is no
+    // longer current.
+    assert_ne!(refreshed.design_digest(), projection.design_digest());
 }
 
 #[cfg(not(target_arch = "wasm32"))]
