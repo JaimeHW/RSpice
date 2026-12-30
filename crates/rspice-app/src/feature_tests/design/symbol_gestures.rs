@@ -661,6 +661,42 @@ fn placing_and_naming_a_pin_is_one_step() {
     assert_eq!(pins, vec!["out".to_owned()]);
 }
 
+/// A name typed for a placed pin is taken by a click elsewhere, which then
+/// places the next pin, so a row of named pins is typed and clicked out. A
+/// name no pin can have is not taken by Enter or by a click, and Escape
+/// keeps the name the pin was offered.
+#[test]
+fn a_click_elsewhere_names_the_placed_pin() {
+    let mut desk = bench();
+    let names = |desk: &Desk| {
+        let pins = desk.document().pins;
+        pins.into_iter().map(|pin| pin.name).collect::<Vec<_>>()
+    };
+    desk.key(Key::P);
+    desk.click_pt(p(-60, 60));
+    desk.type_text("VOUT");
+    desk.click_pt(p(-60, -60));
+    let placed = names(&desk);
+    assert_eq!(placed.len(), 3, "{placed:?}");
+    assert_eq!(placed[..2], ["out", "VOUT"]);
+    let offered = placed[2].clone();
+    assert_eq!(desk.undo().1, 2, "each pin is one step");
+
+    desk.type_text("V IN");
+    desk.key(Key::Enter);
+    assert!(
+        desk.app.state.design.symbol.editor.pin_name_draft.is_some(),
+        "the entry waits for a name a pin can have"
+    );
+    assert_eq!(names(&desk)[2], offered);
+    desk.click_pt(p(60, 60));
+    assert_eq!(names(&desk)[2], offered);
+
+    desk.type_text("AUX");
+    desk.key(Key::Escape);
+    assert!(!names(&desk).contains(&"AUX".to_owned()));
+}
+
 /// Dragging an arc's end turns that end round the centre: the other end
 /// stays where it is and the radius its start set is kept.
 #[test]

@@ -15,7 +15,9 @@ use rspice_schematic_editor::symbol_editor::interaction::{
     SymbolCanvasInput, SymbolCanvasRequest, SymbolEditCapabilities, bind_canvas_source,
     canvas_request, carry_step, edit_canvas, track_handle, track_pointer, turn_pin_tool_side,
 };
-use rspice_schematic_editor::symbol_editor::session::{SymbolEditorSession, SymbolTool};
+use rspice_schematic_editor::symbol_editor::session::{
+    SymbolEditorSession, SymbolPinNameDraft, SymbolTool,
+};
 
 pub fn bind_active_canvas(state: &mut CanvasParts<'_>) {
     let source = state.symbol_editor_request_source();
@@ -126,8 +128,9 @@ pub(super) fn show_text_entry(
 
 /// The name entry the Pin tool opens at the pin it has just placed. The
 /// pin is in `document` under the name it was offered, which the entry
-/// holds selected so typing replaces it; Enter keeps what was typed, and
-/// Escape or a click elsewhere keeps the name the pin has.
+/// holds selected so typing replaces it. Enter gives the pin what was typed,
+/// and so does a click elsewhere where a pin can have that name; Escape
+/// keeps the name the pin has.
 pub(super) fn show_pin_name_entry(
     ctx: &egui::Context,
     state: &mut CanvasParts<'_>,
@@ -142,35 +145,42 @@ pub(super) fn show_pin_name_entry(
         return;
     };
     let field = egui::Id::new("symbol-editor.pin-name-entry");
-    let refusal = (draft.text != draft.pin)
-        .then(|| pin_name_refusal(document, &draft.pin, &draft.text))
-        .flatten();
-    let choice = CanvasEntry::new("symbol-pin-name", "Pin", viewport.world_to_screen(tip))
+    let refused = |draft: &SymbolPinNameDraft| {
+        let typed = draft.text.trim();
+        (typed != draft.pin)
+            .then(|| pin_name_refusal(document, &draft.pin, typed))
+            .flatten()
+    };
+    let refusal = refused(draft);
+    let escaped = ctx.input(|input| input.key_pressed(egui::Key::Escape));
+    // The click that takes one name may place the next pin at once: that
+    // pin's entry is another, which opens with the keyboard.
+    let entry = format!("symbol-pin-name.{}.{}", tip.x, tip.y);
+    let choice = CanvasEntry::new(&entry, "Pin", viewport.world_to_screen(tip))
         .commit_enabled(refusal.is_none())
         .status(refusal.map_or(Ok(None), Err))
         .show(ctx, |rows| {
             rows.text("Name", field, &mut draft.text, "");
             Some(field)
         });
-    match choice {
-        CanvasEntryChoice::Commit => {
-            if let Some(request) =
-                symbol_pin_name_request(&mut state.design.symbol, state.model, state.workbench)
-            {
-                let modal_open = state.application_modal_open();
-                apply_symbol_edit_request(
-                    &mut state.design.symbol,
-                    state.model,
-                    state.workbench,
-                    modal_open,
-                    request,
-                );
-            }
-        }
-        CanvasEntryChoice::Cancelled => {
-            state.design.symbol.editor.pin_name_draft = None;
-        }
-        CanvasEntryChoice::None => {}
+    let name = match choice {
+        CanvasEntryChoice::None => return,
+        CanvasEntryChoice::Commit => true,
+        CanvasEntryChoice::Cancelled => !escaped && refused(draft).is_none(),
+    };
+    if !name {
+        state.design.symbol.editor.pin_name_draft = None;
+    } else if let Some(request) =
+        symbol_pin_name_request(&mut state.design.symbol, state.model, state.workbench)
+    {
+        let modal_open = state.application_modal_open();
+        apply_symbol_edit_request(
+            &mut state.design.symbol,
+            state.model,
+            state.workbench,
+            modal_open,
+            request,
+        );
     }
 }
 

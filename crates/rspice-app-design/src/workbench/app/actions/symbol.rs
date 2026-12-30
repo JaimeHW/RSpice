@@ -82,7 +82,7 @@ pub fn symbol_pin_name_request(
         wb,
         SymbolEditAction::RenamePlacedPin {
             pin: draft.pin,
-            name: draft.text,
+            name: draft.text.trim().to_owned(),
         },
     ))
 }

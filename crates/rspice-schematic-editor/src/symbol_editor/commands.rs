@@ -15,7 +15,7 @@ use super::{snap_point, snap_to_terminal_grid};
 use crate::view::selection_layout::SelectionLayoutCommand;
 use rspice_design::symbol::{
     MAX_SYMBOL_PIN_NAME_BYTES, SymbolDocument, SymbolEditorMetadata, SymbolShape, SymbolTextAlign,
-    SymbolTextSize,
+    SymbolTextSize, pin_name_syntax_refusal,
 };
 use rspice_design_model::{Point, bus::BusSlice, port::PortSpec, symbol_pin::SymbolPinSide};
 
@@ -96,8 +96,11 @@ impl SymbolEditAction {
     }
 }
 
-/// Why `name` cannot name `pin` in `document`, if it cannot: the rules the
-/// inspector's Name row holds a pin to.
+/// Why `name` cannot name `pin`, a pin that is its symbol's own, if it
+/// cannot: it is empty, too long, holds control characters, is another pin's
+/// name in any case or a bit of its bus, or is no name the cell's schematic
+/// could take for the port Create schematic pins makes of it. The one rule
+/// for a pin's name, wherever it is typed.
 pub fn pin_name_refusal(document: &SymbolDocument, pin: &str, name: &str) -> Option<&'static str> {
     if name.is_empty() {
         Some("A pin needs a name.")
@@ -114,7 +117,7 @@ pub fn pin_name_refusal(document: &SymbolDocument, pin: &str, name: &str) -> Opt
     } else if bus_bit_taken(document, pin, name) {
         Some("Another pin's bus already has that bit.")
     } else {
-        None
+        pin_name_syntax_refusal(name)
     }
 }
 

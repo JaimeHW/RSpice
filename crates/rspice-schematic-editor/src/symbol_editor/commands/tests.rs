@@ -335,8 +335,8 @@ fn a_pasted_pin_keeps_a_name_that_is_free() {
 }
 
 /// A pin cannot be named for a bit another pin's bus already carries, so
-/// no symbol has one bit twice; a bit beside the bus, or the bus renamed
-/// itself, is taken.
+/// no symbol has one bit twice; bits beside the bus, or the bus renamed
+/// itself, are taken.
 #[test]
 fn a_pin_name_inside_another_pins_bus_is_refused() {
     let document = SymbolDocument {
@@ -350,9 +350,31 @@ fn a_pin_name_inside_another_pins_bus_is_refused() {
     assert_eq!(pin_name_refusal(&document, "PIN1", "A0[3]"), taken);
     assert_eq!(pin_name_refusal(&document, "PIN1", "a0<0>"), taken);
     assert_eq!(pin_name_refusal(&document, "PIN1", "D[7:4]"), taken);
-    assert_eq!(pin_name_refusal(&document, "PIN1", "A0[8]"), None);
-    assert_eq!(pin_name_refusal(&document, "PIN1", "A1[3]"), None);
+    assert_eq!(pin_name_refusal(&document, "PIN1", "A0[9:8]"), None);
+    assert_eq!(pin_name_refusal(&document, "PIN1", "A1[3:0]"), None);
     assert_eq!(pin_name_refusal(&document, "A0[7:0]", "A0[3:0]"), None);
+}
+
+/// One rule holds a pin's name wherever it is typed: what the cell's
+/// schematic could not take for a port is refused with its reason.
+#[test]
+fn a_pin_name_a_port_could_not_have_is_refused() {
+    let document = SymbolDocument {
+        pins: vec![SymbolPin::new("PIN1", PortDirection::In, None)],
+        ..SymbolDocument::default()
+    };
+    for name in ["V IN", "A,B", "0", "GND", "VDD!", "D[7"] {
+        assert_eq!(
+            pin_name_refusal(&document, "PIN1", name),
+            rspice_design::symbol::pin_name_syntax_refusal(name),
+            "{name}"
+        );
+        assert!(
+            pin_name_refusal(&document, "PIN1", name).is_some(),
+            "{name}"
+        );
+    }
+    assert_eq!(pin_name_refusal(&document, "PIN1", "VIN"), None);
 }
 
 /// A lone pin turns about its own tip: it stays where it is wired and only

@@ -1,15 +1,15 @@
 //! Symbol inspector presentation and source-bound edit drafts.
 
+use super::commands::pin_name_refusal;
 use super::interaction::{SymbolEditCapabilities, SymbolRequestSource};
 use super::pin_fields::{PinField, orientation_label, pin_field_refusal, set_pin_field};
 use super::session::{SymbolEditorSession, SymbolSelection};
 use egui::Ui;
 use rspice_design::symbol::edit::SymbolCommitIntent;
 use rspice_design::symbol::{
-    MAX_SYMBOL_PIN_NAME_BYTES, MAX_SYMBOL_TEXT_BYTES, SymbolAttributeKind, SymbolDash,
-    SymbolDocument, SymbolEditorMetadata, SymbolFill, SymbolPin, SymbolPinElectricalKind,
-    SymbolShape, SymbolStroke, SymbolStyle, SymbolTextAlign, SymbolTextRotation, SymbolTextSize,
-    pin_name_syntax_refusal, reference_prefix_refusal,
+    MAX_SYMBOL_TEXT_BYTES, SymbolAttributeKind, SymbolDash, SymbolDocument, SymbolEditorMetadata,
+    SymbolFill, SymbolPin, SymbolPinElectricalKind, SymbolShape, SymbolStroke, SymbolStyle,
+    SymbolTextAlign, SymbolTextRotation, SymbolTextSize, reference_prefix_refusal,
 };
 use rspice_design_model::{
     Point,
@@ -412,44 +412,6 @@ fn pin_width_row(pin: &SymbolPin) -> Option<String> {
 /// What this panel's coordinate and length rows are counted in.
 const COORDINATE_UNIT: &str = "mm";
 
-/// Whether `candidate` can name the pin at `order`, a pin that is its
-/// symbol's own: not empty, short enough, free of control characters, no
-/// other pin's name in any case, and a name the cell's schematic could take
-/// for the port Create schematic pins makes of it.
-pub fn pin_name_accepted(document: &SymbolDocument, order: usize, candidate: &str) -> bool {
-    pin_name_problem(document, order, candidate).is_none()
-}
-
-/// Why `candidate` cannot name the pin at `order`, if it cannot.
-fn pin_name_problem(
-    document: &SymbolDocument,
-    order: usize,
-    candidate: &str,
-) -> Option<&'static str> {
-    if candidate.is_empty() {
-        Some("A pin needs a name.")
-    } else if candidate.len() > MAX_SYMBOL_PIN_NAME_BYTES {
-        Some("That name is longer than a pin name can be.")
-    } else if candidate.chars().any(char::is_control) {
-        Some("A pin name cannot hold control characters.")
-    } else if document
-        .pins
-        .iter()
-        .enumerate()
-        .any(|(index, pin)| index != order && pin.name.eq_ignore_ascii_case(candidate))
-    {
-        Some("Another pin already has that name.")
-    } else if document
-        .pins
-        .get(order)
-        .is_some_and(|pin| super::commands::bus_bit_taken(document, &pin.name, candidate))
-    {
-        Some("Another pin's bus already has that bit.")
-    } else {
-        pin_name_syntax_refusal(candidate)
-    }
-}
-
 /// Where the interface a pin answers to is changed, as the read-only Name
 /// and Direction rows say on hover.
 fn interface_owner_hint(source: &str) -> String {
@@ -703,7 +665,7 @@ fn pin_identity_rows(
         ("pin-name", order),
         "Name",
         &current_name,
-        |candidate| pin_name_accepted(&before, order, candidate),
+        |candidate| pin_name_refusal(&before, &current_name, candidate).is_none(),
     ) {
         // Declared, not inferred: the commit carries the old name so every
         // placed instance's terminal follows the pin instead of detaching
@@ -718,7 +680,7 @@ fn pin_identity_rows(
     // A name the row refuses says why under it for as long as it holds it.
     let refused = ui
         .data(|data| data.get_temp::<String>(id))
-        .and_then(|now| pin_name_problem(&before, order, now.trim()));
+        .and_then(|now| pin_name_refusal(&before, &current_name, now.trim()));
     rspice_ui_kit::panels::field_refusal(ui, refused);
 
     if let Some(width) = pin_width_row(&document.pins[order]) {
