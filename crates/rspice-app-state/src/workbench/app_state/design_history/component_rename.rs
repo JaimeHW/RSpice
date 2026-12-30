@@ -63,16 +63,31 @@ impl Model {
         description: &str,
         edit: &dyn Fn(&mut SchematicState) -> Result<bool, String>,
     ) -> Result<bool, String> {
-        let Some((before, mut after)) = self.net_name_edit(edit)? else {
-            return edit(&mut self.schematic);
-        };
-        after.session.is_dirty = true;
+        let mut edited = self.schematic.clone();
+        Ok(edit(&mut edited)? && self.take_edited(edited, description)?)
+    }
+
+    /// Make `edited`, a copy of the drawing in front with an edit made to it,
+    /// the drawing. Where the edit gives nets or parts another name it is a
+    /// step of the project that carries each new name to what reads it; else
+    /// it is a step of the drawing alone.
+    pub fn take_edited(
+        &mut self,
+        mut edited: SchematicState,
+        description: &str,
+    ) -> Result<bool, String> {
+        let renames = DrawingRenames::between(self.schematic.document(), edited.document());
+        if !renames.rename_a_net() && !renames.rename_a_part() {
+            self.schematic = edited;
+            return Ok(true);
+        }
+        edited.session.is_dirty = true;
         let document = self.workspace.content.active_schematic_reference();
         let key = document.key();
         self.publish_component_renames(
             document,
-            BTreeMap::from([(key.clone(), before)]),
-            BTreeMap::from([(key, after)]),
+            BTreeMap::from([(key.clone(), self.schematic.clone())]),
+            BTreeMap::from([(key, edited)]),
             description,
         )
     }

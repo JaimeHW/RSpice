@@ -32,6 +32,7 @@ mod kept_records;
 mod library_device;
 mod library_operation;
 mod library_reference_edit;
+mod lost_names;
 mod model_datasheet;
 mod project_properties_edit;
 mod reference_preparation;
@@ -50,6 +51,7 @@ pub use hierarchy_extraction::validate_hierarchy_target_unreferenced;
 pub use library_operation::DRAWINGS_TAKEN;
 pub use library_operation::LibraryOperationStart;
 pub(in crate::workbench::app_state) use library_operation::reversal;
+pub use lost_names::{LostName, Misfit};
 pub use renumber::RenumberExtent;
 pub use simulation_setup::{
     SetupParts, SetupSnapshot, TestChoosing, TestFollower, TestFollowers, TestFollowersMemo,

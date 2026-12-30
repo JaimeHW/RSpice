@@ -9,7 +9,7 @@ use egui::Context;
 use crate::state::{
     Component, ComponentType, LibraryCellInstance, Point, Rotation, SchematicReplacementAuthority,
     SchematicReplacementError, SchematicReplacementReview, SchematicReplacementSourceSpec,
-    SchematicReplacementTargetSpec, SchematicReplacementTerminal, SymbolResolver,
+    SchematicReplacementTargetSpec, SchematicReplacementTerminal, SchematicState, SymbolResolver,
 };
 use crate::ui::icons::Icon;
 use crate::ui::tokens::Tokens;
@@ -35,6 +35,7 @@ use crate::workbench::app::schematic::instance_catalog::{
     InstanceCatalogEntry, instance_catalog, resolve_instance_catalog_entry,
 };
 use crate::workbench::app_state::Model;
+use crate::workbench::app_state::design_history::Misfit;
 use crate::workbench::design::inspector::component::{keeps_main_value, source_function_target};
 use crate::workbench::state::WorkbenchSession;
 
@@ -127,7 +128,7 @@ impl ReplaceInstanceDialogState {
 
     /// Replace the instance with the part of the identity `replacement`,
     /// whose pins are its own to choose.
-    fn choose_part(&mut self, replacement: String) {
+    pub fn choose_part(&mut self, replacement: String) {
         self.replacement = replacement;
         self.pins.clear();
         self.mark_edited();
@@ -224,9 +225,13 @@ struct ReplacementRow {
 /// this order, so what is lost is never below the rows that show.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Outcome {
+    /// What a test asks of the old part, which the new one does not answer.
+    NameLost(Misfit),
     ValueLost,
     /// A pin with no wire, which the new part does not have.
     PinLost,
+    /// The new part's name.
+    Named(String),
     /// A wired pin that no name settles: the new part's pin chosen for it.
     Chosen(String),
     /// A pin only the new part has.
@@ -243,18 +248,22 @@ impl Outcome {
 
     const fn order(&self) -> u8 {
         match self {
-            Self::ValueLost => 0,
-            Self::PinLost => 1,
-            Self::Chosen(_) => 2,
-            Self::New => 3,
-            Self::Kept(_) => 4,
+            Self::NameLost(_) => 0,
+            Self::ValueLost => 1,
+            Self::PinLost => 2,
+            Self::Named(_) => 3,
+            Self::Chosen(_) => 4,
+            Self::New => 5,
+            Self::Kept(_) => 6,
         }
     }
 
     fn cell(&self) -> Cell {
         match self {
+            Self::NameLost(why) => Cell::problem(why.label(), Problem::Warning),
             Self::ValueLost => Cell::problem("Not kept", Problem::Warning),
             Self::PinLost => Cell::text("Not kept"),
+            Self::Named(name) => Cell::text(name),
             Self::Chosen(pin) => Cell::text(pin).trailing(Icon::ChevronDown).editable(),
             Self::New => Cell::text("New pin"),
             Self::Kept(None) => Cell::faint("Kept"),
@@ -265,7 +274,8 @@ impl Outcome {
 
 /// The table for replacing `parts` as `review` reads it, and how many of the
 /// values set on them are not kept. Parts that differ share a row, which says
-/// so.
+/// so. `named` are the rows of the names, those the parts get and those the
+/// tests lose.
 fn replacement_rows(
     registry: &PropertyEditorSchema,
     model: &Model,
@@ -274,8 +284,10 @@ fn replacement_rows(
         SchematicReplacementTargetSpec,
     )],
     review: &SchematicReplacementReview,
+    named: Vec<ReplacementRow>,
 ) -> (Vec<ReplacementRow>, usize) {
     let (mut rows, lost) = value_rows(registry, model, parts, review);
+    rows.extend(named);
     rows.extend(pin_rows(review));
     // Pins before values among what is kept, as the part lists them.
     rows.sort_by_key(|row| {
@@ -283,6 +295,52 @@ fn replacement_rows(
         (row.after.order(), kept && row.kind != PIN)
     });
     (rows, lost)
+}
+
+/// The names once `edited` is the drawing: the new one of each of `parts`,
+/// and what the tests ask of the old ones in vain.
+fn name_rows(
+    model: &Model,
+    parts: &[(
+        SchematicReplacementAuthority,
+        SchematicReplacementTargetSpec,
+    )],
+    edited: &SchematicState,
+) -> Result<Vec<ReplacementRow>, String> {
+    let after = &edited.document().components;
+    let (now, new): (Vec<_>, Vec<_>) = (parts.iter())
+        .filter_map(|(part, _)| {
+            let new = after.iter().find(|new| new.id == part.component_id())?;
+            let now = &part.source_component().name;
+            (*now != new.name).then(|| (now.clone(), new.name.clone()))
+        })
+        .unzip();
+    let mut rows = Vec::new();
+    if !new.is_empty() {
+        rows.push(ReplacementRow {
+            name: "Name".to_owned(),
+            kind: "Part",
+            now: few(&now),
+            after: Outcome::Named(few(&new)),
+        });
+    }
+    let lost = model.names_lost_by_replacing(edited)?.into_iter();
+    rows.extend(lost.map(|lost| ReplacementRow {
+        name: lost.holder,
+        kind: lost.kind,
+        now: lost.now,
+        after: Outcome::NameLost(lost.why),
+    }));
+    Ok(rows)
+}
+
+/// `names` as a cell holds them: the first three, and how many more.
+fn few(names: &[String]) -> String {
+    let shown = names[..names.len().min(3)].join(", ");
+    match names.len() - names.len().min(3) {
+        0 => shown,
+        more => format!("{shown} and {more} more"),
+    }
 }
 
 const PIN: &str = "Pin";
@@ -753,39 +811,43 @@ impl ReplaceInstance<'_> {
             &self.model.workspace.content.schematic_buffers,
         );
         let sheets = self.model.open_sheet_membership();
-        match self.model.schematic.replace_selected_instance(
+        let mut edited = self.model.schematic.clone();
+        let made = edited.replace_selected_instance(
             &authority,
             &resolved.review.target,
             &sheets,
             &|cell| symbols.resolve_binding(cell),
-        ) {
+        );
+        let old = authority.source_component().name.clone();
+        let new = (edited.document().components.iter())
+            .find(|component| component.id == authority.component_id())
+            .map_or_else(|| old.clone(), |component| component.name.clone());
+        let outcome = made.map_err(|error| error.to_string()).and_then(|impact| {
+            self.model.take_edited(edited, "replace instance")?;
+            Ok(impact)
+        });
+        match outcome {
             Ok(impact) => {
+                (self.model.schematic.session.editor.selection)
+                    .select_only_component(impact.component_id);
                 sync_active_schematic(self.model, self.workbench);
-                let replaced = self
-                    .model
-                    .schematic
-                    .document()
-                    .components
-                    .iter()
-                    .find(|component| component.id == impact.component_id)
-                    .map_or_else(
-                        || "the instance".to_owned(),
-                        |component| component.name.clone(),
-                    );
+                let name = if new == old {
+                    String::new()
+                } else {
+                    format!(", named {new}")
+                };
                 self.workbench.prompt(format!(
-                    "Replaced {replaced} with {}; {}",
+                    "Replaced {old} with {}{name}; {}",
                     resolved.display,
                     kept(impact.preserved_connections, impact.preserved_parameters),
                 ));
                 self.dialog.close();
             }
-            Err(error) => {
-                self.dialog.preview_error = Some(error.to_string());
-            }
+            Err(error) => self.dialog.preview_error = Some(error),
         }
     }
 
-    /// Replace the source and every other instance of its master as one
+    /// Replace the source and every other instance    /// Replace the source and every other instance of its master as one
     /// undo step, each validated as it stands now.
     fn commit_every_instance(&mut self, resolved: &ResolvedReplacement) {
         let master = (resolved.parts.first())
@@ -796,8 +858,13 @@ impl ReplaceInstance<'_> {
             &self.model.workspace.content.schematic_buffers,
         );
         let sheets = self.model.open_sheet_membership();
-        let outcome = (self.model.schematic).replace_instances(&resolved.parts, &sheets, &|cell| {
+        let mut edited = self.model.schematic.clone();
+        let made = edited.replace_instances(&resolved.parts, &sheets, &|cell| {
             symbols.resolve_binding(cell)
+        });
+        let outcome = made.map_err(|error| error.to_string()).and_then(|impacts| {
+            self.model.take_edited(edited, "replace instances")?;
+            Ok(impacts)
         });
         match outcome {
             Ok(impacts) => {
@@ -812,7 +879,7 @@ impl ReplaceInstance<'_> {
                 ));
                 self.dialog.close();
             }
-            Err(error) => self.dialog.preview_error = Some(error.to_string()),
+            Err(error) => self.dialog.preview_error = Some(error),
         }
     }
 }
@@ -979,7 +1046,7 @@ fn resolve_replacement(
     // Every part is checked as the commit will make it: all of them replaced
     // together, each against what the ones before it left.
     let sheets = model.open_sheet_membership();
-    let refusal = validate_downstream(model, |candidate, symbols| {
+    let edited = validate_downstream(model, |candidate, symbols| {
         if draft.every_instance {
             let replaced = candidate.replace_instances(&parts, &sheets, symbols);
             replaced.map(drop)
@@ -989,9 +1056,13 @@ fn resolve_replacement(
                 .map(drop)
         }
     })
-    .err()
-    .map(|refusal| refusal.of(&entry.template));
-    let (rows, lost_values) = replacement_rows(registry, model, &parts, &review);
+    .map_err(|refusal| refusal.of(&entry.template))
+    .and_then(|edited| name_rows(model, &parts, &edited));
+    let (named, refusal) = match edited {
+        Ok(named) => (named, None),
+        Err(refusal) => (Vec::new(), Some(refusal)),
+    };
+    let (rows, lost_values) = replacement_rows(registry, model, &parts, &review, named);
     ReplacementValidation::Resolved(Box::new(ResolvedReplacement {
         parts,
         rows,
@@ -1124,7 +1195,7 @@ fn best_replacement(
                 .map(drop)
         });
         match checked {
-            Ok(()) => return Ok(index),
+            Ok(_) => return Ok(index),
             Err(refusal) => {
                 first_refusal.get_or_insert(refusal);
             }
@@ -1330,14 +1401,15 @@ fn another_pin_may_fit(error: &SchematicReplacementError) -> bool {
 }
 
 /// Whether the drawing `replace` makes of a copy of the open one still
-/// resolves and netlists, beyond what the open one already fails.
+/// resolves and netlists, beyond what the open one already fails; the copy
+/// when it does.
 fn validate_downstream(
     model: &Model,
     replace: impl FnOnce(
-        &mut crate::state::SchematicState,
+        &mut SchematicState,
         &dyn Fn(&LibraryCellInstance) -> Option<ResolvedCellSymbol>,
     ) -> Result<(), SchematicReplacementError>,
-) -> Result<(), DownstreamRefusal> {
+) -> Result<SchematicState, DownstreamRefusal> {
     let refused = |kind, message: String| DownstreamRefusal { kind, message };
     let mut candidate = model.schematic.clone();
     let symbols = SymbolResolver::new(
@@ -1397,7 +1469,7 @@ fn validate_downstream(
             .collect::<Vec<_>>();
         return Err(refused(NoReplacement::BreaksNetlist, sentences.join(" ")));
     }
-    Ok(())
+    Ok(candidate)
 }
 
 fn hierarchy_failures(
@@ -2394,8 +2466,8 @@ pub(crate) mod tests {
         assert_eq!(listed.display, named);
     }
 
-    /// What is lost is listed first, then the pins to choose, then the new
-    /// part's own, and what is kept last.
+    /// What is lost is listed first, then the new name, the pins to choose
+    /// and the new part's own, and what is kept last.
     #[test]
     fn what_is_lost_is_listed_before_what_is_kept() {
         let (mut state, _) = wired_parts(&[(ComponentType::NpnBjt, &["B"])]);
@@ -2417,6 +2489,7 @@ pub(crate) mod tests {
                 ("Area factor", "2", Outcome::ValueLost),
                 ("C", "Not wired", Outcome::PinLost),
                 ("E", "Not wired", Outcome::PinLost),
+                ("Name", "Q1", Outcome::Named("M1".to_owned())),
                 ("B", "Wired", Outcome::Chosen("G".to_owned())),
                 ("D", "None", Outcome::New),
                 ("S", "None", Outcome::New),

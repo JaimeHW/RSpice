@@ -90,6 +90,11 @@ impl DrawingRenames {
     }
 
     #[must_use]
+    pub fn rename_a_part(&self) -> bool {
+        !self.parts.is_empty()
+    }
+
+    #[must_use]
     pub fn rename_a_net(&self) -> bool {
         !self.nets.is_empty()
     }

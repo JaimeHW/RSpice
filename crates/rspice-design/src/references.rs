@@ -13,9 +13,12 @@ mod directives;
 pub use directives::{directives_read_inside_a_cell, follow_nets_in_directives};
 mod drawing_renames;
 pub use drawing_renames::{DrawingRenames, written_globals};
+mod parts_read;
+pub use parts_read::{PartRead, renamed_parts_read};
 mod probe_rewrite;
 pub use probe_rewrite::remap_instance_probes_many;
 mod written_names;
+use written_names::element_of;
 pub use written_names::{WrittenNames, reads_inside_a_cell, remap_written_paths};
 
 /// What an edit renames below one root, each as it was and as it becomes.
@@ -72,6 +75,35 @@ impl PathMappings {
         (self.nets.iter())
             .find(|(from, _)| named(from))
             .map(|(_, to)| to)
+    }
+
+    /// The renamed part that `name` names, or names something inside: its new
+    /// path, and whether it is something inside.
+    #[must_use]
+    pub fn renamed_part(&self, name: &str) -> Option<(&InstancePath, bool)> {
+        let target = ProbeTarget::parse(name).ok()?;
+        let element = target
+            .scope
+            .child(&target.leaf[element_of(&target.leaf)])
+            .ok();
+        let ((from, to), inside) = self.renamed_instance(&target.scope, element.as_ref())?;
+        debug_assert!(!from.is_root());
+        Some((to, inside))
+    }
+
+    /// The renamed instance nearest to what `scope` holds, `element` itself
+    /// or one it is inside of, and whether it is inside.
+    fn renamed_instance(
+        &self,
+        scope: &InstancePath,
+        element: Option<&InstancePath>,
+    ) -> Option<(&(InstancePath, InstancePath), bool)> {
+        let inside = |from| scope.engine_scope_starts_with(from);
+        let itself = |from| element.is_some_and(|element| element.same_engine_scope(from));
+        (self.instances.iter())
+            .filter(|(from, _)| inside(from) || itself(from))
+            .max_by_key(|(from, _)| from.depth())
+            .map(|renamed| (renamed, inside(&renamed.0)))
     }
 }
 

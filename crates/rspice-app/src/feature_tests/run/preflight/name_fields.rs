@@ -799,6 +799,150 @@ fn a_net_renamed_in_a_block_is_renamed_wherever_it_is_read() {
     assert_eq!(names(&app)[0], "x1.vout");
 }
 
+/// A part replaced by one of another kind has another name, which the form
+/// says first. What reads the old part follows it, in the same step: a saved
+/// output, a source's expression and a run set's axis; and the form lists
+/// what the new part cannot answer. One Undo takes back the part and every
+/// name.
+#[test]
+fn a_part_replaced_by_another_kind_takes_its_readers_along() {
+    use rspice_app_design::workbench::app::dialogs::replace_instance::{
+        ReplaceInstance, open_replace_instance_dialog,
+    };
+    use rspice_ui_kit::raster::HeadlessContext as _;
+    let mut app = with_noise(rc(), "out");
+    let mut axis = RunSetDimension::new(
+        "dimension-part",
+        RunSetDimensionKind::InstanceParameter,
+        &["1k", "2k"],
+    );
+    axis.target = AxisTarget::InstanceParameter {
+        part: Some(rspice_app_state::state::InstancePath::parse("/R1").expect("a path")),
+        parameter: "value".to_owned(),
+    };
+    app.state.model.sim_setup.run_set.dimensions.push(axis);
+    let plan = app.state.model.sim_setup.stable_analysis_plan();
+    let plan = plan.expect("a stable plan").id();
+    let saved = SavedOutput::new(
+        "loss",
+        "(V(in)-V(out))*I(R1)",
+        SavedOutputCompatibility::AllCompatibleAnalyses,
+    );
+    let content = &mut app.state.model.workspace.content;
+    content
+        .add_saved_output(plan, saved.expect("a saved output"))
+        .expect("the plan saves it");
+    let drawing = app.state.model.schematic.document_mut_for_test();
+    drawing.components.push(
+        Component::new(900, ComponentType::BehavioralSource, Point::new(900, 900))
+            .with_name_value("B1", "V=1k*I(R1)"),
+    );
+    app.state.sync_active_schematic_to_workspace();
+    let resistor = app.state.model.schematic.document().components.iter();
+    let resistor = resistor
+        .filter(|part| part.name == "R1")
+        .map(|part| part.id);
+    let resistor = resistor.last().expect("the resistor");
+    let names = |app: &RSpiceApp| {
+        let parts = &app.state.model.schematic.document().components;
+        let part = |found: &dyn Fn(&Component) -> bool| parts.iter().find(|part| found(part));
+        let content = &app.state.model.workspace.content;
+        let axis = app.state.model.sim_setup.run_set.dimensions.last();
+        [
+            part(&|part| part.id == resistor)
+                .expect("the part")
+                .name
+                .clone(),
+            part(&|part| part.name == "B1").expect("B1").value.clone(),
+            content.plan_data(plan).expect("the plan").saved_outputs[0]
+                .source_expression
+                .clone(),
+            match &axis.expect("the axis").target {
+                AxisTarget::InstanceParameter { part, .. } => {
+                    part.as_ref().expect("a part").to_string()
+                }
+                other => panic!("{other:?}"),
+            },
+        ]
+    };
+    let before = names(&app);
+
+    let selection = &mut app.state.model.schematic.session.editor.selection;
+    selection.select_only_component(resistor);
+    open_replace_instance_dialog(
+        &mut app.state.design.replace_instance,
+        &app.state.design.property_registry,
+        &app.state.model,
+        &mut app.state.workbench,
+    );
+    (app.state.design.replace_instance).choose_part("primitive/diode".to_owned());
+    let ctx = egui::Context::default();
+    rspice_app_workbench::ui::Theme::default().apply(&ctx);
+    ctx.enable_accesskit();
+    let mut said = Vec::new();
+    let enter = egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    for events in [Vec::new(), Vec::new(), vec![enter]] {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1440.0, 900.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let drawn = ctx.run_headless(input, |ui| {
+            ReplaceInstance {
+                dialog: &mut app.state.design.replace_instance,
+                registry: &app.state.design.property_registry,
+                model: &mut app.state.model,
+                workbench: &mut app.state.workbench,
+            }
+            .render_replace_instance_dialog(ui.ctx());
+        });
+        let nodes = drawn
+            .platform_output
+            .accesskit_update
+            .expect("a tree")
+            .nodes;
+        said.extend(nodes.iter().flat_map(|(_, node)| {
+            [node.label(), node.value()]
+                .into_iter()
+                .flatten()
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        }));
+    }
+    for row in ["D1", "Value of the old part"] {
+        assert!(
+            said.iter().any(|text| text.contains(row)),
+            "{row}: {said:#?}"
+        );
+    }
+    assert!(!app.state.design.replace_instance.open, "Enter replaces it");
+    assert_eq!(
+        names(&app),
+        ["D1", "V=1k*I(D1)", "(V(in)-V(out))*I(D1)", "/D1"]
+    );
+    app.execute_command_key(
+        rspice_app_workbench::workbench::framework::command_registry::ids::UNDO,
+    );
+    assert_eq!(
+        names(&app),
+        before,
+        "one Undo takes the part and every name back"
+    );
+    assert!(
+        app.state.model.project_undo_sequence().is_none() && !app.state.model.schematic.can_undo(),
+        "the replacement is one step"
+    );
+}
+
 /// A rename made with one test open carries the names the other tests give
 /// as well: a second test's noise output follows the block. One Undo, made
 /// with the second test open, takes the name back in both.

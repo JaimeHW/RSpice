@@ -3,6 +3,7 @@
 
 use std::ops::Range;
 
+use super::written_names::element_of;
 use super::{PathMappings, ProbeTarget};
 
 /// What the arguments of a probe call name.
@@ -168,46 +169,29 @@ fn remap_argument(
     // by the names the deck writes them under. An element the engine files
     // under its card's keyword, `YMEMRISTOR!MR1`, is the instance after the
     // keyword, and keeps the keyword when it moves.
-    let (keyword, element) = match target.leaf.split_once('!') {
-        Some((keyword, element)) => (Some(keyword.to_owned()), element),
-        None => (None, target.leaf.as_str()),
-    };
+    let element = element_of(&target.leaf);
+    let (keyword, element) = target.leaf.split_at(element.start);
     let device = current.then(|| target.scope.child(element).ok()).flatten();
-    let Some((from, to)) = mappings
-        .instances
-        .iter()
-        .filter(|(from, _)| {
-            target.scope.engine_scope_starts_with(from)
-                || device
-                    .as_ref()
-                    .is_some_and(|device| device.same_engine_scope(from))
-        })
-        .max_by_key(|(from, _)| from.depth())
+    let Some(((from, to), inside)) = mappings.renamed_instance(&target.scope, device.as_ref())
     else {
         return Ok(None);
     };
-    let moved = if let Some(tail) = target.scope.strip_engine_scope_prefix(from) {
+    let moved = if inside {
+        let Some(tail) = target.scope.strip_engine_scope_prefix(from) else {
+            return Ok(None);
+        };
         ProbeTarget {
             scope: to.join(&tail).map_err(|error| error.to_string())?,
             leaf: target.leaf,
         }
-    } else if current
-        && device
-            .as_ref()
-            .is_some_and(|device| device.same_engine_scope(from))
-    {
+    } else {
         let Some((leaf, _)) = to.segments().split_last() else {
             return Err("A device probe cannot be moved onto the design root.".to_owned());
         };
         ProbeTarget {
             scope: to.parent().expect("non-root target"),
-            leaf: match keyword {
-                Some(keyword) => format!("{keyword}!{leaf}"),
-                None => leaf.clone(),
-            },
+            leaf: format!("{keyword}{leaf}"),
         }
-    } else {
-        return Ok(None);
     };
     let moved = moved.to_string();
     Ok((moved != raw).then_some(moved))

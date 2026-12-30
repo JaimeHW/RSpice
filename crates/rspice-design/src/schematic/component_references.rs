@@ -255,6 +255,31 @@ pub(super) fn follow_renames(
     Ok((followed != components).then_some(followed))
 }
 
+/// What the expressions of a sheet read once its parts `before` are `after`,
+/// some of them, by the same id, parts of another kind under another name.
+/// Only an expression can follow: a coupling and a current-controlled source
+/// name a part that must be of the kind it was.
+pub(super) fn follow_replaced_parts(before: &[Component], after: &mut [Component]) {
+    let mut names = WrittenNames::default();
+    let mut renamed = false;
+    for old in before {
+        let Some(new) = after.iter().find(|new| new.id == old.id) else {
+            continue;
+        };
+        if new.name != old.name && !old.kind.spice_prefix().is_empty() {
+            names.rename_element(&old.written_element_name(), &new.written_element_name());
+            renamed = true;
+        }
+    }
+    if !renamed {
+        return;
+    }
+    for component in after.iter_mut().filter(|component| probes(component)) {
+        // An expression that cannot be read names nothing that could follow.
+        let _ = rewrite_expressions(component, |expression| names.carried_into(expression));
+    }
+}
+
 /// Whether an expression on the sheet of `components` reads a name inside a
 /// cell it places.
 pub(super) fn reads_inside_a_cell(components: &[Component]) -> bool {

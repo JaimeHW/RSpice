@@ -75,7 +75,7 @@ impl WrittenNames {
 
 /// Where the element's own name is in `written`: the engine files a memristor
 /// under its card's keyword, `YMEMRISTOR!MR1`.
-fn element_of(written: &str) -> Range<usize> {
+pub(super) fn element_of(written: &str) -> Range<usize> {
     written.find('!').map_or(0, |at| at + 1)..written.len()
 }
 

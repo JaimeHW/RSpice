@@ -5,6 +5,7 @@ use super::super::{
     clipboard::ClipboardData,
     clipboard_edit::{ClipboardPaste, PastedObjects},
     component::{Component, LibraryCellInstance},
+    component_references::follow_replaced_parts,
     deletion::{DeletionSelection, ObjectDeletion},
     find_replace::Replacement,
     replacement::{
@@ -302,6 +303,10 @@ impl Schematic {
             }
             hidden.restore(&mut candidate);
         }
+        follow_replaced_parts(
+            &self.document.components,
+            &mut candidate.document.components,
+        );
         impacts.sort_by_key(|(index, _)| *index);
         let state = self.name_current();
         let step = if parts.len() == 1 {
