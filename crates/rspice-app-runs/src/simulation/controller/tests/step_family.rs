@@ -379,7 +379,7 @@ fn a_deck_measures_its_operating_point_at_every_point_it_solves() {
         let [vtop, twice, lost] = measured.as_slice() else {
             panic!("three measurements: {measured:?}");
         };
-        assert_eq!((vtop.0.as_str(), vtop.1), ("VTOP", points), "{measured:?}");
+        assert_eq!((vtop.0.as_str(), vtop.1), ("vtop", points), "{measured:?}");
         assert!(near(vtop.2, least, greatest), "{measured:?}");
         assert!(near(twice.2, 2.0 * least, 2.0 * greatest), "{measured:?}");
         assert_eq!(
@@ -388,6 +388,25 @@ fn a_deck_measures_its_operating_point_at_every_point_it_solves() {
             "{measured:?}"
         );
     }
+}
+
+/// Every analysis names what it measured as the deck's `.meas` line writes
+/// the name.
+#[test]
+fn a_measurement_is_named_as_the_deck_writes_it_in_every_analysis() {
+    let run = super::super::test_execution::run_manual_batch(
+        "divider\nV1 in 0 DC 1 AC 1\nR1 in out 1k\nC1 out 0 1n\n.op\n.dc V1 0 1 0.5\n\
+         .ac dec 5 1k 1meg\n.noise V(out) V1 dec 5 1k 1meg\n.tran 1u 10u\n\
+         .meas op atRest FIND V(out)\n.meas dc vtop MAX V(out)\n\
+         .meas ac gmax MAX vm(out)\n.meas noise nmax MAX onoise\n\
+         .meas tran vavg AVG V(out)\n.end\n",
+    );
+    let mut names = rspice_results::point_readings::measured(&run)
+        .into_iter()
+        .map(|measured| measured.name)
+        .collect::<Vec<_>>();
+    names.sort_unstable();
+    assert_eq!(names, ["atRest", "gmax", "nmax", "vavg", "vtop"]);
 }
 
 /// Every analysis of a stepped deck runs at every point as it would in a deck

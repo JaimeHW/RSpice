@@ -767,7 +767,7 @@ mod tests {
 
         assert!(choose(&mut state, "Points"));
         let (heads, rows) = printed(state.results_reads()).tables.remove(0).1;
-        assert_eq!(heads, ["r", "GAIN"]);
+        assert_eq!(heads, ["r", "gain"]);
         assert_eq!(rows.len(), 3);
         for (row, r) in rows.iter().zip([1e3_f64, 2e3, 4e3]) {
             assert_eq!(value(&row[0]), r);

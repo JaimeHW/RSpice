@@ -208,12 +208,13 @@ impl EngineBridge {
         result.configuration = config.clone();
         result.validated_startup_directives = validated_startup_directives;
         ensure_not_aborted(abort)?;
-        result.measurements = rspice_core::analysis::evaluate_op_measurements_with_abort(
+        let measurements = rspice_core::analysis::evaluate_op_measurements_with_abort(
             &execution_netlist,
             &core_result,
             abort,
         )
         .map_err(|error| self.translate_error(error))?;
+        result.measurements = super::named_as_written(&execution_netlist, measurements);
         // The device forms read the whole report, whatever this request
         // retains of it.
         result.checks = crate::results::SimulationChecks::new(
@@ -334,8 +335,10 @@ impl EngineBridge {
 
                 validate_dc_sweep_results(&sweep_results, "nested DC sweep")?;
                 ensure_not_aborted(abort)?;
-                let mut point_measurements =
-                    rspice_core::analysis::evaluate_dc_measurements(netlist, &sweep_results);
+                let mut point_measurements = super::named_as_written(
+                    netlist,
+                    rspice_core::analysis::evaluate_dc_measurements(netlist, &sweep_results),
+                );
                 // A measurement names its member as the member's curves do,
                 // point included, so an outer list that repeats a value
                 // still gives each member's measurement a name of its own.
@@ -482,8 +485,10 @@ impl EngineBridge {
                 (HYSTERESIS_REVERSE, reverse, &reports[turnaround..]),
             ] {
                 ensure_not_aborted(abort)?;
-                let mut branch_measurements =
-                    rspice_core::analysis::evaluate_dc_measurements(netlist, results);
+                let mut branch_measurements = super::named_as_written(
+                    netlist,
+                    rspice_core::analysis::evaluate_dc_measurements(netlist, results),
+                );
                 for measurement in &mut branch_measurements {
                     measurement.name = format!("{} [{branch}]", measurement.name);
                 }
@@ -566,7 +571,10 @@ impl EngineBridge {
 
             validate_dc_sweep_results(&sweep_results, "DC sweep")?;
             ensure_not_aborted(abort)?;
-            measurements = rspice_core::analysis::evaluate_dc_measurements(netlist, &sweep_results);
+            measurements = super::named_as_written(
+                netlist,
+                rspice_core::analysis::evaluate_dc_measurements(netlist, &sweep_results),
+            );
             assertions = rspice_core::analysis::evaluate_dc_assertions(netlist, &sweep_results);
             ensure_not_aborted(abort)?;
 

@@ -108,6 +108,7 @@ impl EngineBridge {
             netlist, &table, abort,
         )?;
         let frequencies = table.points.iter().map(|point| point.frequency).collect();
+        let measurements = super::named_as_written(netlist, measurements);
         Self::ac_result(frequencies, &table.points, measurements, abort)
     }
 
@@ -123,6 +124,7 @@ impl EngineBridge {
             &ac_results,
             abort,
         )?;
+        let measurements = super::named_as_written(netlist, measurements);
         Self::ac_result(frequencies, &ac_results, measurements, abort)
     }
 
@@ -267,7 +269,7 @@ impl EngineBridge {
             return Self::noise_result(
                 config,
                 &table.points,
-                measurements,
+                super::named_as_written(netlist, measurements),
                 table.supports_band_integration(),
                 abort,
             );
@@ -337,6 +339,7 @@ impl EngineBridge {
         )?;
         let integrate =
             rspice_core::analysis::IntegratedNoise::from_slice(&noise_results).spans_band();
+        let measurements = super::named_as_written(netlist, measurements);
         Self::noise_result(config, &noise_results, measurements, integrate, abort)
     }
 

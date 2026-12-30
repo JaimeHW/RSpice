@@ -916,8 +916,8 @@ fn what_a_deck_run_measured_is_in_its_log_and_beside_each_measurement() {
         .find(|line| line.starts_with(&format!("Run {} measured:", run.id)))
         .expect("the log holds what the run measured");
     let lines = table.lines().skip(1).collect::<Vec<_>>();
-    assert_eq!(lines[0], "  VTOP    5.000 V", "{table}");
-    assert!(lines[1].starts_with("  TNEVER  failed: "), "{table}");
+    assert_eq!(lines[0], "  vtop    5.000 V", "{table}");
+    assert!(lines[1].starts_with("  tnever  failed: "), "{table}");
     assert!(
         run.log
             .lines()

@@ -205,12 +205,12 @@ fn the_sweep_sheet_draws_the_output_picked() {
         pick(&mut fresh, output);
         painted(&window(), &mut fresh, ResultViewer::Sweep)
     };
-    let (low, high) = (alone("LOW"), alone("HIGH"));
+    let (low, high) = (alone("low"), alone("high"));
     assert_ne!(low, high, "the two outputs draw different curves");
 
     let (ctx, mut state) = (window(), host());
-    pick(&mut state, "LOW");
+    pick(&mut state, "low");
     assert_eq!(painted(&ctx, &mut state, ResultViewer::Sweep), low);
-    pick(&mut state, "HIGH");
+    pick(&mut state, "high");
     assert_eq!(painted(&ctx, &mut state, ResultViewer::Sweep), high);
 }

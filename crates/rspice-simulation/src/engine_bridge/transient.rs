@@ -917,7 +917,9 @@ fn convert_stored_transient(
     // A card that does not stream reads the whole run: it is read back for it, a chunk of the
     // store at a time, then dropped.
     let (measurements, assertions) = match (streamed_measurements, streamed_assertions) {
-        (Some(measurements), Some(assertions)) => (measurements, assertions),
+        (Some(measurements), Some(assertions)) => {
+            (super::named_as_written(netlist, measurements), assertions)
+        }
         (streamed_measurements, streamed_assertions) => {
             stored.drop_rows(device_traces);
             stored.read_rows(abort)?;
@@ -929,7 +931,7 @@ fn convert_stored_transient(
                 }
             };
             let measurements = match streamed_measurements {
-                Some(measurements) => measurements,
+                Some(measurements) => super::named_as_written(netlist, measurements),
                 None => {
                     let time = &stored.shell.time;
                     let mut filtered_time =
@@ -1313,7 +1315,7 @@ fn evaluate_transient_measurements(
     };
     let measurements = rspice_core::analysis::evaluate_tran_measurements(netlist, &visible_result);
     ensure_not_aborted(abort)?;
-    Ok(measurements)
+    Ok(super::named_as_written(netlist, measurements))
 }
 
 /// Retain the committed event schedule, windowed to the same authored start

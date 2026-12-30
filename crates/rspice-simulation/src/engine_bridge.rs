@@ -599,6 +599,20 @@ impl EngineBridge {
     }
 }
 
+/// What the measurements of `netlist` came to, each under the name its card
+/// writes: the engine calls `vavg` `VAVG`.
+pub(super) fn named_as_written(
+    netlist: &rspice_core::Netlist,
+    mut measurements: Vec<rspice_core::MeasureResult>,
+) -> Vec<rspice_core::MeasureResult> {
+    for measured in &mut measurements {
+        if let Some(written) = netlist.measurement_as_written(&measured.name) {
+            measured.name = written.to_owned();
+        }
+    }
+    measurements
+}
+
 #[inline]
 pub(super) fn ensure_not_aborted(abort: &dyn AbortSignal) -> Result<(), SimulationError> {
     if abort.is_aborted() {

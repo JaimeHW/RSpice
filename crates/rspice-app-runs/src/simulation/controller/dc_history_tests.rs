@@ -215,9 +215,9 @@ fn a_repeated_outer_list_value_names_each_members_measurement_apart() {
         .collect::<Vec<_>>();
     // V(out) is (V1 + V2) / 3, largest at V1 = 1.
     let expected = [
-        ("VMAX [V2=2; point 1]", 1.0),
-        ("VMAX [V2=-1; point 2]", 0.0),
-        ("VMAX [V2=2; point 3]", 1.0),
+        ("vmax [V2=2; point 1]", 1.0),
+        ("vmax [V2=-1; point 2]", 0.0),
+        ("vmax [V2=2; point 3]", 1.0),
     ];
     assert_eq!(measured.len(), expected.len(), "{measured:?}");
     for ((name, value), (expected_name, expected_value)) in measured.iter().zip(expected) {
