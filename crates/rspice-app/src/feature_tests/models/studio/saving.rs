@@ -399,3 +399,39 @@ fn a_model_the_project_has_is_opened_in_place_of_a_second() {
     studio.click(|label| label == "Open it");
     assert_eq!(opened(&studio), own);
 }
+
+/// Discard on a model never saved asks before the reader's own work goes:
+/// closing the question keeps it, Don't save lets it go. A copy as it was opened holds
+/// none and goes at once.
+#[test]
+fn discard_asks_before_it_lets_a_model_never_saved_go() {
+    let folder = Folder::new();
+    let mut app = one_model_project(&folder.0);
+    app.state.open_project_session();
+    let mut studio = ModelsStudio::open(app);
+    let open = |studio: &ModelsStudio| studio.app.state.models.workspace.editing.is_some();
+    let copy = |studio: &mut ModelsStudio| {
+        studio.click(|label| label == "Edit a copy in this project");
+        assert!(open(studio), "the copy is open in the editor");
+    };
+    studio.click(|label| label.starts_with("Name: nch,"));
+    copy(&mut studio);
+    studio.click(|label| label == "Discard");
+    assert!(!open(&studio), "a copy with no change goes at once");
+
+    copy(&mut studio);
+    let edit = studio.app.state.models.workspace.editing.as_mut();
+    edit.expect("the copy is open").text =
+        TextSnapshot::from(".model nch NMOS (LEVEL=1 VTO=0.4)".to_owned());
+    studio.pass(Vec::new());
+    studio.click(|label| label == "Discard");
+    studio.click(|label| label == "Close (Esc)");
+    let edit = studio.app.state.models.workspace.editing.as_ref();
+    assert!(
+        edit.is_some_and(|edit| edit.text.to_string().contains("0.4")),
+        "closing the question keeps the copy and its changes"
+    );
+    studio.click(|label| label == "Discard");
+    studio.click(|label| label == "Don't save");
+    assert!(!open(&studio), "Don't save lets the copy go");
+}

@@ -239,6 +239,20 @@ impl ModelEdit {
         self.take(next);
     }
 
+    /// Whether a model never saved holds anything of the reader's own: a
+    /// change to the text it was opened with, or a datasheet point.
+    fn has_work(&self) -> bool {
+        let changed = if self.is_from_scratch() {
+            let text = self.text.to_string();
+            let read = card::written_definition(&text, false);
+            read.spice_type
+                .is_none_or(|kind| text != blank_card(&self.name, &kind))
+        } else {
+            self.cards().iter().any(|card| card.text != card.saved)
+        };
+        changed || self.points != self.saved_points || !self.unread_points().is_empty()
+    }
+
     /// Written here from nothing: the parts list has no row for it.
     pub fn is_from_scratch(&self) -> bool {
         self.key.starts_with(NEW_KEY)
@@ -611,6 +625,11 @@ fn edit_of(
     }
 }
 
+/// The card a new model `name` of `spice_type` starts as.
+fn blank_card(name: &str, spice_type: &str) -> String {
+    format!(".model {name} {spice_type}()")
+}
+
 /// A new model `name` of `spice_type`, every parameter at the engine's
 /// default.
 fn new_card(name: &str, spice_type: &str) -> ModelEdit {
@@ -629,7 +648,7 @@ fn new_card(name: &str, spice_type: &str) -> ModelEdit {
         read_only: false,
         new: true,
         saved: String::new(),
-        text: TextSnapshot::from(format!(".model {name} {spice_type}()")),
+        text: TextSnapshot::from(blank_card(name, spice_type)),
         points: Arc::default(),
         saved_points: Arc::default(),
         sheet: None,
@@ -1074,8 +1093,12 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalo
     match asked {
         Some(EditorAction::Undo) => edit.undo(),
         Some(EditorAction::Redo) => edit.redo(),
-        // A model never saved goes; one saved goes back to its saved text
-        // and points, which Undo can still take back.
+        // A model never saved goes, asked about first where the reader's
+        // own work goes with it; one saved goes back to its saved text and
+        // points, which Undo can still take back.
+        Some(EditorAction::Discard) if edit.new && edit.has_work() => {
+            workspace.switching = Some(Switch::Parts);
+        }
         Some(EditorAction::Discard) if edit.new => {
             workspace.editing = None;
             workspace.editor_shown = false;

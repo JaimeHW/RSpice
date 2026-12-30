@@ -122,10 +122,17 @@ fn save_first(ctx: &Context, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog) 
         ),
         None => (
             format!("Save {name}?"),
-            format!(
-                "{name} has never been saved, so the parts list has no row for it. It is lost \
-                 if you don't save it."
-            ),
+            if edit.is_from_scratch() {
+                format!(
+                    "{name} has never been saved, so the parts list has no row for it. It is \
+                     lost if you don't save it."
+                )
+            } else {
+                format!(
+                    "This copy of {name} is not in the project yet. Your changes to it are lost \
+                     if you don't save it."
+                )
+            },
         ),
     };
     let choice = Dialog::new(title, "Save")
