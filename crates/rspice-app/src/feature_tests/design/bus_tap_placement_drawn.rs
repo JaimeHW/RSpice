@@ -83,6 +83,23 @@ fn opening_input_reaches_the_bus_field() {
     );
 }
 
+/// Opened on the sheet's one bus, the form asks for the bits: what is typed
+/// next goes there and leaves the bus as it is.
+#[test]
+fn opening_input_reaches_the_bits_where_the_bus_is_filled() {
+    let ctx = Context::default();
+    rspice_app_workbench::ui::Theme::default().apply(&ctx);
+    let mut app = RSpiceApp::test_instance();
+    declare_bus(&mut app.state, "DATA[15:0]");
+    open_bus_tap(&mut app.state.design.bus_tap, &app.state.model, None);
+
+    let _ = ctx.run_headless(dialog_input(Vec::new()), |ctx| render(&mut app, ctx));
+    let _ = ctx.run_headless(dialog_input(replace_text("7")), |ctx| render(&mut app, ctx));
+
+    assert_eq!(app.state.design.bus_tap.fields.bus, "DATA[15:0]");
+    assert_eq!(app.state.design.bus_tap.fields.slice, "7");
+}
+
 /// The content bug this form shipped: it opened holding `DATA[15:0]` and
 /// `DATA[7:0]` as values, so Enter on an untouched form placed a tap on a
 /// bus the design had never declared.

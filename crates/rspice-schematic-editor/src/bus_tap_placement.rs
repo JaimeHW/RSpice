@@ -91,14 +91,16 @@ impl DraftValidation {
     }
 }
 
-/// The rows of the bus-tap form. Returns the control that takes the caret.
+/// The rows of the bus-tap form. Returns the field the form is about now,
+/// which takes the caret when it opens and carries what is refused: Bus until
+/// it names a bus, then Bits.
 pub fn show(
     rows: &mut FormRows<'_>,
     validation: &DraftValidation,
     draft: &mut BusTapFields,
 ) -> Option<egui::Id> {
     let bus = rows.text("Bus", bus_field_id(), &mut draft.bus, BUS_SHAPE);
-    rows.text("Bits", field_id("Bits"), &mut draft.slice, BITS_SHAPE);
+    let bits = rows.text("Bits", field_id("Bits"), &mut draft.slice, BITS_SHAPE);
     if let Some(outcome) = validation.outcome() {
         rows.derived(&outcome);
     }
@@ -111,7 +113,8 @@ pub fn show(
     ) {
         draft.orientation = orientation_at(index);
     }
-    Some(bus.id)
+    let named = BusDeclaration::parse(draft.bus.trim()).is_ok();
+    Some(if named { bits.id } else { bus.id })
 }
 
 fn validate_draft(draft: &BusTapFields) -> DraftValidation {
