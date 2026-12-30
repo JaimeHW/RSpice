@@ -377,7 +377,7 @@ pub(super) fn poll_source_resolution(parts: &mut HardcopyParts<'_>) {
                     worker.source_key.clone(),
                     worker.scope.clone(),
                     worker.expected.clone(),
-                    Err(wording::own_error("the reading of the document broke off")),
+                    Err(wording::fault("the reading of the document broke off")),
                 )),
                 Err(std::sync::mpsc::TryRecvError::Empty) => None,
             });
@@ -480,9 +480,7 @@ pub(super) fn poll_source_resolution(parts: &mut HardcopyParts<'_>) {
                     worker.expected.clone(),
                     result.and_then(|buffers| {
                         if buffers.len() != 1 {
-                            return Err(wording::own_error(
-                                "the document came back in another form",
-                            ));
+                            return Err(wording::fault("the document came back in another form"));
                         }
                         ResolvedHardcopyDocument::from_worker_snapshot_json(&buffers[0])
                             .map_err(|error| error.to_string())

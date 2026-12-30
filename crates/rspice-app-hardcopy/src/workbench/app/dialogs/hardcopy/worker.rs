@@ -154,7 +154,7 @@ mod browser {
         let operation = request.operation();
         let expected_buffer_count = Some(request.expected_response_buffer_count());
         let metadata = serde_wasm_bindgen::to_value(&request).map_err(|error| {
-            wording::own_error(&format!("the request could not be written ({error})"))
+            wording::fault(&format!("the request could not be written ({error})"))
         })?;
         let worker_url = worker_url()?;
         let options = web_sys::WorkerOptions::new();
@@ -181,7 +181,7 @@ mod browser {
                         complete_once(
                             &message_result,
                             &message_repaint,
-                            Err(wording::own_error(
+                            Err(wording::fault(
                                 "the answer of the background worker belongs to another request",
                             )),
                         );
@@ -200,7 +200,7 @@ mod browser {
                         complete_once(
                             &message_result,
                             &message_repaint,
-                            Err(wording::own_error(
+                            Err(wording::fault(
                                 "the answer of the background worker belongs to another request",
                             )),
                         );
@@ -211,13 +211,13 @@ mod browser {
                         &message_repaint,
                         Err(string_property(&data, "error")
                             .or_else(|| string_property(&data, "message"))
-                            .unwrap_or_else(|| wording::own_error("the background worker failed"))),
+                            .unwrap_or_else(|| wording::fault("the background worker failed"))),
                     );
                 } else if message_type.as_deref() != Some("ready") {
                     complete_once(
                         &message_result,
                         &message_repaint,
-                        Err(wording::own_error(
+                        Err(wording::fault(
                             "the answer of the background worker is of an unknown kind",
                         )),
                     );
@@ -234,7 +234,7 @@ mod browser {
                     &error_result,
                     &error_repaint,
                     Err(if event.message().is_empty() {
-                        wording::own_error("the background worker failed")
+                        wording::fault("the background worker failed")
                     } else {
                         event.message()
                     }),
@@ -250,7 +250,7 @@ mod browser {
                 complete_once(
                     &message_error_result,
                     &message_error_repaint,
-                    Err(wording::own_error(
+                    Err(wording::fault(
                         "the answer of the background worker could not be read",
                     )),
                 );
@@ -353,27 +353,27 @@ mod browser {
         expected: HardcopyWorkerTicket,
     ) -> Result<Vec<Vec<u8>>, String> {
         if numeric_property(response, "protocolVersion") != Some(HARDCOPY_WORKER_PROTOCOL_VERSION) {
-            return Err(wording::own_error(
+            return Err(wording::fault(
                 "the answer of the background worker is of another version",
             ));
         }
         if numeric_property(response, "id") != Some(expected.id) {
-            return Err(wording::own_error(
+            return Err(wording::fault(
                 "the answer of the background worker belongs to another request",
             ));
         }
         if string_property(response, "epoch") != Some(expected.epoch.to_string()) {
-            return Err(wording::own_error(
+            return Err(wording::fault(
                 "the answer of the background worker belongs to another request",
             ));
         }
         if string_property(response, "generation") != Some(expected.generation.to_string()) {
-            return Err(wording::own_error(
+            return Err(wording::fault(
                 "the answer of the background worker belongs to another request",
             ));
         }
         if string_property(response, "operation").as_deref() != Some(expected.operation.as_str()) {
-            return Err(wording::own_error(
+            return Err(wording::fault(
                 "the answer of the background worker belongs to another request",
             ));
         }
@@ -381,14 +381,14 @@ mod browser {
             .map_err(js_error_message)?
             .dyn_into::<Array>()
             .map_err(|_| {
-                wording::own_error("the answer of the background worker is in another form")
+                wording::fault("the answer of the background worker is in another form")
             })?;
         let buffer_count = buffers.length() as usize;
         let mut views = Vec::with_capacity(buffer_count);
         let mut lengths = Vec::with_capacity(buffer_count);
         for index in 0..buffers.length() {
             let view = buffers.get(index).dyn_into::<Uint8Array>().map_err(|_| {
-                wording::own_error("the answer of the background worker is in another form")
+                wording::fault("the answer of the background worker is in another form")
             })?;
             lengths.push(view.byte_length() as usize);
             views.push(view);
@@ -429,7 +429,7 @@ mod browser {
         .map_err(js_error_message)?
         .as_string()
         .filter(|url| !url.trim().is_empty())
-        .ok_or_else(|| wording::own_error("the background worker is not part of this page"))
+        .ok_or_else(|| wording::fault("the background worker is not part of this page"))
     }
 
     fn string_property(value: &JsValue, property: &str) -> Option<String> {

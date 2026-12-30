@@ -6,10 +6,16 @@ pub(crate) const CANCELLED: &str = "The print or export was cancelled.";
 pub(crate) const STILL_RUNNING: &str = "Another print or export is still running.";
 pub(crate) const CHANGED_MEANWHILE: &str = "The document or a setting changed while the pages were prepared. Check the preview and try again.";
 
-/// A fault of RSpice's own. Nothing the reader set causes it, so it is called
-/// one, with the detail a report of it needs.
+/// A fault of RSpice's own that ended a print or an export. Nothing the reader
+/// set causes it, so it is called one, with the detail a report of it needs.
 pub(crate) fn own_error(detail: &str) -> String {
-    format!("RSpice stopped because of an error of its own: {detail}.")
+    format!("The print or export stopped because of an error in RSpice: {detail}.")
+}
+
+/// Such a fault before anything was printed or exported, or where the heading
+/// alone says what it ended.
+pub(crate) fn fault(detail: &str) -> String {
+    format!("An error in RSpice: {detail}.")
 }
 
 /// A count of pages in words, "1 page" or "3 pages".
