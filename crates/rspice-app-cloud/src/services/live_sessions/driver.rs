@@ -443,7 +443,6 @@ async fn open(
                     &IdempotencyKey::new(&key)
                         .map_err(|_| "The session has no name.".to_owned())?,
                     policy(choices),
-                    None,
                     me.app,
                 )
                 .await
@@ -529,7 +528,7 @@ async fn answer(
                 return Answer::Done;
             };
             return match cloud
-                .create_live_session_idempotent(&token, &key, policy(choices), None, app)
+                .create_live_session_idempotent(&token, &key, policy(choices), app)
                 .await
             {
                 Ok(created) => {

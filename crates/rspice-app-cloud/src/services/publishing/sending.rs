@@ -14,7 +14,7 @@ use std::time::Duration;
 use futures_util::{StreamExt as _, stream};
 use rspice_cloud_client::IdempotencyKey;
 use rspice_cloud_client::contract::{
-    ArtifactState, ClientUploadArtifactKind, CreateArtifactUploadRequest, CreatePublicationRequest,
+    ArtifactKind, ArtifactState, CreateArtifactUploadRequest, CreatePublicationRequest,
     PublicationVisibility,
 };
 use rspice_project::publication::{PendingVersion, PublishedEntry};
@@ -355,7 +355,7 @@ impl Shared {
         counted: &Arc<Counted>,
     ) -> Result<Uuid, Failure> {
         let request = CreateArtifactUploadRequest {
-            kind: ClientUploadArtifactKind::PublicationFile,
+            kind: ArtifactKind::PublicationFile,
             file_name: None,
             content_type: "application/octet-stream".to_owned(),
             content_length: file.size,

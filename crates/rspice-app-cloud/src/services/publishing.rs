@@ -85,7 +85,9 @@ impl Failure {
                         published: newer.published_at.clone(),
                     })
             }
-            Some(ProblemCode::PlanWithoutPublishing) => Self::NoPlan,
+            Some(ProblemCode::PlanWithoutPublishing | ProblemCode::PlanWithoutCloudSaves) => {
+                Self::NoPlan
+            }
             Some(ProblemCode::UploadNotUsable) => Self::FilesGone,
             Some(ProblemCode::TooManyVersions) => Self::TooManyVersions,
             Some(ProblemCode::LastVersion) => Self::LastVersion,
@@ -93,6 +95,7 @@ impl Failure {
             Some(ProblemCode::PageTooLarge | ProblemCode::PageNotValid) => {
                 Self::Refused(problem.detail.clone())
             }
+            Some(ProblemCode::NewerSave) => Self::Server,
             None => match problem.status {
                 401 => Self::SignedOut,
                 404 => Self::NotFound,
