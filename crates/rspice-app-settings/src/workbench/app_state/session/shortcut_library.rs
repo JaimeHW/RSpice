@@ -2,13 +2,12 @@
 //!
 //! The eframe session contains a recoverable shortcut snapshot, but it is not
 //! publication authority. This owner restores the canonical CAS predecessor
-//! before shortcut dispatch and retains incompatible/corrupt bytes without
-//! overwriting them. Browser initialization is asynchronous and remains
+//! before shortcut dispatch. A library that cannot be read is moved aside, never
+//! written over, and a new one takes its place. Browser initialization is asynchronous and remains
 //! mutation-blocked until its exact token completes.
 
-use crate::workbench::framework::command_registry::Registry;
 use crate::workbench::shortcuts::library_persistence::{
-    PersistedShortcutProfileLibrary, RetainedShortcutLibraryBytes,
+    PersistedShortcutProfileLibrary, UnreadableShortcutLibrary,
 };
 
 use crate::workbench::app_state::Model;
@@ -36,7 +35,6 @@ pub enum ShortcutLibraryPersistenceRuntime {
         token: crate::workbench::shortcuts::library_persistence::BrowserShortcutLibraryWriteToken,
     },
     Missing,
-    Corrupt(RetainedShortcutLibraryBytes),
     Unavailable(String),
     #[cfg(target_arch = "wasm32")]
     CommitInDoubt {
@@ -71,10 +69,6 @@ impl ShortcutLibraryPersistenceRuntime {
             #[cfg(target_arch = "wasm32")]
             Self::Publishing { .. } => Some("shortcut library changes are being saved".to_owned()),
             Self::Missing => Some("the saved shortcut library is missing".to_owned()),
-            Self::Corrupt(raw) => Some(format!(
-                "the saved shortcut library is corrupt ({})",
-                digest_prefix(raw.digest())
-            )),
             Self::Unavailable(message) => Some(message.clone()),
             #[cfg(target_arch = "wasm32")]
             Self::CommitInDoubt { message, .. } => Some(message.clone()),
@@ -114,11 +108,7 @@ pub struct ShortcutLibraryParts<'a> {
 }
 
 impl ShortcutLibraryParts<'_> {
-    pub fn initialize_shortcut_library_persistence(
-        &mut self,
-        ctx: &egui::Context,
-        registry: &Registry,
-    ) {
+    pub fn initialize_shortcut_library_persistence(&mut self, ctx: &egui::Context) {
         let session_library = self.model.preferences.shortcut_profiles().clone();
 
         #[cfg(not(target_arch = "wasm32"))]
@@ -128,21 +118,24 @@ impl ShortcutLibraryParts<'_> {
         let startup =
             crate::workbench::shortcuts::library_persistence::startup_shortcut_profile_library_native(
                 Some(&session_library),
-                registry,
             )
-            .map(NativeOrBrowserStartup::Native);
+            .map(|(startup, unreadable)| (NativeOrBrowserStartup::Native(startup), unreadable));
 
         #[cfg(target_arch = "wasm32")]
         let startup =
             crate::workbench::shortcuts::library_persistence::startup_shortcut_profile_library_browser(
                 Some(&session_library),
                 ctx,
-                registry,
             )
-            .map(NativeOrBrowserStartup::Browser);
+            .map(|(startup, unreadable)| (NativeOrBrowserStartup::Browser(startup), unreadable));
 
         match startup {
-            Ok(startup) => self.install_shortcut_library_startup(startup),
+            Ok((startup, unreadable)) => {
+                if let Some(unreadable) = unreadable {
+                    self.record_shortcut_library_unreadable(&unreadable);
+                }
+                self.install_shortcut_library_startup(startup);
+            }
             Err(error) => {
                 self.record_shortcut_library_unavailable(&error);
                 *self.persistence =
@@ -174,7 +167,6 @@ impl ShortcutLibraryParts<'_> {
         &mut self,
         candidate: &crate::state::shortcuts::ShortcutProfileLibrary,
         ctx: &egui::Context,
-        registry: &Registry,
     ) -> Result<ShortcutLibraryPublication, String> {
         if let Some(reason) = self.persistence.blocked_reason() {
             return Err(reason);
@@ -219,7 +211,6 @@ impl ShortcutLibraryParts<'_> {
                 crate::workbench::shortcuts::library_persistence::update_shortcut_profile_library_native(
                     &predecessor,
                     candidate,
-                    registry,
                 )
                 .map_err(|error| error.to_string())?;
             self.install_persisted_shortcut_library(persisted, None);
@@ -232,7 +223,6 @@ impl ShortcutLibraryParts<'_> {
                 &predecessor,
                 candidate,
                 ctx,
-                registry,
             )
             .map_err(|error| error.to_string())?;
             *self.persistence = ShortcutLibraryPersistenceRuntime::Publishing {
@@ -366,11 +356,6 @@ impl ShortcutLibraryParts<'_> {
                     *self.persistence =
                         ShortcutLibraryPersistenceRuntime::Missing;
                 }
-                crate::workbench::shortcuts::library_persistence::ShortcutProfileLibraryStartup::Corrupt(raw) => {
-                    self.record_shortcut_library_unreadable("is damaged", raw.reason());
-                    *self.persistence =
-                        ShortcutLibraryPersistenceRuntime::Corrupt(raw);
-                }
             },
             #[cfg(target_arch = "wasm32")]
             NativeOrBrowserStartup::Browser(startup) => match startup {
@@ -384,11 +369,6 @@ impl ShortcutLibraryParts<'_> {
                 crate::workbench::shortcuts::library_persistence::BrowserShortcutProfileLibraryStartup::Missing => {
                     *self.persistence =
                         ShortcutLibraryPersistenceRuntime::Missing;
-                }
-                crate::workbench::shortcuts::library_persistence::BrowserShortcutProfileLibraryStartup::Corrupt(raw) => {
-                    self.record_shortcut_library_unreadable("is damaged", raw.reason());
-                    *self.persistence =
-                        ShortcutLibraryPersistenceRuntime::Corrupt(raw);
                 }
             },
         }
@@ -405,16 +385,15 @@ impl ShortcutLibraryParts<'_> {
         );
     }
 
-    fn record_shortcut_library_unreadable(
-        &mut self,
-        condition: &str,
-        reason: impl std::fmt::Display,
-    ) {
+    fn record_shortcut_library_unreadable(&mut self, unreadable: &UnreadableShortcutLibrary) {
+        let UnreadableShortcutLibrary { reason, kept } = unreadable;
         self.model.record(
-            crate::diagnostics::LogSeverity::Error,
+            crate::diagnostics::LogSeverity::Warning,
             crate::diagnostics::LogSource::Studio,
             format!(
-                "The stored keyboard shortcut library {condition} and was not loaded: {reason}"
+                "The file with your keyboard shortcuts could not be read: {reason}. The \
+                 shortcuts kept with your last session are in use, and the unreadable file was \
+                 kept as {kept}."
             ),
         );
     }
@@ -460,11 +439,4 @@ pub enum NativeOrBrowserStartup {
     Native(crate::workbench::shortcuts::library_persistence::ShortcutProfileLibraryStartup),
     #[cfg(target_arch = "wasm32")]
     Browser(crate::workbench::shortcuts::library_persistence::BrowserShortcutProfileLibraryStartup),
-}
-
-fn digest_prefix(digest: [u8; 32]) -> String {
-    digest[..6]
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
 }

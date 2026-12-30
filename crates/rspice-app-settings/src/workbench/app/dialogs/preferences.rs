@@ -316,10 +316,9 @@ impl PreferencesDialogs<'_> {
             );
             return;
         }
-        let commands = self.commands;
         let published = self
             .shortcut_library_parts()
-            .publish_shortcut_library_candidate(candidate, ctx, commands);
+            .publish_shortcut_library_candidate(candidate, ctx);
         match published {
             Ok(ShortcutLibraryPublication::Published) => {
                 self.complete_shortcut_library_publication(continuation, Ok(()));
@@ -376,12 +375,7 @@ impl PreferencesDialogs<'_> {
         }
         match crate::io::file_exchange::take_opened(ctx, Id::new(SETTINGS_IMPORT_ID)) {
             Some(Ok(Some(file))) => {
-                match stage_settings_import(
-                    self.model,
-                    &file.name,
-                    file.text.as_bytes(),
-                    self.commands,
-                ) {
+                match stage_settings_import(self.model, &file.name, file.text.as_bytes()) {
                     Ok((shortcuts, staged)) => self.publish_shortcut_candidate(
                         ctx,
                         &shortcuts,

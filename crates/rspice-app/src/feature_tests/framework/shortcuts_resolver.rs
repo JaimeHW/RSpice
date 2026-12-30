@@ -383,8 +383,10 @@ fn disabled_only_candidate_does_not_consume_the_key() {
     assert!(resolved.consume.is_empty());
 }
 
+/// An entry that cannot be read leaves only its own command on its shipped
+/// keys, and a key the reader set keeps it from a command that ships with it.
 #[test]
-fn invalid_whole_profile_executes_immutable_defaults_only() {
+fn a_profile_with_problems_keeps_every_key_that_can_act() {
     let source = serde_json::json!({
         "policies": {
             "single-key-canvas": "disabled",
@@ -400,46 +402,31 @@ fn invalid_whole_profile_executes_immutable_defaults_only() {
             ShellCommand::CommandPalette.stable_id(): {"bindings": [{
                 "slot": "primary",
                 "platforms": ["desktop"],
-                "sequence": [{"key": "F12"}]
+                "sequence": [{"key": "O", "primary": true}]
             }]}
         }
     });
     let profile: ShortcutPreferences = serde_json::from_value(source).unwrap();
-    assert!(!profile.is_effective_profile_valid(&CommandRegistry));
+    assert!(!profile.audit(&CommandRegistry).is_valid());
     let mut state = ShortcutResolverState::default();
-    let fallback = state.resolve(
-        &snapshot(&[event(Key::K, primary(), false)], false),
-        &profile,
-        &CommandRegistry,
-        CommandPlatform::Desktop,
-        design(false),
-        Duration::ZERO,
-        |_| true,
-    );
-    assert_eq!(fallback.command, Some(ShellCommand::CommandPalette.key()));
-    let rejected_override = state.resolve(
-        &snapshot(&[event(Key::F12, Modifiers::NONE, false)], false),
-        &profile,
-        &CommandRegistry,
-        CommandPlatform::Desktop,
-        design(false),
-        Duration::from_millis(1),
-        |_| true,
-    );
-    assert_eq!(rejected_override.command, None);
-    let rejected_policy = state.resolve(
-        &snapshot(&[event(Key::W, Modifiers::NONE, false)], false),
-        &profile,
-        &CommandRegistry,
-        CommandPlatform::Desktop,
-        design(true),
-        Duration::from_millis(2),
-        |_| true,
-    );
-    assert_eq!(
-        rejected_policy.command,
-        Some(DesignCommand::PlaceWire.key())
-    );
+    let mut run = |key, modifiers, on_canvas| {
+        state
+            .resolve(
+                &snapshot(&[event(key, modifiers, false)], false),
+                &profile,
+                &CommandRegistry,
+                CommandPlatform::Desktop,
+                design(on_canvas),
+                Duration::ZERO,
+                |_| true,
+            )
+            .command
+    };
+    assert_eq!(run(Key::S, primary(), false), Some(ids::SAVE));
+    let palette = ShellCommand::CommandPalette.key();
+    assert_eq!(run(Key::O, primary(), false), Some(palette));
+    assert_eq!(run(Key::K, primary(), false), None);
+    assert_eq!(run(Key::W, Modifiers::NONE, true), None);
 }
 
 #[test]

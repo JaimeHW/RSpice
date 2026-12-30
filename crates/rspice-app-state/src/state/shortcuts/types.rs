@@ -564,6 +564,13 @@ impl ResolvedShortcutBinding {
         }
     }
 
+    /// The binding on its platforms but those `lost`; `None` where none is
+    /// left.
+    pub(crate) fn without(mut self, lost: &[CommandPlatform]) -> Option<Self> {
+        self.platforms.retain(|platform| !lost.contains(platform));
+        (!self.platforms.is_empty()).then_some(self)
+    }
+
     #[must_use]
     pub const fn slot(&self) -> ShortcutBindingSlot {
         self.slot

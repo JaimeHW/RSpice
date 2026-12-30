@@ -1317,10 +1317,9 @@ pub fn commit_editor(ctx: &Context, state: &mut PreferencesDialogs<'_>) {
         );
         return;
     }
-    let commands = state.commands;
     let published = state
         .shortcut_library_parts()
-        .publish_shortcut_library_candidate(&candidate, ctx, commands);
+        .publish_shortcut_library_candidate(&candidate, ctx);
     match published {
         Ok(super::ShortcutLibraryPublication::Published) => state
             .complete_shortcut_library_publication(

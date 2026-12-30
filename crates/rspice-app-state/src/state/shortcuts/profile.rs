@@ -4,7 +4,7 @@
 //! whether two bindings actually conflict — the same chord in two contexts
 //! that cannot both be active is not a conflict.
 
-use std::cell::Cell;
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use egui::os::OperatingSystem;
@@ -13,8 +13,9 @@ use serde_json::Value;
 
 use super::{
     CommandShortcutOverride, ContextPrecedencePolicy, ProfileShortcutBinding,
-    ProtectedShortcutPolicy, ResolvedShortcutBinding, ShortcutBindingSlot, ShortcutPolicies,
-    ShortcutProfileError, ShortcutSequence, ShortcutStroke, SingleKeyCanvasPolicy,
+    ProtectedShortcutPolicy, ResolvedShortcutBinding, ShortcutBindingSlot, ShortcutBindingSource,
+    ShortcutPolicies, ShortcutProfileError, ShortcutSequence, ShortcutStroke,
+    SingleKeyCanvasPolicy,
 };
 use crate::product::CommandId;
 use crate::state::command_catalog::{
@@ -32,7 +33,8 @@ pub struct ShortcutPreferences {
     malformed_command_entries: BTreeMap<String, Value>,
     protected_override_acknowledgements: BTreeSet<String>,
     malformed_root: Option<Value>,
-    validation_cache: Cell<Option<bool>>,
+    /// The keys that act, of every command, worked out once per edit.
+    acting: OnceCell<BTreeMap<CommandKey, Vec<ResolvedShortcutBinding>>>,
 }
 
 impl PartialEq for ShortcutPreferences {
@@ -123,7 +125,7 @@ impl<'de> Deserialize<'de> for ShortcutPreferences {
             malformed_command_entries,
             protected_override_acknowledgements: wire.protected_override_acknowledgements,
             malformed_root: None,
-            validation_cache: Cell::new(None),
+            acting: OnceCell::new(),
         })
     }
 }
@@ -136,7 +138,7 @@ impl ShortcutPreferences {
 
     pub fn policies_mut(&mut self) -> &mut ShortcutPolicies {
         self.malformed_root = None;
-        self.validation_cache.set(None);
+        self.acting.take();
         self.protected_override_acknowledgements.clear();
         &mut self.policies
     }
@@ -146,6 +148,9 @@ impl ShortcutPreferences {
         self.command_entries
             .get(&command.id())
             .and_then(|value| serde_json::from_value(value.clone()).ok())
+            .filter(|command_override: &CommandShortcutOverride| {
+                command_override.validate().is_ok()
+            })
     }
 
     pub fn set_command_override(
@@ -157,7 +162,7 @@ impl ShortcutPreferences {
         let value = serde_json::to_value(command_override)
             .map_err(|error| ShortcutProfileError::InvalidBinding(error.to_string()))?;
         self.malformed_root = None;
-        self.validation_cache.set(None);
+        self.acting.take();
         self.clear_protected_override_acknowledgement(command);
         self.command_entries.insert(command.id(), value);
         Ok(())
@@ -200,7 +205,7 @@ impl ShortcutPreferences {
 
     pub fn reset_command(&mut self, command: CommandKey) {
         self.malformed_root = None;
-        self.validation_cache.set(None);
+        self.acting.take();
         self.command_entries.remove(&command.id());
         self.clear_protected_override_acknowledgement(command);
     }
@@ -215,7 +220,7 @@ impl ShortcutPreferences {
     /// Put every command back on its shipped keys.
     pub fn reset_all(&mut self) {
         self.malformed_root = None;
-        self.validation_cache.set(None);
+        self.acting.take();
         self.command_entries.clear();
         self.malformed_command_entries.clear();
         self.protected_override_acknowledgements.clear();
@@ -271,14 +276,14 @@ impl ShortcutPreferences {
         }
 
         if !removed.is_empty() {
-            self.validation_cache.set(None);
+            self.acting.take();
         }
         removed
     }
 
     pub fn acknowledge_protected_override(&mut self, command: CommandKey) {
         self.malformed_root = None;
-        self.validation_cache.set(None);
+        self.acting.take();
         self.protected_override_acknowledgements
             .insert(command.as_str().to_owned());
     }
@@ -290,7 +295,7 @@ impl ShortcutPreferences {
     }
 
     pub fn clear_protected_override_acknowledgement(&mut self, command: CommandKey) {
-        self.validation_cache.set(None);
+        self.acting.take();
         self.protected_override_acknowledgements
             .remove(command.as_str());
     }
@@ -311,23 +316,100 @@ impl ShortcutPreferences {
         default_bindings(catalog, command)
     }
 
-    /// Runtime/display projection. Any profile error fails closed to the
-    /// complete immutable registry so execution, visible labels, and
-    /// accessibility metadata cannot disagree about a partially valid file.
+    /// The keys that act, which menus show and the keyboard runs. An entry
+    /// that cannot be read leaves its command on its shipped keys. Of two
+    /// commands on the same keys only one has them, so that a key a later
+    /// RSpice ships with never takes one the reader set: a key the reader set
+    /// stands before a shipped one, and the command listed first before the
+    /// other. [`Self::audit`] names both.
     #[must_use]
     pub fn effective_bindings(
         &self,
         catalog: &dyn CommandCatalog,
         command: CommandKey,
     ) -> Vec<ResolvedShortcutBinding> {
-        if self.is_effective_profile_valid(catalog) {
-            self.policy_projected_bindings(
-                catalog.context(command),
-                self.resolved_bindings(catalog, command),
-            )
-        } else {
-            default_bindings(catalog, command)
+        let acting = self.acting.get_or_init(|| {
+            let mut bindings = self.bound(catalog);
+            bindings.sort_by_key(|bound| bound.binding.source() != ShortcutBindingSource::User);
+            let mut acting: Vec<EffectiveBinding> = Vec::new();
+            for mut bound in bindings {
+                let lost = acting
+                    .iter()
+                    .filter(|holder| self.clash(holder, &bound).is_some_and(Clash::is_error))
+                    .flat_map(|holder| shared_platforms(&holder.binding, &bound.binding))
+                    .collect::<Vec<_>>();
+                if let Some(binding) = bound.binding.without(&lost) {
+                    bound.binding = binding;
+                    acting.push(bound);
+                }
+            }
+            let mut by_command = BTreeMap::<_, Vec<_>>::new();
+            for bound in acting {
+                by_command
+                    .entry(bound.command)
+                    .or_default()
+                    .push(bound.binding);
+            }
+            by_command
+        });
+        if let Some(bindings) = acting.get(&command) {
+            return bindings.clone();
         }
+        if catalog.context(command).is_some() && catalog.commands().contains(&command) {
+            return Vec::new();
+        }
+        self.policy_projected_bindings(
+            catalog.context(command),
+            self.resolved_bindings(catalog, command),
+        )
+    }
+
+    /// Every binding the policies let act, in the catalog's order, before two
+    /// commands on the same keys are told apart.
+    fn bound(&self, catalog: &dyn CommandCatalog) -> Vec<EffectiveBinding> {
+        catalog
+            .commands()
+            .iter()
+            .copied()
+            .filter_map(|command| Some((command, catalog.context(command)?)))
+            .flat_map(|(command, context)| {
+                self.policy_projected_bindings(
+                    Some(context),
+                    self.resolved_bindings(catalog, command),
+                )
+                .into_iter()
+                .map(move |binding| EffectiveBinding {
+                    command,
+                    context,
+                    binding,
+                })
+            })
+            .collect()
+    }
+
+    /// How two bindings get in each other's way, if they do.
+    fn clash(&self, left: &EffectiveBinding, right: &EffectiveBinding) -> Option<Clash> {
+        let (first, second) = (left.binding.sequence(), right.binding.sequence());
+        let code = if first == second {
+            ShortcutProfileIssueCode::ExactCollision
+        } else if first.is_prefix_of(second) || second.is_prefix_of(first) {
+            ShortcutProfileIssueCode::PrefixCollision
+        } else {
+            return None;
+        };
+        if !shortcut_contexts_overlap(left.context, right.context)
+            || shared_platforms(&left.binding, &right.binding).is_empty()
+        {
+            return None;
+        }
+        let rank =
+            |context| shortcut_context_precedence_rank(context, self.policies.context_precedence());
+        let severity = if rank(left.context) == rank(right.context) {
+            ShortcutProfileIssueSeverity::Error
+        } else {
+            ShortcutProfileIssueSeverity::Warning
+        };
+        Some(Clash { code, severity })
     }
 
     /// The bindings as the single-key canvas policy lets them act in
@@ -404,16 +486,6 @@ impl ShortcutPreferences {
     }
 
     #[must_use]
-    pub fn is_effective_profile_valid(&self, catalog: &dyn CommandCatalog) -> bool {
-        if let Some(valid) = self.validation_cache.get() {
-            return valid;
-        }
-        let valid = self.audit(catalog).is_valid();
-        self.validation_cache.set(Some(valid));
-        valid
-    }
-
-    #[must_use]
     pub fn audit(&self, catalog: &dyn CommandCatalog) -> ShortcutProfileAudit {
         let mut issues = Vec::new();
         if self.malformed_root.is_some() {
@@ -473,64 +545,11 @@ impl ShortcutPreferences {
             }
         }
 
-        let effective = catalog
-            .commands()
-            .iter()
-            .copied()
-            .filter_map(|command| Some((command, catalog.context(command)?)))
-            .flat_map(|(command, context)| {
-                self.policy_projected_bindings(
-                    Some(context),
-                    self.resolved_bindings(catalog, command),
-                )
-                .into_iter()
-                .map(move |binding| EffectiveBinding {
-                    command,
-                    context,
-                    binding,
-                })
-            })
-            .collect::<Vec<_>>();
-
-        for left_index in 0..effective.len() {
-            for right_index in (left_index + 1)..effective.len() {
-                let left = &effective[left_index];
-                let right = &effective[right_index];
-                let platforms = shared_platforms(&left.binding, &right.binding);
-                if platforms.is_empty() {
-                    continue;
-                }
-                if !shortcut_contexts_overlap(left.context, right.context) {
-                    continue;
-                }
-                let exact = left.binding.sequence() == right.binding.sequence();
-                let prefix = left
-                    .binding
-                    .sequence()
-                    .is_prefix_of(right.binding.sequence())
-                    || right
-                        .binding
-                        .sequence()
-                        .is_prefix_of(left.binding.sequence());
-                if exact || prefix {
-                    let code = if exact {
-                        ShortcutProfileIssueCode::ExactCollision
-                    } else {
-                        ShortcutProfileIssueCode::PrefixCollision
-                    };
-                    let left_rank = shortcut_context_precedence_rank(
-                        left.context,
-                        self.policies.context_precedence(),
-                    );
-                    let right_rank = shortcut_context_precedence_rank(
-                        right.context,
-                        self.policies.context_precedence(),
-                    );
-                    let severity = if left_rank == right_rank {
-                        ShortcutProfileIssueSeverity::Error
-                    } else {
-                        ShortcutProfileIssueSeverity::Warning
-                    };
+        let effective = self.bound(catalog);
+        for (index, left) in effective.iter().enumerate() {
+            for right in &effective[index + 1..] {
+                if let Some(Clash { code, severity }) = self.clash(left, right) {
+                    let platforms = shared_platforms(&left.binding, &right.binding);
                     issues.push(ShortcutProfileIssue::collision(
                         severity, code, left, right, platforms,
                     ));
@@ -578,15 +597,13 @@ impl ShortcutPreferences {
             }
         }
 
-        let audit = ShortcutProfileAudit {
+        ShortcutProfileAudit {
             binding_count: effective
                 .iter()
                 .map(|binding| binding.binding.platforms().len())
                 .sum(),
             issues,
-        };
-        self.validation_cache.set(Some(audit.is_valid()));
-        audit
+        }
     }
 }
 
@@ -624,6 +641,21 @@ struct EffectiveBinding {
     command: CommandKey,
     context: ShortcutContext,
     binding: ResolvedShortcutBinding,
+}
+
+/// Two bindings on keys that get in each other's way.
+#[derive(Clone, Copy)]
+struct Clash {
+    code: ShortcutProfileIssueCode,
+    severity: ShortcutProfileIssueSeverity,
+}
+
+impl Clash {
+    /// Whether nothing else tells which of the two is meant: neither context
+    /// goes before the other.
+    fn is_error(self) -> bool {
+        self.severity == ShortcutProfileIssueSeverity::Error
+    }
 }
 
 fn shared_platforms(

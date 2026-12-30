@@ -8,6 +8,7 @@ use std::cell::RefCell;
 #[derive(Default)]
 struct MemoryStore {
     bytes: RefCell<Option<Vec<u8>>>,
+    aside: RefCell<Vec<Vec<u8>>>,
 }
 
 impl ShortcutLibraryStore for MemoryStore {
@@ -34,6 +35,12 @@ impl ShortcutLibraryStore for MemoryStore {
         *self.bytes.borrow_mut() = Some(bytes.to_vec());
         Ok(())
     }
+
+    fn set_aside(&self) -> Result<String, String> {
+        let stored = self.bytes.borrow_mut().take();
+        self.aside.borrow_mut().extend(stored);
+        Ok("the kept copy".to_owned())
+    }
 }
 
 fn edited(predecessor: &PersistedShortcutProfileLibrary) -> ShortcutProfileLibrary {
@@ -49,148 +56,84 @@ fn edited(predecessor: &PersistedShortcutProfileLibrary) -> ShortcutProfileLibra
 }
 
 #[test]
-fn deterministic_create_and_strict_restore() {
+fn a_library_is_written_one_way_and_read_however_it_is_laid_out() {
     let library = ShortcutProfileLibrary::default();
-    let first = encode_store_bytes(
-        &library,
-        1,
-        crate::workbench::commands::vocabulary::command_registry(),
-    )
-    .unwrap();
-    let second = encode_store_bytes(
-        &library,
-        1,
-        crate::workbench::commands::vocabulary::command_registry(),
-    )
-    .unwrap();
+    let first = encode_store_bytes(&library, 1).unwrap();
+    let second = encode_store_bytes(&library, 1).unwrap();
     assert_eq!(first, second);
     assert!(matches!(
-        decode_store_bytes(
-            &first,
-            crate::workbench::commands::vocabulary::command_registry()
-        ),
+        decode_store_bytes(&first),
         ShortcutProfileLibraryRestore::Compatible(_)
     ));
-    let mut noncanonical = first;
-    noncanonical.pop();
-    assert!(matches!(
-        decode_store_bytes(
-            &noncanonical,
-            crate::workbench::commands::vocabulary::command_registry()
-        ),
-        ShortcutProfileLibraryRestore::Corrupt(_)
-    ));
+    // Laid out by hand, with the digest of an earlier version.
+    let mut value: Value = serde_json::from_slice(&first).unwrap();
+    value["payload-digest"] = Value::from("of an earlier version");
+    let by_hand = serde_json::to_vec(&value).unwrap();
+    let ShortcutProfileLibraryRestore::Compatible(read) = decode_store_bytes(&by_hand) else {
+        panic!("a library laid out by hand was not read");
+    };
+    assert_eq!(read.library(), &library);
 }
 
 #[test]
 fn create_is_create_only_and_update_requires_exact_predecessor() {
     let store = MemoryStore::default();
-    let first = create_in_store(
-        &store,
-        &ShortcutProfileLibrary::default(),
-        crate::workbench::commands::vocabulary::command_registry(),
-    )
-    .unwrap();
-    assert!(
-        create_in_store(
-            &store,
-            &ShortcutProfileLibrary::default(),
-            crate::workbench::commands::vocabulary::command_registry()
-        )
-        .is_err()
-    );
+    let first = create_in_store(&store, &ShortcutProfileLibrary::default()).unwrap();
+    assert!(create_in_store(&store, &ShortcutProfileLibrary::default()).is_err());
     let candidate = edited(&first);
-    let second = update_in_store(
-        &store,
-        &first,
-        &candidate,
-        crate::workbench::commands::vocabulary::command_registry(),
-    )
-    .unwrap();
+    let second = update_in_store(&store, &first, &candidate).unwrap();
     assert_eq!(second.token().generation(), 2);
-    assert!(
-        update_in_store(
-            &store,
-            &first,
-            &edited(&first),
-            crate::workbench::commands::vocabulary::command_registry()
-        )
-        .is_err()
-    );
+    assert!(update_in_store(&store, &first, &edited(&first)).is_err());
 }
 
 #[test]
 fn late_external_edits_are_not_clobbered() {
     let store = MemoryStore::default();
-    let first = create_in_store(
-        &store,
-        &ShortcutProfileLibrary::default(),
-        crate::workbench::commands::vocabulary::command_registry(),
-    )
-    .unwrap();
+    let first = create_in_store(&store, &ShortcutProfileLibrary::default()).unwrap();
     *store.bytes.borrow_mut() = Some(b"foreign late edit\n".to_vec());
-    assert!(
-        update_in_store(
-            &store,
-            &first,
-            &edited(&first),
-            crate::workbench::commands::vocabulary::command_registry()
-        )
-        .is_err()
-    );
+    assert!(update_in_store(&store, &first, &edited(&first)).is_err());
     assert_eq!(
         store.bytes.borrow().as_deref(),
         Some(&b"foreign late edit\n"[..])
     );
 }
 
+/// A library that cannot be read is moved aside whole, and a new one is
+/// started from the session's shortcuts, which can then be changed and saved.
 #[test]
-fn other_version_and_corrupt_bytes_are_retained_and_never_initialized_over() {
-    let store = MemoryStore::default();
-    let future = canonical_json_bytes(serde_json::json!({
+fn an_unreadable_library_is_kept_aside_and_a_new_one_takes_its_place() {
+    let later = canonical_json_bytes(serde_json::json!({
         "format": SHORTCUT_LIBRARY_STORE_FORMAT,
         "schema-version": 99,
         "generation": 7,
-        "payload-digest": "future",
         "library": {},
     }))
     .unwrap();
-    *store.bytes.borrow_mut() = Some(future.clone());
-    let startup = startup_from_store(
-        &store,
-        Some(&ShortcutProfileLibrary::default()),
-        crate::workbench::commands::vocabulary::command_registry(),
-    )
-    .unwrap();
-    let ShortcutProfileLibraryStartup::Corrupt(raw) = startup else {
-        panic!("another version's store was not retained");
-    };
-    assert_eq!(raw.raw_bytes(), future);
-    assert_eq!(store.bytes.borrow().as_deref(), Some(future.as_slice()));
-
-    let corrupt = b"{not-json".to_vec();
-    *store.bytes.borrow_mut() = Some(corrupt.clone());
-    assert!(matches!(
-        startup_from_store(
-            &store,
-            Some(&ShortcutProfileLibrary::default()),
-            crate::workbench::commands::vocabulary::command_registry()
-        )
-        .unwrap(),
-        ShortcutProfileLibraryStartup::Corrupt(_)
-    ));
-    assert_eq!(store.bytes.borrow().as_deref(), Some(corrupt.as_slice()));
+    for (stored, reason) in [
+        (later, "another version of RSpice"),
+        (b"{not-json".to_vec(), "JSON"),
+    ] {
+        let store = MemoryStore::default();
+        *store.bytes.borrow_mut() = Some(stored.clone());
+        let (startup, unreadable) =
+            startup_from_store(&store, Some(&ShortcutProfileLibrary::default())).unwrap();
+        let unreadable = unreadable.expect("the reader is told");
+        assert!(unreadable.reason.contains(reason), "{}", unreadable.reason);
+        assert_eq!(unreadable.kept, "the kept copy");
+        assert_eq!(*store.aside.borrow(), [stored]);
+        let ShortcutProfileLibraryStartup::Ready { persisted, .. } = startup else {
+            panic!("no new library was started");
+        };
+        update_in_store(&store, &persisted, &edited(&persisted)).unwrap();
+    }
 }
 
 #[test]
 fn missing_store_may_initialize_once_from_compatible_session() {
     let store = MemoryStore::default();
-    let startup = startup_from_store(
-        &store,
-        Some(&ShortcutProfileLibrary::default()),
-        crate::workbench::commands::vocabulary::command_registry(),
-    )
-    .unwrap();
+    let (startup, unreadable) =
+        startup_from_store(&store, Some(&ShortcutProfileLibrary::default())).unwrap();
+    assert_eq!(unreadable, None);
     let ShortcutProfileLibraryStartup::Ready {
         persisted,
         initialized_from_session,
@@ -230,24 +173,19 @@ fn privacy_contract_rejects_project_paths_macros_and_credentials() {
 }
 
 #[test]
-fn current_envelope_with_revision_max_is_retained_as_corrupt() {
+fn a_library_whose_revisions_have_run_out_is_not_read() {
     let mut value = serde_json::to_value(ShortcutProfileLibrary::default()).unwrap();
     value["revision"] = Value::from(u64::MAX);
-    let payload = canonical_json_bytes(value.clone()).unwrap();
     let bytes = canonical_json_bytes(serde_json::json!({
         "format": SHORTCUT_LIBRARY_STORE_FORMAT,
         "schema-version": SHORTCUT_LIBRARY_STORE_SCHEMA_VERSION,
         "generation": 9,
-        "payload-digest": hex_digest(sha256(&payload)),
         "library": value,
     }))
     .unwrap();
     assert!(matches!(
-        decode_store_bytes(
-            &bytes,
-            crate::workbench::commands::vocabulary::command_registry()
-        ),
-        ShortcutProfileLibraryRestore::Corrupt(_)
+        decode_store_bytes(&bytes),
+        ShortcutProfileLibraryRestore::Unreadable(_)
     ));
 }
 
@@ -262,12 +200,7 @@ fn byte_limit_fails_before_store_mutation() {
         "revision": 0
     }))
     .unwrap();
-    let error = create_in_store(
-        &store,
-        &library,
-        crate::workbench::commands::vocabulary::command_registry(),
-    )
-    .unwrap_err();
+    let error = create_in_store(&store, &library).unwrap_err();
     assert_eq!(error.code(), "shortcut-library.size-limit");
     assert!(store.bytes.borrow().is_none());
 }
@@ -279,31 +212,14 @@ fn native_path_backend_round_trips_and_detects_cas_conflict() {
     let store = NativeShortcutLibraryStore {
         path: root.join(NATIVE_FILENAME),
     };
-    let first = create_in_store(
-        &store,
-        &ShortcutProfileLibrary::default(),
-        crate::workbench::commands::vocabulary::command_registry(),
-    )
-    .unwrap();
-    let restored = restore_from_store(
-        &store,
-        crate::workbench::commands::vocabulary::command_registry(),
-    )
-    .unwrap();
+    let first = create_in_store(&store, &ShortcutProfileLibrary::default()).unwrap();
+    let restored = restore_from_store(&store).unwrap();
     assert!(matches!(
         restored,
         ShortcutProfileLibraryRestore::Compatible(_)
     ));
     std::fs::write(&store.path, b"late external edit\n").unwrap();
-    assert!(
-        update_in_store(
-            &store,
-            &first,
-            &edited(&first),
-            crate::workbench::commands::vocabulary::command_registry()
-        )
-        .is_err()
-    );
+    assert!(update_in_store(&store, &first, &edited(&first)).is_err());
     assert_eq!(std::fs::read(&store.path).unwrap(), b"late external edit\n");
     let _ = std::fs::remove_dir_all(root);
 }

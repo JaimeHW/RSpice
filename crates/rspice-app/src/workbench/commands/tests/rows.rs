@@ -336,7 +336,7 @@ fn the_shortcut_resolver_breaks_equal_precedence_ties_by_registry_index() {
                     .expect("binding accepted");
             }
             assert!(
-                profile.is_effective_profile_valid(&vocabulary::CommandRegistry),
+                profile.audit(&vocabulary::CommandRegistry).is_valid(),
                 "{bound:?}"
             );
             let precedence = profile.policies().context_precedence();

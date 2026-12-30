@@ -13,7 +13,6 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::state::shortcuts::ShortcutProfileLibrary;
-use crate::workbench::framework::command_registry::Registry;
 
 pub const SHORTCUT_LIBRARY_STORE_FORMAT: &str = "rspice.shortcut-profile-library";
 pub const SHORTCUT_LIBRARY_STORE_SCHEMA_VERSION: u16 = 1;
@@ -155,40 +154,23 @@ impl PersistedShortcutProfileLibrary {
     }
 }
 
+/// A stored library that could not be read, moved aside so that a new one
+/// takes its place.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RetainedShortcutLibraryBytes {
-    raw_bytes: Vec<u8>,
-    digest: [u8; 32],
-    generation: Option<u64>,
-    reason: String,
-}
-
-impl RetainedShortcutLibraryBytes {
-    #[must_use]
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn raw_bytes(&self) -> &[u8] {
-        &self.raw_bytes
-    }
-
-    #[must_use]
-    pub const fn digest(&self) -> [u8; 32] {
-        self.digest
-    }
-
-    #[must_use]
-    pub fn reason(&self) -> &str {
-        &self.reason
-    }
+pub struct UnreadableShortcutLibrary {
+    /// Why it could not be read.
+    pub reason: String,
+    /// Where it is kept.
+    pub kept: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShortcutProfileLibraryRestore {
     Missing,
     Compatible(Box<PersistedShortcutProfileLibrary>),
-    /// Exact bytes that cannot be read: another format or version, or
-    /// damage. They are retained for explicit repair/export and are never
-    /// overwritten at startup.
-    Corrupt(RetainedShortcutLibraryBytes),
+    /// Bytes that cannot be read, and why: another format or version, or
+    /// damage. They are kept, and never written over.
+    Unreadable(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -199,7 +181,6 @@ pub enum ShortcutProfileLibraryStartup {
         initialized_from_session: bool,
     },
     Missing,
-    Corrupt(RetainedShortcutLibraryBytes),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -222,175 +203,65 @@ pub trait ShortcutLibraryStore {
         expected: StoreExpectation,
         bytes: &[u8],
     ) -> Result<(), ShortcutLibraryPersistenceError>;
+
+    /// Move what is stored out of the way, and say where it went.
+    fn set_aside(&self) -> Result<String, String>;
 }
 
-fn retained(
-    bytes: &[u8],
-    generation: Option<u64>,
-    reason: impl Into<String>,
-) -> RetainedShortcutLibraryBytes {
-    RetainedShortcutLibraryBytes {
-        raw_bytes: bytes.to_vec(),
-        digest: sha256(bytes),
-        generation,
-        reason: reason.into(),
-    }
+/// Read a stored library. Its JSON may be laid out in any way, as a reader
+/// who edits it by hand leaves it, and its keys may clash, as they do once a
+/// later RSpice ships with a key the reader has set: the profile then says
+/// which of them act.
+pub fn decode_store_bytes(bytes: &[u8]) -> ShortcutProfileLibraryRestore {
+    decode_library(bytes).map_or_else(ShortcutProfileLibraryRestore::Unreadable, |persisted| {
+        ShortcutProfileLibraryRestore::Compatible(Box::new(persisted))
+    })
 }
 
-pub fn decode_store_bytes(bytes: &[u8], registry: &Registry) -> ShortcutProfileLibraryRestore {
+fn decode_library(bytes: &[u8]) -> Result<PersistedShortcutProfileLibrary, String> {
     if bytes.len() > MAX_SHORTCUT_LIBRARY_STORE_BYTES {
-        return ShortcutProfileLibraryRestore::Corrupt(retained(
-            bytes,
-            None,
-            format!(
-                "shortcut library store exceeds the {} byte limit",
-                MAX_SHORTCUT_LIBRARY_STORE_BYTES
-            ),
+        return Err(format!(
+            "it is larger than {MAX_SHORTCUT_LIBRARY_STORE_BYTES} bytes"
         ));
     }
-    let raw: Value = match serde_json::from_slice(bytes) {
-        Ok(raw) => raw,
-        Err(error) => {
-            return ShortcutProfileLibraryRestore::Corrupt(retained(
-                bytes,
-                None,
-                format!("shortcut library store is not valid JSON: {error}"),
+    let mut stored: Value =
+        serde_json::from_slice(bytes).map_err(|error| format!("it is not valid JSON: {error}"))?;
+    let text = |key: &str| stored.get(key).and_then(Value::as_str);
+    let number = |key: &str| stored.get(key).and_then(Value::as_u64);
+    if text("format") != Some(SHORTCUT_LIBRARY_STORE_FORMAT) {
+        return Err("it does not hold keyboard shortcuts".to_owned());
+    }
+    match number("schema-version") {
+        Some(version) if version == u64::from(SHORTCUT_LIBRARY_STORE_SCHEMA_VERSION) => {}
+        Some(version) => {
+            return Err(format!(
+                "it was written by another version of RSpice (its format is version {version}, \
+                 and this RSpice reads version {SHORTCUT_LIBRARY_STORE_SCHEMA_VERSION})"
             ));
         }
-    };
-    let Some(object) = raw.as_object() else {
-        return ShortcutProfileLibraryRestore::Corrupt(retained(
-            bytes,
-            None,
-            "shortcut library store root must be an object",
-        ));
-    };
-    let generation = object.get("generation").and_then(Value::as_u64);
-    let format = object.get("format").and_then(Value::as_str);
-    let schema_version = object.get("schema-version").and_then(Value::as_u64);
-    if format != Some(SHORTCUT_LIBRARY_STORE_FORMAT)
-        || schema_version != Some(u64::from(SHORTCUT_LIBRARY_STORE_SCHEMA_VERSION))
-    {
-        return ShortcutProfileLibraryRestore::Corrupt(retained(
-            bytes,
-            generation,
-            format!(
-                "unsupported shortcut library store format '{}', schema {}",
-                format.unwrap_or("none"),
-                schema_version.map_or_else(|| "none".to_owned(), |schema| schema.to_string())
-            ),
-        ));
+        None => return Err("it does not say which version of the format it is in".to_owned()),
     }
-    const EXPECTED_KEYS: [&str; 5] = [
-        "format",
-        "generation",
-        "library",
-        "payload-digest",
-        "schema-version",
-    ];
-    if object.len() != EXPECTED_KEYS.len()
-        || !EXPECTED_KEYS.iter().all(|key| object.contains_key(*key))
-    {
-        return ShortcutProfileLibraryRestore::Corrupt(retained(
-            bytes,
-            generation,
-            "current envelope has unknown or missing fields",
-        ));
-    }
-    let Some(generation) = generation.filter(|generation| *generation > 0) else {
-        return ShortcutProfileLibraryRestore::Corrupt(retained(
-            bytes,
-            generation,
-            "generation must be a positive integer",
-        ));
-    };
-    let Some(library_value) = object.get("library").cloned() else {
-        return ShortcutProfileLibraryRestore::Corrupt(retained(
-            bytes,
-            Some(generation),
-            "library payload is missing",
-        ));
-    };
-    if let Err(reason) = validate_device_local_privacy(&library_value) {
-        return ShortcutProfileLibraryRestore::Corrupt(retained(bytes, Some(generation), reason));
-    }
-    let payload_bytes = match canonical_json_bytes(library_value.clone()) {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            return ShortcutProfileLibraryRestore::Corrupt(retained(
-                bytes,
-                Some(generation),
-                format!("library payload cannot be canonicalized: {error}"),
-            ));
-        }
-    };
-    let expected_payload_digest = hex_digest(sha256(&payload_bytes));
-    if object.get("payload-digest").and_then(Value::as_str)
-        != Some(expected_payload_digest.as_str())
-    {
-        return ShortcutProfileLibraryRestore::Corrupt(retained(
-            bytes,
-            Some(generation),
-            "library payload digest does not match the saved payload",
-        ));
-    }
-    let canonical_envelope = match canonical_json_bytes(raw.clone()) {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            return ShortcutProfileLibraryRestore::Corrupt(retained(
-                bytes,
-                Some(generation),
-                format!("store envelope cannot be canonicalized: {error}"),
-            ));
-        }
-    };
-    if canonical_envelope != bytes {
-        return ShortcutProfileLibraryRestore::Corrupt(retained(
-            bytes,
-            Some(generation),
-            "the saved shortcut library is not in RSpice's standard JSON form",
-        ));
-    }
-    let library: ShortcutProfileLibrary = match serde_json::from_value(library_value) {
-        Ok(library) => library,
-        Err(error) => {
-            return ShortcutProfileLibraryRestore::Corrupt(retained(
-                bytes,
-                Some(generation),
-                format!("library payload cannot be decoded: {error}"),
-            ));
-        }
-    };
-    if let Err(reason) = validate_library(&library, registry) {
-        return ShortcutProfileLibraryRestore::Corrupt(retained(bytes, Some(generation), reason));
-    }
-    ShortcutProfileLibraryRestore::Compatible(Box::new(PersistedShortcutProfileLibrary {
+    let generation = number("generation").unwrap_or(0).max(1);
+    let library = stored
+        .get_mut("library")
+        .map(Value::take)
+        .ok_or("the shortcuts are missing from it")?;
+    validate_device_local_privacy(&library)?;
+    let library: ShortcutProfileLibrary =
+        serde_json::from_value(library).map_err(|error| error.to_string())?;
+    validate_library(&library)?;
+    Ok(PersistedShortcutProfileLibrary {
         library,
         token: ShortcutLibraryPersistenceToken {
             generation,
             file_digest: sha256(bytes),
         },
-    }))
+    })
 }
 
-pub(crate) fn validate_library(
-    library: &ShortcutProfileLibrary,
-    registry: &Registry,
-) -> Result<(), String> {
+pub(crate) fn validate_library(library: &ShortcutProfileLibrary) -> Result<(), String> {
     if library.revision() == u64::MAX {
         return Err("shortcut profile library revision is exhausted".to_owned());
-    }
-    if !library.active().audit(registry).is_valid() {
-        return Err("active shortcut profile does not pass its complete audit".to_owned());
-    }
-    if let Some(invalid) = library
-        .named_presets()
-        .find(|preset| !preset.profile().audit(registry).is_valid())
-    {
-        return Err(format!(
-            "shortcut preset '{}' does not pass its complete audit",
-            invalid.name().as_str()
-        ));
     }
     let value = serde_json::to_value(library)
         .map_err(|error| format!("shortcut profile library cannot be serialized: {error}"))?;
@@ -469,7 +340,6 @@ pub fn validate_device_local_privacy(value: &Value) -> Result<(), String> {
 pub fn encode_store_bytes(
     library: &ShortcutProfileLibrary,
     generation: u64,
-    registry: &Registry,
 ) -> Result<Vec<u8>, ShortcutLibraryPersistenceError> {
     if generation == 0 {
         return Err(ShortcutLibraryPersistenceError::new(
@@ -477,7 +347,7 @@ pub fn encode_store_bytes(
             "generation zero is reserved for missing storage",
         ));
     }
-    validate_library(library, registry).map_err(|message| {
+    validate_library(library).map_err(|message| {
         ShortcutLibraryPersistenceError::new("shortcut-library.invalid-library", message)
     })?;
     let library_value = serde_json::to_value(library).map_err(|error| {
@@ -486,17 +356,10 @@ pub fn encode_store_bytes(
             format!("could not serialize shortcut profile library: {error}"),
         )
     })?;
-    let payload_bytes = canonical_json_bytes(library_value.clone()).map_err(|error| {
-        ShortcutLibraryPersistenceError::new(
-            "shortcut-library.serialize",
-            format!("could not canonicalize shortcut profile library: {error}"),
-        )
-    })?;
     let bytes = canonical_json_bytes(serde_json::json!({
         "format": SHORTCUT_LIBRARY_STORE_FORMAT,
         "schema-version": SHORTCUT_LIBRARY_STORE_SCHEMA_VERSION,
         "generation": generation,
-        "payload-digest": hex_digest(sha256(&payload_bytes)),
         "library": library_value,
     }))
     .map_err(|error| {
@@ -515,7 +378,7 @@ pub fn encode_store_bytes(
             ),
         ));
     }
-    match decode_store_bytes(&bytes, registry) {
+    match decode_store_bytes(&bytes) {
         ShortcutProfileLibraryRestore::Compatible(decoded)
             if decoded.library == *library && decoded.token.generation == generation => {}
         _ => {
@@ -531,13 +394,12 @@ pub fn encode_store_bytes(
 #[cfg(any(test, feature = "test-support", not(target_arch = "wasm32")))]
 pub fn restore_from_store(
     store: &impl ShortcutLibraryStore,
-    registry: &Registry,
 ) -> Result<ShortcutProfileLibraryRestore, ShortcutLibraryPersistenceError> {
     store.read().map(|bytes| {
         bytes
             .as_deref()
             .map_or(ShortcutProfileLibraryRestore::Missing, |bytes| {
-                decode_store_bytes(bytes, registry)
+                decode_store_bytes(bytes)
             })
     })
 }
@@ -546,9 +408,8 @@ pub fn restore_from_store(
 pub fn create_in_store(
     store: &impl ShortcutLibraryStore,
     library: &ShortcutProfileLibrary,
-    registry: &Registry,
 ) -> Result<PersistedShortcutProfileLibrary, ShortcutLibraryPersistenceError> {
-    let prepared = prepare_create(library, registry)?;
+    let prepared = prepare_create(library)?;
     store.compare_exchange(prepared.expected, &prepared.bytes)?;
     Ok(prepared.persisted)
 }
@@ -558,19 +419,17 @@ pub fn update_in_store(
     store: &impl ShortcutLibraryStore,
     predecessor: &PersistedShortcutProfileLibrary,
     candidate: &ShortcutProfileLibrary,
-    registry: &Registry,
 ) -> Result<PersistedShortcutProfileLibrary, ShortcutLibraryPersistenceError> {
-    let prepared = prepare_update(predecessor, candidate, registry)?;
+    let prepared = prepare_update(predecessor, candidate)?;
     store.compare_exchange(prepared.expected, &prepared.bytes)?;
     Ok(prepared.persisted)
 }
 
 fn prepare_create(
     library: &ShortcutProfileLibrary,
-    registry: &Registry,
 ) -> Result<PreparedStoreWrite, ShortcutLibraryPersistenceError> {
-    let bytes = encode_store_bytes(library, 1, registry)?;
-    let persisted = compatible_after_publication(&bytes, registry)?;
+    let bytes = encode_store_bytes(library, 1)?;
+    let persisted = compatible_after_publication(&bytes)?;
     Ok(PreparedStoreWrite {
         expected: StoreExpectation::Missing,
         bytes,
@@ -581,16 +440,7 @@ fn prepare_create(
 fn prepare_update(
     predecessor: &PersistedShortcutProfileLibrary,
     candidate: &ShortcutProfileLibrary,
-    registry: &Registry,
 ) -> Result<PreparedStoreWrite, ShortcutLibraryPersistenceError> {
-    let predecessor_bytes =
-        encode_store_bytes(&predecessor.library, predecessor.token.generation, registry)?;
-    if sha256(&predecessor_bytes) != predecessor.token.file_digest {
-        return Err(ShortcutLibraryPersistenceError::new(
-            "shortcut-library.invalid-predecessor",
-            "predecessor snapshot does not match its persistence token",
-        ));
-    }
     if candidate.revision() <= predecessor.library.revision() {
         return Err(ShortcutLibraryPersistenceError::new(
             "shortcut-library.stale-revision",
@@ -607,8 +457,8 @@ fn prepare_update(
             "shortcut library persistence generation is exhausted",
         )
     })?;
-    let bytes = encode_store_bytes(candidate, generation, registry)?;
-    let persisted = compatible_after_publication(&bytes, registry)?;
+    let bytes = encode_store_bytes(candidate, generation)?;
+    let persisted = compatible_after_publication(&bytes)?;
     Ok(PreparedStoreWrite {
         expected: StoreExpectation::Digest(predecessor.token.file_digest),
         bytes,
@@ -618,9 +468,8 @@ fn prepare_update(
 
 fn compatible_after_publication(
     bytes: &[u8],
-    registry: &Registry,
 ) -> Result<PersistedShortcutProfileLibrary, ShortcutLibraryPersistenceError> {
-    match decode_store_bytes(bytes, registry) {
+    match decode_store_bytes(bytes) {
         ShortcutProfileLibraryRestore::Compatible(persisted) => Ok(*persisted),
         _ => Err(ShortcutLibraryPersistenceError::new(
             "shortcut-library.self-validation",
@@ -726,56 +575,95 @@ impl ShortcutLibraryStore for NativeShortcutLibraryStore {
             },
         )
     }
+
+    fn set_aside(&self) -> Result<String, String> {
+        rspice_app_services::services::open_windows::set_aside(&self.path)
+            .map(|kept| kept.display().to_string())
+            .map_err(|error| error.to_string())
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn update_shortcut_profile_library_native(
     predecessor: &PersistedShortcutProfileLibrary,
     candidate: &ShortcutProfileLibrary,
-    registry: &Registry,
 ) -> Result<PersistedShortcutProfileLibrary, ShortcutLibraryPersistenceError> {
     update_in_store(
         &NativeShortcutLibraryStore::production()?,
         predecessor,
         candidate,
-        registry,
     )
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn startup_shortcut_profile_library_native(
     compatible_session_library: Option<&ShortcutProfileLibrary>,
-    registry: &Registry,
-) -> Result<ShortcutProfileLibraryStartup, ShortcutLibraryPersistenceError> {
+) -> Result<
+    (
+        ShortcutProfileLibraryStartup,
+        Option<UnreadableShortcutLibrary>,
+    ),
+    ShortcutLibraryPersistenceError,
+> {
     let store = NativeShortcutLibraryStore::production()?;
-    startup_from_store(&store, compatible_session_library, registry)
+    startup_from_store(&store, compatible_session_library)
 }
 
 #[cfg(any(test, feature = "test-support", not(target_arch = "wasm32")))]
 pub fn startup_from_store(
     store: &impl ShortcutLibraryStore,
     compatible_session_library: Option<&ShortcutProfileLibrary>,
-    registry: &Registry,
-) -> Result<ShortcutProfileLibraryStartup, ShortcutLibraryPersistenceError> {
-    Ok(match restore_from_store(store, registry)? {
-        ShortcutProfileLibraryRestore::Compatible(persisted) => {
-            ShortcutProfileLibraryStartup::Ready {
-                persisted,
-                initialized_from_session: false,
-            }
-        }
-        ShortcutProfileLibraryRestore::Missing => {
+) -> Result<
+    (
+        ShortcutProfileLibraryStartup,
+        Option<UnreadableShortcutLibrary>,
+    ),
+    ShortcutLibraryPersistenceError,
+> {
+    let (restored, unreadable) =
+        without_unreadable(restore_from_store(store)?, || store.set_aside())?;
+    let startup = match restored {
+        Some(persisted) => ShortcutProfileLibraryStartup::Ready {
+            persisted,
+            initialized_from_session: false,
+        },
+        None => {
             if let Some(library) = compatible_session_library {
                 ShortcutProfileLibraryStartup::Ready {
-                    persisted: Box::new(create_in_store(store, library, registry)?),
+                    persisted: Box::new(create_in_store(store, library)?),
                     initialized_from_session: true,
                 }
             } else {
                 ShortcutProfileLibraryStartup::Missing
             }
         }
-        ShortcutProfileLibraryRestore::Corrupt(raw) => ShortcutProfileLibraryStartup::Corrupt(raw),
-    })
+    };
+    Ok((startup, unreadable))
+}
+
+/// `restored`, an unreadable library moved aside and reported instead, so
+/// that the store is then as empty as a new one.
+fn without_unreadable(
+    restored: ShortcutProfileLibraryRestore,
+    set_aside: impl FnOnce() -> Result<String, String>,
+) -> Result<
+    (
+        Option<Box<PersistedShortcutProfileLibrary>>,
+        Option<UnreadableShortcutLibrary>,
+    ),
+    ShortcutLibraryPersistenceError,
+> {
+    match restored {
+        ShortcutProfileLibraryRestore::Missing => Ok((None, None)),
+        ShortcutProfileLibraryRestore::Compatible(persisted) => Ok((Some(persisted), None)),
+        ShortcutProfileLibraryRestore::Unreadable(reason) => match set_aside() {
+            Ok(kept) => Ok((None, Some(UnreadableShortcutLibrary { reason, kept }))),
+            Err(error) => Err(ShortcutLibraryPersistenceError::new(
+                "shortcut-library.set-aside",
+                format!("{reason}. It could not be moved aside either: {error}"),
+            )),
+        },
+    }
 }
 
 #[cfg(any(test, feature = "test-support", target_arch = "wasm32"))]
@@ -899,29 +787,41 @@ pub enum BrowserShortcutProfileLibraryStartup {
     Ready(Box<PersistedShortcutProfileLibrary>),
     InitializationStarted(BrowserShortcutLibraryWriteToken),
     Missing,
-    Corrupt(RetainedShortcutLibraryBytes),
 }
 
 /// Synchronously reads one complete localStorage value. The returned bytes are
 /// an atomic browser storage observation; no eframe storage mirror is involved.
 #[cfg(target_arch = "wasm32")]
-pub fn restore_shortcut_profile_library_browser(
-    registry: &Registry,
-) -> Result<ShortcutProfileLibraryRestore, ShortcutLibraryPersistenceError> {
+pub fn restore_shortcut_profile_library_browser()
+-> Result<ShortcutProfileLibraryRestore, ShortcutLibraryPersistenceError> {
     Ok(browser_storage_bytes()?
         .as_deref()
-        .map_or(ShortcutProfileLibraryRestore::Missing, |bytes| {
-            decode_store_bytes(bytes, registry)
-        }))
+        .map_or(ShortcutProfileLibraryRestore::Missing, decode_store_bytes))
+}
+
+/// Keep what the browser stores under a name of its own, so that a new
+/// library takes its place, and say where it went.
+#[cfg(target_arch = "wasm32")]
+fn set_browser_library_aside() -> Result<String, String> {
+    let storage = browser_storage().map_err(|error| error.message().to_owned())?;
+    let refused = |error| format!("the browser refused the change ({})", js_error(error));
+    let backup = format!(
+        "{BROWSER_STORAGE_KEY}.bad-{}",
+        crate::time_compat::unix_epoch().as_secs()
+    );
+    if let Some(stored) = storage.get_item(BROWSER_STORAGE_KEY).map_err(refused)? {
+        storage.set_item(&backup, &stored).map_err(refused)?;
+        storage.remove_item(BROWSER_STORAGE_KEY).map_err(refused)?;
+    }
+    Ok(format!("browser storage key '{backup}'"))
 }
 
 #[cfg(target_arch = "wasm32")]
 pub fn start_create_shortcut_profile_library_browser(
     library: &ShortcutProfileLibrary,
     repaint: &egui::Context,
-    registry: &Registry,
 ) -> Result<BrowserShortcutLibraryWriteToken, ShortcutLibraryPersistenceError> {
-    start_browser_write(prepare_create(library, registry)?, repaint)
+    start_browser_write(prepare_create(library)?, repaint)
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -929,9 +829,8 @@ pub fn start_update_shortcut_profile_library_browser(
     predecessor: &PersistedShortcutProfileLibrary,
     candidate: &ShortcutProfileLibrary,
     repaint: &egui::Context,
-    registry: &Registry,
 ) -> Result<BrowserShortcutLibraryWriteToken, ShortcutLibraryPersistenceError> {
-    start_browser_write(prepare_update(predecessor, candidate, registry)?, repaint)
+    start_browser_write(prepare_update(predecessor, candidate)?, repaint)
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -972,25 +871,30 @@ pub fn cancel_shortcut_profile_library_browser_write(
 pub fn startup_shortcut_profile_library_browser(
     compatible_session_library: Option<&ShortcutProfileLibrary>,
     repaint: &egui::Context,
-    registry: &Registry,
-) -> Result<BrowserShortcutProfileLibraryStartup, ShortcutLibraryPersistenceError> {
-    Ok(match restore_shortcut_profile_library_browser(registry)? {
-        ShortcutProfileLibraryRestore::Compatible(persisted) => {
-            BrowserShortcutProfileLibraryStartup::Ready(persisted)
-        }
-        ShortcutProfileLibraryRestore::Missing => {
+) -> Result<
+    (
+        BrowserShortcutProfileLibraryStartup,
+        Option<UnreadableShortcutLibrary>,
+    ),
+    ShortcutLibraryPersistenceError,
+> {
+    let (restored, unreadable) = without_unreadable(
+        restore_shortcut_profile_library_browser()?,
+        set_browser_library_aside,
+    )?;
+    let startup = match restored {
+        Some(persisted) => BrowserShortcutProfileLibraryStartup::Ready(persisted),
+        None => {
             if let Some(library) = compatible_session_library {
                 BrowserShortcutProfileLibraryStartup::InitializationStarted(
-                    start_create_shortcut_profile_library_browser(library, repaint, registry)?,
+                    start_create_shortcut_profile_library_browser(library, repaint)?,
                 )
             } else {
                 BrowserShortcutProfileLibraryStartup::Missing
             }
         }
-        ShortcutProfileLibraryRestore::Corrupt(raw) => {
-            BrowserShortcutProfileLibraryStartup::Corrupt(raw)
-        }
-    })
+    };
+    Ok((startup, unreadable))
 }
 
 #[cfg(target_arch = "wasm32")]

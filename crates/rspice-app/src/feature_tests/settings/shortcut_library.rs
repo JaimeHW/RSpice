@@ -2,7 +2,6 @@
 
 use crate::workbench::app_state::AppState;
 use crate::workbench::commands::vocabulary::CommandRegistry;
-use crate::workbench::commands::vocabulary::command_registry;
 use rspice_app_settings::workbench::app_state::session::shortcut_library::*;
 use rspice_app_settings::workbench::shortcuts::library_persistence::PersistedShortcutProfileLibrary;
 use rspice_app_state::state::command_catalog::CommandPlatform;
@@ -42,11 +41,7 @@ fn unacknowledged_completion_blocks_reentrant_publication() {
 
     let error = state
         .shortcut_library_parts()
-        .publish_shortcut_library_candidate(
-            &candidate,
-            &egui::Context::default(),
-            command_registry(),
-        )
+        .publish_shortcut_library_candidate(&candidate, &egui::Context::default())
         .unwrap_err();
 
     assert!(error.contains("awaiting acknowledgement"));
@@ -190,11 +185,7 @@ fn a_library_put_in_use_resets_the_resolver_before_the_next_shortcut() {
     assert!(matches!(
         published
             .shortcut_library_parts()
-            .publish_shortcut_library_candidate(
-                &candidate,
-                &egui::Context::default(),
-                command_registry()
-            ),
+            .publish_shortcut_library_candidate(&candidate, &egui::Context::default()),
         Ok(ShortcutLibraryPublication::Published)
     ));
     complete_the_chord(&mut published);

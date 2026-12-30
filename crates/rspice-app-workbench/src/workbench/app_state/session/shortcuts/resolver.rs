@@ -85,25 +85,9 @@ impl ShortcutResolverState {
             self.observed_platform = Some(platform);
         }
 
-        // A malformed known command invalidates the entire persisted profile.
-        // Keep policy projection on the same fail-closed boundary as bindings:
-        // mixing default bindings with untrusted custom policies would produce
-        // a third, never-authored runtime profile.
-        let (timeout_policy, precedence, single_key_policy) =
-            if profile.is_effective_profile_valid(catalog) {
-                (
-                    profile.policies().chord_timeout(),
-                    profile.policies().context_precedence(),
-                    profile.policies().single_key_canvas(),
-                )
-            } else {
-                (
-                    ChordTimeoutPolicy::default(),
-                    ContextPrecedencePolicy::default(),
-                    SingleKeyCanvasPolicy::default(),
-                )
-            };
-        let timeout = timeout_duration(timeout_policy);
+        let precedence = profile.policies().context_precedence();
+        let single_key_policy = profile.policies().single_key_canvas();
+        let timeout = timeout_duration(profile.policies().chord_timeout());
         if !self.pending.is_empty() {
             let pending_analysis = analyze_prefix(
                 &self.pending,
