@@ -10,6 +10,7 @@
 mod facts;
 mod from_cloud;
 mod to_cloud;
+mod window;
 
 use egui::Context;
 
@@ -18,6 +19,7 @@ pub use facts::{
     Account, Asked, AskedFor, CloudProject, Download, DownloadTrouble, EachSave, Facts, Here,
     InCloud, Known, LocalVersion, NotSent, Question, Sending, Sizes, Versions,
 };
+pub use window::OpenWindows;
 
 use crate::services::saves::record::Records;
 use crate::workbench::cloud::CloudFeature;
@@ -31,6 +33,8 @@ pub struct Saves {
     pub(crate) records: Records,
     /// What was asked for in a window, until the work takes it.
     asks: Vec<Ask>,
+    /// What is typed and selected in the windows.
+    windows: window::Windows,
     to_cloud: to_cloud::ToCloud,
     from_cloud: from_cloud::FromCloud,
 }

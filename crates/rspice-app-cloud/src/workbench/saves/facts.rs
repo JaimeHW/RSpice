@@ -10,6 +10,10 @@ pub use crate::services::saves::EachSave;
 #[derive(Debug, Clone, Default)]
 pub struct Facts {
     pub account: Account,
+    /// The server could not be reached when it was asked last.
+    pub no_connection: bool,
+    /// The name of this computer, as a version names it that is saved here.
+    pub computer: String,
     /// What the account's files take in the cloud, once the server has said it.
     pub storage: Option<StorageUse>,
     /// The project in front. `None` when none is open.
@@ -18,7 +22,11 @@ pub struct Facts {
     pub projects: Known<Vec<CloudProject>>,
     /// The versions of one project, once [`Ask::ReadVersions`] asked for them.
     pub versions: Known<Versions>,
-    /// A version on its way to this computer, or why it did not arrive.
+    /// A version on its way to this computer, or why it did not arrive. It is
+    /// there from the moment that [`Ask::Open`], [`Ask::OpenAsCopy`],
+    /// [`Ask::GoBack`] or [`Ask::TakeFromCloud`] is carried out and something
+    /// has to be downloaded, and gone when the project is open or the download
+    /// was given up. The window that asked for it closes then.
     pub download: Option<Download>,
     /// The change that a window asked for last, until it is done.
     pub asked: Option<Asked>,
@@ -150,6 +158,7 @@ pub struct Download {
     /// The name of the project in the cloud.
     pub name: String,
     pub done: u64,
+    /// 0 until it is known what has to be downloaded.
     pub of: u64,
     /// Why it stopped. [`Ask::GoOn`] goes on where it was.
     pub trouble: Option<DownloadTrouble>,

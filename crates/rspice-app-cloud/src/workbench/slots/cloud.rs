@@ -14,6 +14,9 @@ pub struct CloudState {
     /// The windows about published pages that are open.
     pub windows: crate::workbench::publish::PublishWindows,
 
+    /// The windows about projects in the cloud that are open.
+    pub saves: crate::workbench::saves::OpenWindows,
+
     /// The live session's panel under the title bar.
     pub live_panel: crate::workbench::chrome::live_panel::LivePanelState,
 }
