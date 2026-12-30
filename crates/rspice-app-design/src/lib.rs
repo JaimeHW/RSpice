@@ -200,7 +200,9 @@ pub mod workbench {
 
         pub(in crate::workbench) use crate::workbench::slots::PlatformState;
         pub(crate) use design_checks::{model_design_view, model_location_anchor};
-        pub(crate) use design_history::publish_symbol_definition_candidate;
+        pub(crate) use design_history::{
+            publish_symbol_definition_candidate, publish_symbol_with_model_file,
+        };
         pub(crate) use interaction_state::{ContextTarget, DragType};
         pub(crate) use model::{Model, SlotFacts, UnfollowedParts};
         #[cfg(test)]

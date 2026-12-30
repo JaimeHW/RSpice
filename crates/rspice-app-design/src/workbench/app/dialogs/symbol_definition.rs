@@ -2,10 +2,12 @@
 //! subcircuit it names, the same on native and browser builds.
 
 pub mod import_workflow;
+mod model_file;
 mod render;
 mod source_picker;
 pub mod state;
 
+pub use model_file::SymbolModelFile;
 pub(in crate::workbench) use render::render_symbol_definition_dialogs;
 pub use state::SymbolImportDialogState;
 

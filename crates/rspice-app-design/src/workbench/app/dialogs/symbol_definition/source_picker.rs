@@ -38,7 +38,7 @@ pub(super) fn pick_symbol_source(state: &mut SymbolImportDialogState) {
             }
         });
     match result {
-        Ok(text) => state.accept_source(name, text),
+        Ok(text) => state.accept_file(&path, text),
         Err(error) => state.source_error = Some(error),
     }
 }

@@ -8,9 +8,12 @@ use egui::accesskit::Role;
 
 use crate::feature_tests::replay::Replay;
 use rspice_app_design::workbench::app::dialogs::symbol_definition::import_workflow::{
-    IMPORT, TITLE, import_candidate,
+    BROWSE, IMPORT, TITLE, import_candidate,
 };
-use rspice_app_design::workbench::app::dialogs::symbol_definition::open_symbol_import_dialog;
+use rspice_app_design::workbench::app::dialogs::symbol_definition::{
+    SymbolModelFile, open_symbol_import_dialog,
+};
+use rspice_app_services::io::file_exchange::{ScriptedChoice, script_next_choice};
 use rspice_app_state::state::{CellViewRef, SymbolSourceContract};
 
 /// A directory of its own holding the vendor's model file.
@@ -77,13 +80,20 @@ fn testamp_asy() -> String {
 /// An open project whose model libraries hold the vendor's `TESTAMP`, with
 /// Import LTspice symbol open on its library.
 fn importing(model_file: &Path) -> Replay {
+    importing_with(Some(model_file))
+}
+
+/// [`importing`], into a project with no model file when there is none.
+fn importing_with(model_file: Option<&Path>) -> Replay {
     let mut replay = Replay::new();
     let state = &mut replay.app.state;
-    state
-        .model
-        .model_library_manager
-        .load_library_file(model_file, None)
-        .expect("model library imports");
+    if let Some(model_file) = model_file {
+        state
+            .model
+            .model_library_manager
+            .load_library_file(model_file, None)
+            .expect("model library imports");
+    }
     open_symbol_import_dialog(
         &mut state.design.symbol_import,
         &state.model,
@@ -190,6 +200,113 @@ fn an_import_is_refused_for_a_model_not_loaded_or_a_cell_that_exists() {
         refusal,
         format!("{library} already has a cell testamp: choose another name.")
     );
+}
+
+/// Draw frames until the model file of the symbol is read.
+fn once_the_model_file_is_read(replay: &mut Replay) {
+    for _ in 0..500 {
+        replay.frames(Vec::new());
+        let draft = &replay.app.state.design.symbol_import;
+        if !matches!(draft.model_file, SymbolModelFile::Reading(..)) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("the model file was not read");
+}
+
+/// The model file a symbol names is found beside it and offered with a tick,
+/// and it joins the project with the symbol as one step of Undo. Without the
+/// tick there is nothing to import.
+#[test]
+fn the_model_file_beside_a_symbol_is_added_with_it_in_one_step() {
+    let vendor = Vendor::new();
+    let mut replay = importing_with(None);
+    let draft = &mut replay.app.state.design.symbol_import;
+    draft.accept_file(&vendor.0.join("testamp.asy"), testamp_asy());
+    let library = draft.library.clone();
+    once_the_model_file_is_read(&mut replay);
+
+    let tick = "Add testamp.lib to the project";
+    replay.click(tick, Role::CheckBox);
+    let state = &replay.app.state;
+    let refused = import_candidate(&state.design.symbol_import, &state.model).err();
+    assert_eq!(
+        refused.as_deref(),
+        Some(
+            "testamp.asy needs the subcircuit TESTAMP from testamp.lib, which the project does \
+             not have."
+        )
+    );
+    replay.click(tick, Role::CheckBox);
+    replay.click(IMPORT, Role::Button);
+
+    let held = |replay: &Replay| {
+        let model = &replay.app.state.model;
+        let cells = model.library_manager.get_library(&library);
+        (
+            cells
+                .and_then(|library| library.get_cell("testamp"))
+                .is_some(),
+            (model.model_library_manager.libraries_sorted().iter())
+                .any(|library| library.subcircuit_named("TESTAMP", &[]).is_some()),
+        )
+    };
+    assert!(!replay.app.state.design.symbol_import.open);
+    assert_eq!(held(&replay), (true, true));
+    // The symbol is open, and is not taken back from under its own tab.
+    assert!(replay.app.state.close_active_document());
+    assert!(replay.app.state.undo_project_design().unwrap().is_some());
+    assert_eq!(held(&replay), (false, false), "one step takes both back");
+}
+
+/// Where no such file lies beside the symbol the form says so and asks for
+/// it; one that does not define the subcircuit is refused by name.
+#[test]
+fn a_model_file_not_beside_the_symbol_is_chosen() {
+    let vendor = Vendor::new();
+    let elsewhere = vendor.0.join("symbols");
+    let other = vendor.0.join("other.lib");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::fs::write(&other, "* another\n.subckt OTHER 1 2\nR1 1 2 1k\n.ends\n").unwrap();
+    let mut replay = importing_with(None);
+    let draft = &mut replay.app.state.design.symbol_import;
+    draft.accept_file(&elsewhere.join("testamp.asy"), testamp_asy());
+    let refusal = |replay: &Replay| {
+        let state = &replay.app.state;
+        import_candidate(&state.design.symbol_import, &state.model).err()
+    };
+    replay.frames(Vec::new());
+    assert_eq!(
+        refusal(&replay).as_deref(),
+        Some(
+            "testamp.asy needs the subcircuit TESTAMP from testamp.lib. That file is not in the \
+             project, nor beside the symbol: choose it."
+        )
+    );
+
+    for (file, wanted) in [
+        (
+            other,
+            Some(
+                "other.lib does not define the subcircuit TESTAMP. Choose the file that does."
+                    .to_owned(),
+            ),
+        ),
+        (vendor.model_file(), None),
+    ] {
+        script_next_choice(ScriptedChoice::Chose(file));
+        // The second of the form's two buttons, under the one of the symbol.
+        let buttons = replay.frames(Vec::new());
+        let at = (buttons.iter())
+            .filter(|control| control.role == Role::Button && control.label == BROWSE)
+            .map(|control| control.center)
+            .max_by(|one, other| one.y.total_cmp(&other.y))
+            .expect("a button for the model file");
+        replay.press_at(at);
+        once_the_model_file_is_read(&mut replay);
+        assert_eq!(refusal(&replay), wanted);
+    }
 }
 
 /// File > Import > LTspice symbol (.asy)... opens Import LTspice symbol,

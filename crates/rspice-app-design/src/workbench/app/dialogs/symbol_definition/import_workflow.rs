@@ -1,18 +1,20 @@
 //! Import LTspice symbol: a form in the style of Create hierarchy. Source,
 //! Cell name, Library, the Model the symbol names, and a drawing of the
 //! symbol as it will be placed; Import makes the cell and opens its symbol.
+//! A model file the project does not have yet is found or chosen here, and
+//! added with the symbol.
 
 use egui::Context;
 use rspice_design::foreign_schematic::{ForeignSymbolDefinition, ltspice_symbol, parse_asy};
 
-use super::SymbolImportDialogState;
 use super::source_picker;
+use super::{SymbolImportDialogState, SymbolModelFile};
 use crate::diagnostics::{LogSeverity, LogSource};
 use crate::state::{CellViewRef, ModelBoundSymbolDefinition};
 use crate::ui::widgets::{CommandForm, DialogChoice};
 use crate::workbench::app::dialogs::subcircuit_symbol::{SubcircuitChoice, subcircuit_definition};
 use crate::workbench::app_state::Model;
-use crate::workbench::app_state::publish_symbol_definition_candidate;
+use crate::workbench::app_state::publish_symbol_with_model_file;
 use crate::workbench::framework::requests::OpenInDesign;
 use crate::workbench::state::WorkbenchSession;
 
@@ -40,7 +42,9 @@ pub(super) fn render_symbol_import_dialog(
     if !draft.open {
         return;
     }
+    draft.follow_model_file(model, ctx);
     let preview = (!draft.source_text.is_empty()).then(|| import_candidate(draft, model));
+    let reading = draft.model_file.reading();
     let refusal = draft
         .source_error
         .clone()
@@ -48,6 +52,7 @@ pub(super) fn render_symbol_import_dialog(
         .or_else(|| {
             preview
                 .as_ref()
+                .filter(|_| reading.is_none())
                 .and_then(|preview| preview.as_ref().err().cloned())
         });
     let note = match &preview {
@@ -57,7 +62,7 @@ pub(super) fn render_symbol_import_dialog(
             preview.definition.pins.len(),
             preview.subcircuit.name
         )),
-        Some(Err(_)) => None,
+        Some(Err(_)) => reading,
     };
     let source = if draft.source_name.is_empty() {
         "None chosen".to_owned()
@@ -91,6 +96,7 @@ pub(super) fn render_symbol_import_dialog(
         });
 
     let mut browse = false;
+    let mut browse_model_file = false;
     let mut edited = false;
     let mut library_pick = None;
     let choice = CommandForm::new(TITLE, IMPORT)
@@ -103,6 +109,7 @@ pub(super) fn render_symbol_import_dialog(
         })
         .show(ctx, |rows| {
             browse = rows.value_action("Source", &source, BROWSE);
+            browse_model_file = draft.model_file.show(rows);
             let cell = egui::Id::new("import-ltspice-symbol-cell");
             edited |= rows
                 .text("Cell name", cell, &mut draft.cell_name, "")
@@ -135,6 +142,9 @@ pub(super) fn render_symbol_import_dialog(
         });
     if browse {
         source_picker::pick_symbol_source(draft);
+    }
+    if browse_model_file {
+        draft.choose_model_file(model, ctx);
     }
     if let Some(library) = library_pick
         .and_then(|index| draft.libraries.get(index))
@@ -172,6 +182,13 @@ fn commit_symbol_import(
     };
     let library = definition.identity.library.clone();
     let cell = definition.identity.cell.clone();
+    let model_file = draft.model_file.added().cloned();
+    let with_file = match &draft.model_file {
+        SymbolModelFile::Read { name, add, .. } if *add => {
+            format!(" Added {name} to the project.")
+        }
+        _ => String::new(),
+    };
     let mut candidate = model.library_manager.clone();
     let result = candidate
         .edit_library(&library)
@@ -182,11 +199,12 @@ fn commit_symbol_import(
                 .map_err(|error| error.to_string())
         })
         .and_then(|_| {
-            publish_symbol_definition_candidate(
+            publish_symbol_with_model_file(
                 model,
                 candidate,
                 &library,
                 &cell,
+                model_file,
                 format!("Import LTspice symbol {cell}"),
             )
         });
@@ -199,7 +217,7 @@ fn commit_symbol_import(
         .outbox
         .push(OpenInDesign(CellViewRef::new(&library, &cell, "symbol")));
     let made = format!(
-        "Imported {library}/{cell} from {} ({} pins, bound to {}).",
+        "Imported {library}/{cell} from {} ({} pins, bound to {}).{with_file}",
         draft.source_name,
         definition.pins.len(),
         subcircuit.name
@@ -210,8 +228,9 @@ fn commit_symbol_import(
 }
 
 /// What Import makes of the draft, or why it cannot: the `.asy` read, bound
-/// through its own attributes to a loaded subcircuit, as cell `cell_name` of
-/// `library`, a cell that library does not hold yet.
+/// through its own attributes to a subcircuit of the project or of the model
+/// file added with it, as cell `cell_name` of `library`, a cell that library
+/// does not hold yet.
 pub fn import_candidate(
     draft: &SymbolImportDialogState,
     model: &Model,
@@ -238,8 +257,7 @@ pub fn import_candidate(
     }
     let symbol =
         parse_asy(&draft.source_text).map_err(|error| format!("{}: {error}", draft.source_name))?;
-    let (definition, subcircuit) =
-        symbol_attribute_definition(model, &symbol, &draft.source_name, &draft.library, cell)?;
+    let (definition, subcircuit) = symbol_attribute_definition(model, &symbol, draft, cell)?;
     let imported =
         crate::state::with_ltspice_drawing(&draft.source_text, &draft.source_name, definition)
             .map_err(|error| error.to_string())?;
@@ -257,73 +275,92 @@ fn valid_cell_name(name: &str) -> bool {
         && characters.all(|character| character.is_ascii_alphanumeric() || character == '_')
 }
 
-/// The definition an LTspice symbol binds by its own attributes:
-/// `SpiceModel` (or `Value`, which LTspice falls back to) names the
-/// subcircuit, `ModelFile` picks the model library imported from that file
-/// when several hold the name, and the symbol's pin names, in `SpiceOrder`,
-/// are the terminals it binds. A symbol whose `Prefix` names a device
-/// rather than `X` is refused: a model card places from the shelf as its
-/// family's own device.
+/// The subcircuit an LTspice symbol names by its own attributes.
+pub(super) struct NamedSubcircuit {
+    /// `SpiceModel`, or `Value`, which LTspice falls back to.
+    pub(super) name: String,
+    /// The model file `ModelFile` names, without its folder.
+    pub(super) file: Option<String>,
+}
+
+impl NamedSubcircuit {
+    /// What `symbol`, read from `source_name`, names. A symbol whose `Prefix`
+    /// names a device rather than `X` is refused: a model card places from
+    /// the shelf as its family's own device.
+    fn of(symbol: &ForeignSymbolDefinition, source_name: &str) -> Result<Self, String> {
+        let attribute = |key: &str| {
+            symbol
+                .attribute(key)
+                .map(|value| value.trim().trim_matches('"'))
+                .filter(|value| !value.is_empty())
+        };
+        let name = attribute("SpiceModel")
+            .or_else(|| attribute("Value"))
+            .ok_or_else(|| format!("{source_name} names no subcircuit to bind."))?;
+        if let Some(prefix) = attribute("Prefix").filter(|prefix| !prefix.eq_ignore_ascii_case("X"))
+        {
+            return Err(format!(
+                "{source_name} is a symbol for a {prefix} device; {name} places from the shelf."
+            ));
+        }
+        let file = attribute("ModelFile")
+            .map(|file| file.rsplit(['/', '\\']).next().unwrap_or(file).to_owned())
+            .filter(|file| !file.is_empty());
+        Ok(Self {
+            name: name.to_owned(),
+            file,
+        })
+    }
+
+    /// What the symbol of `draft` names, when no model file of the project
+    /// defines it.
+    pub(super) fn not_in_project(draft: &SymbolImportDialogState, model: &Model) -> Option<Self> {
+        let symbol = parse_asy(&draft.source_text).ok()?;
+        let named = Self::of(&symbol, &draft.source_name).ok()?;
+        named.in_project(model).is_none().then_some(named)
+    }
+
+    /// The subcircuit as the project defines it. A definition read from the
+    /// file the symbol names is preferred; any other library holding the name
+    /// binds when none was read from it. Of those several sections of a file
+    /// define, the open test's is taken.
+    fn in_project(&self, model: &Model) -> Option<SubcircuitChoice> {
+        let from_named_file = |choice: &SubcircuitChoice| {
+            self.file.as_deref().is_none_or(|file| {
+                let name = choice.source_path.file_name();
+                name.is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case(file))
+            })
+        };
+        let mut other = None;
+        for library in model.model_library_manager.catalog().libraries() {
+            let Some(choice) = self.in_library(library, model) else {
+                continue;
+            };
+            if from_named_file(&choice) {
+                return Some(choice);
+            }
+            other.get_or_insert(choice);
+        }
+        other
+    }
+}
+
+/// The definition an LTspice symbol binds by its own attributes: the
+/// subcircuit it names, from the project or the model file `draft` adds with
+/// it, and the symbol's pin names, in `SpiceOrder`, as the terminals it binds.
 fn symbol_attribute_definition(
     model: &Model,
     symbol: &ForeignSymbolDefinition,
-    source_name: &str,
-    target_library: &str,
+    draft: &SymbolImportDialogState,
     cell: &str,
 ) -> Result<(ModelBoundSymbolDefinition, SubcircuitChoice), String> {
-    let attribute = |key: &str| {
-        symbol
-            .attribute(key)
-            .map(|value| value.trim().trim_matches('"'))
-            .filter(|value| !value.is_empty())
-    };
-    let model_name = attribute("SpiceModel")
-        .or_else(|| attribute("Value"))
-        .ok_or_else(|| format!("{source_name} names no subcircuit to bind."))?;
-    if let Some(prefix) = attribute("Prefix").filter(|prefix| !prefix.eq_ignore_ascii_case("X")) {
-        return Err(format!(
-            "{source_name} is a symbol for a {prefix} device; {model_name} places from the shelf."
-        ));
-    }
-    let model_file = attribute("ModelFile")
-        .map(|file| file.rsplit(['/', '\\']).next().unwrap_or(file).to_owned());
-    // A definition read from the file `ModelFile` names is preferred; any
-    // other library holding the name binds when none was read from it. Of
-    // those several sections of a file define, the open test's is taken.
-    let from_model_file = |path: Option<&std::path::Path>| {
-        model_file.as_deref().is_none_or(|file| {
-            path.and_then(std::path::Path::file_name)
-                .is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case(file))
-        })
-    };
-    let find = |preferred: bool| {
-        model
-            .model_library_manager
-            .catalog()
-            .libraries()
-            .find_map(|library| {
-                library
-                    .subcircuit_named(model_name, &model.sections_read(library))
-                    .filter(|interface| {
-                        !preferred
-                            || from_model_file(
-                                interface
-                                    .file_path
-                                    .as_deref()
-                                    .or(library.root_path.as_deref()),
-                            )
-                    })
-                    .and_then(|interface| SubcircuitChoice::of(library, interface))
-            })
-    };
-    let choice = find(true).or_else(|| find(false)).ok_or_else(|| match &model_file {
-        Some(file) => format!(
-            "{source_name} binds {model_name} from {file}, which is not loaded; add {file} on the Models page."
-        ),
-        None => format!(
-            "{source_name} binds {model_name}, which is not loaded; add its model file on the Models page."
-        ),
-    })?;
+    let source_name = &draft.source_name;
+    let named = NamedSubcircuit::of(symbol, source_name)?;
+    let added = draft.model_file.added();
+    let choice = named
+        .in_project(model)
+        .or_else(|| added.and_then(|library| named.in_library(library, model)))
+        .ok_or_else(|| named.missing(source_name, &draft.model_file, draft.folder.is_some()))?;
     let (_, names) = ltspice_symbol(symbol);
     // Roles read the symbol's own names (`In+`, `V-`); the terminals carry
     // their portable spelling (`In_p`, `V_n`).
@@ -333,6 +370,6 @@ fn symbol_attribute_definition(
         .map(|name| rspice_model_library::symbol::portable_terminal_name(name))
         .collect::<Vec<_>>();
     let definition =
-        subcircuit_definition(model, (target_library, cell), &choice, &terminals, roles)?;
+        subcircuit_definition(model, (&draft.library, cell), &choice, &terminals, roles)?;
     Ok((definition, choice))
 }

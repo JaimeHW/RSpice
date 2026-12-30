@@ -343,6 +343,29 @@ impl ModelFileReading {
         )
     }
 
+    /// Read the one file `path` as the project keeps it when nobody is asked:
+    /// a file on its own is copied into the project, one that reads others or
+    /// has sections is read where it is.
+    pub fn start_as_kept(
+        path: PathBuf,
+        catalog: ModelLibraryManager,
+        finished: impl Fn() + Send + 'static,
+    ) -> Result<Self, String> {
+        Self::start_listing(
+            move || vec![path],
+            move |path, cancel| {
+                let mut read = read_model_file(&catalog, path, cancel)?;
+                if let Some(library) = &read.library
+                    && read.contents.copied_by_default()
+                {
+                    read.library = Some(super::copy_of(library)?);
+                }
+                Ok(read)
+            },
+            finished,
+        )
+    }
+
     /// Read the model files handed over as bytes, each against `catalog`, and
     /// call `finished` once every one is read: on a thread of its own, and in
     /// a browser in its worker. Why none can be read is the refusal.

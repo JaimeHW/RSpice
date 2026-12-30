@@ -1,5 +1,9 @@
 //! Import LTspice symbol: the draft.
 
+use std::path::{Path, PathBuf};
+
+use super::model_file::SymbolModelFile;
+
 /// The draft of one import: the `.asy` read, the cell it becomes. The source
 /// text is kept until the form closes, so a refusal can be put right without
 /// choosing the file again.
@@ -9,6 +13,15 @@ pub struct SymbolImportDialogState {
     /// The file chosen, by its name.
     pub source_name: String,
     pub source_text: String,
+    /// The folder the symbol was read from, which its model file is looked
+    /// for in. A browser names none.
+    pub(crate) folder: Option<PathBuf>,
+    /// Whether the model file of this symbol was looked for.
+    pub(crate) looked: bool,
+    pub model_file: SymbolModelFile,
+    /// The browser's picker for the model file, until it answers.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) picking: Option<rspice_app_services::workbench::browser::model_files::ModelFilePick>,
     pub cell_name: String,
     pub library: String,
     /// The libraries the reader may write, the choices for `library`.
@@ -27,6 +40,7 @@ impl SymbolImportDialogState {
         {
             let _ = crate::workbench::browser::file_import::cancel_active_text_import();
         }
+        self.model_file.cancel();
         *self = Self::default();
     }
 
@@ -37,6 +51,25 @@ impl SymbolImportDialogState {
         self.source_text = text;
         self.source_error = None;
         self.validation_error = None;
+        self.folder = None;
+        self.looked = false;
+        self.model_file.cancel();
+        self.model_file = SymbolModelFile::NotNeeded;
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.picking = None;
+        }
+    }
+
+    /// Take the file `path` read as `text`, whose model file may lie beside
+    /// it.
+    pub fn accept_file(&mut self, path: &Path, text: String) {
+        let name = path.file_name().map_or_else(
+            || path.display().to_string(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+        self.accept_source(name, text);
+        self.folder = path.parent().map(Path::to_path_buf);
     }
 }
 
