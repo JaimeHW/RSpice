@@ -606,6 +606,12 @@ pub fn commit_create_hierarchy(
         )
         .map_err(|error| sentence(&error.to_string()))?;
 
+    next_workspace.content.move_occurrences_into_block(
+        &parent_ref,
+        &plan.source_instance_names,
+        &candidate.instance_name,
+        &target_schematic_ref,
+    );
     if descend {
         next_workspace.descend_into(
             candidate.instance_name.clone(),

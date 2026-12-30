@@ -14,6 +14,7 @@
 //! that says so. That is the resolver's own cycle rule, and it is why such an
 //! occurrence carries no binding: there is nothing below it to descend into.
 
+use rspice_design::occurrence::DocumentOccurrence;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Weak};
 
@@ -1076,6 +1077,22 @@ pub fn open_occurrence_in(
         prefix = next;
     }
     land(design, model, wb, runs, &root, steps, path);
+}
+
+/// [`open_occurrence`] of a design another page resolved: each instance with
+/// the cell view it found there.
+pub fn open_resolved_occurrence(
+    design: &mut DesignState,
+    model: &mut Model,
+    wb: &mut WorkbenchSession,
+    runs: &RunsState,
+    occurrence: &DocumentOccurrence,
+) {
+    let steps = (occurrence.steps.iter())
+        .map(|step| (step.instance_name.clone(), step.master.clone()))
+        .collect();
+    let path = occurrence.instance_path();
+    land(design, model, wb, runs, &occurrence.root, steps, &path);
 }
 
 /// Land on `path` of the design under `root`, stepping through `steps`, each

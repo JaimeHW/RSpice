@@ -120,6 +120,28 @@ impl DocumentOccurrence {
         );
     }
 
+    /// This occurrence once the instances of `drawing` that `moved` names went
+    /// into a new block: one step longer, through `instance` of `block`, which
+    /// stands in their place. `None` where it goes through none of them.
+    pub fn moved_into_block(
+        &self,
+        drawing: &CellViewRef,
+        moved: &[String],
+        instance: &str,
+        block: &CellViewRef,
+    ) -> Option<Self> {
+        let level = (self.masters().zip(&self.steps)).position(|(master, step)| {
+            master == drawing && moved.iter().any(|name| *name == step.instance_name)
+        })?;
+        let mut occurrence = self.clone();
+        let through = OccurrenceStep {
+            instance_name: instance.to_owned(),
+            master: block.clone(),
+        };
+        occurrence.steps.insert(level, through);
+        Some(occurrence)
+    }
+
     /// Keep the deepest prefix whose masters all still resolve.
     pub fn retain_valid_prefix(
         &mut self,

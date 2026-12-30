@@ -334,9 +334,11 @@ impl ProjectWorkspace {
 
     /// Activate the document `reference` names. This is the tab gesture: it
     /// restores the occurrence that document was opened at rather than
-    /// re-rooting the session on the master.
+    /// re-rooting the session on the master, as long as the instances on the
+    /// way are still placed.
     pub fn activate_view(&mut self, reference: CellViewRef, view_type: ViewType) {
         self.open_view(reference, view_type);
+        self.content.settle_active_occurrence();
     }
 
     /// Open `reference` as a design root, discarding whatever occurrence the
@@ -546,6 +548,20 @@ mod tests {
     #[test]
     fn two_documents_reached_through_different_parents_keep_their_own_occurrence() {
         let mut workspace = ProjectWorkspace::default();
+        let mut place = |drawing: &str, blocks: &[(&str, &str)]| {
+            let mut placed = SchematicState::default();
+            for (index, (name, cell)) in (0..).zip(blocks) {
+                let binding = LibraryCellInstance::new("work", *cell, "schematic");
+                let id = placed
+                    .add_library_cell_component(crate::state::Point::new(200 * index, 0), binding);
+                let components = &mut placed.document_mut_for_test().components;
+                let block = components.iter_mut().find(|part| part.id == id);
+                block.expect("the block just placed").name = (*name).to_owned();
+            }
+            workspace.insert_schematic_editor(master(drawing).key(), placed);
+        };
+        place("tb", &[("XA", "afe"), ("XB", "bias")]);
+        place("bias", &[("XR", "ref")]);
         workspace.open_as_root(master("tb"), ViewType::Schematic);
         workspace.descend_into("XA".to_owned(), master("afe"), ViewType::Schematic);
         assert_eq!(workspace.content.occurrence_path().to_string(), "/XA");

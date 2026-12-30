@@ -237,6 +237,12 @@ fn a_double_click_opens_the_view_a_row_is_bound_to() {
         app.state.model.workspace.content.active_view,
         CellViewRef::new("vendor", "filter", "schematic")
     );
+    let opened = app.state.model.workspace.content.occurrence_path();
+    assert_eq!(
+        opened.segments().last().map(String::as_str),
+        Some("XF2"),
+        "the filter is opened where XF2 stands, not as the cell alone: {opened}"
+    );
 
     app.state.workbench.activate(Workspace::Project);
     app.state.project.configuration.tab = ConfigurationTab::Cells;

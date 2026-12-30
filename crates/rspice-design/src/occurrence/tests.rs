@@ -126,3 +126,31 @@ fn a_rename_rewrites_every_master_on_the_occurrence() {
         "renaming a master does not rename the instance that reaches it"
     );
 }
+
+#[test]
+fn an_occurrence_gains_the_block_its_instance_was_moved_into() {
+    let occurrence = descended(&["X1", "XB"]);
+    let wrap = master("wrap");
+    let moved = |drawing: &str, name: &str| {
+        occurrence.moved_into_block(&master(drawing), &[name.to_owned()], "X3", &wrap)
+    };
+
+    let top = moved("tb_ota", "X1").expect("the path goes through X1 of the top drawing");
+    assert_eq!(top.instance_path().to_string(), "/X3/X1/XB");
+    assert_eq!(
+        top.masters().cloned().collect::<Vec<_>>(),
+        [
+            master("tb_ota"),
+            wrap.clone(),
+            master("level_0"),
+            master("level_1")
+        ]
+    );
+    let below = moved("level_0", "XB").expect("the path goes through XB of the block");
+    assert_eq!(below.instance_path().to_string(), "/X1/X3/XB");
+    assert!(moved("tb_ota", "X2").is_none(), "another instance moved");
+    assert!(
+        moved("other", "X1").is_none(),
+        "an X1 of another drawing moved"
+    );
+}

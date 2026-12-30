@@ -71,8 +71,86 @@ impl ProjectWorkspace {
         {
             occurrence.debug_assert_opens(&open.reference);
             open.occurrence = occurrence;
+            open.gone = None;
         }
         self.project_active_occurrence();
+    }
+
+    /// Take every document that was opened through one of the `moved`
+    /// instances of `drawing` along into the block they went into: `instance`
+    /// of `block`, which stands in their place.
+    pub fn move_occurrences_into_block(
+        &mut self,
+        drawing: &CellViewRef,
+        moved: &[String],
+        instance: &str,
+        block: &CellViewRef,
+    ) {
+        for open in &mut self.open_views {
+            let through = (open.occurrence).moved_into_block(drawing, moved, instance, block);
+            if let Some(occurrence) = through {
+                open.occurrence = occurrence;
+            }
+        }
+        self.project_active_occurrence();
+    }
+
+    /// Show the active document as its cell alone while an instance it was
+    /// opened through is not in the design, and through that instance again
+    /// once it is back.
+    pub fn settle_active_occurrence(&mut self) {
+        let active = |open: &OpenCellView| open.reference == self.active_view;
+        let Some(index) = self.open_views.iter().position(active) else {
+            return;
+        };
+        let open = &self.open_views[index];
+        let settled = match &open.gone {
+            Some(gone) if self.leads_somewhere(gone) == Some(true) => (gone.clone(), None),
+            _ if self.leads_somewhere(&open.occurrence) == Some(false) => (
+                DocumentOccurrence::rooted(open.reference.clone()),
+                Some(open.occurrence.clone()),
+            ),
+            _ => return,
+        };
+        let open = &mut self.open_views[index];
+        (open.occurrence, open.gone) = settled;
+        self.project_active_occurrence();
+    }
+
+    /// Whether each instance on `occurrence` is placed in the drawing above it
+    /// and stands on the cell the occurrence opens there: the cell it places,
+    /// or one a configuration runs in its place. `None` where a drawing on the
+    /// way is not at hand to tell.
+    fn leads_somewhere(&self, occurrence: &DocumentOccurrence) -> Option<bool> {
+        for (drawing, step) in occurrence.masters().zip(&occurrence.steps) {
+            let drawing = self.schematic_buffers.get(&drawing.key())?.document();
+            let opened = &step.master;
+            let placed = (drawing.components.iter())
+                .find(|component| component.name.eq_ignore_ascii_case(&step.instance_name))
+                .and_then(|component| component.library_cell.as_ref());
+            let stands = placed.is_some_and(|placed| {
+                (placed.library.eq_ignore_ascii_case(&opened.library)
+                    && placed.cell.eq_ignore_ascii_case(&opened.cell))
+                    || self.runs_in_place_of_another(&opened.library, &opened.cell)
+            });
+            if !stands {
+                return Some(false);
+            }
+        }
+        Some(true)
+    }
+
+    /// Whether a configuration of the project runs `library`/`cell` in the
+    /// place of a cell the design places.
+    fn runs_in_place_of_another(&self, library: &str, cell: &str) -> bool {
+        self.configuration_sets.configurations().iter().any(|set| {
+            let instances = set.overrides().iter().map(|binding| &binding.target);
+            let cells = set.cell_bindings().iter().map(|binding| &binding.target);
+            instances
+                .chain(cells)
+                .flatten()
+                .any(|target| target.names(library, cell))
+        })
     }
 
     /// Root at its own reference every document whose occurrence does not
@@ -223,6 +301,9 @@ impl ProjectWorkspace {
                 remap(master);
             }
             open.occurrence.debug_assert_opens(&open.reference);
+            for master in open.gone.iter_mut().flat_map(|gone| gone.masters_mut()) {
+                remap(master);
+            }
         }
         self.project_active_occurrence();
     }

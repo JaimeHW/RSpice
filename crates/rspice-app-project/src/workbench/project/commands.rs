@@ -9,6 +9,7 @@
 //! Beside them is what the project feature hands the shell to carry out,
 //! which the feature's own context cannot.
 
+use rspice_design::occurrence::DocumentOccurrence;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -390,6 +391,9 @@ impl ProjectCommand {
 pub enum ProjectRequest {
     ConfigurationSets,
     OpenView(CellViewRef, ViewType),
+    /// Open the view an instance of the design runs, reached through the
+    /// instances above it, in the workspace that edits it.
+    OpenInstance(DocumentOccurrence, ViewType),
     /// Open a schematic, testbench or symbol in Design as a reference that
     /// refuses edits.
     OpenViewReadOnly(CellViewRef),

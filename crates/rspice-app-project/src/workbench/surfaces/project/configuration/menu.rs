@@ -9,6 +9,8 @@ use rspice_design::configuration_set::BindingTarget;
 use super::bar::READ_ONLY;
 use super::*;
 
+use rspice_design::occurrence::DocumentOccurrence;
+
 use crate::state::{
     CellViewRef, ConfigurationCellBinding, ConfigurationPlatform, ConfigurationSetDefinition,
     ConfigurationSetId, ConfigurationSetOverride, InstancePath, LibraryManager, ViewType,
@@ -30,8 +32,8 @@ struct RowMenu {
     at: egui::Pos2,
     /// The selected rows, the one the menu was asked on first.
     rows: Vec<MenuRow>,
-    /// The view the first row is bound to, and its type.
-    open: Option<(CellViewRef, ViewType)>,
+    /// The view the first row is bound to.
+    open: Option<BoundView>,
     /// Each view some selected row can be set to, and how many can.
     choices: Vec<(String, usize)>,
     /// Why nothing here can be changed, when it cannot.
@@ -97,10 +99,8 @@ pub(super) fn row_menu(
         .collect::<Vec<_>>();
     match pick {
         Pick::Open => {
-            if let Some((reference, view_type)) = menu.open {
-                cx.wb
-                    .outbox
-                    .push(ProjectRequest::OpenView(reference, view_type));
+            if let Some(view) = menu.open {
+                cx.wb.outbox.push(ProjectRequest::from(view));
             }
         }
         Pick::SetView(view) => {
@@ -161,10 +161,8 @@ pub(super) fn open_view(
     resolution: &ConfigurationResolution,
     row: &ConfigurationRow,
 ) {
-    if let Some((reference, view_type)) = view_to_open(&cx.model.library_manager, resolution, row) {
-        cx.wb
-            .outbox
-            .push(ProjectRequest::OpenView(reference, view_type));
+    if let Some(view) = view_to_open(&cx.model.library_manager, resolution, row) {
+        cx.wb.outbox.push(ProjectRequest::from(view));
     }
 }
 
@@ -390,27 +388,40 @@ fn views_for(resolution: &ConfigurationResolution, row: &ConfigurationRow) -> Ve
         })
 }
 
-/// The view `row` is bound to and its type: an instance's resolved view,
-/// the first view a cell's instances resolved to. A pattern names many
-/// instances and no one view.
+/// A view a row is bound to, and its type.
+#[derive(Debug, Clone)]
+enum BoundView {
+    /// The first view the instances of a cell resolved to.
+    Cell(CellViewRef, ViewType),
+    /// The view an instance resolved to, where the instance stands.
+    Instance(DocumentOccurrence, ViewType),
+}
+
+impl From<BoundView> for ProjectRequest {
+    fn from(view: BoundView) -> Self {
+        match view {
+            BoundView::Cell(reference, view_type) => Self::OpenView(reference, view_type),
+            BoundView::Instance(at, view_type) => Self::OpenInstance(at, view_type),
+        }
+    }
+}
+
+/// The view `row` is bound to. A pattern names many instances and no one
+/// view.
 fn view_to_open(
     libraries: &LibraryManager,
     resolution: &ConfigurationResolution,
     row: &ConfigurationRow,
-) -> Option<(CellViewRef, ViewType)> {
+) -> Option<BoundView> {
+    let view_type = |reference: &CellViewRef| {
+        let cell = (libraries.get_library(&reference.library)?).get_cell(&reference.cell)?;
+        Some(cell.get_view(&reference.view)?.view_type)
+    };
     let reference = match row {
         ConfigurationRow::Instance(path) => {
-            let instance = resolution.instance(path)?;
-            let binding = resolution
-                .hierarchy
-                .as_ref()
-                .ok()?
-                .bindings
-                .get(instance.binding)?;
-            binding
-                .status
-                .is_resolved()
-                .then(|| binding.reference.clone())?
+            let occurrence = occurrence_at(resolution, path)?;
+            let view_type = view_type(occurrence.terminal_master())?;
+            return Some(BoundView::Instance(occurrence, view_type));
         }
         ConfigurationRow::Cell { library, cell } => {
             let shown = resolution.cells.iter().find(|shown| {
@@ -420,12 +431,26 @@ fn view_to_open(
         }
         ConfigurationRow::Pattern(_) => return None,
     };
-    let view_type = libraries
-        .get_library(&reference.library)?
-        .get_cell(&reference.cell)?
-        .get_view(&reference.view)?
-        .view_type;
-    Some((reference, view_type))
+    let view_type = view_type(&reference)?;
+    Some(BoundView::Cell(reference, view_type))
+}
+
+/// The instance at `path` with the view it and each one above it resolved
+/// to, or `None` while one of them resolved to none.
+fn occurrence_at(resolution: &ConfigurationResolution, path: &str) -> Option<DocumentOccurrence> {
+    let bindings = &resolution.hierarchy.as_ref().ok()?.bindings;
+    let master = |path: &InstancePath| {
+        let instance = resolution.instance(&path.to_string())?;
+        let binding = bindings.get(instance.binding)?;
+        (binding.status.is_resolved()).then(|| binding.reference.clone())
+    };
+    let mut at = InstancePath::root();
+    let mut occurrence = DocumentOccurrence::rooted(master(&at)?);
+    for segment in InstancePath::parse(path).ok()?.segments() {
+        at = at.child(segment).ok()?;
+        occurrence.descend(segment.clone(), master(&at)?);
+    }
+    Some(occurrence)
 }
 
 /// Whether a binding to another cell can stand in for `row`: an instance

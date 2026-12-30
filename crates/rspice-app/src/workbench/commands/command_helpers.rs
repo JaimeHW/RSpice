@@ -10,6 +10,7 @@ use rspice_app_design::workbench::app::actions::workspace::{
     HistoryStepParts, NextStep, next_history_step, take_history_step,
 };
 use rspice_app_design::workbench::design::commands::DesignCommand;
+use rspice_app_design::workbench::design::navigator::hierarchy_tree;
 use rspice_app_models::workbench::models::ModelsFeature;
 use rspice_app_project::workbench::app::dialogs::project::configuration_dialogs::Leaving;
 use rspice_app_project::workbench::app::dialogs::project::new_project::NewProjectDialogState;
@@ -17,7 +18,7 @@ use rspice_app_project::workbench::project::ProjectFeature;
 use rspice_app_project::workbench::project::commands::{ProjectRequest, ReservedLibraryRevision};
 use rspice_app_project::workbench::project::workspace_state::ProjectPage;
 use rspice_app_state::diagnostics::{LogSeverity, LogSource};
-use rspice_app_state::state::ViewType;
+use rspice_app_state::state::{CellViewRef, ViewType};
 use rspice_app_workbench::workbench::framework::command_registry::WorkbenchCommand;
 use rspice_app_workbench::workbench::framework::feature::ModelsPort;
 use rspice_app_workbench::workbench::framework::requests::ProjectFileAction;
@@ -425,6 +426,26 @@ fn open_cell_instance(
     }
 }
 
+/// Show the view `reference` the project opened in the workspace that edits
+/// it. It is opened to edit, though it was last open as a read-only
+/// reference.
+fn to_edit(app: &mut RSpiceApp, reference: &CellViewRef, view_type: ViewType) {
+    let content = &mut app.state.model.workspace.content;
+    if content.active_view == *reference {
+        content.set_active_read_only_reference(false);
+    }
+    // Source views are cell views too: Design shows a Verilog-A module's
+    // editor and states what a SPICE or Verilog view is bound to.
+    let workspace = match view_type {
+        ViewType::Config => {
+            app.state.project.project_page = ProjectPage::Configuration;
+            Workspace::Project
+        }
+        _ => Workspace::Design,
+    };
+    app.execute_command_key(ShellCommand::OpenWorkspace(workspace).key());
+}
+
 /// Carry out what the project feature handed over, as the feature did in
 /// place: the Configurations command, opening the selected view where it is
 /// edited, and what a library catalog change or a created or deleted
@@ -437,22 +458,17 @@ pub(in crate::workbench) fn answer_project_request(app: &mut RSpiceApp, request:
         }
         ProjectRequest::OpenView(reference, view_type) => {
             app.state.open_workspace_view(reference.clone());
-            // Opened from the project, a view is opened to edit, though it
-            // was last open as a read-only reference.
-            let content = &mut app.state.model.workspace.content;
-            if content.active_view == reference {
-                content.set_active_read_only_reference(false);
-            }
-            // Source views are cell views too: Design shows a Verilog-A module's
-            // editor and states what a SPICE or Verilog view is bound to.
-            let workspace = match view_type {
-                ViewType::Config => {
-                    app.state.project.project_page = ProjectPage::Configuration;
-                    Workspace::Project
-                }
-                _ => Workspace::Design,
-            };
-            app.execute_command_key(ShellCommand::OpenWorkspace(workspace).key());
+            to_edit(app, &reference, view_type);
+        }
+        ProjectRequest::OpenInstance(occurrence, view_type) => {
+            hierarchy_tree::open_resolved_occurrence(
+                &mut app.state.design,
+                &mut app.state.model,
+                &mut app.state.workbench,
+                &app.state.runs,
+                &occurrence,
+            );
+            to_edit(app, occurrence.terminal_master(), view_type);
         }
         ProjectRequest::OpenPlacement(usage) => open_cell_instance(app, &usage),
         ProjectRequest::OpenViewReadOnly(reference) => {

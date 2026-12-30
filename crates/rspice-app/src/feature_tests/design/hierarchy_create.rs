@@ -263,3 +263,95 @@ fn the_new_cell_draws_inside_its_sheet_clear_of_the_frame_and_title_block() {
         );
     }
 }
+
+/// The tab of a block names where the block stands. It follows the block into
+/// another block and back again on Undo, and shows the cell alone while the
+/// instance it was opened through is deleted.
+#[test]
+fn a_blocks_tab_follows_the_block_into_another_block_and_back() {
+    let mut state = AppState::default();
+    let schematic = &mut state.model.schematic;
+    let r1 = schematic.add_component(ComponentType::Resistor, Point::origin());
+    let r2 = schematic.add_component(ComponentType::Resistor, Point::new(80, 0));
+    schematic.add_component(ComponentType::Resistor, Point::new(160, 0));
+    schematic.add_wire(vec![Point::new(20, 0), Point::new(60, 0)]);
+    schematic.add_wire(vec![Point::new(100, 0), Point::new(140, 0)]);
+    schematic.session.editor.selection.select_component(r1);
+    schematic.session.editor.selection.select_component(r2);
+    let top = state.model.workspace.content.active_view.clone();
+    let create = |state: &mut AppState, name: &str, descend: bool| {
+        open_create_hierarchy_dialog(&mut state.design.create_hierarchy, &mut state.model);
+        state.design.create_hierarchy.cell_name = name.to_owned();
+        state.design.create_hierarchy.descend = descend;
+        commit_create_hierarchy(
+            &mut state.design.create_hierarchy,
+            &mut state.design.symbol,
+            &mut state.model,
+            &state.workbench,
+        )
+        .unwrap_or_else(|refusal| panic!("{name}: {refusal}"));
+        state.sync_active_schematic_to_workspace();
+        CellViewRef::new(&top.library, name, "schematic")
+    };
+    let block = |state: &AppState| {
+        let components = &state.model.schematic.document().components;
+        let placed = (components.iter()).find(|part| part.kind == ComponentType::CellInstance);
+        placed
+            .map(|part| (part.id, part.name.clone()))
+            .expect("the block is placed")
+    };
+    let path_of = |state: &mut AppState, view: &CellViewRef| {
+        state.open_workspace_view(view.clone());
+        let occurrence = state.model.workspace.content.active_occurrence_or_root();
+        assert_eq!(occurrence.terminal_master(), view);
+        (
+            occurrence.root.clone(),
+            occurrence.instance_path().to_string(),
+        )
+    };
+
+    let pair = create(&mut state, "pair", true);
+    state.open_workspace_view(top.clone());
+    let (id, inner) = block(&state);
+    assert_eq!(
+        path_of(&mut state, &pair),
+        (top.clone(), format!("/{inner}"))
+    );
+
+    state.open_workspace_view(top.clone());
+    state
+        .model
+        .schematic
+        .session
+        .editor
+        .selection
+        .select_only_component(id);
+    let wrap = create(&mut state, "wrap", false);
+    let (id, outer) = block(&state);
+    let inside = (top.clone(), format!("/{outer}/{inner}"));
+    assert_eq!(path_of(&mut state, &pair), inside);
+    let masters = state.model.workspace.content.hierarchy_stack.clone();
+    assert_eq!(masters, [top.clone(), wrap, pair.clone()]);
+
+    // With the block deleted the tab is the cell alone, until Undo.
+    state.open_workspace_view(top.clone());
+    state
+        .model
+        .schematic
+        .session
+        .editor
+        .selection
+        .select_only_component(id);
+    assert!(state.model.schematic.delete_selection());
+    assert_eq!(path_of(&mut state, &pair), (pair.clone(), "/".to_owned()));
+    state.open_workspace_view(top.clone());
+    assert!(state.model.schematic.undo());
+    assert_eq!(path_of(&mut state, &pair), inside);
+
+    state.open_workspace_view(top.clone());
+    let undone = state
+        .undo_project_design()
+        .expect("the block is taken apart");
+    assert!(undone.is_some());
+    assert_eq!(path_of(&mut state, &pair), (top, format!("/{inner}")));
+}
