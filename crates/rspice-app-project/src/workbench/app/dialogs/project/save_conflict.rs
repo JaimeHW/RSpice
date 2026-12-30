@@ -14,9 +14,9 @@ use crate::workbench::lifecycle::project_lifecycle::{ConflictDifference, SaveCon
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SaveConflictAnswer {
     /// Keep this window's project as a new project, with a history of its
-    /// own; the saved file stays as it is.
+    /// own, or its schematic in another file; the saved file stays as it is.
     SaveCopy,
-    /// Replace the saved file with this window's project.
+    /// Replace the saved file with this window's work.
     SaveOver,
     /// Open the saved file in place of this window's project.
     OpenSaved,
@@ -67,6 +67,41 @@ pub fn save_conflict_dialog(conflict: &SaveConflict, ctx: &Context) -> Option<Sa
         DialogChoice::Secondary => Some(SaveConflictAnswer::SaveOver),
         DialogChoice::Ghost => Some(SaveConflictAnswer::OpenSaved),
         DialogChoice::Cancelled => Some(SaveConflictAnswer::Keep),
+    }
+}
+
+/// Ask what to do with the save of a schematic opened on its own, `name`,
+/// whose file changed: keep both versions, replace the one on disk, or write
+/// nothing. `backup` says that the version replaced is kept beside it.
+/// Returns the answer once the reader gives one.
+pub fn schematic_conflict_dialog(
+    name: &str,
+    backup: bool,
+    ctx: &Context,
+) -> Option<SaveConflictAnswer> {
+    let sentence = format!("\u{201c}{name}\u{201d} changed on disk after it was opened here.");
+    let hint = if backup {
+        format!("Saving over it keeps the version on disk as {name}.bak.")
+    } else {
+        "Saving over it replaces the version on disk.".to_owned()
+    };
+    let choice = Dialog::new("The schematic's file changed", "Save as\u{2026}")
+        .description(&sentence)
+        .size(DialogSize::Confirmation)
+        .secondary("Save over it")
+        .hint(&hint)
+        .show(ctx, |ui| {
+            ui.label(
+                egui::RichText::new(&sentence)
+                    .font(theme::sans(tokens::FS_2, FontWeight::Regular))
+                    .color(Tokens::get(ui.ctx()).color.text),
+            );
+        });
+    match choice {
+        DialogChoice::None => None,
+        DialogChoice::Primary => Some(SaveConflictAnswer::SaveCopy),
+        DialogChoice::Secondary => Some(SaveConflictAnswer::SaveOver),
+        DialogChoice::Ghost | DialogChoice::Cancelled => Some(SaveConflictAnswer::Keep),
     }
 }
 

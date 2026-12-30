@@ -934,6 +934,51 @@ pub(crate) fn process_save_conflict_dialog(state: &mut AppState, ctx: &egui::Con
     }
 }
 
+/// Ask what to do with the save of a schematic opened on its own whose file
+/// changed since, and do it: save it under another name, replace the version
+/// found, or write nothing.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn process_schematic_conflict_dialog(
+    state: &mut AppState,
+    io: &dyn FileWorkflowIo,
+    ctx: &egui::Context,
+) {
+    use rspice_app_project::workbench::app::dialogs::project::save_conflict::{
+        SaveConflictAnswer, schematic_conflict_dialog,
+    };
+    let Some(changed) = state.platform.changed_schematic_file.as_ref() else {
+        return;
+    };
+    let name = file_workflow::file_name_string(&changed.path).unwrap_or_default();
+    let backup = state
+        .model
+        .preferences
+        .toggle(rspice_app_state::workbench::preferences::TogglePreference::KeepSaveBackup);
+    let Some(answer) = schematic_conflict_dialog(&name, backup, ctx) else {
+        return;
+    };
+    let Some(changed) = state.platform.changed_schematic_file.take() else {
+        return;
+    };
+    match answer {
+        SaveConflictAnswer::SaveCopy => {
+            state.save_schematic_as_with_io(io);
+        }
+        SaveConflictAnswer::SaveOver => {
+            let digest = |state: &mut AppState, digest| {
+                std::mem::replace(&mut state.model.schematic.session.file_digest, digest)
+            };
+            let opened = digest(state, Some(changed.found));
+            if !state.save_schematic_to_path_with_io(&changed.path, false, io) {
+                digest(state, opened);
+            }
+        }
+        SaveConflictAnswer::OpenSaved | SaveConflictAnswer::Keep => {
+            state.prompt("Nothing was saved; the changes here are still unsaved.");
+        }
+    }
+}
+
 /// The restore decision an open deferred: Restore loads the checkpoint as
 /// unsaved changes over the file's identity; Discard deletes it and opens the
 /// file; Esc opens the file and keeps the checkpoint.

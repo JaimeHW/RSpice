@@ -446,6 +446,46 @@ fn a_schematic_file_changed_since_it_was_opened_is_not_saved_over() {
     let _ = std::fs::remove_dir_all(folder);
 }
 
+/// The save of a schematic whose file changed asks what to do with it, and
+/// "Save over it" replaces the version the question was about.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_schematic_whose_file_changed_is_saved_over_it_once_asked() {
+    use super::recovery_frames::{app_frame, click_on, offscreen, painted};
+    let folder = rspice_app_services::workbench::lifecycle::recovery::unique_temp_dir(
+        "schematic-saved-over",
+    );
+    let path = folder.join("amp.rsch");
+    rspice_app_services::io::save_schematic(&SchematicState::default(), &path, false).unwrap();
+    let io = NativeFileWorkflowIo;
+    let mut app = crate::workbench::RSpiceApp::test_instance();
+    app.state = no_project_state();
+    app.state.load_schematic_bypassing_autosave(&path, &io);
+    let theirs = b"{\"another\": \"version\"}";
+    std::fs::write(&path, theirs).unwrap();
+    app.state.model.schematic.with_undo("Place", |schematic| {
+        schematic.add_component(
+            rspice_app_state::state::ComponentType::Resistor,
+            rspice_app_state::state::Point::new(0, 0),
+        );
+    });
+    assert!(!app.state.save_schematic_with_io(&io));
+
+    let ctx = offscreen();
+    app_frame(&ctx, &mut app, Vec::new());
+    let asked = app_frame(&ctx, &mut app, Vec::new());
+    let text = painted(&asked);
+    assert!(text.contains("The schematic's file changed"), "{text}");
+    assert_eq!(std::fs::read(&path).unwrap(), theirs);
+
+    app_frame(&ctx, &mut app, click_on(&asked, "Save over it"));
+    assert!(app.state.platform.changed_schematic_file.is_none());
+    assert!(!app.state.model.schematic.session.is_dirty);
+    assert_ne!(std::fs::read(&path).unwrap(), theirs);
+    assert!(app.state.save_schematic_with_io(&io), "and saved again");
+    let _ = std::fs::remove_dir_all(folder);
+}
+
 /// Projects and files ▸ Keep a backup when saving: a second save copies
 /// the first file to `.rsch.bak` only while the setting is on.
 #[cfg(not(target_arch = "wasm32"))]

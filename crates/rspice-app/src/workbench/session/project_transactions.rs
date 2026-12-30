@@ -60,6 +60,8 @@ use rspice_app_project::workbench::app::dialogs::project::configuration_dialogs:
     Leaving, show_configuration_page_in,
 };
 use rspice_app_services::services::recent_files::RecentKind;
+#[cfg(not(target_arch = "wasm32"))]
+use rspice_app_services::workbench::slots::platform::ChangedSchematicFile;
 use rspice_app_workbench::workbench::app::dialogs::confirmation_state::ConfirmationAction;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -562,15 +564,18 @@ impl AppState {
                 true
             }
             #[cfg(not(target_arch = "wasm32"))]
-            Err(SchematicIoError::ChangedOnDisk { .. }) => {
-                self.report_failure(
-                    "Schematic not saved",
+            // A question, not a failure: the reader chooses which version the
+            // file keeps.
+            Err(SchematicIoError::ChangedOnDisk { path, found }) => {
+                self.record(
+                    LogSeverity::Warning,
+                    LogSource::Studio,
                     format!(
-                        "{} changed on disk after it was opened here, so it was left as it is. \
-                         Save the schematic under another name to keep both versions.",
-                        file_label(path)
+                        "Not saved: {} changed on disk after it was opened here.",
+                        file_label(&path)
                     ),
                 );
+                self.platform.changed_schematic_file = Some(ChangedSchematicFile { path, found });
                 false
             }
             Err(e) => {

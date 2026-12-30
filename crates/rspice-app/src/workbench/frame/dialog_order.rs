@@ -472,6 +472,19 @@ pub(in crate::workbench) const DIALOG_ORDER: &[DialogSpec<RSpiceApp, AppState>] 
     },
     #[cfg(not(target_arch = "wasm32"))]
     DialogSpec {
+        key: DialogKey("services.schematic_conflict"),
+        modality: Modality::Dialog,
+        is_open: Some(|state| state.platform.changed_schematic_file.is_some()),
+        render: |app, ctx| {
+            crate::workbench::app_state::services_access::process_schematic_conflict_dialog(
+                &mut app.state,
+                app.file_workflow_io.as_ref(),
+                ctx,
+            );
+        },
+    },
+    #[cfg(not(target_arch = "wasm32"))]
+    DialogSpec {
         key: DialogKey("services.autosave_restore"),
         modality: Modality::Dialog,
         is_open: Some(|state| state.platform.pending_autosave_restore.is_some()),

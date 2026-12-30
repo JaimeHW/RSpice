@@ -4,9 +4,24 @@
 use crate::services::recent_files::{RecentFile, RecentKind};
 use rspice_app_state::workbench::app_state::model::Model;
 
+/// The file of a schematic opened on its own, found holding another version
+/// than the one opened by the save that would have replaced it.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChangedSchematicFile {
+    pub path: std::path::PathBuf,
+    /// What the file holds now: saving over it replaces this and nothing
+    /// newer.
+    pub found: rspice_app_state::product::ContentDigest,
+}
+
 /// What the platform services keep open between frames.
 #[derive(Debug, Clone)]
 pub struct PlatformState {
+    /// The schematic file a save found changed, while the reader is asked
+    /// what to do with it. Transient.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub changed_schematic_file: Option<ChangedSchematicFile>,
     /// A saved-file open found a bound, eligible autosave checkpoint; the
     /// restore dialog resolves it before either exact byte snapshot is loaded.
     #[cfg(not(target_arch = "wasm32"))]
@@ -113,6 +128,8 @@ impl PlatformState {
 impl Default for PlatformState {
     fn default() -> Self {
         Self {
+            #[cfg(not(target_arch = "wasm32"))]
+            changed_schematic_file: None,
             #[cfg(not(target_arch = "wasm32"))]
             pending_autosave_restore: None,
             project_autosave: Default::default(),
