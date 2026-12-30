@@ -103,8 +103,6 @@ impl DigestKey {
                 &model.schematic,
             )
         };
-        // What a run solves is the design its test names.
-        let run_design = || model.plan_design_projection_key();
         match inputs {
             DiagnosticInputs::DesignCheck { subject } => Some(Self::DesignCheck {
                 design: match model.checked_design(subject) {
@@ -134,33 +132,30 @@ impl DigestKey {
                 project,
             }),
             DiagnosticInputs::Dispatch => Some(Self::Dispatch {
-                design: run_design()?,
+                design: model.plan_design_projection_key()?,
                 root_topology: model.drawn_topology(&model.plan_root_reference()),
                 plan: model.active_plan_revision(),
                 preflight: facts.preflight_report_retained,
                 project,
             }),
-            DiagnosticInputs::Run { run_sequence } => Some(Self::Run {
-                design: run_design()?,
-                retained: model
-                    .simulation
-                    .retained
-                    .runs
-                    .iter()
-                    .any(|run| run.id == *run_sequence),
-                plan: model.active_plan_revision(),
-                options: model.sim_setup.options_block(),
-                temperature: model.sim_setup.reference_pvt.temperature_celsius.to_bits(),
-                models: model.model_library_manager.design_inspection_catalog_key(),
-                project,
-            }),
-            DiagnosticInputs::CampaignMember { .. } | DiagnosticInputs::GeneratedNetlist => {
+            // What a run solves is the design and the setup of its test.
+            DiagnosticInputs::Run { .. }
+            | DiagnosticInputs::CampaignMember { .. }
+            | DiagnosticInputs::GeneratedNetlist => {
+                let solved = model.solved_test(inputs.test(model))?;
+                let retained = |run_sequence: u64| {
+                    let run = model.simulation.retained.run_by_sequence(run_sequence);
+                    run.is_some()
+                };
                 Some(Self::Run {
-                    design: run_design()?,
-                    retained: false,
-                    plan: model.active_plan_revision(),
-                    options: model.sim_setup.options_block(),
-                    temperature: model.sim_setup.reference_pvt.temperature_celsius.to_bits(),
+                    design: model.projection_key_of(solved.design)?,
+                    retained: matches!(
+                        inputs,
+                        DiagnosticInputs::Run { run_sequence } if retained(*run_sequence)
+                    ),
+                    plan: solved.plan,
+                    options: solved.options_block(),
+                    temperature: solved.temperature_celsius.to_bits(),
                     models: model.model_library_manager.design_inspection_catalog_key(),
                     project,
                 })

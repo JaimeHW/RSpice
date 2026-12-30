@@ -157,6 +157,7 @@ impl UnmetTest {
 /// One enabled test, prepared and waiting for its turn.
 #[derive(Clone)]
 pub struct PreparedCampaignMember {
+    test: crate::product::SimulationPlanId,
     plan_name: String,
     /// Its place among the enabled tests, from 1.
     member_index: u32,

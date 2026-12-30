@@ -521,6 +521,79 @@ fn a_value_edit_stales_a_run_failure() {
     );
 }
 
+/// The open test's relative tolerance, set as the Options page commits it.
+fn set_reltol(state: &mut AppState, reltol: f64) {
+    let setup = &mut state.model.sim_setup;
+    let mut options = setup.options.clone();
+    options.reltol = reltol;
+    setup.commit_options(&options);
+    setup
+        .commit_active_plan_configuration_change("relative tolerance")
+        .expect("the plan takes the options");
+}
+
+/// What a run reported, or a test that could not run, is about its own test:
+/// it is taken against that test with another one open, opening either
+/// changes nothing, and only an edit of that test's setup stales it.
+#[test]
+fn a_failure_is_judged_by_the_test_that_ran_whichever_is_open() {
+    use rspice_simulation_contract::run_setup::TestSetup;
+
+    let mut state = AppState::default();
+    let model = &mut state.model;
+    let first = model.active_plan_revision().expect("a test is open").0;
+    let second = model.add_test("Second").expect("a second test");
+    model.open_test(second).expect("the second test opens");
+    set_reltol(&mut state, 1e-4);
+    let model = &mut state.model;
+    let mut run = rspice_app_state::state::SimulationRun::new(5);
+    run.setup = TestSetup::of(
+        &model.sim_setup,
+        &model.workspace.content.simulation_plan_payloads,
+        second,
+    )
+    .and_then(|setup| setup.kept(None, Vec::new(), Vec::new()))
+    .ok();
+    assert!(run.setup.is_some());
+    model.simulation.retained.runs = vec![run].into();
+
+    // Both tests are run together with the first one open.
+    model.open_test(first).expect("the first test opens");
+    state.open_run_outcome(5);
+    state.publish_run_failure("Transient", "Analysis failed: tran", None, 5);
+    let campaign = rspice_app_state::product::SimulationCampaignId::new();
+    let refused = DiagnosticInputs::CampaignMember {
+        campaign,
+        member_index: 2,
+        test: second,
+    };
+    state
+        .publish_diagnostics(refused.clone(), Vec::new())
+        .expect("the refusal is digested");
+    let stand = |state: &AppState| {
+        let refusal = state
+            .model
+            .diagnostics
+            .batch(&refused)
+            .expect("it is filed");
+        [&run_batch(state, 5), refusal]
+            .map(|batch| state.diagnostic_batch_standing(batch).is_current())
+    };
+    assert_eq!(stand(&state), [true; 2]);
+
+    set_reltol(&mut state, 1e-5);
+    assert_eq!(stand(&state), [true; 2], "the first test was edited");
+    state
+        .model
+        .open_test(second)
+        .expect("the second test opens");
+    assert_eq!(stand(&state), [true; 2], "the test that ran is open");
+    set_reltol(&mut state, 1e-6);
+    assert_eq!(stand(&state), [false; 2], "the test that ran was edited");
+    state.model.open_test(first).expect("the first test opens");
+    assert_eq!(stand(&state), [false; 2]);
+}
+
 /// A failure is about the design the run was dispatched with. An edit
 /// made while it solved is not what it solved, and must not become the
 /// baseline the failure is decided against.

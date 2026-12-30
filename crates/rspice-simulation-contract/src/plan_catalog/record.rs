@@ -170,6 +170,12 @@ impl StoredSimulationPlan {
         self.reference_pvt
     }
 
+    /// The solver options the plan runs under.
+    #[must_use]
+    pub const fn options(&self) -> &SimulationOptions {
+        &self.options
+    }
+
     #[must_use]
     pub const fn run_set(&self) -> &RunSetState {
         &self.run_set

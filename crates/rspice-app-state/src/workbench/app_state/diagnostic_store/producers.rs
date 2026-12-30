@@ -46,6 +46,17 @@ const NETLIST_PRODUCER: &str = "rspice.netlist.generator";
 /// The engine's own build of a dispatched deck, for what it refuses there.
 const ENGINE_PRODUCER: &str = "rspice.engine.elaboration";
 
+/// One of the enabled tests that never became a run.
+#[derive(Debug, Clone, Copy)]
+pub struct RefusedMember<'a> {
+    pub campaign: crate::product::SimulationCampaignId,
+    /// Its place among the enabled tests, from 1.
+    pub index: u32,
+    pub test: crate::product::SimulationPlanId,
+    /// The test's name.
+    pub name: &'a str,
+}
+
 impl Model {
     /// One record for a failed analysis, attributed to the objects the engine
     /// named where it named any.
@@ -140,13 +151,17 @@ impl Model {
     /// refusal rather than colliding with its identity.
     pub fn publish_campaign_member_refusal(
         &mut self,
-        campaign: crate::product::SimulationCampaignId,
-        member_index: u32,
-        member: &str,
+        member: RefusedMember<'_>,
         refusal: CampaignMemberRefusal,
         error: &str,
         facts: SlotFacts,
     ) {
+        let RefusedMember {
+            campaign,
+            index: member_index,
+            test,
+            name: member,
+        } = member;
         let (code, message) = match refusal {
             CampaignMemberRefusal::Preparation => (
                 "RUN-MEMBER-NOT-PREPARED",
@@ -183,6 +198,7 @@ impl Model {
             DiagnosticInputs::CampaignMember {
                 campaign,
                 member_index,
+                test,
             },
             vec![record],
             facts,

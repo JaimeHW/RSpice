@@ -20,13 +20,56 @@ use std::collections::BTreeMap;
 use rspice_design::schematic::document::SchematicDocument;
 use rspice_project::registry::SchematicDocumentContent;
 use rspice_simulation_contract::design_configuration::PlanDesign;
+use rspice_simulation_contract::options::SimulationOptions;
 use sha2::{Digest, Sha256};
 
-use crate::product::ContentDigest;
+use crate::product::{ContentDigest, ObjectRevision, SimulationPlanId};
 use crate::state::ComponentType;
 use crate::workbench::app_state::model::Model;
 
+/// What the runs of one test solve: its design, and the setup they solve it
+/// under.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SolvedTest<'a> {
+    /// The test's plan, as it stands; `None` where the project has none.
+    pub(crate) plan: Option<(SimulationPlanId, ObjectRevision)>,
+    pub(crate) design: PlanDesign<'a>,
+    pub(crate) temperature_celsius: f64,
+    options: &'a SimulationOptions,
+}
+
+impl SolvedTest<'_> {
+    /// The `.OPTIONS` card the test's runs are solved under.
+    pub(crate) fn options_block(&self) -> String {
+        self.options.to_spice_options(self.temperature_celsius)
+    }
+}
+
 impl Model {
+    /// What the runs of the test `test` solve, open or not, or of the open
+    /// test where a run names none. `None` once the test has been deleted.
+    pub(crate) fn solved_test(&self, test: Option<SimulationPlanId>) -> Option<SolvedTest<'_>> {
+        let open = self.active_plan_revision();
+        if test.is_none() || test == open.map(|(id, _)| id) {
+            return Some(SolvedTest {
+                plan: open,
+                design: self.sim_setup.design(),
+                temperature_celsius: self.sim_setup.reference_pvt.temperature_celsius,
+                options: &self.sim_setup.options,
+            });
+        }
+        self.sim_setup
+            .inactive_plans
+            .iter()
+            .find(|plan| Some(plan.id()) == test)
+            .map(|plan| SolvedTest {
+                plan: Some((plan.id(), plan.revision())),
+                design: plan.design(),
+                temperature_celsius: plan.reference_pvt().temperature_celsius,
+                options: plan.options(),
+            })
+    }
+
     /// The root the active plan runs: the cell it simulates.
     pub fn plan_root_reference(&self) -> crate::state::CellViewRef {
         self.workspace.plan_simulation_root(self.sim_setup.design())
@@ -116,8 +159,19 @@ impl Model {
         std::sync::Arc<crate::state::workspace::DesignProjection>,
         crate::state::workspace::ConfigurationExecutionPlanError,
     > {
+        self.inspect_projection_of(self.sim_setup.design())
+    }
+
+    /// `design` projected, resolved or not.
+    fn inspect_projection_of(
+        &self,
+        design: PlanDesign<'_>,
+    ) -> Result<
+        std::sync::Arc<crate::state::workspace::DesignProjection>,
+        crate::state::workspace::ConfigurationExecutionPlanError,
+    > {
         self.workspace.plan_inspect_design_projection(
-            self.sim_setup.design(),
+            design,
             &self.library_manager,
             &self.workspace.content.active_view,
             &self.schematic,
@@ -129,8 +183,16 @@ impl Model {
     pub fn plan_design_projection_key(
         &self,
     ) -> Option<crate::state::workspace::DesignProjectionKey> {
+        self.projection_key_of(self.sim_setup.design())
+    }
+
+    /// What identifies `design`, as a test that runs it projects it.
+    pub(crate) fn projection_key_of(
+        &self,
+        design: PlanDesign<'_>,
+    ) -> Option<crate::state::workspace::DesignProjectionKey> {
         self.workspace.plan_design_projection_key(
-            self.sim_setup.design(),
+            design,
             &self.library_manager,
             &self.workspace.content.active_view,
             &self.schematic,
@@ -155,7 +217,9 @@ impl Model {
     /// per-reference topology versions of everything it instantiates.
     pub fn configured_topology_revision(&self) -> (String, u64, Vec<(String, u64)>) {
         let root = self.plan_root_reference();
-        let closure = self.configured_closure(|_, topology_version| topology_version);
+        let closure = self.configured_closure(self.sim_setup.design(), |_, topology_version| {
+            topology_version
+        });
         let root_key = root.key();
         let revision = closure
             .get(&root_key.to_ascii_lowercase())
@@ -169,15 +233,18 @@ impl Model {
         (root_key, revision, closure.into_iter().collect())
     }
 
-    /// The content of everything the configured design is made of, as a run
-    /// would execute it.
+    /// The content of everything `design` is made of, as a run of it would
+    /// execute it.
     ///
     /// The topology revision deliberately ignores property edits, and a value
     /// edit is how a run that will not converge is most often repaired. What a
     /// run reported is about the content it solved, so that is what its
     /// evidence expires on.
-    pub(crate) fn configured_design_content(&self) -> Result<Vec<(String, ContentDigest)>, String> {
-        self.configured_closure(|document, _| {
+    pub(crate) fn configured_design_content(
+        &self,
+        design: PlanDesign<'_>,
+    ) -> Result<Vec<(String, ContentDigest)>, String> {
+        self.configured_closure(design, |document, _| {
             let encoded = serde_json::to_vec(&SchematicDocumentContent::from(document))
                 .map_err(|error| format!("could not encode the configured design: {error}"))?;
             Ok::<_, String>(ContentDigest::from_bytes(Sha256::digest(encoded).into()))
@@ -187,14 +254,15 @@ impl Model {
         .collect()
     }
 
-    /// Every cell view the configured root instantiates, each measured by
+    /// Every cell view the root of `design` instantiates, each measured by
     /// `measure` from its document and its topology version.
     fn configured_closure<T>(
         &self,
+        design: PlanDesign<'_>,
         measure: impl Fn(&SchematicDocument, u64) -> T,
     ) -> BTreeMap<String, T> {
-        let root = self.plan_root_reference();
-        let projection = self.plan_execution_projection();
+        let root = self.workspace.plan_simulation_root(design);
+        let projection = self.blame_unread_library(self.inspect_projection_of(design));
         let mut closure = BTreeMap::new();
         if let Ok(projection) = &projection {
             // Two independent things put a cell view in this closure, and

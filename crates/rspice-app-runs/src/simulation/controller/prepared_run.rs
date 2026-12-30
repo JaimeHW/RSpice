@@ -20,6 +20,7 @@ use crate::simulation::execution::PreparedRunSnapshot;
 #[cfg(test)]
 use crate::simulation::execution::TouchstoneExportPolicy;
 use crate::state::CampaignMemberRefusal;
+use rspice_app_state::workbench::app_state::diagnostic_store::producers::RefusedMember;
 use rspice_vocabulary::canonical::content_digest;
 
 #[cfg(any(test, feature = "test-support"))]
@@ -1356,6 +1357,7 @@ impl SimulationController {
                 Ok(snapshot) if snapshot.simulation_plan_id() == Some(plan_id) => {
                     task_count = task_count.saturating_add(snapshot.metadata().task_count);
                     members.push_back(super::PreparedCampaignMember {
+                        test: plan_id,
                         plan_name,
                         member_index,
                         snapshot,
@@ -1363,10 +1365,11 @@ impl SimulationController {
                 }
                 Ok(_) => skipped.push((
                     member_index,
+                    plan_id,
                     plan_name,
                     "it was prepared as another test; run it again".to_owned(),
                 )),
-                Err(reason) => skipped.push((member_index, plan_name, reason)),
+                Err(reason) => skipped.push((member_index, plan_id, plan_name, reason)),
             }
         }
 
@@ -1393,7 +1396,7 @@ impl SimulationController {
         );
         // A test that cannot be prepared is skipped at the press, whether the
         // tests start now or wait.
-        for (member_index, plan_name, reason) in &skipped {
+        for (member_index, test, plan_name, reason) in &skipped {
             let line = state.model_mut().record(
                 LogSeverity::Error,
                 crate::diagnostics::LogSource::Run,
@@ -1402,9 +1405,12 @@ impl SimulationController {
             campaign.skipped_count = campaign.skipped_count.saturating_add(1);
             Self::report_refused_member(
                 state,
-                campaign_id,
-                *member_index,
-                plan_name,
+                RefusedMember {
+                    campaign: campaign_id,
+                    index: *member_index,
+                    test: *test,
+                    name: plan_name,
+                },
                 CampaignMemberRefusal::Preparation,
                 reason,
                 line,
@@ -1422,7 +1428,7 @@ impl SimulationController {
             started,
             skipped: skipped
                 .into_iter()
-                .map(|(_, plan_name, reason)| (plan_name, reason))
+                .map(|(_, _, plan_name, reason)| (plan_name, reason))
                 .collect(),
             task_count,
         })
@@ -1490,10 +1496,15 @@ impl SimulationController {
                 return Ok(());
             };
             let member_name = member.plan_name;
-            let member_index = member.member_index;
+            let refused = RefusedMember {
+                campaign: campaign.id,
+                index: member.member_index,
+                test: member.test,
+                name: &member_name,
+            };
             let membership = match crate::state::SimulationCampaignMembership::new(
                 campaign.id,
-                member_index,
+                member.member_index,
                 campaign.member_count,
             ) {
                 Ok(membership) => membership,
@@ -1506,8 +1517,7 @@ impl SimulationController {
                     );
                     self.refuse_campaign_member(
                         state,
-                        member_index,
-                        &member_name,
+                        refused,
                         CampaignMemberRefusal::Start,
                         &error,
                         line,
@@ -1529,8 +1539,7 @@ impl SimulationController {
                     );
                     self.refuse_campaign_member(
                         state,
-                        member_index,
-                        &member_name,
+                        refused,
                         CampaignMemberRefusal::Authorization,
                         &error,
                         line,
@@ -1554,8 +1563,7 @@ impl SimulationController {
                     );
                     self.refuse_campaign_member(
                         state,
-                        member_index,
-                        &member_name,
+                        refused,
                         CampaignMemberRefusal::Start,
                         &error.to_string(),
                         line,
@@ -1576,8 +1584,7 @@ impl SimulationController {
     fn refuse_campaign_member(
         &mut self,
         state: &mut impl RunHost,
-        member_index: u32,
-        member_name: &str,
+        member: RefusedMember<'_>,
         refusal: CampaignMemberRefusal,
         error: &str,
         line: u64,
@@ -1587,42 +1594,27 @@ impl SimulationController {
             .as_mut()
             .expect("a test is skipped while the enabled tests run");
         campaign.skipped_count = campaign.skipped_count.saturating_add(1);
-        Self::report_refused_member(
-            state,
-            campaign.id,
-            member_index,
-            member_name,
-            refusal,
-            error,
-            line,
-        );
+        Self::report_refused_member(state, member, refusal, error, line);
     }
 
-    /// File the skipped test `member_name` of the enabled tests `campaign`
-    /// with the Problems page and the status bar.
+    /// File the skipped test `member` with the Problems page and the status
+    /// bar.
     fn report_refused_member(
         state: &mut impl RunHost,
-        campaign: crate::product::SimulationCampaignId,
-        member_index: u32,
-        member_name: &str,
+        member: RefusedMember<'_>,
         refusal: CampaignMemberRefusal,
         error: &str,
         line: u64,
     ) {
         let facts = state.slot_facts();
-        state.model_mut().publish_campaign_member_refusal(
-            campaign,
-            member_index,
-            member_name,
-            refusal,
-            error,
-            facts,
-        );
+        state
+            .model_mut()
+            .publish_campaign_member_refusal(member, refusal, error, facts);
         state
             .runs_mut()
             .run_watch
             .campaign_outcome(CampaignOutcome::MemberRefused {
-                test: member_name.to_owned(),
+                test: member.name.to_owned(),
                 reason: error.to_owned(),
                 log_id: line,
             });

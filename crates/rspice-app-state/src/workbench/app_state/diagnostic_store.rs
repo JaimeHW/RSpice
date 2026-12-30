@@ -36,7 +36,7 @@ use sha2::{Digest, Sha256};
 use rspice_vocabulary::diagnostics::{CanonicalDiagnosticMetadata, DiagnosticSeverity};
 
 use crate::diagnostics::LogAnchor;
-use crate::product::{ContentDigest, ProjectId};
+use crate::product::{ContentDigest, ProjectId, SimulationPlanId};
 use crate::state::PreflightRemediation;
 use crate::state::{CanonicalCellViewOwnerKey, CellViewRef};
 
@@ -679,16 +679,16 @@ pub enum DiagnosticInputs {
     /// The configured topology closure, the active simulation plan, and the
     /// preflight report the findings came from.
     Dispatch,
-    /// One retained run, and the configured design and solver setup it was
-    /// dispatched against.
+    /// One retained run, and the design and solver setup of the test it ran.
     Run { run_sequence: u64 },
     /// One member of a campaign that never became a run — refused when it
-    /// was authorized or when it was started — and the configured design and
-    /// solver setup it was to run against. There is no run to retain, so the
-    /// member is named by its campaign and its place in it.
+    /// was authorized or when it was started — and the design and solver
+    /// setup of its test. There is no run to retain, so the member is named
+    /// by its campaign and its place in it.
     CampaignMember {
         campaign: crate::product::SimulationCampaignId,
         member_index: u32,
+        test: SimulationPlanId,
     },
     /// The project's stored rule deck: what it holds that this build did not
     /// apply as written.
@@ -850,6 +850,7 @@ impl DiagnosticInputs {
             Self::CampaignMember {
                 campaign,
                 member_index,
+                ..
             } => format!("{owner}\u{1f}member\u{1f}{campaign}\u{1f}{member_index:010}"),
         }
     }
@@ -878,20 +879,17 @@ impl DiagnosticInputs {
             )),
             Self::Dispatch => dispatch_digest(scope, scope.facts.preflight_report_retained),
             Self::Run { run_sequence } => {
-                let retained = model
-                    .simulation
-                    .retained
-                    .runs
-                    .iter()
-                    .any(|run| run.id == *run_sequence);
-                dispatched_setup_digest(scope, &(run_sequence, retained))
+                let run = model.simulation.retained.run_by_sequence(*run_sequence);
+                let identity = (run_sequence, run.is_some());
+                dispatched_setup_digest(scope, &identity, self.test(model))
             }
             // A refused member is decided as a member that ran is: against
             // the design and setup it was to solve.
             Self::CampaignMember {
                 campaign,
                 member_index,
-            } => dispatched_setup_digest(scope, &(campaign, member_index)),
+                ..
+            } => dispatched_setup_digest(scope, &(campaign, member_index), self.test(model)),
             Self::RuleDeck => super::rule_deck::live_input_digest(model),
             Self::Lettering => super::lettering::live_input_digest(model),
             Self::Import { subject } => super::import_report::live_input_digest(model, subject),
@@ -901,8 +899,21 @@ impl DiagnosticInputs {
             Self::Stimuli => stimuli_digest(model),
             // Decided as a run of the design is: against the design and the
             // setup the netlist is built from.
-            Self::GeneratedNetlist => dispatched_setup_digest(scope, &"generated-netlist"),
+            Self::GeneratedNetlist => dispatched_setup_digest(scope, &"generated-netlist", None),
             Self::DesignResolution => model.design_resolution_digest(),
+        }
+    }
+
+    /// The test whose run or refusal the findings are about, where they are
+    /// about one: a deck's run names none.
+    fn test(&self, model: &Model) -> Option<SimulationPlanId> {
+        match self {
+            Self::Run { run_sequence } => {
+                let run = model.simulation.retained.run_by_sequence(*run_sequence)?;
+                Some(run.setup.as_ref()?.test)
+            }
+            Self::CampaignMember { test, .. } => Some(*test),
+            _ => None,
         }
     }
 
@@ -963,29 +974,36 @@ impl Model {
     }
 }
 
-/// The configured design and solver setup a run is solved against, for the
-/// run or campaign member `identity` names.
+/// The design and solver setup of the test `test`, for the run or campaign
+/// member of it `identity` names; the open test's where that names none.
 ///
 /// A failure names conductors and devices; an edited design is no longer the
-/// one those names were read off. The design is the configured one — not
-/// whichever view the reader happens to have open, which staled a failure on
-/// opening another view and un-staled it on coming back — and it is its
-/// content: a value edit is the commonest repair for a run that would not
-/// converge, and the topology counter ignores it. The solver setup is the
-/// run's other input, and the other repair.
+/// one those names were read off. The design is the one the test that ran
+/// simulates — not whichever view or test the reader happens to have open,
+/// which staled a failure on opening another and un-staled it on coming back
+/// — and it is its content: a value edit is the commonest repair for a run
+/// that would not converge, and the topology counter ignores it. The solver
+/// setup is the run's other input, and the other repair. A test deleted since
+/// has neither.
 fn dispatched_setup_digest(
     scope: &DigestScope<'_>,
     identity: &impl serde::Serialize,
+    test: Option<SimulationPlanId>,
 ) -> Result<ContentDigest, String> {
     let model = scope.model;
+    let project = model.workspace.content.project.id();
+    let Some(solved) = model.solved_test(test) else {
+        return digest_of(&(project, identity, test));
+    };
+    let content = scope.configured_content(solved.design);
     digest_of(&(
-        model.workspace.content.project.id(),
+        project,
         identity,
-        model.plan_root_reference().key(),
-        scope.configured_content()?,
-        model.active_plan_revision(),
-        model.sim_setup.options_block(),
-        model.sim_setup.reference_pvt.temperature_celsius.to_bits(),
+        model.workspace.plan_simulation_root(solved.design).key(),
+        (*content).as_ref().map_err(Clone::clone)?,
+        solved.plan,
+        solved.options_block(),
+        solved.temperature_celsius.to_bits(),
         model.model_library_manager.design_inspection_catalog_key(),
     ))
 }
@@ -1001,16 +1019,22 @@ type ConfiguredContent = Result<Vec<(String, ContentDigest)>, String>;
 /// The live state digests are taken against, for one reading of the store.
 ///
 /// Each reading of the configured design walks the configured hierarchy, and
-/// every run batch reads the design's content — a campaign stands one batch
-/// per member — so each reading is taken once per scope and shared, never
+/// every run batch reads its design's content — a campaign stands one batch
+/// per member — so each design is read once per scope and shared, never
 /// across scopes: a scope lives for one reading of the store and sees one
 /// state: the model, and the facts of the features' state it reads.
 struct DigestScope<'a> {
     model: &'a Model,
     facts: SlotFacts,
     topology: std::cell::OnceCell<ConfiguredTopology>,
-    content: std::cell::OnceCell<ConfiguredContent>,
+    content: std::cell::RefCell<Vec<(DesignRun, Arc<ConfiguredContent>)>>,
 }
+
+/// The design a test runs: its cell, and what that elaborates under.
+type DesignRun = (
+    Option<CellViewRef>,
+    rspice_simulation_contract::design_configuration::DesignConfiguration,
+);
 
 impl<'a> DigestScope<'a> {
     fn new(model: &'a Model, facts: SlotFacts) -> Self {
@@ -1018,7 +1042,7 @@ impl<'a> DigestScope<'a> {
             model,
             facts,
             topology: std::cell::OnceCell::new(),
-            content: std::cell::OnceCell::new(),
+            content: std::cell::RefCell::default(),
         }
     }
 
@@ -1027,11 +1051,20 @@ impl<'a> DigestScope<'a> {
             .get_or_init(|| self.model.configured_topology_revision())
     }
 
-    fn configured_content(&self) -> Result<&[(String, ContentDigest)], String> {
-        self.content
-            .get_or_init(|| self.model.configured_design_content())
-            .as_deref()
-            .map_err(Clone::clone)
+    fn configured_content(
+        &self,
+        design: rspice_simulation_contract::design_configuration::PlanDesign<'_>,
+    ) -> Arc<ConfiguredContent> {
+        let mut read = self.content.borrow_mut();
+        if let Some((_, content)) = read.iter().find(|((cell, configuration), _)| {
+            cell.as_ref() == design.cell && *configuration == design.configuration
+        }) {
+            return Arc::clone(content);
+        }
+        let content = Arc::new(self.model.configured_design_content(design));
+        let design = (design.cell.cloned(), design.configuration);
+        read.push((design, Arc::clone(&content)));
+        content
     }
 }
 

@@ -86,14 +86,16 @@ impl AppState {
         error: &str,
     ) {
         let facts = self.slot_facts();
-        self.model.publish_campaign_member_refusal(
-            campaign,
-            member_index,
-            member,
-            refusal,
-            error,
-            facts,
-        );
+        let (test, _) = self.model.active_plan_revision().expect("a test is open");
+        let member =
+            rspice_app_state::workbench::app_state::diagnostic_store::producers::RefusedMember {
+                campaign,
+                index: member_index,
+                test,
+                name: member,
+            };
+        self.model
+            .publish_campaign_member_refusal(member, refusal, error, facts);
     }
 
     #[cfg(test)]
