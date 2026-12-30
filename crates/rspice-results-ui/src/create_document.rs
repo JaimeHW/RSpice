@@ -3,14 +3,10 @@
 
 use egui::{Context, Id};
 use rspice_results::document_creation::ResultDocumentLayout;
-use rspice_ui_kit::widgets::table::{Cell, Column, DataTable};
-use rspice_ui_kit::widgets::{CommandForm, DialogChoice, band_header};
+use rspice_ui_kit::widgets::{CommandForm, DialogChoice};
 use rspice_vocabulary::product::DatasetId;
 
-use crate::document_dialogs::labels_and_selection;
-
-/// Signal rows the list shows before it scrolls by itself.
-const SIGNAL_ROWS: f32 = 8.0;
+use crate::document_dialogs::{labels_and_selection, signal_ticks};
 
 /// The draft the form edits, by identity: the run by its dataset, the
 /// analysis by its place in the run, the sheet by its viewer document. The
@@ -50,7 +46,7 @@ impl Default for CreateResultDocumentDialogState {
 
 /// What the form offers, resolved by the host against the retained runs.
 #[derive(Debug, Clone, Default)]
-pub struct CreateDocumentChoices {
+pub struct CreateDocumentChoices<'a> {
     /// Finished runs, named as the data browser names them.
     pub runs: Vec<(DatasetId, String)>,
     /// The chosen run's analyses, by place, named as the data browser names
@@ -59,9 +55,9 @@ pub struct CreateDocumentChoices {
     /// The sheets that draw the chosen analysis, by viewer document.
     pub viewers: Vec<(&'static str, String)>,
     /// The chosen analysis's signals, when the chosen sheet plots signals.
-    pub signals: Vec<String>,
+    pub signals: Vec<&'a str>,
     /// Where each ticked signal lands, beside `signals`, when the layout has
-    /// more than one pane.
+    /// more than one pane: the panes take the signals by unit.
     pub places: Vec<Option<String>>,
     /// Why Create is refused, when it is.
     pub refusal: Option<String>,
@@ -70,7 +66,7 @@ pub struct CreateDocumentChoices {
 pub fn show(
     ctx: &Context,
     draft: &mut CreateResultDocumentDialogState,
-    choices: &CreateDocumentChoices,
+    choices: &CreateDocumentChoices<'_>,
 ) -> DialogChoice {
     let name_id = Id::new("rspice.create-result-document.name");
     let refusal = draft
@@ -149,50 +145,14 @@ pub fn show(
         draft.signals = ticked;
         return choice;
     }
-    let signals = &choices.signals;
     let choice = form.show_over(ctx, rows, |ui| {
-        let count = format!(
-            "{} of {}",
-            signals
-                .iter()
-                .filter(|signal| ticked.contains(signal))
-                .count(),
-            signals.len()
-        );
-        band_header(ui, "Signals", Some(&count));
-        let columns = [Column::name("Signal", 120.0)];
-        let row_h = rspice_ui_kit::widgets::table::LineHeights::list(
-            &rspice_ui_kit::tokens::Tokens::get(ui.ctx()),
-        )
-        .row;
-        let response = DataTable::new(
+        signal_ticks(
+            ui,
             "rspice.create-result-document.signals",
-            &columns,
-            signals.len(),
-        )
-        .list()
-        .max_height(row_h * SIGNAL_ROWS)
-        .show(ui, |row| {
-            let signal = &signals[row];
-            let cell = Cell::text(signal.as_str()).check(ticked.contains(signal));
-            // The pane a ticked signal lands in, when there is a choice of
-            // pane: the panes take the signals by unit.
-            vec![match choices.places.get(row).and_then(Option::as_deref) {
-                Some(place) => cell.state(place, None),
-                None => cell,
-            }]
-        });
-        if let Some((row, on)) = response.checked {
-            let signal = &signals[row];
-            ticked.retain(|kept| kept != signal);
-            if on {
-                ticked.push(signal.clone());
-            }
-            // The run's order, so the panes plot them as the run lists them.
-            ticked.sort_by_key(|kept| signals.iter().position(|signal| signal == kept));
-            // The panes the ticks land in follow on the next frame.
-            ui.ctx().request_repaint();
-        }
+            &choices.signals,
+            &choices.places,
+            &mut ticked,
+        );
     });
     if ticked != held {
         draft.validation_error = None;

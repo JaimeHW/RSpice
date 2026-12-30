@@ -95,8 +95,8 @@ pub fn open_on(
     if viewer_document(&draft.viewer_id).is_some_and(plots_signals) {
         let names = signal_names(&run.analyses[index]);
         draft.signals = names
-            .into_iter()
-            .filter(|name| signals.contains(name))
+            .filter(|name| signals.iter().any(|signal| signal == name))
+            .map(str::to_owned)
             .collect();
     }
     *state.create_result_document = draft;
@@ -164,11 +164,29 @@ pub(crate) fn show(ctx: &egui::Context, state: &mut ResultsParts<'_>) {
     }
 }
 
-/// What the form offers for `draft`, and why Create is refused, if it is.
-pub fn choices(
-    state: ResultsReads<'_>,
-    draft: &CreateResultDocumentDialogState,
-) -> CreateDocumentChoices {
+/// What a pane can be made of, for New result document and Add pane alike:
+/// the finished runs, the analyses of the one chosen, the sheets that draw
+/// the analysis chosen, and the signals its panes can plot on the sheet
+/// chosen.
+pub(super) struct PaneChoices<'a> {
+    /// Named as the data browser names them.
+    pub runs: Vec<(DatasetId, String)>,
+    /// By place in the run.
+    pub analyses: Vec<(usize, String)>,
+    /// By viewer document, in catalogue order.
+    pub viewers: Vec<(&'static str, String)>,
+    /// Empty for a sheet that plots no ticked signal.
+    pub signals: Vec<&'a str>,
+}
+
+/// What a pane over the analysis at `analysis` of the run `dataset` names can
+/// be made of, drawn on the sheet `viewer`.
+pub(super) fn pane_choices<'a>(
+    state: ResultsReads<'a>,
+    dataset: Option<DatasetId>,
+    analysis: Option<usize>,
+    viewer: &str,
+) -> PaneChoices<'a> {
     // A run goes by its name, and by its label, as the data browser lists
     // it, when another run shares the name.
     let finished_runs: Vec<&SimulationRun> = state
@@ -193,7 +211,7 @@ pub fn choices(
             (run.dataset_id, label.to_owned())
         })
         .collect();
-    let run = draft.dataset_id.and_then(|id| retained_run(state, id));
+    let run = dataset.and_then(|id| retained_run(state, id));
     let analyses = run.map_or_else(Vec::new, |run| {
         run.analyses
             .iter()
@@ -202,22 +220,40 @@ pub fn choices(
             .collect()
     });
     let analysis = run
-        .zip(draft.analysis)
+        .zip(analysis)
         .and_then(|(run, index)| run.analyses.get(index));
-    let viewers = run.zip(analysis).map_or_else(Vec::new, |(run, analysis)| {
-        sheets_of(state, run, analysis)
+    let viewers = analysis.map_or_else(Vec::new, |analysis| {
+        sheets_of(analysis)
             .map(|viewer| (viewer.id, viewer.title.to_owned()))
             .collect()
     });
     let signals = analysis
-        .zip(viewer_document(&draft.viewer_id))
-        .filter(|(_, viewer)| plots_signals(viewer))
-        .map_or_else(Vec::new, |(analysis, _)| signal_names(analysis));
-    let places = analysis.map_or_else(Vec::new, |analysis| {
+        .filter(|_| viewer_document(viewer).is_some_and(plots_signals))
+        .map_or_else(Vec::new, |analysis| signal_names(analysis).collect());
+    PaneChoices {
+        runs,
+        analyses,
+        viewers,
+        signals,
+    }
+}
+
+/// What the form offers for `draft`, and why Create is refused, if it is.
+pub fn choices<'a>(
+    state: ResultsReads<'a>,
+    draft: &CreateResultDocumentDialogState,
+) -> CreateDocumentChoices<'a> {
+    let PaneChoices {
+        runs,
+        analyses,
+        viewers,
+        signals,
+    } = pane_choices(state, draft.dataset_id, draft.analysis, &draft.viewer_id);
+    let places = chosen_analysis(state, draft).map_or_else(Vec::new, |(_, analysis)| {
         let ticked = signals
             .iter()
-            .filter(|signal| draft.signals.contains(signal))
-            .cloned()
+            .filter(|signal| draft.signals.iter().any(|ticked| ticked == *signal))
+            .map(|signal| (*signal).to_owned())
             .collect();
         let spread = spread_by_unit(analysis, ticked, draft.layout.pane_count());
         signals
@@ -225,7 +261,7 @@ pub fn choices(
             .map(|signal| {
                 spread
                     .iter()
-                    .position(|pane| pane.contains(signal))
+                    .position(|pane| pane.iter().any(|plotted| plotted == *signal))
                     .and_then(|index| {
                         rspice_results_ui::chrome::persistent::pane_place(
                             draft.layout.page_layout(),
@@ -294,13 +330,10 @@ fn settle(
 ) {
     let analysis = chosen_analysis(state, draft);
     draft.viewer_id = analysis
-        .and_then(|(run, analysis)| {
+        .and_then(|(_, analysis)| {
             preferred
-                .and_then(|id| sheets_of(state, run, analysis).find(|viewer| viewer.id == id))
-                .or_else(|| {
-                    view_pane_viewer(analysis).filter(|viewer| draws(state, run, viewer, analysis))
-                })
-                .or_else(|| sheets_of(state, run, analysis).next())
+                .and_then(|id| sheets_of(analysis).find(|viewer| viewer.id == id))
+                .or_else(|| view_pane_viewer(analysis))
         })
         .map_or_else(String::new, |viewer| viewer.id.to_owned());
     draft.signals = default_signals(state, draft);
@@ -364,12 +397,12 @@ fn title_taken(state: ResultsReads<'_>, title: &str) -> bool {
 }
 
 /// What the data browser calls `analysis`.
-fn analysis_name(analysis: &AnalysisResult) -> String {
+pub(super) fn analysis_name(analysis: &AnalysisResult) -> String {
     crate::workbench::docks::navigator::results::analysis_label(analysis)
 }
 
 /// A run a document can read: one that has stopped and kept an analysis.
-fn finished(run: &SimulationRun) -> bool {
+pub(super) fn finished(run: &SimulationRun) -> bool {
     !matches!(
         run.lifecycle,
         SimulationRunLifecycle::Preparing
@@ -378,85 +411,40 @@ fn finished(run: &SimulationRun) -> bool {
     ) && !run.analyses.is_empty()
 }
 
-/// The sheets a pane draws `analysis` of `run` on, in catalogue order.
-fn sheets_of<'a>(
-    state: ResultsReads<'a>,
-    run: &'a SimulationRun,
-    analysis: &'a AnalysisResult,
-) -> impl Iterator<Item = &'static ViewerDocumentDefinition> + 'a {
+/// The sheets a pane draws `analysis` on, in catalogue order.
+fn sheets_of(
+    analysis: &AnalysisResult,
+) -> impl Iterator<Item = &'static ViewerDocumentDefinition> + '_ {
     VIEWER_DOCUMENTS
         .iter()
-        .filter(move |viewer| draws(state, run, viewer, analysis))
+        .filter(move |viewer| draws(viewer, analysis))
 }
 
-/// Whether a pane of `viewer` draws `analysis` of `run`: a released sheet
-/// that renders its kind, and for the eye one that folds it, as the eye
-/// sheet folds before it draws. An eye that folds nothing draws only why.
-fn draws(
-    state: ResultsReads<'_>,
-    run: &SimulationRun,
-    viewer: &ViewerDocumentDefinition,
-    analysis: &AnalysisResult,
-) -> bool {
-    renders(viewer, analysis) && (viewer.art != ViewerArt::Eye || eye_folds(state, run, analysis))
-}
-
-/// Whether `viewer` is a released sheet that renders `analysis`' kind.
-fn renders(viewer: &ViewerDocumentDefinition, analysis: &AnalysisResult) -> bool {
+/// Whether a pane of `viewer` draws `analysis`: a released sheet that renders
+/// its kind. No sample is read for it: an eye over a record that folds none
+/// says why in its pane.
+pub(super) fn draws(viewer: &ViewerDocumentDefinition, analysis: &AnalysisResult) -> bool {
     viewer.release == ViewerReleaseClass::ReleaseTarget
         && analysis_matches_viewer(viewer, analysis.analysis_type)
         && super::persistent_document::renderer_supports_analysis(viewer.id, analysis)
-}
-
-/// Whether the eye folds `analysis` of `run` as a pane of it would: at the
-/// settings the reader gave its eye, from the source its sheet would take.
-/// The fold reads the whole record, so the answer for the last result asked
-/// about is kept while the result and those settings stand.
-fn eye_folds(state: ResultsReads<'_>, run: &SimulationRun, analysis: &AnalysisResult) -> bool {
-    use crate::state::SpecializedViewerCacheProvenance;
-    use rspice_results_ui::eye_diagram::EyeFold;
-    type Asked = (SpecializedViewerCacheProvenance, EyeFold, Option<String>);
-    thread_local! {
-        static LAST: std::cell::RefCell<Option<(Asked, bool)>> =
-            const { std::cell::RefCell::new(None) };
-    }
-    let owner = SpecializedViewerCacheProvenance::for_analysis(run.dataset_id, analysis);
-    let fold = state.results.eye_fold_for(owner);
-    // The spectrum's source stands in for the eye's own only on the result
-    // Results shows, whose spectrum it is.
-    let spectrum = (state.model.active_specialized_viewer_cache_provenance() == Some(owner))
-        .then(|| state.viewer_reading().fft_source)
-        .flatten();
-    let asked = (owner, fold, spectrum);
-    if let Some(folds) = LAST.with_borrow(|last| {
-        last.as_ref()
-            .and_then(|(held, folds)| (*held == asked).then_some(*folds))
-    }) {
-        return folds;
-    }
-    let folds =
-        crate::simulation::SimulationController::eye_folds(analysis, &asked.1, asked.2.as_deref());
-    LAST.set(Some((asked, folds)));
-    folds
 }
 
 /// Whether a pane of `viewer` draws each signal the reader ticks as a trace
 /// of its own. A table or chart of the analysis as a whole draws no ticked
 /// signal, and the spectrum and eye sheets transform the one source their
 /// own bar picks.
-fn plots_signals(viewer: &ViewerDocumentDefinition) -> bool {
+pub(super) fn plots_signals(viewer: &ViewerDocumentDefinition) -> bool {
     matches!(
         viewer.art,
         ViewerArt::Wave | ViewerArt::Bode | ViewerArt::Phase | ViewerArt::Smith | ViewerArt::Polar
     )
 }
 
-fn signal_names(analysis: &AnalysisResult) -> Vec<String> {
+fn signal_names(analysis: &AnalysisResult) -> impl Iterator<Item = &str> {
     analysis
         .waveforms
         .iter()
-        .map(|waveform| waveform.name.clone())
-        .collect()
+        .map(|waveform| waveform.name.as_str())
 }
 
 fn retained_run(state: ResultsReads<'_>, dataset_id: DatasetId) -> Option<&SimulationRun> {
@@ -469,10 +457,7 @@ fn retained_run(state: ResultsReads<'_>, dataset_id: DatasetId) -> Option<&Simul
         .find(|run| run.dataset_id == dataset_id)
 }
 
-pub(super) fn analysis_matches_viewer(
-    viewer: &ViewerDocumentDefinition,
-    analysis: AnalysisType,
-) -> bool {
+fn analysis_matches_viewer(viewer: &ViewerDocumentDefinition, analysis: AnalysisType) -> bool {
     viewer.analysis_ids.is_empty()
         || viewer.analysis_ids.contains(&analysis_manifest_id(analysis))
         // TEMP is the canonical tabular temperature-sweep authority. RSpice's
@@ -557,27 +542,19 @@ pub fn resolve_draft<'a>(
     let Some(analysis) = draft.analysis.and_then(|index| run.analyses.get(index)) else {
         return invalid("Choose an analysis.".to_owned());
     };
-    let Some(viewer) =
-        viewer_document(&draft.viewer_id).filter(|viewer| draws(state, run, viewer, analysis))
+    let Some(viewer) = viewer_document(&draft.viewer_id).filter(|viewer| draws(viewer, analysis))
     else {
-        return invalid(if sheets_of(state, run, analysis).next().is_none() {
+        return invalid(if sheets_of(analysis).next().is_none() {
             format!("No sheet draws {}.", analysis_name(analysis))
         } else {
             "Choose a sheet.".to_owned()
         });
     };
-    // No tick gives an empty pane the reader plots into, as Add pane does.
+    let plotted = pane_signals(viewer, analysis, &draft.signals);
     let panes = if plots_signals(viewer) {
-        let names = signal_names(analysis);
-        let ticked = draft
-            .signals
-            .iter()
-            .filter(|signal| names.contains(signal))
-            .cloned()
-            .collect();
-        spread_by_unit(analysis, ticked, draft.layout.pane_count())
+        spread_by_unit(analysis, plotted, draft.layout.pane_count())
     } else {
-        vec![deck_plotted(analysis); draft.layout.pane_count()]
+        vec![plotted; draft.layout.pane_count()]
     };
     Ok(ResolvedDraft {
         name,
@@ -587,6 +564,25 @@ pub fn resolve_draft<'a>(
         layout: draft.layout,
         panes,
     })
+}
+
+/// What the panes of `viewer` over `analysis` plot of the signals `ticked`
+/// in the form: those the analysis holds. No tick gives an empty pane the
+/// reader plots into. A sheet that plots no ticked signal keeps what the
+/// deck names.
+pub(super) fn pane_signals(
+    viewer: &ViewerDocumentDefinition,
+    analysis: &AnalysisResult,
+    ticked: &[String],
+) -> Vec<String> {
+    if !plots_signals(viewer) {
+        return deck_plotted(analysis);
+    }
+    ticked
+        .iter()
+        .filter(|signal| signal_names(analysis).any(|name| name == signal.as_str()))
+        .cloned()
+        .collect()
 }
 
 /// `ticked` spread over `panes` panes by unit, as a run opens with a strip
@@ -639,7 +635,7 @@ pub fn draft_over(
         let viewer = viewer_document(&viewer_id)?;
         run.analyses
             .iter()
-            .position(|analysis| draws(state, run, viewer, analysis))
+            .position(|analysis| draws(viewer, analysis))
     });
     let mut draft = CreateResultDocumentDialogState {
         open: true,
@@ -714,7 +710,7 @@ pub(super) fn run_source_analysis(
 /// new document's pane over it plots, as a run's own view does. A run that
 /// names none gives a pane that plots nothing until the reader ticks a
 /// signal; a pane never plots every signal of a run it was not told to.
-pub(super) fn deck_plotted(analysis: &AnalysisResult) -> Vec<String> {
+fn deck_plotted(analysis: &AnalysisResult) -> Vec<String> {
     analysis
         .waveforms
         .iter()
@@ -905,11 +901,7 @@ pub fn commit(state: &mut ResultsParts<'_>) -> Result<ResultDocumentId, CreateRe
 pub(super) fn view_pane_viewer(
     analysis: &AnalysisResult,
 ) -> Option<&'static ViewerDocumentDefinition> {
-    let draws = |viewer: &&'static ViewerDocumentDefinition| {
-        viewer.release == ViewerReleaseClass::ReleaseTarget
-            && analysis_matches_viewer(viewer, analysis.analysis_type)
-            && super::persistent_document::renderer_supports_analysis(viewer.id, analysis)
-    };
+    let draws = |viewer: &&'static ViewerDocumentDefinition| draws(viewer, analysis);
     // The analysis' default sheets first, as the quick view opens on them.
     ResultViewer::default_sheets(analysis.analysis_type)
         .iter()
@@ -1116,9 +1108,8 @@ mod tests {
             ]);
             for viewer in VIEWER_DOCUMENTS
                 .iter()
-                .filter(|viewer| renders(viewer, &analysis))
+                .filter(|viewer| draws(viewer, &analysis))
             {
-                assert_eq!(viewer.release, ViewerReleaseClass::ReleaseTarget);
                 assert!(
                     ResultViewer::from_viewer_document_id(viewer.id).is_some(),
                     "{} is offered for {analysis_type:?} with no sheet to draw it",
@@ -1144,7 +1135,7 @@ mod tests {
             assert!(
                 VIEWER_DOCUMENTS
                     .iter()
-                    .any(|viewer| viewer.id == "viewer-bode" && renders(viewer, &analysis)),
+                    .any(|viewer| viewer.id == "viewer-bode" && draws(viewer, &analysis)),
                 "the noise sheet draws {analysis_type:?} but is not offered for it"
             );
         }

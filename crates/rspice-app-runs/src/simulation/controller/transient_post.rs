@@ -541,29 +541,6 @@ impl SimulationController {
     pub fn analysis_supports_transient_derivation(analysis_type: AnalysisType) -> bool {
         analysis_type.is_time_domain()
     }
-
-    /// Whether the eye folds `analysis` into at least one acquisition, by
-    /// the fold the eye sheet makes of the result it shows before it draws:
-    /// the signal `fold` names, else `spectrum_source`, at `fold`'s bit
-    /// period and clock. It reads
-    /// the source whole and waits, as the sheet's job does.
-    pub fn eye_folds(
-        analysis: &crate::state::AnalysisResult,
-        fold: &EyeFold,
-        spectrum_source: Option<&str>,
-    ) -> bool {
-        if !Self::analysis_supports_transient_derivation(analysis.analysis_type) {
-            return false;
-        }
-        let named = fold.source.as_deref().or(spectrum_source);
-        let Some(waveform) = named_signal(&analysis.waveforms, named) else {
-            return false;
-        };
-        let clock = clock_of(&analysis.waveforms, fold);
-        fold_eye(&waveform.x, &waveform.y, clock.as_ref(), fold)
-            .0
-            .is_some()
-    }
 }
 
 /// Does the eye currently on screen answer the bit period being asked for?

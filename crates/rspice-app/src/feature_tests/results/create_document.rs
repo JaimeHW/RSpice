@@ -111,48 +111,17 @@ fn the_sheets_offered_are_the_ones_that_draw_the_chosen_analysis() {
     assert!(!ac.contains(&"viewer-waveform"), "{ac:?}");
 }
 
-/// A PRBS-7 bit stream of `bits` bits, a nanosecond each, whose edges take
-/// the first fifth of a bit, sampled twenty times a bit.
-fn bit_stream(bits: usize) -> (Vec<f64>, Vec<f64>) {
-    const BIT: f64 = 1e-9;
-    const SAMPLES: usize = 20;
-    let mut register: u8 = 0x7f;
-    let levels: Vec<f64> = (0..bits)
-        .map(|_| {
-            let bit = ((register >> 6) ^ (register >> 5)) & 1;
-            register = ((register << 1) | bit) & 0x7f;
-            f64::from(bit)
-        })
-        .collect();
-    let mut time = Vec::with_capacity(bits * SAMPLES);
-    let mut value = Vec::with_capacity(bits * SAMPLES);
-    for (index, &level) in levels.iter().enumerate() {
-        let from = levels[index.saturating_sub(1)];
-        for sample in 0..SAMPLES {
-            let along = sample as f64 / SAMPLES as f64;
-            time.push((index as f64 + along) * BIT);
-            value.push(from + (level - from) * (along / 0.2).min(1.0));
-        }
-    }
-    (time, value)
-}
-
-/// The eye is offered only for a transient it folds, as its sheet folds one
-/// before it draws: a bit stream, never a step response, whose eye would
-/// only say it has no usable source; and the eye chosen is the sheet made.
+/// The eye is offered for every transient, by its kind: no form folds a
+/// record to decide, and a step response's eye says in its pane why it has
+/// none. An AC analysis has no eye. The eye chosen is the sheet made.
 #[test]
-fn the_eye_is_offered_only_for_a_transient_it_folds() {
+fn the_eye_is_offered_for_every_transient() {
     let mut app = RSpiceApp::test_instance();
-    let (time, data) = bit_stream(300);
-    let mut run = SimulationRun::new(7);
-    run.lifecycle = SimulationRunLifecycle::Completed;
-    run.analyses.push(
-        AnalysisResult::new(11, AnalysisType::Transient, "Link").with_waveforms(vec![
-            RetainedTrace::new("V(data)", time, data, String::new()),
-        ]),
-    );
-    run.analyses
-        .push(analysis_of(12, AnalysisType::Transient, "Step response"));
+    let mut run = transient_and_ac_run();
+    let run = {
+        run.analyses[0].label = "Step response".to_owned();
+        run
+    };
     app.state.model.simulation.retained.runs = vec![run.clone()].into();
     let eye = |analysis: usize| {
         draft(
@@ -171,15 +140,15 @@ fn the_eye_is_offered_only_for_a_transient_it_folds() {
             .any(|(id, _)| *id == "eye-viewer")
     };
 
-    assert!(offered(0), "the bit stream's eye is offered");
-    assert!(!offered(1), "the step response's eye is not");
-    let bit_stream_eye = eye(0);
-    let resolved = resolve_draft(app.state.results_reads(), &bit_stream_eye)
-        .expect("the bit stream's eye resolves");
+    assert!(offered(0), "a step response's eye is offered");
+    assert!(!offered(1), "an AC analysis has none");
+    let step_eye = eye(0);
+    let resolved = resolve_draft(app.state.results_reads(), &step_eye)
+        .expect("the step response's eye resolves");
     assert_eq!(resolved.viewer.id, "eye-viewer");
     assert!(
         resolve_draft(app.state.results_reads(), &eye(1)).is_err(),
-        "the step response's eye is refused"
+        "an AC analysis's eye is refused"
     );
 }
 
@@ -2146,18 +2115,19 @@ const SWEPT_DIVIDER_DECK: &str =
     "* swept divider\nV1 in 0 1\nR1 in out 1k\nR2 out 0 1k\n.dc V1 0 1 0.1\n.end\n";
 
 /// What one pane-full of a document shows once it is drawn: its plots'
-/// traces for a sheet of signals, else its table's rows. The inspector's
-/// measurement rows are not the document's.
+/// traces for a sheet of signals, else its table's rows, or the reason an
+/// eye pane gives for a record with too few transitions to fold. The
+/// inspector's measurement rows are not the document's.
 #[cfg(not(target_arch = "wasm32"))]
 fn shown_items(nodes: &[(egui::accesskit::NodeId, egui::accesskit::Node)]) -> usize {
     drawn_traces(nodes)
         + nodes
             .iter()
             .filter(|(_, node)| {
-                node.role() == egui::accesskit::Role::Row
-                    && !node
-                        .label()
-                        .is_some_and(|label| label.starts_with("Measurement: "))
+                let row = node.role() == egui::accesskit::Role::Row;
+                let label = node.label().unwrap_or_default();
+                row && !label.starts_with("Measurement: ")
+                    || label.ends_with("set the data rate to fold the eye")
             })
             .count()
 }

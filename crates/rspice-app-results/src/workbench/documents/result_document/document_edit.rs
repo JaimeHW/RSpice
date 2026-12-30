@@ -16,7 +16,7 @@ use rspice_results_ui::document_dialogs::{
 use rspice_ui_kit::widgets::DialogChoice;
 
 use crate::product::{DatasetBinding, ResultDocumentId};
-use crate::results::viewer_catalog::{VIEWER_DOCUMENTS, ViewerReleaseClass, viewer_document};
+use crate::results::viewer_catalog::viewer_document;
 use crate::results::visualization_document::{
     DocumentEdit, EntityRef, NewPane, PageLayout, PaneDataBinding, PaneId, PanePlacement,
     VisualizationDocument, VisualizationTransactionReceipt,
@@ -296,62 +296,80 @@ pub fn open_add_pane(state: &mut ResultsParts<'_>) {
             .active_analysis()
             .map(|analysis| analysis.id),
         viewer: Some(state.results.session.viewer),
+        ..AddPaneDraft::default()
     };
     *state.result_document_dialog = Some(ResultDocumentDialog::AddPane(draft));
 }
 
-/// The sheets a pane bound to `analysis` can draw: release viewers whose data
-/// contract the analysis meets and whose native renderer presents it.
-fn pane_viewers(analysis: &AnalysisResult) -> Vec<(ResultViewer, String)> {
-    let mut viewers: Vec<(ResultViewer, String)> = Vec::new();
-    for definition in VIEWER_DOCUMENTS.iter() {
-        let Some(viewer) = ResultViewer::from_viewer_document_id(definition.id) else {
-            continue;
-        };
-        if definition.release == ViewerReleaseClass::ReleaseTarget
-            && super::create_document::analysis_matches_viewer(definition, analysis.analysis_type)
-            && super::persistent_document::renderer_supports_analysis(definition.id, analysis)
-            && !viewers.iter().any(|(candidate, _)| *candidate == viewer)
-        {
-            viewers.push((viewer, definition.title.to_owned()));
-        }
-    }
-    viewers
-}
-
-/// Resolve the form's choices against the retained datasets, moving any
-/// selection that no longer exists onto the first one that does.
-pub fn add_pane_choices(state: ResultsReads<'_>, draft: &mut AddPaneDraft) -> AddPaneChoices {
+/// Resolve the form's choices against the retained runs, by the rules New
+/// result document offers its own by. A selection that no longer exists moves
+/// onto the first one that does, and an analysis newly chosen starts on the
+/// signals Results plots of it.
+pub fn add_pane_choices<'a>(
+    state: ResultsReads<'a>,
+    draft: &mut AddPaneDraft,
+) -> AddPaneChoices<'a> {
+    use super::create_document::{PaneChoices, draws, finished, pane_choices, view_pane_viewer};
     let runs = &state.model.simulation.retained.runs;
-    let datasets = runs
-        .iter()
-        .map(|run| (run.dataset_id, format!("Run {} · {}", run.id, run.label)))
-        .collect();
     let run = draft
         .dataset
         .and_then(|dataset| runs.iter().find(|run| run.dataset_id == dataset))
-        .or_else(|| runs.iter().next());
+        .filter(|run| finished(run))
+        .or_else(|| runs.iter().find(|run| finished(run)));
     draft.dataset = run.map(|run| run.dataset_id);
-    let analyses = run.map_or_else(Vec::new, |run| {
-        run.analyses
-            .iter()
-            .map(|analysis| (analysis.id, analysis.label.clone()))
-            .collect()
-    });
-    let analysis = run.and_then(|run| {
+    let index = run.and_then(|run| {
+        let held = |id| run.analyses.iter().position(|analysis| analysis.id == id);
         draft
             .analysis
-            .and_then(|id| run.analyses.iter().find(|analysis| analysis.id == id))
-            .or_else(|| run.analyses.first())
+            .and_then(held)
+            .or_else(|| (!run.analyses.is_empty()).then_some(0))
     });
+    let chosen = run
+        .zip(index)
+        .map(|(run, index)| (run, &run.analyses[index]));
+    let analysis = chosen.map(|(_, analysis)| analysis);
     draft.analysis = analysis.map(|analysis| analysis.id);
-    let viewers = analysis.map_or_else(Vec::new, pane_viewers);
-    if !draft
+    let drawn = |viewer: ResultViewer| {
+        viewer_document(viewer.viewer_document_id())
+            .zip(analysis)
+            .is_some_and(|(viewer, analysis)| draws(viewer, analysis))
+    };
+    // By its document's own viewer, as the list names it: two views of one
+    // document are one sheet here.
+    draft.viewer = draft
         .viewer
-        .is_some_and(|viewer| viewers.iter().any(|(candidate, _)| *candidate == viewer))
-    {
-        draft.viewer = viewers.first().map(|(viewer, _)| *viewer);
+        .filter(|viewer| drawn(*viewer))
+        .map(ResultViewer::viewer_document_id)
+        .or_else(|| analysis.and_then(view_pane_viewer).map(|viewer| viewer.id))
+        .and_then(ResultViewer::from_viewer_document_id);
+    let of = chosen.map(|(run, analysis)| (run.dataset_id, analysis.id));
+    if draft.ticked_for != of {
+        draft.ticked_for = of;
+        draft.signals = chosen.map_or_else(Vec::new, |(run, analysis)| {
+            super::working_view::shown_signals(state, run, analysis)
+        });
     }
+    let PaneChoices {
+        runs: datasets,
+        analyses,
+        viewers,
+        signals,
+    } = pane_choices(
+        state,
+        draft.dataset,
+        index,
+        draft.viewer.map_or("", ResultViewer::viewer_document_id),
+    );
+    let analyses = run.map_or_else(Vec::new, |run| {
+        analyses
+            .into_iter()
+            .map(|(index, name)| (run.analyses[index].id, name))
+            .collect()
+    });
+    let viewers = viewers
+        .into_iter()
+        .filter_map(|(id, title)| Some((ResultViewer::from_viewer_document_id(id)?, title)))
+        .collect();
     let position = active_document_id(state).and_then(|document_id| {
         let (_, pane_id) = super::persistent_document::reading_position(state, document_id)?;
         let document = state
@@ -364,18 +382,20 @@ pub fn add_pane_choices(state: ResultsReads<'_>, draft: &mut AddPaneDraft) -> Ad
     });
     let refusal = if position.is_none() {
         Some("Open a result document to add a pane to it.".to_owned())
-    } else if analysis.is_none() {
-        Some("No retained analysis to show.".to_owned())
-    } else if draft.viewer.is_none() {
-        Some("No sheet can draw this analysis in a pane.".to_owned())
+    } else if let Some(analysis) = analysis {
+        draft.viewer.is_none().then(|| {
+            let name = super::create_document::analysis_name(analysis);
+            format!("No sheet draws {name}.")
+        })
     } else {
-        None
+        Some("No finished run holds an analysis to show.".to_owned())
     };
     AddPaneChoices {
         anchor: position.unwrap_or_default(),
         datasets,
         analyses,
         viewers,
+        signals,
         refusal,
     }
 }
@@ -407,15 +427,11 @@ fn add_pane(state: &mut ResultsParts<'_>, draft: &AddPaneDraft) -> Result<(), St
         .ok_or_else(|| "The selected analysis is no longer retained.".to_owned())?;
     let viewer = draft
         .viewer
-        .filter(|viewer| {
-            pane_viewers(analysis)
-                .iter()
-                .any(|(candidate, _)| candidate == viewer)
-        })
-        .ok_or_else(|| "The selected sheet cannot draw this analysis.".to_owned())?;
+        .ok_or_else(|| "No sheet is selected.".to_owned())?;
     let viewer_id = viewer.viewer_document_id();
     let definition = viewer_document(viewer_id)
-        .ok_or_else(|| "The selected sheet is not a registered viewer.".to_owned())?;
+        .filter(|definition| super::create_document::draws(definition, analysis))
+        .ok_or_else(|| "The selected sheet cannot draw this analysis.".to_owned())?;
     let digest = super::retained_dataset_digest(state.results_reads(), run);
     let source = super::create_document::source_reference(run, analysis, digest)
         .map_err(|error| error.to_string())?;
@@ -454,7 +470,7 @@ fn add_pane(state: &mut ResultsParts<'_>, draft: &AddPaneDraft) -> Result<(), St
         placement: PanePlacement::Below {
             anchor_pane_id: anchor,
         },
-        plotted: super::create_document::deck_plotted(analysis),
+        plotted: super::create_document::pane_signals(definition, analysis, &draft.signals),
     }));
     let receipt = transact(state, document_id, edits)?;
     if let Some(pane_id) = receipt.created.iter().find_map(|entity| match entity {
