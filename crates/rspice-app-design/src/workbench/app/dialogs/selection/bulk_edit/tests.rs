@@ -26,6 +26,64 @@ fn wildcard_filter_is_case_insensitive_and_anchored_when_requested() {
     assert!(!wildcard_match("*189", "OPA189/tt"));
 }
 
+/// The open dialog reads the project's parts once and plans them once: the
+/// rows again when a drawing or the filter changes, the plan alone when the
+/// new value or a tick does.
+#[test]
+fn the_rows_and_the_plan_stand_until_what_they_are_read_from_changes() {
+    let mut state = DesignTestHost::default();
+    let part = |id: u64| {
+        let at = Point::new(i32::try_from(id).expect("a small id") * 40, 0);
+        let mut part = Component::new(id, ComponentType::Resistor, at);
+        part.name = format!("R{id}");
+        part.value = "1k".to_owned();
+        part
+    };
+    state.model.schematic.document_mut_for_test().components = (1..=500).map(part).collect();
+    let mut dialog = SelectionBulkEditDialogState::default();
+    open_selection_bulk_edit_dialog(
+        &mut dialog,
+        &SelectionBulkFilterSession::default(),
+        &state.model,
+    );
+    let shown = |dialog: &mut SelectionBulkEditDialogState, state: &DesignTestHost| {
+        let reader = FieldReader {
+            registry: &state.design.property_registry,
+            locale: state.workbench.number_locale,
+        };
+        let listed = shown_rows(dialog, &state.model);
+        let plan = shown_plan(dialog, &state.model, reader, &listed);
+        let authority = dialog.authority.as_ref().expect("an open dialog");
+        (listed, plan, authority.stale_reason(&state.model))
+    };
+    let first = shown(&mut dialog, &state);
+    assert_eq!(
+        (first.0.rows.len(), first.1.reached, first.1.ticked),
+        (500, 500, 0)
+    );
+    let again = shown(&mut dialog, &state);
+    assert!(Arc::ptr_eq(&first.0, &again.0) && Arc::ptr_eq(&first.1, &again.1));
+    assert_eq!(again.2, None);
+
+    dialog.selected.insert(first.0.rows[0].key.clone());
+    dialog.new_value = "2k".to_owned();
+    let typed = shown(&mut dialog, &state);
+    assert!(
+        Arc::ptr_eq(&first.0, &typed.0),
+        "a new value finds the same parts"
+    );
+    assert_eq!((typed.1.changed(), typed.1.ticked), (1, 1));
+
+    let document = state.model.schematic.document_mut_for_test();
+    document.components.push(part(501));
+    let edited = shown(&mut dialog, &state);
+    assert_eq!(edited.0.rows.len(), 501);
+    assert!(
+        edited.2.is_some(),
+        "the drawing was edited under the dialog"
+    );
+}
+
 /// A pattern without `*` is the whole text, so `value = 1k` does not tick
 /// 5.1k, 11k or 1k5; with `*`, a piece is found wherever it falls, so `R*0`
 /// finds R100 though R's first 0 is not its last character.
@@ -240,7 +298,7 @@ fn temperature_reaches_only_parts_that_take_one() {
         ]
     );
     assert_eq!(
-        plan_hint(&state.design.selection_bulk_edit, &rows, &plan).0,
+        plan_hint(&state.design.selection_bulk_edit, &plan).0,
         "1 part changes; 1 is skipped."
     );
 }
@@ -843,7 +901,7 @@ fn each_part_reads_from_and_to_and_apply_writes_only_what_changes() {
         ]
     );
     assert_eq!(
-        plan_hint(&state.design.selection_bulk_edit, &rows, &plan).0,
+        plan_hint(&state.design.selection_bulk_edit, &plan).0,
         "1 part changes."
     );
 

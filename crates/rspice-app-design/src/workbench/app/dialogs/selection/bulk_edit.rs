@@ -47,6 +47,7 @@ use crate::workbench::app::actions::property_edit::FieldReader;
 use crate::workbench::app::actions::workspace::sync_active_schematic;
 use crate::workbench::app::dialogs::find_replace::drawings_stamp;
 use crate::workbench::app_state::Model;
+use crate::workbench::design::navigator::hierarchy_tree::sheets_stamp;
 use crate::workbench::state::WorkbenchSession;
 
 pub const TITLE: &str = "Bulk edit";
@@ -102,8 +103,12 @@ impl SelectionBulkRow {
 pub(crate) struct SelectionBulkEditAuthority {
     active: SchematicEditAuthority,
     active_key: String,
+    /// The stamp of the drawing in front as it was captured.
+    active_stamp: u64,
     design_management_revision: u64,
-    project_buffers: Vec<(String, SchematicSnapshot, ByOthers)>,
+    /// Every other drawing by its key, with its stamp, its document and what
+    /// others did to it.
+    project_buffers: Vec<(String, u64, SchematicSnapshot, ByOthers)>,
 }
 
 /// The revision of what the project says of its drawings, without the steps
@@ -131,6 +136,7 @@ impl SelectionBulkEditAuthority {
             .map(|(key, schematic)| {
                 (
                     key.clone(),
+                    schematic.content_stamp(),
                     SchematicSnapshot::capture(schematic.document()),
                     schematic.by_others(),
                 )
@@ -140,11 +146,14 @@ impl SelectionBulkEditAuthority {
         Self {
             active: SchematicEditAuthority::capture(model),
             active_key,
+            active_stamp: model.schematic.editor_ref().design.content_stamp(),
             design_management_revision: own_design_management_revision(model),
             project_buffers,
         }
     }
 
+    /// What changed under the open dialog. It is asked every frame, so a
+    /// drawing is compared only where its stamp says that it was written.
     fn stale_reason(&self, model: &Model) -> Option<String> {
         let reopen = |reason: &str| format!("{reason}. Close Bulk edit and open it again.");
         let current = crate::workbench::app::schematic_editor_request_source(model);
@@ -154,8 +163,9 @@ impl SelectionBulkEditAuthority {
         if self.active.source.document_epoch != current.document_epoch {
             return Some(reopen("The active schematic buffer changed"));
         }
+        let drawn = model.schematic.editor_ref().design.content_stamp();
         if self.active.source.topology_version != current.topology_version
-            || !self.active.drawing_stands(model)
+            || (self.active_stamp != drawn && !self.active.drawing_stands(model))
         {
             return Some(reopen("The active schematic changed"));
         }
@@ -188,11 +198,14 @@ impl SelectionBulkEditAuthority {
         if live_external.len() != self.project_buffers.len() {
             return Some(reopen("The project schematic set changed"));
         }
-        for (key, expected, by_others) in &self.project_buffers {
+        for (key, stamp, expected, by_others) in &self.project_buffers {
             let Some(live) = model.workspace.content.schematic_buffers.get(key) else {
                 return Some(reopen("A project schematic was closed"));
             };
-            if *by_others == live.by_others() && !expected.is_equal_document(live.document()) {
+            if *stamp != live.content_stamp()
+                && *by_others == live.by_others()
+                && !expected.is_equal_document(live.document())
+            {
                 return Some(reopen("A project schematic changed"));
             }
         }
@@ -221,17 +234,65 @@ pub struct SelectionBulkEditDialogState {
     authority: Option<SelectionBulkEditAuthority>,
     pub(crate) error: Option<String>,
     table: TableState,
+    /// What the filter finds, with what it was found in.
+    listed: Option<(RowsRead, Arc<ListedRows>)>,
     /// What Apply would do, with what it was worked out from.
     planned: Option<(PlanRead, Arc<BulkPlan>)>,
 }
 
-/// Everything a plan is worked out from, but for the rows the filter finds
-/// in the same drawings.
+/// Everything the rows are read from. Equal reads give equal rows.
 #[derive(Debug, Clone, PartialEq)]
-struct PlanRead {
+struct RowsRead {
+    front: String,
     drawings: u64,
+    sheets: u64,
     catalog: u64,
+    stimuli: u64,
+    read_only: bool,
     filter: SelectionBulkFilter,
+}
+
+/// The rows the filter finds, as the list draws them.
+#[derive(Debug, Default)]
+struct ListedRows {
+    rows: Vec<SelectionBulkRow>,
+    /// Every kind of part in reach, whichever kind is chosen.
+    kinds: Vec<String>,
+    /// Each row's key in the table.
+    keys: Vec<RowKey>,
+    /// Each drawing's name with its first row, where there are several.
+    groups: Vec<(String, usize)>,
+}
+
+impl ListedRows {
+    fn of(model: &Model, filter: &SelectionBulkFilter) -> Self {
+        let (rows, kinds) = build_rows_and_kinds(model, filter);
+        let mut groups = rows
+            .iter()
+            .enumerate()
+            .filter(|(index, row)| *index == 0 || rows[index - 1].key.view_key != row.key.view_key)
+            .map(|(index, row)| (drawing_label(&row.key.view_key), index))
+            .collect::<Vec<_>>();
+        // One drawing needs no head naming it.
+        if groups.len() < 2 {
+            groups.clear();
+        }
+        Self {
+            keys: rows
+                .iter()
+                .map(|row| RowKey::Text(format!("{}#{}", row.key.view_key, row.key.object_id)))
+                .collect(),
+            groups,
+            rows,
+            kinds,
+        }
+    }
+}
+
+/// Everything a plan is worked out from beside the rows it is for.
+#[derive(Debug, Clone)]
+struct PlanRead {
+    listed: Arc<ListedRows>,
     selected: BTreeSet<SelectionBulkRowKey>,
     property: SelectionBulkProperty,
     new_value: String,
@@ -307,8 +368,32 @@ pub fn open_selection_bulk_edit_dialog(
         authority: Some(authority),
         error: None,
         table: TableState::default(),
+        listed: None,
         planned: None,
     };
+}
+
+/// The rows of the open form, which asks every frame: they are read again
+/// only once something they are read from changes.
+fn shown_rows(dialog: &mut SelectionBulkEditDialogState, model: &Model) -> Arc<ListedRows> {
+    let content = &model.workspace.content;
+    let read = RowsRead {
+        front: content.active_schematic_reference().key(),
+        drawings: drawings_stamp(model),
+        sheets: sheets_stamp(model),
+        catalog: model.library_manager.catalog().stamp(),
+        stimuli: content.stimulus_library.stamp(),
+        read_only: model.safe_mode.project_read_only(),
+        filter: dialog.filter.clone(),
+    };
+    match &dialog.listed {
+        Some((held, listed)) if *held == read => Arc::clone(listed),
+        _ => {
+            let listed = Arc::new(ListedRows::of(model, &dialog.filter));
+            dialog.listed = Some((read, Arc::clone(&listed)));
+            listed
+        }
+    }
 }
 
 /// [`plan_rows`] for the open form, which asks every frame: each ticked part
@@ -317,34 +402,38 @@ fn shown_plan(
     dialog: &mut SelectionBulkEditDialogState,
     model: &Model,
     reader: FieldReader<'_>,
-    rows: &[SelectionBulkRow],
+    listed: &Arc<ListedRows>,
 ) -> Arc<BulkPlan> {
+    let policy = model.preferences.quantity_presentation_policy();
+    if let Some((read, plan)) = &dialog.planned
+        && Arc::ptr_eq(&read.listed, listed)
+        && read.property == dialog.property
+        && read.new_value == dialog.new_value
+        && read.locale == reader.locale
+        && read.policy == policy
+        && read.selected == dialog.selected
+    {
+        return Arc::clone(plan);
+    }
+    let plan = Arc::new(plan_rows(
+        model,
+        reader,
+        &listed.rows,
+        &dialog.selected,
+        dialog.property,
+        &dialog.new_value,
+        &dialog.filter.current_property,
+    ));
     let read = PlanRead {
-        drawings: drawings_stamp(model),
-        catalog: model.library_manager.catalog().stamp(),
-        filter: dialog.filter.clone(),
+        listed: Arc::clone(listed),
         selected: dialog.selected.clone(),
         property: dialog.property,
         new_value: dialog.new_value.clone(),
         locale: reader.locale,
-        policy: model.preferences.quantity_presentation_policy(),
+        policy,
     };
-    match &dialog.planned {
-        Some((planned, plan)) if *planned == read => Arc::clone(plan),
-        _ => {
-            let plan = Arc::new(plan_rows(
-                model,
-                reader,
-                rows,
-                &dialog.selected,
-                dialog.property,
-                &dialog.new_value,
-                &dialog.filter.current_property,
-            ));
-            dialog.planned = Some((read, Arc::clone(&plan)));
-            plan
-        }
-    }
+    dialog.planned = Some((read, Arc::clone(&plan)));
+    plan
 }
 
 pub fn render_selection_bulk_edit_dialog(
@@ -362,8 +451,8 @@ pub fn render_selection_bulk_edit_dialog(
         registry,
         locale: workbench.number_locale,
     };
-    let (rows, kinds) = build_rows_and_kinds(model, &bulk_edit.filter);
-    let plan = shown_plan(bulk_edit, model, reader, &rows);
+    let listed = shown_rows(bulk_edit, model);
+    let plan = shown_plan(bulk_edit, model, reader, &listed);
     let stale = bulk_edit
         .authority
         .as_ref()
@@ -371,7 +460,7 @@ pub fn render_selection_bulk_edit_dialog(
     let write_allowed = !model.schematic_edit_read_only();
     let primary_enabled =
         write_allowed && stale.is_none() && plan.error.is_none() && plan.changed() > 0;
-    let (hint, tone) = plan_hint(bulk_edit, &rows, &plan);
+    let (hint, tone) = plan_hint(bulk_edit, &plan);
     let error = bulk_edit
         .error
         .as_deref()
@@ -401,7 +490,7 @@ pub fn render_selection_bulk_edit_dialog(
 
     let mut action = SelectionBulkBodyAction::None;
     let choice = dialog.show_with_initial_body_focus(ctx, |ui| {
-        action = selection_bulk_body(ui, &mut *bulk_edit, &rows, &kinds, &plan);
+        action = selection_bulk_body(ui, &mut *bulk_edit, &listed, &plan);
         None
     });
     handle_selection_bulk_body_action(bulk_edit, filters, model, action);
@@ -597,6 +686,10 @@ impl RowChange {
 struct BulkPlan {
     rows: Vec<RowChange>,
     edits: BTreeMap<String, Vec<(Component, Component)>>,
+    /// How many of the rows the property reaches, and how many of those are
+    /// ticked.
+    reached: usize,
+    ticked: usize,
     /// Why the new value is refused for every part alike.
     error: Option<String>,
 }
@@ -691,12 +784,15 @@ fn plan_rows(
             plan.rows.push(RowChange::Skipped(reason));
             continue;
         }
+        plan.reached += 1;
+        let ticked = selected.contains(&row.key);
+        plan.ticked += usize::from(ticked);
         let from = reading(component, property, reading_key.as_deref());
         let Ok(normalized) = normalized.as_deref() else {
             plan.rows.push(RowChange::Stays(from));
             continue;
         };
-        if !selected.contains(&row.key) {
+        if !ticked {
             plan.rows.push(RowChange::Stays(from));
             continue;
         }
@@ -810,26 +906,15 @@ fn reading(component: &Component, property: SelectionBulkProperty, key: Option<&
 }
 
 /// The line under the content: what Apply would do, or what it waits on.
-fn plan_hint(
-    dialog: &SelectionBulkEditDialogState,
-    rows: &[SelectionBulkRow],
-    plan: &BulkPlan,
-) -> (String, DialogHintTone) {
+fn plan_hint(dialog: &SelectionBulkEditDialogState, plan: &BulkPlan) -> (String, DialogHintTone) {
     if let Some(reason) = missing_value_reason(dialog) {
         return (reason.to_owned(), DialogHintTone::Neutral);
     }
     if let Some(error) = &plan.error {
         return (error.clone(), DialogHintTone::Error);
     }
-    let ticked = rows
-        .iter()
-        .zip(&plan.rows)
-        .filter(|(row, change)| {
-            !matches!(change, RowChange::Skipped(_)) && dialog.selected.contains(&row.key)
-        })
-        .count();
     let changed = plan.changed();
-    let line = if ticked == 0 && changed == 0 {
+    let line = if plan.ticked == 0 && changed == 0 {
         "Tick the parts to change.".to_owned()
     } else if changed == 0 && plan.refused() > 0 {
         "No ticked part changes.".to_owned()
@@ -857,8 +942,7 @@ fn plan_hint(
 fn selection_bulk_body(
     ui: &mut Ui,
     dialog: &mut SelectionBulkEditDialogState,
-    rows: &[SelectionBulkRow],
-    kinds: &[String],
+    listed: &ListedRows,
     plan: &BulkPlan,
 ) -> SelectionBulkBodyAction {
     let mut action = SelectionBulkBodyAction::None;
@@ -871,7 +955,7 @@ fn selection_bulk_body(
             .max_rect(Rect::from_min_size(top, vec2(CHOICES_WIDTH, BODY_HEIGHT)))
             .layout(Layout::top_down(Align::Min)),
     );
-    choices_column(&mut left, dialog, kinds, &mut action);
+    choices_column(&mut left, dialog, &listed.kinds, &mut action);
     let rule_x = top.x + CHOICES_WIDTH;
     let mut right = ui.new_child(
         UiBuilder::new()
@@ -881,7 +965,7 @@ fn selection_bulk_body(
             ))
             .layout(Layout::top_down(Align::Min)),
     );
-    parts_table(&mut right, dialog, rows, plan, &mut action);
+    parts_table(&mut right, dialog, listed, plan, &mut action);
     let height = left.min_rect().height().max(right.min_rect().height());
     ui.allocate_exact_size(vec2(width, height), Sense::hover());
     let t = Tokens::get(ui.ctx());
@@ -1069,20 +1153,12 @@ fn new_value_control(rows: &mut FormRows<'_>, dialog: &mut SelectionBulkEditDial
 fn parts_table(
     ui: &mut Ui,
     dialog: &mut SelectionBulkEditDialogState,
-    rows: &[SelectionBulkRow],
+    listed: &ListedRows,
     plan: &BulkPlan,
     action: &mut SelectionBulkBodyAction,
 ) {
+    let rows = &listed.rows;
     let tickable = |index: usize| !matches!(plan.rows[index], RowChange::Skipped(_));
-    let ticked_of =
-        (0..rows.len())
-            .filter(|&index| tickable(index))
-            .fold((0, 0), |(ticked, of), index| {
-                (
-                    ticked + usize::from(dialog.selected.contains(&rows[index].key)),
-                    of + 1,
-                )
-            });
     // Three equal columns: a part behind its tick, what it reads, what it
     // will read.
     let text_w = ((ui.available_width() - table::scroll_room(ui)) / 3.0)
@@ -1090,28 +1166,19 @@ fn parts_table(
         .max(80.0);
     let columns = [
         Column::words("Part", text_w)
-            .checks(CheckState::of(ticked_of.0, ticked_of.1))
+            .checks(CheckState::of(plan.ticked, plan.reached))
             .unsortable(),
         Column::words("From", text_w).unsortable(),
         Column::words("To", text_w).unsortable(),
     ];
-    let keys = rows
+    let groups = listed
+        .groups
         .iter()
-        .map(|row| RowKey::Text(format!("{}#{}", row.key.view_key, row.key.object_id)))
+        .map(|(drawing, first)| Group::new(drawing.clone(), *first))
         .collect::<Vec<_>>();
-    let mut groups = Vec::new();
-    for (index, row) in rows.iter().enumerate() {
-        if index == 0 || rows[index - 1].key.view_key != row.key.view_key {
-            groups.push(Group::new(drawing_label(&row.key.view_key), index));
-        }
-    }
-    // One drawing needs no head naming it.
-    if groups.len() < 2 {
-        groups.clear();
-    }
     let response = DataTable::new("design.bulk-edit-parts", &columns, rows.len())
         .state(&mut dialog.table)
-        .keys(&keys)
+        .keys(&listed.keys)
         .groups(&groups)
         .max_height(BODY_HEIGHT)
         .show(ui, |index| {
