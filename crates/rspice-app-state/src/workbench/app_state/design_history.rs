@@ -1885,8 +1885,9 @@ impl SymbolDefinitionRecord {
             })
         {
             return Err(format!(
-                "Imported symbol cannot be {operation} while a view from '{}/{}' is open.",
-                self.library, self.cell
+                "Close {} first. The step that made this cell cannot be {operation} while the \
+                 cell is open.",
+                self.cell
             ));
         }
         Ok(())

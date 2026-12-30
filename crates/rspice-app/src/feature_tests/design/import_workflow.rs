@@ -15,6 +15,7 @@ use rspice_app_design::workbench::app::dialogs::symbol_definition::{
 };
 use rspice_app_services::io::file_exchange::{ScriptedChoice, script_next_choice};
 use rspice_app_state::state::{CellViewRef, SymbolSourceContract};
+use rspice_app_workbench::workbench::framework::command_registry::{CommandAvailability, ids};
 
 /// A directory of its own holding the vendor's model file.
 struct Vendor(PathBuf);
@@ -161,6 +162,32 @@ fn an_ltspice_symbol_makes_a_part_bound_to_the_subcircuit_it_names() {
         part.binding.terminal_order,
         ["In_p", "In_n", "V_p", "V_n", "OUT"]
     );
+}
+
+/// The import opens the symbol it made, and an open cell keeps its making from
+/// being undone: the Edit menu says so, where it said there was nothing to
+/// undo, and with the tab closed the import is undone.
+#[test]
+fn undo_after_an_import_says_that_the_symbol_is_open() {
+    let vendor = Vendor::new();
+    let mut replay = importing(&vendor.model_file());
+    let draft = &mut replay.app.state.design.symbol_import;
+    draft.accept_source("testamp.asy".to_owned(), testamp_asy());
+    let library = draft.library.clone();
+    replay.frames(Vec::new());
+    replay.click(IMPORT, Role::Button);
+
+    let app = &mut replay.app;
+    assert_eq!(
+        app.command_availability(ids::UNDO),
+        CommandAvailability::Disabled(
+            "Close testamp first. The step that made this cell cannot be undone while the cell \
+             is open."
+        )
+    );
+    let symbol = CellViewRef::new(&library, "testamp", "symbol");
+    app.state.model.workspace.content.close_view(&symbol);
+    assert!(app.command_availability(ids::UNDO).is_available());
 }
 
 /// A symbol naming a model no library holds is refused by name, with the
