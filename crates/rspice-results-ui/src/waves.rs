@@ -38,6 +38,7 @@ mod policy;
 mod projection;
 pub mod readout;
 pub mod stack;
+pub mod standing;
 mod strip_drag;
 pub mod strip_layout;
 pub mod style_menu;

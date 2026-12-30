@@ -2,6 +2,7 @@
 
 use super::navigation::model_x_axis;
 use super::readout::{MAX_READOUT_BRANCHES, branch_tag};
+use super::standing::{self, Rank, Standing};
 use super::{
     ReadoutPolicy, StripModel, StripTrace, UnitPane, anchor_key, cursor_interpolation, stable_hash,
     trace_key,
@@ -234,15 +235,15 @@ fn band_ink(members: &[(usize, &StripTrace)]) -> egui::Color32 {
     }
 }
 
-/// The curves of `traces`, `model`'s, as a pane strokes them. Run owns
-/// weight: overlay traces keep the signal hue at reduced alpha and stroke,
-/// painted first so the active run draws at full strength on top. A nominal
-/// is stroked over its trials, and a member `highlighted` last, over
-/// everything it was among; one of a family `banded` is left to its band
-/// unless it is highlighted.
+/// The curves of `traces`, `model`'s, each with its place among those the
+/// pane strokes, as they stand on `axis`. Run owns weight: overlay traces
+/// keep the signal hue at reduced alpha and stroke, painted first so the
+/// active run draws at full strength on top. One of a family `banded` is left
+/// to its band unless it is `highlighted`.
 fn pane_curves<'m>(
     model: &'m StripModel,
     traces: &[(usize, &'m StripTrace)],
+    (standing, axis): (&Standing, plot::TraceAxis),
     (highlighted, banded): (&[usize], &std::collections::HashSet<usize>),
     held: &'m std::collections::HashMap<
         usize,
@@ -252,7 +253,7 @@ fn pane_curves<'m>(
         ),
     >,
     trace_width: f32,
-) -> Vec<Trace<'m>> {
+) -> Vec<(Rank, Trace<'m>)> {
     let highlighted_members: Vec<&StripTrace> = highlighted
         .iter()
         .filter(|index| !banded.contains(*index))
@@ -266,27 +267,11 @@ fn pane_curves<'m>(
                 .any(|member| same_family(member, trace))
     };
     let mut curves = Vec::new();
-    // Where curves overlap, the one the legend names first is the one seen:
-    // the plain curves are stroked last-named first.
-    let plain = |nominal: bool| {
-        traces.iter().rev().filter(move |(index, trace)| {
-            !trace.overlay
-                && !highlighted.contains(index)
-                && (family_part(trace) == FamilyPart::Nominal) == nominal
-        })
-    };
-    let draw_order = traces
+    let drawn = traces
         .iter()
-        .filter(|(_, trace)| trace.overlay)
-        .chain(plain(false))
-        .chain(plain(true))
-        .chain(
-            traces
-                .iter()
-                .filter(|(index, trace)| !trace.overlay && highlighted.contains(index)),
-        )
-        .filter(|(index, _)| !banded.contains(index) || highlighted.contains(index));
-    for (index, trace) in draw_order {
+        .enumerate()
+        .filter(|(_, (index, _))| !banded.contains(index) || highlighted.contains(index));
+    for (at, (index, trace)) in drawn {
         // While one member of a family that is stroked member by member is
         // highlighted, its siblings step back to an overlay's weight: members
         // of one quantity share its hue, and a wider stroke alone is lost
@@ -337,7 +322,8 @@ fn pane_curves<'m>(
         if lifted {
             plot_trace = plot_trace.width(width);
         }
-        curves.push(plot_trace);
+        let rank = standing.rank((at, *index, trace), axis, highlighted.contains(index));
+        curves.push((rank, plot_trace));
     }
     curves
 }
@@ -976,6 +962,9 @@ pub struct PanePlot<'a> {
     /// The strips the sheet shows, the pane's among them, which a pane of
     /// many curves draws from where the frame is not.
     pub strips: Option<&'a Arc<Vec<StripModel>>>,
+    /// How the pane's traces stand among one another, which says which is
+    /// stroked over which.
+    pub standing: Standing,
 }
 
 /// One Y axis of a strip after its first, as its plot draws it: the curves
@@ -989,6 +978,8 @@ pub struct SecondaryPlot<'a> {
     pub markers: Vec<plot::Marker>,
     /// The key its range is pinned by in the session's viewports.
     pub slot: usize,
+    /// How its traces stand among one another.
+    pub standing: Standing,
 }
 
 /// The tolerance a difference is judged against, drawn as the band about
@@ -1307,6 +1298,11 @@ pub fn show_plot<'a>(
     // before the spec, whose curves are made from them.
     let mut banded = std::collections::HashSet::new();
     let mut highlighted: Vec<usize> = Vec::new();
+    let first_axis = plot::TraceAxis {
+        min: y_axis.min,
+        max: y_axis.max,
+        scale: if log_y { XScale::Log10 } else { XScale::Linear },
+    };
     let mut spec = pane_spec(PlotSpec::new(x_axis, model.x_scale, y_axis), pane)
         .accessible_name("Waveform plot")
         .with_right_margin(input.right_margin)
@@ -1579,9 +1575,17 @@ pub fn show_plot<'a>(
                 .any(|member| same_family(member, trace))
     };
     let make = || {
+        let nominal = |index: &usize| {
+            model
+                .traces
+                .get(*index)
+                .is_some_and(|trace| family_part(trace) == FamilyPart::Nominal)
+        };
+        let nominals = pane.traces.iter().any(nominal);
         let mut traces = pane_curves(
             model,
             pane_traces(),
+            (&input.standing, first_axis),
             (&highlighted, &banded),
             &held_traces,
             input.trace_width,
@@ -1603,7 +1607,8 @@ pub fn show_plot<'a>(
             if expr.slot != usize::MAX {
                 trace = trace.palette_slot(super::stack::expression_hue_slot(model, expr.slot));
             }
-            traces.push(trace);
+            let rank = Rank::of_expression(expr.y_extremes, first_axis, expr.slot, nominals);
+            traces.push((rank, trace));
         }
         // The curves of the strip's other axes, each mapped through its own.
         for (axis, held) in input.secondary.iter().zip(&held_secondary) {
@@ -1612,7 +1617,8 @@ pub fn show_plot<'a>(
                 max: axis.range.1,
                 scale: XScale::Linear,
             };
-            for index in nominals_last(model, axis.traces) {
+            let nominals = axis.traces.iter().any(nominal);
+            for (at, &index) in axis.traces.iter().enumerate() {
                 let Some(trace) = model.traces.get(index) else {
                     continue;
                 };
@@ -1633,7 +1639,8 @@ pub fn show_plot<'a>(
                 } else {
                     width
                 };
-                traces.push(
+                traces.push((
+                    axis.standing.rank((at, index, trace), on, false),
                     styled(
                         strip_trace_cues(
                             samples
@@ -1647,7 +1654,7 @@ pub fn show_plot<'a>(
                     )
                     .width(width)
                     .on_axis(on),
-                );
+                ));
             }
             for (expr, held) in axis.expressions.iter().zip(held) {
                 let Some((expr_x, expr_y)) = held else {
@@ -1663,11 +1670,12 @@ pub fn show_plot<'a>(
                 if expr.slot != usize::MAX {
                     trace = trace.palette_slot(super::stack::expression_hue_slot(model, expr.slot));
                 }
-                traces.push(trace.on_axis(on));
+                let rank = Rank::of_expression(expr.y_extremes, on, expr.slot, nominals);
+                traces.push((rank, trace.on_axis(on)));
             }
         }
 
-        traces
+        standing::in_order(traces)
     };
     if lazy {
         use std::hash::{Hash, Hasher};
@@ -1675,6 +1683,7 @@ pub fn show_plot<'a>(
         (
             model.revision(),
             super::indices_digest(pane.traces.iter().copied()),
+            input.standing.digest(),
             input.trace_width.to_bits(),
             held_traces.len(),
         )
@@ -1699,6 +1708,7 @@ pub fn show_plot<'a>(
                 axis.range.0.to_bits(),
                 axis.range.1.to_bits(),
                 super::indices_digest(axis.traces.iter().copied()),
+                axis.standing.digest(),
             )
                 .hash(&mut hasher);
             for (expr, held) in axis.expressions.iter().zip(held) {
@@ -1734,6 +1744,7 @@ pub fn show_plot<'a>(
                 let strip = strips.iter().position(|other| std::ptr::eq(other, model))?;
                 let strips = Arc::clone(strips);
                 let indices = pane.traces.clone();
+                let standing = input.standing.clone();
                 let (highlighted, banded) = (highlighted.clone(), banded.clone());
                 let trace_width = input.trace_width;
                 let make: plot::OwnedCurves =
@@ -1747,13 +1758,14 @@ pub fn show_plot<'a>(
                             .filter_map(|index| model.traces.get(index).map(|trace| (index, trace)))
                             .collect();
                         let held = std::collections::HashMap::new();
-                        visit(&pane_curves(
+                        visit(&standing::in_order(pane_curves(
                             model,
                             &traces,
+                            (&standing, first_axis),
                             (&highlighted, &banded),
                             &held,
                             trace_width,
-                        ));
+                        )));
                     });
                 Some(make)
             });

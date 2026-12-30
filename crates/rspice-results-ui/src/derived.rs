@@ -130,10 +130,13 @@ struct StripExtremesMemo {
 
 /// A pane's extremes over its whole record, and over the last window asked
 /// of it by its bounds' bits.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 struct PaneExtremesMemo {
     whole: Option<KeptExtremes>,
     window: Option<((u64, u64), KeptExtremes)>,
+    /// How its traces stand among one another, with the traces selected it
+    /// was worked out for, and [`KeptExtremes::measuring`]'s count.
+    standing: Option<(u64, Option<u64>, crate::waves::standing::Standing)>,
 }
 
 /// A pane's extremes as kept, and, when some of its traces were still being
@@ -536,16 +539,51 @@ impl DerivedSeries {
             extremes,
             measuring: measuring.then_some(self.measured_arrivals),
         };
+        let memo = self.pane_memo(pane);
+        match measuring::bits(window) {
+            None => memo.whole = Some(kept),
+            Some(bits) => memo.window = Some((bits, kept)),
+        }
+    }
+
+    /// How the traces of the pane `pane` stand among one another with
+    /// `selected` selected, as last kept; it stands as long as
+    /// [`Self::pane_extremes`]'s answer does.
+    pub(crate) fn pane_standing(
+        &self,
+        pane: PaneOf,
+        selected: u64,
+    ) -> Option<crate::waves::standing::Standing> {
+        let strip = self
+            .pane_extremes
+            .get(&pane.strip)
+            .filter(|strip| strip.revision == pane.revision)?;
+        let (of, measuring, standing) = strip.panes.get(&pane.traces)?.standing.as_ref()?;
+        (*of == selected && measuring.is_none_or(|arrivals| arrivals == self.measured_arrivals))
+            .then(|| standing.clone())
+    }
+
+    /// Keep how the traces of the pane `pane` stand with `selected`
+    /// selected, `measuring` when some were still being measured.
+    pub(crate) fn keep_pane_standing(
+        &mut self,
+        pane: PaneOf,
+        (selected, measuring): (u64, bool),
+        standing: crate::waves::standing::Standing,
+    ) {
+        let measuring = measuring.then_some(self.measured_arrivals);
+        self.pane_memo(pane).standing = Some((selected, measuring, standing));
+    }
+
+    /// The answers kept for the pane `pane`. Those of an earlier revision of
+    /// its strip are let go.
+    fn pane_memo(&mut self, pane: PaneOf) -> &mut PaneExtremesMemo {
         let strip = self.pane_extremes.entry(pane.strip).or_default();
         if strip.revision != pane.revision {
             strip.panes.clear();
             strip.revision = pane.revision;
         }
-        let memo = strip.panes.entry(pane.traces).or_default();
-        match measuring::bits(window) {
-            None => memo.whole = Some(kept),
-            Some(bits) => memo.window = Some((bits, kept)),
-        }
+        strip.panes.entry(pane.traces).or_default()
     }
 
     /// Whether stored extents asked for are still to be measured.

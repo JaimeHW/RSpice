@@ -62,6 +62,40 @@ fn an_expression_past_the_curves_is_drawn_inside_the_fit() {
     );
 }
 
+/// The tallest curve is stroked first and the flat ones over it, so a fast
+/// signal leaves the slow ones beside it to be seen; the signal the reader
+/// selected is stroked over them all.
+#[test]
+fn a_fast_signal_lies_under_the_slow_ones_and_the_selected_one_over_all() {
+    use crate::waves::standing::in_order;
+    let model = transient_of(&[
+        ("V(fast)", "V", [0.0, 5.0]),
+        ("V(flat)", "V", [2.49, 2.51]),
+        ("V(ramp)", "V", [0.0, 1.0]),
+    ]);
+    let pane = model.unit_panes().into_iter().next().expect("a volts pane");
+    let axis = rspice_ui_kit::plot::TraceAxis {
+        min: 0.0,
+        max: 5.0,
+        scale: XScale::Linear,
+    };
+    let stroked = |selected: Option<&str>| {
+        let mut session = ResultViewerState::default();
+        session.selected_trace = selected
+            .map(|name| SelectedResultTrace::from_identity(model.analysis_key, name.to_owned()));
+        let standing = pane_standing(&mut session, &model, &pane.traces);
+        let curves = pane.traces.iter().enumerate().map(|(at, &index)| {
+            let trace = &model.traces[index];
+            let rank = standing.rank((at, index, trace), axis, false);
+            (rank, trace.name.as_str())
+        });
+        in_order(curves.collect())
+    };
+    assert_eq!(stroked(None), ["V(fast)", "V(ramp)", "V(flat)"]);
+    assert_eq!(stroked(Some("V(ramp)")), ["V(fast)", "V(flat)", "V(ramp)"]);
+    assert_eq!(stroked(Some("V(fast)")), ["V(ramp)", "V(flat)", "V(fast)"]);
+}
+
 /// A transient whose columns, all volts, are `names`, in that order.
 fn volts(names: &[&str]) -> StripModel {
     let columns: Vec<(&str, &str)> = names.iter().map(|name| (*name, "V")).collect();
@@ -71,6 +105,16 @@ fn volts(names: &[&str]) -> StripModel {
 /// A transient whose columns are `columns`, each its name and its unit, in
 /// that order.
 fn transient(columns: &[(&str, &str)]) -> StripModel {
+    let ramps: Vec<_> = columns
+        .iter()
+        .map(|(name, unit)| (*name, *unit, [0.0, 1.0]))
+        .collect();
+    transient_of(&ramps)
+}
+
+/// A transient whose columns are `columns`, each its name, its unit and its
+/// two values, in that order.
+fn transient_of(columns: &[(&str, &str, [f64; 2])]) -> StripModel {
     let grid = vec![0.0, 1.0e-3];
     let mut run = rspice_results::run::SimulationRun::new(
         1,
@@ -87,11 +131,11 @@ fn transient(columns: &[(&str, &str)]) -> StripModel {
         .with_waveforms(
             columns
                 .iter()
-                .map(|(name, unit)| {
+                .map(|(name, unit, values)| {
                     rspice_results::waveform::RetainedTrace::new(
                         *name,
                         grid.clone(),
-                        vec![0.0, 1.0],
+                        values.to_vec(),
                         "#fff",
                     )
                     .with_unit(*unit)

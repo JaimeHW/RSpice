@@ -395,6 +395,7 @@ fn every_curve_a_strip_draws_reads_out_on_hover() {
                 right_margin: 14.0,
                 y_ink: None,
                 strips: None,
+                standing: Default::default(),
             },
         );
     });
@@ -423,6 +424,7 @@ fn zooming_a_current_axis_leaves_the_volts_axis_of_its_strip_alone() {
         expressions: &[],
         range: (0.0, 2.0e-3),
         slot: amps.slot,
+        standing: Default::default(),
         markers: Vec::new(),
     }];
     let plot_rect = egui::Rect::from_min_max(egui::pos2(100.0, 50.0), egui::pos2(800.0, 450.0));
@@ -572,6 +574,7 @@ fn an_axis_paints_its_labels_inside_its_column_and_nothing_without_room() {
         expressions: &[],
         range: (0.0, 2.0e-3),
         slot: amps.slot,
+        standing: Default::default(),
         markers: Vec::new(),
     }];
     let plot_rect = egui::Rect::from_min_max(egui::pos2(100.0, 50.0), egui::pos2(700.0, 450.0));

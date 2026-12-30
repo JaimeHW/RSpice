@@ -13,6 +13,7 @@ use super::{
 use crate::{
     derived::{DerivedSeries, Extremes, FRAME_EXTENTS, StoredExtent},
     presentation::well_hint,
+    selection::SelectedResultTrace,
     session::{ExprEditor, ResultViewerState, XyStrip},
 };
 use egui::Ui;
@@ -370,11 +371,7 @@ pub fn pane_trace_extremes(
     // A pane of the same strip revision and traces, over the same window,
     // draws what it drew: the frame reads its answer rather than every trace
     // again.
-    let pane = crate::derived::PaneOf {
-        strip: super::stable_hash(&model.analysis_key),
-        revision: model.revision(),
-        traces: super::indices_digest(indices.iter().copied()),
-    };
+    let pane = pane_of(model, indices);
     if let Some(extremes) = derived.pane_extremes(pane, window) {
         derived.measure_asked_extents();
         return extremes;
@@ -393,53 +390,136 @@ pub fn pane_trace_extremes(
         } else {
             window
         };
-        // A stored trace's extent comes from its tiles, never its whole
-        // column; past the frame's share, from tiles read away from it.
-        if trace.y.is_stored() {
-            let key = trace_key(model, trace).value();
-            match derived.stored_extent(key, window, (&trace.x, &trace.y), &mut here) {
-                StoredExtent::Measured(Some(extent)) => {
-                    extremes.absorb(Extremes {
-                        min: extent.min,
-                        max: extent.max,
-                        min_positive: extent.min_positive,
-                    });
-                    continue;
-                }
-                StoredExtent::Measuring(Some(extent)) => {
-                    extremes.absorb(Extremes {
-                        min: extent.min,
-                        max: extent.max,
-                        min_positive: extent.min_positive,
-                    });
-                    measuring = true;
-                    continue;
-                }
-                // Its extent arrives on a later frame; reading it whole
-                // meanwhile reads what the measurement does.
-                StoredExtent::Measuring(None) => {
-                    measuring = true;
-                    continue;
-                }
-                StoredExtent::Measured(None) => {}
+        match trace_extremes(
+            derived,
+            model,
+            trace,
+            (window, &mut here),
+            &mut note_samples,
+        ) {
+            TraceExtremes::Measured(drawn) => extremes.absorb(drawn),
+            TraceExtremes::Measuring(drawn) => {
+                extremes.absorb(drawn);
+                measuring = true;
             }
+            TraceExtremes::Reading => reading = true,
         }
-        // Held in memory, or held once its read has arrived.
-        let Some((x, y)) = trace.held() else {
-            reading = true;
-            continue;
-        };
-        let index = derived.extrema_or(trace_key(model, trace).value(), &y, &mut note_samples);
-        extremes.absorb(match window {
-            Some(window) => index.window(&x, &y, &trace.shape, window),
-            None => index.whole(),
-        });
     }
     derived.measure_asked_extents();
     if !reading {
         derived.keep_pane_extremes(pane, window, (extremes, measuring));
     }
     extremes
+}
+
+/// Which pane of `model` the answers for its traces `indices` are kept for.
+fn pane_of(model: &StripModel, indices: &[usize]) -> crate::derived::PaneOf {
+    crate::derived::PaneOf {
+        strip: super::stable_hash(&model.analysis_key),
+        revision: model.revision(),
+        traces: super::indices_digest(indices.iter().copied()),
+    }
+}
+
+/// What a trace draws, as a frame has it.
+enum TraceExtremes {
+    Measured(Extremes),
+    /// Being measured away from the frame: what is known of it meanwhile.
+    Measuring(Extremes),
+    /// Its samples are being read away from the frame.
+    Reading,
+}
+
+/// What `trace` draws in the X `window`, or over its whole record when there
+/// is none. `here` is what is left of the traces this frame measures itself.
+fn trace_extremes(
+    derived: &mut DerivedSeries,
+    model: &StripModel,
+    trace: &StripTrace,
+    (window, here): (Option<(f64, f64)>, &mut usize),
+    note_samples: impl FnMut(usize),
+) -> TraceExtremes {
+    // A stored trace's extent comes from its tiles, never its whole column;
+    // past the frame's share, from tiles read away from it.
+    if trace.y.is_stored() {
+        let drawn = |extent: rspice_results::waveform::ValueExtent| Extremes {
+            min: extent.min,
+            max: extent.max,
+            min_positive: extent.min_positive,
+        };
+        let key = trace_key(model, trace).value();
+        match derived.stored_extent(key, window, (&trace.x, &trace.y), here) {
+            StoredExtent::Measured(Some(extent)) => return TraceExtremes::Measured(drawn(extent)),
+            // One not measured at all yet arrives on a later frame; reading it
+            // whole meanwhile reads what the measurement does.
+            StoredExtent::Measuring(extent) => {
+                return TraceExtremes::Measuring(extent.map_or_else(Extremes::default, drawn));
+            }
+            StoredExtent::Measured(None) => {}
+        }
+    }
+    // Held in memory, or held once its read has arrived.
+    let Some((x, y)) = trace.held() else {
+        return TraceExtremes::Reading;
+    };
+    let index = derived.extrema_or(trace_key(model, trace).value(), &y, note_samples);
+    TraceExtremes::Measured(match window {
+        Some(window) => index.window(&x, &y, &trace.shape, window),
+        None => index.whole(),
+    })
+}
+
+/// How the traces `indices` of `model` stand among one another in a plot,
+/// with the signals of the strip's analysis that `session` holds selected
+/// over the others. Worked out once for the strip's revision and the
+/// selection.
+fn pane_standing(
+    session: &mut ResultViewerState,
+    model: &StripModel,
+    indices: &[usize],
+) -> super::standing::Standing {
+    let ResultViewerState {
+        derived,
+        selected_trace,
+        also_selected_traces,
+        ..
+    } = session;
+    let selected: Vec<&str> = selected_trace
+        .iter()
+        .chain(also_selected_traces.iter())
+        .filter(|selected| selected.analysis_key() == model.analysis_key)
+        .map(SelectedResultTrace::source_name)
+        .collect();
+    let of = super::stable_hash(&selected);
+    let pane = pane_of(model, indices);
+    if let Some(standing) = derived.pane_standing(pane, of) {
+        return standing;
+    }
+    let (mut measuring, mut reading) = (false, false);
+    let mut here = FRAME_EXTENTS;
+    let spans = indices
+        .iter()
+        .map(|index| {
+            let trace = model.traces.get(*index)?;
+            match trace_extremes(derived, model, trace, (None, &mut here), |_| {}) {
+                TraceExtremes::Measured(drawn) => drawn.range(),
+                TraceExtremes::Measuring(drawn) => {
+                    measuring = true;
+                    drawn.range()
+                }
+                TraceExtremes::Reading => {
+                    reading = true;
+                    None
+                }
+            }
+        })
+        .collect();
+    derived.measure_asked_extents();
+    let standing = super::standing::Standing::new(model, indices, spans, &selected);
+    if !reading {
+        derived.keep_pane_standing(pane, (of, measuring), standing.clone());
+    }
+    standing
 }
 
 /// The extremes an expression draws in the X `window`, or over its whole
@@ -2904,6 +2984,7 @@ fn show_unit_pane(
             Some(pane_view::SecondaryPlot {
                 unit: axis.unit,
                 traces: &axis.traces,
+                standing: pane_standing(host.session_mut(), model, &axis.traces),
                 expressions: axis_exprs,
                 range: pinned.or(fitted)?,
                 slot: axis.slot,
@@ -2958,6 +3039,7 @@ fn show_unit_pane(
         right_margin: gutter.right_margin(),
         y_ink,
         strips,
+        standing: pane_standing(host.session_mut(), model, &pane.traces),
     };
     let drawn = pane_view::show_plot(ui, &mut host.session_mut().cache, model, pane, input);
     let y_labels_width = drawn.y_labels_width;
