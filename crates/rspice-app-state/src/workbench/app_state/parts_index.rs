@@ -8,7 +8,7 @@
 //! The Models page, the Design shelf and Choose model… list their parts from
 //! it, and find them with the one search, [`Catalog::find`].
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -1215,9 +1215,9 @@ fn listing(model: &Model) -> Listing {
     let mut first_source: BTreeMap<String, String> = BTreeMap::new();
     let mut definitions: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let libraries = model.model_library_manager.lookup_order();
-    for (index, library) in libraries.iter().enumerate() {
+    let names = shown_names(&libraries);
+    for (index, (library, name)) in libraries.iter().zip(names).enumerate() {
         let key = SourceKey::File(library.name.clone());
-        let name = file_name(library);
         // The sections the open test reads of the file, as a run reads them.
         let read = model.sections_read(library);
         let parts = library_parts(library, &key, &name, &read);
@@ -1659,6 +1659,51 @@ fn file_name(library: &ModelLibrary) -> String {
             || library.name.clone(),
             |name| name.to_string_lossy().into_owned(),
         )
+}
+
+/// The name each of `libraries` is listed by: its file's, and where another
+/// is called the same, what tells it apart after it: the folder a linked
+/// file is in, or for a copy, which has no folder, the project's own name of
+/// it.
+fn shown_names(libraries: &[&ModelLibrary]) -> Vec<String> {
+    let files = libraries.iter().map(|library| file_name(library));
+    let files = files.collect::<Vec<_>>();
+    let mut times = HashMap::<String, usize>::new();
+    for file in &files {
+        *times.entry(file.to_ascii_lowercase()).or_default() += 1;
+    }
+    let mut given = HashSet::new();
+    files
+        .into_iter()
+        .zip(libraries)
+        .map(|(file, library)| {
+            if times[&file.to_ascii_lowercase()] == 1 {
+                return file;
+            }
+            let own = &library.name;
+            let root = library.root_path.as_deref();
+            let folder = root
+                .filter(|_| kept(library) == Kept::Linked)
+                .and_then(|root| root.parent()?.file_name());
+            let apart = match folder {
+                Some(folder) => format!("{file} ({})", folder.to_string_lossy()),
+                None if own.len() > file.len()
+                    && own.is_char_boundary(file.len())
+                    && own[..file.len()].eq_ignore_ascii_case(&file) =>
+                {
+                    own.clone()
+                }
+                None => file.clone(),
+            };
+            // Two folders of one name, or two copies neither of which is
+            // named for its file.
+            if given.insert(apart.to_ascii_lowercase()) {
+                apart
+            } else {
+                format!("{file} ({own})")
+            }
+        })
+        .collect()
 }
 
 fn kept(library: &ModelLibrary) -> Kept {
@@ -2563,6 +2608,47 @@ mod tests {
             .find(|part| part.library.as_deref() == Some(library) && part.name == name)
             .map(|part| part.used_by.iter().map(PartUser::spoken).collect())
             .unwrap_or_else(|| panic!("{library} holds {name}"))
+    }
+
+    /// Model files called the same are listed with what tells them apart: a
+    /// linked one with its folder, a copy by the name the project gives it.
+    #[test]
+    fn model_files_called_the_same_are_listed_apart() {
+        let mut model = Model::session_start();
+        let manager = &mut model.model_library_manager;
+        manager.clear();
+        for (name, path) in [
+            ("one", "/vendor-a/models.lib"),
+            ("two", "/vendor-b/Models.lib"),
+        ] {
+            let mut linked = ModelLibrary::new(name);
+            linked.root_path = Some(PathBuf::from(path));
+            linked.source_authority = ModelSourceAuthority::External;
+            manager.add_library(linked);
+        }
+        for _ in 0..2 {
+            let text = b".model d1 D(IS=1n)\n".to_vec();
+            manager
+                .load_library_bytes("models.lib", text, None)
+                .expect("the file reads");
+        }
+        let catalog = model.parts_index();
+        let files = catalog
+            .sources
+            .iter()
+            .filter(|source| source.path.is_some());
+        let names = files.map(|source| source.name.as_str());
+        assert_eq!(
+            names.collect::<Vec<_>>(),
+            [
+                "models.lib (vendor-a)",
+                "Models.lib (vendor-b)",
+                "models.lib",
+                "models.lib-2",
+            ]
+        );
+        let copy = catalog.part_named("models", "d1").expect("the first copy");
+        assert_eq!(copy.also_in, ["models.lib-2"], "the other is named apart");
     }
 
     /// A transistor's size bins are read by their numbers from the section
