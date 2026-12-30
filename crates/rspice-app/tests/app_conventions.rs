@@ -1798,6 +1798,7 @@ const PUBLIC_MODULES: &[(&str, &[(&str, &str)])] = &[
             ("state/model_library.rs", "file_reading"),
             ("state/schematic.rs", "bulk_edit"),
             ("state/schematic.rs", "named_net"),
+            ("state/schematic.rs", "operating_point_memo"),
             ("state/schematic.rs", "overflow_memo"),
             ("state/schematic.rs", "policy_labels"),
             ("state/schematic.rs", "symbol_context_cache"),

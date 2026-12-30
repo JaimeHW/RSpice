@@ -43,8 +43,8 @@ mod focus;
 mod probe_flags;
 use annotations::draw_operating_point_annotations;
 pub use annotations::{
-    BadgeLayoutMemo, BadgeSubject, LabelsInPlace, OperatingPointCanvasAnnotation, StandingBadge,
-    badge_quantity, sheet_values, standing_badges,
+    BadgeLayoutMemo, BadgeSubject, LabelsInPlace, OperatingPointCanvasAnnotation, SolvedValues,
+    StandingBadge, badge_quantity, sheet_values, standing_badges, values_are_lettered,
 };
 pub use empty::{HintCommand, draw_empty_hint};
 pub use focus::{
@@ -76,8 +76,8 @@ pub struct SceneView<'a> {
 /// The host resolves run provenance and probe materialization. The canvas only
 /// consumes display values and narrow probe-status/selected-trace lookups.
 pub struct SceneOverlays<'a> {
-    pub net_class_colors: HashMap<u64, egui::Color32>,
-    pub operating_point: Vec<OperatingPointCanvasAnnotation>,
+    pub net_class_colors: &'a HashMap<u64, egui::Color32>,
+    pub operating_point: SolvedValues,
     /// Where the host holds the badges' last layout across frames; `None`
     /// places them afresh every frame.
     pub operating_point_layout: Option<&'a BadgeLayoutMemo>,
@@ -88,7 +88,7 @@ pub struct SceneOverlays<'a> {
     pub selected_trace_expression: &'a dyn Fn() -> Option<&'a str>,
     /// The colour each wire takes from its net's trace while the plot shows
     /// it, and whether that trace is the one the reader is on.
-    pub wire_traces: HashMap<u64, (egui::Color32, bool)>,
+    pub wire_traces: &'a HashMap<u64, (egui::Color32, bool)>,
     /// The colour of the trace of a probe's signal while the plot shows it.
     pub probe_trace: &'a dyn Fn(&SchematicProbe) -> Option<egui::Color32>,
     /// Each instance's open terminals (nothing meets them), which take the
@@ -834,13 +834,13 @@ mod band_tests {
                 context: &context,
             },
             SceneOverlays {
-                net_class_colors: HashMap::new(),
-                operating_point: Vec::new(),
+                net_class_colors: &HashMap::new(),
+                operating_point: SolvedValues::default(),
                 operating_point_layout: None,
                 operating_point_stale: false,
                 probe_status: &|_| ProbeVisualStatus::Materialized,
                 selected_trace_expression: &|| None,
-                wire_traces: HashMap::new(),
+                wire_traces: &HashMap::new(),
                 probe_trace: &|_| None,
                 open_pins: &HashMap::new(),
                 stale_instances: &HashSet::new(),
@@ -980,13 +980,13 @@ mod hover_tests {
                 context: &context,
             },
             SceneOverlays {
-                net_class_colors: HashMap::new(),
-                operating_point: Vec::new(),
+                net_class_colors: &HashMap::new(),
+                operating_point: SolvedValues::default(),
                 operating_point_layout: None,
                 operating_point_stale: false,
                 probe_status: &|_| ProbeVisualStatus::Materialized,
                 selected_trace_expression: &|| None,
-                wire_traces,
+                wire_traces: &wire_traces,
                 probe_trace: &|_| None,
                 open_pins,
                 stale_instances: &HashSet::new(),

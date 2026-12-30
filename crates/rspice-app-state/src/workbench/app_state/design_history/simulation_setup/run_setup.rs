@@ -132,8 +132,12 @@ impl Model {
     /// the models it read. Asked once a frame; a frame that changes none of
     /// them reads only where each stood, and one whose design names a table
     /// file nobody has looked at yet leaves the last judgement standing until
-    /// somebody has.
+    /// somebody has. So does one of a canvas gesture, at whose drop they are
+    /// judged.
     pub fn refresh_kept_setups(&mut self) {
+        if self.canvas_gesture_in_progress() {
+            return;
+        }
         let at = self.judged_at();
         let kept_setups = &self.simulation.retained.kept_setups;
         if self.table_files.has_unseen() || kept_setups.made_at(&at) {

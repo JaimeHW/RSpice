@@ -10,6 +10,7 @@ use super::{
     viewport::Viewport,
 };
 use crate::state::bus_notations;
+use crate::state::operating_point_memo::ValuesKey;
 use crate::state::{
     CrossProbeIndex, Point, SchematicAnnotationVisibility, SchematicBackAnnotationContent,
     SchematicNetHighlighting, SheetCatalog, SheetId, Tool,
@@ -17,7 +18,10 @@ use crate::state::{
 use crate::workbench::app_state::Model;
 use crate::workbench::slots::DesignState;
 use egui::{Painter, Rect};
-use rspice_design::connectivity::{open_terminals, summary::projection_nets};
+use rspice_design::connectivity::{
+    open_terminals,
+    summary::{DesignNet, projection_nets},
+};
 use rspice_design::schematic::off_sheet_references::PartnerReference;
 use rspice_design::schematic::sheet_values::SheetValues;
 use rspice_schematic_editor::view::{
@@ -25,12 +29,13 @@ use rspice_schematic_editor::view::{
     design_view::{self, DesignView},
     pointer_target::{self, PointerTarget},
     scene::{
-        self, BadgeSubject, OperatingPointCanvasAnnotation, badge_quantity, net_class_color,
-        normalized_probe_expression,
+        self, BadgeSubject, OperatingPointCanvasAnnotation, SolvedValues, badge_quantity,
+        net_class_color, normalized_probe_expression,
     },
     tool_input::{ToolPointerAction, ToolPointerView},
 };
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// What a click at the hovered point would take, for the hover
 /// pre-highlight: in the Select tool the pointer target a click resolves (or
@@ -197,7 +202,19 @@ pub(super) fn draw_scene(
     let probe_status =
         |probe: &crate::state::SchematicProbe| probe_visual_status(probe, &probe_statuses);
     let selected_trace_expression = || state.selected_trace().map(|trace| trace.source_name());
-    let (wire_traces, probe_traces) = plotted_trace_inks(state);
+    let trace_inks = plotted_trace_inks(painter.ctx(), state);
+    let (wire_traces, probe_traces) = &*trace_inks;
+    let class_colors = if state.design.schematic_visibility.net_highlighting
+        == SchematicNetHighlighting::NetClassColors
+    {
+        net_class_colors(
+            painter.ctx(),
+            state,
+            &crate::ui::tokens::Tokens::get(painter.ctx()).color,
+        )
+    } else {
+        Arc::default()
+    };
     let probe_trace = |probe: &crate::state::SchematicProbe| {
         let expression = probe.source_expression.as_deref()?;
         probe_traces
@@ -224,14 +241,12 @@ pub(super) fn draw_scene(
             context: symbol_context,
         },
         scene::SceneOverlays {
-            net_class_colors: if state.design.schematic_visibility.net_highlighting
-                == SchematicNetHighlighting::NetClassColors
-            {
-                net_class_colors(state, &crate::ui::tokens::Tokens::get(painter.ctx()).color)
-            } else {
-                std::collections::HashMap::new()
-            },
-            operating_point: operating_point_annotations(state),
+            net_class_colors: &class_colors,
+            // Read by `refresh_solved_values` before this frame was painted.
+            operating_point: (state.model.schematic.session.operating_point_badges)
+                .shown()
+                .cloned()
+                .unwrap_or_default(),
             operating_point_layout: Some(
                 state
                     .model
@@ -291,14 +306,24 @@ type TraceInks = (
     HashMap<String, egui::Color32>,
 );
 
+/// What the inks of the plotted traces are read from, besides the nets: the
+/// traces with their colours, the one selected and the one pointed at, the
+/// occurrence, and the drawing, whose buses take a colour too.
+type TraceInksKey = (
+    Vec<(String, egui::Color32)>,
+    Option<String>,
+    Option<String>,
+    String,
+    u64,
+);
+
 /// The ink the plot lends the drawing: each wire of a net whose voltage the
 /// plot shows takes its trace's colour, raised while that trace is the one
 /// selected in Results or the pointer is over its curve; and each plotted
 /// signal's colour by its expression, for the probe flags. Nothing while the
 /// shown run is not of this drawing as it stands, whose nets it might not
-/// name alike.
-fn plotted_trace_inks(state: &CanvasFacts<'_>) -> TraceInks {
-    use rspice_schematic_editor::view::scene::normalized_probe_expression;
+/// name alike. Kept while the wiring and the plotted traces stand still.
+fn plotted_trace_inks(ctx: &egui::Context, state: &CanvasFacts<'_>) -> Arc<TraceInks> {
     if !state.design.schematic_visibility.match_plot_colors
         || !state.model.simulation.source.cross_probe.is_current_at(
             &state.model.workspace.content.active_view,
@@ -307,37 +332,60 @@ fn plotted_trace_inks(state: &CanvasFacts<'_>) -> TraceInks {
             state.model.schematic.topology_version(),
         )
     {
-        return (HashMap::new(), HashMap::new());
+        return Arc::default();
     }
     let traces = state.results.plotted_traces();
     if traces.is_empty() {
-        return (HashMap::new(), HashMap::new());
+        return Arc::default();
     }
-    let colours: HashMap<String, egui::Color32> = traces
-        .into_iter()
-        .map(|(name, colour)| (normalized_probe_expression(&name), colour))
-        .collect();
-    let selected = state
-        .selected_trace()
-        .map(|trace| normalized_probe_expression(trace.source_name()));
-    let pointed = state
-        .results
-        .pointed_trace()
-        .map(normalized_probe_expression);
     let occurrence = state.model.workspace.content.occurrence_path();
+    let key: TraceInksKey = (
+        traces,
+        (state.selected_trace()).map(|trace| trace.source_name().to_owned()),
+        state.results.pointed_trace().map(str::to_owned),
+        occurrence.fold_key(),
+        state.model.schematic.content_version(),
+    );
+    let nets = super::interaction::live_design_nets(state.model);
+    let id = egui::Id::new("rspice.schematic.trace_inks");
+    type Held = (Arc<Vec<DesignNet>>, TraceInksKey, Arc<TraceInks>);
+    if let Some((of, held, inks)) = ctx.data(|data| data.get_temp::<Held>(id))
+        && Arc::ptr_eq(&of, &nets)
+        && held == key
+    {
+        return inks;
+    }
+    let inks = Arc::new(trace_inks(state.model, &occurrence, &nets, &key));
+    ctx.data_mut(|data| data.insert_temp(id, (nets, key, Arc::clone(&inks))));
+    inks
+}
+
+/// The inks `traces` lend the wires of `nets` and the buses of the drawing;
+/// see [`plotted_trace_inks`].
+fn trace_inks(
+    model: &Model,
+    occurrence: &crate::state::InstancePath,
+    nets: &[DesignNet],
+    (traces, selected, pointed, ..): &TraceInksKey,
+) -> TraceInks {
+    let colours: HashMap<String, egui::Color32> = traces
+        .iter()
+        .map(|(name, colour)| (normalized_probe_expression(name), *colour))
+        .collect();
+    let selected = selected.as_deref().map(normalized_probe_expression);
+    let pointed = pointed.as_deref().map(normalized_probe_expression);
     let mut wires = HashMap::new();
     let digital = colours
         .keys()
         .any(|name| name.starts_with("d(") || name.starts_with("e("));
     let lookup = |quantity, leaf: &str| {
-        let spelling =
-            crate::state::OccurrenceProbeSpelling::for_leaf(&occurrence, quantity, leaf)?;
+        let spelling = crate::state::OccurrenceProbeSpelling::for_leaf(occurrence, quantity, leaf)?;
         let key = normalized_probe_expression(spelling.engine());
         let colour = *colours.get(&key)?;
         let lit = selected.as_ref() == Some(&key) || pointed.as_ref() == Some(&key);
         Some((colour, lit))
     };
-    for net in super::interaction::live_design_nets(state.model).iter() {
+    for net in nets {
         if net.wire_ids.is_empty() {
             continue;
         }
@@ -355,7 +403,7 @@ fn plotted_trace_inks(state: &CanvasFacts<'_>) -> TraceInks {
         }
     }
     if digital {
-        for bus in &state.model.schematic.document().buses {
+        for bus in &model.schematic.document().buses {
             let Some(vector) = &bus.declaration else {
                 continue;
             };
@@ -772,23 +820,46 @@ fn extract_open_pins(
     open
 }
 
+/// The nets of the open drawing the class colours were read from, the drawing
+/// they are of, the palette, and the colours.
+type HeldClassColors = (
+    Arc<Vec<DesignNet>>,
+    String,
+    crate::ui::palette::Palette,
+    Arc<HashMap<u64, egui::Color32>>,
+);
+
+/// Each wire's colour by its net's class. Kept while the nets stand still,
+/// and through a gesture until its drop.
 fn net_class_colors(
+    ctx: &egui::Context,
     state: &CanvasFacts<'_>,
     palette: &crate::ui::palette::Palette,
-) -> std::collections::HashMap<u64, egui::Color32> {
-    let mut colors = std::collections::HashMap::new();
+) -> Arc<HashMap<u64, egui::Color32>> {
+    let id = egui::Id::new("rspice.schematic.net_class_colors");
+    let view = state.model.workspace.content.active_view.key();
+    let held = ctx
+        .data(|data| data.get_temp::<HeldClassColors>(id))
+        .filter(|(_, of, painted, _)| *of == view && painted == palette);
+    if let Some((.., colors)) = &held
+        && state.model.canvas_gesture_in_progress()
+    {
+        return Arc::clone(colors);
+    }
     let Ok(projection) = state.model.workspace.design_projection(
         &state.model.library_manager,
         &state.model.workspace.content.active_view,
         &state.model.schematic,
     ) else {
-        return colors;
+        return Arc::default();
     };
-    let nets = projection_nets(
-        state.model.library_manager.catalog(),
-        &projection,
-        &state.model.workspace.content.active_view.key(),
-    );
+    let nets = projection_nets(state.model.library_manager.catalog(), &projection, &view);
+    if let Some((of, .., colors)) = &held
+        && Arc::ptr_eq(of, &nets)
+    {
+        return Arc::clone(colors);
+    }
+    let mut colors = HashMap::new();
     for net in nets.iter() {
         // A signal is painted as a wire; ground and supply rails in their
         // class's colour.
@@ -799,6 +870,9 @@ fn net_class_colors(
             colors.entry(*wire_id).or_insert(color);
         }
     }
+    let colors = Arc::new(colors);
+    let kept: HeldClassColors = (nets, view, *palette, Arc::clone(&colors));
+    ctx.data_mut(|data| data.insert_temp(id, kept));
     colors
 }
 
@@ -986,8 +1060,52 @@ fn occurrence_net_points<'a>(
         .map(|(_, points)| *points)
 }
 
-/// The analysis whose operating point the canvas annotates, with what it
-/// retained about annotation, or `None` when the canvas shows no badges.
+/// Where the canvas reads its values: an analysis that solved an operating
+/// point, or a transient at an instant.
+#[derive(Clone, Copy)]
+enum ValueSource<'a> {
+    Solved(&'a crate::state::AnalysisResult),
+    At(&'a crate::state::AnalysisResult, f64),
+}
+
+/// The values of a [`ValueSource`], with what its analysis retained about
+/// annotation and of its devices.
+type SourceValues<'a> = (
+    std::borrow::Cow<'a, crate::state::DcOpResult>,
+    Option<crate::state::OperatingPointAnnotationEvidence>,
+    Option<&'a rspice_core::circuit::DeviceOpReport>,
+);
+
+impl<'a> ValueSource<'a> {
+    fn read(self) -> Option<SourceValues<'a>> {
+        let analysis = match self {
+            Self::At(transient, time) => {
+                let values = transient_values_at(transient, time);
+                return Some((std::borrow::Cow::Owned(values), None, None));
+            }
+            Self::Solved(analysis) => analysis,
+        };
+        Some((
+            std::borrow::Cow::Borrowed(analysis.dc_op.as_ref()?),
+            retained_annotation(analysis),
+            analysis.device_op.as_ref(),
+        ))
+    }
+}
+
+/// What `analysis` retained about annotation, when it was asked to.
+fn retained_annotation(
+    analysis: &crate::state::AnalysisResult,
+) -> Option<crate::state::OperatingPointAnnotationEvidence> {
+    match analysis.result_payload.as_ref() {
+        Some(crate::state::AnalysisResultPayload::OperatingPoint { annotation, .. }) => {
+            Some(*annotation)
+        }
+        _ => None,
+    }
+}
+
+/// The values the canvas annotates, or `None` when it shows no badges.
 ///
 /// Annotations come only from the selected run, and only for the occurrence
 /// the active tab is editing. The retained cross-probe point map is replaced
@@ -996,20 +1114,15 @@ fn occurrence_net_points<'a>(
 /// analysis's, else the one the run solved beside it, else the transient's
 /// first time point: the solution the transient started from. Transient
 /// voltages are the selected run's transient read at one instant
-/// ([`transient_operating_point`]), annotated as an operating point is.
-fn annotated_operating_point<'a>(
-    state: &BadgeFacts<'a>,
-) -> Option<(
-    std::borrow::Cow<'a, crate::state::DcOpResult>,
-    Option<crate::state::OperatingPointAnnotationEvidence>,
-    Option<&'a rspice_core::circuit::DeviceOpReport>,
-)> {
+/// ([`transient_annotation_time`]), annotated as an operating point is.
+fn value_source<'a>(state: &BadgeFacts<'a>) -> Option<ValueSource<'a>> {
     if !letters_values(state.annotations) || !run_map_answers_for_tab(state) {
         return None;
     }
     if state.annotations == SchematicAnnotationVisibility::TransientVoltages {
-        let (dc_op, _) = transient_operating_point(state)?;
-        return Some((std::borrow::Cow::Owned(dc_op), None, None));
+        let analysis = annotated_transient(state.model)?;
+        let (time, _) = transient_annotation_time(analysis, state.cursor_a)?;
+        return Some(ValueSource::At(analysis, time));
     }
     // Cursor A placed on the transient shown reads the drawing at its
     // instant, as the plot reads it there: drag the cursor and every badge
@@ -1022,11 +1135,7 @@ fn annotated_operating_point<'a>(
             .is_some_and(|shown| std::ptr::eq(shown, *transient))
     }) && let Some((time, true)) = transient_annotation_time(transient, state.cursor_a)
     {
-        return Some((
-            std::borrow::Cow::Owned(transient_values_at(transient, time)),
-            None,
-            None,
-        ));
+        return Some(ValueSource::At(transient, time));
     }
     // The selected analysis's operating point, else the one its run solved
     // beside it; a run that solved none still started its transient from
@@ -1044,24 +1153,10 @@ fn annotated_operating_point<'a>(
     let Some(analysis) = solved else {
         let transient = annotated_transient(state.model)?;
         let (start, _) = transient.waveforms.first()?.x.ends()?;
-        return Some((
-            std::borrow::Cow::Owned(transient_values_at(transient, start)),
-            None,
-            None,
-        ));
+        return Some(ValueSource::At(transient, start));
     };
-    let dc_op = std::borrow::Cow::Borrowed(analysis.dc_op.as_ref()?);
-    let retained = match analysis.result_payload.as_ref() {
-        Some(crate::state::AnalysisResultPayload::OperatingPoint { annotation, .. }) => {
-            Some(*annotation)
-        }
-        _ => None,
-    };
-    (retained != Some(crate::state::OperatingPointAnnotationEvidence::None)).then_some((
-        dc_op,
-        retained,
-        analysis.device_op.as_ref(),
-    ))
+    (retained_annotation(analysis) != Some(crate::state::OperatingPointAnnotationEvidence::None))
+        .then_some(ValueSource::Solved(analysis))
 }
 
 /// Whether the run's net map answers for the tab in front as its drawing
@@ -1129,16 +1224,6 @@ fn transient_annotation_time(
     )
 }
 
-/// The selected run's transient read at one instant
-/// ([`transient_annotation_time`]) as an operating point: every voltage,
-/// current and power it retained, linearly interpolated between the time
-/// points either side; with the instant.
-fn transient_operating_point(state: &BadgeFacts<'_>) -> Option<(crate::state::DcOpResult, f64)> {
-    let analysis = annotated_transient(state.model)?;
-    let (time, _) = transient_annotation_time(analysis, state.cursor_a)?;
-    Some((transient_values_at(analysis, time), time))
-}
-
 /// Every voltage, current and power a transient retained, read at `time`
 /// and linearly interpolated between the time points either side.
 fn transient_values_at(
@@ -1190,35 +1275,25 @@ pub fn transient_annotation_status(model: &Model, cursor_a: Option<f64>) -> Stri
     }
 }
 
-/// A fingerprint of everything the voltage badges are read from, hashed by
-/// content: the run's geometry and the receipt that partitions it by
-/// occurrence, the solved values, the occurrence, the active sheet and its
-/// assignments, the highlighted net whose badge belongs to the selection, and
-/// every schematic buffer the drawing, its net labels and its bus notations
-/// come from. Cheap enough to take every frame; the badges themselves are not.
-fn voltage_badge_fingerprint(state: &BadgeFacts<'_>, dc_op: &crate::state::DcOpResult) -> u64 {
+/// Everything the voltage badges are read from: the kept runs, with the run,
+/// the analysis and the instant shown, the run's geometry, the occurrence,
+/// the active sheet and its assignments, the highlighted net whose badge
+/// belongs to the selection, and every schematic buffer the drawing, its net
+/// labels and its bus notations come from. It reads no value and no net, so
+/// every frame can ask for it.
+fn values_key(state: &BadgeFacts<'_>, source: ValueSource<'_>) -> ValuesKey {
     use std::hash::{Hash, Hasher};
 
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     let map = &state.model.simulation.source.cross_probe;
     map.version.hash(&mut hasher);
     map.source_topology_version.hash(&mut hasher);
-    if let Some(receipt) = state
-        .model
-        .simulation
-        .active_run()
-        .and_then(crate::state::SimulationRun::prepared_receipt)
-    {
-        for row in receipt.hierarchy_map() {
-            row.occurrence().hash(&mut hasher);
-            row.engine_prefix().hash(&mut hasher);
-            row.master_reference().key().hash(&mut hasher);
-        }
-    }
-    for voltage in &dc_op.node_voltages {
-        voltage.name.hash(&mut hasher);
-        voltage.value.to_bits().hash(&mut hasher);
-        voltage.unit.hash(&mut hasher);
+    let simulation = &state.model.simulation;
+    (simulation.active_run().map(|run| run.run_id)).hash(&mut hasher);
+    simulation.view.active_analysis_idx.hash(&mut hasher);
+    match source {
+        ValueSource::Solved(analysis) => analysis.id.hash(&mut hasher),
+        ValueSource::At(analysis, time) => (analysis.id, time.to_bits()).hash(&mut hasher),
     }
     state
         .model
@@ -1250,6 +1325,28 @@ fn voltage_badge_fingerprint(state: &BadgeFacts<'_>, dc_op: &crate::state::DcOpR
         buffers ^= entry.finish();
     }
     buffers.hash(&mut hasher);
+    ValuesKey {
+        runs: simulation.retained.runs.revision(),
+        rest: hasher.finish(),
+    }
+}
+
+/// What the values of the selection are read from, besides the nets'.
+fn selection_key(state: &BadgeFacts<'_>) -> u64 {
+    use std::hash::{Hash, Hasher};
+
+    let selection = &state.model.schematic.session.editor.selection;
+    let each = |ids: &std::collections::HashSet<u64>| {
+        ids.iter().fold(0_u64, |sum, id| {
+            let mut entry = std::collections::hash_map::DefaultHasher::new();
+            id.hash(&mut entry);
+            sum.wrapping_add(entry.finish())
+        })
+    };
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    each(&selection.components).hash(&mut hasher);
+    each(&selection.wires).hash(&mut hasher);
+    std::mem::discriminant(&state.design.schematic_visibility.back_annotation).hash(&mut hasher);
     hasher.finish()
 }
 
@@ -1461,40 +1558,57 @@ fn drawn_nets(state: &BadgeFacts<'_>, visible: &impl Fn(u64) -> bool) -> HashMap
         .collect()
 }
 
-/// Read the voltage badges afresh only when something they are read from
-/// changed. Runs once a frame, before painting, where the session can hold
-/// them.
-pub(super) fn refresh_voltage_badges(state: &mut CanvasParts<'_>) {
-    let facts = state.facts().badges();
-    let Some((dc_op, _, _)) = annotated_operating_point(&facts) else {
-        return;
-    };
-    let fingerprint = voltage_badge_fingerprint(&facts, &dc_op);
-    if state
-        .model
-        .schematic
-        .session
-        .operating_point_badges
-        .current(fingerprint)
-        .is_some()
-    {
+/// Read the values the canvas letters afresh only when something they are read
+/// from changed, and at no zoom too far out to letter them. A gesture leaves
+/// the nets' values where they stand until its drop. Runs once a frame, before
+/// painting, where the session can hold them.
+pub(super) fn refresh_solved_values(state: &mut CanvasParts<'_>, zoom: f32, pixels_per_point: f32) {
+    let in_gesture = state.model.canvas_gesture_in_progress();
+    if !scene::values_are_lettered(zoom, pixels_per_point) {
+        if !in_gesture {
+            let memo = &mut state.model.schematic.session.operating_point_badges;
+            memo.set_answers(false);
+        }
         return;
     }
-    let badges = std::sync::Arc::new(voltage_badges(&facts, &dc_op));
-    drop(dc_op);
-    state
-        .model
-        .schematic
-        .session
-        .operating_point_badges
-        .store(fingerprint, badges);
+    let facts = state.facts().badges();
+    let memo = &facts.model.schematic.session.operating_point_badges;
+    let Some(source) = value_source(&facts) else {
+        state.model.schematic.session.operating_point_badges.clear();
+        return;
+    };
+    let standing = memo.standing().filter(|_| in_gesture).map(Arc::clone);
+    let key = standing.is_none().then(|| values_key(&facts, source));
+    let nets = standing.or_else(|| memo.current(key.as_ref()?).map(Arc::clone));
+    let selection = selection_key(&facts);
+    if nets
+        .as_ref()
+        .is_some_and(|nets| memo.shows(nets, selection))
+    {
+        let memo = &mut state.model.schematic.session.operating_point_badges;
+        memo.set_answers(true);
+        return;
+    }
+    let Some(values) = source.read() else {
+        return;
+    };
+    let read = nets.is_none();
+    let nets = nets.unwrap_or_else(|| Arc::new(voltage_badges(&facts, &values.0)));
+    let shown = with_the_selection(&facts, Arc::clone(&nets), &values);
+    drop(values);
+    let memo = &mut state.model.schematic.session.operating_point_badges;
+    memo.set_answers(true);
+    if let Some(key) = key.filter(|_| read) {
+        memo.store(key, nets);
+    }
+    memo.show(selection, shown);
 }
 
 /// The operating-point annotations the canvas paints: the voltage badges,
 /// reused while their inputs stand still, then the selected devices'
 /// currents, device operating points and power.
 pub fn operating_point_annotations(state: &CanvasFacts<'_>) -> Vec<OperatingPointCanvasAnnotation> {
-    badge_annotations(&state.badges())
+    solved_values(&state.badges()).to_vec()
 }
 
 /// The values each of `sheets` of the open drawing letters, where the canvas
@@ -1530,7 +1644,7 @@ pub(crate) fn sheet_values(
                 sheets: turned.as_ref().or(open),
                 ..facts
             };
-            let annotations = badge_annotations(&facts);
+            let annotations = solved_values(&facts);
             let values = if annotations.is_empty() {
                 Vec::new()
             } else {
@@ -1552,39 +1666,85 @@ pub(crate) fn sheet_values(
         .collect()
 }
 
-fn badge_annotations(state: &BadgeFacts<'_>) -> Vec<OperatingPointCanvasAnnotation> {
-    let Some((dc_op, retained_annotation, device_op)) = annotated_operating_point(state) else {
-        return Vec::new();
+/// The values of the run shown, for the nets of the sheet and for the
+/// selection.
+fn solved_values(state: &BadgeFacts<'_>) -> SolvedValues {
+    let Some(source) = value_source(state) else {
+        return SolvedValues::default();
     };
-    let mut annotations = state
-        .model
-        .schematic
-        .session
-        .operating_point_badges
-        .current(voltage_badge_fingerprint(state, &dc_op))
-        .map_or_else(|| voltage_badges(state, &dc_op), |badges| badges.to_vec());
-    // The net whose wire is selected stands with the selection, as one lit
-    // from the navigator does. Wires of several nets select no one net.
-    let selected_wires = &state.model.schematic.session.editor.selection.wires;
-    if !selected_wires.is_empty() {
-        let mut selected = annotations.iter_mut().filter(|annotation| {
-            matches!(&annotation.subject, BadgeSubject::Net { wires, .. }
-                if wires.iter().any(|wire| selected_wires.contains(wire)))
-        });
-        if let (Some(net), None) = (selected.next(), selected.next()) {
-            net.class = 0;
+    let Some(values) = source.read() else {
+        return SolvedValues::default();
+    };
+    let memo = &state.model.schematic.session.operating_point_badges;
+    let nets = memo
+        .current(&values_key(state, source))
+        .map_or_else(|| Arc::new(voltage_badges(state, &values.0)), Arc::clone);
+    with_the_selection(state, nets, &values)
+}
+
+/// The first of `values` named `quantity(device)` for each device, by the
+/// device's name in small letters.
+fn by_device<'a>(
+    values: &'a [crate::state::OperatingPointValue],
+    quantities: &[char],
+) -> HashMap<String, &'a crate::state::OperatingPointValue> {
+    let mut found = HashMap::new();
+    for value in values.iter().filter(|value| value.value.is_finite()) {
+        let name =
+            (quantities.iter()).find_map(|quantity| wrapped_signal_name(&value.name, *quantity));
+        if let Some(name) = name {
+            found.entry(name.to_ascii_lowercase()).or_insert(value);
         }
     }
+    found
+}
+
+/// `nets` with what the selection adds to them: the net whose wire is
+/// selected stands with the selection, and each selected device letters its
+/// current, its operating point and its power.
+fn with_the_selection(
+    state: &BadgeFacts<'_>,
+    nets: Arc<Vec<OperatingPointCanvasAnnotation>>,
+    (dc_op, retained_annotation, device_op): &SourceValues<'_>,
+) -> SolvedValues {
+    let selection = &state.model.schematic.session.editor.selection;
+    // Wires of several nets select no one net.
+    let selected_net = (!selection.wires.is_empty())
+        .then(|| {
+            let mut selected = nets.iter().enumerate().filter(|(_, annotation)| {
+                matches!(&annotation.subject, BadgeSubject::Net { wires, .. }
+                    if wires.iter().any(|wire| selection.wires.contains(wire)))
+            });
+            let (index, _) = selected.next()?;
+            selected.next().is_none().then_some(index)
+        })
+        .flatten();
+    let mut values = SolvedValues {
+        nets,
+        selected_net,
+        devices: Arc::default(),
+    };
     let back_annotation = state.design.schematic_visibility.back_annotation;
 
     let retained_currents = retained_annotation.is_none_or(|annotation| {
         annotation == crate::state::OperatingPointAnnotationEvidence::VoltagesAndCurrents
     });
-    let retained_device_op = retained_annotation
+    let retained_device_op = *retained_annotation
         == Some(crate::state::OperatingPointAnnotationEvidence::VoltagesAndDeviceOp);
-    if back_annotation == SchematicBackAnnotationContent::VoltagesOnly {
-        return annotations;
+    if back_annotation == SchematicBackAnnotationContent::VoltagesOnly
+        || selection.components.is_empty()
+    {
+        return values;
     }
+    let currents = by_device(&dc_op.branch_currents, &['I']);
+    let powers = by_device(&dc_op.power_dissipation, &['P', 'W']);
+    let reports: HashMap<String, _> = device_op
+        .filter(|_| retained_device_op)
+        .into_iter()
+        .flat_map(|report| report.entries.iter().rev())
+        .map(|entry| (entry.name.to_ascii_lowercase(), entry))
+        .collect();
+    let mut devices = Vec::new();
     // One block per selected device: its current, its operating point and
     // its power, one quantity a line, placed and kept as one.
     for component in state
@@ -1593,52 +1753,28 @@ fn badge_annotations(state: &BadgeFacts<'_>) -> Vec<OperatingPointCanvasAnnotati
         .document()
         .components
         .iter()
-        .filter(|component| {
-            state
-                .model
-                .schematic
-                .session
-                .editor
-                .selection
-                .has_component(component.id)
-                && state.draws(component.id)
-        })
+        .filter(|component| selection.has_component(component.id) && state.draws(component.id))
     {
         let Some(engine_name) = device_engine_name(state.model, component) else {
             continue;
         };
+        let engine_name = engine_name.to_ascii_lowercase();
         let mut lines = Vec::new();
-        if retained_currents
-            && let Some(current) = dc_op.branch_currents.iter().find(|current| {
-                current.value.is_finite()
-                    && wrapped_signal_name(&current.name, 'I')
-                        .is_some_and(|name| name.eq_ignore_ascii_case(&engine_name))
-            })
-        {
+        if retained_currents && let Some(current) = currents.get(&engine_name) {
             lines.push(format!(
                 "{} = {}",
                 current.name,
                 badge_quantity(current.value, &current.unit)
             ));
         }
-        let device = retained_device_op
-            .then(|| {
-                device_op.and_then(|report| {
-                    report
-                        .entries
-                        .iter()
-                        .find(|entry| entry.name.eq_ignore_ascii_case(&engine_name))
-                })
-            })
-            .flatten()
-            .map(device_op_annotation_lines);
-        let (identity, values) = device.unzip();
+        let device = (reports.get(&engine_name)).map(|entry| device_op_annotation_lines(entry));
+        let (identity, parameters) = device.unzip();
         lines.extend(identity);
         // Power the display options asked for comes before the device's own
         // parameters, so the line the reader chose is the one the badge's
         // line limit never cuts.
         if back_annotation == SchematicBackAnnotationContent::VoltagesCurrentsAndPower
-            && let Some(power) = device_power(&dc_op, &engine_name)
+            && let Some(power) = powers.get(&engine_name)
         {
             lines.push(format!(
                 "{} = {}",
@@ -1646,11 +1782,11 @@ fn badge_annotations(state: &BadgeFacts<'_>) -> Vec<OperatingPointCanvasAnnotati
                 badge_quantity(power.value, &power.unit)
             ));
         }
-        lines.extend(values.into_iter().flatten());
+        lines.extend(parameters.into_iter().flatten());
         if lines.is_empty() {
             continue;
         }
-        annotations.push(OperatingPointCanvasAnnotation {
+        devices.push(OperatingPointCanvasAnnotation {
             subject: BadgeSubject::Device {
                 component: component.id,
             },
@@ -1660,7 +1796,8 @@ fn badge_annotations(state: &BadgeFacts<'_>) -> Vec<OperatingPointCanvasAnnotati
             selected_current: true,
         });
     }
-    annotations
+    values.devices = Arc::new(devices);
+    values
 }
 
 /// Whether the canvas's net highlight is on the net the drawing calls
@@ -1688,18 +1825,6 @@ pub(crate) fn device_engine_name(
         .occurrence_path()
         .engine_name_for(&component.engine_element_name())
         .ok()
-}
-
-fn device_power<'a>(
-    dc_op: &'a crate::state::DcOpResult,
-    device: &str,
-) -> Option<&'a crate::state::OperatingPointValue> {
-    dc_op.power_dissipation.iter().find(|power| {
-        power.value.is_finite()
-            && wrapped_signal_name(&power.name, 'P')
-                .or_else(|| wrapped_signal_name(&power.name, 'W'))
-                .is_some_and(|name| name.eq_ignore_ascii_case(device))
-    })
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -1767,7 +1892,11 @@ pub mod tests {
     #[test]
     fn separated_groups_one_name_joins_take_one_net_colour() {
         let state = separated_same_name_groups();
-        let colors = net_class_colors(&canvas_facts(&state), &crate::ui::palette::INSTRUMENT_DARK);
+        let colors = net_class_colors(
+            &egui::Context::default(),
+            &canvas_facts(&state),
+            &crate::ui::palette::INSTRUMENT_DARK,
+        );
         assert!(
             colors.contains_key(&11),
             "an authored conductor carries a class colour"
@@ -1785,7 +1914,11 @@ pub mod tests {
     #[test]
     fn no_net_the_deck_solves_is_split_across_colours() {
         let state = separated_same_name_groups();
-        let colors = net_class_colors(&canvas_facts(&state), &crate::ui::palette::INSTRUMENT_DARK);
+        let colors = net_class_colors(
+            &egui::Context::default(),
+            &canvas_facts(&state),
+            &crate::ui::palette::INSTRUMENT_DARK,
+        );
         let connectivity =
             rspice_design::connectivity::extract_with_hierarchy(&state.model.schematic, None);
         for net in &connectivity.nets {
@@ -2608,22 +2741,15 @@ pub mod tests {
 
         let mut state = two_sheet_operating_point(false);
         let held = |state: &DesignTestHost| {
-            let (dc_op, _, _) =
-                annotated_operating_point(&canvas_facts(state).badges()).expect("badges are shown");
-            state
-                .model
-                .schematic
-                .session
-                .operating_point_badges
-                .current(voltage_badge_fingerprint(
-                    &canvas_facts(state).badges(),
-                    &dc_op,
-                ))
+            let facts = canvas_facts(state).badges();
+            let key = values_key(&facts, value_source(&facts).expect("badges are shown"));
+            let memo = &state.model.schematic.session.operating_point_badges;
+            memo.current(&key).map(Arc::clone)
         };
         assert!(held(&state).is_none());
-        refresh_voltage_badges(&mut canvas_parts(&mut state));
+        refresh_solved_values(&mut canvas_parts(&mut state), 1.0, 1.0);
         let first = held(&state).expect("a refresh holds the badges");
-        refresh_voltage_badges(&mut canvas_parts(&mut state));
+        refresh_solved_values(&mut canvas_parts(&mut state), 1.0, 1.0);
         assert!(
             std::sync::Arc::ptr_eq(&first, &held(&state).expect("still held")),
             "a steady frame reads nothing again"
@@ -2643,29 +2769,71 @@ pub mod tests {
                 .any(|badge| badge.key == "vout" && text(badge).contains("1.75 V")),
             "{painted:?}"
         );
-        refresh_voltage_badges(&mut canvas_parts(&mut state));
+        refresh_solved_values(&mut canvas_parts(&mut state), 1.0, 1.0);
         assert!(!std::sync::Arc::ptr_eq(
             &first,
             &held(&state).expect("held again")
         ));
     }
 
-    /// Every input the voltage badges are read from moves their fingerprint
-    /// when it changes on its own.
+    /// Every grid step of a drag read the nets of the whole design again for
+    /// the values beside them. They stand still until the drop, and are then
+    /// read at once, so that none stays on a net the move has changed.
     #[test]
-    fn every_badge_input_moves_the_fingerprint() {
+    fn a_drag_leaves_the_values_standing_until_its_drop() {
+        use crate::schematic::view::frame_cost::two_sheet_operating_point;
+
+        const FAR_OUT: f32 = 0.01;
+        let mut state = two_sheet_operating_point(false);
+        let nets = |state: &mut DesignTestHost, zoom: f32| {
+            refresh_solved_values(&mut canvas_parts(state), zoom, 1.0);
+            let memo = &state.model.schematic.session.operating_point_badges;
+            memo.shown().map(|shown| Arc::clone(&shown.nets))
+        };
+        let step = |state: &mut DesignTestHost, id: u64| {
+            let label = crate::state::NetLabel::new(id, Point::new(150, 0), "OUT");
+            let document = state.model.schematic.document_mut_for_test();
+            document.net_labels.push(label);
+            state.model.schematic.bump_topology_version();
+        };
+        state.model.schematic.init_undo_history();
+        let first = nets(&mut state, 1.0).expect("the values are lettered");
+
+        state.model.schematic.begin_operation("drag");
+        step(&mut state, 9001);
+        let dragged = nets(&mut state, 1.0).expect("the values stand");
+        assert!(Arc::ptr_eq(&first, &dragged), "a step reads no net");
+        assert!(state.model.schematic.end_operation());
+        let dropped = nets(&mut state, 1.0).expect("the values are lettered");
+        assert!(!Arc::ptr_eq(&first, &dropped), "the drop reads them again");
+
+        // Too far out to letter any, an edit leaves them unread; a drag that
+        // begins there and is zoomed in on reads them for the drawing as it is.
+        step(&mut state, 9002);
+        let _ = nets(&mut state, FAR_OUT);
+        state.model.schematic.begin_operation("drag");
+        let near = nets(&mut state, 1.0).expect("the values are lettered");
+        assert!(
+            !Arc::ptr_eq(&dropped, &near),
+            "not those from before the edit"
+        );
+        step(&mut state, 9003);
+        let stepped = nets(&mut state, 1.0).expect("the values stand");
+        assert!(Arc::ptr_eq(&near, &stepped));
+    }
+
+    /// Every input the voltage badges are read from moves their key when it
+    /// changes on its own.
+    #[test]
+    fn every_badge_input_moves_the_key() {
         use crate::schematic::view::frame_cost::{
             install_projected_run_geometry, two_sheet_operating_point,
         };
 
-        let fingerprint = |state: &DesignTestHost| {
-            let dc_op = state
-                .model
-                .simulation
-                .active_analysis()
-                .and_then(|analysis| analysis.dc_op.as_ref())
-                .expect("fixture dc op");
-            voltage_badge_fingerprint(&canvas_facts(state).badges(), dc_op)
+        let key = |state: &DesignTestHost| {
+            let analysis = state.model.simulation.active_analysis();
+            let source = ValueSource::Solved(analysis.expect("the fixture's analysis"));
+            values_key(&canvas_facts(state).badges(), source)
         };
         type Change = (&'static str, fn(&mut DesignTestHost));
         let changes: [Change; 9] = [
@@ -2754,9 +2922,9 @@ pub mod tests {
         ];
         for (input, change) in changes {
             let mut state = two_sheet_operating_point(false);
-            let before = fingerprint(&state);
+            let before = key(&state);
             change(&mut state);
-            assert_ne!(fingerprint(&state), before, "{input}");
+            assert_ne!(key(&state), before, "{input}");
         }
     }
 

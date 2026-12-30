@@ -65,8 +65,12 @@ impl Model {
     /// Keep the net highlight on its net after an edit: a wire drawn onto the
     /// lit net lights, and a cut leaves lit only the part that is still that
     /// net. Reads the nets only when the document changed since the light was
-    /// last read.
+    /// last read, and not while a gesture is changing it: the light stands
+    /// until the drop.
     pub fn follow_net_highlight(&mut self) {
+        if self.canvas_gesture_in_progress() {
+            return;
+        }
         let version = (
             self.schematic.topology_version(),
             self.schematic.content_version(),

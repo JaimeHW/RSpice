@@ -668,7 +668,8 @@ pub fn render_schematic_view(
     canvas.model.follow_net_highlight();
     // Badges are placed against the wires the canvas cache indexes, so they
     // are refreshed after it.
-    scene::refresh_voltage_badges(&mut canvas.parts());
+    let pixels_per_point = painter.pixels_per_point();
+    scene::refresh_solved_values(&mut canvas.parts(), viewport.zoom, pixels_per_point);
     drawing_sheet::refresh_overflow_summary(
         &mut canvas.parts(),
         &painter,

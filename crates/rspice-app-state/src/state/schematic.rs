@@ -51,7 +51,7 @@ use rspice_design::schematic::replacement;
 use rspice_design::schematic::rotation;
 use rspice_schematic_editor::session::selection;
 use rspice_schematic_editor::session::snap;
-pub(crate) mod operating_point_memo;
+pub mod operating_point_memo;
 pub mod overflow_memo;
 mod state;
 pub mod symbol_context_cache;

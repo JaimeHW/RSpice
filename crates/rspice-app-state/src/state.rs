@@ -126,6 +126,7 @@ pub use veriloga_receipt::{
 pub use rspice_design_model::design_management::*;
 pub use schematic::bulk_edit;
 pub use schematic::named_net;
+pub use schematic::operating_point_memo;
 pub use schematic::overflow_memo;
 pub use schematic::policy_labels;
 pub use schematic::symbol_context_cache;

@@ -66,6 +66,77 @@ pub struct OperatingPointCanvasAnnotation {
     pub selected_current: bool,
 }
 
+/// The values of a run on the sheet in front, as the host read them. A net's
+/// value or a device's is known by its place: the nets first, then the
+/// devices. Handing them on copies none.
+#[derive(Debug, Clone, Default)]
+pub struct SolvedValues {
+    /// Every net's.
+    pub nets: Arc<Vec<OperatingPointCanvasAnnotation>>,
+    /// The net among them whose wire is selected, which stands with the
+    /// selection as one lit from the navigator does.
+    pub selected_net: Option<usize>,
+    /// Every selected device's.
+    pub devices: Arc<Vec<OperatingPointCanvasAnnotation>>,
+}
+
+impl SolvedValues {
+    /// `values`, each with its own class.
+    #[must_use]
+    pub fn of(values: Vec<OperatingPointCanvasAnnotation>) -> Self {
+        Self {
+            nets: Arc::new(values),
+            ..Self::default()
+        }
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.nets.is_empty() && self.devices.is_empty()
+    }
+
+    fn get(&self, index: usize) -> Option<&OperatingPointCanvasAnnotation> {
+        let device = || self.devices.get(index - self.nets.len());
+        self.nets.get(index).or_else(device)
+    }
+
+    fn at(&self, index: usize) -> &OperatingPointCanvasAnnotation {
+        self.get(index).expect("a value the sheet was given")
+    }
+
+    /// Its priority among the others; see
+    /// [`OperatingPointCanvasAnnotation::class`].
+    fn class(&self, index: usize) -> u8 {
+        if self.selected_net == Some(index) {
+            0
+        } else {
+            self.at(index).class
+        }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &OperatingPointCanvasAnnotation> {
+        self.nets.iter().chain(self.devices.iter())
+    }
+
+    /// Each value on its own, in the class it stands in.
+    #[must_use]
+    pub fn to_vec(&self) -> Vec<OperatingPointCanvasAnnotation> {
+        let mut values: Vec<_> = self.iter().cloned().collect();
+        if let Some(net) = self.selected_net {
+            values[net].class = 0;
+        }
+        values
+    }
+}
+
+/// Whether the values are lettered at `zoom`; farther out they would be too
+/// small to read, and the sheet shows none.
+#[must_use]
+pub fn values_are_lettered(zoom: f32, pixels_per_point: f32) -> bool {
+    let zoom = zoom.max(f32::EPSILON);
+    super::super::lod::annotation_size(SHEET_VALUE_WORLD, zoom, pixels_per_point).is_some()
+}
+
 /// Badge text is held under this, in points.
 const BADGE_CEILING_PT: f32 = 13.0;
 const MAX_LINES: usize = 4;
@@ -923,7 +994,7 @@ impl BadgeLayoutMemo {
     /// the pointer is on.
     fn while_zooming(
         &self,
-        annotations: &[OperatingPointCanvasAnnotation],
+        annotations: &SolvedValues,
         pointed: Option<usize>,
         zoom: f32,
         now: f64,
@@ -943,7 +1014,7 @@ impl BadgeLayoutMemo {
         // is placed at once.
         let same = key.badges.iter().all(|badge| {
             annotations.get(badge.index).is_some_and(|annotation| {
-                annotation.class == badge.class && annotation.key == badge.key
+                annotations.class(badge.index) == badge.class && annotation.key == badge.key
             })
         });
         same.then(|| {
@@ -1574,7 +1645,7 @@ impl PointedNet {
     /// The net `target` belongs to, if one of `annotations` is its.
     fn find(
         target: PointerTarget,
-        annotations: &[OperatingPointCanvasAnnotation],
+        annotations: &SolvedValues,
         drawing: &Drawing<'_>,
     ) -> Option<Self> {
         let of_wire = |id: u64| {
@@ -1645,7 +1716,7 @@ impl PointedNet {
 /// What placing a set of badges reads besides the memo.
 struct BadgePlacement<'a> {
     drawing: &'a Drawing<'a>,
-    annotations: &'a [OperatingPointCanvasAnnotation],
+    annotations: &'a SolvedValues,
     /// The knockout sizes of the annotations to place, in world units; the
     /// others are too far from the window to matter.
     sizes: &'a [Option<BadgeSize>],
@@ -1680,9 +1751,9 @@ fn place_badges(placement: &BadgePlacement<'_>, layout: Option<&BadgeLayoutMemo>
     let input = |index: usize, class: u8, at: &BadgeSubject, size: BadgeSize| BadgeLayoutInput {
         index,
         class,
-        key: annotations[index].key.clone(),
+        key: annotations.at(index).key.clone(),
         candidates: candidates(at, size, drawing),
-        own: own(&annotations[index].subject, drawing),
+        own: own(&annotations.at(index).subject, drawing),
         tether: tether(at, size, drawing),
         by_label: by_label(at, size, drawing),
     };
@@ -1693,7 +1764,7 @@ fn place_badges(placement: &BadgePlacement<'_>, layout: Option<&BadgeLayoutMemo>
         .filter_map(|(index, (annotation, size))| {
             Some(input(
                 index,
-                annotation.class,
+                annotations.class(index),
                 &annotation.subject,
                 (*size)?,
             ))
@@ -1788,6 +1859,7 @@ pub fn standing_badges(
     references: &HashMap<u64, PartnerReference>,
 ) -> Vec<StandingBadge> {
     let drawing = Drawing::new(view, symbols);
+    let values = SolvedValues::of(annotations.to_vec());
     // Both monospaced faces are 0.6 em wide, and a line is 1.2 em high.
     let sizes: Vec<Option<BadgeSize>> = annotations
         .iter()
@@ -1806,7 +1878,7 @@ pub fn standing_badges(
     let placed = place_badges(
         &BadgePlacement {
             drawing: &drawing,
-            annotations,
+            annotations: &values,
             sizes: &sizes,
             pointed: None,
             zoom: 1.0,
@@ -1864,7 +1936,7 @@ fn badge_texts(
 pub fn sheet_values(
     view: &DesignView<'_>,
     symbols: &SchematicSymbolContext,
-    annotations: &[OperatingPointCanvasAnnotation],
+    annotations: &SolvedValues,
     references: &HashMap<u64, PartnerReference>,
 ) -> Vec<SheetValue> {
     let drawing = Drawing::new(view, symbols);
@@ -1904,7 +1976,7 @@ pub fn sheet_values(
         .badges
         .iter()
         .map(|badge| {
-            let annotation = &annotations[badge.index];
+            let annotation = annotations.at(badge.index);
             let text = match &texts[badge.index] {
                 (_, Some(named)) if badge.candidate >= BESIDE_LABEL_SPOTS => named,
                 (lettered, _) => lettered,
@@ -1937,7 +2009,7 @@ pub(super) fn draw_operating_point_annotations(
 ) {
     use rspice_ui_kit::theme::{self, FontWeight};
 
-    let annotations = overlays.operating_point.as_slice();
+    let annotations = &overlays.operating_point;
     let layout = overlays.operating_point_layout;
     if annotations.is_empty() {
         return;
@@ -2043,7 +2115,7 @@ pub(super) fn draw_operating_point_annotations(
         let min = world_to_screen(viewport, placed.rect.min);
         let lettered = galleys
             .entry(placed.index)
-            .or_insert_with(|| letters(&annotations[placed.index]));
+            .or_insert_with(|| letters(annotations.at(placed.index)));
         let galley = match lettered {
             (_, Some(named)) if placed.candidate >= BESIDE_LABEL_SPOTS => named,
             (lettered, _) => lettered,
@@ -2510,6 +2582,7 @@ mod tests {
     /// Where the badges of [`crowded`] land with the pointer on `hover`.
     fn placed_in_the_crowd(hover: Option<PointerTarget>, memo: &BadgeLayoutMemo) -> PlacedBadges {
         let (document, annotations) = crowded();
+        let annotations = SolvedValues::of(annotations);
         let view = DesignView {
             document: &document,
             canvas_cache: None,
@@ -2570,7 +2643,7 @@ mod tests {
             parameter_labels: Default::default(),
         };
         let symbols = SchematicSymbolContext::default();
-        let annotations = [OperatingPointCanvasAnnotation {
+        let annotations = SolvedValues::of(vec![OperatingPointCanvasAnnotation {
             subject: BadgeSubject::Net {
                 anchor: Point::new(200, 200),
                 label: Some(2),
@@ -2580,7 +2653,7 @@ mod tests {
             key: "BIAS".to_owned(),
             lines: vec!["1.25 V".to_owned()],
             selected_current: false,
-        }];
+        }]);
         let size = BadgeSize {
             lettered: Vec2::new(45.0, 11.0),
             named: Some(Vec2::new(75.0, 11.0)),
@@ -2636,13 +2709,14 @@ mod tests {
         let memo = BadgeLayoutMemo::default();
         let (_, mut annotations) = crowded();
         assert!(
-            memo.while_zooming(&annotations, None, 1.0, 10.0).is_none(),
+            memo.while_zooming(&SolvedValues::of(annotations.clone()), None, 1.0, 10.0)
+                .is_none(),
             "nothing is placed yet"
         );
         let placed = placed_in_the_crowd(None, &memo);
         memo.placed_at(1.0, 10.0);
         let held = |annotations: &[_], zoom: f32, now: f64| {
-            memo.while_zooming(annotations, None, zoom, now)
+            memo.while_zooming(&SolvedValues::of(annotations.to_vec()), None, zoom, now)
                 .map(|(held, _)| Arc::ptr_eq(&held.badges, &placed.badges))
         };
         assert_eq!(held(&annotations, 1.0, 20.0), None, "a steady frame");
