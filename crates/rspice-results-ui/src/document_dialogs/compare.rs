@@ -178,6 +178,8 @@ pub fn show(ctx: &Context, draft: &mut CompareDraft, choices: &CompareChoices) -
         .describe(
             "Compare the result with a baseline dataset, signal by signal, within a tolerance.",
         )
+        // Room for a run named by its deck and when it ran.
+        .reading_column()
         .primary_enabled(refusal.is_none() && !running)
         .fields_enabled(!running)
         .cancel_label(if running { "Stop" } else { "Cancel" })

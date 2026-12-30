@@ -7,7 +7,7 @@
 use egui::{Pos2, Rect, Ui};
 
 use super::super::super::design_system::{
-    panel_inset, property_row, property_row_problem, section_header,
+    panel_inset, property_row, property_row_problem, property_row_whole, section_header,
 };
 use crate::ui::widgets::Button;
 use crate::workbench::documents::result_document::operational_state::{RunMark, run_state_words};
@@ -96,7 +96,7 @@ pub(super) fn result_run(
     use crate::state::SimulationRunLifecycle;
 
     section_header(ui, "Run", None);
-    property_row(ui, "Dataset", &manifest.run_label);
+    property_row_whole(ui, "Dataset", &manifest.run_label);
     // The run's state, while it is not complete: the mark its row in the
     // data browser carries, else the words of a run that ended short.
     let mut asked = OperationalResponse::default();
