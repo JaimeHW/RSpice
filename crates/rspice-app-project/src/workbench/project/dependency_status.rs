@@ -79,6 +79,9 @@ impl DependencyKind {
 pub struct DependencyLibrary {
     pub kind: DependencyKind,
     pub name: String,
+    /// Which file of that name it is, for a deck and for a file one
+    /// includes: two may share a name.
+    pub at: String,
 }
 
 impl DependencyLibrary {
@@ -86,6 +89,7 @@ impl DependencyLibrary {
         Self {
             kind: DependencyKind::Design,
             name: name.into(),
+            at: String::new(),
         }
     }
 
@@ -93,6 +97,7 @@ impl DependencyLibrary {
         Self {
             kind: DependencyKind::Model,
             name: name.into(),
+            at: String::new(),
         }
     }
 
@@ -100,6 +105,7 @@ impl DependencyLibrary {
         Self {
             kind: DependencyKind::IncludePath,
             name: path.into(),
+            at: String::new(),
         }
     }
 

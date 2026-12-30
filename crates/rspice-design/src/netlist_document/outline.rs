@@ -1042,6 +1042,17 @@ struct CardToken {
     column: usize,
 }
 
+/// Each file the file at `path` holding `text` names on an include or a
+/// library line, as the engine reads it, being the deck itself where it is
+/// the `root`: the path as written there, and the line.
+pub fn deck_includes(path: &std::path::Path, text: &str, root: bool) -> Vec<(String, usize)> {
+    let kind = SourceKind::of(path, text, root);
+    deck_index_of(Arc::new(text.to_owned()), kind)
+        .includes()
+        .map(|include| (include.path().into_owned(), include.location().line))
+        .collect()
+}
+
 pub fn parse_include_directives(source: &str) -> Vec<IncludeDirective> {
     source
         .lines()

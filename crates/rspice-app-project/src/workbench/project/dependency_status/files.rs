@@ -13,6 +13,9 @@ use crate::diagnostics::display_source_path;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 
+#[cfg(not(target_arch = "wasm32"))]
+use rspice_design::deck::TextEncoding;
+use rspice_design::netlist_document::deck_includes;
 use rspice_simulation::netlist_preparation::IncludeSearchChain;
 
 use super::{
@@ -76,7 +79,8 @@ pub(super) fn files_key(ctx: &egui::Context, model: &Model) -> FilesKey {
 
 /// The include search paths in the order they are searched, then each
 /// deck and the files its include lines name, a file two lines or two
-/// decks name listed once.
+/// decks name listed once. A line whose file was not found is a row of its
+/// own, since nothing says two such lines mean one file.
 pub(super) fn file_rows(model: &Model) -> Vec<DependencyRow> {
     let project = &model.workspace.content.project;
     let folder = project.data_root();
@@ -89,7 +93,7 @@ pub(super) fn file_rows(model: &Model) -> Vec<DependencyRow> {
         for include in named {
             if !includes
                 .iter()
-                .any(|listed| listed.library == include.library)
+                .any(|listed| listed.library.at == include.library.at)
             {
                 includes.push(include);
             }
@@ -101,6 +105,7 @@ pub(super) fn file_rows(model: &Model) -> Vec<DependencyRow> {
             .to_lowercase()
             .cmp(&right.library.name.to_lowercase())
             .then_with(|| left.library.name.cmp(&right.library.name))
+            .then_with(|| left.library.at.cmp(&right.library.at))
     };
     decks.sort_by(by_name);
     includes.sort_by(by_name);
@@ -117,6 +122,16 @@ fn not_found(detail: String) -> LibraryStatus {
     LibraryStatus {
         mark: Tone::Error,
         label: "Not found",
+        detail: Some(detail),
+    }
+}
+
+/// A file that is there and cannot be read.
+#[cfg(not(target_arch = "wasm32"))]
+fn unreadable(detail: String) -> LibraryStatus {
+    LibraryStatus {
+        mark: Tone::Error,
+        label: "Unreadable",
         detail: Some(detail),
     }
 }
@@ -182,10 +197,15 @@ fn deck_rows(
     folder: Option<&Path>,
 ) -> (DependencyRow, Vec<DependencyRow>) {
     let name = deck.name();
+    let at = match &deck.source {
+        DeckSource::File { path } => path.display().to_string(),
+        DeckSource::Stored(_) => deck.id.as_uuid().to_string(),
+    };
     let row = |source: String, location: String, resolved: Option<String>, status| DependencyRow {
         library: DependencyLibrary {
             kind: DependencyKind::Deck,
             name: name.clone(),
+            at: at.clone(),
         },
         version: UNSET.to_owned(),
         source,
@@ -203,7 +223,7 @@ fn deck_rows(
                 None,
                 LibraryStatus::neutral("In project", None),
             ),
-            stored_includes(stored),
+            stored_includes(stored, &at),
         ),
         DeckSource::File { path } => {
             let file = deck.file_path(folder).unwrap_or_else(|| path.clone());
@@ -223,34 +243,38 @@ fn deck_rows(
 }
 
 /// A row for each file a deck the project keeps as text names: in the
-/// project when it keeps that file, else not found.
-fn stored_includes(stored: &StoredDeck) -> Vec<DependencyRow> {
-    crate::state::parse_include_directives(&stored.text)
+/// project when it keeps that file with the deck, which is `deck`, else not
+/// found.
+fn stored_includes(stored: &StoredDeck, deck: &str) -> Vec<DependencyRow> {
+    deck_includes(Path::new(&stored.name), &stored.text, true)
         .into_iter()
-        .map(|directive| {
-            let locator = directive.locator();
-            let wanted = rspice_design::deck::stored_file_path(Path::new(locator));
+        .map(|(locator, line)| {
+            let wanted = rspice_design::deck::stored_file_path(Path::new(&locator));
             let wanted = wanted.trim_start_matches("./");
-            let kept = stored.files.iter().any(|file| file.path == wanted);
-            let status = if kept {
-                LibraryStatus::neutral(
-                    "In project",
-                    Some(format!("{} line {}", stored.name, directive.line())),
+            let where_named = format!("{} line {line}", stored.name);
+            let (at, status) = if stored.files.iter().any(|file| file.path == wanted) {
+                (
+                    format!("{deck}\u{1f}{wanted}"),
+                    LibraryStatus::neutral("In project", Some(where_named)),
                 )
             } else {
-                not_found(format!(
-                    "{} line {} names it; the project keeps no file of that name",
-                    stored.name,
-                    directive.line()
-                ))
+                (
+                    format!("{deck}\u{1f}{line}"),
+                    not_found(format!(
+                        "{where_named} names it; the project keeps no file of that name"
+                    )),
+                )
             };
-            include_row(locator, PROJECT_FILE_SOURCE.to_owned(), None, status)
+            include_row(&locator, at, PROJECT_FILE_SOURCE.to_owned(), None, status)
         })
         .collect()
 }
 
+/// The row of the file an include line names as `locator`; `at` tells it
+/// from another file so named.
 fn include_row(
     locator: &str,
+    at: String,
     location: String,
     resolved: Option<String>,
     status: LibraryStatus,
@@ -259,6 +283,7 @@ fn include_row(
         library: DependencyLibrary {
             kind: DependencyKind::Include,
             name: locator.to_owned(),
+            at,
         },
         version: UNSET.to_owned(),
         source: locator.to_owned(),
@@ -270,16 +295,28 @@ fn include_row(
     }
 }
 
-/// Whether the deck file is there, and a row for each file its include
-/// lines name, found as the engine finds it: beside the deck, then along
-/// the project's include search chain.
+/// Whether the deck file is there and can be read, in any encoding Netlist
+/// opens, and a row for each file its include lines name, found as the
+/// engine finds it: beside the deck, then along the project's include
+/// search chain.
 #[cfg(not(target_arch = "wasm32"))]
 fn read_deck(model: &Model, deck: &str, file: &Path) -> (LibraryStatus, Vec<DependencyRow>) {
-    let Ok(text) = std::fs::read_to_string(file) else {
-        return (
-            not_found(format!("No file at {}", display_source_path(file))),
-            Vec::new(),
-        );
+    let shown = display_source_path(file);
+    let text = match std::fs::read(file) {
+        Ok(bytes) => TextEncoding::decode(&bytes).map(|(text, _)| text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return (not_found(format!("No file at {shown}")), Vec::new());
+        }
+        Err(error) => Err(error.to_string()),
+    };
+    let text = match text {
+        Ok(text) => text,
+        Err(error) => {
+            return (
+                unreadable(format!("{shown} cannot be read: {error}")),
+                Vec::new(),
+            );
+        }
     };
     let folder = model.workspace.content.project.data_root();
     let searched: Vec<PathBuf> = file
@@ -288,12 +325,11 @@ fn read_deck(model: &Model, deck: &str, file: &Path) -> (LibraryStatus, Vec<Depe
         .into_iter()
         .chain(model.include_search_chain().directories())
         .collect();
-    let includes = crate::state::parse_include_directives(&text)
+    let includes = deck_includes(file, &text, true)
         .into_iter()
-        .map(|directive| {
-            let locator = directive.locator();
-            let where_named = format!("{deck} line {}", directive.line());
-            let requested = Path::new(locator.trim_matches(['"', '\'']));
+        .map(|(locator, line)| {
+            let where_named = format!("{deck} line {line}");
+            let requested = Path::new(&locator);
             let at = if requested.is_absolute() {
                 requested.is_file().then(|| requested.to_path_buf())
             } else {
@@ -304,14 +340,16 @@ fn read_deck(model: &Model, deck: &str, file: &Path) -> (LibraryStatus, Vec<Depe
             };
             match at.map(|at| super::lexical(&at)) {
                 Some(at) => include_row(
-                    locator,
+                    &locator,
+                    at.display().to_string(),
                     project_relative(&at, folder),
                     Some(display_source_path(&at)),
                     found(Some(where_named)),
                 ),
                 None => include_row(
-                    locator,
-                    locator.to_owned(),
+                    &locator,
+                    format!("{shown}\u{1f}{line}"),
+                    locator.clone(),
                     None,
                     not_found(format!(
                         "{where_named} names it; no folder searched holds it"

@@ -156,6 +156,62 @@ fn a_location_is_read_from_the_project_folder_when_it_is_near() {
     }
 }
 
+/// A deck that is not UTF-8 is read as Netlist reads it, `.incl` and Spectre
+/// include lines count, and two decks or two included files of one name are
+/// rows of their own, each with its own place.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn decks_and_includes_that_share_a_name_are_told_apart_in_any_encoding() {
+    use crate::state::{DeckSource, ProjectDeck};
+
+    let folder = std::env::temp_dir().join(format!("rspice-deck-names-{}", std::process::id()));
+    let mut model = model();
+    // 0xB5 is the micro sign in Windows-1252, and no UTF-8.
+    for (place, name, deck) in [
+        ("one", "tb.cir", &b"* 5 \xb5m\n.incl models.lib\n.end\n"[..]),
+        (
+            "two",
+            "tb.cir",
+            &b"* two\n.include models.lib\n.include gone.lib\n.end\n"[..],
+        ),
+        (
+            "three",
+            "tb.scs",
+            &b"simulator lang=spectre\ninclude \"models.lib\"\n"[..],
+        ),
+    ] {
+        std::fs::create_dir_all(folder.join(place)).expect("the folder is made");
+        std::fs::write(folder.join(place).join(name), deck).expect("it writes");
+        std::fs::write(folder.join(place).join("models.lib"), "* models\n").expect("it writes");
+        model.workspace.content.decks.push(ProjectDeck {
+            id: rspice_design::deck::DeckId::new(),
+            source: DeckSource::File {
+                path: folder.join(place).join(name),
+            },
+        });
+    }
+    let rows = build_rows(&model);
+    let _ = std::fs::remove_dir_all(&folder);
+    let of = |kind: DependencyKind, name: &str| {
+        rows.iter()
+            .filter(|row| row.library.kind == kind && row.library.name == name)
+            .collect::<Vec<_>>()
+    };
+    let decks = of(DependencyKind::Deck, "tb.cir");
+    assert_eq!(decks.len(), 2);
+    assert_ne!(decks[0].library, decks[1].library);
+    assert!(decks.iter().all(|deck| deck.status.label == "Found"));
+    let models = of(DependencyKind::Include, "models.lib");
+    assert_eq!(models.len(), 3, "one beside each deck");
+    for (place, row) in ["one", "three", "two"].iter().zip(models) {
+        assert_eq!(row.status.label, "Found");
+        assert_eq!(
+            row.resolved.as_deref().map(std::path::Path::new),
+            Some(folder.join(place).join("models.lib").as_path())
+        );
+    }
+}
+
 /// A deck kept as a file is a row, and each file its include lines name is
 /// a row of its own: found beside the deck or along the include search
 /// paths, or not found, with the line that names it.

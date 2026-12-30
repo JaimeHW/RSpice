@@ -520,9 +520,10 @@ fn ledger_cell(row: &DependencyRow, column: LedgerColumn) -> Cell {
 }
 
 /// A row's key: its kind and its name, since a design and a model library
-/// may share a name.
+/// may share a name, and which file it is, since two files may.
 fn ledger_key(library: &DependencyLibrary) -> RowKey {
-    RowKey::Text(format!("{}\u{1f}{}", library.kind.label(), library.name))
+    let DependencyLibrary { kind, name, at } = library;
+    RowKey::Text(format!("{}\u{1f}{name}\u{1f}{at}", kind.label()))
 }
 
 /// The table, under the bar to the floor of the page, its selection kept

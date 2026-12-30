@@ -19,7 +19,8 @@ pub use outline::{
     OutlineSectionKind,
 };
 pub use outline::{
-    card_tokens, card_tokens_with_columns, parse_include_directives, same_include_graph,
+    card_tokens, card_tokens_with_columns, deck_includes, parse_include_directives,
+    same_include_graph,
 };
 pub use search::find_all_in_source_range_bounded_filter;
 pub use search::{
