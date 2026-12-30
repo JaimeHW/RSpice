@@ -12,12 +12,13 @@
 //! caret closes it.
 
 use egui::{Event, ImeEvent, Key, Modifiers, Ui};
-use rspice_core::netlist::SourceKind;
+use rspice_core::netlist::{DeckIndex, DeckIndexSource, DeckNameAt, DeckSymbolKind, SourceKind};
 
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
 
 use super::NetlistDocumentState;
+use super::language::NameList;
 use crate::workbench::{MessageCatalog, MessageId};
 
 /// Symbol harvested from the parsed deck.
@@ -85,54 +86,132 @@ struct Candidate {
     insert: String,
 }
 
-/// What the popover offers, row by row: the rows before the deck's nodes
-/// and after them, and the nodes, read from the deck's index as each row
+/// What the popover offers, row by row: the rows before the deck's nodes or
+/// devices and after them, and those, read from the deck's index as each row
 /// shows, so a deck of a million nodes offers every one at the cost of the
 /// rows in view.
 #[derive(Default)]
 struct Offered {
     /// A subcircuit's ports, on a pin.
     before: Vec<Candidate>,
-    nodes: Option<NodeRows>,
+    names: Option<NameRows>,
     after: Vec<Candidate>,
 }
 
-/// The nodes offered on a pin: the names the caret's scope sees that start
-/// with the token, less the token itself and the ports offered before them.
-struct NodeRows {
+/// The nodes offered on a pin or in a voltage, or the devices whose current
+/// or level a card takes: the names the caret's scope sees that start with
+/// the token, less the token itself and the ports offered before them.
+struct NameRows {
     project: std::sync::Arc<super::language::ProjectTables>,
+    list: NameList,
     scope: usize,
-    /// The names' positions in the scope's, as the index orders them.
-    starting: std::ops::Range<usize>,
+    /// The names' positions in the scope's, as the index orders them, one
+    /// run for each letter a device taken there starts with.
+    starting: Vec<std::ops::Range<usize>>,
     /// The positions among them not offered, in order.
     skipped: Vec<usize>,
-    kind: String,
-    detail: String,
-    doc: String,
+    /// What a row says beside a name on a pin: which pin it would connect,
+    /// and the note under the list.
+    pin: Option<(String, String)>,
+    messages: MessageCatalog,
 }
 
-impl NodeRows {
-    fn len(&self) -> usize {
-        self.starting.len() - self.skipped.len()
+impl NameRows {
+    /// The rows for the names of `list` that start with `lower`, less
+    /// `already`, of devices those whose first letter is among `letters`,
+    /// any for none.
+    fn starting(
+        state: &NetlistDocumentState,
+        list: NameList,
+        letters: &[char],
+        lower: &str,
+        already: &std::collections::HashSet<String>,
+        pin: Option<(String, String)>,
+        messages: MessageCatalog,
+    ) -> Option<Self> {
+        let project = state.project_index.last_built()?;
+        let scope = project.scope_at(state.front.include(), state.cursor_line + 1);
+        let project = project.tables();
+        let first = lower.chars().next();
+        let starting = match first {
+            _ if letters.is_empty() => vec![project.names_starting(list, scope, lower)],
+            Some(first) if letters.contains(&first) => {
+                vec![project.names_starting(list, scope, lower)]
+            }
+            Some(_) => Vec::new(),
+            None => letters
+                .iter()
+                .map(|letter| project.names_starting(list, scope, letter.encode_utf8(&mut [0; 4])))
+                .collect(),
+        };
+        let mut skipped = already
+            .iter()
+            .map(String::as_str)
+            .chain(std::iter::once(lower))
+            .filter_map(|name| project.position_of(list, scope, name))
+            .filter(|position| starting.iter().any(|run| run.contains(position)))
+            .collect::<Vec<_>>();
+        skipped.sort_unstable();
+        skipped.dedup();
+        Some(Self {
+            project,
+            list,
+            scope,
+            starting,
+            skipped,
+            pin,
+            messages,
+        })
     }
 
-    fn row(&self, row: usize) -> Option<Candidate> {
-        let mut position = self.starting.start + row;
-        for skipped in &self.skipped {
-            if *skipped <= position {
-                position += 1;
+    fn len(&self) -> usize {
+        self.starting
+            .iter()
+            .map(ExactSizeIterator::len)
+            .sum::<usize>()
+            - self.skipped.len()
+    }
+
+    fn row(&self, mut row: usize) -> Option<Candidate> {
+        let mut found = None;
+        for run in &self.starting {
+            let skipped = self.skipped.iter().filter(|at| run.contains(at));
+            let offered = run.len() - skipped.clone().count();
+            if row >= offered {
+                row -= offered;
+                continue;
             }
+            let mut position = run.start + row;
+            for skipped in skipped {
+                if *skipped <= position {
+                    position += 1;
+                }
+            }
+            found = Some(position);
+            break;
         }
-        if position >= self.starting.end {
-            return None;
-        }
-        let name = self.project.node_at(self.scope, position)?;
+        let (name, detail) = self.project.name_at(self.list, self.scope, found?)?;
+        let messages = self.messages;
+        let (kind, note) = match self.list {
+            NameList::Nodes => (
+                MessageId::NetlistCompletionNode,
+                MessageId::NetlistCompletionNodeNote,
+            ),
+            NameList::Devices => (
+                MessageId::NetlistCompletionDevice,
+                MessageId::NetlistCompletionDeviceNote,
+            ),
+        };
+        let (detail, doc) = match &self.pin {
+            Some(pin) => pin.clone(),
+            None => (detail, messages.format(note, &[("name", &name)])),
+        };
         Some(Candidate {
-            kind: self.kind.clone(),
-            label: name.to_string(),
-            detail: self.detail.clone(),
-            doc: self.doc.clone(),
-            insert: name.into_owned(),
+            kind: messages.text(kind),
+            label: name.clone(),
+            detail,
+            doc,
+            insert: name,
         })
     }
 }
@@ -146,24 +225,24 @@ impl Offered {
     }
 
     fn len(&self) -> usize {
-        self.before.len() + self.nodes.as_ref().map_or(0, NodeRows::len) + self.after.len()
+        self.before.len() + self.names.as_ref().map_or(0, NameRows::len) + self.after.len()
     }
 
     fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
-    /// The row at `row`, made for a node.
+    /// The row at `row`, made for a node or a device.
     fn row(&self, row: usize) -> Option<std::borrow::Cow<'_, Candidate>> {
         if let Some(candidate) = self.before.get(row) {
             return Some(std::borrow::Cow::Borrowed(candidate));
         }
         let row = row - self.before.len();
-        let nodes = self.nodes.as_ref().map_or(0, NodeRows::len);
-        if row < nodes {
-            return self.nodes.as_ref()?.row(row).map(std::borrow::Cow::Owned);
+        let names = self.names.as_ref().map_or(0, NameRows::len);
+        if row < names {
+            return self.names.as_ref()?.row(row).map(std::borrow::Cow::Owned);
         }
-        self.after.get(row - nodes).map(std::borrow::Cow::Borrowed)
+        self.after.get(row - names).map(std::borrow::Cow::Borrowed)
     }
 }
 
@@ -298,6 +377,9 @@ pub(super) struct WantedAt {
     caret: usize,
     token_start: usize,
     token: String,
+    /// Whether the reader asked for the list there, which then shows what a
+    /// name there can be before a letter of it is typed.
+    asked: bool,
 }
 
 /// What one frame's keys ask of the popover.
@@ -402,6 +484,10 @@ pub fn show(
         caret,
         token_start: from + token_start,
         token: token.clone(),
+        asked: keys.asked
+            || before
+                .as_ref()
+                .is_some_and(|before| before.asked && before.caret == caret),
     };
     let stands = before.as_ref().is_some_and(|before| {
         let deleting = was_open && anchor.changed && !token.is_empty();
@@ -413,6 +499,7 @@ pub fn show(
     // A list the typing changed shows its selected row, as a key moving the
     // selection does; the wheel scrolls it freely otherwise.
     let retyped = !was_open || before.as_ref() != Some(&wanted);
+    let asked = wanted.asked;
     state.completion_wanted = Some(wanted);
     let pins = pin_help(
         state,
@@ -422,10 +509,16 @@ pub fn show(
         reading.kind,
         messages,
     );
+    let site = if pins.is_none() {
+        name_site(&card, token_start, reading.kind)
+    } else {
+        None
+    };
     let parameters = parameter_site(state, &card, token_start);
     let unprompted = parameters
         .as_ref()
-        .is_some_and(ParameterSite::offers_unprompted);
+        .is_some_and(ParameterSite::offers_unprompted)
+        || site.as_ref().is_some_and(|site| asked || site.prompted);
     if token.is_empty() && pins.is_none() && !unprompted {
         return None;
     }
@@ -435,6 +528,7 @@ pub fn show(
         &token,
         token_start == line_start,
         pins,
+        site,
         parameters,
         messages,
     );
@@ -743,6 +837,86 @@ fn pin_help(
         pin: pin.clone(),
         position: (written + 1, terminals.len()),
         ports: Vec::new(),
+    })
+}
+
+/// What the name being written at a place of a card is of: a node, as in
+/// `v(` and after `.save`, or a device, as in `i(` and after `.dc`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct NameSite {
+    list: NameList,
+    /// The letters, in lower case, a device taken there starts with; any for
+    /// none.
+    letters: &'static [char],
+    /// Whether the names are offered before a letter of one is typed: where
+    /// nothing but such a name goes.
+    prompted: bool,
+}
+
+/// A name for [`name_site`] to ask about, which no deck writes.
+const ASKED: &str = "v_name_being_written";
+
+/// What the name started at byte `start` of `buffer` is of, when it is a
+/// node or a device: the deck's index reads the card up to there with a
+/// device's name in its place, and says what it read it as.
+fn name_site(buffer: &str, start: usize, kind: SourceKind) -> Option<NameSite> {
+    let card = card_before(buffer, start);
+    if start == card.len() && kind == SourceKind::DeckRoot {
+        return None;
+    }
+    let mut words = card_words(card, kind);
+    let head = words.next()?.to_ascii_lowercase();
+    let head = head.split('(').next().unwrap_or_default();
+    // What closes the brackets and quotes open at the caret.
+    let mut open = Vec::new();
+    for letter in card.chars() {
+        match letter {
+            '(' => open.push(')'),
+            '{' => open.push('}'),
+            '[' => open.push(']'),
+            '\'' | '"' if open.last() != Some(&letter) => open.push(letter),
+            _ if open.last() == Some(&letter) => {
+                open.pop();
+            }
+            _ => {}
+        }
+    }
+    let in_call = open.contains(&')');
+    // `.dc` takes a source, then three numbers, and may take one more of each.
+    if head == ".dc" && !in_call {
+        let steps = ["dec", "oct", "lin"];
+        let fields = words.filter(|word| !steps.iter().any(|step| word.eq_ignore_ascii_case(step)));
+        if fields.count() % 4 != 0 {
+            return None;
+        }
+    }
+    let closing = open.iter().rev().collect::<String>();
+    // `.ic out=0` gives a node a voltage: it is one by its value.
+    let list = ["", "=0"].into_iter().find_map(|value| {
+        let before = format!("{ASKED} 0 0\n{card}");
+        let text = format!("{before}{ASKED}{closing}{value}\n");
+        let deck = DeckIndex::build(&[DeckIndexSource::copied("", &text, SourceKind::Included)]);
+        if deck.node_at(0, before.len()).is_some() {
+            return Some(NameList::Nodes);
+        }
+        match deck.name_at(0, before.len()) {
+            Some(DeckNameAt::Reference(read)) => (deck.reference(read)?.kind()
+                == DeckSymbolKind::Instance)
+                .then_some(NameList::Devices),
+            _ => None,
+        }
+    })?;
+    let letters: &[char] = match head.chars().next() {
+        _ if in_call || list == NameList::Nodes => &[],
+        Some('.') => &['v', 'i'],
+        Some('f' | 'h' | 'w') => &['v'],
+        Some('k') => &['l'],
+        _ => &[],
+    };
+    Some(NameSite {
+        list,
+        letters,
+        prompted: in_call || list == NameList::Devices,
     })
 }
 
@@ -1135,6 +1309,7 @@ fn collect_candidates(
     token: &str,
     at_line_start: bool,
     pins: Option<PinHelp>,
+    site: Option<NameSite>,
     parameters: Option<ParameterSite>,
     messages: MessageCatalog,
 ) -> Offered {
@@ -1146,7 +1321,7 @@ fn collect_candidates(
         }
     }
     let mut before = Vec::new();
-    let mut nodes = None;
+    let mut names = None;
     let mut out = Vec::new();
 
     // On a pin: the subcircuit's port name, then the nodes the scope has,
@@ -1185,42 +1360,40 @@ fn collect_candidates(
         }
         // The nodes the token starts, found by a search of the index's
         // names: not the token itself, nor a port offered above.
-        nodes = state.project_index.last_built().map(|project| {
-            let scope = project.scope_at(state.front.include(), state.cursor_line + 1);
-            let project = project.tables();
-            let starting = project.nodes_starting(scope, &lower);
-            let mut skipped = seen
-                .iter()
-                .chain(std::iter::once(&lower))
-                .filter_map(|name| project.node_named(scope, name))
-                .filter(|position| starting.contains(position))
-                .collect::<Vec<_>>();
-            skipped.sort_unstable();
-            skipped.dedup();
-            NodeRows {
-                project,
-                scope,
-                starting,
-                skipped,
-                kind: messages.text(MessageId::NetlistCompletionNode),
-                detail: messages.format(MessageId::NetlistCompletionAsPin, &[("pin", &pins.pin)]),
-                doc,
-            }
-        });
-        if token.is_empty() {
-            return Offered {
-                before,
-                nodes,
-                after: out,
-            };
-        }
+        let as_pin = messages.format(MessageId::NetlistCompletionAsPin, &[("pin", &pins.pin)]);
+        names = NameRows::starting(
+            state,
+            NameList::Nodes,
+            &[],
+            &lower,
+            &seen,
+            Some((as_pin, doc)),
+            messages,
+        );
+    } else if let Some(site) = site {
+        names = NameRows::starting(
+            state,
+            site.list,
+            site.letters,
+            &lower,
+            &std::collections::HashSet::new(),
+            None,
+            messages,
+        );
+    }
+    if token.is_empty() {
+        return Offered {
+            before,
+            names,
+            after: out,
+        };
     }
 
     if token.starts_with('.') {
         if !at_line_start {
             return Offered {
                 before,
-                nodes,
+                names,
                 after: out,
             };
         }
@@ -1256,7 +1429,7 @@ fn collect_candidates(
         }
         return Offered {
             before,
-            nodes,
+            names,
             after: out,
         };
     }
@@ -1265,7 +1438,7 @@ fn collect_candidates(
     if token.len() < 2 {
         return Offered {
             before,
-            nodes,
+            names,
             after: out,
         };
     }
@@ -1323,7 +1496,7 @@ fn collect_candidates(
     }
     Offered {
         before,
-        nodes,
+        names,
         after: out,
     }
 }
@@ -1377,9 +1550,10 @@ const ROWS: &str = "rspice.netlist.completion.rows";
 
 /// Every word a row's kind column can show; the column is as wide as the
 /// widest, so a name starts at one place in every list.
-const KINDS: [MessageId; 7] = [
+const KINDS: [MessageId; 8] = [
     MessageId::NetlistCompletionPin,
     MessageId::NetlistCompletionNode,
+    MessageId::NetlistCompletionDevice,
     MessageId::NetlistCompletionDirective,
     MessageId::NetlistCompletionAnalysis,
     MessageId::NetlistCompletionParameter,
@@ -1503,7 +1677,11 @@ fn draw_popover(
                                     egui::WidgetType::SelectableLabel,
                                     ui.is_enabled(),
                                     messages.format(
-                                        MessageId::NetlistCompletionAccessible,
+                                        if candidate.detail.is_empty() {
+                                            MessageId::NetlistCompletionAccessiblePlain
+                                        } else {
+                                            MessageId::NetlistCompletionAccessible
+                                        },
                                         &[
                                             ("kind", &candidate.kind),
                                             ("label", &candidate.label),
@@ -1653,12 +1831,18 @@ mod tests {
             SourceKind::DeckRoot,
             english(),
         );
+        let site = if pins.is_none() {
+            name_site(deck, caret, SourceKind::DeckRoot)
+        } else {
+            None
+        };
         let parameters = parameter_site(state, deck, caret);
         every_row(&collect_candidates(
             state,
             token,
             false,
             pins,
+            site,
             parameters,
             english(),
         ))
@@ -1775,6 +1959,63 @@ mod tests {
             .collect::<String>();
         let (rows, _) = offered(&format!("{HEAD}{nodes}R0 n"), "n");
         assert_eq!(rows.len(), 12, "{rows:?}");
+    }
+
+    /// Where a card names a signal or a source, the deck's nodes or devices
+    /// come first: nodes in a voltage and on the cards that take one bare,
+    /// devices in a current, and the sources of the cards that sweep one.
+    #[test]
+    fn a_signals_node_and_a_currents_device_are_offered() {
+        const DECK: &str = "amp test\n.include \"models/resistor.inc\"\n\
+            .param out_max=5\nV1 in 0 1\nIbias out 0 1m\nRin in out 1k\nL1 out 0 1u\n";
+        let first = |card: &str, token: &str| {
+            let (rows, _) = offered(&format!("{DECK}{card}{token}"), token);
+            rows.into_iter()
+                .filter(|(kind, _, _)| kind == "node" || kind == "device")
+                .map(|(_, label, _)| label)
+                .collect::<Vec<_>>()
+        };
+        for card in [
+            ".print tran v(",
+            ".print ac vdb(in,",
+            ".meas tran t1 when v(",
+            ".ic v(",
+            ".ic ",
+            ".nodeset v(",
+            ".save ",
+            "B1 x 0 V=v(",
+            "B1 x 0 V={2*v(",
+            ".print tran v(in)\n+ v(",
+        ] {
+            assert_eq!(first(card, "ou"), ["out"], "after {card:?}");
+        }
+        assert_eq!(first(".print tran v(", ""), ["0", "in", "out"]);
+        for card in [".print tran i(", ".meas tran p max i(", "B1 x 0 I=i("] {
+            assert_eq!(first(card, "r"), ["Rin"], "after {card:?}");
+        }
+        assert_eq!(first(".print tran i(", ""), ["Ibias", "L1", "Rin", "V1"]);
+        for card in [".dc ", ".dc V1 0 5 1 ", ".tf v(out) ", ".noise v(out) "] {
+            assert_eq!(first(card, ""), ["V1", "Ibias"], "after {card:?}");
+            assert_eq!(first(card, "v"), ["V1"], "after {card:?}");
+            assert_eq!(first(card, "r"), [""; 0], "after {card:?}");
+        }
+        assert_eq!(first("F1 a 0 ", ""), ["V1"]);
+        assert_eq!(first("K1 ", "l"), ["L1"]);
+        // A number, an analysis' own words and a parameter's value are none.
+        for card in [
+            ".dc V1 ",
+            ".tran ",
+            ".param x=",
+            ".noise v(out) V1 ",
+            ".meas tran ",
+        ] {
+            assert_eq!(first(card, ""), [""; 0], "after {card:?}");
+        }
+        // The nodes come before the deck's other names.
+        let (rows, note) = offered(&format!("{DECK}.print tran v(ou"), "ou");
+        assert_eq!(rows[0].1, "out");
+        assert_eq!(note, "Node out of this deck.");
+        assert!(rows.iter().any(|(_, label, _)| label == "out_max"));
     }
 
     /// The nodes a pin offers, found by a search of the index's names, are
@@ -1947,6 +2188,7 @@ mod tests {
             false,
             Some(help),
             None,
+            None,
             english(),
         ));
         rows.first().map(|row| row.doc.clone())
@@ -2085,6 +2327,7 @@ mod tests {
             &token,
             token_start == line_start,
             pins,
+            None,
             parameters,
             english(),
         ))

@@ -183,6 +183,16 @@ pub(crate) struct ProjectTables {
     /// names ignoring case, so the names a prefix starts are found by a
     /// search.
     nodes_by_name: Vec<Vec<u32>>,
+    /// The devices written in each scope, by their positions in the deck's
+    /// symbols, likewise.
+    devices_by_name: Vec<Vec<u32>>,
+}
+
+/// One of the lists of names a scope sees that [`ProjectTables`] holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NameList {
+    Nodes,
+    Devices,
 }
 
 /// The tables share the index of their revision with the project index:
@@ -323,33 +333,65 @@ impl ProjectTables {
     fn of(deck: DeckIndex) -> Self {
         Self {
             nodes_by_name: nodes_by_name(&deck),
+            devices_by_name: devices_by_name(&deck),
             deck,
         }
     }
 
-    /// The node name at `position` of those a reader in `scope` sees: the
-    /// names written in the scope, the deck's global ones and ground, each
-    /// once as first written, in the order of the names ignoring case.
-    pub(crate) fn node_at(&self, scope: usize, position: usize) -> Option<Cow<'_, str>> {
-        let node = *self.nodes_by_name.get(scope)?.get(position)?;
-        self.deck.node(node as usize).map(|node| node.name())
-    }
-
-    fn node_name(&self, node: u32) -> Cow<'_, str> {
-        self.deck
-            .node(node as usize)
-            .map_or(Cow::Borrowed(""), |node| node.name())
-    }
-
-    /// The positions, as [`Self::node_at`] reads them, of the node names a
-    /// reader in `scope` sees that start with `prefix`, ignoring case.
-    pub(crate) fn nodes_starting(&self, scope: usize, prefix: &str) -> std::ops::Range<usize> {
-        let Some(names) = self.nodes_by_name.get(scope) else {
-            return 0..0;
+    /// The names of `list` a reader in `scope` sees, by their positions in
+    /// the deck: of nodes, those written in the scope, the deck's global
+    /// ones and ground; of devices, those written in the scope; each once as
+    /// first written, in the order of the names ignoring case.
+    fn names_in(&self, list: NameList, scope: usize) -> &[u32] {
+        let by_scope = match list {
+            NameList::Nodes => &self.nodes_by_name,
+            NameList::Devices => &self.devices_by_name,
         };
-        let start = names.partition_point(|&node| by_name(&self.node_name(node), prefix).is_lt());
-        let starting = names[start..].partition_point(|&node| {
-            self.node_name(node)
+        by_scope.get(scope).map_or(&[], Vec::as_slice)
+    }
+
+    fn name_of(&self, list: NameList, id: u32) -> Cow<'_, str> {
+        match list {
+            NameList::Nodes => self.deck.node(id as usize).map(|node| node.name()),
+            NameList::Devices => self.deck.symbol(id as usize).map(|device| device.name()),
+        }
+        .unwrap_or(Cow::Borrowed(""))
+    }
+
+    /// The name at `position` of those of `list` a reader in `scope` sees,
+    /// and for a device the subcircuit, model or value its line gives it.
+    pub(crate) fn name_at(
+        &self,
+        list: NameList,
+        scope: usize,
+        position: usize,
+    ) -> Option<(String, String)> {
+        let id = *self.names_in(list, scope).get(position)? as usize;
+        match list {
+            NameList::Nodes => {
+                let node = self.deck.node(id)?;
+                Some((node.name().into_owned(), String::new()))
+            }
+            NameList::Devices => {
+                let device = self.deck.symbol(id)?;
+                Some((device.name().into_owned(), device.detail().into_owned()))
+            }
+        }
+    }
+
+    /// The positions, as [`Self::name_at`] reads them, of the names of
+    /// `list` a reader in `scope` sees that start with `prefix`, ignoring
+    /// case.
+    pub(crate) fn names_starting(
+        &self,
+        list: NameList,
+        scope: usize,
+        prefix: &str,
+    ) -> std::ops::Range<usize> {
+        let names = self.names_in(list, scope);
+        let start = names.partition_point(|&id| by_name(&self.name_of(list, id), prefix).is_lt());
+        let starting = names[start..].partition_point(|&id| {
+            self.name_of(list, id)
                 .as_bytes()
                 .get(..prefix.len())
                 .is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))
@@ -357,12 +399,11 @@ impl ProjectTables {
         start..start + starting
     }
 
-    /// The position, as [`Self::node_at`] reads it, of the node `name` a
-    /// reader in `scope` sees, ignoring case.
-    pub(crate) fn node_named(&self, scope: usize, name: &str) -> Option<usize> {
-        self.nodes_by_name
-            .get(scope)?
-            .binary_search_by(|&node| by_name(&self.node_name(node), name))
+    /// The position, as [`Self::name_at`] reads it, of the name `name` of
+    /// `list` a reader in `scope` sees, ignoring case.
+    pub(crate) fn position_of(&self, list: NameList, scope: usize, name: &str) -> Option<usize> {
+        self.names_in(list, scope)
+            .binary_search_by(|&id| by_name(&self.name_of(list, id), name))
             .ok()
     }
 }
@@ -1369,26 +1410,62 @@ fn by_name(left: &str, right: &str) -> std::cmp::Ordering {
         .cmp(right.bytes().map(|byte| byte.to_ascii_lowercase()))
 }
 
-/// The node names each scope of `deck` sees, as
-/// [`ProjectTables::node_at`] reads them: those written in the scope, the
-/// global ones and ground, the first written of each name standing for it.
+/// The node names each scope of `deck` sees, as [`ProjectTables::name_at`]
+/// reads them: those written in the scope, the global ones and ground.
 fn nodes_by_name(deck: &DeckIndex) -> Vec<Vec<u32>> {
+    names_by_scope(
+        deck,
+        deck.nodes().map(|node| {
+            let name = node.name();
+            let everywhere =
+                name == "0" || node.card_kind() == rspice_core::netlist::DeckCardKind::Global;
+            (
+                node.id() as u32,
+                name,
+                (!everywhere).then_some(node.scope()),
+            )
+        }),
+    )
+}
+
+/// The devices written in each scope of `deck`, as
+/// [`ProjectTables::name_at`] reads them.
+fn devices_by_name(deck: &DeckIndex) -> Vec<Vec<u32>> {
+    names_by_scope(
+        deck,
+        deck.symbols()
+            .filter(|symbol| symbol.kind() == DeckSymbolKind::Instance)
+            .map(|device| (device.id() as u32, device.name(), Some(device.scope()))),
+    )
+}
+
+/// The positions in `deck` of `names`, by the scope each is seen in, every
+/// one for `None`: sorted by name ignoring case, the first written of each
+/// name standing for it.
+fn names_by_scope<'a>(
+    deck: &DeckIndex,
+    names: impl Iterator<Item = (u32, Cow<'a, str>, Option<usize>)>,
+) -> Vec<Vec<u32>> {
     let mut by_scope = vec![Vec::<u32>::new(); deck.scope_count().max(1)];
     let mut everywhere = Vec::new();
-    // Every node's name, as `by_name` orders it, in one buffer while the
-    // names are sorted, read out of the deck's text once rather than at
-    // every comparison: where each ends, by the node's position.
+    // Every name, as `by_name` orders it, in one buffer while the names are
+    // sorted, read out of the deck's text once rather than at every
+    // comparison: where each ends, and which it is in the deck.
     let mut written = Vec::<u8>::new();
-    let mut ends = Vec::<usize>::with_capacity(deck.node_count());
-    for node in deck.nodes() {
-        let position = node.id() as u32;
-        let name = node.name();
+    let mut ends = Vec::<usize>::new();
+    let mut ids = Vec::<u32>::new();
+    for (id, name, scope) in names {
+        let position = ids.len() as u32;
         written.extend(name.bytes().map(|byte| byte.to_ascii_lowercase()));
         ends.push(written.len());
-        if name == "0" || node.card_kind() == rspice_core::netlist::DeckCardKind::Global {
-            everywhere.push(position);
-        } else if let Some(names) = by_scope.get_mut(node.scope()) {
-            names.push(position);
+        ids.push(id);
+        match scope {
+            None => everywhere.push(position),
+            Some(scope) => {
+                if let Some(names) = by_scope.get_mut(scope) {
+                    names.push(position);
+                }
+            }
         }
     }
     let name_of = |position: u32| {
@@ -1403,6 +1480,9 @@ fn nodes_by_name(deck: &DeckIndex) -> Vec<Vec<u32>> {
         names.sort_unstable_by(|one, two| name_of(*one).cmp(name_of(*two)).then(one.cmp(two)));
         names.dedup_by(|later, kept| name_of(*later) == name_of(*kept));
         names.shrink_to_fit();
+        for name in names {
+            *name = ids[*name as usize];
+        }
     }
     by_scope
 }
