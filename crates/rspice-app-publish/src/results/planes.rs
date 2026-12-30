@@ -216,12 +216,19 @@ pub(super) fn loci(
         return Err(BuildError::nothing("No curve is shown."));
     }
     let network = network(analysis, &mut data, out)?;
+    // The chart has one impedance in its middle, so ports of different ones
+    // leave it unsaid.
+    let mut references = loci.iter().filter_map(|locus| locus.reference_ohm);
+    let reference = references
+        .next()
+        .filter(|first| smith && references.all(|other| other == *first));
     let unit = loci.first().map_or("", |locus| locus.unit.as_str());
     let plane = Plane {
         x: axis("Real part", unit, XScale::Linear, shown.x),
         y: axis("Imaginary part", unit, XScale::Linear, shown.y),
         grid: if smith { Grid::Smith } else { Grid::Polar },
         equal: true,
+        reference,
         data,
         curves,
         marks,
@@ -339,6 +346,7 @@ fn empty_plane() -> Plane {
         y: Axis::default(),
         grid: Grid::Square,
         equal: false,
+        reference: None,
         data: Vec::new(),
         curves: Vec::new(),
         boxes: Vec::new(),

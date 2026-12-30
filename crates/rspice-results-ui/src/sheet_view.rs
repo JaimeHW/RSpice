@@ -107,6 +107,8 @@ pub struct Locus {
     pub imaginary: HeldColumn,
     /// The samples the reader marked.
     pub marked: Vec<usize>,
+    /// The impedance that a reflection is taken against, in ohms.
+    pub reference_ohm: Option<f64>,
 }
 
 /// A distribution with what is read off it.

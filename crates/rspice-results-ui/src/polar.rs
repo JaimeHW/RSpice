@@ -273,6 +273,7 @@ impl PolarLocus {
             real: self.real,
             imaginary: self.imag,
             marked: Vec::new(),
+            reference_ohm: self.reference_impedance_ohm,
         }
     }
 

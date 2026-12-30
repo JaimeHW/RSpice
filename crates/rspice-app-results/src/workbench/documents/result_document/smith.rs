@@ -650,6 +650,7 @@ pub(super) fn drawn(state: &mut ResultsParts<'_>) -> Vec<rspice_results_ui::shee
                 real: trace.real.clone(),
                 imaginary: trace.imaginary.clone(),
                 marked: marked(slot),
+                reference_ohm: trace.reference_impedance_ohm,
             })
         })
         .collect()
