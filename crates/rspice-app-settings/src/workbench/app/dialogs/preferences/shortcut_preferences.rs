@@ -15,10 +15,12 @@ use crate::state::shortcuts::{
     ShortcutProfileIssueCode, ShortcutProfileIssueSeverity, ShortcutSequence, ShortcutStroke,
     SingleKeyCanvasPolicy,
 };
+use crate::ui::icons::Icon;
 use crate::ui::theme::{self, FontWeight, mix};
 use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::{
-    Button, Dialog, DialogChoice, DialogSize, DialogTransactionTone, Problem, select, text_field,
+    Button, Dialog, DialogChoice, DialogSize, DialogTransactionTone, IconButton, Problem, select,
+    text_field,
 };
 use crate::workbench::app::dialogs::review_primitives::problem_note;
 use crate::workbench::framework::command_registry::Registry;
@@ -145,6 +147,8 @@ pub const EDITOR_NARROW_TABLE_MIN_WIDTH: f32 = 660.0;
 const REGISTRY_ROW_HEIGHT: f32 = 28.0;
 const REGISTRY_HEADER_HEIGHT: f32 = 27.0;
 const KEY_CAPTURE_MIN_WIDTH: f32 = 74.0;
+const CLEAR_KEY_SIZE: egui::Vec2 = egui::vec2(18.0, 22.0);
+const CLEAR_KEY_GAP: f32 = 4.0;
 
 pub fn render_page(
     ui: &mut Ui,
@@ -703,6 +707,14 @@ fn editor_table(
                                     editor_status_tone(audit, command),
                                 );
                             });
+                            edited_row_notes(
+                                ui,
+                                editor,
+                                audit,
+                                command,
+                                egui::vec2(table_width, row_height),
+                                registry,
+                            );
                         });
                         if shows {
                             shown = Some(row.response.rect);
@@ -727,6 +739,85 @@ fn editor_table(
     if let Some(row) = shown {
         ui.scroll_to_rect(row, Some(egui::Align::Center));
     }
+}
+
+/// Under the row being edited: how a recording ends, or whose key the command
+/// now has, with a button that takes it from the other command.
+fn edited_row_notes(
+    ui: &mut Ui,
+    editor: &mut ShortcutEditorState,
+    audit: &ShortcutProfileAudit,
+    command: CommandKey,
+    size: egui::Vec2,
+    registry: &Registry,
+) {
+    if editor
+        .recording
+        .is_some_and(|target| target.command == command)
+    {
+        row_note(
+            ui,
+            "Press the keys. Enter ends the sequence, Backspace clears the key, and Escape leaves it as it was.",
+            None,
+            size,
+        );
+        return;
+    }
+    if editor.selected_command != Some(command) {
+        return;
+    }
+    let mut taken = None;
+    for issue in audit.issues() {
+        let Some(other) = issue
+            .collision()
+            .and_then(|collision| collision.against(command))
+        else {
+            continue;
+        };
+        let key = other.sequence.display_label_for(ui.ctx().os());
+        let owner = registry.label(other.command);
+        let begins = if issue.code() == ShortcutProfileIssueCode::PrefixCollision {
+            ", and one of the two keys begins the other"
+        } else {
+            ""
+        };
+        let note = format!("{key} is used by {owner}{begins}.");
+        let take = format!("Take {key} from {owner}");
+        if row_note(ui, &note, Some(&take), size) {
+            taken = Some((other.clone(), issue.platforms().to_vec()));
+        }
+    }
+    let Some((other, platforms)) = taken else {
+        return;
+    };
+    let draft = editor.draft.as_mut().expect("editor draft");
+    match draft.set_binding(registry, other.command, other.slot, platforms, None) {
+        Ok(()) => mark_editor_changed(editor),
+        Err(error) => editor.error_summary = Some(error.to_string()),
+    }
+}
+
+/// A line of the table under a row, `true` when its button is clicked.
+fn row_note(ui: &mut Ui, text: &str, action: Option<&str>, size: egui::Vec2) -> bool {
+    let t = Tokens::get(ui.ctx());
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    ui.painter().hline(
+        rect.x_range(),
+        rect.bottom(),
+        Stroke::new(1.0, t.color.border),
+    );
+    let mut line = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect.shrink2(egui::vec2(8.0, 0.0)))
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    line.spacing_mut().item_spacing.x = 8.0;
+    line.label(
+        egui::RichText::new(text)
+            .font(theme::sans(tokens::FS_0, FontWeight::Regular))
+            .color(t.color.text),
+    );
+    action.is_some_and(|action| Button::new(action).compact().show(&mut line).clicked())
 }
 
 fn selectable_table_cell(
@@ -799,7 +890,34 @@ fn capture_table_cell(
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
     child.set_clip_rect(rect.intersect(ui.clip_rect()));
-    capture_button(&mut child, editor, command, slot, content.width(), registry);
+    child.spacing_mut().item_spacing.x = CLEAR_KEY_GAP;
+    let target = ShortcutCaptureTarget { command, slot };
+    let here = runtime_command_platform(ui.ctx());
+    let draft = editor.draft.as_ref().expect("editor draft");
+    let bound = binding_for_slot(draft, command, slot, here, ui.ctx().os(), registry);
+    let clears = bound.is_some() && editor.recording != Some(target);
+    let clear_width = if t.metrics.is_touch() {
+        t.metrics.touch_target()
+    } else {
+        CLEAR_KEY_SIZE.x
+    };
+    let key_width = if clears {
+        content.width() - clear_width - CLEAR_KEY_GAP
+    } else {
+        content.width()
+    };
+    capture_button(&mut child, editor, target, bound, key_width, registry);
+    if clears {
+        let named = slot.label().to_lowercase();
+        let tooltip = format!("Clear the {named} key of {}", registry.label(command));
+        let clear = IconButton::new(Icon::Close)
+            .size(CLEAR_KEY_SIZE.x, CLEAR_KEY_SIZE.y)
+            .tooltip(&tooltip);
+        if clear.show(&mut child).clicked() {
+            editor.selected_command = Some(command);
+            clear_capture(editor, target, here, registry);
+        }
+    }
     ui.ctx().accesskit_node_builder(response.id, |node| {
         node.set_role(egui::accesskit::Role::Cell);
         node.set_label(format!("{} binding", slot.label()));
@@ -809,22 +927,14 @@ fn capture_table_cell(
 fn capture_button(
     ui: &mut Ui,
     editor: &mut ShortcutEditorState,
-    command: CommandKey,
-    slot: ShortcutBindingSlot,
+    target: ShortcutCaptureTarget,
+    bound: Option<String>,
     max_width: f32,
     registry: &Registry,
 ) -> Response {
-    let target = ShortcutCaptureTarget { command, slot };
+    let ShortcutCaptureTarget { command, slot } = target;
     let is_recording = editor.recording == Some(target);
-    let resolved_binding = binding_for_slot(
-        editor.draft.as_ref().expect("editor draft"),
-        command,
-        slot,
-        runtime_command_platform(ui.ctx()),
-        ui.ctx().os(),
-        registry,
-    );
-    let empty = !is_recording && resolved_binding.is_none();
+    let empty = !is_recording && bound.is_none();
     let label = if is_recording {
         if editor.capture_strokes.is_empty() {
             "Press keys\u{2026}".to_owned()
@@ -837,7 +947,7 @@ fn capture_button(
             )
         }
     } else {
-        resolved_binding.unwrap_or_else(|| "Record\u{2026}".to_owned())
+        bound.unwrap_or_else(|| "Record\u{2026}".to_owned())
     };
     let accessible = if is_recording {
         format!(

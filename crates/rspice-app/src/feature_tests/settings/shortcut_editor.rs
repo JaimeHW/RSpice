@@ -542,3 +542,202 @@ fn pending_editor_is_immutable_and_exposes_a_disabled_progress_state() {
             && node.is_disabled()
     }));
 }
+
+/// The editor drawn over a whole application, frame by frame.
+struct DrawnEditor {
+    ctx: Context,
+    state: AppState,
+    nodes: Vec<(egui::accesskit::NodeId, egui::accesskit::Node)>,
+}
+
+impl DrawnEditor {
+    fn open(profile: &ShortcutPreferences, os: egui::os::OperatingSystem) -> Self {
+        let ctx = Context::default();
+        rspice_app_workbench::ui::Theme::default().apply(&ctx);
+        ctx.set_os(os);
+        ctx.enable_accesskit();
+        let mut state = AppState::default();
+        state.settings.shortcut_editor.open(profile);
+        show_first_error(
+            &ctx,
+            &mut state.settings.shortcut_editor,
+            command_registry(),
+        );
+        let mut drawn = Self {
+            ctx,
+            state,
+            nodes: Vec::new(),
+        };
+        drawn.frames(90);
+        drawn
+    }
+
+    fn frame(&mut self, events: Vec<egui::Event>) {
+        let raw = egui::RawInput {
+            events,
+            ..input(1_100.0, 900.0)
+        };
+        let output = self.ctx.run_headless(raw, |ctx| {
+            render_editor(ctx, &mut preferences_dialogs(&mut self.state));
+        });
+        self.nodes = output
+            .platform_output
+            .accesskit_update
+            .expect("AccessKit update")
+            .nodes;
+    }
+
+    fn frames(&mut self, count: usize) {
+        for _ in 0..count {
+            self.frame(Vec::new());
+        }
+    }
+
+    fn center(&self, label: &str) -> Option<egui::Pos2> {
+        let found = |node: &egui::accesskit::Node| {
+            node.role() == egui::accesskit::Role::Button && node.label() == Some(label)
+        };
+        let (_, node) = self.nodes.iter().find(|(_, node)| found(node))?;
+        let bounds = node.bounds()?;
+        Some(egui::pos2(
+            ((bounds.x0 + bounds.x1) * 0.5) as f32,
+            ((bounds.y0 + bounds.y1) * 0.5) as f32,
+        ))
+    }
+
+    fn click(&mut self, label: &str) {
+        let pos = self
+            .center(label)
+            .unwrap_or_else(|| panic!("no button {label}"));
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        self.frame(vec![egui::Event::PointerMoved(pos), button(true)]);
+        self.frame(vec![button(false)]);
+        self.frames(2);
+    }
+
+    fn press(&mut self, key: Key, modifiers: Modifiers) {
+        let event = |pressed| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat: false,
+            modifiers,
+        };
+        self.frame(vec![event(true), event(false)]);
+        self.frames(2);
+    }
+
+    fn says(&self, words: &str) -> bool {
+        let has = |text: Option<&str>| text.is_some_and(|text| text.contains(words));
+        self.nodes
+            .iter()
+            .any(|(_, node)| has(node.label()) || has(node.value()))
+    }
+
+    fn editor(&self) -> &ShortcutEditorState {
+        &self.state.settings.shortcut_editor
+    }
+
+    fn key_of(&self, command: rspice_app_state::state::command_catalog::CommandKey) -> String {
+        binding_for_slot(
+            self.editor().draft.as_ref().unwrap(),
+            command,
+            ShortcutBindingSlot::Primary,
+            CommandPlatform::Desktop,
+            egui::os::OperatingSystem::Windows,
+            command_registry(),
+        )
+        .unwrap_or_default()
+    }
+}
+
+/// A key of another command leaves the reader on the row they edited, with
+/// their filter, and says whose it is there. One button takes it.
+#[test]
+fn a_key_of_another_command_is_named_on_the_row_and_can_be_taken() {
+    use egui::os::OperatingSystem::Windows;
+    use rspice_app_design::workbench::design::commands::DesignCommand;
+    let (wire, resistor) = (
+        DesignCommand::PlaceWire.key(),
+        DesignCommand::PlaceResistor.key(),
+    );
+    let mut drawn = DrawnEditor::open(&ShortcutPreferences::default(), Windows);
+    drawn.state.settings.shortcut_editor.query = "draw wire".to_owned();
+    drawn.frames(2);
+    drawn.click("Record Primary binding for Draw wire");
+    assert!(drawn.says("Backspace clears the key"));
+    drawn.press(Key::R, Modifiers::NONE);
+    drawn.press(Key::Enter, Modifiers::NONE);
+
+    assert_eq!(drawn.editor().query, "draw wire");
+    assert_eq!(drawn.editor().selected_command, Some(wire));
+    assert!(drawn.says("R is used by Place resistor"));
+    assert!(drawn.says("1 problem to fix before saving"));
+    drawn.click("Take R from Place resistor");
+    assert_eq!(
+        (drawn.key_of(wire), drawn.key_of(resistor)),
+        ("R".to_owned(), String::new())
+    );
+    let draft = drawn.editor().draft.as_ref().unwrap();
+    assert!(draft.audit(&CommandRegistry).is_valid());
+
+    drawn.click("Clear the primary key of Draw wire");
+    assert_eq!(drawn.key_of(wire), "");
+}
+
+/// Opened over two commands on one key, the editor shows the first of them.
+#[test]
+fn the_editor_opens_on_the_first_key_two_commands_share() {
+    use rspice_app_design::workbench::design::commands::DesignCommand;
+    let mut profile = ShortcutPreferences::default();
+    let wire = DesignCommand::PlaceWire.key();
+    profile
+        .set_binding(
+            &CommandRegistry,
+            wire,
+            ShortcutBindingSlot::Primary,
+            CommandPlatform::ALL.to_vec(),
+            Some(ShortcutSequence::single(ShortcutStroke::new(
+                Key::R,
+                false,
+                false,
+                false,
+            ))),
+        )
+        .unwrap();
+    let drawn = DrawnEditor::open(&profile, egui::os::OperatingSystem::Windows);
+    let shown = drawn.editor().selected_command.expect("a row is chosen");
+    let label = command_registry().label(shown);
+    let row = drawn
+        .center(&format!("Record Primary binding for {label}"))
+        .expect("the row is drawn");
+    assert!((150.0..750.0).contains(&row.y), "{label} at {row:?}");
+}
+
+/// Why a key was not taken stays until the next edit.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn a_key_the_system_keeps_says_so_until_the_next_edit() {
+    let mut drawn = DrawnEditor::open(
+        &ShortcutPreferences::default(),
+        egui::os::OperatingSystem::Mac,
+    );
+    drawn.state.settings.shortcut_editor.query = "draw wire".to_owned();
+    drawn.frames(2);
+    drawn.click("Record Primary binding for Draw wire");
+    let command = Modifiers {
+        mac_cmd: true,
+        ..Modifiers::COMMAND
+    };
+    drawn.press(Key::Tab, command);
+    drawn.press(Key::Enter, Modifiers::NONE);
+    drawn.frames(10);
+    assert!(drawn.says("macOS keeps"));
+    drawn.click("Clear the primary key of Draw wire");
+    assert!(!drawn.says("macOS keeps"));
+}
