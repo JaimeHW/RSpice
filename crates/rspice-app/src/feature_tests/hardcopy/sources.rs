@@ -51,7 +51,6 @@ use rspice_hardcopy::sources::PLOT_WIDTH_UM;
 use rspice_hardcopy::sources::PreparedRetainedHardcopyResolution;
 use rspice_hardcopy::sources::ResolvedHardcopyDocument;
 use rspice_hardcopy::sources::SemanticAxisKind;
-use rspice_hardcopy_contract::HardcopyDocumentId;
 use rspice_hardcopy_contract::HardcopyScope;
 use rspice_hardcopy_contract::PrintObjectKind;
 use rspice_hardcopy_contract::sources::HardcopySourceError;

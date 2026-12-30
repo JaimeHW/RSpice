@@ -29,7 +29,6 @@ pub(super) fn scope_label(
             Some(HardcopyDocumentKind::PlotOrWorksheet) => "Every pane",
             _ => "Every sheet or pane",
         },
-        HardcopyScope::NamedPrintSet(_) => "Print set",
     }
 }
 

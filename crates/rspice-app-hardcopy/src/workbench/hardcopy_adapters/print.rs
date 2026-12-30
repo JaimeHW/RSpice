@@ -28,9 +28,9 @@ use crate::product::ContentDigest;
 use rspice_hardcopy::render::RenderedHardcopyPublication;
 use rspice_hardcopy::render::{HardcopyRenderError, PrinterPage, PrinterPages, PrinterRows};
 use rspice_hardcopy_contract::{
-    CancellationPhase, DuplexMode, HardcopyFailureCode, HardcopyOutcome, HardcopyPlan,
-    OutputFormat, PaperSize, PrinterJobSettings, PrinterMediaSource, PrinterRasterGeometry,
-    RenderTarget, ResolvedOrientation,
+    CancellationPhase, DuplexMode, HardcopyOutcome, HardcopyPlan, OutputFormat, PaperSize,
+    PrinterJobSettings, PrinterMediaSource, PrinterRasterGeometry, RenderTarget,
+    ResolvedOrientation,
 };
 
 #[cfg(any(target_os = "macos", target_os = "linux", test))]
@@ -42,7 +42,6 @@ const CAPABILITY_SCHEMA_VERSION: u32 = 1;
 const MAX_PLATFORM_PRINTERS: usize = 4_096;
 const MAX_CAPABILITIES_PER_DEVICE: usize = 4_096;
 const MAX_PLATFORM_TEXT_BYTES: usize = 4_096;
-const MAX_RECEIPT_MESSAGE_BYTES: usize = 2_048;
 const PAPER_DIMENSION_TOLERANCE_UM: u64 = 100;
 #[cfg(not(target_arch = "wasm32"))]
 const DESKTOP_HANDOFF_RETENTION: Duration = Duration::from_secs(24 * 60 * 60);
@@ -769,75 +768,12 @@ impl HardcopySpoolFailure {
     }
 
     #[must_use]
-    #[cfg(any(test, target_arch = "wasm32"))]
-    pub fn failure_outcome(&self) -> HardcopyOutcome {
-        self.error.failure_outcome(self.pages_completed)
-    }
-
-    #[must_use]
     pub fn into_parts(self) -> (HardcopyPrintError, u32) {
         (self.error, self.pages_completed)
     }
 }
 
 pub type HardcopySpoolResult = Result<HardcopyOutcome, HardcopySpoolFailure>;
-
-impl HardcopyPrintError {
-    #[must_use]
-    pub fn failure_outcome(&self, pages_completed: u32) -> HardcopyOutcome {
-        let (code, retryable) = match self {
-            Self::Windows { code: 5, .. } => (HardcopyFailureCode::PermissionDenied, false),
-            Self::Windows { code: 8 | 14, .. } => (HardcopyFailureCode::InsufficientMemory, true),
-            Self::PlatformUnavailable(_)
-            | Self::PrintServiceStopped
-            | Self::Windows { .. }
-            | Self::DriverRejected { .. }
-            | Self::InvalidDriverGeometry(_)
-            | Self::SpoolCleanupFailed { .. }
-            | Self::Cups { .. }
-            | Self::DesktopHandoff { .. } => (HardcopyFailureCode::DeviceUnavailable, true),
-            Self::PrinterCapabilitiesChanged
-            | Self::UnsupportedPaper
-            | Self::MixedAuthoredMediaUnsupported
-            | Self::UnsupportedPaperIdentity(_)
-            | Self::UnsupportedMediaSource(_)
-            | Self::UnsupportedResolution(_)
-            | Self::UnsupportedDuplex(_)
-            | Self::UnsupportedCopyCount { .. }
-            | Self::UnsupportedCollation
-            | Self::InvalidCapabilitySnapshot(_)
-            | Self::PrinterIdentityMismatch { .. } => {
-                (HardcopyFailureCode::InvalidPrinterConfiguration, false)
-            }
-            Self::NativePrinterPlanRequired
-            | Self::BrowserPrintPlanRequired
-            | Self::PrinterPublicationMismatch(_)
-            | Self::BrowserPublicationMismatch(_)
-            | Self::PageNotRendered { .. }
-            | Self::Digest(_) => (HardcopyFailureCode::InternalFailure, false),
-            Self::Browser { .. } => (HardcopyFailureCode::DeviceUnavailable, true),
-        };
-        HardcopyOutcome::Failed {
-            code,
-            message: bounded_receipt_message(self.to_string()),
-            pages_completed,
-            retryable,
-        }
-    }
-}
-
-fn bounded_receipt_message(mut message: String) -> String {
-    if message.len() <= MAX_RECEIPT_MESSAGE_BYTES {
-        return message;
-    }
-    let mut end = MAX_RECEIPT_MESSAGE_BYTES - 3;
-    while !message.is_char_boundary(end) {
-        end -= 1;
-    }
-    message.truncate(end);
-    message.push_str("...");
-    message
-}
 
 pub fn resolve_native_printer_job(
     plan: &HardcopyPlan,

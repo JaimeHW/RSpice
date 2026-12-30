@@ -9,7 +9,7 @@ use crate::workbench::hardcopy_adapters::print::{
 };
 use crate::workbench::hardcopy_adapters::sources::resolve_blank_schematic_sheet_with_format;
 use rspice_hardcopy_contract::sources::HardcopySourceIdentity;
-use rspice_hardcopy_contract::{HardcopyDocumentId, HardcopyScope};
+use rspice_hardcopy_contract::{HardcopyDocumentId, HardcopyScope, LastHardcopySetups};
 
 /// A printer with Letter and A4, two-sided, at 300 and 1,200 dpi, up to 99
 /// copies, which cannot print within 4 mm of the paper's edge.
@@ -310,6 +310,49 @@ fn description(name: &str) -> PrinterDescription {
         capabilities: printer(name, &[]),
         default_paper: Some(1),
     }
+}
+
+/// A page printed before opens on the paper it was printed on, while its
+/// printer is there. Once that is gone, it starts on the paper of the printer
+/// it goes to, as a page never printed.
+#[test]
+fn a_page_printed_before_keeps_its_paper_while_its_printer_is_there() {
+    let mut printing = printing_a3();
+    printing.paper = PaperDraft::Standard(StandardPaper::A4);
+    printing.margin_left = "15".to_owned();
+    choose(&mut printing);
+    let printed = printing.build_setup().unwrap();
+    let document = printing.source.as_ref().unwrap().document_id();
+    let mut last = LastHardcopySetups::default();
+    last.keep(document, &printed);
+
+    let again = |printers| {
+        let mut draft = HardcopyDialogState::default();
+        draft
+            .open_resolved(
+                HardcopyWorkflow::Print,
+                sheet(1, SchematicPageSize::A3),
+                last.printed(document),
+                LengthUnit::Millimetres,
+            )
+            .unwrap();
+        draft.printers = Printers::standing_in(printers);
+        draft.take_printer_answers();
+        draft
+    };
+    let kept = again(vec![
+        ("Attic", Ok(description("Attic"))),
+        ("Office", Ok(description("Office"))),
+    ]);
+    assert_eq!(kept.printer_id, "Office");
+    assert_eq!(kept.paper, PaperDraft::Standard(StandardPaper::A4));
+    assert_eq!(kept.margin_left, "15");
+    assert_eq!(kept.printer_choices.duplex, DuplexMode::LongEdge);
+    assert_eq!(kept.printer_choices.copies, 1);
+
+    let moved = again(vec![("Attic", Ok(description("Attic")))]);
+    assert_eq!(moved.printer_id, "Attic");
+    assert_eq!(moved.paper, PaperDraft::Standard(StandardPaper::Letter));
 }
 
 /// While its driver is asked how it lays the page out, the last page stays on

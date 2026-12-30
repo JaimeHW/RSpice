@@ -156,17 +156,12 @@ impl HardcopyWorkerRequest {
             return Err("Hardcopy worker generation must be non-zero.".to_owned());
         }
         match &self.command {
-            HardcopyWorkerCommand::ResolveSource {
-                source_key, scope, ..
-            } => {
+            HardcopyWorkerCommand::ResolveSource { source_key, .. } => {
                 if source_key.is_empty()
                     || source_key.len() > 4_096
                     || source_key.chars().any(char::is_control)
                 {
                     return Err("Hardcopy worker source key is invalid.".to_owned());
-                }
-                if matches!(scope, HardcopyScope::NamedPrintSet(name) if name.is_empty()) {
-                    return Err("Hardcopy worker named print-set scope is empty.".to_owned());
                 }
             }
             HardcopyWorkerCommand::Preview {

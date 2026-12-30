@@ -5,8 +5,6 @@ use super::*;
 use crate::feature_tests::hardcopy::{resolve_retained_hardcopy_source, source_reads};
 use rspice_app_state::state::DrawingSheetTitleFieldId;
 use rspice_app_state::state::SheetId;
-use rspice_hardcopy_contract::HardcopyDocumentKind;
-use rspice_hardcopy_contract::sources::HardcopySourceSet;
 
 #[test]
 fn a_results_document_that_is_no_longer_retained_is_not_printed() {
@@ -348,7 +346,7 @@ fn prepared_resolution_is_send_owned_and_snapshot_isolated() {
 }
 
 #[test]
-fn enumeration_exposes_all_sheets_exact_members_and_available_named_sets() {
+fn enumeration_exposes_all_sheets_and_each_sheet() {
     let mut state = AppState::default();
     state
         .model
@@ -384,24 +382,6 @@ fn enumeration_exposes_all_sheets_exact_members_and_available_named_sets() {
         active_key
     );
     let first_key = format!("{base_key}:sheet:{first_id}");
-    let first =
-        resolve_retained_hardcopy_source(&state, &first_key, HardcopyScope::CurrentSheet).unwrap();
-    let source_set = HardcopySourceSet::try_new(
-        HardcopyDocumentId::new(),
-        ObjectRevision::INITIAL,
-        "First only",
-        HardcopyDocumentKind::SchematicOrSymbol,
-        HardcopyScope::NamedPrintSet("First only".to_owned()),
-        vec![source_set_member_from_resolved(&first).unwrap()],
-    )
-    .unwrap();
-    let set_key = source_set.source_key();
-    state
-        .model
-        .workspace
-        .content
-        .save_hardcopy_source_set(source_set)
-        .unwrap();
 
     let descriptors = enumerate_retained_hardcopy_sources(source_reads(&state));
     let base = descriptors
@@ -421,15 +401,6 @@ fn enumeration_exposes_all_sheets_exact_members_and_available_named_sets() {
     assert_eq!(
         sheet_keys,
         [first_key, format!("{base_key}:sheet:{second_id}"),]
-    );
-    let named = descriptors
-        .iter()
-        .find(|descriptor| descriptor.source_key == set_key)
-        .unwrap();
-    assert!(named.availability.is_available());
-    assert_eq!(
-        named.allowed_scopes,
-        [HardcopyScope::NamedPrintSet("First only".to_owned())]
     );
 }
 

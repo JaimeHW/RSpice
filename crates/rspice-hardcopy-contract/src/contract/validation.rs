@@ -142,27 +142,3 @@ pub(super) fn canonical_digest(
     digest.update(payload);
     Ok(ContentDigest::from_bytes(digest.finalize().into()))
 }
-
-#[derive(Serialize)]
-struct SavedSetupMaterial<'a> {
-    schema_version: u32,
-    document_kind: HardcopyDocumentKind,
-    scope: &'a HardcopyScope,
-    setup: &'a HardcopySetup,
-}
-
-pub(super) fn saved_setup_digest(
-    document_kind: HardcopyDocumentKind,
-    scope: &HardcopyScope,
-    setup: &HardcopySetup,
-) -> Result<ContentDigest, HardcopyError> {
-    canonical_digest(
-        b"rspice-hardcopy-document-setup-v1",
-        &SavedSetupMaterial {
-            schema_version: SETUP_STORE_SCHEMA_VERSION,
-            document_kind,
-            scope,
-            setup,
-        },
-    )
-}

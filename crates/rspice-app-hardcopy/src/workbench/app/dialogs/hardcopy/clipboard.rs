@@ -25,7 +25,7 @@ use rspice_hardcopy::render::{
 };
 use rspice_hardcopy_contract::{
     BackgroundMode, ContentExtent, CustomPaper, DecorationSetup, FontPolicy, HardcopyError,
-    HardcopyPlan, HardcopyScope, HardcopySetup, HardcopySetupStore, Length, LengthUnit,
+    HardcopyPlan, HardcopyScope, HardcopySetup, LastHardcopySetups, Length, LengthUnit,
     MIN_RASTER_DPI, Orientation, OutputFormat, OutsideSheetContentPolicy, PageMargins, PaperSize,
     PhysicalPageSetup, RenderSetup, RenderTarget, ScaleMode,
 };
@@ -191,7 +191,7 @@ impl CopiedImage {
 /// What a picture is drawn from, taken out of the window.
 pub(crate) struct PictureWork {
     source: PreparedRetainedHardcopyResolution,
-    setups: HardcopySetupStore,
+    setups: LastHardcopySetups,
     unit: LengthUnit,
     selection: bool,
 }
@@ -216,7 +216,7 @@ impl PictureWork {
         Ok(Self {
             source: prepare_retained_hardcopy_resolution(parts.source_reads(), &source_key, scope)
                 .map_err(|error| error.to_string())?,
-            setups: parts.model.workspace.content.hardcopy_setups.clone(),
+            setups: parts.model.workspace.content.last_hardcopy_setups.clone(),
             unit: publish::project_length_unit(parts.model),
             selection,
         })
@@ -227,21 +227,12 @@ impl PictureWork {
             .source
             .resolve_owned()
             .map_err(|error| error.to_string())?;
-        let saved = self
-            .setups
-            .setup_for(document.authority())
-            .map_err(|error| error.to_string())?
-            .map(|saved| saved.setup().clone());
+        let last = self.setups.filed(document.authority().document_id());
         // The setup the Export dialog would open with says what the drawing
         // shows and in which inks; the picture takes those and its own page.
         let mut draft = HardcopyDialogState::default();
         draft
-            .open_resolved(
-                HardcopyWorkflow::Export,
-                document,
-                saved.as_ref(),
-                self.unit,
-            )
+            .open_resolved(HardcopyWorkflow::Export, document, last, self.unit)
             .map_err(|error| error.to_string())?;
         // A picture of the view holds everything drawn on it, on the sheet or
         // off it: there is no paper to keep it to.

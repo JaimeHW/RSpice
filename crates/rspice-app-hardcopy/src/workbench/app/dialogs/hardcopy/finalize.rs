@@ -28,8 +28,8 @@ use crate::workbench::workflows::export_workflow::{
 };
 use rspice_hardcopy::render::{PrinterPages, RenderedHardcopyPublication};
 use rspice_hardcopy_contract::{
-    CancellationPhase, HardcopyArtifactIdentity, HardcopyFace, HardcopyFailureCode,
-    HardcopyOutcome, HardcopyPlan, OutputFormat, RenderTarget,
+    CancellationPhase, HardcopyArtifactIdentity, HardcopyOutcome, HardcopyPlan, OutputFormat,
+    RenderTarget,
 };
 
 const NATIVE_FINALIZATION_THREAD_NAME: &str = "rspice-hardcopy-finalize";
@@ -80,26 +80,22 @@ pub(crate) struct FinalizationTicket {
     pub(crate) operation_digest: ContentDigest,
 }
 
-/// Successful result returned after the irreversible boundary completes,
-/// with the faces the published text was lettered in for its receipt.
+/// Successful result returned after the irreversible boundary completes.
 #[derive(Debug)]
 pub(crate) enum FinalizationPayload {
     Export {
         artifact: HardcopyArtifactIdentity,
         page_count: u32,
         format: OutputFormat,
-        faces_used: Vec<HardcopyFace>,
     },
     Print {
         outcome: HardcopyOutcome,
         accepted: usize,
         display_name: String,
-        faces_used: Vec<HardcopyFace>,
     },
     DesktopPrintHandoff {
         outcome: HardcopyOutcome,
         accepted: usize,
-        faces_used: Vec<HardcopyFace>,
     },
 }
 
@@ -112,9 +108,8 @@ pub(crate) struct FinalizationCompletion {
 
 /// Typed terminal failure retained by the native finalization owner.
 ///
-/// Spool failures remain structured so the UI can record the exact
-/// `HardcopyOutcome::Failed` code, retryability, and accepted page count. No
-/// error at the irreversible printer boundary is flattened into a generic
+/// Spool failures remain structured, with the pages the printer had accepted.
+/// No error at the irreversible printer boundary is flattened into a generic
 /// renderer or internal-failure message.
 #[derive(Debug, thiserror::Error, Clone, PartialEq, Eq)]
 pub(crate) enum FinalizationFailure {
@@ -144,39 +139,6 @@ fn after_pages(pages_completed: &u32) -> String {
         String::new()
     } else {
         format!(", after {}", wording::pages(*pages_completed as usize))
-    }
-}
-
-impl FinalizationFailure {
-    /// Convert every typed print-side failure into the exact receipt outcome
-    /// that the UI must record. Generic export/controller messages deliberately
-    /// return `None` and remain owned by their original workflow.
-    #[must_use]
-    pub(crate) fn hardcopy_outcome(&self) -> Option<HardcopyOutcome> {
-        match self {
-            Self::Cancelled {
-                phase,
-                pages_completed,
-                reason,
-            } => Some(HardcopyOutcome::Cancelled {
-                phase: *phase,
-                pages_completed: *pages_completed,
-                reason: reason.clone(),
-            }),
-            Self::Print {
-                error,
-                pages_completed,
-            } => Some(error.failure_outcome(*pages_completed)),
-            Self::DeviceUnavailable {
-                pages_completed, ..
-            } => Some(HardcopyOutcome::Failed {
-                code: HardcopyFailureCode::DeviceUnavailable,
-                message: self.to_string(),
-                pages_completed: *pages_completed,
-                retryable: true,
-            }),
-            Self::Message(_) => None,
-        }
     }
 }
 
@@ -414,7 +376,6 @@ fn execute_owned(
                 artifact,
                 page_count,
                 format,
-                faces_used: publication.faces_used().to_vec(),
             })
         }
         FinalizationOperation::Print {
@@ -497,7 +458,6 @@ fn execute_owned(
                 outcome,
                 accepted,
                 display_name,
-                faces_used: pages.faces_used().to_vec(),
             })
         }
         FinalizationOperation::DesktopPrintHandoff { publication } => {
@@ -528,11 +488,7 @@ fn execute_owned(
                 }
                 _ => 0,
             };
-            Ok(FinalizationPayload::DesktopPrintHandoff {
-                outcome,
-                accepted,
-                faces_used: publication.faces_used().to_vec(),
-            })
+            Ok(FinalizationPayload::DesktopPrintHandoff { outcome, accepted })
         }
     }
 }
@@ -1124,12 +1080,12 @@ mod tests {
             .expect("cancelled completion must be terminal")
             .expect_err("cancelled completion must not publish");
         assert!(matches!(
-            failure.hardcopy_outcome(),
-            Some(HardcopyOutcome::Cancelled {
+            failure,
+            FinalizationFailure::Cancelled {
                 phase: CancellationPhase::Preparing,
                 pages_completed: 0,
                 ..
-            })
+            }
         ));
         assert!(!is_active());
     }
@@ -1244,52 +1200,7 @@ mod tests {
     }
 
     #[test]
-    fn spool_failure_preserves_typed_error_pages_and_failure_outcome() {
-        let failure = FinalizationFailure::Print {
-            error: HardcopyPrintError::UnsupportedResolution(1_200),
-            pages_completed: 3,
-        };
-        let FinalizationFailure::Print {
-            error,
-            pages_completed,
-        } = &failure
-        else {
-            panic!("spool failure must remain structured");
-        };
-        assert_eq!(*pages_completed, 3);
-        assert_eq!(error, &HardcopyPrintError::UnsupportedResolution(1_200));
-        assert!(matches!(
-            failure.hardcopy_outcome(),
-            Some(HardcopyOutcome::Failed {
-                code: HardcopyFailureCode::InvalidPrinterConfiguration,
-                pages_completed: 3,
-                retryable: false,
-                ..
-            })
-        ));
-        assert!(matches!(
-            error.failure_outcome(*pages_completed),
-            HardcopyOutcome::Failed {
-                code: HardcopyFailureCode::InvalidPrinterConfiguration,
-                pages_completed: 3,
-                retryable: false,
-                ..
-            }
-        ));
-
-        let FinalizationFailure::Print {
-            error,
-            pages_completed,
-        } = failure
-        else {
-            panic!("caller must be able to consume the typed spool failure");
-        };
-        let owned = (error, pages_completed);
-        assert_eq!(owned, (HardcopyPrintError::UnsupportedResolution(1_200), 3));
-    }
-
-    #[test]
-    fn pre_spool_cancellation_is_a_typed_zero_page_receipt_outcome() {
+    fn a_print_cancelled_before_the_spooler_took_no_page() {
         let cancellation = HardcopyCancellationToken::default();
         cancellation.cancel();
         let failure = ensure_not_cancelled(
@@ -1320,49 +1231,6 @@ mod tests {
                 reason: Some(reason),
             } if reason == "Cancelled before the job was sent to the printer"
         ));
-        assert!(matches!(
-            failure.hardcopy_outcome(),
-            Some(HardcopyOutcome::Cancelled {
-                phase: CancellationPhase::Preparing,
-                pages_completed: 0,
-                reason: Some(reason),
-            }) if reason == "Cancelled before the job was sent to the printer"
-        ));
-    }
-
-    #[test]
-    fn discovery_and_missing_device_failures_have_truthful_print_outcomes() {
-        let discovery = FinalizationFailure::Print {
-            error: HardcopyPrintError::PlatformUnavailable(
-                crate::workbench::hardcopy_adapters::print::HardcopyPlatformUnavailableReason::
-                    NativePrintingIsWindowsOnly,
-            ),
-            pages_completed: 0,
-        };
-        assert!(matches!(
-            discovery.hardcopy_outcome(),
-            Some(HardcopyOutcome::Failed {
-                code: HardcopyFailureCode::DeviceUnavailable,
-                pages_completed: 0,
-                retryable: true,
-                ..
-            })
-        ));
-
-        let missing = FinalizationFailure::DeviceUnavailable {
-            printer_id: "lab-printer-07".to_owned(),
-            pages_completed: 0,
-        };
-        assert!(matches!(
-            missing.hardcopy_outcome(),
-            Some(HardcopyOutcome::Failed {
-                code: HardcopyFailureCode::DeviceUnavailable,
-                pages_completed: 0,
-                retryable: true,
-                ..
-            })
-        ));
-        assert!(missing.to_string().contains("lab-printer-07"));
     }
 
     #[test]
@@ -1439,19 +1307,6 @@ mod tests {
         let error = validate_capabilities_digest(digest(0x51), digest(0x52))
             .expect_err("changed capabilities must fail closed");
         assert_eq!(error, HardcopyPrintError::PrinterCapabilitiesChanged);
-        let failure = FinalizationFailure::Print {
-            error,
-            pages_completed: 0,
-        };
-        assert!(matches!(
-            failure.hardcopy_outcome(),
-            Some(HardcopyOutcome::Failed {
-                code: HardcopyFailureCode::InvalidPrinterConfiguration,
-                pages_completed: 0,
-                retryable: false,
-                ..
-            })
-        ));
         assert_eq!(
             validate_capabilities_digest(digest(0x51), digest(0x51)),
             Ok(())

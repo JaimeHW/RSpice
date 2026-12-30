@@ -104,10 +104,6 @@ pub enum RetainedHardcopySourceInput {
         panes: Vec<HardcopyPane>,
         scope: HardcopyScope,
     },
-    SourceSet {
-        source_set: HardcopySourceSet,
-        members: Vec<PreparedRetainedHardcopyResolution>,
-    },
 }
 
 /// A canonical owner value keeps the worker schema closed even when an
@@ -392,10 +388,6 @@ enum PreparedRetainedHardcopyWorkerPayload {
         panes: Vec<PreparedPaneOwner>,
         scope: HardcopyScope,
     },
-    SourceSet {
-        source_set: HardcopySourceSet,
-        members: Vec<PreparedRetainedHardcopyWorkerPayload>,
-    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -414,7 +406,7 @@ struct PreparedRetainedHardcopyWorkerDigestMaterial<'a> {
 
 // Native capture and transport decoding enforce the same metadata shape.
 macro_rules! validate_prepared_shape {
-    ($payload:expr, $nested:expr) => {{
+    ($payload:expr) => {{
         match $payload {
             Self::Schematic {
                 project_id,
@@ -544,36 +536,14 @@ macro_rules! validate_prepared_shape {
                     ));
                 }
             }
-            Self::SourceSet {
-                source_set,
-                members,
-            } => {
-                if $nested {
-                    return Err(HardcopySourceError::InvalidPreparedWorkerSnapshot(
-                        "prepared source sets cannot nest".to_owned(),
-                    ));
-                }
-                source_set.validate()?;
-                if members.len() != source_set.members().len()
-                    || !source_set_size_is_printable(members.len())
-                {
-                    return Err(HardcopySourceError::InvalidPreparedWorkerSnapshot(
-                        "prepared source-set members do not match its governed definition"
-                            .to_owned(),
-                    ));
-                }
-                for member in members {
-                    member.validate_shape(true)?;
-                }
-            }
         }
         Ok(())
     }};
 }
 
 impl RetainedHardcopySourceInput {
-    fn validate_shape(&self, nested: bool) -> Result<(), HardcopySourceError> {
-        validate_prepared_shape!(self, nested)
+    fn validate_shape(&self) -> Result<(), HardcopySourceError> {
+        validate_prepared_shape!(self)
     }
 
     fn validate_owner_bindings(&self) -> Result<(), HardcopySourceError> {
@@ -614,9 +584,6 @@ impl RetainedHardcopySourceInput {
             Self::ResultPanes { panes, .. } => panes.iter().try_for_each(|pane| {
                 validate_prepared_sheet(&pane.run, &pane.presentation, &pane.strips)
             }),
-            // Exact source-set identities include sample digests. The existing
-            // resolver checks them after each member resolves, off the UI thread.
-            Self::SourceSet { .. } => Ok(()),
         }
     }
 }
@@ -670,7 +637,7 @@ impl PreparedRetainedHardcopyWorkerSnapshot {
                 self.schema_version
             )));
         }
-        self.payload.validate_shape(false)
+        self.payload.validate_shape()
     }
 
     fn into_prepared(self) -> Result<PreparedRetainedHardcopyResolution, HardcopySourceError> {
@@ -787,25 +754,15 @@ impl PreparedRetainedHardcopyWorkerPayload {
                     .collect::<Result<_, _>>()?,
                 scope,
             },
-            RetainedHardcopySourceInput::SourceSet {
-                source_set,
-                members,
-            } => Self::SourceSet {
-                source_set,
-                members: members
-                    .into_iter()
-                    .map(|member| Self::capture(member.payload))
-                    .collect::<Result<Vec<_>, _>>()?,
-            },
         })
     }
 
-    fn validate_shape(&self, nested: bool) -> Result<(), HardcopySourceError> {
-        validate_prepared_shape!(self, nested)
+    fn validate_shape(&self) -> Result<(), HardcopySourceError> {
+        validate_prepared_shape!(self)
     }
 
     fn restore(self) -> Result<RetainedHardcopySourceInput, HardcopySourceError> {
-        self.validate_shape(false)?;
+        self.validate_shape()?;
         let restored = match self {
             Self::Schematic {
                 project_id,
@@ -932,24 +889,6 @@ impl PreparedRetainedHardcopyWorkerPayload {
                 };
                 restored.validate_owner_bindings()?;
                 restored
-            }
-            Self::SourceSet {
-                source_set,
-                members,
-            } => {
-                let members = members
-                    .into_iter()
-                    .map(|member| {
-                        member
-                            .restore()
-                            .map(|payload| PreparedRetainedHardcopyResolution { payload })
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                validate_prepared_source_set_members(&source_set, &members)?;
-                RetainedHardcopySourceInput::SourceSet {
-                    source_set,
-                    members,
-                }
             }
         };
         Ok(restored)
@@ -1173,97 +1112,14 @@ fn validate_prepared_schematic_identity(
     }
 }
 
-fn prepared_payload_identity(
-    prepared: &PreparedRetainedHardcopyResolution,
-) -> Result<(HardcopySourceIdentity, HardcopyScope), HardcopySourceError> {
-    match &prepared.payload {
-        RetainedHardcopySourceInput::Schematic {
-            identity, scope, ..
-        }
-        | RetainedHardcopySourceInput::Symbol {
-            identity, scope, ..
-        }
-        | RetainedHardcopySourceInput::ResultPanes {
-            identity, scope, ..
-        } => Ok((identity.clone(), scope.clone())),
-        RetainedHardcopySourceInput::Results {
-            source_key,
-            project_id,
-            run,
-            presentation,
-            strips,
-            scope,
-        } => {
-            if !strips.is_empty() {
-                let viewer = presentation.viewer();
-                return Ok((
-                    results_strips_identity(source_key, *project_id, run, viewer, strips)?,
-                    scope.clone(),
-                ));
-            }
-            let analysis = run.analyses.first().ok_or_else(|| {
-                HardcopySourceError::InvalidPreparedWorkerSnapshot(
-                    "prepared result lost its analysis".to_owned(),
-                )
-            })?;
-            Ok((
-                results_quick_view_identity(
-                    source_key,
-                    *project_id,
-                    presentation.viewer(),
-                    run,
-                    analysis,
-                )?,
-                scope.clone(),
-            ))
-        }
-        RetainedHardcopySourceInput::SourceSet { .. } => {
-            Err(HardcopySourceError::InvalidPreparedWorkerSnapshot(
-                "prepared source sets cannot nest".to_owned(),
-            ))
-        }
-    }
-}
-
-fn validate_prepared_source_set_members(
-    source_set: &HardcopySourceSet,
-    members: &[PreparedRetainedHardcopyResolution],
-) -> Result<(), HardcopySourceError> {
-    source_set.validate()?;
-    if source_set.members().len() != members.len() {
-        return Err(HardcopySourceError::InvalidPreparedWorkerSnapshot(
-            "prepared source-set member count changed during transfer".to_owned(),
-        ));
-    }
-    for (expected, prepared) in source_set.members().iter().zip(members) {
-        let (identity, scope) = prepared_payload_identity(prepared)?;
-        if identity.source_key != expected.source_key()
-            || identity.display_name != expected.display_name()
-            || identity.document_id != expected.document_id()
-            || identity.revision != expected.revision()
-            || &scope != expected.scope()
-        {
-            return Err(HardcopySourceError::InvalidPreparedWorkerSnapshot(format!(
-                "prepared source-set member `{}` is stale or belongs to another owner",
-                expected.source_key()
-            )));
-        }
-    }
-    Ok(())
-}
-
 impl PreparedRetainedHardcopyResolution {
     /// Check source ownership and metadata without hashing samples or resolving
     /// geometry. Full content authentication remains at decode/resolution; this
     /// capture grants no permission to publish.
     pub fn try_capture(payload: RetainedHardcopySourceInput) -> Result<Self, HardcopySourceError> {
-        payload.validate_shape(false)?;
+        payload.validate_shape()?;
         payload.validate_owner_bindings()?;
         Ok(Self { payload })
-    }
-
-    fn validate_shape(&self, nested: bool) -> Result<(), HardcopySourceError> {
-        self.payload.validate_shape(nested)
     }
 
     /// The same source with the project's owner logo taken out of a
@@ -1464,22 +1320,6 @@ impl PreparedRetainedHardcopyResolution {
                 panes,
                 scope,
             } => resolve_result_panes(identity, project_id, panes, scope),
-            RetainedHardcopySourceInput::SourceSet {
-                source_set,
-                members,
-            } => {
-                let mut members = members.into_iter();
-                resolve_hardcopy_source_set_with(&source_set, |_| {
-                    members
-                        .next()
-                        .ok_or_else(|| {
-                            HardcopySourceError::InvalidSourceSet(
-                                "prepared source set lost an ordered member".to_owned(),
-                            )
-                        })?
-                        .resolve_owned()
-                })
-            }
         }
     }
 }

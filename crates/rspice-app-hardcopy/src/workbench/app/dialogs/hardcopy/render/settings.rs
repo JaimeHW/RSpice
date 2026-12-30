@@ -1056,7 +1056,7 @@ fn document_rows(
             .find(|candidate| candidate.source_key == key)
     });
     let open = source_choice_for_active_extent(&draft.source_candidates, active_candidate);
-    let mut choices = vec![
+    let choices = vec![
         (
             open.as_ref()
                 .map_or("This document", |(_, scope)| {
@@ -1090,11 +1090,6 @@ fn document_rows(
             ),
         ),
     ];
-    for (source_key, scope, name) in
-        named_source_choices(&draft.source_candidates, active_candidate)
-    {
-        choices.push((format!("Print set · {name}"), Some((source_key, scope))));
-    }
     let scoped = choices
         .iter()
         .filter(|(_, choice)| choice.is_some())

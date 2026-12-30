@@ -13,7 +13,6 @@ use rspice_app_state::product::ContentDigest;
 use rspice_hardcopy::render::HardcopySceneMetadata;
 use rspice_hardcopy::render::{HardcopyRenderer, JobLimits};
 use rspice_hardcopy_contract::DuplexMode;
-use rspice_hardcopy_contract::HardcopyOutcome;
 use rspice_hardcopy_contract::HardcopyPlan;
 use rspice_hardcopy_contract::PrinterJobSettings;
 use rspice_hardcopy_contract::PrinterMediaSource;
@@ -317,15 +316,15 @@ fn reverting_a_document_keeps_an_export_in_flight() {
     assert_export_survived(&app, &plan, "a revert");
 }
 
-/// An export started before a deck edit still writes its file and records
-/// its receipt, frame by frame, the way the application drives it.
+/// An export started before a deck edit still writes its file, frame by
+/// frame, the way the application drives it.
 ///
 /// The export starts where `publish_export` hands over once the save picker
 /// has answered: the destination is observed by the application's own export
 /// backend and the publication is authenticated from the sealed plan.
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
-fn an_export_started_before_a_deck_edit_lands_its_file_and_receipt() {
+fn an_export_started_before_a_deck_edit_lands_its_file() {
     let mut app = export_open_on_a_project_with_a_deck();
     let path = start_pdf_export(&mut app);
 
@@ -437,7 +436,46 @@ fn draw_dialog(ctx: &egui::Context, app: &mut RSpiceApp) {
     });
 }
 
-/// Draw the dialog until its export ends, and find the file and the receipt.
+/// The next export of a drawing starts from the page of the last one, which
+/// the project keeps without counting as changed by it. A print has a page of
+/// its own.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn the_next_export_opens_with_the_page_of_the_last_and_leaves_nothing_to_save() {
+    use crate::workbench::app_state::services_access::accept_loaded_project;
+    use rspice_app_hardcopy::workbench::app::dialogs::hardcopy::PaperDraft;
+    use rspice_app_services::workbench::lifecycle::project_lifecycle::{
+        has_unsaved_changes_fresh, snapshot,
+    };
+    use rspice_hardcopy_contract::StandardPaper;
+
+    fn reopen(app: &mut RSpiceApp, workflow: HardcopyWorkflow) {
+        let resolved = resolve_active_source(app).expect("active schematic resolves");
+        apply_open_resolved(&mut hardcopy_parts(app), workflow, resolved).expect("dialog opens");
+    }
+
+    let ctx = egui::Context::default();
+    let mut app = export_open_on_a_project_with_a_deck();
+    let baseline = snapshot(&app.state).expect("the project snapshots");
+    accept_loaded_project(&mut app.state, baseline, None);
+    let dialog = &mut app.state.hardcopy.hardcopy;
+    let first = dialog.paper.clone();
+    dialog.paper = PaperDraft::Standard(StandardPaper::A3);
+    dialog.margin_left = "1.25".to_owned();
+    dialog.refresh_preview();
+    let path = start_pdf_export(&mut app);
+    assert_export_lands(&ctx, &mut app, &path);
+    assert!(!has_unsaved_changes_fresh(&app.state));
+
+    reopen(&mut app, HardcopyWorkflow::Print);
+    assert_eq!(app.state.hardcopy.hardcopy.paper, first);
+    reopen(&mut app, HardcopyWorkflow::Export);
+    let dialog = &app.state.hardcopy.hardcopy;
+    assert_eq!(dialog.paper, PaperDraft::Standard(StandardPaper::A3));
+    assert_eq!(dialog.margin_left, "1.25");
+}
+
+/// Draw the dialog until its export ends, and find the file.
 #[cfg(not(target_arch = "wasm32"))]
 fn assert_export_lands(ctx: &egui::Context, app: &mut RSpiceApp, path: &std::path::Path) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
@@ -455,19 +493,6 @@ fn assert_export_lands(ctx: &egui::Context, app: &mut RSpiceApp, path: &std::pat
         !app.state.hardcopy.hardcopy.open,
         "a finished export closes its dialog"
     );
-    let receipt = app
-        .state
-        .model
-        .workspace
-        .content
-        .hardcopy_receipts
-        .latest()
-        .expect("the export recorded a receipt");
-    assert!(matches!(
-        receipt.outcome(),
-        HardcopyOutcome::ArtifactExported { .. }
-    ));
-    assert!(app.state.model.workspace.content.hardcopy_receipts_dirty);
     let written = std::fs::read(path).expect("the export wrote its file");
     std::fs::remove_file(path).expect("remove the exported fixture");
     assert!(written.starts_with(b"%PDF"), "the export wrote a PDF");

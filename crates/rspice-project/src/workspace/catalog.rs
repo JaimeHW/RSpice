@@ -2,34 +2,6 @@
 
 use super::*;
 
-pub(super) fn validate_hardcopy_source_set_catalog(
-    source_sets: &[rspice_hardcopy_contract::sources::HardcopySourceSet],
-) -> Result<(), HardcopySourceSetPersistenceError> {
-    if source_sets.len() > MAX_PROJECT_HARDCOPY_SOURCE_SETS {
-        return Err(HardcopySourceSetPersistenceError::CatalogFull);
-    }
-    let mut source_keys = std::collections::HashSet::with_capacity(source_sets.len());
-    let mut folded_names = std::collections::HashSet::with_capacity(source_sets.len());
-    for source_set in source_sets {
-        source_set
-            .validate()
-            .map_err(|error| HardcopySourceSetPersistenceError::Invalid {
-                message: error.to_string(),
-            })?;
-        if !source_keys.insert(source_set.source_key()) {
-            return Err(HardcopySourceSetPersistenceError::Invalid {
-                message: format!("source identity {} is duplicated", source_set.source_key()),
-            });
-        }
-        if !folded_names.insert(source_set.name().to_lowercase()) {
-            return Err(HardcopySourceSetPersistenceError::DuplicateName {
-                name: source_set.name().to_owned(),
-            });
-        }
-    }
-    Ok(())
-}
-
 impl ProjectWorkspace {
     /// Commit a new visualization document into the project authority.
     ///
@@ -291,16 +263,6 @@ impl ProjectWorkspace {
         })?;
         self.design_management.validate().map_err(|error| {
             SimulationConfigurationError::InvalidDesignManagementCatalog {
-                message: error.to_string(),
-            }
-        })?;
-        validate_hardcopy_source_set_catalog(&self.hardcopy_source_sets).map_err(|error| {
-            SimulationConfigurationError::InvalidHardcopySourceSetCatalog {
-                message: error.to_string(),
-            }
-        })?;
-        self.hardcopy_receipts.validate().map_err(|error| {
-            SimulationConfigurationError::InvalidHardcopyReceiptLedger {
                 message: error.to_string(),
             }
         })?;

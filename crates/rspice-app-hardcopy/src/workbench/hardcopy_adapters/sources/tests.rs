@@ -7,6 +7,7 @@
 use super::*;
 
 use crate::results::visualization_document::AxisScale;
+use rspice_hardcopy_contract::sources::HardcopySourceSet;
 
 fn identity(key: &str) -> HardcopySourceIdentity {
     HardcopySourceIdentity::try_new(
@@ -118,7 +119,7 @@ fn source_sets_authenticate_definition_and_every_member_atomically() {
         ObjectRevision::INITIAL,
         "Release set",
         HardcopyDocumentKind::SchematicOrSymbol,
-        HardcopyScope::NamedPrintSet("Release set".to_owned()),
+        HardcopyScope::AllSheetsOrPanes,
         members,
     )
     .unwrap();

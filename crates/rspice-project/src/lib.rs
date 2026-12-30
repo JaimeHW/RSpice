@@ -29,8 +29,7 @@ pub use open_view::OpenCellView;
 
 mod workspace;
 pub use workspace::{
-    HardcopySourceSetPersistenceError, LibraryImage, MAX_PROJECT_HARDCOPY_SOURCE_SETS,
-    MAX_PROJECT_VISUALIZATION_DOCUMENTS, PlanConfigurationError, PreparedReferences,
+    LibraryImage, MAX_PROJECT_VISUALIZATION_DOCUMENTS, PlanConfigurationError, PreparedReferences,
     ProjectConfigurationMutationError, ProjectHierarchy, ProjectReferenceTransaction,
     ProjectWorkspace, ReferenceChanges, ReferenceEdit, SimulationConfigurationError,
     StagedSheetMembership, VisualizationDocumentPersistenceError, reference_from_key,

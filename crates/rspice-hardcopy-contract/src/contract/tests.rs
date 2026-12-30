@@ -772,188 +772,53 @@ fn source_content_identity_is_bound_into_plan_digest() {
     assert_ne!(first.content_digest(), second.content_digest());
 }
 
+/// The next print starts from the last one's page and printer, and the next
+/// export from the last export's, but neither from its copies or its range of
+/// pages. A setup that no longer holds is left out, not refused.
 #[test]
-fn setup_store_is_per_document_and_revisioned_only_on_change() {
-    let mut store = HardcopySetupStore::default();
-    let source = source();
-    let inserted = store.save(&source, HardcopySetup::default()).unwrap();
-    assert_eq!(inserted.disposition(), SetupSaveDisposition::Inserted);
-    assert_eq!(inserted.saved().revision(), ObjectRevision::INITIAL);
-
-    let unchanged = store.save(&source, HardcopySetup::default()).unwrap();
-    assert_eq!(unchanged.disposition(), SetupSaveDisposition::Unchanged);
-    assert_eq!(unchanged.saved().revision(), ObjectRevision::INITIAL);
-
-    let changed = one_to_one_setup();
-    let updated = store.save(&source, changed).unwrap();
-    assert_eq!(updated.disposition(), SetupSaveDisposition::Updated);
-    assert_eq!(updated.saved().revision().get(), 2);
-    assert_eq!(store.len(), 1);
-    assert_eq!(store.setup_for(&source).unwrap(), Some(updated.saved()));
-}
-
-#[test]
-fn setup_store_round_trips_and_rejects_digest_tampering() {
-    let mut store = HardcopySetupStore::default();
-    store.save(&source(), HardcopySetup::default()).unwrap();
-    let encoded = serde_json::to_value(&store).unwrap();
-    let restored: HardcopySetupStore = serde_json::from_value(encoded.clone()).unwrap();
-    assert_eq!(store, restored);
-
-    let mut tampered = encoded;
-    let key = source().document_id().to_string();
-    tampered["documents"][&key]["content_digest"] =
-        serde_json::Value::String(digest(0xee).to_string());
-    assert!(serde_json::from_value::<HardcopySetupStore>(tampered).is_err());
-}
-
-#[test]
-fn setup_store_rejects_document_kind_reuse() {
-    let mut store = HardcopySetupStore::default();
-    let source = source();
-    store.save(&source, HardcopySetup::default()).unwrap();
-    let changed_kind = source_with(
-        source.document_id(),
-        HardcopyDocumentKind::PlotOrWorksheet,
-        HardcopyScope::ActivePlotDocument,
-    );
-    assert!(matches!(
-        store.save(&changed_kind, HardcopySetup::default()),
-        Err(HardcopyError::PersistedDocumentKindChanged { .. })
-    ));
-}
-
-#[test]
-fn success_receipt_binds_exact_plan_artifact_and_digest() {
-    let plan = HardcopyPlan::compile(
-        source(),
-        HardcopySetup::default(),
-        ContentExtent::try_new(
-            Length::from_micrometres(100_000),
-            Length::from_micrometres(100_000),
+fn the_last_setups_of_a_document_are_kept_apart_for_print_and_file() {
+    let document = source().document_id();
+    let job = PrinterJobSettings {
+        copies: 12,
+        ..printer_job()
+    };
+    let to_printer = HardcopySetup {
+        render: RenderSetup::try_new(
+            RenderTarget::SystemPrinter {
+                printer_id: "engineering-printer-04".to_owned(),
+                job,
+            },
+            OutputFormat::NativePrinter,
+            ColorMapping::PrintSafeEngineeringPalette,
+            BackgroundMode::White,
+            FontPolicy::new(false, false),
+            false,
         )
         .unwrap(),
-    )
-    .unwrap();
-    let artifact = HardcopyArtifactIdentity::try_new(
-        digest(0x77),
-        12_345,
-        plan.pagination().pages().len() as u32,
-        OutputFormat::PdfVector,
-    )
-    .unwrap();
-    let receipt_id = HardcopyReceiptId::try_from_uuid(Uuid::from_u128(70)).unwrap();
-    let first = HardcopyReceipt::record_with_id(
-        receipt_id,
-        &plan,
-        HardcopyOutcome::ArtifactExported {
-            artifact: artifact.clone(),
-        },
-        Vec::new(),
-    )
-    .unwrap();
-    let second = HardcopyReceipt::record_with_id(
-        receipt_id,
-        &plan,
-        HardcopyOutcome::ArtifactExported { artifact },
-        Vec::new(),
-    )
-    .unwrap();
-    assert_eq!(first.content_digest(), second.content_digest());
-    assert_eq!(first.plan_id(), plan.id());
-    assert_eq!(first.plan_content_digest(), plan.content_digest());
-    assert_eq!(
-        first.source_content_digest(),
-        plan.source().content_digest()
-    );
-}
+        ..one_to_one_setup()
+    };
+    let mut last = LastHardcopySetups::default();
+    last.keep(document, &to_printer);
+    last.keep(document, &HardcopySetup::default());
 
-/// A plan and the export of it, for receipts that differ only in their faces.
-fn exported() -> (HardcopyPlan, HardcopyOutcome) {
-    let plan = HardcopyPlan::compile(
-        source(),
-        HardcopySetup::default(),
-        ContentExtent::try_new(
-            Length::from_micrometres(100_000),
-            Length::from_micrometres(100_000),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    let artifact = HardcopyArtifactIdentity::try_new(
-        digest(0x77),
-        12_345,
-        plan.pagination().pages().len() as u32,
-        OutputFormat::PdfVector,
-    )
-    .unwrap();
-    (plan, HardcopyOutcome::ArtifactExported { artifact })
-}
+    let read: LastHardcopySetups =
+        serde_json::from_value(serde_json::to_value(&last).unwrap()).unwrap();
+    assert_eq!(read, last);
+    assert_eq!(read.filed(document), Some(&HardcopySetup::default()));
+    let printed = read.printed(document).expect("the print is remembered");
+    assert_eq!(printed.scale(), to_printer.scale());
+    let RenderTarget::SystemPrinter { printer_id, job } = printed.render().target() else {
+        panic!("the printer is remembered");
+    };
+    assert_eq!(printer_id, "engineering-printer-04");
+    assert_eq!(job.copies(), 1);
 
-fn bundled(family: &str, weight: u16, sha256: u8) -> HardcopyFace {
-    HardcopyFace::try_new(
-        family,
-        weight,
-        "Version 1.1",
-        digest(sha256),
-        HardcopyFaceSource::Bundled,
-    )
-    .unwrap()
-}
-
-#[test]
-fn a_receipt_records_each_face_its_text_was_lettered_in_once() {
-    let (plan, outcome) = exported();
-    let sans = bundled("IBM Plex Sans", 400, 0x51);
-    let symbols = bundled("RSpice Symbols", 400, 0x52);
-    let installed = HardcopyFace::try_new(
-        "Microsoft YaHei UI",
-        400,
-        "Version 6.23",
-        digest(0x53),
-        HardcopyFaceSource::System {
-            path: r"C:\Windows\Fonts\msyh.ttc".to_owned(),
-        },
-    )
-    .unwrap();
-    let receipt = HardcopyReceipt::record(
-        &plan,
-        outcome.clone(),
-        vec![
-            symbols.clone(),
-            installed.clone(),
-            sans.clone(),
-            sans.clone(),
-        ],
-    )
-    .unwrap();
-    assert_eq!(receipt.faces_used(), [sans.clone(), installed, symbols]);
-
-    let json = serde_json::to_value(&receipt).unwrap();
-    assert_eq!(json["schema_version"], 2);
-    let read: HardcopyReceipt = serde_json::from_value(json.clone()).unwrap();
-    assert_eq!(read, receipt);
-
-    let fewer = HardcopyReceipt::record_with_id(receipt.id(), &plan, outcome, vec![sans]).unwrap();
-    assert_ne!(
-        fewer.content_digest(),
-        receipt.content_digest(),
-        "the digest covers the faces"
-    );
-    let mut altered = json;
-    altered["faces_used"][0]["version"] = "Version 9".into();
-    assert!(serde_json::from_value::<HardcopyReceipt>(altered).is_err());
-}
-
-#[test]
-fn a_receipt_of_another_schema_is_refused() {
-    let (plan, outcome) = exported();
-    let current = HardcopyReceipt::record(&plan, outcome, Vec::new()).unwrap();
-    let mut wire = serde_json::to_value(&current).unwrap();
-    for schema in [1, 3] {
-        wire["schema_version"] = schema.into();
-        assert!(serde_json::from_value::<HardcopyReceipt>(wire.clone()).is_err());
-    }
+    let mut wire = serde_json::to_value(&last).unwrap();
+    let kept = &mut wire[document.to_string()]["printed"]["render"]["target"];
+    kept["job"]["copies"] = 0.into();
+    let read: LastHardcopySetups = serde_json::from_value(wire).unwrap();
+    assert_eq!(read.printed(document), None);
+    assert!(read.filed(document).is_some());
 }
 
 #[test]
@@ -979,7 +844,7 @@ fn a_face_names_its_family_version_and_a_plausible_weight() {
 }
 
 #[test]
-fn success_receipt_rejects_wrong_page_count_or_format() {
+fn an_export_of_other_pages_or_another_format_is_not_the_plans() {
     let plan = HardcopyPlan::compile(
         source(),
         HardcopySetup::default(),
@@ -993,13 +858,10 @@ fn success_receipt_rejects_wrong_page_count_or_format() {
     let wrong_pages =
         HardcopyArtifactIdentity::try_new(digest(1), 100, 99, OutputFormat::PdfVector).unwrap();
     assert!(matches!(
-        HardcopyReceipt::record(
-            &plan,
-            HardcopyOutcome::ArtifactExported {
-                artifact: wrong_pages
-            },
-            Vec::new()
-        ),
+        HardcopyOutcome::ArtifactExported {
+            artifact: wrong_pages
+        }
+        .validate(&plan),
         Err(HardcopyError::ArtifactPageCountMismatch { .. })
     ));
     let wrong_format = HardcopyArtifactIdentity::try_new(
@@ -1010,13 +872,10 @@ fn success_receipt_rejects_wrong_page_count_or_format() {
     )
     .unwrap();
     assert!(matches!(
-        HardcopyReceipt::record(
-            &plan,
-            HardcopyOutcome::ArtifactExported {
-                artifact: wrong_format
-            },
-            Vec::new()
-        ),
+        HardcopyOutcome::ArtifactExported {
+            artifact: wrong_format
+        }
+        .validate(&plan),
         Err(HardcopyError::ArtifactFormatMismatch)
     ));
 }
@@ -1049,32 +908,22 @@ fn native_spool_acceptance_is_truthful_and_device_bound() {
     )
     .unwrap();
     let pages = plan.pagination().pages().len() as u32;
-    let receipt = HardcopyReceipt::record(
-        &plan,
-        HardcopyOutcome::SpoolAccepted {
-            device_id: "engineering-printer-04".to_owned(),
-            job_id: Some("spool-job-813".to_owned()),
-            pages_accepted: pages,
-            source_artifact_digest: digest(0x81),
-        },
-        Vec::new(),
-    )
+    HardcopyOutcome::SpoolAccepted {
+        device_id: "engineering-printer-04".to_owned(),
+        job_id: Some("spool-job-813".to_owned()),
+        pages_accepted: pages,
+        source_artifact_digest: digest(0x81),
+    }
+    .validate(&plan)
     .unwrap();
     assert!(matches!(
-        receipt.outcome(),
-        HardcopyOutcome::SpoolAccepted { job_id: Some(job_id), .. } if job_id == "spool-job-813"
-    ));
-    assert!(matches!(
-        HardcopyReceipt::record(
-            &plan,
-            HardcopyOutcome::SpoolAccepted {
-                device_id: "different-printer".to_owned(),
-                job_id: Some("spool-job-814".to_owned()),
-                pages_accepted: pages,
-                source_artifact_digest: digest(0x82),
-            },
-            Vec::new(),
-        ),
+        HardcopyOutcome::SpoolAccepted {
+            device_id: "different-printer".to_owned(),
+            job_id: Some("spool-job-814".to_owned()),
+            pages_accepted: pages,
+            source_artifact_digest: digest(0x82),
+        }
+        .validate(&plan),
         Err(HardcopyError::SpoolDeviceMismatch)
     ));
 }
@@ -1105,15 +954,12 @@ fn browser_print_handoff_is_distinct_from_artifact_export() {
     .unwrap();
     let pages = plan.pagination().pages().len() as u32;
     assert!(
-        HardcopyReceipt::record(
-            &plan,
-            HardcopyOutcome::BrowserPrintNavigationAccepted {
-                navigation_id: "browser-print-22".to_owned(),
-                pages_accepted: pages,
-                source_artifact_digest: digest(0x90),
-            },
-            Vec::new(),
-        )
+        HardcopyOutcome::BrowserPrintNavigationAccepted {
+            navigation_id: "browser-print-22".to_owned(),
+            pages_accepted: pages,
+            source_artifact_digest: digest(0x90),
+        }
+        .validate(&plan)
         .is_ok()
     );
     let artifact = HardcopyArtifactIdentity::try_new(
@@ -1124,41 +970,31 @@ fn browser_print_handoff_is_distinct_from_artifact_export() {
     )
     .unwrap();
     assert!(matches!(
-        HardcopyReceipt::record(
-            &plan,
-            HardcopyOutcome::ArtifactExported { artifact },
-            Vec::new(),
-        ),
+        HardcopyOutcome::ArtifactExported { artifact }.validate(&plan),
         Err(HardcopyError::OutcomeRenderTargetMismatch)
     ));
     assert!(matches!(
-        HardcopyReceipt::record(
-            &plan,
-            HardcopyOutcome::BrowserPrintNavigationAccepted {
-                navigation_id: "browser-print-23".to_owned(),
-                pages_accepted: pages + 1,
-                source_artifact_digest: digest(0x92),
-            },
-            Vec::new(),
-        ),
+        HardcopyOutcome::BrowserPrintNavigationAccepted {
+            navigation_id: "browser-print-23".to_owned(),
+            pages_accepted: pages + 1,
+            source_artifact_digest: digest(0x92),
+        }
+        .validate(&plan),
         Err(HardcopyError::AcceptedPageCountMismatch { .. })
     ));
     assert!(
-        HardcopyReceipt::record(
-            &plan,
-            HardcopyOutcome::DesktopPrintHandoffAccepted {
-                handoff_id: "desktop-print-24".to_owned(),
-                pages_accepted: pages,
-                source_artifact_digest: digest(0x93),
-            },
-            Vec::new(),
-        )
+        HardcopyOutcome::DesktopPrintHandoffAccepted {
+            handoff_id: "desktop-print-24".to_owned(),
+            pages_accepted: pages,
+            source_artifact_digest: digest(0x93),
+        }
+        .validate(&plan)
         .is_ok()
     );
 }
 
 #[test]
-fn cancellation_and_failure_are_explicit_validated_outcomes() {
+fn a_cancelled_print_is_an_outcome_of_its_plan() {
     let plan = HardcopyPlan::compile(
         source(),
         HardcopySetup::default(),
@@ -1170,80 +1006,13 @@ fn cancellation_and_failure_are_explicit_validated_outcomes() {
     )
     .unwrap();
     assert!(
-        HardcopyReceipt::record(
-            &plan,
-            HardcopyOutcome::Cancelled {
-                phase: CancellationPhase::Rendering,
-                pages_completed: 0,
-                reason: Some("Cancelled by user".to_owned()),
-            },
-            Vec::new(),
-        )
-        .is_ok()
-    );
-    assert!(
-        HardcopyReceipt::record(
-            &plan,
-            HardcopyOutcome::Failed {
-                code: HardcopyFailureCode::DeviceUnavailable,
-                message: "Selected printer is offline".to_owned(),
-                pages_completed: 0,
-                retryable: true,
-            },
-            Vec::new(),
-        )
-        .is_ok()
-    );
-    assert!(matches!(
-        HardcopyReceipt::record(
-            &plan,
-            HardcopyOutcome::Failed {
-                code: HardcopyFailureCode::RenderFailure,
-                message: "".to_owned(),
-                pages_completed: 0,
-                retryable: false,
-            },
-            Vec::new(),
-        ),
-        Err(HardcopyError::InvalidText { .. })
-    ));
-}
-
-#[test]
-fn receipt_ledger_round_trips_and_rejects_tampered_entries() {
-    let plan = HardcopyPlan::compile(
-        source(),
-        HardcopySetup::default(),
-        ContentExtent::try_new(
-            Length::from_micrometres(100_000),
-            Length::from_micrometres(100_000),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    let receipt = HardcopyReceipt::record(
-        &plan,
         HardcopyOutcome::Cancelled {
-            phase: CancellationPhase::Preparing,
+            phase: CancellationPhase::Rendering,
             pages_completed: 0,
-            reason: Some("operator cancelled preview".to_owned()),
-        },
-        Vec::new(),
-    )
-    .unwrap();
-    let receipt_id = receipt.id();
-    let mut ledger = HardcopyReceiptLedger::default();
-    ledger.append(receipt).unwrap();
-    let bytes = serde_json::to_vec(&ledger).unwrap();
-    let restored: HardcopyReceiptLedger = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(restored.latest().map(HardcopyReceipt::id), Some(receipt_id));
-
-    let mut tampered: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    tampered["receipts"][0]["content_digest"] =
-        serde_json::to_value(ContentDigest::from_bytes([0xFE; 32])).unwrap();
-    assert!(
-        serde_json::from_value::<HardcopyReceiptLedger>(tampered).is_err(),
-        "persisted outcome history must revalidate every sealed receipt"
+            reason: Some("Cancelled by user".to_owned()),
+        }
+        .validate(&plan)
+        .is_ok()
     );
 }
 

@@ -1154,29 +1154,6 @@ fn source_choice_for_scope(
         .map(|choice| (choice.source_key.clone(), scope))
 }
 
-fn named_source_choices(
-    candidates: &[crate::workbench::hardcopy_adapters::sources::RetainedHardcopySourceDescriptor],
-    candidate: Option<
-        &crate::workbench::hardcopy_adapters::sources::RetainedHardcopySourceDescriptor,
-    >,
-) -> Vec<(String, HardcopyScope, String)> {
-    let active_kind = candidate.map(|candidate| candidate.document_kind);
-    candidates
-        .iter()
-        .filter(|choice| {
-            choice.availability.is_available() && Some(choice.document_kind) == active_kind
-        })
-        .flat_map(|choice| {
-            choice.allowed_scopes.iter().filter_map(|scope| {
-                let HardcopyScope::NamedPrintSet(name) = scope else {
-                    return None;
-                };
-                Some((choice.source_key.clone(), scope.clone(), name.clone()))
-            })
-        })
-        .collect()
-}
-
 fn custom_from_current(draft: &HardcopyDialogState) -> PaperDraft {
     let authored_media = draft
         .resolved_document

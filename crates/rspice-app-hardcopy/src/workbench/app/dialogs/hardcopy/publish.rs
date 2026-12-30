@@ -42,20 +42,35 @@ use rspice_hardcopy::render::{HardcopyPublicationTimestamp, HardcopySceneMetadat
 #[cfg(target_arch = "wasm32")]
 use rspice_hardcopy_contract::HardcopyArtifactIdentity;
 use rspice_hardcopy_contract::{
-    HardcopyFailureCode, HardcopyOutcome, HardcopyPlan, HardcopyReceipt, LengthUnit, OutputFormat,
+    HardcopyOutcome, HardcopyPlan, HardcopySetup, LengthUnit, OutputFormat,
 };
 
-fn retain_hardcopy_receipt(
-    parts: &mut HardcopyParts<'_>,
-    receipt: HardcopyReceipt,
-) -> Result<(), String> {
+/// Keep what `plan` was printed or written with, for the next time its
+/// document is. The project saves it with its next change: a print alone
+/// leaves nothing to save.
+fn remember_setup(parts: &mut HardcopyParts<'_>, plan: &HardcopyPlan) {
     parts
         .model
         .workspace
         .content
-        .record_hardcopy_receipt(receipt)
-        .map_err(|error| error.to_string())?;
-    Ok(())
+        .last_hardcopy_setups
+        .keep(plan.source().document_id(), plan.setup());
+}
+
+/// What `document` was last printed with or, for `workflow` an export, last
+/// written to a file with.
+fn last_setup(
+    parts: &HardcopyParts<'_>,
+    workflow: HardcopyWorkflow,
+    document: &ResolvedHardcopyDocument,
+) -> Option<HardcopySetup> {
+    let last = &parts.model.workspace.content.last_hardcopy_setups;
+    let document = document.authority().document_id();
+    match workflow {
+        HardcopyWorkflow::Print => last.printed(document),
+        HardcopyWorkflow::Export => last.filed(document),
+    }
+    .cloned()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -595,14 +610,7 @@ pub fn apply_open_resolved(
     workflow: HardcopyWorkflow,
     resolved: ResolvedHardcopyDocument,
 ) -> Result<(), String> {
-    let saved = parts
-        .model
-        .workspace
-        .content
-        .hardcopy_setups
-        .setup_for(resolved.authority())
-        .map_err(|error| error.to_string())?
-        .map(|saved| saved.setup().clone());
+    let saved = last_setup(parts, workflow, &resolved);
     let metadata = metadata_for(parts, &resolved).map_err(|error| error.to_string())?;
     let source_candidates = parts.dialog.source_candidates.clone();
     let unit = project_length_unit(parts.model);
@@ -636,14 +644,7 @@ fn apply_selected_resolved(
     parts: &mut HardcopyParts<'_>,
     resolved: ResolvedHardcopyDocument,
 ) -> Result<(), String> {
-    let saved = parts
-        .model
-        .workspace
-        .content
-        .hardcopy_setups
-        .setup_for(resolved.authority())
-        .map_err(|error| error.to_string())?
-        .map(|saved| saved.setup().clone());
+    let saved = last_setup(parts, parts.dialog.workflow, &resolved);
     let metadata = metadata_for(parts, &resolved).map_err(|error| error.to_string())?;
     let source_candidates = parts.dialog.source_candidates.clone();
     let unit = project_length_unit(parts.model);
@@ -1291,16 +1292,9 @@ fn poll_native_finalization(parts: &mut HardcopyParts<'_>) -> bool {
         Err(super::finalize::FinalizationFailure::Cancelled { .. })
     );
     let completion = match result {
-        Err(error) => Err(record_native_finalization_failure(
-            parts,
-            &plan,
-            &publication.destination,
-            error,
-        )),
-        Ok(completion) if completion.ticket != publication.ticket => Err(record_render_failure(
-            parts,
-            &plan,
-            wording::own_error("what was written belongs to another print or export"),
+        Err(error) => Err(error.to_string()),
+        Ok(completion) if completion.ticket != publication.ticket => Err(wording::own_error(
+            "what was written belongs to another print or export",
         )),
         Ok(completion) => match (publication.destination, completion.payload) {
             (
@@ -1309,7 +1303,6 @@ fn poll_native_finalization(parts: &mut HardcopyParts<'_>) -> bool {
                     outcome,
                     accepted,
                     display_name,
-                    faces_used,
                 },
             ) => (|| {
                 let message = match &outcome {
@@ -1330,18 +1323,15 @@ fn poll_native_finalization(parts: &mut HardcopyParts<'_>) -> bool {
                         ));
                     }
                 };
-                let receipt = HardcopyReceipt::record(&plan, outcome, faces_used)
-                    .map_err(|error| error.to_string())?;
-                retain_hardcopy_receipt(parts, receipt)?;
+                outcome.validate(&plan).map_err(|error| error.to_string())?;
+                if matches!(outcome, HardcopyOutcome::SpoolAccepted { .. }) {
+                    remember_setup(parts, &plan);
+                }
                 Ok(message)
             })(),
             (
                 NativePublicationDestination::DesktopPrintHandoff,
-                super::finalize::FinalizationPayload::DesktopPrintHandoff {
-                    outcome,
-                    accepted,
-                    faces_used,
-                },
+                super::finalize::FinalizationPayload::DesktopPrintHandoff { outcome, accepted },
             ) => (|| {
                 let HardcopyOutcome::DesktopPrintHandoffAccepted { pages_accepted, .. } = &outcome
                 else {
@@ -1354,9 +1344,8 @@ fn poll_native_finalization(parts: &mut HardcopyParts<'_>) -> bool {
                         "the browser was given another number of pages",
                     ));
                 }
-                let receipt = HardcopyReceipt::record(&plan, outcome, faces_used)
-                    .map_err(|error| error.to_string())?;
-                retain_hardcopy_receipt(parts, receipt)?;
+                outcome.validate(&plan).map_err(|error| error.to_string())?;
+                remember_setup(parts, &plan);
                 Ok(format!(
                     "Opened {} in the web browser. Print from there.",
                     wording::pages(accepted)
@@ -1370,16 +1359,12 @@ fn poll_native_finalization(parts: &mut HardcopyParts<'_>) -> bool {
                     artifact,
                     page_count,
                     format,
-                    faces_used,
                 },
             ) => (|| {
-                let receipt = HardcopyReceipt::record(
-                    &plan,
-                    HardcopyOutcome::ArtifactExported { artifact },
-                    faces_used,
-                )
-                .map_err(|error| error.to_string())?;
-                retain_hardcopy_receipt(parts, receipt)?;
+                HardcopyOutcome::ArtifactExported { artifact }
+                    .validate(&plan)
+                    .map_err(|error| error.to_string())?;
+                remember_setup(parts, &plan);
                 let (label, detail) = exported_words(format, page_count, multi_part);
                 Ok(export_completion_message(
                     &label,
@@ -1388,10 +1373,8 @@ fn poll_native_finalization(parts: &mut HardcopyParts<'_>) -> bool {
                     parts.export_io,
                 ))
             })(),
-            _ => Err(record_render_failure(
-                parts,
-                &plan,
-                wording::own_error("what was written is of another kind than was asked for"),
+            _ => Err(wording::own_error(
+                "what was written is of another kind than was asked for",
             )),
         },
     };
@@ -1448,44 +1431,6 @@ pub fn conclude_native_finalization(
                     .model
                     .report_failure(workflow.not_done_title(), reason);
             }
-        }
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn record_native_finalization_failure(
-    parts: &mut HardcopyParts<'_>,
-    plan: &HardcopyPlan,
-    destination: &NativePublicationDestination,
-    error: super::finalize::FinalizationFailure,
-) -> String {
-    if matches!(
-        destination,
-        NativePublicationDestination::Print { .. }
-            | NativePublicationDestination::DesktopPrintHandoff
-    ) && let Some(outcome) = error.hardcopy_outcome()
-    {
-        return match HardcopyReceipt::record(plan, outcome, Vec::new()) {
-            Ok(receipt) => match retain_hardcopy_receipt(parts, receipt) {
-                Ok(()) => error.to_string(),
-                Err(receipt_error) => {
-                    format!("{error}. It could not be added to the print history: {receipt_error}")
-                }
-            },
-            Err(receipt_error) => {
-                format!("{error}. It could not be added to the print history: {receipt_error}")
-            }
-        };
-    }
-    match destination {
-        NativePublicationDestination::Print { .. } => {
-            record_render_failure(parts, plan, error.to_string())
-        }
-        NativePublicationDestination::DesktopPrintHandoff => {
-            record_render_failure(parts, plan, error.to_string())
-        }
-        NativePublicationDestination::Export { .. } => {
-            record_export_failure(parts, plan, error.to_string())
         }
     }
 }
@@ -1579,69 +1524,6 @@ pub fn format_file_contract(
             wording::own_error("pages for a printer were to be saved as a file"),
         ),
     }
-}
-
-fn record_render_failure(
-    parts: &mut HardcopyParts<'_>,
-    plan: &HardcopyPlan,
-    message: String,
-) -> String {
-    record_failure(
-        parts,
-        plan,
-        HardcopyFailureCode::RenderFailure,
-        message,
-        false,
-    )
-}
-
-#[cfg(target_arch = "wasm32")]
-fn record_print_failure(
-    parts: &mut HardcopyParts<'_>,
-    plan: &HardcopyPlan,
-    error: crate::workbench::hardcopy_adapters::print::HardcopyPrintError,
-    pages_completed: u32,
-) -> String {
-    let message = error.to_string();
-    if let Ok(receipt) =
-        HardcopyReceipt::record(plan, error.failure_outcome(pages_completed), Vec::new())
-    {
-        let _ = retain_hardcopy_receipt(parts, receipt);
-    }
-    message
-}
-
-fn record_export_failure(
-    parts: &mut HardcopyParts<'_>,
-    plan: &HardcopyPlan,
-    message: String,
-) -> String {
-    record_failure(
-        parts,
-        plan,
-        HardcopyFailureCode::DestinationWriteFailed,
-        message,
-        true,
-    )
-}
-
-fn record_failure(
-    parts: &mut HardcopyParts<'_>,
-    plan: &HardcopyPlan,
-    code: HardcopyFailureCode,
-    message: String,
-    retryable: bool,
-) -> String {
-    let outcome = HardcopyOutcome::Failed {
-        code,
-        message: message.clone(),
-        pages_completed: 0,
-        retryable,
-    };
-    if let Ok(receipt) = HardcopyReceipt::record(plan, outcome, Vec::new()) {
-        let _ = retain_hardcopy_receipt(parts, receipt);
-    }
-    message
 }
 
 #[cfg(test)]

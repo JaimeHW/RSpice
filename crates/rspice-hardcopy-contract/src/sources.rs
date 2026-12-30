@@ -220,9 +220,7 @@ impl HardcopySourceSetMember {
         )?;
         if matches!(
             self.scope,
-            HardcopyScope::AllSheetsOrPanes
-                | HardcopyScope::WholeHierarchy
-                | HardcopyScope::NamedPrintSet(_)
+            HardcopyScope::AllSheetsOrPanes | HardcopyScope::WholeHierarchy
         ) {
             return Err(HardcopySourceError::InvalidSourceSet(
                 "source-set members cannot recursively name aggregate scopes".to_owned(),
@@ -262,8 +260,8 @@ impl HardcopySourceSetMember {
     }
 }
 
-/// Versioned, digest-authenticated source-set definition intended for direct
-/// ownership by `ProjectWorkspace`. Stable vector order is publication order.
+/// The sheets or panes of one document published together, each named by its
+/// identity and digest, in the order they are published.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HardcopySourceSet {
@@ -334,21 +332,12 @@ impl HardcopySourceSet {
                 "a source set must have a member".to_owned(),
             ));
         }
-        match &self.scope {
-            HardcopyScope::NamedPrintSet(name) if name == &self.name => {}
-            HardcopyScope::AllSheetsOrPanes
-                if self.document_kind != HardcopyDocumentKind::EngineeringDocument => {}
-            HardcopyScope::NamedPrintSet(_) => {
-                return Err(HardcopySourceError::InvalidSourceSet(
-                    "named print-set scope must exactly match the source-set name".to_owned(),
-                ));
-            }
-            _ => {
-                return Err(HardcopySourceError::InvalidSourceSet(
-                    "aggregate scope must be all-sheets-or-panes or the exact named print set"
-                        .to_owned(),
-                ));
-            }
+        if self.scope != HardcopyScope::AllSheetsOrPanes
+            || self.document_kind == HardcopyDocumentKind::EngineeringDocument
+        {
+            return Err(HardcopySourceError::InvalidSourceSet(
+                "a source set holds all the sheets or panes of one document".to_owned(),
+            ));
         }
         let mut keys = std::collections::BTreeSet::new();
         for member in &self.members {

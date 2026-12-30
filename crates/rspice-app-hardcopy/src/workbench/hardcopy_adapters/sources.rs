@@ -51,7 +51,7 @@ use rspice_app_state::workbench::app_state::model::Model;
 #[cfg(test)]
 use rspice_hardcopy_contract::sources::canonical_digest;
 use rspice_hardcopy_contract::sources::{
-    HardcopyPublicationIdentity, HardcopySourceError, HardcopySourceIdentity, HardcopySourceSet,
+    HardcopyPublicationIdentity, HardcopySourceError, HardcopySourceIdentity,
 };
 
 /// What a retained hardcopy source is enumerated and resolved from: the
@@ -374,67 +374,7 @@ fn sources_above(
         });
     }
 
-    let source_set_descriptors = reads
-        .model
-        .workspace
-        .content
-        .hardcopy_source_sets()
-        .iter()
-        .map(|source_set| source_set_descriptor(source_set, &descriptors))
-        .collect::<Vec<_>>();
-    descriptors.extend(source_set_descriptors);
     descriptors
-}
-
-fn source_set_descriptor(
-    source_set: &HardcopySourceSet,
-    retained: &[RetainedHardcopySourceDescriptor],
-) -> RetainedHardcopySourceDescriptor {
-    let availability = source_set
-        .validate()
-        .and_then(|()| {
-            for member in source_set.members() {
-                let mut matching = retained
-                    .iter()
-                    .filter(|descriptor| descriptor.source_key == member.source_key());
-                let descriptor = matching.next().ok_or_else(|| {
-                    HardcopySourceError::SourceNotRetained(member.source_key().to_owned())
-                })?;
-                if matching.next().is_some() {
-                    return Err(HardcopySourceError::AmbiguousActiveSource(
-                        member.source_key().to_owned(),
-                    ));
-                }
-                if let RetainedHardcopySourceAvailability::Unavailable { reason } =
-                    &descriptor.availability
-                {
-                    return Err(HardcopySourceError::UnavailableRetainedSource {
-                        source_key: member.source_key().to_owned(),
-                        reason: reason.clone(),
-                    });
-                }
-                if !descriptor.supports_scope(member.scope()) {
-                    return Err(HardcopySourceError::UnsupportedScope(
-                        member.scope().clone(),
-                    ));
-                }
-            }
-            Ok(())
-        })
-        .map_or_else(
-            |error| RetainedHardcopySourceAvailability::Unavailable {
-                reason: error.to_string(),
-            },
-            |()| RetainedHardcopySourceAvailability::Available,
-        );
-    RetainedHardcopySourceDescriptor {
-        source_key: source_set.source_key(),
-        display_name: source_set.name().to_owned(),
-        document_kind: source_set.document_kind(),
-        allowed_scopes: vec![source_set.scope().clone()],
-        availability,
-        cells_without_drawing: Vec::new(),
-    }
 }
 
 /// Capture only the exact retained owner needed by one dialog selection.
@@ -472,31 +412,6 @@ pub fn prepare_retained_hardcopy_resolution(
     }
     if !descriptor.supports_scope(&scope) {
         return Err(HardcopySourceError::UnsupportedScope(scope));
-    }
-
-    if let Some(source_set) = reads
-        .model
-        .workspace
-        .content
-        .hardcopy_source_set(source_key)
-    {
-        let members = source_set
-            .members()
-            .iter()
-            .map(|member| {
-                prepare_retained_hardcopy_resolution(
-                    reads,
-                    member.source_key(),
-                    member.scope().clone(),
-                )
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        return PreparedRetainedHardcopyResolution::try_capture(
-            RetainedHardcopySourceInput::SourceSet {
-                source_set: source_set.clone(),
-                members,
-            },
-        );
     }
 
     let project_id = reads.model.workspace.content.project.id();

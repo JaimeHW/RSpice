@@ -28,8 +28,6 @@ use uuid::Uuid;
 use rspice_vocabulary::product::{ContentDigest, ObjectRevision, RevisionError};
 
 const HARDCOPY_SCHEMA_VERSION: u32 = 1;
-const RECEIPT_SCHEMA_VERSION: u32 = 2;
-const SETUP_STORE_SCHEMA_VERSION: u32 = 1;
 const MAX_TEXT_BYTES: usize = 256;
 const MAX_OUTCOME_MESSAGE_BYTES: usize = 2_048;
 const MAX_PAGE_DIMENSION_UM: u64 = 5_000_000;
@@ -138,7 +136,6 @@ macro_rules! immutable_uuid_identity {
 }
 
 immutable_uuid_identity!(HardcopyPlanId, "hardcopy plan");
-immutable_uuid_identity!(HardcopyReceiptId, "hardcopy receipt");
 
 /// Physical length used throughout the hardcopy contract.
 #[derive(
@@ -244,16 +241,12 @@ pub enum HardcopyScope {
     ActivePlotDocument,
     ActiveDocument,
     AllSheetsOrPanes,
-    NamedPrintSet(String),
 }
 
 impl HardcopyScope {
     fn validate_for(&self, kind: HardcopyDocumentKind) -> Result<(), HardcopyError> {
-        if let Self::NamedPrintSet(name) = self {
-            validate_text("named print set", name, MAX_TEXT_BYTES)?;
-        }
         let compatible = match self {
-            Self::Selection | Self::ActiveDocument | Self::NamedPrintSet(_) => true,
+            Self::Selection | Self::ActiveDocument => true,
             Self::CurrentSheet | Self::WholeHierarchy => matches!(
                 kind,
                 HardcopyDocumentKind::SchematicOrSymbol
@@ -1822,19 +1815,6 @@ pub enum CancellationPhase {
     CommittingArtifact,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum HardcopyFailureCode {
-    DeviceUnavailable,
-    UnsupportedFormat,
-    InvalidPrinterConfiguration,
-    PermissionDenied,
-    RenderFailure,
-    InsufficientMemory,
-    DestinationWriteFailed,
-    InternalFailure,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "kebab-case")]
 pub enum HardcopyOutcome {
@@ -1872,16 +1852,12 @@ pub enum HardcopyOutcome {
         pages_completed: u32,
         reason: Option<String>,
     },
-    Failed {
-        code: HardcopyFailureCode,
-        message: String,
-        pages_completed: u32,
-        retryable: bool,
-    },
 }
 
 impl HardcopyOutcome {
-    fn validate(&self, plan: &HardcopyPlan) -> Result<(), HardcopyError> {
+    /// Whether this can be what became of `plan`: its target, its format and
+    /// its pages.
+    pub fn validate(&self, plan: &HardcopyPlan) -> Result<(), HardcopyError> {
         let expected_pages = plan.pagination.pages.len() as u32;
         match self {
             Self::ArtifactExported { artifact } => {
@@ -1965,183 +1941,8 @@ impl HardcopyOutcome {
                     validate_text("cancellation reason", reason, MAX_OUTCOME_MESSAGE_BYTES)?;
                 }
             }
-            Self::Failed {
-                message,
-                pages_completed,
-                ..
-            } => {
-                validate_text(
-                    "hardcopy failure message",
-                    message,
-                    MAX_OUTCOME_MESSAGE_BYTES,
-                )?;
-                if *pages_completed > expected_pages {
-                    return Err(HardcopyError::InvalidCompletedPageCount {
-                        completed: *pages_completed,
-                        total: expected_pages,
-                    });
-                }
-            }
         }
         Ok(())
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct HardcopyReceipt {
-    schema_version: u32,
-    id: HardcopyReceiptId,
-    plan_id: HardcopyPlanId,
-    plan_content_digest: ContentDigest,
-    source_content_digest: ContentDigest,
-    outcome: HardcopyOutcome,
-    /// Absent from a receipt that names no faces.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    faces_used: Vec<HardcopyFace>,
-    content_digest: ContentDigest,
-}
-
-#[derive(Deserialize)]
-struct HardcopyReceiptWire {
-    schema_version: u32,
-    id: HardcopyReceiptId,
-    plan_id: HardcopyPlanId,
-    plan_content_digest: ContentDigest,
-    source_content_digest: ContentDigest,
-    outcome: HardcopyOutcome,
-    #[serde(default)]
-    faces_used: Vec<HardcopyFace>,
-    content_digest: ContentDigest,
-}
-
-#[derive(Serialize)]
-struct HardcopyReceiptMaterial<'a> {
-    schema_version: u32,
-    id: HardcopyReceiptId,
-    plan_id: HardcopyPlanId,
-    plan_content_digest: ContentDigest,
-    source_content_digest: ContentDigest,
-    outcome: &'a HardcopyOutcome,
-    faces_used: &'a [HardcopyFace],
-}
-
-impl HardcopyReceipt {
-    /// Records `outcome` of `plan`, with the faces its text was lettered in:
-    /// none for an outcome that lettered nothing.
-    pub fn record(
-        plan: &HardcopyPlan,
-        outcome: HardcopyOutcome,
-        faces_used: Vec<HardcopyFace>,
-    ) -> Result<Self, HardcopyError> {
-        Self::record_with_id(HardcopyReceiptId::new(), plan, outcome, faces_used)
-    }
-
-    pub fn record_with_id(
-        id: HardcopyReceiptId,
-        plan: &HardcopyPlan,
-        outcome: HardcopyOutcome,
-        faces_used: Vec<HardcopyFace>,
-    ) -> Result<Self, HardcopyError> {
-        outcome.validate(plan)?;
-        let mut receipt = Self {
-            schema_version: RECEIPT_SCHEMA_VERSION,
-            id,
-            plan_id: plan.id,
-            plan_content_digest: plan.content_digest,
-            source_content_digest: plan.source.content_digest,
-            outcome,
-            faces_used: faces::canonical_faces(faces_used)?,
-            content_digest: ContentDigest::from_bytes([0; 32]),
-        };
-        receipt.content_digest = receipt.expected_digest()?;
-        Ok(receipt)
-    }
-
-    /// The digest the receipt's schema seals its contents under.
-    fn expected_digest(&self) -> Result<ContentDigest, HardcopyError> {
-        match self.schema_version {
-            RECEIPT_SCHEMA_VERSION => canonical_digest(
-                b"rspice-hardcopy-receipt-v2",
-                &HardcopyReceiptMaterial {
-                    schema_version: self.schema_version,
-                    id: self.id,
-                    plan_id: self.plan_id,
-                    plan_content_digest: self.plan_content_digest,
-                    source_content_digest: self.source_content_digest,
-                    outcome: &self.outcome,
-                    faces_used: &self.faces_used,
-                },
-            ),
-            schema => Err(HardcopyError::UnsupportedReceiptSchema(schema)),
-        }
-    }
-
-    fn validate_integrity(&self) -> Result<(), HardcopyError> {
-        if faces::canonical_faces(self.faces_used.clone())? != self.faces_used
-            || self.expected_digest()? != self.content_digest
-        {
-            return Err(HardcopyError::PersistedReceiptDigestMismatch(self.id));
-        }
-        Ok(())
-    }
-
-    /// The faces the hardcopy's text was lettered in, in canonical order.
-    #[must_use]
-    pub fn faces_used(&self) -> &[HardcopyFace] {
-        &self.faces_used
-    }
-
-    #[must_use]
-    pub const fn id(&self) -> HardcopyReceiptId {
-        self.id
-    }
-
-    #[must_use]
-    pub const fn plan_id(&self) -> HardcopyPlanId {
-        self.plan_id
-    }
-
-    #[must_use]
-    pub const fn plan_content_digest(&self) -> ContentDigest {
-        self.plan_content_digest
-    }
-
-    #[must_use]
-    pub const fn source_content_digest(&self) -> ContentDigest {
-        self.source_content_digest
-    }
-
-    #[must_use]
-    pub const fn outcome(&self) -> &HardcopyOutcome {
-        &self.outcome
-    }
-
-    #[must_use]
-    pub const fn content_digest(&self) -> ContentDigest {
-        self.content_digest
-    }
-}
-
-impl<'de> Deserialize<'de> for HardcopyReceipt {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = HardcopyReceiptWire::deserialize(deserializer)?;
-        let receipt = Self {
-            schema_version: wire.schema_version,
-            id: wire.id,
-            plan_id: wire.plan_id,
-            plan_content_digest: wire.plan_content_digest,
-            source_content_digest: wire.source_content_digest,
-            outcome: wire.outcome,
-            faces_used: wire.faces_used,
-            content_digest: wire.content_digest,
-        };
-        receipt
-            .validate_integrity()
-            .map_err(serde::de::Error::custom)?;
-        Ok(receipt)
     }
 }
 
@@ -2233,41 +2034,14 @@ pub enum HardcopyError {
     AcceptedPageCountMismatch { expected: u32, observed: u32 },
     #[error("{completed} completed pages exceeds the plan total of {total}")]
     InvalidCompletedPageCount { completed: u32, total: u32 },
-    #[error("unsupported persisted hardcopy setup schema {0}")]
-    UnsupportedSetupStoreSchema(u32),
-    #[error("unsupported persisted hardcopy receipt schema {0}")]
-    UnsupportedReceiptSchema(u32),
     #[error("face weight class {0} is outside 1 to 1000")]
     InvalidFaceWeight(u16),
-    #[error("a hardcopy receipt names {0} faces, above the hard limit")]
-    TooManyFaces(usize),
-    #[error("persisted hardcopy receipt {0} has a mismatched digest")]
-    PersistedReceiptDigestMismatch(HardcopyReceiptId),
-    #[error("hardcopy receipt history contains duplicate identity {0}")]
-    DuplicateReceiptIdentity(HardcopyReceiptId),
-    #[error("hardcopy receipt history contains {0} entries, above the hard limit")]
-    TooManyRetainedReceipts(usize),
-    #[error("persisted setup map key {key} does not match entry identity {entry}")]
-    PersistedSetupKeyMismatch {
-        key: HardcopyDocumentId,
-        entry: HardcopyDocumentId,
-    },
-    #[error("persisted hardcopy setup digest does not match document {0}")]
-    PersistedSetupDigestMismatch(HardcopyDocumentId),
-    #[error(
-        "document {document_id} changed kind from retained {retained:?} to observed {observed:?}"
-    )]
-    PersistedDocumentKindChanged {
-        document_id: HardcopyDocumentId,
-        retained: HardcopyDocumentKind,
-        observed: HardcopyDocumentKind,
-    },
     #[error(transparent)]
     Revision(#[from] RevisionError),
 }
 
-mod persistence;
-pub use persistence::*;
+mod last_setups;
+pub use last_setups::*;
 
 mod validation;
 use validation::*;

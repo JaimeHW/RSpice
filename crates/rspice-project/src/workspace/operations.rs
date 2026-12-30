@@ -1,7 +1,5 @@
 //! Project source, hardcopy and configuration transactions.
 
-#[cfg(any(test, feature = "test-support"))]
-use super::catalog::validate_hardcopy_source_set_catalog;
 use super::*;
 use rspice_design::configuration_set::{
     ConfigurationSet, ConfigurationSetCatalog, ConfigurationSetId,
@@ -195,8 +193,6 @@ impl ProjectWorkspace {
         self.configuration_sets = saved.configuration_sets;
         self.design_rules = saved.design_rules;
         self.standard_value_series = saved.standard_value_series;
-        self.hardcopy_setups = saved.hardcopy_setups;
-        self.hardcopy_source_sets = saved.hardcopy_source_sets;
         self.publication = saved.publication;
         Ok(())
     }
@@ -218,8 +214,7 @@ impl ProjectWorkspace {
             based_on: self.publication.based_on.take(),
             ..Default::default()
         };
-        self.hardcopy_receipts = Default::default();
-        self.hardcopy_source_sets.clear();
+        self.last_hardcopy_setups = Default::default();
         for drawing in self.schematic_buffers.values_mut() {
             drawing.forget_waiver_authors();
         }
@@ -238,97 +233,6 @@ impl ProjectWorkspace {
             .map_err(invalid_design_management)?;
         *self.design_management = design_management;
         Ok(())
-    }
-
-    /// Commit a validated page setup through the project dirty lifecycle.
-    /// Re-saving byte-identical settings is a no-op and does not manufacture
-    /// an unsaved project change.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn save_hardcopy_setup(
-        &mut self,
-        source: &rspice_hardcopy_contract::ActiveHardcopySource,
-        setup: rspice_hardcopy_contract::HardcopySetup,
-    ) -> Result<rspice_hardcopy_contract::SetupSaveOutcome, rspice_hardcopy_contract::HardcopyError>
-    {
-        let outcome = self.hardcopy_setups.save(source, setup)?;
-        if outcome.disposition() != rspice_hardcopy_contract::SetupSaveDisposition::Unchanged {
-            self.hardcopy_setups_dirty = true;
-        }
-        Ok(outcome)
-    }
-
-    /// Append one sealed publication outcome to the bounded project ledger.
-    /// This is the only path from runtime hardcopy execution into durable
-    /// project evidence.
-    pub fn record_hardcopy_receipt(
-        &mut self,
-        receipt: rspice_hardcopy_contract::HardcopyReceipt,
-    ) -> Result<(), rspice_hardcopy_contract::HardcopyError> {
-        self.hardcopy_receipts.append(receipt)?;
-        self.hardcopy_receipts_dirty = true;
-        Ok(())
-    }
-
-    #[must_use]
-    pub fn hardcopy_source_sets(&self) -> &[rspice_hardcopy_contract::sources::HardcopySourceSet] {
-        &self.hardcopy_source_sets
-    }
-
-    #[must_use]
-    pub fn hardcopy_source_set(
-        &self,
-        source_key: &str,
-    ) -> Option<&rspice_hardcopy_contract::sources::HardcopySourceSet> {
-        self.hardcopy_source_sets
-            .iter()
-            .find(|source_set| source_set.source_key() == source_key)
-    }
-
-    /// Insert or replace one exact source-set definition as a small,
-    /// validated transaction. This never clones the rest of the project.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn save_hardcopy_source_set(
-        &mut self,
-        source_set: rspice_hardcopy_contract::sources::HardcopySourceSet,
-    ) -> Result<bool, HardcopySourceSetPersistenceError> {
-        source_set
-            .validate()
-            .map_err(|error| HardcopySourceSetPersistenceError::Invalid {
-                message: error.to_string(),
-            })?;
-        let source_key = source_set.source_key();
-        if let Some(existing) = self
-            .hardcopy_source_sets
-            .iter()
-            .find(|existing| existing.source_key() == source_key)
-            && existing == &source_set
-        {
-            return Ok(false);
-        }
-        let mut candidate = self.hardcopy_source_sets.clone();
-        if let Some(index) = candidate
-            .iter()
-            .position(|existing| existing.source_key() == source_key)
-        {
-            candidate[index] = source_set;
-        } else {
-            candidate.push(source_set);
-        }
-        validate_hardcopy_source_set_catalog(&candidate)?;
-        self.hardcopy_source_sets = candidate;
-        self.hardcopy_source_sets_dirty = true;
-        Ok(true)
-    }
-
-    /// Remove one retained aggregate by its stable source identity.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn remove_hardcopy_source_set(&mut self, source_key: &str) -> bool {
-        let before = self.hardcopy_source_sets.len();
-        self.hardcopy_source_sets
-            .retain(|source_set| source_set.source_key() != source_key);
-        let removed = self.hardcopy_source_sets.len() != before;
-        self.hardcopy_source_sets_dirty |= removed;
-        removed
     }
 
     pub fn set_decks_dirty(&mut self, dirty: bool) {
@@ -545,9 +449,6 @@ impl ProjectWorkspace {
         self.project_metadata_dirty = false;
         self.visualization_documents_dirty = false;
         self.visualization_documents_modified.clear();
-        self.hardcopy_setups_dirty = false;
-        self.hardcopy_receipts_dirty = false;
-        self.hardcopy_source_sets_dirty = false;
     }
 
     /// Whether anything the reader saves is marked changed. On the desktop
@@ -559,9 +460,6 @@ impl ProjectWorkspace {
             || self.project_sources_dirty
             || self.project_metadata_dirty
             || (cfg!(target_arch = "wasm32") && self.visualization_documents_dirty)
-            || self.hardcopy_setups_dirty
-            || self.hardcopy_receipts_dirty
-            || self.hardcopy_source_sets_dirty
     }
     /// Work out how binding newly authored schematic objects to the
     /// currently active sheet would change the sheet catalog, without

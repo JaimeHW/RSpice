@@ -21,8 +21,6 @@ pub(crate) struct WorkspaceContent<'a> {
         &'a Stamped<rspice_design_model::design_management::DesignManagementCatalog>,
     pub design_rules: &'a Stamped<rspice_design::drc::DesignRuleDeck>,
     pub standard_value_series: rspice_vocabulary::quantity::ESeries,
-    pub hardcopy_setups: &'a rspice_hardcopy_contract::HardcopySetupStore,
-    pub hardcopy_source_sets: &'a [rspice_hardcopy_contract::sources::HardcopySourceSet],
     pub schematic_buffers: &'a HashMap<String, Schematic>,
     pub simulation_plan_payloads: &'a [SimulationPlanPayloadRecord],
     pub visualization_documents:
@@ -43,8 +41,6 @@ impl<'a> From<&'a ProjectWorkspace> for WorkspaceContent<'a> {
             standard_value_series,
             schematic_buffers,
             simulation_plan_payloads,
-            hardcopy_setups,
-            hardcopy_source_sets,
             visualization_documents,
             stimulus_library,
             decks,
@@ -61,9 +57,10 @@ impl<'a> From<&'a ProjectWorkspace> for WorkspaceContent<'a> {
             // Whether the schematic the project started with has been opened
             // or drawn on. What was drawn on it is counted as the drawing.
             no_schematic_yet: _,
-            // Records the application keeps by itself: what was printed, and
-            // when each view last changed. Printing changes no design.
-            hardcopy_receipts: _,
+            // Records the application keeps by itself: how each drawing was
+            // last printed, and when each view last changed. Printing changes
+            // no design.
+            last_hardcopy_setups: _,
             visualization_documents_changed_at: _,
             // What earlier compiles said of the sources of a library that is
             // not read at the moment. Reading the library moves it to the
@@ -76,9 +73,6 @@ impl<'a> From<&'a ProjectWorkspace> for WorkspaceContent<'a> {
             visualization_documents_dirty: _,
             visualization_documents_modified: _,
             visualization_documents_unstamped: _,
-            hardcopy_setups_dirty: _,
-            hardcopy_receipts_dirty: _,
-            hardcopy_source_sets_dirty: _,
         } = workspace;
         Self {
             project,
@@ -86,8 +80,6 @@ impl<'a> From<&'a ProjectWorkspace> for WorkspaceContent<'a> {
             design_management,
             design_rules,
             standard_value_series: *standard_value_series,
-            hardcopy_setups,
-            hardcopy_source_sets,
             schematic_buffers,
             simulation_plan_payloads,
             visualization_documents,

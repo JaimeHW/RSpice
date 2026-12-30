@@ -803,7 +803,7 @@ impl HardcopyDialogState {
     /// Open on `document`, laid out as `saved` says or, with nothing saved,
     /// as a file of it is, its lengths read in `display_unit`: the project's
     /// unit, as a sheet's own size is. A printer's paper takes over once the
-    /// printer is known.
+    /// printer is known, unless the saved page is one it still prints.
     pub fn open_resolved(
         &mut self,
         workflow: HardcopyWorkflow,
@@ -814,17 +814,22 @@ impl HardcopyDialogState {
         let authority = document.authority().clone();
         let extent = document.content_extent();
         let mapping = document.default_print_mapping().clone();
-        let in_file = saved
-            .is_none()
-            .then(|| unsaved_sheet::page_in_file(&document, display_unit));
-        self.open(workflow, authority, extent, saved.or(in_file.as_ref()));
+        let in_file = unsaved_sheet::page_in_file(&document, display_unit);
+        // A page saved on the drawing's own sheets needs it to have some.
+        let saved = saved.filter(|saved| {
+            !unsaved_sheet::prints_sheets(saved) || sheet_as_drawn(&document).is_some()
+        });
+        self.open(workflow, authority, extent, saved.or(Some(&in_file)));
         self.set_display_unit(display_unit)?;
         self.resolved_document = Some(std::sync::Arc::new(document));
         self.print_mapping = mapping;
-        self.page_as_laid = self
-            .page_layout()
-            .ok()
-            .map(|laid_out| Box::new(unsaved_sheet::PageAsLaid::new(in_file, laid_out)));
+        self.page_as_laid = self.page_layout().ok().map(|laid_out| {
+            Box::new(unsaved_sheet::PageAsLaid::new(
+                in_file,
+                laid_out,
+                saved.is_some(),
+            ))
+        });
         self.refresh_preview();
         Ok(())
     }
@@ -1396,8 +1401,7 @@ mod tests {
     use super::*;
     use crate::product::{ContentDigest, ObjectRevision};
     use rspice_hardcopy_contract::{
-        HardcopyDocumentId, HardcopyDocumentKind, HardcopyReceipt, HardcopyScope,
-        HardcopySetupStore, SetupSaveDisposition,
+        HardcopyDocumentId, HardcopyDocumentKind, HardcopyScope, LastHardcopySetups,
     };
 
     fn source() -> ActiveHardcopySource {
@@ -1886,10 +1890,8 @@ mod tests {
                 field: "print object display name",
                 maximum: 128,
             },
-            // Nothing in the dialog can be set to repair a broken artifact,
-            // receipt, or persisted store.
+            // Nothing in the dialog can be set to repair a broken artifact.
             HardcopyError::EmptyArtifact,
-            HardcopyError::UnsupportedSetupStoreSchema(0),
         ] {
             assert_eq!(contract_section(&error), None, "{error}");
         }
@@ -1903,9 +1905,7 @@ mod tests {
         );
     }
 
-    /// Reopening a saved setup has to give back the setup that was saved. A
-    /// draft that reopens even slightly different would report a change nobody
-    /// made, and every reopen would dirty the project.
+    /// Reopening a saved setup has to give back the setup that was saved.
     #[test]
     fn a_saved_setup_reopens_as_itself() {
         let mut draft = HardcopyDialogState::default();
@@ -1936,12 +1936,9 @@ mod tests {
         let configured = draft.build_setup().expect("the authored draft compiles");
         assert_ne!(configured, HardcopySetup::default());
 
-        let mut store = HardcopySetupStore::default();
-        let saved = store
-            .save(draft.source.as_ref().unwrap(), configured.clone())
-            .unwrap();
-        assert_eq!(saved.disposition(), SetupSaveDisposition::Inserted);
-        let digest = saved.saved().content_digest();
+        let document = source().document_id();
+        let mut last = LastHardcopySetups::default();
+        last.keep(document, &configured);
 
         let mut reopened = HardcopyDialogState::default();
         reopened.open(
@@ -1952,116 +1949,10 @@ mod tests {
                 Length::from_micrometres(160_000),
             )
             .unwrap(),
-            Some(
-                store
-                    .setup_for(&source())
-                    .unwrap()
-                    .expect("the setup was inserted")
-                    .setup(),
-            ),
+            last.filed(document),
         );
         let round_tripped = reopened.build_setup().expect("a saved setup reopens valid");
         assert_eq!(round_tripped, configured);
-
-        let again = store
-            .save(reopened.source.as_ref().unwrap(), round_tripped)
-            .unwrap();
-        assert_eq!(again.disposition(), SetupSaveDisposition::Unchanged);
-        assert_eq!(again.saved().content_digest(), digest);
-        assert_eq!(again.saved().revision(), ObjectRevision::INITIAL);
-    }
-
-    /// A receipt is bound to the plan that was executed, not to whatever the
-    /// dialog is showing when it lands. The two can differ — the draft stays
-    /// live while a publication is in flight — so the binding is measured.
-    #[test]
-    fn a_receipt_records_the_plan_that_was_published() {
-        let mut draft = HardcopyDialogState::default();
-        draft.open(
-            HardcopyWorkflow::Export,
-            source(),
-            ContentExtent::try_new(
-                Length::from_micrometres(250_000),
-                Length::from_micrometres(160_000),
-            )
-            .unwrap(),
-            None,
-        );
-        let published = draft.preview_plan.clone().expect("a compiled plan");
-        let pages = published.pagination().pages().len() as u32;
-        let receipt = HardcopyReceipt::record(
-            &published,
-            rspice_hardcopy_contract::HardcopyOutcome::ArtifactExported {
-                artifact: rspice_hardcopy_contract::HardcopyArtifactIdentity::try_new(
-                    crate::product::ContentDigest::from_bytes([0x77; 32]),
-                    4_096,
-                    pages,
-                    published.setup().render().format(),
-                )
-                .unwrap(),
-            },
-            Vec::new(),
-        )
-        .expect("an outcome that matches its plan is recordable");
-
-        // The operator keeps configuring while the artifact is written.
-        draft.orientation = Orientation::Portrait;
-        draft.paper = PaperDraft::Standard(StandardPaper::A3);
-        draft.refresh_preview();
-        let configured = draft
-            .preview_plan
-            .clone()
-            .expect("the edited draft compiles");
-        assert_ne!(configured.content_digest(), published.content_digest());
-
-        assert_eq!(receipt.plan_id(), published.id());
-        assert_eq!(receipt.plan_content_digest(), published.content_digest());
-        assert_ne!(receipt.plan_content_digest(), configured.content_digest());
-        assert_eq!(
-            receipt.source_content_digest(),
-            published.source().content_digest()
-        );
-        // The ledger re-derives every receipt's digest from its own material,
-        // so a receipt that had been edited to name another plan is refused.
-        rspice_hardcopy_contract::HardcopyReceiptLedger::default()
-            .append(receipt)
-            .expect("the receipt digests the plan it names");
-    }
-
-    /// The outcome a receipt carries is checked against the plan it names, so a
-    /// receipt cannot claim a page count the publication did not produce.
-    #[test]
-    fn a_receipt_cannot_claim_more_pages_than_the_plan_has() {
-        let mut draft = HardcopyDialogState::default();
-        draft.open(
-            HardcopyWorkflow::Export,
-            source(),
-            ContentExtent::try_new(
-                Length::from_micrometres(250_000),
-                Length::from_micrometres(160_000),
-            )
-            .unwrap(),
-            None,
-        );
-        let plan = draft.preview_plan.clone().expect("a compiled plan");
-        let pages = plan.pagination().pages().len() as u32;
-        let overclaimed = HardcopyReceipt::record(
-            &plan,
-            rspice_hardcopy_contract::HardcopyOutcome::ArtifactExported {
-                artifact: rspice_hardcopy_contract::HardcopyArtifactIdentity::try_new(
-                    crate::product::ContentDigest::from_bytes([0x78; 32]),
-                    4_096,
-                    pages + 1,
-                    plan.setup().render().format(),
-                )
-                .unwrap(),
-            },
-            Vec::new(),
-        );
-        assert!(matches!(
-            overclaimed,
-            Err(HardcopyError::ArtifactPageCountMismatch { .. })
-        ));
     }
 
     #[test]

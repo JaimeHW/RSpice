@@ -443,16 +443,6 @@ fn capability_deserialization_revalidates_the_digest() {
 }
 
 #[test]
-fn failure_outcomes_always_fit_the_receipt_contract() {
-    let error = HardcopyPrintError::InvalidCapabilitySnapshot("é".repeat(2_000));
-    let HardcopyOutcome::Failed { message, .. } = error.failure_outcome(0) else {
-        panic!("failure adapter must produce a failed outcome");
-    };
-    assert!(message.len() <= MAX_RECEIPT_MESSAGE_BYTES);
-    assert!(message.ends_with("..."));
-}
-
-#[test]
 fn exact_plan_settings_resolve_without_substitution() {
     let capabilities =
         PrinterCapabilitySnapshot::try_from_descriptor(capability_descriptor()).unwrap();
@@ -710,13 +700,6 @@ fn spool_transaction_aborts_on_write_failure_and_cancellation() {
     };
     let failure = spool_transaction(&mut partial, &tiled_pages, "printer", &token).unwrap_err();
     assert_eq!(failure.pages_completed(), 1);
-    assert!(matches!(
-        failure.failure_outcome(),
-        HardcopyOutcome::Failed {
-            pages_completed: 1,
-            ..
-        }
-    ));
     assert_eq!(partial_state.borrow().events.last(), Some(&"abort"));
 
     let cancelled_state = Rc::new(RefCell::new(FakeSpoolState {

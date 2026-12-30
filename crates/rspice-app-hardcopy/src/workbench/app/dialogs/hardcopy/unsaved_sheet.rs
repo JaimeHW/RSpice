@@ -1,5 +1,5 @@
-//! A page with nothing saved for it follows its target until the user
-//! changes it.
+//! A page not printed or exported before follows its target until the user
+//! changes it, and so does one whose printer or paper is gone.
 //!
 //! In a file, a drawing sheet is laid out as drawn: its own paper, at 1:1.
 //! Anything else is fitted to A4 where the project's lengths are metric and
@@ -22,12 +22,14 @@ use rspice_hardcopy_contract::PrinterRasterGeometry;
 /// printer selection matches them.
 const PAPER_MATCH_UM: u64 = 100;
 
-/// How the dialog last laid the page out and, where nothing is saved for the
-/// source, how a file lays it out.
+/// How the dialog last laid the page out, and how a file lays it out while
+/// nothing else is saved for the source.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PageAsLaid {
-    in_file: Option<HardcopySetup>,
+    in_file: HardcopySetup,
     laid_out: HardcopySetup,
+    /// The page is the one last printed or exported, and stays as it is.
+    saved: bool,
 }
 
 /// The page of a file of `document`, where nothing is saved for it: its own
@@ -66,7 +68,7 @@ fn with_page(
     )
 }
 
-fn prints_sheets(setup: &HardcopySetup) -> bool {
+pub(super) fn prints_sheets(setup: &HardcopySetup) -> bool {
     matches!(
         setup.physical_page().paper(),
         PaperSize::MatchAuthoredSheets(_)
@@ -74,8 +76,12 @@ fn prints_sheets(setup: &HardcopySetup) -> bool {
 }
 
 impl PageAsLaid {
-    pub(super) const fn new(in_file: Option<HardcopySetup>, laid_out: HardcopySetup) -> Self {
-        Self { in_file, laid_out }
+    pub(super) const fn new(in_file: HardcopySetup, laid_out: HardcopySetup, saved: bool) -> Self {
+        Self {
+            in_file,
+            laid_out,
+            saved,
+        }
     }
 
     /// Whether `page` is laid out as the dialog last did.
@@ -226,10 +232,20 @@ impl HardcopyDialogState {
     /// now, while it is still as the dialog last laid it.
     fn followed_unsaved_page(&self) -> Option<(HardcopySetup, HardcopySetup)> {
         let laid = self.page_as_laid.as_ref()?;
-        let in_file = laid.in_file.as_ref()?;
+        if laid.saved {
+            return None;
+        }
         let current = self.page_layout().ok()?;
         laid.is_same_page(&current)
-            .then(|| (in_file.clone(), laid.laid_out.clone()))
+            .then(|| (laid.in_file.clone(), laid.laid_out.clone()))
+    }
+
+    /// Lay out a page saved for a printer or a paper that is gone as one with
+    /// nothing saved.
+    pub(super) fn drop_saved_page(&mut self) {
+        if let Some(laid) = self.page_as_laid.as_mut() {
+            laid.saved = false;
+        }
     }
 
     /// Lay the page out as `layout` does, leaving where it is sent, its

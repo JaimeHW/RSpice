@@ -1,12 +1,9 @@
-//! A receipt names the faces its hardcopy's text was lettered in, as the
-//! render that lettered them reports them: the same faces whatever the format,
-//! carried unchanged through the browser worker and its package, and read back
-//! from the receipt the project file persists.
+//! A render reports the faces its text was lettered in: the same faces
+//! whatever the format, carried unchanged through the browser worker and its
+//! package.
 
 use rspice_fonts::Face;
-use rspice_hardcopy_contract::{
-    HardcopyFace, HardcopyFaceSource, HardcopyOutcome, HardcopyReceipt,
-};
+use rspice_hardcopy_contract::{HardcopyFace, HardcopyFaceSource};
 use sha2::{Digest as _, Sha256};
 
 use super::glyph_fallback::{text, text_scene, undecorated_plan};
@@ -76,7 +73,7 @@ fn a_render_reports_each_face_its_text_is_lettered_in_once_whatever_the_format()
 }
 
 #[test]
-fn the_receipt_reads_back_the_faces_the_worker_lettered() {
+fn the_worker_and_its_package_report_the_faces_it_lettered() {
     let source = resolved_wide_symbol();
     let settings = setup(OutputFormat::SvgVector, true);
     let plan = HardcopyPlan::compile_with_id(
@@ -125,16 +122,4 @@ fn the_receipt_reads_back_the_faces_the_worker_lettered() {
 
     let packaged = decode_packaged_publication(&plan, &source, publish(true)).unwrap();
     assert_eq!(packaged.faces_used(), faces);
-    let faces_used = packaged.faces_used().to_vec();
-    let (_, artifact, _) = packaged.into_parts();
-    let receipt = HardcopyReceipt::record(
-        &plan,
-        HardcopyOutcome::ArtifactExported { artifact },
-        faces_used,
-    )
-    .unwrap();
-    let persisted = serde_json::to_string(&receipt).unwrap();
-    let read: HardcopyReceipt = serde_json::from_str(&persisted).unwrap();
-    assert_eq!(read.faces_used(), faces);
-    assert_eq!(read, receipt);
 }

@@ -12,10 +12,6 @@ pub enum SimulationConfigurationError {
     InvalidNetlistDocumentProjection { message: String },
     #[error("project-owned Code source registry is invalid: {message}")]
     InvalidProjectSourceRegistry { message: String },
-    #[error("project hardcopy source-set catalog is invalid: {message}")]
-    InvalidHardcopySourceSetCatalog { message: String },
-    #[error("project hardcopy receipt ledger is invalid: {message}")]
-    InvalidHardcopyReceiptLedger { message: String },
     #[error("visualization_documents[{index}] is invalid: {message}")]
     InvalidVisualizationDocument { index: usize, message: String },
     #[error("visualization document identity {document_id} is duplicated")]
@@ -215,18 +211,6 @@ pub enum ProjectConfigurationMutationError {
     ProjectRevision(#[from] RevisionError),
     #[error("configuration-set transaction has no semantic changes")]
     NoChanges,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum HardcopySourceSetPersistenceError {
-    #[error("hardcopy source set is invalid: {message}")]
-    Invalid { message: String },
-    #[error(
-        "project hardcopy source-set catalog is full ({MAX_PROJECT_HARDCOPY_SOURCE_SETS} sets)"
-    )]
-    CatalogFull,
-    #[error("hardcopy source-set name '{name}' is already owned by another retained set")]
-    DuplicateName { name: String },
 }
 
 /// Why a simulation plan's configuration cannot be run.

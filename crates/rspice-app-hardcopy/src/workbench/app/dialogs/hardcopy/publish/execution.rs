@@ -91,30 +91,24 @@ pub(in crate::workbench::app::dialogs::hardcopy) fn poll_publication(
         Ok(buffers) => buffers,
         Err(error) => {
             parts.dialog.busy = false;
-            parts.dialog.error = Some(DialogError::output(record_render_failure(
-                parts, &plan, error,
-            )));
+            parts.dialog.error = Some(DialogError::output(error));
             return;
         }
     };
 
     let completion = match publication.destination {
         BrowserPublicationDestination::Print { reservation } => (|| {
-            let rendered = decode_browser_publication(&plan, &source, buffers)
-                .map_err(|error| record_render_failure(parts, &plan, error))?;
-            let outcome = finalize_browser_print(reservation, &plan, &rendered)
-                .map_err(|error| record_print_failure(parts, &plan, error, 0));
-            outcome.and_then(|outcome| {
-                let receipt =
-                    HardcopyReceipt::record(&plan, outcome, rendered.faces_used().to_vec())
-                        .map_err(|error| error.to_string())?;
-                retain_hardcopy_receipt(parts, receipt)?;
-                let pages = rendered.page_count();
-                Ok(format!(
-                    "Opened {} for printing. Print from the browser's own print dialog.",
-                    wording::pages(pages as usize)
-                ))
-            })
+            let rendered = decode_browser_publication(&plan, &source, buffers)?;
+            finalize_browser_print(reservation, &plan, &rendered)
+                .map_err(|error| error.to_string())?
+                .validate(&plan)
+                .map_err(|error| error.to_string())?;
+            remember_setup(parts, &plan);
+            let pages = rendered.page_count();
+            Ok(format!(
+                "Opened {} for printing. Print from the browser's own print dialog.",
+                wording::pages(pages as usize)
+            ))
         })(),
         BrowserPublicationDestination::Export {
             path,
@@ -123,24 +117,17 @@ pub(in crate::workbench::app::dialogs::hardcopy) fn poll_publication(
             multi_part,
         } => {
             if multi_part {
-                super::super::worker::decode_packaged_publication(&plan, &source, buffers)
-                    .map_err(|error| record_render_failure(parts, &plan, error))
-                    .and_then(|packaged| {
-                        let faces_used = packaged.faces_used().to_vec();
+                super::super::worker::decode_packaged_publication(&plan, &source, buffers).and_then(
+                    |packaged| {
                         let (bytes, artifact, page_count) = packaged.into_parts();
                         parts
                             .export_io
                             .write_bytes_file_observed(&destination, &bytes, media_type)
-                            .map_err(|error| {
-                                record_export_failure(parts, &plan, error.to_string())
-                            })?;
-                        let receipt = HardcopyReceipt::record(
-                            &plan,
-                            HardcopyOutcome::ArtifactExported { artifact },
-                            faces_used,
-                        )
-                        .map_err(|error| error.to_string())?;
-                        retain_hardcopy_receipt(parts, receipt)?;
+                            .map_err(|error| error.to_string())?;
+                        HardcopyOutcome::ArtifactExported { artifact }
+                            .validate(&plan)
+                            .map_err(|error| error.to_string())?;
+                        remember_setup(parts, &plan);
                         let (label, detail) =
                             exported_words(plan.setup().render().format(), page_count, true);
                         Ok(export_completion_message(
@@ -149,35 +136,28 @@ pub(in crate::workbench::app::dialogs::hardcopy) fn poll_publication(
                             detail,
                             parts.export_io,
                         ))
-                    })
+                    },
+                )
             } else {
-                decode_browser_publication(&plan, &source, buffers)
-                    .map_err(|error| record_render_failure(parts, &plan, error))
-                    .and_then(|rendered| {
-                        export_bytes_and_identity(&rendered).and_then(|(bytes, artifact)| {
-                            parts
-                                .export_io
-                                .write_bytes_file_observed(&destination, &bytes, media_type)
-                                .map_err(|error| {
-                                    record_export_failure(parts, &plan, error.to_string())
-                                })?;
-                            let receipt = HardcopyReceipt::record(
-                                &plan,
-                                HardcopyOutcome::ArtifactExported { artifact },
-                                rendered.faces_used().to_vec(),
-                            )
-                            .map_err(|error| error.to_string())?;
-                            retain_hardcopy_receipt(parts, receipt)?;
-                            let (label, detail) =
-                                exported_words(rendered.format(), rendered.page_count(), false);
-                            Ok(export_completion_message(
-                                &label,
-                                &path,
-                                detail,
-                                parts.export_io,
-                            ))
-                        })
-                    })
+                decode_browser_publication(&plan, &source, buffers).and_then(|rendered| {
+                    let (bytes, artifact) = export_bytes_and_identity(&rendered)?;
+                    parts
+                        .export_io
+                        .write_bytes_file_observed(&destination, &bytes, media_type)
+                        .map_err(|error| error.to_string())?;
+                    HardcopyOutcome::ArtifactExported { artifact }
+                        .validate(&plan)
+                        .map_err(|error| error.to_string())?;
+                    remember_setup(parts, &plan);
+                    let (label, detail) =
+                        exported_words(rendered.format(), rendered.page_count(), false);
+                    Ok(export_completion_message(
+                        &label,
+                        &path,
+                        detail,
+                        parts.export_io,
+                    ))
+                })
             }
         }
     };
@@ -317,11 +297,9 @@ pub(in crate::workbench::app::dialogs::hardcopy) fn poll_publication(
     }
     let plan = publication.plan;
     let operation = match result {
-        Err(error) => Err(record_render_failure(parts, &plan, error)),
-        Ok(completion) if completion.ticket != publication.ticket => Err(record_render_failure(
-            parts,
-            &plan,
-            wording::own_error("the drawn pages belong to another print or export"),
+        Err(error) => Err(error),
+        Ok(completion) if completion.ticket != publication.ticket => Err(wording::own_error(
+            "the drawn pages belong to another print or export",
         )),
         Ok(completion) => match (publication.destination, completion.payload) {
             (
@@ -378,10 +356,8 @@ pub(in crate::workbench::app::dialogs::hardcopy) fn poll_publication(
                     multi_part,
                 },
             )),
-            _ => Err(record_render_failure(
-                parts,
-                &plan,
-                wording::own_error("the drawn pages are of another kind than was asked for"),
+            _ => Err(wording::own_error(
+                "the drawn pages are of another kind than was asked for",
             )),
         },
     };
@@ -396,9 +372,7 @@ pub(in crate::workbench::app::dialogs::hardcopy) fn poll_publication(
                 Ok(ticket) => ticket,
                 Err(error) => {
                     parts.dialog.busy = false;
-                    let reason =
-                        record_native_finalization_failure(parts, &plan, &destination, error);
-                    parts.dialog.error = Some(DialogError::output(reason));
+                    parts.dialog.error = Some(DialogError::output(error.to_string()));
                     return;
                 }
             };

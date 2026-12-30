@@ -925,6 +925,10 @@ fn the_project_of_a_page_opens_as_a_new_one_and_names_no_file() {
     let mut project = load_project_text(&text, None).expect("the project opens");
     let file = &mut project.file;
     file.workspace.publication.slug = Some("bcdefghjkmnp".to_owned());
+    file.workspace.last_hardcopy_setups.keep(
+        rspice_hardcopy_contract::HardcopyDocumentId::new(),
+        &rspice_hardcopy_contract::HardcopySetup::default(),
+    );
     file.workspace.project.path = Some(PathBuf::from("//elsewhere.test/theirs.rspiceproj"));
     file.libraries.insert_reference(LibraryReference::new(
         "theirs",
@@ -957,6 +961,7 @@ fn the_project_of_a_page_opens_as_a_new_one_and_names_no_file() {
     );
     assert_eq!(content.project.path, None);
     assert_eq!(content.publication.slug, None);
+    assert_eq!(content.last_hardcopy_setups, Default::default());
     let based_on = content.publication.based_on.as_ref().expect("its page");
     assert_eq!(based_on.slug, "23456789abcd");
     assert_eq!(app.state.model.simulation.retained.runs.len(), 1);

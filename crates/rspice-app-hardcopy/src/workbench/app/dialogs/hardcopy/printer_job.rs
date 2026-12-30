@@ -175,11 +175,12 @@ impl HardcopyDialogState {
         let to_printer = self.format == OutputFormat::NativePrinter;
         if self.printers.names_came() && to_printer {
             let names = self.printers.names();
-            let first = names
-                .iter()
-                .find(|name| **name == self.printer_id)
-                .or_else(|| names.first())
-                .cloned();
+            let saved = names.iter().find(|name| **name == self.printer_id);
+            let gone = saved.is_none();
+            let first = saved.or_else(|| names.first()).cloned();
+            if gone {
+                self.drop_saved_page();
+            }
             match first {
                 Some(printer) => self.ask_printer(&printer),
                 None => self.clear_printer(),
@@ -230,6 +231,9 @@ impl HardcopyDialogState {
         let Some(printer) = self.printer_capabilities.clone() else {
             return;
         };
+        if self.printer_paper(&printer).is_none() {
+            self.drop_saved_page();
+        }
         let default_paper = self.printers.default_paper(printer.device_id());
         if self.fit_unsaved_page_to_printer(&printer, default_paper)
             && self.remake_printer_job()

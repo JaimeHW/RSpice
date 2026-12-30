@@ -1,18 +1,15 @@
-//! The faces a hardcopy's text was lettered in, as its receipt records them.
+//! The faces a hardcopy's text was lettered in.
 //!
 //! Two prints of one plan differ if the faces behind their text differ: a
-//! machine with another version of a system face letters other glyphs. The
-//! receipt names every face by family, weight and version, binds its exact
-//! bytes by SHA-256, and says where it came from, so such a difference is
-//! explainable from the receipts alone.
+//! machine with another version of a system face letters other glyphs. Each
+//! face is named by family, weight and version, bound to its exact bytes by
+//! SHA-256, and says where it came from.
 
 use serde::{Deserialize, Serialize};
 
 use super::{HardcopyError, MAX_TEXT_BYTES, validate_text};
 use rspice_vocabulary::product::ContentDigest;
 
-/// The most faces one receipt names.
-const MAX_FACES: usize = 64;
 const MAX_PATH_BYTES: usize = 1_024;
 
 /// Where a face's bytes came from.
@@ -94,19 +91,4 @@ impl HardcopyFace {
     pub const fn source(&self) -> &HardcopyFaceSource {
         &self.source
     }
-}
-
-/// `faces` in their canonical order, each once, so equal sets record equally.
-pub(super) fn canonical_faces(
-    mut faces: Vec<HardcopyFace>,
-) -> Result<Vec<HardcopyFace>, HardcopyError> {
-    faces.sort();
-    faces.dedup();
-    if faces.len() > MAX_FACES {
-        return Err(HardcopyError::TooManyFaces(faces.len()));
-    }
-    for face in &faces {
-        face.validate()?;
-    }
-    Ok(faces)
 }

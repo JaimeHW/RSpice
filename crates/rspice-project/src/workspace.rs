@@ -39,7 +39,6 @@ pub use operations::StagedSheetMembership;
 pub use reference_changes::{PreparedReferences, ReferenceChanges};
 pub use reference_preparation::{ProjectReferenceTransaction, ReferenceEdit, reference_from_key};
 pub const MAX_PROJECT_VISUALIZATION_DOCUMENTS: usize = 1_024;
-pub const MAX_PROJECT_HARDCOPY_SOURCE_SETS: usize = 64;
 
 /// What the compiles made in a project say of one source of a library read
 /// from a folder of its own.
@@ -100,22 +99,10 @@ pub struct ProjectWorkspace {
     pub specs: Vec<SpecEntry>,
     /// Plan-owned variables, output contracts, and specifications.
     pub simulation_plan_payloads: Vec<SimulationPlanPayloadRecord>,
-    /// Versioned, per-document Page Setup contracts used by schematic,
-    /// symbol and result hardcopy workflows. Publication artifacts
-    /// and transient preview state are intentionally not persisted here.
+    /// What each drawing and result was last printed and last exported with,
+    /// for the next time.
     #[serde(default)]
-    pub hardcopy_setups: rspice_hardcopy_contract::HardcopySetupStore,
-    /// Bounded, digest-sealed outcome history for print and export
-    /// publications. Failures and cancellations are retained alongside
-    /// successful artifacts so project evidence never implies more than the
-    /// platform actually accepted.
-    #[serde(default)]
-    pub hardcopy_receipts: rspice_hardcopy_contract::HardcopyReceiptLedger,
-    /// Ordered, exact source aggregates used by all-sheets/all-panes and
-    /// named print-set publication. Every member pins its document revision
-    /// and content digest; stale members fail closed when resolved.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    hardcopy_source_sets: Vec<rspice_hardcopy_contract::sources::HardcopySourceSet>,
+    pub last_hardcopy_setups: rspice_hardcopy_contract::LastHardcopySetups,
     /// Project-owned, dataset-bound result documents. Immutable solver
     /// datasets remain owned by result history; each visualization document
     /// pins exact dataset digests and owns only its versioned presentation
@@ -187,15 +174,6 @@ pub struct ProjectWorkspace {
     /// their changes.
     #[serde(default, skip)]
     pub visualization_documents_unstamped: HashSet<ResultDocumentId>,
-    /// Runtime dirty projection for committed per-document page setups.
-    #[serde(default, skip)]
-    pub hardcopy_setups_dirty: bool,
-    /// Runtime dirty projection for the durable hardcopy outcome ledger.
-    #[serde(default, skip)]
-    pub hardcopy_receipts_dirty: bool,
-    /// Runtime dirty projection for project-owned hardcopy source sets.
-    #[serde(default, skip)]
-    hardcopy_source_sets_dirty: bool,
 }
 
 impl Default for ProjectWorkspace {
@@ -219,9 +197,7 @@ impl Default for ProjectWorkspace {
             schematic_buffers,
             specs: Vec::new(),
             simulation_plan_payloads: Vec::new(),
-            hardcopy_setups: rspice_hardcopy_contract::HardcopySetupStore::default(),
-            hardcopy_receipts: rspice_hardcopy_contract::HardcopyReceiptLedger::default(),
-            hardcopy_source_sets: Vec::new(),
+            last_hardcopy_setups: rspice_hardcopy_contract::LastHardcopySetups::default(),
             visualization_documents: Vec::new(),
             stimulus_library: rspice_design::stimulus_library::library::StimulusLibrary::default(),
             decks: Vec::new(),
@@ -236,9 +212,6 @@ impl Default for ProjectWorkspace {
             visualization_documents_modified: HashSet::new(),
             visualization_documents_changed_at: BTreeMap::new(),
             visualization_documents_unstamped: HashSet::new(),
-            hardcopy_setups_dirty: false,
-            hardcopy_receipts_dirty: false,
-            hardcopy_source_sets_dirty: false,
         }
     }
 }
