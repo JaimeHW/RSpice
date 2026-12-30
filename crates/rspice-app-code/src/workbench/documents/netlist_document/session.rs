@@ -289,6 +289,10 @@ pub fn reopen(
             refusals.push(refusal);
         }
     }
+    // One read away from the frame says on the log what these say there.
+    for read in &mut netlist.reading_includes {
+        read.quietly();
+    }
     for path in &session.generated_includes {
         if let Err(refusal) = super::open_netlist_dependency_from_root_in(
             model,

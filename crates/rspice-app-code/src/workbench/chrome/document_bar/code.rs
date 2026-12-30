@@ -145,6 +145,23 @@ pub fn netlist_workspace_documents(reads: NetlistTabsReads<'_>) -> Vec<Workspace
                 standing: DocumentStanding::Current,
             })
         }));
+        // An include being read has its tab at once, as a deck has.
+        documents.extend(
+            netlist
+                .reading_includes
+                .iter()
+                .filter(|reading| {
+                    reading.deck == deck.id && open_documents.contains(&reading.tab())
+                })
+                .map(|reading| WorkspaceDocument {
+                    id: reading.tab(),
+                    library: None,
+                    name: reading.name(),
+                    kind: None,
+                    dirty: false,
+                    standing: DocumentStanding::Current,
+                }),
+        );
     }
     // A deck being read has its tab at once, which says it is reading until
     // its text is there.

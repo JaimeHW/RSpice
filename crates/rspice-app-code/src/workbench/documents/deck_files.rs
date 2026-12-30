@@ -16,6 +16,7 @@
 pub mod discard;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod drafts;
+pub mod include_reads;
 #[cfg(not(target_arch = "wasm32"))]
 mod jobs;
 #[cfg(not(target_arch = "wasm32"))]
@@ -3111,8 +3112,8 @@ fn relocate(model: &mut Model, id: DeckId, path: &Path) {
 /// its edits, still unsaved, under the new name. Refused, with a sentence,
 /// for an empty name, one holding a folder, a name another file in that
 /// folder has, or for a deck the project keeps as text one another deck or a
-/// file it keeps has, a file still being saved, or a rename the disk refused. The notice to show, or none when the name is the deck's
-/// own.
+/// file it keeps has, a file still being saved, or a rename the disk
+/// refused. The notice to show, or none when the name is the deck's own.
 pub fn rename_deck(
     model: &mut Model,
     netlist: &mut NetlistDocumentState,
@@ -4160,14 +4161,18 @@ pub fn show_deck_being_read(netlist: &mut NetlistDocumentState, id: DeckId) -> b
     true
 }
 
-/// Whether the deck in front is being read, so the page says so where its
-/// text will be.
+/// Whether the file in front, a deck or an include, is being read, so the
+/// page says so where its text will be.
 #[must_use]
-pub fn reading_deck_in_front(netlist: &NetlistDocumentState) -> bool {
+pub fn reading_in_front(netlist: &NetlistDocumentState) -> bool {
     netlist
         .reading_decks
         .iter()
         .any(|reading| netlist.front == NetlistTab::Deck(reading.id))
+        || netlist
+            .reading_includes
+            .iter()
+            .any(|reading| reading.is(&netlist.front))
 }
 
 /// Take the deck read away from the frame once its read is done, waiting
@@ -4317,7 +4322,9 @@ pub fn show_deck(model: &mut Model, netlist: &mut NetlistDocumentState, id: Deck
 }
 
 /// Bring the include file at `path` of the open deck `deck` to the front on
-/// its own tab, reading it first when it is not open yet.
+/// its own tab, reading it first when it is not open yet: the application
+/// reads one on disk away from the frame, its tab saying so meanwhile
+/// ([`include_reads`]).
 pub fn show_include(
     model: &mut Model,
     netlist: &mut NetlistDocumentState,
@@ -4335,23 +4342,12 @@ pub fn show_include(
     // whether asked for so or by where the engine read it. A file open
     // already, whichever path named it, is the one its tab shows.
     let file_key = super::open_decks::FileKey::of(deck, path);
-    let held = netlist.decks.opened(&file_key).or_else(|| {
-        if deck.is_stored() {
-            return None;
-        }
-        let identity = file_identity(path);
-        netlist
-            .decks
-            .shared()
-            .find(|held| file_identity(&held.file.path) == identity)
-            .map(|held| held.file.key())
-    });
-    let key = match held {
+    let key = match netlist.decks.opened(&file_key) {
         Some(key) => key,
         None => {
             // A deck the project keeps as text reads its includes from
             // what the project keeps beside it.
-            let file = if let Some(files) = &deck.stored_files {
+            if let Some(files) = &deck.stored_files {
                 let kept = rspice_design::deck::stored_file_path(path);
                 let path = PathBuf::from(&kept);
                 let stored = files.iter().find(|file| file.path == kept).ok_or_else(|| {
@@ -4361,7 +4357,7 @@ pub fn show_include(
                     )
                 })?;
                 let (text, line_ending) = editor_text(&stored.text);
-                OpenFile {
+                let file = OpenFile {
                     path,
                     text,
                     encoding: stored.encoding,
@@ -4372,11 +4368,16 @@ pub fn show_include(
                     deleted: false,
                     disk_change: None,
                     digest: None,
-                }
+                };
+                netlist.decks.open_include(id, file_key, file)
+            } else if reads_away() {
+                return include_reads::show(model, netlist, open_documents, id, path, messages);
             } else {
-                read_include(path, messages)?
-            };
-            netlist.decks.open_include(id, file_key, file)
+                let held = include_reads::held(&netlist.decks);
+                let found = include_reads::find(path, &held, messages)?;
+                include_reads::hold(netlist, id, file_key, found)
+                    .ok_or_else(|| not_open(messages, Some(&path.to_string_lossy())))?
+            }
         }
     };
     // One tab per file: the one it shows with beside the deck that holds

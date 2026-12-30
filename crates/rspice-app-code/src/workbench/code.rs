@@ -1053,7 +1053,8 @@ fn schematic_in_front(reads: &Reads<'_, SourceFeature>) -> bool {
 /// What the feature settles each frame before any surface draws.
 impl SourceFeature {
     /// Settle, in this order: a project the last frame replaced starts the
-    /// source editing over, a deck read away from the frame opens, the
+    /// source editing over, a deck and the includes read away from the frame
+    /// open, the
     /// Verilog-A import and compile that finished
     /// are taken, the compile a request asked for starts, where the open
     /// module's symbol stands is measured, what the checks of exported
@@ -1085,6 +1086,19 @@ impl SourceFeature {
                     cx.model.report_failure(title, refusal);
                 }
             }
+        }
+        for refusal in crate::workbench::documents::deck_files::include_reads::land_include_reads(
+            cx.model,
+            &mut cx.state.netlist,
+            &mut cx.state.netlist_open_documents,
+            cx.runs,
+            cx.wb.messages(),
+        ) {
+            let title = cx
+                .wb
+                .messages()
+                .text(MessageId::NetlistIncludeNotOpenedTitle);
+            cx.model.report_failure(title, refusal);
         }
         // A source import records intent and completes from the frame loop.
         // It was driven from nowhere once, so a requested import stayed

@@ -54,6 +54,7 @@ pub(super) fn reconcile_documents(cx: &mut Cx<'_, SourceFeature>) {
     }
 
     if cx.state.netlist.front.include().is_some()
+        && !crate::workbench::documents::deck_files::reading_in_front(&cx.state.netlist)
         && crate::workbench::documents::netlist_document::active_dependency_in(
             cx.model,
             &cx.state.netlist,

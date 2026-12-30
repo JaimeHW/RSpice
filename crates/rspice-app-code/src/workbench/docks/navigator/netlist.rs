@@ -121,7 +121,7 @@ fn outline(ui: &mut Ui, parts: &mut NetlistNavigator<'_>) -> NetlistNavigatorAsk
         netlist_diff(ui, parts);
         return asked;
     }
-    if crate::workbench::documents::deck_files::reading_deck_in_front(parts.netlist) {
+    if crate::workbench::documents::deck_files::reading_in_front(parts.netlist) {
         reading_outline(ui, parts, true);
         return asked;
     }

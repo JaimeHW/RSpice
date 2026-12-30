@@ -35,7 +35,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) {
     // A deck whose file is missing, or one being read, says so in the
     // page's body alone.
     if deck_files::missing_deck_in_front(cx.model, &cx.state.netlist).is_some()
-        || deck_files::reading_deck_in_front(&cx.state.netlist)
+        || deck_files::reading_in_front(&cx.state.netlist)
     {
         return;
     }

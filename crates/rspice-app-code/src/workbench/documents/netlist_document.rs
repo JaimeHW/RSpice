@@ -1179,6 +1179,9 @@ pub struct NetlistDocumentState {
     /// The project decks being read away from the frame, which later frames
     /// take: each one's tab says it is reading meanwhile.
     pub reading_decks: Vec<super::deck_files::DeckRead>,
+    /// The include files on disk being read away from the frame, which later
+    /// frames take: each one's tab says it is reading meanwhile.
+    pub reading_includes: Vec<super::deck_files::include_reads::IncludeRead>,
     /// Whether the page opened the project's first deck as it first showed
     /// the project's decks: it does so once, so a deck whose tab closed
     /// stays closed.

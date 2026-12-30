@@ -223,6 +223,11 @@ pub(super) fn show_inspector(cx: &mut Cx<'_, SourceFeature>, ui: &mut egui::Ui) 
         veriloga::show(ui, cx.model, &cx.state.source_editing, cx.wb.messages());
         return;
     }
+    // A file being read says so where its facts will be.
+    if crate::workbench::documents::deck_files::reading_in_front(&cx.state.netlist) {
+        netlist_first::reading_line(ui, cx.wb.messages());
+        return;
+    }
     // The deck's own facts while the deck is in front; an include, the
     // generated netlist or a run's input states its own.
     let netlist = &cx.state.netlist;
