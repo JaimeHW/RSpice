@@ -537,7 +537,7 @@ pub(crate) fn apply_remediation(app: &mut RSpiceApp, remediation: PreflightRemed
                 &mut app.state.code.netlist_open_documents,
                 &mut app.state.workbench,
                 None,
-                cursor,
+                cursor.map(|line| (line, None)),
             ) {
                 app.state.prompt_warning(error);
             }

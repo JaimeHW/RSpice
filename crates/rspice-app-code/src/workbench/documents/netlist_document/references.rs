@@ -1305,6 +1305,7 @@ pub fn open_deck_place(
         messages,
     )?;
     netlist.requested_column = Some(column);
+    netlist.keyboard_wanted = true;
     workbench.activate(crate::workbench::state::Workspace::Netlist);
     Ok(())
 }

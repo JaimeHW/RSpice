@@ -14,6 +14,7 @@ use super::super::layout::LayoutSpec;
 use super::super::state::{WorkbenchSession, Workspace, WorkspaceDocumentId};
 use crate::ui::panels::{WorkbenchIcon, elide_text};
 use crate::workbench::state::workbench_session::{DocumentStanding, WorkspaceDocument};
+use crate::workbench::text_editor::text_editor_commands::request_text_keyboard;
 
 /// How wide every tab stands while the strip has room for them all.
 pub const TAB_WIDTH: f32 = 160.0;
@@ -602,6 +603,7 @@ fn hidden_documents_button(
     if let Some(document) = chosen {
         ui.data_mut(|data| data.remove::<String>(filter_id));
         activate_document(state, &document);
+        request_text_keyboard(ui.ctx());
     }
     response.on_hover_text(description);
 }
@@ -1118,8 +1120,13 @@ fn document_tabs(
         if tab.close_clicked || (tab.response.middle_clicked() && closable[index]) {
             close = Some((index, document.id.clone(), tab.response.has_focus()));
             closed_by_pointer = Some(index);
-        } else if tab.response.clicked() && !selected {
-            open = Some(document.id.clone());
+        } else if tab.response.clicked() {
+            // A click on a tab is a click into its page: its text takes the
+            // keyboard. The arrow keys keep it on the strip.
+            request_text_keyboard(ui.ctx());
+            if !selected {
+                open = Some(document.id.clone());
+            }
         }
         if let WorkspaceDocumentId::VisualizationDocument(_) = document.id
             && let Some(rows) = tab_menu

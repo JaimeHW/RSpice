@@ -88,6 +88,7 @@ pub fn step_netlist_problem(
     workbench: &mut crate::workbench::WorkbenchSession,
     editor_id: egui::Id,
 ) {
+    use crate::workbench::documents::netlist_document::character_column;
     use crate::workbench::documents::source_editing;
 
     let Some(step) = source_editing::take_problem_step(ctx, editor_id) else {
@@ -103,12 +104,9 @@ pub fn step_netlist_problem(
         .filter_map(|diagnostic| {
             let line = diagnostic.line?;
             let text = buffer.split('\n').nth(line)?;
-            // Zero-based byte column to one-based character column.
-            let column = diagnostic.column.map(|column| {
-                text.get(..column.min(text.len()))
-                    .map_or(column, |prefix| prefix.chars().count())
-                    + 1
-            });
+            let column = diagnostic
+                .column
+                .map(|column| character_column(text, column));
             Some((line + 1, column, diagnostic))
         })
         .collect::<Vec<_>>();

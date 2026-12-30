@@ -62,6 +62,26 @@ pub fn has_search(ctx: &egui::Context, editor_id: Id) -> bool {
         .is_some_and(|steps| steps.search)
 }
 
+fn text_keyboard_id() -> Id {
+    Id::new("workbench.text-keyboard-wanted")
+}
+
+/// Give the keyboard to the text of the page that has just come to the
+/// front, as a click on its tab does. A page that draws no text at once
+/// leaves the request unanswered.
+pub fn request_text_keyboard(ctx: &egui::Context) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|data| data.insert_temp(text_keyboard_id(), pass));
+}
+
+/// Whether the text drawn now is the one [`request_text_keyboard`] asked
+/// for: the first drawn after it, this pass or the next.
+pub(super) fn take_text_keyboard(ctx: &egui::Context) -> bool {
+    let now = ctx.cumulative_pass_nr();
+    ctx.data_mut(|data| data.remove_temp::<u64>(text_keyboard_id()))
+        .is_some_and(|asked| now <= asked + 1)
+}
+
 /// `editor` as Edit > Undo and Redo address it: with a step to undo or to
 /// redo where its own history, as it was last drawn, has one or `editor`
 /// already says its owner's has (a rename or a replace across files), and

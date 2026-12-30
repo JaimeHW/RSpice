@@ -59,11 +59,24 @@ pub fn open_diagnostic_location(
         open_documents,
         workbench,
         included_source,
-        diagnostic.line.or(diagnostic.source_line),
+        diagnostic
+            .line
+            .or(diagnostic.source_line)
+            .map(|line| (line, diagnostic.column)),
     )
 }
 
-/// Open one source location in the Netlist workspace.
+/// The one-based character column of the byte `column` of the line `text`.
+#[must_use]
+pub fn character_column(text: &str, column: usize) -> usize {
+    text.get(..column.min(text.len()))
+        .map_or(column, |before| before.chars().count())
+        + 1
+}
+
+/// Open one source location in the Netlist workspace, with the keyboard in
+/// its text: `place` is its zero-based line and, where it is known, the byte
+/// column there, which the caret goes to.
 ///
 /// `included_source`, when present, names a file inside the root document's
 /// authenticated include closure; it is resolved through that closure so an
@@ -79,7 +92,7 @@ pub fn open_source_location(
     open_documents: &mut HashSet<WorkspaceDocumentId>,
     workbench: &mut WorkbenchSession,
     included_source: Option<&std::path::Path>,
-    line: Option<usize>,
+    place: Option<(usize, Option<usize>)>,
 ) -> Result<(), String> {
     let root = netlist.front.root_kind();
     if let Some(source_path) = included_source {
@@ -120,9 +133,13 @@ pub fn open_source_location(
     }
 
     workbench.activate(crate::workbench::state::Workspace::Netlist);
-    if let Some(line) = line {
+    if let Some((line, column)) = place {
+        let text = model.simulation.source.netlist_content.as_str();
+        let text = text.split('\n').nth(line).unwrap_or_default();
         netlist.cursor_line = line;
         netlist.requested_line = Some(line.saturating_add(1));
+        netlist.requested_column = column.map(|column| character_column(text, column));
     }
+    netlist.keyboard_wanted = true;
     Ok(())
 }

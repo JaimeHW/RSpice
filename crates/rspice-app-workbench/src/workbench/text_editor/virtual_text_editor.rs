@@ -51,6 +51,7 @@ use super::text_editor_commands::{
     EditorSyntax, Indentation, apply_structural_command, leading_blanks, publish_caret_line,
     take_queued_caret_char_index, take_queued_caret_position, take_queued_standard_command,
     take_queued_structural_command, take_queued_text_replacement, take_queued_view_command,
+    take_text_keyboard,
     veriloga_blocks::{
         dedent_after_typing, dedent_closing_word_at_caret, leaves_block_open, veriloga_fold_regions,
     },
@@ -1490,7 +1491,7 @@ pub fn show_virtual_text_editor(
     // click on the menu row that chose the command takes it away again.
     // Asking again while focused would drop the key filter and interrupt a
     // composition.
-    if commanded.is_some() && !response.has_focus() {
+    if (commanded.is_some() || take_text_keyboard(ui.ctx())) && !response.has_focus() {
         response.request_focus();
     }
     if response.has_focus() {

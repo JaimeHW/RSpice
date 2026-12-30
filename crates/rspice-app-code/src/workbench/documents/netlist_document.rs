@@ -37,7 +37,7 @@ mod run_refusal;
 pub(crate) mod session;
 mod source_index;
 mod value_at_caret;
-pub use navigation::{open_diagnostic_location, open_source_location};
+pub use navigation::{character_column, open_diagnostic_location, open_source_location};
 pub use references::open_deck_place;
 pub use session::{NetlistPanelLayout, NetlistSession};
 pub use value_at_caret::{SayAtCaret, ShowValueAtCaret, say_at_caret};
@@ -1293,9 +1293,9 @@ pub struct NetlistDocumentState {
     /// The one-based column, in characters, the caret takes on the line
     /// requested with it.
     pub(crate) requested_column: Option<usize>,
-    /// Whether the deck in front, just made or opened, takes the keyboard
-    /// once its text is drawn.
-    keyboard_wanted: bool,
+    /// Whether the text in front, just made or opened, takes the keyboard
+    /// once it is drawn.
+    pub(crate) keyboard_wanted: bool,
     /// One-based line selected through the current schematic's authoritative
     /// generated source map. Unlike the caret this can remain highlighted
     /// while another editor interaction has focus.

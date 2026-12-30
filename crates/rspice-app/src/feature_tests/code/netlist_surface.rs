@@ -189,6 +189,83 @@ fn run_strip_paints_a_distinct_row_for_every_phase_at_both_stage_widths() {
     }
 }
 
+/// A finding opened from Problems stands the caret on its line and column
+/// with the keyboard in the text, and so does the click that goes back to
+/// another file's tab.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_finding_or_a_tab_opened_by_a_click_has_the_keyboard_in_its_text() {
+    use super::netlist_workflow::{Folder, app_with_deck};
+    use crate::feature_tests::replay::Replay;
+    use egui::accesskit::Role;
+    use rspice_app_code::workbench::documents::deck_files;
+    use rspice_app_code::workbench::documents::netlist_document::{
+        editor_id_in, open_diagnostic_location,
+    };
+    use rspice_app_state::workbench::workspace::Workspace;
+
+    let folder = Folder::new();
+    folder.write("load.inc", "R2 out 0 1k\n");
+    let deck = "* µA diode\n.include load.inc\nD1 in out nosuch\nV1 in 0 1\n.op\n.end\n";
+    let path = folder.write("diode.cir", deck);
+    let mut app = app_with_deck(&path);
+    app.state.workbench.activate(Workspace::Netlist);
+    let mut replay = Replay::of(app);
+    replay.frames(Vec::new());
+    let has_keyboard = |replay: &Replay| {
+        let state = &replay.app.state;
+        replay.ctx().memory(|memory| memory.focused())
+            == Some(editor_id_in(&state.model, &state.code.netlist))
+    };
+    let finding = replay
+        .app
+        .state
+        .code
+        .netlist
+        .diagnostics
+        .iter()
+        .find(|finding| finding.message.contains("nosuch"))
+        .expect("the unknown model is found")
+        .canonical
+        .diagnostic_id;
+
+    let state = &mut replay.app.state;
+    let id = state.code.netlist.decks.first().expect("the deck").id;
+    let messages = state.workbench.messages();
+    deck_files::show_include(
+        &mut state.model,
+        &mut state.code.netlist,
+        &mut state.code.netlist_open_documents,
+        id,
+        &folder.0.join("load.inc"),
+        messages,
+    )
+    .expect("the include opens");
+    replay.frames(Vec::new());
+    assert!(!has_keyboard(&replay), "nothing has asked for the keyboard");
+
+    let state = &mut replay.app.state;
+    open_diagnostic_location(
+        &mut state.model,
+        &mut state.code.netlist,
+        &mut state.code.netlist_open_documents,
+        &mut state.workbench,
+        finding,
+    )
+    .expect("the finding opens");
+    replay.frames(Vec::new());
+    assert!(has_keyboard(&replay), "in the deck the finding is of");
+    let before = &deck[..deck.find("nosuch").expect("the model's name")];
+    assert_eq!(
+        replay.app.state.code.netlist.cursor_char_index,
+        before.chars().count()
+    );
+
+    replay.click("load.inc", Role::Tab);
+    assert!(replay.app.state.code.netlist.front.include().is_some());
+    assert!(has_keyboard(&replay), "in the include, by its tab");
+}
+
 /// A file the deck includes, changed since the run read it, is named beside
 /// the run, and the comparison of the deck with the run's input shows what
 /// changed in it.

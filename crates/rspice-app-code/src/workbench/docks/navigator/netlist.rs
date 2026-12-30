@@ -663,6 +663,7 @@ fn outline(ui: &mut Ui, parts: &mut NetlistNavigator<'_>) -> NetlistNavigatorAsk
             error,
         ))
     };
+    let front = parts.netlist.front.clone();
     if let Some(requested) = open_include.as_deref()
         && parts.netlist.front.shows_deck()
     {
@@ -724,6 +725,8 @@ fn outline(ui: &mut Ui, parts: &mut NetlistNavigator<'_>) -> NetlistNavigatorAsk
             error,
         ));
     }
+    // A file opened from the outline is opened to be read and typed in.
+    parts.netlist.keyboard_wanted |= parts.netlist.front != front;
     asked
 }
 
