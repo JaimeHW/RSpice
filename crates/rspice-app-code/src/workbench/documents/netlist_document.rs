@@ -281,6 +281,46 @@ fn record_netlist_edit(state: &mut NetlistDocumentState, entry: NetlistEditJourn
     }
 }
 
+/// Follow the files of the open deck `deck` to the copies a save made of
+/// them, `renamed` giving each include's key before and after: the Undo and
+/// Redo steps made in the deck change the copies. A step that changed one of
+/// `rewritten`, the files whose text the save changed, can be taken no more,
+/// nor can one under it in a file such a step changed; they go, so that Undo
+/// goes on to the steps that still apply.
+pub(crate) fn move_edits(
+    state: &mut NetlistDocumentState,
+    deck: crate::state::DeckId,
+    renamed: &[(String, String)],
+    rewritten: &[Option<String>],
+) {
+    for steps in [&mut state.edit_undo, &mut state.edit_redo] {
+        let mut lost = rewritten.to_vec();
+        let mut kept = Vec::with_capacity(steps.len());
+        for mut step in std::mem::take(steps).into_iter().rev() {
+            if step.deck == deck {
+                for change in step.forward.iter_mut().chain(&mut step.reverse) {
+                    if let OwnedNetlistReplacementTarget::Dependency(key) = &mut change.target
+                        && let Some((_, new)) = renamed.iter().find(|(old, _)| old == key)
+                    {
+                        key.clone_from(new);
+                    }
+                }
+            }
+            if lost.iter().any(|file| step.touches(deck, file.as_deref())) {
+                lost.extend(
+                    step.forward
+                        .iter()
+                        .map(|change| change.include().map(str::to_owned)),
+                );
+            } else {
+                kept.push(step);
+            }
+        }
+        kept.reverse();
+        *steps = kept;
+    }
+}
+
 /// Forget the Undo and Redo steps that change any of the files the deck
 /// `deck` names among `files` (an include by its key, the deck itself as
 /// `None`), whose edits were let go: the text they were made on is gone.

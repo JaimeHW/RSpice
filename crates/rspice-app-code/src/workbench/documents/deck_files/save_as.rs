@@ -31,6 +31,9 @@ pub enum Outcome {
 pub struct Published {
     next: Box<DeckFiles>,
     remap: Vec<(String, String)>,
+    /// The files whose text the save changed, each include by its new key:
+    /// a link in them leads to another place.
+    rewritten: Vec<Option<String>>,
     stored: bool,
 }
 
@@ -120,6 +123,7 @@ impl Pending {
                 return Ok(Outcome::Published(Published {
                     next: Box::new(next.into()),
                     remap: Vec::new(),
+                    rewritten: Vec::new(),
                     stored: true,
                 }));
             }
@@ -129,6 +133,7 @@ impl Pending {
                 return Ok(Outcome::Published(Published {
                     next: Box::new(next),
                     remap: Vec::new(),
+                    rewritten: Vec::new(),
                     stored: false,
                 }));
             }
@@ -531,6 +536,7 @@ impl Review {
         let mut next = deck.clone();
         let mut paths = HashSet::new();
         let mut remap = Vec::new();
+        let mut rewritten = Vec::new();
         // Canonical paths may live on a network share. Resolve once per
         // file and edge rather than per pair of files.
         let sources: HashMap<_, _> = self
@@ -580,8 +586,12 @@ impl Review {
             } else {
                 read_file(&dest.source, messages)?
             };
+            let before = file.text.revision();
             self.rewrite(dest, &mut file, &by_owner[index], messages)?;
             file.path.clone_from(&dest.target);
+            if file.text.revision() != before {
+                rewritten.push((!root).then(|| file.key()));
+            }
             let data = file
                 .encoding
                 .encode(&file.line_ending.write(&file.text))
@@ -613,6 +623,7 @@ impl Review {
         Ok(Published {
             next: Box::new(next),
             remap,
+            rewritten,
             stored: false,
         })
     }
@@ -629,6 +640,7 @@ impl Published {
         let Self {
             next,
             remap,
+            rewritten,
             stored,
         } = self;
         let next = *next;
@@ -639,6 +651,7 @@ impl Published {
             install_open_deck(model, netlist, open_documents, runs, next);
             return name;
         }
+        super::super::netlist_document::move_edits(netlist, next.id, &remap, &rewritten);
         let tab = next.tab_id();
         for (old, new) in remap {
             if open_documents.remove(&WorkspaceDocumentId::NetlistDependency {

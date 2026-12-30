@@ -436,6 +436,102 @@ fn save_as_requires_a_choice_and_separate_replacement_consent() {
     }
 }
 
+/// Save the deck in front as `path`, with copies of the files it includes.
+fn save_with_copies(app: &mut RSpiceApp, path: &std::path::Path) {
+    fs::create_dir_all(path.parent().expect("a folder")).expect("the new folder");
+    assert!(!app.state.save_deck_as_at(path));
+    app.state.code.save_as_form.as_mut().expect("the form").copy = true;
+    assert!(
+        app.state.submit_deck_form(),
+        "{:?} {:?}",
+        app.state.prompt_text(),
+        app.state.code.save_as_form
+    );
+    assert_eq!(root(app).path, path);
+}
+
+/// Undo goes on in the copies a save made of a deck and its includes. A step
+/// that changed a file whose include line the save rewrote is gone, and the
+/// steps in the other files still undo.
+#[test]
+fn undo_goes_on_in_the_copies_save_as_made() {
+    use rspice_app_code::workbench::documents::netlist_document::{
+        OwnedNetlistReplacement, replace_deck_files, undo_netlist_edit,
+    };
+    const TYPED: &str = ".model dmod d is=4e-14\n";
+    for outside in [false, true] {
+        let (link, copy) = if outside {
+            ("../B/models.inc", "C/dependencies/models.inc")
+        } else {
+            ("models.inc", "C/models.inc")
+        };
+        let source = LIB.replace("models.inc", link);
+        let (mut app, folder) = setup(&source);
+        let held = if outside {
+            "B/models.inc"
+        } else {
+            "A/models.inc"
+        };
+        include(&mut app, &folder, held, TYPED);
+        let id = app.state.code.netlist.decks.first().expect("the deck").id;
+        let include_key = |app: &RSpiceApp| {
+            let decks = &app.state.code.netlist.decks;
+            decks.includes_of(id).next().expect("the include").key()
+        };
+        let messages = app.state.workbench.messages();
+        let key = include_key(&app);
+        let edited = source.replace("1k", "2k");
+        for step in [
+            vec![OwnedNetlistReplacement::dependency(
+                key.as_str(),
+                TYPED,
+                CHANGED.to_owned(),
+                1,
+            )],
+            vec![OwnedNetlistReplacement::root(&source, edited.clone(), 1)],
+        ] {
+            let state = &mut app.state;
+            replace_deck_files(&mut state.model, &mut state.code.netlist, step, messages)
+                .expect("the step is made");
+        }
+
+        assert!(deck_files::show_deck(
+            &mut app.state.model,
+            &mut app.state.code.netlist,
+            id
+        ));
+        save_with_copies(&mut app, &folder.0.join("C/main.cir"));
+
+        let undo = |app: &mut RSpiceApp| {
+            let state = &mut app.state;
+            undo_netlist_edit(&mut state.model, &mut state.code.netlist, messages)
+        };
+        let undone = undo(&mut app).expect("nothing refuses");
+        assert_eq!(undone.is_some(), !outside, "{undone:?}");
+        if !outside {
+            assert_eq!(root(&app).text.as_str(), source);
+        }
+        let copied = folder.0.join(copy);
+        assert_eq!(fs::read_to_string(&copied).expect("the copy"), CHANGED);
+        let state = &mut app.state;
+        deck_files::show_include(
+            &mut state.model,
+            &mut state.code.netlist,
+            &mut state.code.netlist_open_documents,
+            id,
+            &copied,
+            messages,
+        )
+        .expect("the copy's tab");
+        assert!(undo(&mut app).expect("nothing refuses").is_some());
+        assert_eq!(
+            app.state.model.simulation.source.netlist_content.as_str(),
+            TYPED
+        );
+        assert_eq!(undo(&mut app), Ok(None));
+    }
+}
+
 #[test]
 fn standalone_picker_activates_design_and_recent_waits_for_permission_to_replace_it() {
     use rspice_app_services::services::recent_files::{RecentFile, RecentKind};
