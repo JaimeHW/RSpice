@@ -124,6 +124,11 @@ fn remove_project_deck(cx: &mut Cx<'_, SourceFeature>, id: crate::state::DeckId)
         }
     }
     let messages = cx.wb.messages();
+    let said = if deck_files::missing_deck_of(cx.model, &cx.state.netlist, id).is_some() {
+        MessageId::NetlistMissingDeckRemoved
+    } else {
+        MessageId::NetlistDeckRemoved
+    };
     let removed = deck_files::remove_deck(
         cx.model,
         &mut cx.state.netlist,
@@ -132,9 +137,9 @@ fn remove_project_deck(cx: &mut Cx<'_, SourceFeature>, id: crate::state::DeckId)
         id,
         messages,
     );
-    let _ = cx.wb.report(
-        removed.map(|name| messages.format(MessageId::NetlistDeckRemoved, &[("name", &name)])),
-    );
+    let _ = cx
+        .wb
+        .report(removed.map(|name| messages.format(said, &[("name", &name)])));
 }
 
 /// Bring the project's deck `id` to the front, opening it beside the decks

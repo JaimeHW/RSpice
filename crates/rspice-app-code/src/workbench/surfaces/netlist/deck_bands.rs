@@ -267,7 +267,7 @@ fn answer_missing(
         ) {
             Ok(name) => cx
                 .wb
-                .prompt(messages.format(MessageId::NetlistDeckRemoved, &[("name", &name)])),
+                .prompt(messages.format(MessageId::NetlistMissingDeckRemoved, &[("name", &name)])),
             Err(refusal) => cx.wb.prompt_warning(refusal),
         }
     }

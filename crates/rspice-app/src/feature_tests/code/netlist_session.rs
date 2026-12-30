@@ -337,7 +337,7 @@ fn a_deck_whose_file_went_between_launches_stands_on_its_tab_in_its_missing_stat
         .flat_map(|update| update.nodes.iter())
         .filter(|(_, node)| {
             node.role() == egui::accesskit::Role::Label
-                && node.value() == Some("Remove long.cir from the project? The file stays on disk.")
+                && node.value() == Some("Remove long.cir from the project?")
         })
         .count();
     assert_eq!(
