@@ -119,8 +119,10 @@ python3 tools/ci/check_wasm_jit_browser.py
 
 For production delivery, take the repeated functions out of both images before
 running the JIT check. This needs Binaryen 130's `wasm-opt` on `PATH`. The page
-shares only equal functions, because sharing similar ones would slow its frames
-down; see [the worker](../rspice-worker/README.md#building-and-testing).
+shares equal functions and places functions with similar instruction sequences
+together so gzip can reuse their bytes. Only
+[the worker](../rspice-worker/README.md#building-and-testing) merges similar
+functions, since the extra indirect calls would slow down drawing.
 
 ```bash
 python3 tools/ci/share_wasm_functions.py crates/rspice-app/web/pkg/rspice-ui_bg.wasm

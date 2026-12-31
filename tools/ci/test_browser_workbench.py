@@ -18,6 +18,7 @@ from check_browser_workbench import (
 )
 from check_browser_release import ReleaseHandler, stage_release, startup_ready, verify_worker_urls
 from check_wasm_jit_browser import qualification_worker
+from share_wasm_functions import name_by_body
 
 
 class BrowserWorkbenchTests(unittest.TestCase):
@@ -64,6 +65,27 @@ class BrowserWorkbenchTests(unittest.TestCase):
             self.assertFalse(startup_ready({**ready, **changed}))
         with self.assertRaisesRegex(AssertionError, "startup failed"):
             startup_ready({**ready, "error": "startup failed"})
+
+    def test_ui_compression_names_only_defined_functions_in_body_order(self):
+        # One imported function, then three functions returning 2, 1 and 1.
+        module = (b"\0asm\x01\0\0\0"
+                  b"\x01\x05\x01\x60\0\x01\x7f"
+                  b"\x02\x07\x01\x01m\x01f\0\0"
+                  b"\x03\x04\x03\0\0\0"
+                  b"\x0a\x10\x03\x04\0\x41\x02\x0b\x04\0\x41\x01\x0b\x04\0\x41\x01\x0b")
+        # An unrelated custom section large enough for a two-byte size.
+        extra = b"\0\x80\x01\x01x" + bytes(126)
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "ui.wasm"
+            named = Path(directory) / "named.wasm"
+            source.write_bytes(module + b"\0\x05\x04name" + extra)
+            name_by_body(source, named)
+            self.assertEqual(named.read_bytes(), module + extra +
+                             b"\0\x29\x04name\x01\x22\x03"
+                             b"\x01\x09f00000002\x02\x09f00000000\x03\x09f00000001")
+            source.write_bytes(module[:-1])
+            with self.assertRaisesRegex(ValueError, "Truncated"):
+                name_by_body(source, named)
 
     def test_staged_release_binds_the_compressed_worker_and_bootstrap_to_one_identity(self):
         with tempfile.TemporaryDirectory() as directory:
