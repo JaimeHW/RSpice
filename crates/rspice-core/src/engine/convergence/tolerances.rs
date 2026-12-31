@@ -421,9 +421,33 @@ impl Engine {
                 .analog_peak
                 .max(data.mixed_peak)
                 .max(data.generated_peak);
-            peak.is_finite()
-                && imbalance.is_finite()
-                && imbalance.abs() <= absolute.min(limit) + relative * peak
+            if !peak.is_finite() || !imbalance.is_finite() {
+                return false;
+            }
+            let tolerance = absolute.min(limit) + relative * peak;
+            if imbalance.abs() <= tolerance {
+                return true;
+            }
+            // A large C/dt can turn the spacing of adjacent representable
+            // potentials into more than the entire externally applied current.
+            // Bound that error in amperes, only on a failed row. Never use
+            // the magnitude of the affine companion as a physical current.
+            let Ok(entries) = matrix.row_entries(row) else {
+                return false;
+            };
+            let mut rounding = 0.0;
+            for (column, conductance) in entries {
+                if column >= circuit.num_nodes()
+                    || circuit.non_electrical_state_nodes.contains(&(column + 1))
+                {
+                    continue;
+                }
+                let Some(&volts) = point.get(column) else {
+                    return false;
+                };
+                rounding += (Value::EPSILON * volts.abs()) * conductance.abs();
+            }
+            rounding.is_finite() && imbalance.abs() <= rounding.max(tolerance)
         })
     }
 
@@ -639,6 +663,29 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn physical_node_tests_limit_companion_rounding_to_representable_physical_voltages() {
+        let mut circuit = CircuitData::new();
+        let a = circuit.get_or_create_node("a");
+        let b = circuit.get_or_create_node("b");
+        circuit.has_nature_flow_limits = true;
+        circuit.nature_tolerances.entry(a).or_default().limits.flow = Some(1e-20);
+        let engine = Engine::default();
+        // At one volt the smallest change across this 10 mF companion
+        // at dt = 1 ps is already larger than a microamp.
+        let g = 1.0e-2 / 1.0e-12;
+        let matrix = StaticMatrix::from_triplets(2, 2, &[(0, 0, g), (0, 1, -g)]).unwrap();
+        let accepts = |circuit: &CircuitData, point: &[f64], residual| {
+            engine.nature_kcl_converged(circuit, &matrix, point, &[residual, 0.], true)
+        };
+        assert!(accepts(&circuit, &[1., 1.], 1e-6));
+        assert!(!accepts(&circuit, &[1., 1.], 1e-5));
+        assert!(!accepts(&circuit, &[0., 0.], 1e-19));
+        assert!(!accepts(&circuit, &[1., 1.], f64::NAN));
+        circuit.non_electrical_state_nodes.insert(b);
+        assert!(!accepts(&circuit, &[0., 1.], 1e-6));
+    }
 
     #[test]
     fn physical_node_tests_are_independent_of_weights_and_raw_residuals() {
