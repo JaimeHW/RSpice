@@ -44,14 +44,23 @@ pub fn route_failure(route: Route, result: &CaseResult) -> Option<Classification
 }
 
 fn route_mismatch(route: Route, result: &CaseResult) -> Option<String> {
-    let expected = route_runtime(route)?;
+    route_runtime(route)?;
     let Some(backends) = &result.backends else {
         return (result.outcome == "completed")
             .then(|| format!("route mismatch: run on {route}, the result names no backend"));
     };
+    backend_mismatch(route, backends)
+}
+
+pub(super) fn backend_mismatch(
+    route: Route,
+    backends: &rspice_core::backends::ExecutionBackends,
+) -> Option<String> {
+    let expected = route_runtime(route)?;
     backends
         .analog
         .iter()
+        .chain(&backends.small_signal)
         .find(|ran| **ran != AnalogBackend::GeneratedModel && **ran != expected)
         .map(|ran| {
             format!(
@@ -222,6 +231,12 @@ pub fn classify(
             ),
         );
     }
+    if !absent.is_empty() {
+        return Classification::new(
+            Outcome::Unverified,
+            format!("oracle absent: {}", absent.join("; ")),
+        );
+    }
     if compared > 0 {
         let detail = worst_passed
             .map(|(quantity, verdict)| {
@@ -231,19 +246,9 @@ pub fn classify(
                 )
             })
             .unwrap_or_default();
-        let detail = if absent.is_empty() {
-            detail
-        } else {
-            format!("{detail}; pending {}", absent.len())
-        };
         return Classification::new(Outcome::Pass, detail);
     }
-    let detail = if verdicts.is_empty() {
-        "no quantity declared for this cell".to_owned()
-    } else {
-        format!("oracle absent: {}", absent.join("; "))
-    };
-    Classification::new(Outcome::Unverified, detail)
+    Classification::new(Outcome::Unverified, "no quantity declared for this cell")
 }
 
 fn classify_error(error: &ErrorRecord, kind: &str, instances: &[String]) -> Classification {
@@ -467,6 +472,13 @@ mod tests {
             None
         );
         assert_eq!(route_mismatch(Route::Native, &ran_on(&[])), None);
+        let mut linearized = ran_on(&[AnalogBackend::NativeJit]);
+        let reported = linearized.backends.as_mut().unwrap();
+        reported.small_signal = Some(AnalogBackend::Interpreter);
+        assert_eq!(
+            route_mismatch(Route::Native, &linearized).as_deref(),
+            Some("route mismatch: run on native, result says interpreter")
+        );
         // A completed cell that names nothing did not report its route.
         let unreported = CaseResult::new("native", "simulation");
         assert_eq!(
@@ -625,10 +637,14 @@ mod tests {
             oracle: "O2".into(),
             outcome: QuantityOutcome::OracleAbsent("Icarus without libvvp".into()),
         };
-        assert_eq!(
-            classify(&end, "tran", &[], &[passed.clone(), absent.clone()]).outcome,
-            Outcome::Pass
-        );
+        for pair in [
+            [passed.clone(), absent.clone()],
+            [absent.clone(), passed.clone()],
+        ] {
+            let result = classify(&end, "tran", &[], &pair);
+            assert_eq!(result.outcome, Outcome::Unverified);
+            assert!(result.detail.contains("code:O2"));
+        }
         assert_eq!(
             classify(&end, "tran", &[], std::slice::from_ref(&absent)).outcome,
             Outcome::Unverified
