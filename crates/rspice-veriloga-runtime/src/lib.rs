@@ -2542,12 +2542,14 @@ impl<'a> GeneratedStamper<'a> {
         value: Value,
     ) {
         if let Some(observe) = &mut self.flow_observer {
-            for local in [pos, neg].into_iter().flatten() {
-                if let Some(row) = self
-                    .cache
-                    .node_axis(local)
+            let rows = [pos, neg].map(|node| {
+                node.and_then(|id| self.cache.node_axis(id))
                     .and_then(|axis| self.cache.axis_matrix_index(axis))
-                {
+            });
+            // A current between shorted leads never enters the external
+            // equation. Keep it in the per-lead probes below.
+            if rows[0] != rows[1] {
+                for row in rows.into_iter().flatten() {
                     observe(row + 1, value.abs());
                 }
             }
@@ -4949,6 +4951,7 @@ mod fixed_lane_tests {
             stamper.stamp_current_sparse_local::<0, 0>(Some(0), Some(2), 2.0, [], [], [], [], 1.0);
             stamper.stamp_current_sparse_local::<0, 0>(Some(1), Some(2), 3.0, [], [], [], [], 1.0);
             stamper.stamp_potential_branch_local(Some(0), Some(2), 0, 4.0);
+            stamper.stamp_current_sparse_local::<0, 0>(Some(0), Some(1), 8.0, [], [], [], [], 1.0);
         }
 
         assert_eq!(
@@ -4957,7 +4960,7 @@ mod fixed_lane_tests {
         );
         assert_eq!(
             currents,
-            [1.0, 3.0, -4.0],
+            [9.0, -5.0, -4.0],
             "shorted external terminals retain distinct local lead currents"
         );
         assert_eq!(rhs, [-5.0, 5.0, 0.0]);
