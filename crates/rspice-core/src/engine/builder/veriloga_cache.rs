@@ -655,7 +655,8 @@ use super::*;
 // Version 246 preserves enum identity for packed aggregate fields.
 // Version 247 merges non-ANSI port signing for type queries and storage.
 // Version 248 checks split port shapes against declared storage and source bounds.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 248;
+// Version 249 preserves the signed width of exact parameters in analog expressions.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 249;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]

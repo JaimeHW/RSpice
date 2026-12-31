@@ -10,7 +10,7 @@ use crate::canonical_ir::digital_lower::{self, ExpressionShape as Shape};
 /// Numeric parameters stay symbolic even if their current defaults are known.
 #[derive(Default)]
 pub(super) struct ExactParameterConstants {
-    given: HashMap<SmolStr, bool>,
+    indices: HashMap<SmolStr, usize>,
     source: DigitalConstants,
 }
 
@@ -19,7 +19,11 @@ impl ExactParameterConstants {
     /// fixed by source elaboration just like their value. Numeric queries must
     /// remain symbolic and continue to use the device's given-state ABI.
     pub(super) fn is_given(&self, name: &str) -> Option<bool> {
-        self.given.get(name).copied()
+        self.get(name).map(|parameter| parameter.is_given)
+    }
+
+    fn get(&self, name: &str) -> Option<&ParameterDecl> {
+        self.indices.get(name).map(|&i| &self.source.definitions[i])
     }
 
     pub(super) fn source(&self) -> &DigitalConstants {
@@ -53,8 +57,8 @@ impl ExactParameterConstants {
     fn retain_literal(&mut self, declaration: &ParameterDecl, value: &Expression) {
         let mut declaration = declaration.clone();
         declaration.default = Some(value.clone());
-        self.given
-            .insert(declaration.name.clone(), declaration.is_given);
+        self.indices
+            .insert(declaration.name.clone(), self.source.definitions.len());
         self.source.definitions.push(declaration);
     }
 }
@@ -96,7 +100,7 @@ impl SemanticAnalyzer {
             if let Some(name) = name {
                 // A same-named argument or block variable shadows the module
                 // constant. Its value is known only after substitution.
-                closed &= self.exact_parameter_constants.given.contains_key(name)
+                closed &= self.exact_parameter_constants.indices.contains_key(name)
                     && self.substitution(name).is_none();
             }
         });
@@ -142,7 +146,8 @@ impl SemanticAnalyzer {
     ) -> Option<Expression> {
         if !matches!(
             expression,
-            Expression::Binary(_)
+            Expression::Identifier(_)
+                | Expression::Binary(_)
                 | Expression::Unary(_)
                 | Expression::Conditional(_)
                 | Expression::Call(_)
@@ -212,6 +217,18 @@ impl SemanticAnalyzer {
             let shape = digital_lower::operator_shape(value, |operand| shapes[&key(operand)])
                 .unwrap_or_else(|| {
                     match value {
+                        // A packed parameter may have a nominal real type in
+                        // the analog symbol table. Its immutable assignment
+                        // still has the declared width and signedness.
+                        Expression::Identifier(id) if self.substitution(&id.name).is_none() => {
+                            if let Some(Expression::Digital(DigitalExpr::FourState(lit))) = self
+                                .exact_parameter_constants
+                                .get(&id.name)
+                                .and_then(|p| p.default.as_ref())
+                            {
+                                return integral((lit.value.width(), lit.value.signed));
+                            }
+                        }
                         Expression::Number(number) => {
                             if let Some(bits) = explicit_integer_shape(value) {
                                 return integral(bits);
@@ -506,9 +523,10 @@ impl SemanticAnalyzer {
 
     fn packed_operand(&self, value: &Expression) -> bool {
         match value {
-            Expression::Identifier(id) => {
-                self.exact_parameter_constants.given.contains_key(&id.name)
-            }
+            Expression::Identifier(id) => self
+                .exact_parameter_constants
+                .indices
+                .contains_key(&id.name),
             Expression::Digital(_) => true,
             Expression::ArrayLiteral(array) => !array.assignment_pattern,
             Expression::Number(number) => number.raw.contains('\''),

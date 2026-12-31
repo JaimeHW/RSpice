@@ -380,6 +380,19 @@ fn packed_operands_in_defaults_use_the_inferred_parameter_type() {
 }
 
 #[test]
+fn exact_packed_parameters_reach_scalar_and_conditional_analog_operands() {
+    for (sign, expected) in [("", 3.0), ("signed", -1.0)] {
+        let declaration = format!("parameter {sign} [1:0] gain=4'd7;");
+        let scalar = model(&declaration, "I(p)<+gain;");
+        check(&mut scalar.device("X", &[1, 2]), 1.0, expected, 0.0);
+        let conditional = model(&declaration, "I(p)<+(V(u)>0 ? gain : 0.0)*V(u);");
+        let mut device = conditional.device("Y", &[1, 2]);
+        check(&mut device, 2.0, 2.0 * expected, expected);
+        check(&mut device, -1.0, 0.0, 0.0);
+    }
+}
+
+#[test]
 fn packed_values_survive_runtime_parameter_changes_and_dynamic_selection() {
     let f = model(
         "parameter real offset=2.5; real x;",
