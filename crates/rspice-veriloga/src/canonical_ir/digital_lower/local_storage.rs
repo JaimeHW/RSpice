@@ -647,7 +647,9 @@ impl ProcessLowerer<'_> {
         let mut locals = BTreeSet::new();
         let mut module = BTreeSet::new();
         self.bind_event_reads(reads, &mut locals, &mut module);
-        self.wait_for_reads(block, &locals, module)
+        let wait = self.wait_for_reads(block, &locals, module);
+        self.warn_empty_sensitivity(event.span, &wait);
+        wait
     }
 
     fn wait_for_reads(

@@ -69,6 +69,70 @@ fn sv_module_static_initializers_use_each_specialized_scope_and_array_layout() {
 }
 
 #[test]
+fn constant_waits_and_empty_event_lists_warn_only_in_compatibility_mode() {
+    use crate::config::{HdlOutputCollector, HdlPoint, HdlSeverity};
+    let source = r#"module t;
+  reg a, b;
+  always @* a=0;
+  initial begin
+    #1;
+    @*;
+  end
+  initial wait (0) $display("FAIL");
+  initial wait (1) $display("one");
+  initial wait (1'bx) $display("FAIL");
+  initial wait (2-2) $display("FAIL");
+  initial wait (b) $display("two");
+  initial begin #2 b=1; #3 $display("a=%b", a); end
+endmodule"#;
+    for icarus_extensions in [false, true] {
+        let options = HdlTestbenchOptions {
+            verilog_mode: true,
+            icarus_extensions,
+            ..Default::default()
+        };
+        let sink = HdlOutputCollector::new();
+        compile_digital_testbench(
+            &[("wait.v".into(), source.into())],
+            &options,
+            TestbenchControl {
+                output: Some(&sink),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let messages = sink.take();
+        let expected = if icarus_extensions {
+            vec![3, 6, 8, 10, 11]
+        } else {
+            vec![]
+        };
+        assert_eq!(
+            messages.iter().map(|m| m.origin.line).collect::<Vec<_>>(),
+            expected
+        );
+        for msg in &messages {
+            assert_eq!(msg.origin.file, "wait.v");
+            assert_eq!(msg.point, HdlPoint::Initialization);
+            assert!(matches!(
+                msg.stream,
+                HdlStream::Diagnostic {
+                    severity: HdlSeverity::Warning
+                }
+            ));
+            assert!(msg.text.contains(if msg.origin.line <= 6 {
+                "no sensitivities"
+            } else {
+                "constant false"
+            }));
+        }
+        let report = testbench(&[("wait.v", source)], &options);
+        assert_eq!(stdout(&report), "one\ntwo\na=x\n");
+        assert_eq!(&report.records[..messages.len()], messages.as_slice());
+    }
+}
+
+#[test]
 fn insensitive_latches_warn_at_elaboration_and_execute_at_time_zero() {
     use crate::config::{HdlOutputCollector, HdlPoint, HdlSeverity};
     let source = r#"module tb;

@@ -41,6 +41,7 @@ pub(super) struct ScopeFrame {
 /// so a lowered process's tables append to the plan unchanged.
 #[derive(Default)]
 pub(super) struct CallTables {
+    pub warnings: Vec<super::super::digital::DigitalElaborationMessage>,
     /// Event expressions and observer arguments are re-evaluated outside
     /// the activation that registered them. They cannot perform copy-out.
     pub observing: bool,
@@ -92,6 +93,7 @@ pub(super) struct CallTables {
 /// The plan-level tables the processes' calls collect into.
 #[derive(Default)]
 pub(super) struct PlanCalls {
+    pub warnings: Vec<super::super::digital::DigitalElaborationMessage>,
     pub icarus_extensions: bool,
     pub scopes: Vec<DigitalScope>,
     pub sites: Vec<DigitalSystemCall>,
@@ -245,6 +247,7 @@ impl PlanCalls {
         debug_assert_eq!(tables.observer_base as usize, self.observers.len());
         debug_assert_eq!(tables.override_base as usize, self.overrides.len());
         self.scopes.extend(tables.scopes);
+        self.warnings.extend(tables.warnings);
         for (path, id) in tables.external_scopes {
             Arc::make_mut(&mut self.module_scopes).insert(path, id);
             self.external_scopes.push(id);
@@ -330,6 +333,21 @@ fn expression_as_target(argument: &Expression) -> Option<DigitalLValue> {
 }
 
 impl ProcessLowerer<'_> {
+    pub(super) fn compatibility_warning(&mut self, span: Span, text: &str) {
+        use super::super::digital::{DigitalElaborationMessage, DigitalElaborationSeverity};
+        if self.calls.icarus_extensions
+            && let Some(scope) = self.calls.stack.last()
+        {
+            self.calls.warnings.push(DigitalElaborationMessage {
+                severity: DigitalElaborationSeverity::Warning,
+                scope: scope.id,
+                text: text.into(),
+                span: span.into(),
+                origin: None,
+            });
+        }
+    }
+
     /// Enter a named block's (IEEE 1364-2005 section 9.8.3), task's or
     /// function's scope, which `%m` inside it names.
     pub(super) fn enter_scope(

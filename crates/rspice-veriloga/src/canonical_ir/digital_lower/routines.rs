@@ -926,6 +926,12 @@ impl ProcessLowerer<'_> {
         block: BlockId,
         wait: &crate::ast::DigitalWaitStatement,
     ) -> BlockId {
+        if self.calls.icarus_extensions && constants::constant_wait_blocked(self, &wait.condition) {
+            self.compatibility_warning(
+                wait.span,
+                "wait expression is constant false.\nThe statement will block permanently.",
+            );
+        }
         let header = self.builder.create_block();
         self.builder.set_terminator(
             block,

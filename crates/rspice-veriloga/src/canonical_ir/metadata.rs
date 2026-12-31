@@ -424,7 +424,8 @@ use smol_str::SmolStr;
 /// Version 310 classifies invalid casts and implicit nets as language errors.
 /// Version 311 ignores out-of-range constant packed-array writes without changing neighbors.
 /// Version 312 keys opt-in Icarus arithmetic widths on untyped parameters.
-pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 312;
+/// Version 313 retains Icarus warnings for inert waits and empty event sets.
+pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 313;
 
 /// Collision-resistant identity of one exact preprocessed source closure.
 pub fn source_identity(source_text: &str) -> String {

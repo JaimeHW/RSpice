@@ -234,6 +234,29 @@ pub(super) fn unknown_selector(
     )
 }
 
+/// A wait resumes only on a known true condition. An X/Z constant with
+/// a known one is true, while a runtime value may still change later.
+pub(super) fn constant_wait_blocked(scope: &ProcessLowerer<'_>, expr: &Expression) -> bool {
+    let Some((value, _)) = constant_value(
+        expr,
+        scope.constants,
+        scope.time_scale,
+        None,
+        Context::SELF_DETERMINED,
+        Some(QueryScope::Process(scope)),
+    ) else {
+        return false;
+    };
+    match value {
+        DigitalScalar::FourState(value) => {
+            super::super::digital_value::truth(&value) != FourStateBit::One
+        }
+        DigitalScalar::Integer(value) => value == 0,
+        DigitalScalar::Real(value) => value == 0.0,
+        DigitalScalar::Effect => false,
+    }
+}
+
 pub(super) fn scoped_index(
     scope: &ProcessLowerer<'_>,
     expression: &Expression,

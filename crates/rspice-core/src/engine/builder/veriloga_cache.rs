@@ -705,7 +705,8 @@ use super::*;
 // Version 296 classifies invalid casts and implicit nets as language errors.
 // Version 297 ignores out-of-range constant packed-array writes without changing neighbors.
 // Version 298 keys opt-in Icarus arithmetic widths on untyped parameters.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 298;
+// Version 299 retains Icarus warnings for inert waits and empty event sets.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 299;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]

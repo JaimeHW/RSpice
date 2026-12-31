@@ -2108,6 +2108,7 @@ fn lower_with_analog_variables(
             }
         }
     }
+    elaboration_messages.extend(calls.warnings);
     CanonicalDigitalPlan {
         timing,
         content_identity: [0; 32],
@@ -6361,7 +6362,9 @@ impl ProcessLowerer<'_> {
         guarded: Option<&DigitalStatement>,
     ) -> DigitalWait {
         let crate::ast::Sensitivity::Explicit(terms) = &event.sensitivity else {
-            return self.implicit_wait(block, guarded);
+            let wait = self.implicit_wait(block, guarded);
+            self.warn_empty_sensitivity(event.span, &wait);
+            return wait;
         };
         if terms.iter().all(|term| {
             signal_name(&term.signal).is_some_and(|name| {
@@ -6465,6 +6468,12 @@ impl ProcessLowerer<'_> {
         let array = self.digital_array(name)?;
         let signed = indices.len() == 1 && self.self_signed(indices[0]);
         Some((array, indices, signed))
+    }
+
+    fn warn_empty_sensitivity(&mut self, span: Span, wait: &DigitalWait) {
+        if matches!(wait, DigitalWait::Event(terms) if terms.is_empty()) {
+            self.compatibility_warning(span, "@* found no sensitivities so it will never trigger.");
+        }
     }
 
     /// Resolve an explicit list of signal terms without expression observers.
