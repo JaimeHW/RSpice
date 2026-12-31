@@ -1,5 +1,5 @@
 //! Map bounded concurrent assertions into their declaring instance. The
-//! observer accepts only pure expressions over static single-bit signals.
+//! observer accepts pure integral expressions over static signals.
 use super::super::digital::DigitalScope;
 use super::*;
 use crate::ast::{ConcurrentAssertion, DigitalExpr, Identifier};
@@ -304,11 +304,102 @@ impl Context<'_> {
     }
 }
 
+pub(super) fn inputs(decl: &ConcurrentAssertion) -> impl Iterator<Item = &Expression> {
+    decl.disable
+        .iter()
+        .chain(&decl.antecedent)
+        .chain(std::iter::once(&decl.consequent))
+}
+
+/// Preserve the bit-only fast path for common one-bit checks. Wider
+/// predicates share the ordinary RTL lowering and evaluator, including
+/// expression widths, enum and parameter values, indices and X semantics.
+fn predicate(
+    expr: &Expression,
+    owner: &DigitalScope,
+    scope: &HashMap<&str, DigitalSignalId>,
+    signals: &mut Vec<DigitalSignal>,
+    constants: &ResolvedConstants,
+    scalar_error: Error,
+) -> Result<super::super::digital::DigitalOverrideValue, Error> {
+    let mut operations = 0;
+    let mut unsupported = false;
+    crate::ast::visit_expression(expr, &mut |arg| {
+        operations += 1;
+        if let Expression::SystemFunction(f) = arg {
+            unsupported |= !matches!(
+                f.name.as_str(),
+                "$countones"
+                    | "$countbits"
+                    | "$isunknown"
+                    | "$onehot"
+                    | "$onehot0"
+                    | "$signed"
+                    | "$unsigned"
+                    | "$bits"
+                    | "$clog2"
+            );
+        }
+    });
+    if unsupported || operations > MAX_OPERATIONS {
+        return Err(scalar_error);
+    }
+    let arrays = HashMap::new();
+    let array_names = HashSet::new();
+    let analog = HashMap::new();
+    let mut probes = Vec::new();
+    let mut lowerer = observation_lowerer(
+        signals,
+        &arrays,
+        scope,
+        &array_names,
+        constants,
+        &analog,
+        &mut probes,
+        owner.time_scale,
+        &routines::NO_ROUTINES,
+    );
+    if lowerer.is_real_expression(expr) {
+        return Err(refuse(
+            expr.span(),
+            "expected an integral sampled condition",
+        ));
+    }
+    let value = lowerer.observed_value(expr, None, false, expr.span());
+    if let Some(error) = lowerer.diagnostics.into_iter().next() {
+        return Err(error);
+    }
+    let value = value.ok_or(scalar_error)?;
+    if value.evaluator.function.values.len() > MAX_OPERATIONS {
+        return Err(refuse(
+            expr.span(),
+            "sampled expression exceeds 128 operations",
+        ));
+    }
+    if value.dependencies.iter().any(|&id| {
+        let s = &signals[usize::from(id)];
+        s.kind.is_real() || s.local.is_some() || s.event
+    }) || super::super::digital_event_calls::dependencies(
+        &value.evaluator.function,
+        value.result,
+        &[],
+    )
+    .as_ref()
+        != Ok(&value.dependencies)
+    {
+        return Err(refuse(
+            expr.span(),
+            "expected a pure expression over static integral signals",
+        ));
+    }
+    Ok(value)
+}
+
 pub(super) fn lower(
     decl: &ConcurrentAssertion,
     owner: &DigitalScope,
     scope: &HashMap<&str, DigitalSignalId>,
-    signals: &[DigitalSignal],
+    signals: &mut Vec<DigitalSignal>,
     constants: &ResolvedConstants,
 ) -> Result<DigitalProperty, Error> {
     let context = Context {
@@ -319,11 +410,20 @@ pub(super) fn lower(
     };
     let clock = context.signal(&decl.clock)?;
     let mut antecedent = Vec::new();
-    if let Some(expr) = &decl.antecedent {
-        context.logic(expr, &mut antecedent, 0)?;
-    }
     let mut consequent = Vec::new();
-    context.logic(&decl.consequent, &mut consequent, 0)?;
+    let mut predicates = Vec::new();
+    for (expr, ops) in [
+        (decl.antecedent.as_ref(), &mut antecedent),
+        (Some(&decl.consequent), &mut consequent),
+    ] {
+        if let Some(expr) = expr
+            && let Err(error) = context.logic(expr, ops, 0)
+        {
+            ops.clear();
+            ops.push(Op::Expression(predicates.len() as u8));
+            predicates.push((expr, error));
+        }
+    }
     let mut disable = Vec::new();
     if let Some(expr) = &decl.disable {
         context.logic(expr, &mut disable, 0)?;
@@ -343,7 +443,12 @@ pub(super) fn lower(
         .map(|s| context.failure(s))
         .transpose()?
         .unwrap_or_else(|| PropertyFailure::Error(Vec::new()));
+    let expressions = predicates
+        .into_iter()
+        .map(|(expr, error)| predicate(expr, owner, scope, signals, constants, error))
+        .collect::<Result<_, _>>()?;
     Ok(DigitalProperty {
+        expressions,
         assumption: decl.assumption,
         scope: owner.id,
         label: decl.label.clone(),

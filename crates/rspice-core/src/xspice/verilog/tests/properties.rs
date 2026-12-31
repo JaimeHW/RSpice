@@ -128,6 +128,122 @@ fn delayed_failure_actions_resolve_time_format_and_origin_at_the_failure_edge() 
 }
 
 #[test]
+fn sampled_enum_and_parameter_comparisons_use_preponed_values_per_instance() {
+    exercise(
+        r#"package commands;
+        typedef enum logic [1:0] {Standard,Dual,Quad,Reserved} speed_t;
+    endpackage
+    module check_cmd #(parameter int unsigned NumCS=4)
+      (input bit clk, input commands::speed_t speed, input logic rd,wr, input logic [2:0] cs);
+      import commands::*;
+      bidir: assert property (@(posedge clk) speed==Standard || !(rd && wr));
+      known: assert property (@(posedge clk) speed!=Reserved);
+      target: assert property (@(posedge clk) cs<NumCS);
+    endmodule
+    module top;
+      import commands::*;
+      bit c; speed_t mode; logic [2:0] chip;
+      check_cmd #(.NumCS(3)) a(c,mode,1'b1,1'b1,chip);
+      check_cmd #(.NumCS(6)) b(c,mode,1'b1,1'b0,chip);
+      initial begin
+        mode=Standard; chip=0;
+        #1 c=1; mode<=Reserved; chip<=5;
+        #1 c=0;
+        #1 c=1; mode<=Dual; chip<=2;
+        #1 c=0;
+        #1 c=1;
+        #1 $finish;
+      end
+    endmodule"#,
+        |r| {
+            assert_eq!((r.errors, r.properties.len()), (5, 6), "{r:?}");
+            let failed: Vec<_> = r
+                .properties
+                .iter()
+                .map(|p| {
+                    assert_eq!((p.samples, p.attempts, p.passed + p.failed), (3, 3, 3));
+                    (p.scope.as_str(), p.label.as_deref().unwrap(), p.failed)
+                })
+                .collect();
+            assert_eq!(
+                failed,
+                [
+                    ("top.a", "bidir", 2),
+                    ("top.a", "known", 1),
+                    ("top.a", "target", 1),
+                    ("top.b", "bidir", 0),
+                    ("top.b", "known", 1),
+                    ("top.b", "target", 0)
+                ]
+            );
+            assert_eq!(
+                diagnostics(r).map(|m| m.tick).collect::<Vec<_>>(),
+                [3, 3, 3, 3, 5]
+            );
+            assert!(
+                diagnostics(r).any(|m| m.tick == 3 && m.text.contains("cs=101")),
+                "{r:?}"
+            );
+        },
+    );
+}
+
+#[test]
+fn sampled_integral_expressions_retain_direction_width_sign_and_unknowns() {
+    exercise(
+        r#"module top;
+        bit c; logic d; logic signed s; logic [0:3] bus; logic [1:0] idx;
+        nonzero: assert property (@(posedge c) bus);
+        reduction: assert property (@(posedge c) |bus);
+        onehot: assert property (@(posedge c) $onehot0(bus));
+        selected: assert property (@(posedge c) bus[idx]);
+        known: assert property (@(posedge c) !$isunknown({bus[0],bus[1:2]}));
+        guarded: assert property (@(posedge c) bus[0:1]==2'b01 |-> !bus[2]);
+        sign: assert property (@(posedge c) s == 1);
+        negative: assert property (@(posedge c) s < 0);
+        wide_not: assert property (@(posedge c) ~1);
+        wide_and: assert property (@(posedge c) d & 1);
+        context_not: assert property (@(posedge c) ~d == 1);
+        context_case: assert property (@(posedge c) 1 !== ~d);
+        initial begin
+            bus=4'b0100; idx=1; d=1; s=1;
+            #1 c=1;
+            #1 c=0; bus=4'b01xz; idx=2;
+            #1 c=1;
+            #1 c=0; bus=4'b1010; idx=0;
+            #1 c=1;
+            #1 $finish;
+        end
+    endmodule"#,
+        |r| {
+            let counts: Vec<_> = r
+                .properties
+                .iter()
+                .map(|p| (p.label.as_deref().unwrap(), p.failed, p.vacuous))
+                .collect();
+            assert_eq!(
+                counts,
+                [
+                    ("nonzero", 0, 0),
+                    ("reduction", 0, 0),
+                    ("onehot", 1, 0),
+                    ("selected", 1, 0),
+                    ("known", 1, 0),
+                    ("guarded", 1, 1),
+                    ("sign", 3, 0),
+                    ("negative", 0, 0),
+                    ("wide_not", 0, 0),
+                    ("wide_and", 0, 0),
+                    ("context_not", 3, 0),
+                    ("context_case", 0, 0)
+                ],
+                "{r:?}"
+            );
+        },
+    );
+}
+
+#[test]
 fn wrapped_implications_preserve_macro_actions_and_four_state_resets() {
     exercise(
         r#"`define CHECK(label,body) label: assert property (@(posedge clk) disable iff ((!rst_n || clr) !== '0) (body)) else begin $error("%m: %s at %0d",`"label`",`__LINE__); end
@@ -509,12 +625,10 @@ fn unsupported_property_forms_do_not_compile_as_immediates_or_vacuous_successes(
         "assert property (@(posedge c) $past(d,0));",
         "assert property (@(posedge c) $past(d,4097));",
         "assert property (@(posedge c) $past(d,1,c));",
-        "assert property (@(posedge c) bus);",
-        "assert property (@(posedge c) ~1);",
-        "assert property (@(posedge c) d & 1);",
-        "assert property (@(posedge c) ~d == 1);",
-        "assert property (@(posedge c) 1 !== ~d);",
-        "logic signed s; assert property (@(posedge c) s == 1);",
+        "assert property (@(posedge c) $random);",
+        "assert property (@(posedge c) $isunknown($time));",
+        "assert property (@(posedge bus) d);",
+        "assert property (@(posedge c) unknown_bus == 1);",
         "logic signed s; assert property (@(posedge c) $past(s) === 1);",
         "assert property (@(posedge c) d) else d<=1;",
         "assert property (@(posedge c) d) else $error($time(2));",

@@ -552,6 +552,7 @@ fn lower_with_analog_variables(
             .flat_map(AnalyzedDigitalSignal::elaboration_expressions)
             .chain(digital.paths.iter().flat_map(|path| &path.delays))
             .chain(digital.clocking.iter().flat_map(clocking::skews))
+            .chain(digital.properties.iter().flat_map(properties::inputs))
             .chain(digital.timing_checks.iter().flat_map(check_constants)),
     )?;
     let mut instance_constants = digital
@@ -570,6 +571,7 @@ fn lower_with_analog_variables(
                     .flat_map(|signal| signal.declared.elaboration_expressions())
                     .chain(instance.paths.iter().flat_map(|path| &path.delays))
                     .chain(instance.clocking.iter().flat_map(clocking::skews))
+                    .chain(instance.properties.iter().flat_map(properties::inputs))
                     .chain(instance.timing_checks.iter().flat_map(check_constants)),
             )
         })
@@ -1254,7 +1256,7 @@ fn lower_with_analog_variables(
                         )
                         .map_err(|diagnostic| vec![diagnostic])?,
                     scope,
-                    &signals,
+                    &mut signals,
                     constants,
                 )
                 .map_err(|diagnostic| vec![diagnostic])?,

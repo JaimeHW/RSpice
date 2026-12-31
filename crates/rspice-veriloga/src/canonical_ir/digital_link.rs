@@ -876,6 +876,18 @@ pub fn link_digital_plans(
             property.scope.0 += layout.tables.scopes;
             property.remap(&layout.map.signals);
             relocate_span(&mut property.span, &layout.map);
+            for value in &mut property.expressions {
+                let evaluator = &mut value.evaluator;
+                relocate_span(&mut evaluator.span, &layout.map);
+                relocate_function(
+                    &mut evaluator.function,
+                    source,
+                    &layout.map,
+                    &drivers,
+                    (layout.tables, routines),
+                    control,
+                )?;
+            }
             plan.properties.push(property);
         }
         for site in &source.system_calls {

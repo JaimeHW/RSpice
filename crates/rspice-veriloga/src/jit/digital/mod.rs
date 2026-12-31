@@ -173,6 +173,11 @@ fn for_each_evaluator(plan: &CanonicalDigitalPlan, mut add: impl FnMut(DigitalSi
     for (index, delay) in plan.delays.expressions.iter().enumerate() {
         add(DigitalSite::Delay(index), &delay.evaluator.function);
     }
+    for (index, property) in plan.properties.iter().enumerate() {
+        for (n, value) in property.expressions.iter().enumerate() {
+            add(DigitalSite::Property(index, n), &value.evaluator.function);
+        }
+    }
     for (index, event) in plan.analog_event_expressions.iter().enumerate() {
         add(
             DigitalSite::AnalogEvent(index),

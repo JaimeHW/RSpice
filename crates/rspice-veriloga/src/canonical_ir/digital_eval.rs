@@ -2433,20 +2433,20 @@ pub(crate) fn validate_process_membership(
     Ok(())
 }
 
-/// The environment of an expression the compiler evaluates: it has no clock,
-/// net or analog input to read, and an effect it is asked for refuses the
-/// expression.
+/// A pure expression has no clock, analog inputs or side effects. A
+/// concurrent assertion can additionally read the host's sampled signals.
 #[derive(Default)]
-struct ConstantEnvironment {
-    wrote: bool,
+pub(super) struct ReadOnlyEnvironment<'a> {
+    pub(super) read: Option<&'a dyn Fn(DigitalSignalId) -> Option<FourStateValue>>,
+    pub(super) wrote: bool,
 }
 
-impl DigitalEnvironment for ConstantEnvironment {
+impl DigitalEnvironment for ReadOnlyEnvironment<'_> {
     fn read_clock(&self) -> Option<DigitalClock> {
         None
     }
-    fn read_signal(&self, _: DigitalSignalId) -> Option<FourStateValue> {
-        None
+    fn read_signal(&self, id: DigitalSignalId) -> Option<FourStateValue> {
+        self.read?(id)
     }
     fn write_signal(&mut self, _: DigitalSignalId, _: FourStateValue) {
         self.wrote = true;
@@ -2490,7 +2490,7 @@ fn straight_line(function: &CfgFunction) -> Option<&[super::cfg::CfgInstruction]
 /// Evaluate a closed compiler expression through the process arithmetic rules.
 ///
 /// This is the compiler's own work: it runs once, when a parameter, a range
-/// or an initial value is elaborated, and its [`ConstantEnvironment`] has
+/// or an initial value is elaborated, and its [`ReadOnlyEnvironment`] has
 /// nothing of a simulation to read.
 #[cfg_attr(feature = "vm-census", track_caller)]
 pub(crate) fn evaluate_constant_expression(
@@ -2527,7 +2527,7 @@ pub(crate) fn evaluate_constant_expression(
         step_limit,
         results: &[result],
     };
-    let mut environment = ConstantEnvironment::default();
+    let mut environment = ReadOnlyEnvironment::default();
     let mut scratch = DigitalEvalScratch::new();
     let value = if let Some(operations) = straight_line(&process.function) {
         // Fold each operation once, where it stands.
@@ -4160,7 +4160,7 @@ mod tests {
             );
             assert!(read.is_err(), "a constant read {kind:?} as {read:?}");
         }
-        let environment = ConstantEnvironment::default();
+        let environment = ReadOnlyEnvironment::default();
         assert!(environment.read_clock().is_none());
         assert!(environment.resolution_drivers().is_empty());
     }

@@ -55,6 +55,8 @@ impl Sample {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PropertyOp {
     Read(DigitalSignalId, Sample),
+    /// An integral predicate using the same typed operator program as RTL.
+    Expression(u8),
     Constant(bool),
     Not,
     And,
@@ -95,6 +97,8 @@ pub struct DigitalProperty {
     /// Empty for a direct assertion with no implication.
     pub antecedent: Vec<PropertyOp>,
     pub consequent: Vec<PropertyOp>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expressions: Vec<super::digital::DigitalOverrideValue>,
     pub window: (u16, u16),
     pub failure: PropertyFailure,
     pub span: SourceSpanRef,
@@ -114,6 +118,13 @@ impl DigitalProperty {
             if let PropertyOp::Read(id, _) = op {
                 update(id)
             }
+        }
+        for value in &mut self.expressions {
+            for id in &mut value.dependencies {
+                update(id);
+            }
+            value.dependencies.sort_unstable();
+            value.dependencies.dedup();
         }
         if let PropertyFailure::Assign(id, _) = &mut self.failure {
             update(id)
@@ -170,7 +181,37 @@ impl DigitalProperty {
         if self.consequent.is_empty() {
             return Err("assertion requires a consequent");
         }
-        for ops in [&self.disable, &self.antecedent, &self.consequent] {
+        let mut expressions = self.expressions.iter().enumerate();
+        for (part, ops) in [&self.disable, &self.antecedent, &self.consequent]
+            .into_iter()
+            .enumerate()
+        {
+            if let [PropertyOp::Expression(n)] = ops.as_slice() {
+                let Some((expected, value)) = expressions.next() else {
+                    return Err("missing sampled expression");
+                };
+                let function = &value.evaluator.function;
+                if part == 0
+                    || usize::from(*n) != expected
+                    || value.evaluator.time_scale != plan.scopes[self.scope.index()].time_scale
+                    || function.values.len() > MAX_OPERATIONS
+                    || function.validate().is_err()
+                    || super::digital_event_calls::dependencies(function, value.result, &[])
+                        .as_ref()
+                        != Ok(&value.dependencies)
+                    || value.dependencies.iter().any(|&id| {
+                        plan.signal(id)
+                            .is_none_or(|s| s.kind.is_real() || s.event || s.local.is_some())
+                    })
+                    || !matches!(
+                        function.value(value.result).value_type,
+                        super::CfgValueType::FourState { .. } | super::CfgValueType::Integer
+                    )
+                {
+                    return Err("invalid sampled expression");
+                }
+                continue;
+            }
             if ops.is_empty() {
                 continue;
             }
@@ -205,6 +246,9 @@ impl DigitalProperty {
             if depth != 1 {
                 return Err("invalid assertion operand stack");
             }
+        }
+        if expressions.next().is_some() {
+            return Err("unused sampled expression");
         }
         Ok(())
     }

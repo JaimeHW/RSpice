@@ -38,6 +38,7 @@ pub(crate) enum DigitalSite {
     Override(usize),
     Delay(usize),
     AnalogEvent(usize),
+    Property(usize, usize),
     /// An event expression in a process's own function, by its value there.
     ProcessEvent(DigitalProcessId, ValueId),
     /// An event expression in a routine's function, by its value there.
@@ -312,6 +313,51 @@ impl DigitalEvaluator {
             ticks[2] = ticks[0].min(ticks[1]);
         }
         Ok(ticks)
+    }
+
+    /// Evaluate a pure predicate with the preponed values captured by
+    /// the host. The sampled read set is validated before sealing the plan.
+    #[cfg_attr(feature = "vm-census", track_caller)]
+    pub fn sampled_expression(
+        &self,
+        plan: &CanonicalDigitalPlan,
+        property: usize,
+        operand: usize,
+        read: &dyn Fn(DigitalSignalId) -> Option<FourStateValue>,
+        scratch: &mut DigitalEvaluatorScratch,
+    ) -> Result<crate::four_state::FourStateBit, DigitalEvalError> {
+        use crate::four_state::FourStateBit;
+        sealed(plan)?;
+        let invalid = |value| DigitalEvalError::InvalidEventExpression {
+            value,
+            detail: "invalid sampled assertion expression".into(),
+        };
+        let value = plan
+            .properties
+            .get(property)
+            .and_then(|p| p.expressions.get(operand))
+            .ok_or_else(|| invalid(ValueId::from(0usize)))?;
+        let results = [value.result];
+        let evaluation = DigitalEvaluation::of(
+            DigitalSite::Property(property, operand),
+            plan,
+            &value.evaluator,
+            &results,
+        );
+        let mut inputs = super::digital_eval::ReadOnlyEnvironment {
+            read: Some(read),
+            wrote: false,
+        };
+        let result = self.value(&evaluation, &mut inputs, scratch, || invalid(value.result))?;
+        if inputs.wrote {
+            return Err(invalid(value.result));
+        }
+        match result {
+            DigitalScalar::FourState(bits) => Ok(super::digital_value::truth(&bits)),
+            DigitalScalar::Integer(0) => Ok(FourStateBit::Zero),
+            DigitalScalar::Integer(_) => Ok(FourStateBit::One),
+            _ => Err(invalid(value.result)),
+        }
     }
 
     /// Evaluate a plan's pure analog event operand without running any

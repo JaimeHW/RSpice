@@ -358,6 +358,12 @@ impl CanonicalDigitalPlan {
                     .map(|expr| &expr.value.evaluator.function),
             )
             .chain(
+                self.properties
+                    .iter()
+                    .flat_map(|p| &p.expressions)
+                    .map(|value| &value.evaluator.function),
+            )
+            .chain(
                 self.delays
                     .expressions
                     .iter()
@@ -963,6 +969,12 @@ impl CanonicalDigitalPlan {
                 self.analog_event_expressions
                     .iter()
                     .map(|e| (None, &e.value.evaluator.function)),
+            )
+            .chain(
+                self.properties
+                    .iter()
+                    .flat_map(|p| &p.expressions)
+                    .map(|value| (None, &value.evaluator.function)),
             )
             .chain(
                 self.delays

@@ -681,7 +681,8 @@ use super::*;
 // Version 272 preserves simulation checks for concurrent assumptions.
 // Version 273 retains time queries and typed arguments for deferred property diagnostics.
 // Version 274 binds inline genvars before inferring generated implicit nets.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 274;
+// Version 275 evaluates typed sampled predicates from preponed signal values.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 275;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]

@@ -258,6 +258,11 @@ impl Properties {
                     }
                 }
             }
+            for expr in &property.expressions {
+                for &id in &expr.dependencies {
+                    index.watched.entry(id).or_default();
+                }
+            }
             let mut depths = BTreeMap::<_, usize>::new();
             for op in property.antecedent.iter().chain(&property.consequent) {
                 if let &Op::Read(id, kind) = op {
@@ -339,8 +344,8 @@ impl Properties {
                 self.image.vectors.clear();
                 self.image.slot = Some(slot);
             }
-            // Only #1step bus inputs require a prior vector. Share one
-            // copy across all aliases and later updates of this slot.
+            // Share the prior vector across all sampled predicates,
+            // #1step clocking inputs and later updates of this slot.
             if previous.width() != 1 {
                 self.image
                     .vectors
@@ -432,6 +437,7 @@ impl Properties {
         plan: &CanonicalDigitalPlan,
         store: &mut DigitalSignalStore,
         effects: &mut HdlEffects,
+        scratch: &mut DigitalEvaluatorScratch,
     ) -> Result<bool, DigitalRunError> {
         if self.ready.is_empty() && self.clocked.is_empty() {
             return Ok(false);
@@ -450,6 +456,20 @@ impl Properties {
                 .get(&id)
                 .copied()
                 .unwrap_or_else(|| read(store, id))
+        };
+        let sampled_word = |id| {
+            let signal = plan.signal(id)?;
+            if signal.width == 1 {
+                Some(FourStateValue::splat(1, sample(id)))
+            } else if clock.absolute_seconds == 0.0 {
+                Some(initial_value(plan, id).into_owned())
+            } else {
+                self.image
+                    .vectors
+                    .get(&id)
+                    .or_else(|| store.value(id))
+                    .cloned()
+            }
         };
         for index in self.ready.drain(..) {
             let property = &plan.properties[index];
@@ -480,6 +500,21 @@ impl Properties {
                     Sample::Fell => binary(current == Bit::Zero && old != Bit::Zero),
                 }
             };
+            let mut check = |ops: &[Op]| -> Result<Bit, DigitalRunError> {
+                if let [Op::Expression(n)] = ops {
+                    store
+                        .evaluator()
+                        .sampled_expression(plan, index, usize::from(*n), &sampled_word, scratch)
+                        .map_err(|error| {
+                            evaluation_error(
+                                plan.scopes[property.scope.index()].path.to_string(),
+                                error,
+                            )
+                        })
+                } else {
+                    Ok(evaluate(ops, &operand))
+                }
+            };
             let disabled = !property.disable.is_empty()
                 && evaluate(&property.disable, &|id, _| read(store, id)) == Bit::One;
             if disabled {
@@ -487,9 +522,7 @@ impl Properties {
                 state.canceled += state.pending.len() as u64;
                 state.pending.clear();
             } else {
-                if property.antecedent.is_empty()
-                    || evaluate(&property.antecedent, &operand) == Bit::One
-                {
+                if property.antecedent.is_empty() || check(&property.antecedent)? == Bit::One {
                     state.pending.push_back(Attempt {
                         sample: state.sample,
                         started: slot,
@@ -506,7 +539,7 @@ impl Properties {
                     .front()
                     .is_some_and(|a| state.sample - a.sample >= u64::from(min))
                 {
-                    let value = evaluate(&property.consequent, &operand);
+                    let value = check(&property.consequent)?;
                     let threshold = if value == Bit::One { min } else { max };
                     while state
                         .pending
@@ -523,7 +556,7 @@ impl Properties {
                                 attempt,
                                 value,
                                 sampled: if matches!(property.failure, PropertyFailure::Error(_)) {
-                                    sampled_values(plan, property, &operand)
+                                    sampled_values(plan, property, &operand, &sampled_word)
                                 } else {
                                     String::new()
                                 },
@@ -864,6 +897,7 @@ fn sampled_values(
     plan: &CanonicalDigitalPlan,
     property: &rspice_veriloga::canonical_ir::digital_properties::DigitalProperty,
     read: &impl Fn(DigitalSignalId, Sample) -> Bit,
+    word: &impl Fn(DigitalSignalId) -> Option<FourStateValue>,
 ) -> String {
     use std::fmt::Write;
     let mut text = String::new();
@@ -875,6 +909,19 @@ fn sampled_values(
     };
     let mut seen = Vec::new();
     for &op in antecedent.iter().chain(&property.consequent) {
+        if let Op::Expression(n) = op {
+            for &id in &property.expressions[usize::from(n)].dependencies {
+                let read = Op::Read(id, Sample::Current);
+                if seen.contains(&read) {
+                    continue;
+                }
+                seen.push(read);
+                let name = &plan.signals[usize::from(id)].name;
+                let bits = word(id).expect("validated operand");
+                write!(text, ", {name}={}", bits.spelling()).unwrap();
+            }
+            continue;
+        }
         let Op::Read(id, kind) = op else { continue };
         if seen.contains(&op) {
             continue;

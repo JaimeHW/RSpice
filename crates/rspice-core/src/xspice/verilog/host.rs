@@ -2231,7 +2231,12 @@ impl DigitalHost {
                 && let Some(properties) = &mut self.properties
                 && !properties.idle()
             {
-                if properties.observe(&self.plan, &mut self.store, &mut self.effects)? {
+                if properties.observe(
+                    &self.plan,
+                    &mut self.store,
+                    &mut self.effects,
+                    &mut self.monitor_scratch,
+                )? {
                     self.dispatch(tick)?;
                     return Ok(true);
                 }

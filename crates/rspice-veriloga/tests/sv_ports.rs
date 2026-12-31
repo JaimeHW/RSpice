@@ -43,6 +43,61 @@ fn initial(plan: &CanonicalDigitalPlan, name: &str) -> String {
 }
 
 #[test]
+fn sampled_operands_are_relocated_and_revalidated_on_plan_load() {
+    use rspice_veriloga::canonical_ir::digital_properties::PropertyOp;
+    let plan = compile(
+        r#"module top;
+        bit clk; logic [7:0] bus; logic [2:0] index;
+        check_line: assert property (@(posedge clk) bus != 0 |-> bus[index]);
+        endmodule"#,
+    )
+    .unwrap();
+    let decoded: CanonicalDigitalPlan =
+        serde_json::from_slice(&serde_json::to_vec(&plan).unwrap()).unwrap();
+    decoded.validate().unwrap();
+    let linked = link_digital_plans(
+        &["left", "right"].map(|name| DigitalLinkInstance {
+            name,
+            plan: &decoded,
+            ports: &[],
+        }),
+        &[],
+        &NoPipelineControl,
+    )
+    .unwrap();
+    let properties = &linked.plan.properties;
+    assert_eq!(properties.len(), 2);
+    for (i, p) in properties.iter().enumerate() {
+        assert_eq!(p.expressions.len(), 2);
+        assert_eq!(p.expressions[0].dependencies.len(), 1);
+        assert_eq!(p.expressions[1].dependencies.len(), 2);
+        let bus = p.expressions[0].dependencies[0];
+        assert_eq!(
+            usize::from(bus),
+            i * plan.signals.len() + usize::from(signal(&plan, "bus").id)
+        );
+        assert!(p.expressions[1].dependencies.contains(&bus));
+    }
+    for edit in 0..4 {
+        let mut damaged = decoded.clone();
+        let p = &mut damaged.properties[0];
+        match edit {
+            0 => p.expressions[0].dependencies.clear(),
+            1 => p.antecedent[0] = PropertyOp::Expression(1),
+            2 => p.disable.push(PropertyOp::Expression(0)),
+            _ => p.expressions[1].result = usize::from(u16::MAX).into(),
+        }
+        let errors = damaged.validate().unwrap_err();
+        assert!(
+            errors
+                .iter()
+                .any(|err| err.message.contains("sampled expression")),
+            "{edit}: {errors:?}"
+        );
+    }
+}
+
+#[test]
 fn inline_genvar_binds_in_direct_and_nested_instance_port_connections() {
     let source = r#"module tap(input wire x,output wire z); assign z=x; endmodule
         module top;
