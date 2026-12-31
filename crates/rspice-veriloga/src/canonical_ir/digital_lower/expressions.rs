@@ -1642,7 +1642,7 @@ pub(super) fn lower_prepared(
                         Mode::Bits(Context::SELF_DETERMINED),
                     )),
                     _ => {
-                        lowerer.error(
+                        lowerer.invalid(
                             format!("`{}` takes one integral argument", function.name),
                             function.span,
                         );

@@ -20,6 +20,51 @@ fn port(name: &str, width: u32) -> DigitalPort {
     }
 }
 
+#[test]
+fn invalid_language_inputs_are_distinct_from_unsupported_features() {
+    let compile = |source: &str, icarus_extensions| {
+        compile_digital_testbench(
+            &[("test.v".into(), source.into())],
+            &HdlTestbenchOptions {
+                verilog_mode: true,
+                icarus_extensions,
+                ..Default::default()
+            },
+            Default::default(),
+        )
+        .map_err(|e| e.to_string())
+    };
+    for (input, reason, control) in [
+        (
+            "module t; reg a; always a=1; endmodule",
+            "no timing control",
+            "module t; reg a; always #1 a=1; endmodule",
+        ),
+        (
+            "module t; reg [7:0] a = $signed(1.0); endmodule",
+            "takes one integral argument",
+            "module t; reg [7:0] a = $signed(8'h80); endmodule",
+        ),
+        (
+            "`default_nettype none\nmodule t; assign a=1; endmodule",
+            "requires a net declaration",
+            "`default_nettype none\nmodule t; wire a; assign a=1; endmodule",
+        ),
+    ] {
+        let error = compile(input, true).unwrap_err();
+        assert!(
+            error.contains("test.v:") && error.contains(reason) && !error.contains("UNSUPPORTED"),
+            "{error}"
+        );
+        compile(control, true).unwrap();
+    }
+    let standard = compile("module t; reg a; always a=1; endmodule", false).unwrap_err();
+    assert!(
+        standard.contains("UNSUPPORTED") && standard.contains("no timing control"),
+        "{standard}"
+    );
+}
+
 fn vectors(rows: &[&[&str]]) -> Vec<Vec<String>> {
     rows.iter()
         .map(|row| row.iter().map(|value| (*value).to_string()).collect())

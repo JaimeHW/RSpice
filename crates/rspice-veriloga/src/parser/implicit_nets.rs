@@ -33,9 +33,11 @@ pub(super) fn kind_at(defaults: &Defaults, span: Span) -> Option<DigitalNetKind>
 
 fn refused(name: &str, span: Span) -> ParseError {
     ParseError::new(
-        ParseErrorKind::UnsupportedConstruct {
-            context: "implicit net declaration".into(),
-            found: format!("`{name}` requires a net declaration under `default_nettype none`"),
+        ParseErrorKind::Expected {
+            expected: "an explicit net declaration".into(),
+            found: format!(
+                "implicit net `{name}` requires a net declaration under `default_nettype none`"
+            ),
         },
         span,
     )

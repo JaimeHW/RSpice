@@ -702,7 +702,8 @@ use super::*;
 // Version 293 binds clocking events and signals through interface modports.
 // Version 294 checks nested comments in active Icarus source.
 // Version 295 retains semantic options and recursion limits when specializing instances.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 295;
+// Version 296 classifies invalid casts and implicit nets as language errors.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 296;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]

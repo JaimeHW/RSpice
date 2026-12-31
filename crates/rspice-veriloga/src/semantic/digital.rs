@@ -3190,13 +3190,18 @@ impl SemanticAnalyzer {
         if process.kind == DigitalProcessKind::Always
             && !self.digital_statement_suspends(&process.body)
         {
+            let detail = "`always` process has no timing control, so it never suspends and \
+                          simulation time cannot advance; add an event control such as \
+                          `@(posedge clk)` or a delay"
+                .to_owned();
             self.record_error_at(
-                SemanticErrorKind::UnsupportedFeature(
-                    "`always` process has no timing control, so it never suspends and \
-                     simulation time cannot advance; add an event control such as \
-                     `@(posedge clk)` or a delay"
-                        .to_string(),
-                ),
+                // Icarus rejects this statically. In the ordinary dialect
+                // nontermination remains a simulator admission constraint.
+                if self.icarus_extensions {
+                    SemanticErrorKind::InvalidExpression(detail)
+                } else {
+                    SemanticErrorKind::UnsupportedFeature(detail)
+                },
                 process.span,
             );
         }
