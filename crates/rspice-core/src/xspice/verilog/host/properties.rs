@@ -69,6 +69,8 @@ pub(super) struct Image<V = DigitalScalarCheckpoint> {
     previous: BTreeMap<DigitalSignalId, Bit>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     vectors: BTreeMap<DigitalSignalId, V>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    words: Vec<VecDeque<V>>,
     states: Vec<State>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     clocking: Vec<Option<Slot>>,
@@ -80,12 +82,14 @@ impl<V> Image<V> {
     fn with_values<W>(
         &self,
         vectors: BTreeMap<DigitalSignalId, W>,
+        words: Vec<VecDeque<W>>,
         drives: Vec<Option<W>>,
     ) -> Image<W> {
         Image {
             slot: self.slot,
             previous: self.previous.clone(),
             vectors,
+            words,
             states: self.states.clone(),
             clocking: self.clocking.clone(),
             drives,
@@ -97,6 +101,7 @@ impl<V> Image<V> {
             self.previous
                 .len()
                 .saturating_add(self.vectors.len())
+                .saturating_add(self.words.iter().map(VecDeque::len).sum::<usize>())
                 .saturating_add(self.clocking.len())
                 .saturating_add(self.drives.len()),
             |total, state| {
@@ -122,6 +127,15 @@ struct Index {
     drives: Vec<(usize, DigitalClockingOutput)>,
     watched: BTreeMap<DigitalSignalId, Watched>,
     histories: Vec<Vec<(DigitalSignalId, usize, Bit)>>,
+    words: BTreeMap<usize, Vec<WordHistory>>,
+}
+
+#[derive(Debug)]
+struct WordHistory {
+    signal: DigitalSignalId,
+    depth: usize,
+    slot: usize,
+    initial: FourStateValue,
 }
 
 #[derive(Debug, Clone)]
@@ -239,6 +253,7 @@ impl Properties {
             slot: None,
             previous: BTreeMap::new(),
             vectors: BTreeMap::new(),
+            words: Vec::new(),
             states: Vec::with_capacity(plan.properties.len()),
             clocking: vec![None; plan.clocking.len()],
             drives: Vec::new(),
@@ -264,15 +279,39 @@ impl Properties {
                 }
             }
             let mut depths = BTreeMap::<_, usize>::new();
+            let mut words = BTreeMap::<_, usize>::new();
             for op in property.antecedent.iter().chain(&property.consequent) {
                 if let &Op::Read(id, kind) = op {
                     index.watched.entry(id).or_default();
+                    if let Sample::EqualPast { now, .. } = kind {
+                        index.watched.entry(now).or_default();
+                    }
                     let depth = kind.history();
                     if depth != 0 {
-                        let limit = depths.entry(id).or_default();
+                        let vector = matches!(kind, Sample::EqualPast { .. })
+                            || plan.signals[usize::from(id)].width > 1;
+                        let limit = if vector { &mut words } else { &mut depths }
+                            .entry(id)
+                            .or_default();
                         *limit = (*limit).max(depth);
                     }
                 }
+            }
+            if !words.is_empty() {
+                let inputs = words
+                    .into_iter()
+                    .map(|(signal, depth)| {
+                        let slot = image.words.len();
+                        image.words.push(VecDeque::new());
+                        WordHistory {
+                            signal,
+                            depth,
+                            slot,
+                            initial: initial_value(plan, signal).into_owned(),
+                        }
+                    })
+                    .collect();
+                index.words.insert(n, inputs);
             }
             image.states.push(State {
                 history: vec![VecDeque::new(); depths.len()],
@@ -479,12 +518,54 @@ impl Properties {
                 .checked_add(1)
                 .ok_or(DigitalRunError::EventSequenceOverflow)?;
             let inputs = &self.index.histories[index];
+            let words = self.index.words.get(&index).map_or(&[][..], Vec::as_slice);
+            let previous_word = |id, depth: usize| {
+                let at = words
+                    .binary_search_by_key(&id, |w| w.signal)
+                    .expect("word history input");
+                let input = &words[at];
+                self.image.words[input.slot]
+                    .get(depth - 1)
+                    .unwrap_or(&input.initial)
+            };
             let operand = |id, kind: Sample| {
-                let current = sample(id);
+                if let Sample::EqualPast { now, depth, exact } = kind {
+                    use rspice_veriloga::canonical_ir::digital_value::{self, DigitalCaseMatch};
+                    let current = sampled_word(now).expect("sampled signal");
+                    let previous = previous_word(id, usize::from(depth));
+                    let signed = plan.signals[usize::from(id)].signed
+                        && plan.signals[usize::from(now)].signed;
+                    return if exact {
+                        digital_value::case_match(
+                            DigitalCaseMatch::Exact,
+                            &current,
+                            previous,
+                            signed,
+                        )
+                    } else {
+                        digital_value::equality(&current, previous, false, signed)
+                    }
+                    .bit(0);
+                }
                 let depth = kind.history();
                 if depth == 0 {
-                    return current;
+                    return sample(id);
                 }
+                if plan.signals[usize::from(id)].width > 1 {
+                    let current = sampled_word(id).expect("sampled signal");
+                    let previous = previous_word(id, depth);
+                    return match kind {
+                        Sample::Stable => binary(&current == previous),
+                        Sample::Rose => {
+                            binary(current.bit(0) == Bit::One && previous.bit(0) != Bit::One)
+                        }
+                        Sample::Fell => {
+                            binary(current.bit(0) == Bit::Zero && previous.bit(0) != Bit::Zero)
+                        }
+                        _ => unreachable!("validated vector history"),
+                    };
+                }
+                let current = sample(id);
                 let at = inputs
                     .binary_search_by_key(&id, |&(id, _, _)| id)
                     .expect("history input");
@@ -494,6 +575,7 @@ impl Properties {
                     .unwrap_or(inputs[at].2);
                 match kind {
                     Sample::Current => current,
+                    Sample::EqualPast { .. } => unreachable!("handled packed comparison"),
                     Sample::Past(_) => old,
                     Sample::Stable => binary(current == old),
                     Sample::Rose => binary(current == Bit::One && old != Bit::One),
@@ -556,7 +638,13 @@ impl Properties {
                                 attempt,
                                 value,
                                 sampled: if matches!(property.failure, PropertyFailure::Error(_)) {
-                                    sampled_values(plan, property, &operand, &sampled_word)
+                                    sampled_values(
+                                        plan,
+                                        property,
+                                        &operand,
+                                        &sampled_word,
+                                        &previous_word,
+                                    )
                                 } else {
                                     String::new()
                                 },
@@ -566,6 +654,13 @@ impl Properties {
                 }
             }
             // disable iff cancels attempts. It does not gate the sampling clock.
+            for input in words {
+                let history = &mut self.image.words[input.slot];
+                if history.len() == input.depth {
+                    history.pop_back();
+                }
+                history.push_front(sampled_word(input.signal).expect("sampled signal"));
+            }
             for (&(id, limit, _), history) in inputs.iter().zip(&mut state.history) {
                 if history.len() == limit {
                     history.pop_back();
@@ -754,6 +849,11 @@ impl Properties {
                 .map(|(&id, value)| (id, capture(value)))
                 .collect(),
             self.image
+                .words
+                .iter()
+                .map(|values| values.iter().map(capture).collect())
+                .collect(),
+            self.image
                 .drives
                 .iter()
                 .map(|v| v.as_ref().map(capture))
@@ -773,7 +873,8 @@ impl Properties {
                     .slot
                     .is_none_or(|s| stamp.tick > s.tick || stamp.time() > s.time())
         };
-        if image.states.len() != plan.properties.len()
+        if image.words.len() != self.image.words.len()
+            || image.states.len() != plan.properties.len()
             || image.clocking.len() != plan.clocking.len()
             || image.drives.len() != self.index.drives.len()
             || image.clocking.iter().flatten().copied().any(beyond)
@@ -851,6 +952,31 @@ impl Properties {
                 previous = Some(attempt);
             }
         }
+        let mut words = Vec::with_capacity(image.words.len());
+        for (&n, inputs) in &self.index.words {
+            for input in inputs {
+                let saved = &image.words[input.slot];
+                if saved.len() as u64 != image.states[n].sample.min(input.depth as u64) {
+                    return Err("invalid assertion word history depth".into());
+                }
+                let mut history = VecDeque::with_capacity(saved.len());
+                let signal = &plan.signals[usize::from(input.signal)];
+                for value in saved {
+                    let DigitalScalar::FourState(bits) =
+                        reader.restore_scalar(value).map_err(|e| e.to_string())?
+                    else {
+                        return Err("assertion history expects packed values".into());
+                    };
+                    if bits.width() != signal.width
+                        || (signal.kind.is_two_state() && bits.has_unknown())
+                    {
+                        return Err("assertion history differs from the sampled type".into());
+                    }
+                    history.push_back(bits);
+                }
+                words.push(history);
+            }
+        }
         let mut vectors = BTreeMap::new();
         for (&id, value) in &image.vectors {
             let DigitalScalar::FourState(word) =
@@ -886,18 +1012,19 @@ impl Properties {
             }
             drives.push(Some(word));
         }
-        self.image = image.with_values(vectors, drives);
+        self.image = image.with_values(vectors, words, drives);
         Ok(())
     }
 }
 
 /// Format only on a reported failure, while the sampled functions still
 /// see this edge's history and no action has written to the store.
-fn sampled_values(
+fn sampled_values<'a>(
     plan: &CanonicalDigitalPlan,
     property: &rspice_veriloga::canonical_ir::digital_properties::DigitalProperty,
     read: &impl Fn(DigitalSignalId, Sample) -> Bit,
     word: &impl Fn(DigitalSignalId) -> Option<FourStateValue>,
+    old: &impl Fn(DigitalSignalId, usize) -> &'a FourStateValue,
 ) -> String {
     use std::fmt::Write;
     let mut text = String::new();
@@ -931,6 +1058,17 @@ fn sampled_values(
         match kind {
             Sample::Current => write!(text, ", {name}"),
             Sample::Past(n) => write!(text, ", $past({name},{n})"),
+            Sample::EqualPast { now, depth, .. } => {
+                let current = &plan.signals[usize::from(now)].name;
+                write!(
+                    text,
+                    ", {current}={}, $past({name},{depth})={}",
+                    word(now).unwrap().spelling(),
+                    old(id, usize::from(depth)).spelling()
+                )
+                .unwrap();
+                continue;
+            }
             Sample::Stable => write!(text, ", $stable({name})"),
             Sample::Fell => write!(text, ", $fell({name})"),
             Sample::Rose => write!(text, ", $rose({name})"),

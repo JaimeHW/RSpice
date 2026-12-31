@@ -280,6 +280,47 @@ fn chained_overlapped_implications_count_vacuity_and_delay_only_the_inner_check(
 }
 
 #[test]
+fn vector_history_samples_whole_words_and_edge_functions_use_only_the_lsb() {
+    exercise(
+        r#"module top;
+       bit c; logic [3:0] d=0; logic [3:0] q;
+       ordinary: assert property (@(posedge c) q==$past(d));
+       exact: assert property (@(posedge c) $past(d)===q);
+       stable: assert property (@(posedge c) $stable(d));
+       rise: assert property (@(posedge c) $rose(d));
+       fall: assert property (@(posedge c) $fell(d));
+       initial begin
+         d=5; q=0;
+         #1 c=1; d<=4'b0100;
+         #1 c=0; q=5;
+         #1 c=1;
+         #1 c=0; q=4;
+         #1 c=1; d<=4'bx100;
+         #1 c=0;
+         #1 c=1;
+         #1 c=0; q=4'bx100;
+         #1 c=1;
+         #1 $finish;
+       end
+     endmodule"#,
+        |r| {
+            let failed = |label: &str| {
+                diagnostics(r)
+                    .filter(|m| m.text.contains(&format!("property {label} ")))
+                    .map(|m| m.tick)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(failed("ordinary"), [9], "{r:?}");
+            assert!(failed("exact").is_empty());
+            assert_eq!(failed("stable"), [1, 3, 7]);
+            assert_eq!(failed("rise"), [3, 5, 7, 9]);
+            assert_eq!(failed("fall"), [1, 5, 7, 9]);
+            assert!(diagnostics(r).any(|m| m.text.contains("q=x100, $past(d,1)=x100")));
+        },
+    );
+}
+
+#[test]
 fn wrapped_implications_preserve_macro_actions_and_four_state_resets() {
     exercise(
         r#"`define CHECK(label,body) label: assert property (@(posedge clk) disable iff ((!rst_n || clr) !== '0) (body)) else begin $error("%m: %s at %0d",`"label`",`__LINE__); end
@@ -662,6 +703,9 @@ fn unsupported_property_forms_do_not_compile_as_immediates_or_vacuous_successes(
         "assert property (@(posedge c) d |-> d[*2]);",
         "assert property (@(posedge c) $past(d,0));",
         "assert property (@(posedge c) $past(d,4097));",
+        "assert property (@(posedge c) bus == $past(bus,4097));",
+        "assert property (@(posedge c) bus === $past(bus,0));",
+        "logic [1023:0] wide; assert property (@(posedge c) wide==$past(wide,1025));",
         "assert property (@(posedge c) $past(d,1,c));",
         "assert property (@(posedge c) $random);",
         "assert property (@(posedge c) $isunknown($time));",

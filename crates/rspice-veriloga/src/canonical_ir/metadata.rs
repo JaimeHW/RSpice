@@ -402,7 +402,8 @@ use smol_str::SmolStr;
 /// Version 288 binds inline genvars before inferring generated implicit nets.
 /// Version 289 evaluates typed sampled predicates from preponed signal values.
 /// Version 290 lowers chained overlapping assertion gates at the same sample.
-pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 290;
+/// Version 291 retains whole sampled assertion words across edges and checkpoints.
+pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 291;
 
 /// Collision-resistant identity of one exact preprocessed source closure.
 pub fn source_identity(source_text: &str) -> String {

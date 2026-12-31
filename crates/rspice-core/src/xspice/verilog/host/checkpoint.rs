@@ -1596,6 +1596,60 @@ endmodule
     }
 
     #[test]
+    fn sampled_word_history_retains_high_bits_and_validates_its_saved_shape() {
+        let mut host = sv_host(
+            r#"`timescale 1ns/1ns
+          module tb;
+            bit clk,req;
+            logic [64:0] d,q;
+            previous: assert property (@(posedge clk) req |-> ##2 q==$past(d,2));
+            initial begin
+                req=1; d=65'h10000000000000000; q=0;
+                #1 clk=1;
+                #1 clk=0; d=0;
+                #1 clk=1;
+                #1 clk=0; req=0;
+                #1 clk=1;
+                #1 clk=0;
+                #1 clk=1;
+            end
+          endmodule"#,
+        );
+        host.start().unwrap();
+        host.advance_to(3).unwrap();
+        let saved = transport(&image(&host));
+        let mut resumed = host
+            .fresh()
+            .restored_checkpoint(&saved, Default::default())
+            .unwrap();
+        assert_eq!(image(&resumed), saved);
+        for run in [&mut host, &mut resumed] {
+            run.advance_to(7).unwrap();
+            let stats = run.property_reports();
+            assert_eq!((stats[0].passed, stats[0].failed), (1, 1));
+            let records = run.drain_hdl_output();
+            assert_eq!(records.len(), 1);
+            assert_eq!(records[0].tick, 5);
+            assert!(records[0].text.contains("$past(d,2)=1000"));
+        }
+        for field in ["length", "width"] {
+            let mut value = serde_json::to_value(&saved).unwrap();
+            let queue = &mut value["properties"]["words"][0];
+            if field == "length" {
+                queue.as_array_mut().unwrap().pop();
+            } else {
+                queue[0]["FourState"]["width"] = json!(66);
+            }
+            let invalid: HostCheckpoint = serde_json::from_value(value).unwrap();
+            assert!(
+                host.fresh()
+                    .restored_checkpoint(&invalid, Default::default())
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
     fn pending_implications_and_sampled_history_resume_once_after_retry() {
         let mut accepted = sv_host(
             r#"`timescale 1ns/1ns

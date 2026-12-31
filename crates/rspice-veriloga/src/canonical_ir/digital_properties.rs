@@ -20,11 +20,13 @@ pub(super) fn validate(plan: &CanonicalDigitalPlan) -> Result<(), &'static str> 
             .iter()
             .chain(&property.consequent)
             .map(|op| match op {
-                PropertyOp::Read(_, sample) => sample.history(),
+                PropertyOp::Read(id, sample) => sample
+                    .history()
+                    .saturating_mul(plan.signals[usize::from(*id)].width as usize),
                 _ => 0,
             })
-            .sum::<usize>();
-        let cells = 1 + usize::from(property.window.1) + reads;
+            .fold(0usize, usize::saturating_add);
+        let cells = reads.saturating_add(1 + usize::from(property.window.1));
         remaining = remaining
             .checked_sub(cells)
             .ok_or("assertion history and delay windows exceed 1048576 cells")?;
@@ -36,6 +38,12 @@ pub(super) fn validate(plan: &CanonicalDigitalPlan) -> Result<(), &'static str> 
 pub enum Sample {
     Current,
     Past(u16),
+    /// Compare a signal with the sampled operand from an earlier edge.
+    EqualPast {
+        now: DigitalSignalId,
+        depth: u16,
+        exact: bool,
+    },
     Rose,
     Fell,
     Stable,
@@ -45,7 +53,7 @@ impl Sample {
     pub fn history(self) -> usize {
         match self {
             Self::Current => 0,
-            Self::Past(n) => usize::from(n),
+            Self::Past(n) | Self::EqualPast { depth: n, .. } => usize::from(n),
             Self::Rose | Self::Fell | Self::Stable => 1,
         }
     }
@@ -115,8 +123,11 @@ impl DigitalProperty {
             .chain(&mut self.antecedent)
             .chain(&mut self.consequent)
         {
-            if let PropertyOp::Read(id, _) = op {
-                update(id)
+            if let PropertyOp::Read(id, sample) = op {
+                update(id);
+                if let Sample::EqualPast { now, .. } = sample {
+                    update(now);
+                }
             }
         }
         for value in &mut self.expressions {
@@ -132,15 +143,15 @@ impl DigitalProperty {
     }
 
     pub(crate) fn validate(&self, plan: &CanonicalDigitalPlan) -> Result<(), &'static str> {
-        let signal = |id| {
+        let word = |id| {
             plan.signal(id)
-                .filter(|s| {
-                    !s.kind.is_real()
-                        && s.width == 1
-                        && !s.event
-                        && s.local.is_none()
-                        && s.sv_layout.is_none()
-                })
+                .filter(|s| !s.kind.is_real() && !s.event && s.local.is_none())
+                .ok_or("assertion requires a static integral signal")
+        };
+        let signal = |id| {
+            let s = word(id)?;
+            (s.width == 1 && s.sv_layout.is_none())
+                .then_some(s)
                 .ok_or("assertion requires a single-bit integral signal")
         };
         signal(self.clock)?;
@@ -222,8 +233,24 @@ impl DigitalProperty {
             for op in ops {
                 match *op {
                     PropertyOp::Read(id, sample) => {
-                        signal(id)?;
-                        if matches!(sample, Sample::Past(0))
+                        match sample {
+                            Sample::Current => {
+                                signal(id)?;
+                            }
+                            Sample::Past(_) => {
+                                if word(id)?.width != 1 {
+                                    return Err("a vector history needs an explicit comparison");
+                                }
+                            }
+                            Sample::EqualPast { now, .. } => {
+                                word(id)?;
+                                word(now)?;
+                            }
+                            Sample::Rose | Sample::Fell | Sample::Stable => {
+                                word(id)?;
+                            }
+                        }
+                        if matches!(sample, Sample::Past(0) | Sample::EqualPast { depth: 0, .. })
                             || sample.history() > usize::from(crate::ast::MAX_PROPERTY_DELAY)
                         {
                             return Err("invalid assertion history depth");

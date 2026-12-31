@@ -66,14 +66,21 @@ impl Context<'_> {
         }
     }
 
-    fn signal(&self, id: &Identifier) -> Result<DigitalSignalId, Error> {
+    fn word(&self, id: &Identifier) -> Result<DigitalSignalId, Error> {
         let s = self
             .scope
             .get(id.name.as_str())
             .and_then(|id| self.signals.get(usize::from(*id)))
             .ok_or_else(|| refuse(id.span, &format!("unknown signal `{}`", id.name)))?;
-        if s.width != 1 || s.kind.is_real() || s.event || s.sv_layout.is_some() || s.local.is_some()
-        {
+        if s.kind.is_real() || s.event || s.local.is_some() {
+            return Err(refuse(id.span, "expected a static integral signal"));
+        }
+        Ok(s.id)
+    }
+
+    fn signal(&self, id: &Identifier) -> Result<DigitalSignalId, Error> {
+        let s = &self.signals[usize::from(self.word(id)?)];
+        if s.width != 1 || s.sv_layout.is_some() {
             return Err(refuse(
                 id.span,
                 "only single-bit static integral signals are supported",
@@ -82,11 +89,90 @@ impl Context<'_> {
         Ok(s.id)
     }
 
+    fn sample(&self, f: &crate::ast::SystemFunction) -> Result<(DigitalSignalId, Sample), Error> {
+        let Some(Expression::Identifier(id)) = f.args.first() else {
+            return Err(refuse(
+                f.span,
+                "expected a signal argument to a sampled value function",
+            ));
+        };
+        let sample = match (f.name.as_str(), &f.args[1..]) {
+            ("$rose", []) => Sample::Rose,
+            ("$fell", []) => Sample::Fell,
+            ("$stable", []) => Sample::Stable,
+            ("$past", []) => Sample::Past(1),
+            ("$past", [Expression::Number(n)]) => {
+                let ticks = n
+                    .raw
+                    .replace('_', "")
+                    .parse::<u16>()
+                    .ok()
+                    .filter(|v| (1..=crate::ast::MAX_PROPERTY_DELAY).contains(v))
+                    .ok_or_else(|| refuse(n.span, "$past requires a depth from 1 through 4096"))?;
+                Sample::Past(ticks)
+            }
+            _ => {
+                return Err(refuse(
+                    f.span,
+                    "unsupported sampled function or clock arguments",
+                ));
+            }
+        };
+        Ok((self.word(id)?, sample))
+    }
+
+    fn past_comparison(&self, expr: &Expression) -> Result<Option<(Op, bool)>, Error> {
+        let (lhs, rhs, exact, negate) = match expr {
+            Expression::Binary(b) if matches!(b.op, BinaryOp::Eq | BinaryOp::Ne) => (
+                b.left.as_ref(),
+                b.right.as_ref(),
+                false,
+                b.op == BinaryOp::Ne,
+            ),
+            Expression::Digital(DigitalExpr::CaseEquality(b)) => {
+                (b.left.as_ref(), b.right.as_ref(), true, b.negate)
+            }
+            _ => return Ok(None),
+        };
+        let (now, past) = match (lhs, rhs) {
+            (Expression::Identifier(i), Expression::SystemFunction(f))
+            | (Expression::SystemFunction(f), Expression::Identifier(i))
+                if f.name == "$past" =>
+            {
+                (self.word(i)?, f)
+            }
+            _ => return Ok(None),
+        };
+        let (id, Sample::Past(depth)) = self.sample(past)? else {
+            return Ok(None);
+        };
+        if [id, now].iter().all(|&id| {
+            let s = &self.signals[usize::from(id)];
+            s.width == 1 && s.sv_layout.is_none()
+        }) {
+            return Ok(None);
+        }
+        Ok(Some((
+            Op::Read(id, Sample::EqualPast { now, depth, exact }),
+            negate,
+        )))
+    }
+
     fn logic(&self, expr: &Expression, out: &mut Vec<Op>, depth: usize) -> Result<Shape, Error> {
         if depth >= MAX_OPERATIONS || out.len() >= MAX_OPERATIONS {
             return Err(refuse(expr.span(), "expression exceeds 128 operations"));
         }
         let child = |e: &Expression, ops: &mut Vec<Op>| self.logic(e, ops, depth + 1);
+        if let Some((op, negate)) = self.past_comparison(expr)? {
+            out.push(op);
+            if negate {
+                out.push(Op::Not);
+            }
+            if out.len() > MAX_OPERATIONS {
+                return Err(refuse(expr.span(), "expression exceeds 128 operations"));
+            }
+            return Ok(Shape::Bit);
+        }
         let shape = match expr {
             Expression::Identifier(id) => {
                 let id = self.signal(id)?;
@@ -94,37 +180,13 @@ impl Context<'_> {
                 self.shape(id)
             }
             Expression::SystemFunction(f) => {
-                let Some(Expression::Identifier(id)) = f.args.first() else {
+                let (id, sample) = self.sample(f)?;
+                if matches!(sample, Sample::Past(_)) && self.signals[usize::from(id)].width != 1 {
                     return Err(refuse(
                         f.span,
-                        "expected a signal argument to a sampled value function",
+                        "a vector $past must be compared to an integral signal",
                     ));
-                };
-                let sample = match (f.name.as_str(), &f.args[1..]) {
-                    ("$rose", []) => Sample::Rose,
-                    ("$fell", []) => Sample::Fell,
-                    ("$stable", []) => Sample::Stable,
-                    ("$past", []) => Sample::Past(1),
-                    ("$past", [Expression::Number(n)]) => {
-                        let ticks = n
-                            .raw
-                            .replace('_', "")
-                            .parse::<u16>()
-                            .ok()
-                            .filter(|v| (1..=crate::ast::MAX_PROPERTY_DELAY).contains(v))
-                            .ok_or_else(|| {
-                                refuse(n.span, "$past requires a depth from 1 through 4096")
-                            })?;
-                        Sample::Past(ticks)
-                    }
-                    _ => {
-                        return Err(refuse(
-                            f.span,
-                            "unsupported sampled function or clock arguments",
-                        ));
-                    }
-                };
-                let id = self.signal(id)?;
+                }
                 out.push(Op::Read(id, sample));
                 if matches!(sample, Sample::Past(_)) {
                     self.shape(id)
