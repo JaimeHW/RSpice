@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="200" height="40" viewBox="0 0 200 40">
+  <title>Try in your browser</title>
+  <rect x=".5" y=".5" width="199" height="39" rx="8" fill="#F2B824" stroke="#DAA51F"/>
+  <text x="87" y="25" text-anchor="middle" font-family="Segoe UI,Arial,sans-serif" font-size="15" font-weight="600" fill="#17181A">Try in your browser</text>
+  <path d="M166 20h14m-6-6 6 6-6 6" fill="none" stroke="#17181A" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

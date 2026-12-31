@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="188" height="40" viewBox="0 0 188 40">
+  <title>Build from source</title>
+  <rect x=".5" y=".5" width="187" height="39" rx="8" fill="#212830" stroke="#47515C"/>
+  <path d="m18 14 6 6-6 6m9 0h7" fill="none" stroke="#F0F6FC" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/>
+  <text x="107" y="25" text-anchor="middle" font-family="Segoe UI,Arial,sans-serif" font-size="15" font-weight="600" fill="#F0F6FC">Build from source</text>
+</svg>

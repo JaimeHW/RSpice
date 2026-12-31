@@ -4,11 +4,13 @@
 
 # RSpice
 
-**An analog and mixed-signal circuit simulator, written in Rust.**
+A **SPICE circuit simulator** for analog, mixed-signal and RF design, written in Rust.
 
-Run SPICE netlists from a command line, a desktop application, or the browser:
-operating points and transient waveforms through harmonic balance and phase
-noise.
+<a href="https://rspice.app/ide/"><img src="assets/brand/try-browser.svg" alt="Try in your browser" /></a>
+&nbsp;
+<a href="#quick-start"><img src="assets/brand/build-source.svg" alt="Build from source" /></a>
+<br />
+<sub>The browser IDE is experimental and requires WebGPU. No installation needed.</sub>
 
 [![License](https://img.shields.io/badge/license-source--available-informational?style=flat-square)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-1.95-orange?style=flat-square)](rust-toolchain.toml)
