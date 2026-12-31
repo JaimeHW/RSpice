@@ -237,6 +237,31 @@ fn packed_parameters_convert_before_reuse_and_preserve_their_own_sign() {
 }
 
 #[test]
+fn packed_override_expression_uses_the_child_width_and_parent_operand() {
+    let source = "module child #(parameter W=8, parameter [W-1:0] G=-2'd1) ();
+        logic [W-1:0] result=G;
+    endmodule
+    module top;
+        localparam [1:0] W=1;
+        child a();
+        child #(.G(-2'd1)) b();
+        child #(.G(2'd3)) c();
+        child #(.G(-W), .W(5)) d();
+        child #(6,-W) e();
+    endmodule";
+    let plan = compile(source).unwrap();
+    for (path, expected) in [
+        ("a.result", "11111111"),
+        ("b.result", "11111111"),
+        ("c.result", "00000011"),
+        ("d.result", "11111"),
+        ("e.result", "111111"),
+    ] {
+        assert_eq!(initial(&plan, path), expected, "{path}");
+    }
+}
+
+#[test]
 fn typed_header_parameters_specialize_independent_child_ranges_and_generate_branches() {
     let source = "module child #(int unsigned WIDTH=4, localparam int AW=$clog2(WIDTH),
         bit [AW:0] LAST=WIDTH-1, parameter byte unsigned OFFSET=1) ();

@@ -774,7 +774,7 @@ pub(crate) fn size_packed_override(
     parent: &DigitalConstants,
     time: crate::time_scale::ModuleTimeScale,
     value: &mut Expression,
-) -> Result<(), ParseError> {
+) -> Result<Option<ParameterDecl>, ParseError> {
     let actual = match value {
         Expression::Identifier(id) => parent
             .parameter_array_types
@@ -809,9 +809,12 @@ pub(crate) fn size_packed_override(
             }
         }
     }
-    if !(has_pattern(value) || formal && choice) {
+    let pattern = has_pattern(value) || formal && choice;
+    let packed_scalar = tracked && p.dimensions.is_empty();
+    if !pattern {
         match (formal, actual) {
-            (false, None) => return Ok(()),
+            (false, None) if packed_scalar => {}
+            (false, None) => return Ok(None),
             (true, Some(_)) => {}
             _ => {
                 return Err(error(
@@ -824,7 +827,7 @@ pub(crate) fn size_packed_override(
     // Only the SystemVerilog parser records unpacked parameter arrays here.
     // AMS arrays retain their assignment patterns for per-element conversion.
     if !tracked && (!p.dimensions.is_empty() || !vector_formal(p)) {
-        return Ok(());
+        return Ok(None);
     }
     let mut id = 0;
     let mut receiver = Unroller::for_bindings(&mut id);
@@ -840,6 +843,10 @@ pub(crate) fn size_packed_override(
         receiver.constants.definitions[*index].default = Some(closed.clone());
         receiver.constants.definitions[*index].is_given = true;
     }
+    receiver
+        .constants
+        .given
+        .include_overrides(&receiver.constants.definitions);
     for index in 0..=slot {
         let mut parameter = raw.parameters[index].clone();
         parameter.default = receiver.constants.definitions[index].default.clone();
@@ -873,13 +880,18 @@ pub(crate) fn size_packed_override(
                 "parameter arrays require matching extents and equivalent element types",
             ));
         }
-        return Ok(());
+        return Ok(None);
     }
     let Some(shape) = receiver.packed.get(name) else {
         // The record layout pass owns named fields.
-        return Ok(());
+        return Ok(None);
     };
-    shape.size_pattern(value, parent, time)
+    if pattern {
+        shape.size_pattern(value, parent, time)?;
+    }
+    // This declaration has the effective flattened range. The original
+    // child may still carry the width selected by the default dimensions.
+    Ok(packed_scalar.then(|| receiver.constants.definitions.swap_remove(slot)))
 }
 
 impl Shape {

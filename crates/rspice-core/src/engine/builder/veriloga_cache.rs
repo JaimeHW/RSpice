@@ -658,7 +658,8 @@ use super::*;
 // Version 249 preserves the signed width of exact parameters in analog expressions.
 // Version 250 checks analog event operands in the selected language profile.
 // Version 251 validates SystemVerilog closing labels against opening names.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 251;
+// Version 252 applies destination widths while closing packed overrides.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 252;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]

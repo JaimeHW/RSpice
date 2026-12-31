@@ -456,15 +456,24 @@ pub(crate) fn close(
     Ok(Some(closed))
 }
 
-/// A pattern needs the instantiated parameter type before its value can be
-/// folded in the caller. For all other arguments defer cloning the module
-/// until a specialization actually misses the cache.
+/// An override needs the instantiated parameter type before its value can
+/// be folded in the caller. When no value argument consumes a type, defer
+/// cloning until a specialization actually misses the cache.
 pub(crate) fn pattern_target<'a>(
     source: &Module,
     types: &mut Option<Bindings>,
     mut values: impl Iterator<Item = &'a Expression>,
 ) -> Result<Option<Module>, SemanticError> {
-    if types.is_some() && values.any(crate::parser::assignment_pattern) {
+    if types.is_none() {
+        return Ok(None);
+    }
+    let typed_parameter = source.type_template.as_ref().is_some_and(|template| {
+        template
+            .parameters
+            .iter()
+            .any(|parameter| parameter.sv_type.is_some())
+    });
+    if values.any(|value| typed_parameter || crate::parser::assignment_pattern(value)) {
         return instantiate(source, types.take()).map(Some);
     }
     Ok(None)

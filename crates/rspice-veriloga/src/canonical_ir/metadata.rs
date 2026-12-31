@@ -377,7 +377,8 @@ use smol_str::SmolStr;
 /// Version 263 preserves the signed width of exact parameters in analog expressions.
 /// Version 264 checks analog event operands in the selected language profile.
 /// Version 265 validates SystemVerilog closing labels against opening names.
-pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 265;
+/// Version 266 applies destination widths while closing packed overrides.
+pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 266;
 
 /// Collision-resistant identity of one exact preprocessed source closure.
 pub fn source_identity(source_text: &str) -> String {

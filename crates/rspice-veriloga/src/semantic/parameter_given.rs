@@ -36,6 +36,17 @@ impl GivenParameters {
         result
     }
 
+    pub(crate) fn include_overrides(&mut self, declarations: &[ParameterDecl]) {
+        let supplied: HashSet<_> = declarations
+            .iter()
+            .filter(|d| d.is_given)
+            .map(|d| &d.name)
+            .collect();
+        for (name, given) in self.names.values_mut() {
+            *given |= supplied.contains(&*name);
+        }
+    }
+
     /// Fold only when the caller has selected a legal elaboration context.
     /// Procedural digital expressions must never be routed through this helper.
     /// Dependencies name the queried declaration, not its current numeric value.

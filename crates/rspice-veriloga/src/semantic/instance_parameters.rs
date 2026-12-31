@@ -191,7 +191,7 @@ pub(super) fn override_operand_error(
     found
 }
 
-pub(super) fn close_instance_override(
+pub(crate) fn close_instance_override(
     source: &Module,
     index: usize,
     previous: &[(usize, Expression)],
@@ -199,7 +199,7 @@ pub(super) fn close_instance_override(
     parent: &DigitalConstants,
     time_scale: crate::time_scale::ModuleTimeScale,
 ) -> Result<Expression, String> {
-    crate::parser::size_packed_override(
+    let sized = crate::parser::size_packed_override(
         source,
         index,
         previous,
@@ -220,7 +220,55 @@ pub(super) fn close_instance_override(
             return Err("named assignment pattern requires a matching parameter type".into());
         }
     }
-    close_override(&source.parameters[index], expression, parent, time_scale)
+    let parameter = sized.as_ref().unwrap_or(&source.parameters[index]);
+    // Array patterns and whole-array copies have already been sized at
+    // each element above. Their lowered storage can look like a scalar
+    // vector with the original (unspecialized) total width.
+    let formal = source
+        .generate_template
+        .as_ref()
+        .map_or(parameter, |template| &template.module.parameters[index]);
+    if formal.dimensions.is_empty()
+        && (parameter.packed_range.is_some() || parameter.signedness.is_some())
+    {
+        // Width is part of the RHS evaluation context. Negating a two-bit
+        // unsigned operand in an eight-bit assignment must produce 255.
+        // Close only the *bounds* in the child's effective parameter scope.
+        // The operand still refers to names in the parent.
+        let mut target = parameter.clone();
+        if let Some(range) = &mut target.packed_range
+            && !(matches!(range.msb, Expression::Number(_))
+                && matches!(range.lsb, Expression::Number(_)))
+        {
+            let mut child = constants(source);
+            for (slot, closed) in previous {
+                let declaration = &mut child.definitions[*slot];
+                declaration.default = Some(closed.clone());
+                declaration.is_given = true;
+            }
+            child.given.include_overrides(&child.definitions);
+            for bound in [&mut range.msb, &mut range.lsb] {
+                let Some(crate::numeric_literal::NumericLiteralValue::Integer(value)) =
+                    crate::canonical_ir::digital_lower::elaboration_constant(
+                        bound,
+                        &child,
+                        source.time_scale,
+                    )
+                else {
+                    return Err(format!(
+                        "packed bounds of '{}' must be constant integers",
+                        parameter.name
+                    ));
+                };
+                *bound = exact_integer_expression(value, bound.span());
+            }
+        }
+        target.default = Some(expression);
+        return crate::canonical_ir::digital_lower::parameter_override_literal(
+            &target, parent, time_scale,
+        );
+    }
+    close_override(parameter, expression, parent, time_scale)
 }
 
 pub(super) fn close_override(
