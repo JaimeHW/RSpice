@@ -262,11 +262,15 @@ pub(super) fn design_nets(
 /// `netlist` with every leaf of the designs its HDL X-cards bind as a card
 /// at deck scope, or `None` when no design has a leaf. `design` names the
 /// compiled design an X-card's master binds, if any.
+///
+/// A caller may re-enter elaboration while it owns this result. Keep the
+/// additional deck off that frame. Even the common no-leaf path otherwise
+/// reserves space for several full decks in an unoptimized build.
 pub(super) fn deck_with_leaves(
     netlist: &Netlist,
     flat_elements: &[Element],
     design: impl Fn(&str) -> Option<std::sync::Arc<CanonicalIrArtifact>>,
-) -> Result<Option<Netlist>, SimulationError> {
+) -> Result<Option<Box<Netlist>>, SimulationError> {
     let mut lines = String::new();
     let mut names = Vec::new();
     for element in flat_elements {
@@ -337,7 +341,7 @@ pub(super) fn deck_with_leaves(
                     element
                 }),
         );
-    Ok(Some(deck))
+    Ok(Some(Box::new(deck)))
 }
 
 /// One leaf as a SPICE card, named `<letter>__rspice_leaf<ordinal>` until the

@@ -17,10 +17,12 @@ const SOURCE_PREFIX: &str = "vvec_";
 
 /// The deck with every `.VEC` file's input sources added and its cards
 /// consumed, so an elaboration of the result does not add them again.
+/// Box only a materialized deck so that elaboration reserves no netlist-sized
+/// result slots while parsing expressions in decks without vector inputs.
 pub(super) fn with_vector_inputs(
     netlist: &Netlist,
     limit: usize,
-) -> Result<Netlist, SimulationError> {
+) -> Result<Box<Netlist>, SimulationError> {
     let mut lowered = netlist.clone();
     let references = std::mem::take(&mut lowered.vector_files);
     let mut names: std::collections::HashMap<String, String> = lowered
@@ -48,5 +50,5 @@ pub(super) fn with_vector_inputs(
             lowered.elements.push(source);
         }
     }
-    Ok(lowered)
+    Ok(Box::new(lowered))
 }
