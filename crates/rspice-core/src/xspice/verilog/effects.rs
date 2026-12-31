@@ -45,8 +45,8 @@ use std::sync::Arc;
 use rspice_veriloga::canonical_ir::cfg::{CfgFunction, CfgValueKind};
 use rspice_veriloga::canonical_ir::digital::{
     CanonicalDigitalPlan, DigitalElaborationSeverity, DigitalRadix, DigitalScopeKind,
-    DigitalSourceLine, DigitalSystemArgument, DigitalSystemCall, DigitalSystemCallId,
-    DigitalSystemCallKind, DigitalSystemLane, DigitalValueClass,
+    DigitalSensitivityOrigin, DigitalSourceLine, DigitalSystemArgument, DigitalSystemCall,
+    DigitalSystemCallId, DigitalSystemCallKind, DigitalSystemLane, DigitalValueClass,
 };
 use rspice_veriloga::canonical_ir::digital_eval::{
     DigitalClock, DigitalEvalError, DigitalFunctionOutcome, DigitalScalar, DigitalTaskControl,
@@ -66,7 +66,7 @@ use format::{FormatArgument, FormatContext, TimeFormat};
 pub(super) fn elaboration_records(
     plan: &CanonicalDigitalPlan,
 ) -> impl Iterator<Item = HdlOutputRecord> + '_ {
-    plan.elaboration_messages.iter().map(|message| {
+    let messages = plan.elaboration_messages.iter().map(|message| {
         let severity = match message.severity {
             DigitalElaborationSeverity::Info => HdlSeverity::Info,
             DigitalElaborationSeverity::Warning => HdlSeverity::Warning,
@@ -82,7 +82,28 @@ pub(super) fn elaboration_records(
                 message.origin.as_ref(),
             ),
         }
-    })
+    });
+    // §9.2.2.3 recommends a diagnostic if always_latch cannot model
+    // a latch. Test the linked subscription: a function in another
+    // root may supply its only input. The process still runs at t=0.
+    messages.chain(plan.processes.iter().filter_map(|process| {
+        let sensitivity = process.static_sensitivity.as_ref()?;
+        if sensitivity.origin != DigitalSensitivityOrigin::AlwaysLatch
+            || !sensitivity.terms.is_empty()
+        {
+            return None;
+        }
+        Some(HdlOutputRecord {
+            point: HdlPoint::Initialization,
+            tick: 0,
+            seconds: 0.0,
+            stream: HdlStream::Diagnostic {
+                severity: HdlSeverity::Warning,
+            },
+            text: "always_latch has no sensitivity and runs only once at time zero".into(),
+            origin: HdlEffects::source_origin(String::new(), process.origin.as_ref()),
+        })
+    }))
 }
 
 /// The run options the effects read, fixed for the host's life.

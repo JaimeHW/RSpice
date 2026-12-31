@@ -69,6 +69,59 @@ fn sv_module_static_initializers_use_each_specialized_scope_and_array_layout() {
 }
 
 #[test]
+fn insensitive_latches_warn_at_elaboration_and_execute_at_time_zero() {
+    use crate::config::{HdlOutputCollector, HdlPoint, HdlSeverity};
+    let source = r#"module tb;
+  logic constant_latch, held;
+  bit enable, data;
+  always_latch constant_latch=0;
+  always_latch if (enable) held=data;
+  initial begin
+    #1 $display("%b %b",constant_latch,held);
+    enable=1;
+    data=1;
+    #1 $display("%b %b",constant_latch,held);
+  end
+endmodule"#;
+    let options = HdlTestbenchOptions::default();
+    let sink = HdlOutputCollector::new();
+    compile_digital_testbench(
+        &[("latch.sv".into(), source.into())],
+        &options,
+        TestbenchControl {
+            output: Some(&sink),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let messages = sink.take();
+    assert_eq!(messages.len(), 1);
+    let warning = &messages[0];
+    assert!(matches!(warning.point, HdlPoint::Initialization));
+    assert!(matches!(
+        warning.stream,
+        HdlStream::Diagnostic {
+            severity: HdlSeverity::Warning
+        }
+    ));
+    assert_eq!(warning.origin.file, "latch.sv");
+    assert_eq!(warning.origin.line, 4);
+    assert!(warning.text.contains("always_latch has no sensitivity"));
+    for schedule in [HdlSchedule::Source, HdlSchedule::ReverseActive] {
+        let report = testbench(
+            &[("latch.sv", source)],
+            &HdlTestbenchOptions {
+                schedule,
+                ..Default::default()
+            },
+        );
+        assert_eq!(report.warnings, 1);
+        assert_eq!(diagnostics(&report).collect::<Vec<_>>(), [warning]);
+        assert_eq!(stdout(&report), "0 x\n0 1\n");
+    }
+}
+
+#[test]
 fn compile_only_reports_each_elaboration_task_without_starting_the_scheduler() {
     use crate::config::{HdlOutputCollector, HdlPoint};
     let sink = HdlOutputCollector::new();
