@@ -141,6 +141,8 @@ pub struct ConnectModuleDecl {
     /// module converts against. Each is bound to a deck net where the module
     /// is inserted.
     pub supplies: Vec<ConnectModulePort>,
+    /// A case-distinct parameter must never be mistaken for a supply port.
+    pub parameter_names: Vec<SmolStr>,
     pub direction: ConnectDirection,
     pub span: Span,
 }
@@ -175,23 +177,31 @@ impl InsertionRule {
             values.sort_by(|a, b| a.0.cmp(&b.0));
             Ok(values)
         };
-        Ok(self.supply_net() == other.supply_net()
-            && self
-                .supplies
-                .iter()
-                .all(|port| self.supply_port_net(&port.name) == other.supply_port_net(&port.name))
-            && parameters(self)? == parameters(other)?)
+        // A supply actual is a SPICE node. Only the formal is an HDL name.
+        let same_net = |a: Option<&str>, b: Option<&str>| match (a, b) {
+            (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+            (None, None) => true,
+            _ => false,
+        };
+        Ok(same_net(
+            self.supply_net().map(SmolStr::as_str),
+            other.supply_net().map(SmolStr::as_str),
+        ) && self.supplies.iter().all(|port| {
+            same_net(
+                self.supply_port_net(&port.name).as_deref(),
+                other.supply_port_net(&port.name).as_deref(),
+            )
+        }) && parameters(self)? == parameters(other)?)
     }
 
     /// Whether `parameter` binds one of the module's supply ports rather than
     /// setting a parameter: `connect d2a_sup #(.vsup(vdd));` names the port
     /// `vsup` when the module has one.
     fn binds_supply_port(&self, parameter: &ParameterOverride) -> bool {
-        parameter.name.as_ref().is_some_and(|name| {
-            self.supplies
-                .iter()
-                .any(|port| port.name.eq_ignore_ascii_case(name))
-        })
+        parameter
+            .name
+            .as_ref()
+            .is_some_and(|name| self.supplies.iter().any(|port| &port.name == name))
     }
 
     /// The net this statement binds the supply port `port` to: a deck net's
@@ -199,12 +209,7 @@ impl InsertionRule {
     pub fn supply_port_net(&self, port: &str) -> Option<SmolStr> {
         self.parameters
             .iter()
-            .filter(|parameter| {
-                parameter
-                    .name
-                    .as_ref()
-                    .is_some_and(|name| name.eq_ignore_ascii_case(port))
-            })
+            .filter(|parameter| parameter.name.as_deref() == Some(port))
             .find_map(|parameter| supply_port_value(&parameter.value))
     }
 
@@ -1440,15 +1445,25 @@ fn insertion_rule(
         decl.direction
     };
 
-    // A statement value for a supply port names the net it binds to.
-    for parameter in &insertion.parameters {
-        let Some(port) = parameter.name.as_ref().and_then(|name| {
-            decl.supplies
-                .iter()
-                .find(|port| port.name.eq_ignore_ascii_case(name))
-        }) else {
+    // Resolve once, before comparing configurations or binding deck nets.
+    let mut parameters = insertion.parameters.clone();
+    let mut bound = HashMap::new();
+    for parameter in &mut parameters {
+        let Some(name) = &mut parameter.name else {
             continue;
         };
+        let Some(port) = decl.supply_port(name, parameter.span)? else {
+            continue;
+        };
+        if let Some(first) = bound.insert(&port.name, parameter.span) {
+            return Err(ConnectError::DuplicateConnectDeclaration {
+                kind: "supply port binding",
+                name: format!("{}.{}", decl.name, port.name).into(),
+                first,
+                second: parameter.span,
+            });
+        }
+        *name = port.name.clone();
         if supply_port_value(&parameter.value).is_none() {
             return Err(ConnectError::SupplyPortValue {
                 module: insertion.connect_module.clone(),
@@ -1462,13 +1477,56 @@ fn insertion_rule(
         connect_module: insertion.connect_module.clone(),
         // Section 7.8.3: "The default is merged."
         mode: insertion.mode.unwrap_or(ConnectMode::Merged),
-        parameters: insertion.parameters.clone(),
+        parameters,
         continuous,
         discrete,
         supplies: decl.supplies.clone(),
         direction,
         span: insertion.span,
     })
+}
+
+impl ConnectModuleDecl {
+    fn supply_port(
+        &self,
+        name: &str,
+        span: Span,
+    ) -> Result<Option<&ConnectModulePort>, ConnectError> {
+        if self.supplies.is_empty() {
+            return Ok(None);
+        }
+        if let Some(exact) = self.supplies.iter().find(|port| port.name == name) {
+            return Ok(Some(exact));
+        }
+        if self
+            .parameter_names
+            .iter()
+            .any(|parameter| parameter == name)
+        {
+            return Ok(None);
+        }
+        // Older decks also use SPICE casing for a unique supply formal.
+        let mut matching = self
+            .supplies
+            .iter()
+            .filter(|port| port.name.eq_ignore_ascii_case(name));
+        let Some(first) = matching.next() else {
+            return Ok(None);
+        };
+        if matching.next().is_some()
+            || self
+                .parameter_names
+                .iter()
+                .any(|parameter| parameter.eq_ignore_ascii_case(name))
+        {
+            return Err(ConnectError::AmbiguousSupplyPort {
+                module: self.name.clone(),
+                port: name.into(),
+                span,
+            });
+        }
+        Ok(Some(first))
+    }
 }
 
 /// Reduce a `connectmodule` declaration to the two ports section 7.6 reads.
@@ -1633,6 +1691,12 @@ fn connect_module_decl(
 
     Ok(ConnectModuleDecl {
         name: module.name.clone(),
+        parameter_names: module
+            .parameters
+            .iter()
+            .map(|p| p.name.clone())
+            .chain(module.aliasparams.iter().map(|p| p.alias.clone()))
+            .collect(),
         continuous,
         discrete,
         supplies,
@@ -1715,6 +1779,13 @@ pub enum ConnectError {
          no net; give the name of a deck net, or 0 for ground"
     )]
     SupplyPortValue {
+        module: SmolStr,
+        port: SmolStr,
+        span: Span,
+    },
+
+    #[error("ambiguous supply port '{port}' on connect module '{module}', use its exact spelling")]
+    AmbiguousSupplyPort {
         module: SmolStr,
         port: SmolStr,
         span: Span,
@@ -1852,6 +1923,7 @@ impl ConnectError {
             | Self::ConnectModulePortCount { span, .. }
             | Self::ConnectModuleSupplyPort { span, .. }
             | Self::SupplyPortValue { span, .. }
+            | Self::AmbiguousSupplyPort { span, .. }
             | Self::ConnectModulePortDiscipline { span, .. }
             | Self::ConnectModuleDomains { span, .. }
             | Self::ConnectModuleDirections { span, .. }

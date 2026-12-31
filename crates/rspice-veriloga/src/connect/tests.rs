@@ -51,6 +51,43 @@ fn table(source: &str) -> ConnectRuleTable {
         .unwrap_or_else(|error| panic!("connect rules build: {error}"))
 }
 
+#[test]
+fn supply_overrides_resolve_exact_names_before_legacy_case_folding() {
+    let rules = |ports: &str, parameters: &str, bindings: &str| {
+        let text = format!(
+            "connectmodule drive(d,a,{ports});
+             input d; logic d; output a; electrical a;
+             inout {ports}; electrical {ports}; {parameters}
+             endmodule
+             connectrules selected; connect drive #({bindings}); endconnectrules"
+        );
+        build_connect_rule_table(&parse(&text), &db())
+    };
+    let single = rules("rail", "", ".RAIL(vdd)").unwrap();
+    assert_eq!(
+        single.insertions()[0].supply_port_net("rail").as_deref(),
+        Some("vdd")
+    );
+
+    let exact = rules("rail", "parameter real RAIL=1;", ".rail(vdd),.RAIL(1.5)").unwrap();
+    let rule = &exact.insertions()[0];
+    assert_eq!(rule.supply_port_net("rail").as_deref(), Some("vdd"));
+    assert_eq!(rule.numeric_parameters().unwrap(), [("RAIL".into(), 1.5)]);
+
+    for bindings in [".rail(vdd),.rail(0)", ".RAIL(vdd),.rail(vdd)"] {
+        let err = rules("rail", "", bindings).unwrap_err();
+        let ConnectError::DuplicateConnectDeclaration { first, second, .. } = err else {
+            panic!("expected duplicate binding, got {err}");
+        };
+        assert!(first.start < second.start);
+    }
+    let err = rules("rail,RAIL", "", ".Rail(vdd)").unwrap_err();
+    assert!(
+        err.to_string().contains("ambiguous") && err.span().is_some(),
+        "{err}"
+    );
+}
+
 /// The two connect modules of the LRM's section 7.8 example, verbatim apart
 /// from the behavioural bodies, which selection never reads.
 const LRM_CONNECT_MODULES: &str = "\

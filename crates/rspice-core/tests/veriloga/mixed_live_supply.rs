@@ -879,6 +879,62 @@ fn every_binding_source_wires_the_supply_port_to_its_net() {
     }
 }
 
+#[test]
+fn connect_statement_keeps_case_distinct_supplies_on_both_boundaries() {
+    const PARENT: &str = "module top(q); inout q; electrical q; hold1 h(q); endmodule\n";
+    const CONVERTER: &str = r#"
+connectmodule driver(d, a, rail, RAIL);
+    input d; logic d;
+    output a; electrical a;
+    inout rail, RAIL; electrical rail, RAIL;
+    analog I(a) <+ (V(a) - (d ? V(rail)-V(RAIL) : 0.0)) / 20.0;
+endmodule
+"#;
+    let hold = SourceFile::new("v", HOLD_ONE);
+    for (bindings, nets, delta) in [
+        (".rail(vhi),.RAIL(vlo)", ["vhi", "vlo"], 2.0),
+        (".RAIL(VLo),.rail(vHI)", ["vhi", "vlo"], 2.0),
+        (".rail(vlo),.RAIL(vhi)", ["vlo", "vhi"], -2.0),
+    ] {
+        let rules = format!(
+            "{CONVERTER}connectrules supplied; connect driver #({bindings}); endconnectrules\n"
+        );
+        let library = SourceFile::new("vams", &rules);
+        let nested = SourceFile::new("vams", &format!("{HOLD_ONE}{PARENT}{rules}"));
+        for card in [
+            format!(
+                "xh q hold1\n.hdl \"{}\"\n.veriloga \"{}\"",
+                hold.path(),
+                library.path()
+            ),
+            format!("xh q top\n.va \"{}\" top module=top", nested.path()),
+        ] {
+            let deck = parse(&format!(
+                "* named supply ports\nv1 vhi 0 2.5\nv2 vlo 0 0.5\nrl q 0 1k\n{card}\n.end\n"
+            ));
+            let result = tran(&deck, 1e-9, 1e-10);
+            let held = series(&result, "q").last().unwrap();
+            assert!(
+                (held - delta / 1.02).abs() < 1e-6,
+                "{card} {bindings}: {held}"
+            );
+            let circuit = Engine::default().build_circuit(&deck).unwrap();
+            let driver = circuit
+                .converter_insertions()
+                .iter()
+                .find(|record| record.module == "driver")
+                .expect("authored driver");
+            assert_eq!(driver.kind, rspice_core::circuit::ConverterKind::Authored);
+            assert_eq!(driver.supply_ports.len(), 2);
+            for ((port, formal), net) in driver.supply_ports.iter().zip(["rail", "RAIL"]).zip(nets)
+            {
+                assert_eq!(port.port.as_deref(), Some(formal));
+                assert!(port.net.as_deref().unwrap().eq_ignore_ascii_case(net));
+            }
+        }
+    }
+}
+
 /// A supply port nothing binds is refused, naming the module, the port, the
 /// boundary node and the instance: a waveform source is stimulus, never an
 /// inferred rail, and no level is assumed.
