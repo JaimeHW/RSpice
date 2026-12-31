@@ -13,10 +13,11 @@ pub(super) struct Field<'a> {
 }
 pub(crate) struct Access<'a> {
     pub(super) arrays: HashMap<SmolStr, usize>,
+    pub(super) packed_arrays: HashMap<SmolStr, VectorBounds>,
     pub(super) objects: BTreeMap<SmolStr, &'a Layout>,
     pub(super) fields: BTreeMap<SmolStr, Field<'a>>,
     pub(super) methods: BTreeMap<SmolStr, enum_methods::Method>,
-    shapes: Shapes,
+    pub(super) shapes: Shapes,
     layouts: &'a BTreeMap<SmolStr, Layout>,
     failure: RefCell<Option<SemanticError>>,
 }
@@ -29,6 +30,7 @@ impl<'a> Access<'a> {
             methods: Default::default(),
             objects: Default::default(),
             arrays: Default::default(),
+            packed_arrays: Default::default(),
             fields: Default::default(),
             failure: Default::default(),
         }
@@ -46,6 +48,12 @@ impl<'a> Access<'a> {
         let Some(mut layout) = self.objects.get(object).copied() else {
             return Ok(None);
         };
+        if self.packed_arrays.contains_key(object) && first.index.is_none() {
+            return Err(error(
+                "a packed struct array requires an index before member selection".into(),
+                first.span,
+            ));
+        }
         let object_width = layout.bounds.width();
         let storage_two_state = layout.two_state;
         let mut offset = match (arrays.get(object), r.scopes.first().and_then(|s| s.index)) {
@@ -143,7 +151,11 @@ impl<'a> Access<'a> {
                 }
                 _ => return,
             };
-            if self.arrays.get(name) == Some(&rank) {
+            if rank == 1 && self.packed_arrays.contains_key(name) {
+                if let Some(layout) = self.objects.get(name) {
+                    self.check(layout.pattern(value, None, &self.shapes));
+                }
+            } else if self.arrays.get(name) == Some(&rank) {
                 self.initializer(name, value);
             }
         }
@@ -155,7 +167,7 @@ impl<'a> Access<'a> {
                 *value = field.layout.cast(value.clone());
             }
         } else if let Some(layout) = self.objects.get(name) {
-            self.check(layout.pattern(value, None, &self.shapes));
+            self.check(layout.pattern(value, self.packed_arrays.get(name).copied(), &self.shapes));
         }
     }
 

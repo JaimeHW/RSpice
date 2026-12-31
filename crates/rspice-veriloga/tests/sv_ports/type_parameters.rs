@@ -89,6 +89,56 @@ fn unused_packages_also_validate_packed_parameter_dimensions() {
 }
 
 #[test]
+fn packed_record_port_width_follows_the_active_type_and_row_count() {
+    let p = compile(
+        r#"module leaf #(parameter int W=4, N=2,
+              type item_t = struct packed {logic en; logic [W-1:0] addr;}) (
+    input item_t [N-1:0] table_i,
+    input logic [$clog2(N)-1:0] sel,
+    output logic [W-1:0] addr_o,
+    output logic valid_o
+);
+    always_comb begin
+        addr_o=table_i[sel].addr;
+        valid_o=table_i[sel].en;
+    end
+endmodule
+module top;
+    typedef struct packed {logic en; logic [7:0] addr;} word_t;
+    word_t [2:0] table_a;
+    logic [1:0] sel;
+    logic [7:0] addr;
+    logic valid;
+    leaf #(.W(8), .N(3),.item_t(word_t)) u(table_a,sel,addr,valid);
+endmodule"#,
+    )
+    .unwrap();
+    for name in ["table_a", "u.table_i"] {
+        let s = signal(&p, name);
+        assert_eq!(s.width, 27);
+        assert!(s.sv_layout.is_none());
+    }
+    p.validate().unwrap();
+}
+
+#[test]
+fn invalid_packed_record_array_shapes_and_member_accesses_are_refused() {
+    for body in [
+        "rec_t [1:0] a; initial a.en=1;",
+        "rec_t [1:0] a; initial a[1].missing=1;",
+        "rec_t [1:0] a; initial a='{'{1,0}};",
+        "rec_t [1048575:0] a;",
+        "rec_t [1:0][3:0] a;",
+    ] {
+        let src = format!(
+            "module top; typedef struct packed {{logic en; logic [4:0] id;}} rec_t; {body} endmodule"
+        );
+        let err = compile(&src).expect_err(body).to_string();
+        assert!(!err.contains("Internal error"), "{body}: {err}");
+    }
+}
+
+#[test]
 fn a_typed_value_parameter_converts_after_both_overrides_are_bound() {
     let plan = compile(
         "module leaf #(parameter type T=logic, parameter T P='1)();

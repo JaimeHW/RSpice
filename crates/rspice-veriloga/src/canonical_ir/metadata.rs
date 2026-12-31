@@ -406,7 +406,8 @@ use smol_str::SmolStr;
 /// Version 292 tracks bounded assertion repetition across overlapping attempts.
 /// Version 293 preserves packed parameter axes through package imports.
 /// Version 294 bounds dynamic indexed selections within packed struct parameter elements.
-pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 294;
+/// Version 295 specializes packed struct rows and hierarchical port widths.
+pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 295;
 
 /// Collision-resistant identity of one exact preprocessed source closure.
 pub fn source_identity(source_text: &str) -> String {

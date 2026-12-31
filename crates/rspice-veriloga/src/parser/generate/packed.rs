@@ -546,7 +546,15 @@ pub(super) fn flatten(
         }
         let two_state = kind.is_some_and(DigitalVariableKind::is_two_state);
         let axes = vector_axes(range, inner, kind, first.span, constants, module.time_scale)?;
-        if module.queries_bits && !inner.is_empty() {
+        let element = module
+            .sv_types
+            .as_deref()
+            .and_then(|types| types.aliases.get(types.objects.get(&first.name)?));
+        // Preserve the array shape even in the absence of a query.
+        // A single record's waveform layout cannot cover all rows.
+        if !inner.is_empty()
+            && (module.queries_bits || element.is_some_and(|t| t.aggregate.is_some()))
+        {
             let table = std::sync::Arc::make_mut(
                 module
                     .packed_query_axes
@@ -560,8 +568,7 @@ pub(super) fn flatten(
                 table.insert(item.name.clone(), bounds.clone());
             }
         }
-        let signed_depth = module.sv_types.as_deref().and_then(|types| {
-            let ty = types.aliases.get(types.objects.get(&first.name)?)?;
+        let signed_depth = element.and_then(|ty| {
             let depth = axes
                 .len()
                 .checked_sub(usize::from(ty.range.is_some()) + ty.inner.len())?;

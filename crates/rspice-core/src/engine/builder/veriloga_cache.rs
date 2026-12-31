@@ -687,7 +687,8 @@ use super::*;
 // Version 278 tracks bounded assertion repetition across overlapping attempts.
 // Version 279 preserves packed parameter axes through package imports.
 // Version 280 bounds dynamic indexed selections within packed struct parameter elements.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 280;
+// Version 281 specializes packed struct rows and hierarchical port widths.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 281;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]

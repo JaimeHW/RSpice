@@ -1875,6 +1875,10 @@ impl SemanticAnalyzer {
                 && !signal.synthetic
                 && let Some(types) = &self.sv_types
                 && let Some(key) = types.objects.get(&signal.name)
+                && module
+                    .packed_query_axes
+                    .as_deref()
+                    .is_none_or(|axes| !axes.contains_key(&signal.name))
             {
                 signal.sv_layout = self.sv_word_layouts.get(key).cloned();
             }

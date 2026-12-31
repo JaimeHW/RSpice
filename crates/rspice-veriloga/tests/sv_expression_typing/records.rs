@@ -341,6 +341,48 @@ endmodule"#;
 }
 
 #[test]
+fn packed_struct_arrays_keep_row_direction_and_dynamic_member_bounds() {
+    let source = r#"package p;
+  typedef struct packed {logic en; logic [5:3] size; logic [1:0] low;} rec_t;
+endpackage
+module m;
+  import p::*;
+  rec_t [4:3] table_a;
+  rec_t [3:4] table_b;
+  logic [11:0] raw_a, raw_b;
+  logic [5:0] selected;
+  logic [7:0] check;
+  logic [3:0] bad;
+  initial begin
+      int i=3;
+      bad=0;
+      table_a='0;
+      table_b='0;
+      table_a[4].en=1;
+      table_a[i].size=5;
+      table_a[i].low[0]=1;
+      table_b[4].en=1;
+      table_b[i].size=5;
+      table_b[i].low[0]=1;
+      selected={table_a[i].size, table_b[3].size};
+      check={$bits(table_a)==12,$bits(table_a[3])==6,$size(table_b)==2,
+             $left(table_a)==4,$right(table_b)==4,$left(table_a[i].size)==5,
+             $bits(table_b[i].low)==2,table_a[4].en==table_b[4].en};
+      i=5;
+      table_a[i].size='1;
+      bad[3:1]=table_b[i].size;
+      bad[0]=table_a[i].en;
+      raw_a=table_a;
+      raw_b=table_b;
+  end
+endmodule"#;
+    assert_eq!(
+        execute(source, ["raw_a", "raw_b", "selected", "check", "bad"]),
+        ["100000010101", "010101100000", "101101", "11111111", "xxxx"]
+    );
+}
+
+#[test]
 fn explicit_pattern_types_supply_element_widths_before_the_outer_assignment() {
     let source = r#"package p;
         typedef logic [0:3] nib;

@@ -678,6 +678,17 @@ pub(crate) fn specialize(module: &mut Module) -> Result<(), SemanticError> {
         )
     {
         if let Some(bounds) = items.first().and_then(|i| range(&i.name)) {
+            if let Some(outer) = range_slot.as_ref() {
+                let rows = bindings.shapes.bounds(outer)?;
+                for item in items {
+                    bindings.packed_arrays.insert(item.name.clone(), rows);
+                    module
+                        .packed_rows
+                        .insert(item.name.clone(), vec![bounds.clone()]);
+                }
+                record_arrays = true;
+                continue;
+            }
             *range_slot = Some(bounds);
             for item in items.iter().filter(|i| !i.dimensions.is_empty()) {
                 bindings

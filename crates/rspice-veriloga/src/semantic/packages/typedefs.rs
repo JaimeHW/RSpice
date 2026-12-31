@@ -443,9 +443,15 @@ impl SvTypes {
             if let (Some(range), Some(target)) = (&net.range, &net.nettype)
                 && let Some(data) = self.aliases.get(target.written().as_str())
                 && !data.is_plain_integral()
+                && !(data.aggregate.is_some()
+                    && data.unpacked.is_empty()
+                    && net.items.iter().all(|item| {
+                        item.dimensions.is_empty()
+                            && module.packed_rows.get(&item.name).is_none_or(Vec::is_empty)
+                    }))
             {
                 return Err(error(
-                    "additional packed dimensions require a plain integral element type".into(),
+                    "additional packed dimensions require a plain integral element type or one packed struct axis".into(),
                     range.span,
                 ));
             }
@@ -505,7 +511,13 @@ impl SvTypes {
             // Dimensions written on the object precede all axes of its
             // element type. Preserve declaration order through generate.
             let prefixed = net.range.is_some();
-            if prefixed {
+            if data.aggregate.is_some() {
+                // The element width depends on every field. Leave only
+                // the outer axis here until member layout is complete.
+                if !prefixed {
+                    net.signedness = data.signedness;
+                }
+            } else if prefixed {
                 for item in &net.items {
                     module
                         .packed_rows
