@@ -254,14 +254,17 @@ fn fenced_control(source: &str) -> Vec<String> {
 }
 
 /// An analysis ngspice reported it could not complete although it exited 0.
-/// Its reference records the refusal and only O5 applies.
+/// A partial pole/zero table cannot certify an independent reference.
 pub fn refusal(analysis: &str, log: &str) -> Option<String> {
     let kind = crate::suites::mixed::design::analysis_kind(analysis).unwrap_or(analysis);
     (kind == "pz")
         .then(|| {
             log.lines()
                 .map(str::trim)
-                .find(|line| line.contains("Pole-zero iteration limit reached"))
+                .find(|line| {
+                    line.contains("Pole-zero iteration limit reached")
+                        || line.contains("Pole-zero converging to numerical aberrations")
+                })
                 .map(|line| format!("ngspice {line}"))
         })
         .flatten()
@@ -476,6 +479,19 @@ fn complex_table(plot: &RawReferencePlot) -> Result<Table, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn incomplete_pole_searches_are_refusals_even_with_an_output_table() {
+        for cause in [
+            "Pole-zero iteration limit reached",
+            "Pole-zero converging to numerical aberrations; giving up after 13 trials",
+        ] {
+            let log = format!("Warning: {cause}\npole(1) = -1.23\n");
+            assert!(refusal("pz", &log).unwrap().contains(cause));
+            assert_eq!(refusal("ac", &log), None);
+        }
+        assert_eq!(refusal("pz", "pole(1) = -1.23"), None);
+    }
 
     #[test]
     fn deck_directives_and_control_fences_are_read_from_comments() {
