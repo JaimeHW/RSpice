@@ -1765,7 +1765,8 @@ fn results_browser_toolbar(
                 ),
                 egui::pos2(response.rect.right() - 8.0, response.rect.bottom()),
             );
-            ui.put(
+            // Keep the next control aligned to the field, not to this inset label.
+            ui.place(
                 room,
                 egui::Label::new(
                     egui::RichText::new(count)

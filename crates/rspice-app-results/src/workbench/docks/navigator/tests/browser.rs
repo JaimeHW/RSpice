@@ -175,6 +175,24 @@ fn an_instance_folds_and_opens_what_it_owns() {
 }
 
 #[test]
+fn filter_count_preserves_the_search_field_and_view_button_spacing() {
+    let mut browser = Browser::new(hierarchical_run());
+    let mut toolbar = |query: &str| {
+        browser.host.workbench.set_navigator_filter(query);
+        browser.frame(Vec::new());
+        let nodes = browser.frame(Vec::new());
+        let field = find(&nodes, "Find signal…").expect("search field").rect;
+        let menu = find(&nodes, "View options").expect("view menu").rect;
+        assert!(field.right() < menu.left(), "{query:?}: {field:?} {menu:?}");
+        (field, menu)
+    };
+    let empty = toolbar("");
+    for query in ["x1.*", "\"x1.a\"", "unknown", ""] {
+        assert_eq!(toolbar(query), empty, "{query:?} moved the search controls");
+    }
+}
+
+#[test]
 fn a_glob_opens_the_branches_that_match_and_counts_them() {
     let mut host = hierarchical_run();
     host.workbench.set_navigator_filter("x1.*");
