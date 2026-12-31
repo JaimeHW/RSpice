@@ -74,6 +74,62 @@ fn assertions_execute_once_and_preserve_else_binding() {
 }
 
 #[test]
+fn simple_checks_are_counted_by_instance_and_source_including_skipped_sites() {
+    let source = r#"module leaf #(parameter int D=1);
+        initial begin
+          depth: assert(D>0) else $warning("small");
+          if (D>0) present: assert(D==1);
+          assume (D>0) else ;
+        end
+    endmodule
+    module tb;
+        leaf good();
+        leaf #(.D(0)) bad();
+    endmodule"#;
+    for schedule in [HdlSchedule::Source, HdlSchedule::ReverseActive] {
+        let report = testbench(
+            &[("checks.sv", source)],
+            &HdlTestbenchOptions {
+                schedule,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            (report.records.len(), report.warnings, report.errors),
+            (1, 1, 0),
+            "{report:?}"
+        );
+        let counts: Vec<_> = report
+            .properties
+            .iter()
+            .map(|p| {
+                assert!(p.file.ends_with("checks.sv"));
+                (
+                    p.kind,
+                    p.scope.as_str(),
+                    p.label.as_deref(),
+                    p.line,
+                    p.attempts,
+                    p.passed,
+                    p.failed,
+                )
+            })
+            .collect();
+        assert_eq!(
+            counts,
+            [
+                ("immediate", "tb.good", Some("depth"), 3, 1, 1, 0),
+                ("immediate", "tb.good", Some("present"), 4, 1, 1, 0),
+                ("assume", "tb.good", None, 5, 1, 1, 0),
+                ("immediate", "tb.bad", Some("depth"), 3, 1, 0, 1),
+                ("immediate", "tb.bad", Some("present"), 4, 0, 0, 0),
+                ("assume", "tb.bad", None, 5, 1, 0, 1),
+            ]
+        );
+    }
+}
+
+#[test]
 fn labeled_immediate_actions_run_in_the_label_scope() {
     let report = run(r#"module tb;
         initial begin : checks

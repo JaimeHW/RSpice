@@ -279,9 +279,18 @@ impl Parser<'_> {
         self.expect(TokenKind::RParen)?;
         // A single internal call counts the evaluation and returns its
         // truth value. It runs before any suspension inside the pass action.
-        let condition = if cover {
+        let condition = if deferred.is_none() {
+            use crate::canonical_ir::digital::DigitalSystemCallKind;
+            let observation = if cover {
+                DigitalSystemCallKind::ImmediateCover
+            } else {
+                DigitalSystemCallKind::ImmediateCheck {
+                    assumption: keyword == "assume",
+                    labeled: label.is_some(),
+                }
+            };
             Expression::SystemFunction(SystemFunction {
-                name: crate::canonical_ir::digital::IMMEDIATE_COVER.into(),
+                name: observation.name().into(),
                 args: vec![condition],
                 span: start,
             })

@@ -487,6 +487,11 @@ impl ProcessLowerer<'_> {
         call: &SystemFunction,
     ) -> ValueId {
         match DigitalSystemCallKind::from_name(&call.name) {
+            // Constant functions evaluate the decision, with no runtime
+            // observation or counter allocated for the elaboration call.
+            Some(DigitalSystemCallKind::ImmediateCheck { .. }) if self.constant_expression => {
+                self.condition(block, &call.args[0])
+            }
             Some(kind) if kind.is_function() => self
                 .lower_call(block, call, kind, false)
                 .unwrap_or_else(|| self.unknown(32)),
@@ -855,7 +860,13 @@ impl ProcessLowerer<'_> {
                 usage => usage,
             };
             match usage {
-                DigitalArgumentUse::Input if kind == DigitalSystemCallKind::ImmediateCover => {
+                DigitalArgumentUse::Input
+                    if matches!(
+                        kind,
+                        DigitalSystemCallKind::ImmediateCover
+                            | DigitalSystemCallKind::ImmediateCheck { .. }
+                    ) =>
+                {
                     operands.push(self.condition(block, argument));
                     arguments.push(DigitalSystemArgument::Value {
                         operand: 0,

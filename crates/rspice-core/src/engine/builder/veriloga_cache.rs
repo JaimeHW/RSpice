@@ -673,7 +673,8 @@ use super::*;
 // Version 264 preserves explicit timer tolerance sites in serialized bytecode.
 // Version 265 retains two-state parameter domains on invalid bit selects.
 // Version 266 rejects built-in SystemVerilog nets with real data at their declaration.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 266;
+// Version 267 identifies each immediate assertion and assumption for outcome reporting.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 267;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]

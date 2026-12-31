@@ -34,7 +34,13 @@ impl Clone for Coverage {
 fn sites(plan: &CanonicalDigitalPlan) -> impl Iterator<Item = DigitalSystemCallId> + '_ {
     plan.system_calls
         .iter()
-        .filter(|site| site.kind == DigitalSystemCallKind::ImmediateCover)
+        .filter(|site| {
+            matches!(
+                site.kind,
+                DigitalSystemCallKind::ImmediateCover
+                    | DigitalSystemCallKind::ImmediateCheck { .. }
+            )
+        })
         .map(|site| site.id)
 }
 
@@ -48,10 +54,10 @@ impl Coverage {
             })
             .collect();
         (!counts.is_empty()).then(|| {
-            Box::new(Self {
-                counts,
-                reported: false,
-            })
+            let reported = !counts.iter().any(|count| {
+                plan.system_calls[count.site.index()].kind == DigitalSystemCallKind::ImmediateCover
+            });
+            Box::new(Self { counts, reported })
         })
     }
 
@@ -71,7 +77,7 @@ impl Coverage {
 }
 
 impl HdlEffects {
-    pub(super) fn observe_cover(
+    pub(super) fn observe_immediate(
         &mut self,
         site: DigitalSystemCallId,
         success: bool,
@@ -88,11 +94,65 @@ impl HdlEffects {
             })
             .ok_or_else(|| DigitalEvalError::SystemCallFailed {
                 site,
-                detail: "immediate cover has no counter".into(),
+                detail: "immediate assertion has no counter".into(),
             })?;
         count.evaluated = count.evaluated.saturating_add(1);
         count.succeeded = count.succeeded.saturating_add(u64::from(success));
         Ok(())
+    }
+
+    pub(crate) fn append_immediate_reports(
+        &self,
+        plan: &CanonicalDigitalPlan,
+        reports: &mut Vec<super::super::HdlPropertyReport>,
+    ) {
+        let Some(coverage) = &self.coverage else {
+            return;
+        };
+        for count in &coverage.counts {
+            let site = &plan.system_calls[count.site.index()];
+            let DigitalSystemCallKind::ImmediateCheck {
+                assumption,
+                labeled,
+            } = site.kind
+            else {
+                continue;
+            };
+            let scope = &plan.scopes[site.scope.index()];
+            let (scope, label) = if labeled && let Some(parent) = scope.parent {
+                let parent = &plan.scopes[parent.index()].path;
+                (
+                    parent,
+                    scope
+                        .path
+                        .strip_prefix(parent.as_str())
+                        .and_then(|suffix| suffix.strip_prefix('.'))
+                        .map(str::to_owned),
+                )
+            } else {
+                (&scope.path, None)
+            };
+            reports.push(super::super::HdlPropertyReport {
+                kind: if assumption { "assume" } else { "immediate" },
+                scope: scope.to_string(),
+                label,
+                file: site
+                    .origin
+                    .as_ref()
+                    .map_or_else(String::new, |o| o.file.to_string()),
+                line: site.origin.as_ref().map_or(0, |o| o.line),
+                clock: None,
+                edge: None,
+                samples: count.evaluated,
+                disabled: 0,
+                vacuous: 0,
+                attempts: count.evaluated,
+                passed: count.succeeded,
+                failed: count.evaluated - count.succeeded,
+                canceled: 0,
+                pending: 0,
+            });
+        }
     }
 
     pub(crate) fn coverage_pending(&self) -> bool {
@@ -109,6 +169,9 @@ impl HdlEffects {
         }
         let mut coverage = self.coverage.take().expect("pending coverage");
         for count in &coverage.counts {
+            if plan.system_calls[count.site.index()].kind != DigitalSystemCallKind::ImmediateCover {
+                continue;
+            }
             self.record(
                 plan,
                 &plan.system_calls[count.site.index()],

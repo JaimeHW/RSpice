@@ -1195,9 +1195,13 @@ impl DigitalHost {
     }
 
     pub(super) fn property_reports(&self) -> Vec<super::HdlPropertyReport> {
-        self.properties
+        let mut reports = self
+            .properties
             .as_ref()
-            .map_or_else(Vec::new, |properties| properties.reports(&self.plan))
+            .map_or_else(Vec::new, |properties| properties.reports(&self.plan));
+        self.effects
+            .append_immediate_reports(&self.plan, &mut reports);
+        reports
     }
 
     /// Whether time may advance past `tick`: not once the design has

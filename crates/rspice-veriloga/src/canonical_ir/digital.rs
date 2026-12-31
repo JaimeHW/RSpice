@@ -2274,6 +2274,11 @@ pub enum DigitalSystemCallKind {
     },
     /// Record one immediate cover observation and return success.
     ImmediateCover,
+    /// Count a simple immediate assert or assume without emitting a report.
+    ImmediateCheck {
+        assumption: bool,
+        labeled: bool,
+    },
 }
 
 /// Whitespace prevents source text from spelling this internal function.
@@ -2348,6 +2353,22 @@ impl DigitalSystemCallKind {
             "$urandom_range" => Self::UrandomRange,
             "$test$plusargs" => Self::TestPlusargs,
             IMMEDIATE_COVER => Self::ImmediateCover,
+            "$rspice immediate assert" => Self::ImmediateCheck {
+                assumption: false,
+                labeled: false,
+            },
+            "$rspice immediate assume" => Self::ImmediateCheck {
+                assumption: true,
+                labeled: false,
+            },
+            "$rspice labeled assert" => Self::ImmediateCheck {
+                assumption: false,
+                labeled: true,
+            },
+            "$rspice labeled assume" => Self::ImmediateCheck {
+                assumption: true,
+                labeled: true,
+            },
             "$value$plusargs" => Self::ValuePlusargs,
             "$fopen" => Self::Fopen,
             "$fclose" => Self::Fclose,
@@ -2421,6 +2442,14 @@ impl DigitalSystemCallKind {
                 diagnostic.task()
             ),
             Self::ImmediateCover => IMMEDIATE_COVER.into(),
+            Self::ImmediateCheck {
+                assumption,
+                labeled,
+            } => format!(
+                "$rspice {} {}",
+                if labeled { "labeled" } else { "immediate" },
+                if assumption { "assume" } else { "assert" }
+            ),
             Self::ValuePlusargs => "$value$plusargs".into(),
             Self::Fopen => "$fopen".into(),
             Self::Fclose => "$fclose".into(),
@@ -2523,6 +2552,7 @@ impl DigitalSystemCallKind {
                 | Self::UrandomRange
                 | Self::TestPlusargs
                 | Self::ImmediateCover
+                | Self::ImmediateCheck { .. }
                 | Self::ValuePlusargs
                 | Self::Fopen
                 | Self::Fgetc
@@ -2604,7 +2634,10 @@ impl DigitalSystemCallKind {
                 (2, Some(2))
             }
             Self::UrandomRange => (1, Some(2)),
-            Self::TestPlusargs | Self::ImmediateCover | Self::DeferredReport { .. } => (1, Some(1)),
+            Self::TestPlusargs
+            | Self::ImmediateCover
+            | Self::ImmediateCheck { .. }
+            | Self::DeferredReport { .. } => (1, Some(1)),
             Self::ValuePlusargs => (2, Some(2)),
             Self::Fopen => (1, Some(2)),
             Self::Fclose | Self::Fgetc | Self::Ftell | Self::Rewind | Self::Feof => (1, Some(1)),

@@ -1354,9 +1354,9 @@ impl HdlEffects {
             }
         };
         match site.kind {
-            Kind::ImmediateCover => {
+            Kind::ImmediateCover | Kind::ImmediateCheck { .. } => {
                 let success = integer_argument(0)? == 1;
-                self.observe_cover(site.id, success)?;
+                self.observe_immediate(site.id, success)?;
                 Ok(DigitalFunctionOutcome {
                     value: signed_word(i32::from(success)),
                     outputs: Vec::new(),
