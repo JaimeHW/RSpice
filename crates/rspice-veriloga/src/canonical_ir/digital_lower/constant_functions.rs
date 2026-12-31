@@ -238,7 +238,7 @@ pub(super) fn routine_expressions<'a>(
 ) {
     let result = match &routine.kind {
         crate::ast::DigitalRoutineKind::Function(ty) => Some(ty.as_ref()),
-        crate::ast::DigitalRoutineKind::Task => None,
+        crate::ast::DigitalRoutineKind::Task | crate::ast::DigitalRoutineKind::VoidFunction => None,
     };
     for range in routine
         .arguments

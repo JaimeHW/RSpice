@@ -282,6 +282,12 @@ impl Parser<'_> {
         }
         let kind = if is_task {
             DigitalRoutineKind::Task
+        } else if self.language == SourceLanguage::SystemVerilog
+            && self.current().kind == TokenKind::SvReserved
+            && self.current().text.as_deref() == Some("void")
+        {
+            self.advance();
+            DigitalRoutineKind::VoidFunction
         } else {
             DigitalRoutineKind::Function(Box::new(self.parse_function_result_type()?))
         };

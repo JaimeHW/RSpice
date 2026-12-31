@@ -255,7 +255,9 @@ pub(super) fn source_signatures<'a>(
             }
         }
         let result = match &routine.kind {
-            crate::ast::DigitalRoutineKind::Task => None,
+            crate::ast::DigitalRoutineKind::Task | crate::ast::DigitalRoutineKind::VoidFunction => {
+                None
+            }
             crate::ast::DigitalRoutineKind::Function(ty) => {
                 match shape(ty, constants, time_scale) {
                     Some(shape) => Some(shape),
@@ -291,10 +293,10 @@ pub(super) fn source_signatures<'a>(
             package_alias,
             generated_path: routine.generated_path.clone(),
             id,
-            kind: if routine.is_function() {
-                DigitalRoutineKind::Function
-            } else {
-                DigitalRoutineKind::Task
+            kind: match routine.kind {
+                crate::ast::DigitalRoutineKind::Task => DigitalRoutineKind::Task,
+                crate::ast::DigitalRoutineKind::VoidFunction => DigitalRoutineKind::VoidFunction,
+                crate::ast::DigitalRoutineKind::Function(_) => DigitalRoutineKind::Function,
             },
             params,
             result,
@@ -1163,30 +1165,43 @@ impl ProcessLowerer<'_> {
             self.invariant("a function call names no function", call.span);
             return self.unknown(1);
         };
-        let result = signature.result.expect("a function has a result");
-        if call.args.len() != signature.params.len() {
+        self.lower_function_call(block, &signature, &call.name, &call.args, call.span)
+    }
+
+    /// Void functions use the same synchronous call and copy-out path,
+    /// with an effect token in place of a readable return value.
+    fn lower_function_call(
+        &mut self,
+        block: BlockId,
+        signature: &RoutineSignature,
+        name: &SmolStr,
+        actuals: &[Expression],
+        span: Span,
+    ) -> ValueId {
+        let width = signature.result.map_or(1, |r| r.width().max(1));
+        if actuals.len() != signature.params.len() {
             self.error(
                 format!(
                     "function `{}` takes {} argument(s)",
-                    call.name,
+                    name,
                     signature.params.len()
                 ),
-                call.span,
+                span,
             );
-            return self.unknown(result.width().max(1));
+            return self.unknown(width);
         }
         // IEEE 1800-2017 section 13.4 permits copy-out on a procedural
         // function call. Keep any captured indices alive until copy-back.
-        let mut args = Vec::with_capacity(call.args.len());
+        let mut args = Vec::with_capacity(actuals.len());
         let mut outputs = Vec::new();
-        for ((direction, shape), argument) in signature.params.iter().zip(&call.args) {
+        for ((direction, shape), argument) in signature.params.iter().zip(actuals) {
             if *direction == PortDirection::Input {
                 args.push(self.routine_argument(block, *shape, argument));
                 continue;
             }
             if self.constant_expression || self.calls.observing || self.calls.stack.is_empty() {
-                self.error(format!("function `{}` with output or inout arguments requires a procedural context",call.name),call.span);
-                return self.unknown(result.width().max(1));
+                self.error(format!("function `{}` with output or inout arguments requires a procedural context",name),span);
+                return self.unknown(width);
             }
             let Some(mut target) =
                 crate::semantic::digital_routines::expression_as_lvalue(argument)
@@ -1198,7 +1213,7 @@ impl ProcessLowerer<'_> {
                 if !outputs.is_empty() {
                     self.scopes.pop();
                 }
-                return self.unknown(result.width().max(1));
+                return self.unknown(width);
             };
             if outputs.is_empty() {
                 self.scopes.push(Vec::new());
@@ -1208,7 +1223,9 @@ impl ProcessLowerer<'_> {
         }
         let returned = self.builder.push(
             block,
-            result.value_type(),
+            signature
+                .result
+                .map_or(CfgValueType::Effect, RoutineShape::value_type),
             CfgValueKind::DigitalCall {
                 routine: signature.id,
                 args,
@@ -1226,7 +1243,7 @@ impl ProcessLowerer<'_> {
     pub(super) fn task_enable(&mut self, block: BlockId, enable: &DigitalTaskEnable) -> BlockId {
         let Some(signature) = self
             .user_routine(&enable.name)
-            .filter(|signature| signature.kind == DigitalRoutineKind::Task)
+            .filter(|signature| signature.kind != DigitalRoutineKind::Function)
             .cloned()
         else {
             // Report the failed source lookup without exposing parser symbols.
@@ -1238,6 +1255,10 @@ impl ProcessLowerer<'_> {
             self.error(message, enable.span);
             return block;
         };
+        if signature.kind == DigitalRoutineKind::VoidFunction {
+            self.lower_function_call(block, &signature, &enable.name, &enable.args, enable.span);
+            return block;
+        }
         if enable.args.len() != signature.params.len() {
             self.error(
                 format!(

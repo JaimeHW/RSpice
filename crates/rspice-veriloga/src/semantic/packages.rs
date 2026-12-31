@@ -1305,6 +1305,7 @@ fn resolver_of(
     typedefs::bind_signature(&mut function, local_types, &[])?;
     let result = match &function.kind {
         DigitalRoutineKind::Function(ty) => ty,
+        DigitalRoutineKind::VoidFunction => return refuse("must return a value".into()),
         DigitalRoutineKind::Task => return refuse("is a task, not a function".into()),
     };
     if let Some(data) = data {

@@ -3004,7 +3004,11 @@ impl SemanticAnalyzer {
             | DigitalProcessKind::Elaboration => return,
             DigitalProcessKind::Final => {
                 let mut found = None;
-                super::digital_routines::find_function_violation::<true>(&process.body, &mut found);
+                super::digital_routines::find_function_violation::<true>(
+                    &process.body,
+                    &self.digital_routines,
+                    &mut found,
+                );
                 if let Some((what, span)) = found {
                     self.record_error_at(
                         SemanticErrorKind::InvalidExpression(format!(

@@ -15,6 +15,7 @@ use std::collections::{HashMap, HashSet};
 #[derive(Debug, Clone)]
 pub(crate) struct RoutineSignature {
     pub is_function: bool,
+    pub is_void: bool,
     // Calls borrow the signature across a mutable walk of their actuals.
     // Sharing these avoids cloning a vector on every call.
     formals: std::sync::Arc<[(PortDirection, Option<crate::source::Span>)]>,
@@ -135,6 +136,7 @@ impl SemanticAnalyzer {
                 routine.name.clone(),
                 RoutineSignature {
                     is_function: routine.is_function(),
+                    is_void: matches!(routine.kind, DigitalRoutineKind::VoidFunction),
                     formals: routine
                         .arguments
                         .iter()
@@ -378,7 +380,7 @@ impl SemanticAnalyzer {
             );
         }
         let mut found = None;
-        find_function_violation::<false>(&routine.body, &mut found);
+        find_function_violation::<false>(&routine.body, &self.digital_routines, &mut found);
         if let Some((what, span)) = found {
             self.record_error_at(
                 SemanticErrorKind::InvalidExpression(format!(
@@ -417,7 +419,7 @@ impl SemanticAnalyzer {
             );
             return;
         };
-        if signature.is_function {
+        if signature.is_function && !signature.is_void {
             self.record_error_at(
                 SemanticErrorKind::InvalidExpression(format!(
                     "`{}` is a function, and a function is called inside an expression, not \
@@ -503,7 +505,15 @@ impl SemanticAnalyzer {
         let Some(signature) = self.digital_routines.get(&call.name).cloned() else {
             return false;
         };
-        if !signature.is_function {
+        if signature.is_void {
+            self.record_error_at(
+                SemanticErrorKind::InvalidExpression(format!(
+                    "void function `{}` has no value in an expression",
+                    call.name
+                )),
+                call.span,
+            );
+        } else if !signature.is_function {
             self.record_error_at(
                 SemanticErrorKind::InvalidExpression(format!(
                     "`{}` is a task, and a task is enabled as a statement, not called inside \
@@ -891,6 +901,7 @@ fn automatic_nonblocking(
 /// The first construct section 10.4.4 forbids in a function body.
 pub(super) fn find_function_violation<const FINAL: bool>(
     statement: &DigitalStatement,
+    routines: &HashMap<SmolStr, RoutineSignature>,
     found: &mut Option<(&'static str, crate::source::Span)>,
 ) {
     if found.is_some() {
@@ -909,7 +920,11 @@ pub(super) fn find_function_violation<const FINAL: bool>(
             *found = Some(("a postponed observation", call.span))
         }
         DigitalStatement::Wait(wait) => *found = Some(("a `wait`", wait.span)),
-        DigitalStatement::TaskEnable(enable) => *found = Some(("a task enable", enable.span)),
+        DigitalStatement::TaskEnable(enable) => {
+            if !routines.get(&enable.name).is_some_and(|sig| sig.is_void) {
+                *found = Some(("a task enable", enable.span));
+            }
+        }
         DigitalStatement::Fork(block) => *found = Some(("a `fork`", block.span)),
         DigitalStatement::ProceduralContinuous(statement) => {
             *found = Some((
@@ -924,34 +939,34 @@ pub(super) fn find_function_violation<const FINAL: bool>(
         }
         DigitalStatement::Block(block) => {
             for statement in &block.statements {
-                find_function_violation::<FINAL>(statement, found);
+                find_function_violation::<FINAL>(statement, routines, found);
             }
         }
         DigitalStatement::Conditional(conditional) => {
-            find_function_violation::<FINAL>(&conditional.then_branch, found);
+            find_function_violation::<FINAL>(&conditional.then_branch, routines, found);
             if let Some(branch) = &conditional.else_branch {
-                find_function_violation::<FINAL>(branch, found);
+                find_function_violation::<FINAL>(branch, routines, found);
             }
         }
         DigitalStatement::Case(case) => {
             for item in &case.items {
-                find_function_violation::<FINAL>(&item.statement, found);
+                find_function_violation::<FINAL>(&item.statement, routines, found);
             }
             if let Some(default) = &case.default {
-                find_function_violation::<FINAL>(default, found);
+                find_function_violation::<FINAL>(default, routines, found);
             }
         }
         DigitalStatement::For(statement) => {
-            find_function_violation::<FINAL>(&statement.body, found)
+            find_function_violation::<FINAL>(&statement.body, routines, found)
         }
         DigitalStatement::While(statement) => {
-            find_function_violation::<FINAL>(&statement.body, found)
+            find_function_violation::<FINAL>(&statement.body, routines, found)
         }
         DigitalStatement::Repeat(statement) => {
-            find_function_violation::<FINAL>(&statement.body, found)
+            find_function_violation::<FINAL>(&statement.body, routines, found)
         }
         DigitalStatement::Forever(statement) => {
-            find_function_violation::<FINAL>(&statement.body, found)
+            find_function_violation::<FINAL>(&statement.body, routines, found)
         }
         DigitalStatement::BlockingAssign(_)
         | DigitalStatement::NonblockingAssign(_)

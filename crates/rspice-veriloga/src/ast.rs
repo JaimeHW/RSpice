@@ -4192,6 +4192,7 @@ pub struct DigitalEventTrigger {
 #[derive(Debug, Clone)]
 pub enum DigitalRoutineKind {
     Task,
+    VoidFunction,
     Function(Box<DigitalRoutineType>),
 }
 
@@ -4283,7 +4284,7 @@ pub(crate) struct TypedRoutine {
 
 impl DigitalRoutine {
     pub const fn is_function(&self) -> bool {
-        matches!(self.kind, DigitalRoutineKind::Function(_))
+        !matches!(self.kind, DigitalRoutineKind::Task)
     }
 }
 

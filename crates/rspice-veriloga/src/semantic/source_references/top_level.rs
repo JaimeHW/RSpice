@@ -185,6 +185,9 @@ impl Resolver {
             language: routine.language,
             kind: match &routine.kind {
                 crate::ast::DigitalRoutineKind::Task => crate::ast::DigitalRoutineKind::Task,
+                crate::ast::DigitalRoutineKind::VoidFunction => {
+                    crate::ast::DigitalRoutineKind::VoidFunction
+                }
                 crate::ast::DigitalRoutineKind::Function(ty) => {
                     crate::ast::DigitalRoutineKind::Function(Box::new(close(ty)?))
                 }

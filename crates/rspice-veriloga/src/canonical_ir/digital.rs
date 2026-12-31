@@ -3084,6 +3084,9 @@ pub enum DigitalRoutineKind {
     Task,
     /// Runs without suspending inside an expression and yields its result.
     Function,
+    /// A zero-time statement call. Only its effects and output arguments
+    /// survive, with no implicit result variable.
+    VoidFunction,
 }
 
 /// Where one routine variable lives (IEEE 1364-2005 section 10.2.1).

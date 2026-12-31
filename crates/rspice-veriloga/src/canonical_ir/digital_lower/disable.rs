@@ -312,6 +312,9 @@ impl ProcessLowerer<'_> {
                     (Some(_), None) => {
                         self.error("a non-void function return requires a value", span)
                     }
+                    (None, Some(_)) if routine.function => {
+                        self.error("a void function cannot return a value", span)
+                    }
                     (None, Some(_)) => self.error("a task cannot return a value", span),
                     (None, None) => {}
                 }

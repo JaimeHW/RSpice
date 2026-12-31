@@ -414,7 +414,8 @@ use smol_str::SmolStr;
 /// Version 300 carries typed real and integer analog outputs in one event group.
 /// Version 301 excludes anonymous non-ANSI positions from wildcard connections.
 /// Version 302 retains nominal enum identity across hierarchical references.
-pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 302;
+/// Version 303 distinguishes zero-time void functions from tasks in digital calls.
+pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 303;
 
 /// Collision-resistant identity of one exact preprocessed source closure.
 pub fn source_identity(source_text: &str) -> String {

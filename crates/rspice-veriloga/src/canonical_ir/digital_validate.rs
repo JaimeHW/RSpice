@@ -1712,9 +1712,11 @@ impl CanonicalDigitalPlan {
                         CfgValueKind::DigitalCall { routine, args } => {
                             self.check_routine_call(function, *routine, args, false)?;
                             let callee = &self.routines[routine.index()];
-                            if callee.result.as_ref().map(|result| result.value_type)
-                                != Some(value.value_type)
-                            {
+                            let expected = callee
+                                .result
+                                .as_ref()
+                                .map_or(CfgValueType::Effect, |result| result.value_type);
+                            if expected != value.value_type {
                                 return Err(error(
                                     "digital function call has the wrong result type",
                                 ));
@@ -1782,7 +1784,7 @@ impl CanonicalDigitalPlan {
             return Err(error("digital routine names an undeclared scope"));
         }
         if (routine.kind == DigitalRoutineKind::Function) != routine.result.is_some() {
-            return Err(error("digital function needs a result and a task has none"));
+            return Err(error("only a non-void digital function has a result"));
         }
         for param in routine.params.iter().chain(&routine.result) {
             let valid = match param.storage {

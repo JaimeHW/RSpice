@@ -695,7 +695,8 @@ use super::*;
 // Version 286 carries typed real and integer analog outputs in one event group.
 // Version 287 excludes anonymous non-ANSI positions from wildcard connections.
 // Version 288 retains nominal enum identity across hierarchical references.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 288;
+// Version 289 distinguishes zero-time void functions from tasks in digital calls.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 289;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]

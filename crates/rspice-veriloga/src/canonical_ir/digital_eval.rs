@@ -2921,15 +2921,18 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
                 slots,
                 call_outputs,
             } => {
-                let result =
-                    routine
-                        .result
-                        .as_ref()
-                        .ok_or(DigitalEvalError::InvalidRoutineCall {
+                let value = match &routine.result {
+                    Some(result) => self.load(id, result)?,
+                    None if routine.kind == super::digital::DigitalRoutineKind::VoidFunction => {
+                        DigitalScalar::Effect
+                    }
+                    None => {
+                        return Err(DigitalEvalError::InvalidRoutineCall {
                             routine: id,
                             detail: "a task was called as a function",
-                        })?;
-                let value = self.load(id, result)?;
+                        });
+                    }
+                };
                 if routine.outputs().next().is_some() {
                     let mut outputs = std::mem::take(&mut self.scratch.routine_outputs);
                     outputs.clear();

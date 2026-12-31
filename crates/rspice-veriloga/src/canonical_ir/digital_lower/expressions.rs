@@ -2044,6 +2044,21 @@ pub(super) fn lower_prepared(
             {
                 values.push(lowerer.function_call_value(block, call));
             }
+            // Parameter initializers and hierarchical calls can reach this
+            // pass before a local semantic signature has been available.
+            Expression::Call(call)
+                if !call.resolved_builtin
+                    && lowerer.user_routine(&call.name).is_some_and(|r| {
+                        r.kind == super::super::digital::DigitalRoutineKind::VoidFunction
+                    }) =>
+            {
+                lowerer.error("a void function has no expression value", call.span);
+                values.push(if real {
+                    lowerer.real_constant(0.0)
+                } else {
+                    lowerer.unknown(1)
+                });
+            }
             _ => values.push(if real {
                 lowerer.real_expression_leaf(block, expression)
             } else {
