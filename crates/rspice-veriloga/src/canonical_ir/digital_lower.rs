@@ -167,6 +167,22 @@ pub(crate) fn scoped_selector_constant(
     constants::analyzed_selector(expression, &resolved, time_scale, scopes)
 }
 
+pub(crate) fn unknown_selector(
+    expression: &Expression,
+    source: &DigitalConstants,
+    time_scale: crate::time_scale::ModuleTimeScale,
+    scopes: &[Vec<crate::semantic::AnalyzedProcessLocal>],
+) -> bool {
+    constants::resolve(source, time_scale, &[], &[], &[], [expression]).is_ok_and(|resolved| {
+        constants::unknown_selector(
+            expression,
+            &resolved,
+            time_scale,
+            constants::QueryScope::Analysis(scopes),
+        )
+    })
+}
+
 /// Constant evaluation for source elaboration, not procedural digital code.
 pub(crate) fn elaboration_constant(
     expression: &Expression,
@@ -1457,6 +1473,7 @@ fn lower_with_analog_variables(
             &mut probes,
             digital.time_scale,
             &root_routines,
+            icarus_extensions,
         ) {
             diagnostics.append(&mut errors);
         }
@@ -1618,6 +1635,7 @@ fn lower_with_analog_variables(
                 &mut probes,
                 instance.time_scale,
                 frame_routines,
+                icarus_extensions,
             ) {
                 diagnostics.append(&mut errors);
             }
@@ -1636,6 +1654,7 @@ fn lower_with_analog_variables(
                 &mut probes,
                 instance.time_scale,
                 &routines::NO_ROUTINES,
+                icarus_extensions,
             ) {
                 diagnostics.append(&mut errors);
             }
@@ -2744,6 +2763,7 @@ fn lower_continuous_assign(
     probes: &mut Vec<DigitalAnalogProbe>,
     time_scale: crate::time_scale::ModuleTimeScale,
     routines: &routines::RoutineTable,
+    icarus_extensions: bool,
 ) -> Result<(), Vec<DigitalLoweringDiagnostic>> {
     let mut lowerer = observation_lowerer(
         signals,
@@ -2756,6 +2776,7 @@ fn lower_continuous_assign(
         time_scale,
         routines,
     );
+    lowerer.calls.icarus_extensions = icarus_extensions;
     if let DigitalLValue::Identifier { name, .. } = &assignment.assignment.target
         && let Some(array) = lowerer.digital_array(name)
     {
@@ -5934,8 +5955,8 @@ impl ProcessLowerer<'_> {
             // A.8.5), so the select names one constant part.
             DigitalLValue::IndexedPartSelect(select) => {
                 let width = self.indexed_part_width(select)?;
-                let base = self.constant_index(&select.base)?;
                 let declared = self.declared_range_of(&select.name);
+                let base = self.constant_index(&select.base, declared, width, select.ascending)?;
                 let part = if let Some(member) = &select.member {
                     let crate::ast::IndexedPartOrigin::Fixed(offset) = member.offset else {
                         self.error(
@@ -6016,7 +6037,7 @@ impl ProcessLowerer<'_> {
         let (name, span, select) = match target {
             DigitalLValue::Identifier { name, span } => (name, *span, DigitalWriteSelect::Whole),
             DigitalLValue::BitSelect { name, index, span } => {
-                let index = self.constant_index(index)?;
+                let index = self.constant_index(index, self.declared_range_of(name), 1, true)?;
                 (name, *span, DigitalWriteSelect::Bit(index))
             }
             DigitalLValue::PartSelect {
@@ -6095,23 +6116,26 @@ impl ProcessLowerer<'_> {
         span: Span,
     ) -> Option<DigitalWriteTarget> {
         let array = self.array_declaration(name)?.clone();
-        let indices: Vec<_> = indices
-            .iter()
-            .map(|index| self.constant_index(index))
-            .collect::<Option<_>>()?;
-        let layout = array.layout().ok()?;
-        let Ok(offset) = layout.slot(&indices, 0) else {
+        if indices.len() != array.declared_dimensions().len() {
             self.error(
-                "continuous net array target requires in-range unpacked coordinates",
+                "continuous net array target requires one index for each dimension",
                 span,
             );
             return None;
-        };
+        }
+        let indices: Vec<_> = indices
+            .iter()
+            .zip(array.declared_dimensions())
+            .map(|(index, &(msb, lsb))| {
+                self.constant_index(index, VectorBounds { msb, lsb }, 1, true)
+            })
+            .collect::<Option<_>>()?;
+        let layout = array.layout().ok()?;
         let select = match packed {
             None => DigitalWriteSelect::Whole,
-            Some(crate::ast::PackedSelect::Bit(index)) => {
-                DigitalWriteSelect::Bit(self.constant_index(index)?)
-            }
+            Some(crate::ast::PackedSelect::Bit(index)) => DigitalWriteSelect::Bit(
+                self.constant_index(index, self.declared_range_of(name), 1, true)?,
+            ),
             Some(crate::ast::PackedSelect::Part { msb, lsb }) => {
                 let bounds =
                     self.part_select_bounds(msb, lsb, self.declared_range_of(name), span)?;
@@ -6120,6 +6144,15 @@ impl ProcessLowerer<'_> {
                     lsb: bounds.lsb,
                 }
             }
+        };
+        let Ok(offset) = layout.slot(&indices, 0) else {
+            if !self.calls.icarus_extensions {
+                self.error(
+                    "continuous net array target requires in-range unpacked coordinates",
+                    span,
+                );
+            }
+            return None;
         };
         Some(DigitalWriteTarget {
             signal: DigitalSignalId::new(array.storage.base.index() + offset as u32),
@@ -6823,9 +6856,25 @@ impl ProcessLowerer<'_> {
         range: VectorBounds,
         span: Span,
     ) -> Option<VectorBounds> {
+        let high = self.constant(msb);
+        let low = self.constant(lsb);
+        let (Some(msb_value), Some(lsb_value)) = (high, low) else {
+            if self.unknown_part(msb, high, lsb, low) {
+                let (outside, _) = Self::outside_range(range, 1);
+                return Some(VectorBounds {
+                    msb: outside,
+                    lsb: outside,
+                });
+            }
+            self.error(
+                "a bit or part select must have constant bounds representable as signed 64-bit integers",
+                span,
+            );
+            return None;
+        };
         let selected = VectorBounds {
-            msb: self.constant_index(msb)?,
-            lsb: self.constant_index(lsb)?,
+            msb: msb_value,
+            lsb: lsb_value,
         };
         self.validate_part_bounds(selected, range, span)
     }
@@ -8078,9 +8127,56 @@ impl ProcessLowerer<'_> {
         constants::scoped_index(self, expression, None)
     }
 
-    fn constant_index(&mut self, expression: &Expression) -> Option<i64> {
+    fn unknown_selector(&self, expression: &Expression) -> bool {
+        self.calls.icarus_extensions
+            && constants::unknown_selector(
+                expression,
+                self.constants,
+                self.time_scale,
+                constants::QueryScope::Process(self),
+            )
+    }
+
+    fn unknown_part(
+        &self,
+        msb: &Expression,
+        high: Option<i64>,
+        lsb: &Expression,
+        low: Option<i64>,
+    ) -> bool {
+        (high.is_none() || low.is_none())
+            && (high.is_some() || self.unknown_selector(msb))
+            && (low.is_some() || self.unknown_selector(lsb))
+    }
+
+    /// An unknown fixed selector writes no storage, including when it is
+    /// part of a concatenation. Keep its width for splitting the RHS and
+    /// reuse normal clipping. A valid declaration spans at most the vector
+    /// limit, so either the upper or the lower interval is representable.
+    fn outside_range(range: VectorBounds, width: u32) -> (i64, i64) {
+        let width = i64::from(width);
+        let high = range.msb.max(range.lsb);
+        if let Some(end) = high.checked_add(width) {
+            (high + 1, end)
+        } else {
+            let low = range.msb.min(range.lsb);
+            (low - width, low - 1)
+        }
+    }
+
+    fn constant_index(
+        &mut self,
+        expression: &Expression,
+        range: VectorBounds,
+        width: u32,
+        ascending: bool,
+    ) -> Option<i64> {
         match self.constant(expression) {
             Some(index) => Some(index),
+            None if self.unknown_selector(expression) => {
+                let (low, high) = Self::outside_range(range, width);
+                Some(if ascending { low } else { high })
+            }
             None => {
                 self.error(
                     "a bit or part select must have constant bounds representable as signed 64-bit integers",

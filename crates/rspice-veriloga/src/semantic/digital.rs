@@ -4052,9 +4052,22 @@ impl SemanticAnalyzer {
                 select.width.span(),
             );
         }
-        if !runtime_base && self.digital_selector_value(&select.base, index).is_none() {
+        if !runtime_base
+            && self.digital_selector_value(&select.base, index).is_none()
+            && !self.unknown_selector(&select.base)
+        {
             self.refuse_run_time_select_bound(name, &select.base, SelectBound::FixedBit);
         }
+    }
+
+    fn unknown_selector(&self, expression: &Expression) -> bool {
+        self.icarus_extensions
+            && crate::canonical_ir::digital_lower::unknown_selector(
+                expression,
+                &self.digital_selector_constants,
+                self.current_time_scale,
+                &self.digital_scopes,
+            )
     }
 
     fn digital_selector_value(
@@ -4202,6 +4215,11 @@ impl SemanticAnalyzer {
                 .digital_selector_value(lsb, index)
                 .and_then(|v| v.as_exact_i64());
             let (Some(high), Some(low)) = (high, low) else {
+                if (high.is_some() || self.unknown_selector(msb))
+                    && (low.is_some() || self.unknown_selector(lsb))
+                {
+                    return;
+                }
                 self.record_error_at(
                     SemanticErrorKind::InvalidExpression(
                         "The bounds of a packed array part-select must be constants that fit a \
@@ -4521,7 +4539,9 @@ impl SemanticAnalyzer {
             return None;
         }
         let Some(value) = self.digital_selector_value(expression, index) else {
-            self.refuse_run_time_select_bound(name, expression, bound);
+            if !self.unknown_selector(expression) {
+                self.refuse_run_time_select_bound(name, expression, bound);
+            }
             return None;
         };
         let Some(selected) = value.as_exact_i64() else {

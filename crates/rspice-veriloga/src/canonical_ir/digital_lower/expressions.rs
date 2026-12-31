@@ -697,7 +697,7 @@ enum Work<'a> {
     ArrayOffset(BlockId, Vec<(i64, i64)>, Vec<bool>),
     /// Packed select, declared range, index signedness and result domain.
     BitSelect(BlockId, ValueId, VectorBounds, bool, bool),
-    ArraySelect(BlockId, &'a crate::ast::ArraySelectExpr, VectorBounds),
+    ArraySelect(BlockId, &'a crate::ast::ArraySelectExpr, VectorBounds, u32),
     /// Input, its authored range, base signedness, width, `+:`.
     IndexedSelect(
         BlockId,
@@ -1004,7 +1004,7 @@ pub(super) fn lower_prepared(
                 });
                 continue;
             }
-            Work::ArraySelect(block, access, range) => {
+            Work::ArraySelect(block, access, range, width) => {
                 let input = values.pop().expect("array word");
                 match &access.select {
                     PackedSelect::Bit(bit) => {
@@ -1026,6 +1026,7 @@ pub(super) fn lower_prepared(
                         lsb,
                         access.span,
                         shapes,
+                        width,
                     )),
                 }
                 continue;
@@ -1233,6 +1234,7 @@ pub(super) fn lower_prepared(
                         &select.lsb,
                         select.span,
                         shapes,
+                        context.width,
                     )
                 } else {
                     lowerer.unknown(1)
@@ -1379,7 +1381,7 @@ pub(super) fn lower_prepared(
                     continue;
                 };
                 if packed.is_some() {
-                    pending.push(Work::ArraySelect(block, access, range));
+                    pending.push(Work::ArraySelect(block, access, range, context.width));
                 }
                 let signed = rank == 1 && shapes.get(indices[0]).signed;
                 pending.push(if lowerer.is_driver_array(&access.name) {
@@ -2090,8 +2092,14 @@ fn part_read(
     lsb: &Expression,
     span: Span,
     shapes: &Shapes,
+    context_width: u32,
 ) -> ValueId {
-    let Some((msb, lsb)) = shapes.constant(msb).zip(shapes.constant(lsb)) else {
+    let high = shapes.constant(msb);
+    let low = shapes.constant(lsb);
+    let (Some(msb), Some(lsb)) = (high, low) else {
+        if lowerer.unknown_part(msb, high, lsb, low) {
+            return lowerer.unknown(context_width.max(1));
+        }
         lowerer.error("a bit or part select must have constant bounds representable as signed 64-bit integers", span);
         return lowerer.unknown(1);
     };

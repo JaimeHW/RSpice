@@ -416,7 +416,8 @@ use smol_str::SmolStr;
 /// Version 302 retains nominal enum identity across hierarchical references.
 /// Version 303 distinguishes zero-time void functions from tasks in digital calls.
 /// Version 304 resolves indexed interfaces through generated modport bindings.
-pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 304;
+/// Version 305 keeps unknown fixed selectors outside storage in Icarus mode.
+pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 305;
 
 /// Collision-resistant identity of one exact preprocessed source closure.
 pub fn source_identity(source_text: &str) -> String {

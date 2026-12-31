@@ -697,7 +697,8 @@ use super::*;
 // Version 288 retains nominal enum identity across hierarchical references.
 // Version 289 distinguishes zero-time void functions from tasks in digital calls.
 // Version 290 resolves indexed interfaces through generated modport bindings.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 290;
+// Version 291 keeps unknown fixed selectors outside storage in Icarus mode.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 291;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]

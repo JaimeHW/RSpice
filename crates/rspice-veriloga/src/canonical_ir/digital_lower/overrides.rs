@@ -22,24 +22,25 @@ impl ProcessLowerer<'_> {
         block: BlockId,
         statement: &DigitalProceduralContinuous,
     ) {
-        // Icarus ignores a standalone force/release of a net-array word
+        // Icarus ignores a standalone override of an array word
         // whose fixed coordinate is unknown or outside the declaration.
         if self.calls.icarus_extensions
-            && matches!(
-                statement.kind,
-                ProceduralContinuousKind::Force | ProceduralContinuousKind::Release
-            )
             && let DigitalLValue::BitSelect { name, index, .. } = &statement.target
             && let Some(array) = self.array_declaration(name)
-            && !self.signals[usize::from(array.storage.base)].procedurally_assignable
+            && (self.signals[usize::from(array.storage.base)].procedurally_assignable
+                || matches!(
+                    statement.kind,
+                    ProceduralContinuousKind::Force | ProceduralContinuousKind::Release
+                ))
             && self.array_rank(name) == 1
-            && (matches!(index.as_ref(), Expression::Digital(crate::ast::DigitalExpr::FourState(literal))
-                  if literal.value.has_unknown_bits())
-                || self.constant(index).is_some_and(|coordinate| {
+            && (self.constant(index).map_or_else(
+                || self.unknown_selector(index),
+                |coordinate| {
                     array
                         .layout()
                         .is_ok_and(|layout| layout.slot(&[coordinate], 0).is_err())
-                }))
+                },
+            ))
         {
             return;
         }
@@ -201,7 +202,18 @@ impl ProcessLowerer<'_> {
             );
             return None;
         }
-        self.write_target(target)
+        let before = self.diagnostics.len();
+        let resolved = self.write_target(target);
+        if resolved.is_none() && self.diagnostics.len() == before {
+            // A continuous driver with an invalid array coordinate can
+            // simply emit no signal write. A composite force/release cannot
+            // discard its other targets along with the invalid word.
+            self.error(
+                format!("a procedural `{keyword}` cannot bind this out-of-range word of `{name}` within an override"),
+                target.span(),
+            );
+        }
+        resolved
     }
 
     /// Resolve the targets of one statement, most significant first. A

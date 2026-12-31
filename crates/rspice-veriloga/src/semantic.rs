@@ -687,6 +687,7 @@ pub struct SemanticAnalyzer {
     /// Compile output tasks as warned no-ops
     /// ([`crate::CompilerOptions::discard_output_tasks`]).
     discard_output_tasks: bool,
+    icarus_extensions: bool,
     limexp: crate::LimexpMode,
     /// Names whose declaration was refused: a use of one is not reported
     /// again as an undeclared symbol.
@@ -924,6 +925,7 @@ impl SemanticAnalyzer {
             function_side_effects: Vec::new(),
             inout_writes: Vec::new(),
             discard_output_tasks: false,
+            icarus_extensions: false,
             limexp: crate::LimexpMode::default(),
             local_counter: 0,
             next_analog_site: 0,
@@ -998,6 +1000,11 @@ impl SemanticAnalyzer {
     /// Compile output tasks as warned no-ops when `discard` is set.
     pub(crate) fn discarding_output_tasks(mut self, discard: bool) -> Self {
         self.discard_output_tasks = discard;
+        self
+    }
+
+    pub(crate) fn allowing_icarus_extensions(mut self, enabled: bool) -> Self {
+        self.icarus_extensions = enabled;
         self
     }
 

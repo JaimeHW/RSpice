@@ -620,8 +620,8 @@ pub struct CompilerOptions {
     /// written `ddt(q)` even when a switched coefficient multiplies its result.
     /// A module can also opt in with `(* rspice_terminal_charges *)`.
     pub terminal_charges: bool,
-    /// Accept the Icarus extension for constant bit and part selections
-    /// of procedural assign/deassign and force/release variable targets.
+    /// Accept Icarus extensions for procedural variable overrides, unknown
+    /// constant selectors and out-of-range continuous array targets.
     /// Verilog-AMS compilation keeps the IEEE 1364 §9.3 restrictions by default.
     pub icarus_extensions: bool,
 }
@@ -2171,6 +2171,7 @@ impl VerilogACompiler {
         // compiler whose defaults have changed.
         let mut analyzer = SemanticAnalyzer::new()
             .discarding_output_tasks(self.options.discard_output_tasks)
+            .allowing_icarus_extensions(self.options.icarus_extensions)
             .with_limexp(replay.map_or(self.options.limexp, |meta| meta.limexp_mode()));
         let mut analyzed = if module_name.is_some() {
             analyzer.analyze_selected(&source_file, module_name)?
@@ -2531,6 +2532,7 @@ impl VerilogACompiler {
                 .insert(index + 1, ast::Item::Module(module.clone()));
             let mut promoted = SemanticAnalyzer::new()
                 .discarding_output_tasks(analyzed.discard_output_tasks)
+                .allowing_icarus_extensions(self.options.icarus_extensions)
                 .with_limexp(analyzed.limexp)
                 .analyze_selected(&source, Some(name))?;
             promoted.discipline_resolution = analyzed.discipline_resolution;

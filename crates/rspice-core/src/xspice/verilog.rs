@@ -811,8 +811,8 @@ pub struct HdlTestbenchOptions {
     /// The run ends at the first tick past this one. `None` is the exact tick
     /// range's limit.
     pub tick_ceiling: Option<u64>,
-    /// Accept selected variable targets for procedural overrides, an
-    /// Icarus extension to IEEE 1364 section 9.3.
+    /// Accept Icarus extensions for procedural variable overrides, unknown
+    /// constant selectors and out-of-range continuous array targets.
     pub icarus_extensions: bool,
 }
 

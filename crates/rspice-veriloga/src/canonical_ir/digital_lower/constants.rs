@@ -212,6 +212,28 @@ pub(super) fn analyzed_selector(
     )
 }
 
+/// Only a genuinely constant X/Z expression can denote an ignored target
+/// in compatibility mode. A runtime value, overflowing integer and invalid
+/// constant expression all require their ordinary diagnostics.
+pub(super) fn unknown_selector(
+    expression: &Expression,
+    resolved: &ResolvedConstants,
+    time_scale: crate::time_scale::ModuleTimeScale,
+    scope: QueryScope<'_>,
+) -> bool {
+    matches!(
+        constant_value(
+            expression,
+            resolved,
+            time_scale,
+            None,
+            Context::SELF_DETERMINED,
+            Some(scope),
+        ),
+        Some((DigitalScalar::FourState(value), _)) if value.has_unknown()
+    )
+}
+
 pub(super) fn scoped_index(
     scope: &ProcessLowerer<'_>,
     expression: &Expression,

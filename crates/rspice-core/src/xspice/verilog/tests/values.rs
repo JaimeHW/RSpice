@@ -5,6 +5,98 @@
 
 use super::*;
 
+#[test]
+fn constant_unknown_selects_preserve_neighbors_only_in_compatibility_mode() {
+    // Verified with iverilog 13 -g2005. Invalid fixed part bounds are
+    // diagnostics in the standard language modes (including SV 2017).
+    let source = r#"module tb;
+  localparam [3:0] X = 4'b10x1;
+  localparam [7:0] P = 8'h69;
+  wire [2:-1] n;
+  wire [-1:2] m;
+  wire [2:0] a [2:1];
+  reg [7:0] v, r, s;
+  reg [2:0] b [2:1];
+  assign n = 4'b0110;
+  assign n[X] = 1;
+  assign n[1'bz+:3] = 3'b111;
+  assign m = 4'b0110;
+  assign m[0:X] = 1;
+  assign m[X-:3] = 3'b111;
+  assign a[1] = 3'd2;
+  assign a[2] = 3'd4;
+  assign a[0] = 3'd1;
+  assign a[X] = 3'd7;
+  initial begin
+    v = 8'h96;
+    b[1] = 3'd3; b[2] = 3'd5;
+    v[X:0] = 0;
+    v[7:1'bz] <= 0;
+    assign b[X] = 3'd1;
+    assign v[X:0] = 0;
+    force n[1'bz] = 1;
+    force m[X-:2] = 1;
+    r = v[7:X];
+    s = P['dz:0];
+    #1 $display("%h %b %b %b %b %d%d %d%d",v,r,s,n,m,a[1],a[2],b[1],b[2]);
+    release n[1'bz]; release m[X-:2];
+    deassign v[X:0]; deassign b[X];
+    v = 8'h5a;
+    #1 $display("%h %b %b",v,n,m);
+  end
+endmodule"#;
+    for schedule in [HdlSchedule::Source, HdlSchedule::ReverseActive] {
+        let options = HdlTestbenchOptions {
+            schedule,
+            icarus_extensions: true,
+            ..Default::default()
+        };
+        let report = testbench(&[("tb.v", source)], &options);
+        assert_eq!(
+            stdout(&report),
+            "96 xxxxxxxx xxxxxxxx 0110 0110 24 35\n5a 0110 0110\n"
+        );
+    }
+    for (body, extensions, expected) in [
+        (
+            "reg [7:0] q; initial q[7:1'bx]=1;",
+            false,
+            "constant bounds",
+        ),
+        (
+            "integer i; reg [7:0] q; initial q[1'bx:i]=1;",
+            true,
+            "constant bounds",
+        ),
+        (
+            "integer i; wire [7:0] q; assign q[i]=1;",
+            true,
+            "constant selector",
+        ),
+        ("wire [7:0] q; assign q[0+:1'bx]=1;", true, "width"),
+        (
+            "wire a[0:1]; wire b; initial force {a[2], b}=2'b11;",
+            true,
+            "out-of-range word",
+        ),
+        (
+            "wire [7:0] q; assign q[97'd18446744073709551616]=1;",
+            true,
+            "constant selector",
+        ),
+    ] {
+        let result = run_digital_testbench(
+            &[("tb.sv".into(), format!("module tb; {body} endmodule"))],
+            &HdlTestbenchOptions {
+                icarus_extensions: extensions,
+                ..Default::default()
+            },
+        );
+        let message = result.expect_err(body).to_string();
+        assert!(message.contains(expected), "{body}: {message}");
+    }
+}
+
 /// IEEE 1800-2017 §11.5.1. An invalid single-bit select from bit
 /// yields 0. Even for bit, a part-select fills missing positions with X.
 /// The parameter's declared type survives folding and local shadowing.
