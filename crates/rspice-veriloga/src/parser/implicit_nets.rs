@@ -117,7 +117,7 @@ pub(super) fn declare(
         values,
         imports: &imports,
     };
-    let result = scope(module, &references, &rules);
+    let result = scope(module, &references, &rules, None);
     module.imports = imports;
     result.map(|_| ())
 }
@@ -126,9 +126,13 @@ fn scope(
     module: &mut Module,
     parents: &HashSet<SmolStr>,
     rules: &Rules<'_>,
+    genvar: Option<&SmolStr>,
 ) -> Result<HashSet<SmolStr>, ParseError> {
     let mut known = parents.clone();
     known.extend(module.declared_names());
+    // Each iteration declares a localparam with the genvar's name. It
+    // already binds in instance actuals before unrolling materializes it.
+    known.extend(genvar.cloned());
     known.insert("inf".into());
     // Direction and range alone ordinarily imply a wire port. `none` requires
     // an explicit type or discipline, including a separate body declaration.
@@ -318,9 +322,13 @@ fn name_construct(
     reserved: &HashSet<SmolStr>,
     rules: &Rules<'_>,
 ) -> Result<(), ParseError> {
+    let mut genvar = None;
     let blocks: Vec<_> = match construct {
         GenerateConstruct::Block(block) => vec![block],
-        GenerateConstruct::Loop(value) => vec![&mut value.body],
+        GenerateConstruct::Loop(value) => {
+            genvar = Some(&value.genvar);
+            vec![&mut value.body]
+        }
         GenerateConstruct::Conditional(value) => std::iter::once(&mut value.then_block)
             .chain(value.else_block.as_mut())
             .collect(),
@@ -346,7 +354,7 @@ fn name_construct(
             }
             block.name = Some(format!("genblk{number}").into());
         }
-        let locals = scope(&mut block.items, known, rules)?;
+        let locals = scope(&mut block.items, known, rules, genvar)?;
         let reserved = block.items.declared_names();
         constructs(&mut block.nested, &locals, &reserved, rules)?;
     }

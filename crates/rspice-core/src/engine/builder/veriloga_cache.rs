@@ -680,7 +680,8 @@ use super::*;
 // Version 271 binds concurrent assertions to their selected generate scopes.
 // Version 272 preserves simulation checks for concurrent assumptions.
 // Version 273 retains time queries and typed arguments for deferred property diagnostics.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 273;
+// Version 274 binds inline genvars before inferring generated implicit nets.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 274;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]

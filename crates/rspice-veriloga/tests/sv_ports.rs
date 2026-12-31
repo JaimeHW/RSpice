@@ -43,6 +43,44 @@ fn initial(plan: &CanonicalDigitalPlan, name: &str) -> String {
 }
 
 #[test]
+fn inline_genvar_binds_in_direct_and_nested_instance_port_connections() {
+    let source = r#"module tap(input wire x,output wire z); assign z=x; endmodule
+        module top;
+          wire [2:0] a=3'b101;
+          wire [2:0] y;
+          for(genvar i=0;i<3;i++) begin: lane
+            wire b;
+            tap first(.x(a[i]),.z(b));
+            if(i<2) begin: low
+              tap second(.x(b),.z(y[i]));
+            end else begin: high
+              tap second(b,y[i]);
+            end
+          end
+        endmodule"#;
+    for default_net in ["wire", "none"] {
+        let src = format!("`default_nettype {default_net}\n{source}");
+        let plan = compile(&src).unwrap_or_else(|error| panic!("{src}: {error}"));
+        assert!(
+            !plan
+                .signals
+                .iter()
+                .any(|s| s.name == "i" || s.name.ends_with(".i"))
+        );
+        let err = compile(&src.replace("wire b;", "wire b; wire i;")).unwrap_err();
+        assert!(err.to_string().contains("already declares"), "{err}");
+    }
+    let err = compile(&format!(
+        "`default_nettype none\n{source}\nmodule rogue; tap bad(i,); endmodule"
+    ))
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("requires a net declaration"),
+        "{err}"
+    );
+}
+
+#[test]
 fn non_ansi_port_signing_is_per_name_and_independent_of_declaration_order() {
     let ports = "output signed x; output y; output z; output unsigned u; output signed v;";
     let wire = "wire x=1, z=1; wire signed y=1, u=1; wire unsigned v=1;";
