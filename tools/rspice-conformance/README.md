@@ -206,10 +206,10 @@ Use ordinary runs for expected refusals, perturbation, recording or external
 comparisons. With `--producer`, adding `--expect-route` also checks the
 returned metadata and observation shape. Replaying a case cannot qualify live
 execution. The Verilog host marker identifies the discrete engine only.
-Set `RSPICE_GIT_REV` to the exact source revision when building a runner
-for qualification. Otherwise the case format uses the checkout revision
-at runtime. An unknown revision cannot qualify. Leave `--expect-route`
-off exploratory replays from a different revision.
+The runner records the full Git commit at build time. For source archives,
+set `RSPICE_GIT_REV` to the 40-character source commit when building.
+An unknown revision cannot qualify. Leave `--expect-route` off exploratory
+replays from a different revision.
 
 `rspice-mixed-corpus run` and `capture` take `--jobs N`, the most cells (or
 oracle captures) running at once. The default is one per hardware thread.

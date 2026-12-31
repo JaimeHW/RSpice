@@ -345,21 +345,9 @@ fn sideband_suffix(name: &str) -> Option<(&str, i64)> {
     Some((base, selector.trim().parse().ok()?))
 }
 
-/// The repository revision the producer was built from, best effort.
+/// The revision compiled into this producer, also used by strict verification.
 pub fn rspice_rev() -> String {
-    if let Some(rev) = option_env!("RSPICE_GIT_REV") {
-        return rev.to_owned();
-    }
-    let root = super::workspace_root();
-    std::process::Command::new("git")
-        .args(["rev-parse", "--short=12", "HEAD"])
-        .current_dir(&root)
-        .output()
-        .ok()
-        .filter(|output| output.status.success())
-        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
-        .filter(|rev| !rev.is_empty())
-        .unwrap_or_else(|| "unknown".to_owned())
+    env!("RSPICE_GIT_REV").to_owned()
 }
 
 #[cfg(test)]
