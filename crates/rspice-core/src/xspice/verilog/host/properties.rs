@@ -51,6 +51,12 @@ struct Attempt {
 #[serde(deny_unknown_fields)]
 struct State {
     sample: u64,
+    disabled: u64,
+    vacuous: u64,
+    passed: u64,
+    failed: u64,
+    canceled: u64,
+    unfinished: u64,
     last: Option<Slot>,
     pending: VecDeque<Attempt>,
     history: Vec<VecDeque<Bit>>,
@@ -189,6 +195,37 @@ impl Image<FourStateValue> {
 }
 
 impl Properties {
+    pub(super) fn reports(
+        &self,
+        plan: &CanonicalDigitalPlan,
+    ) -> Vec<super::super::HdlPropertyReport> {
+        self.image
+            .states
+            .iter()
+            .zip(&plan.properties)
+            .map(|(state, property)| super::super::HdlPropertyReport {
+                kind: "concurrent",
+                scope: plan.scopes[property.scope.index()].path.to_string(),
+                label: property.label.as_ref().map(ToString::to_string),
+                file: property
+                    .origin
+                    .as_ref()
+                    .map_or_else(String::new, |o| o.file.to_string()),
+                line: property.origin.as_ref().map_or(0, |o| o.line),
+                clock: Some(plan.signals[usize::from(property.clock)].name.to_string()),
+                edge: Some(property.edge.keyword()),
+                samples: state.sample,
+                disabled: state.disabled,
+                attempts: state.sample - state.disabled - state.vacuous,
+                vacuous: state.vacuous,
+                passed: state.passed,
+                failed: state.failed,
+                canceled: state.canceled,
+                pending: state.unfinished + state.pending.len() as u64,
+            })
+            .collect()
+    }
+
     pub(super) fn for_plan(plan: &CanonicalDigitalPlan) -> Option<Box<Self>> {
         if plan.properties.is_empty() && plan.clocking.is_empty() {
             return None;
@@ -332,6 +369,7 @@ impl Properties {
                     read(store, id)
                 };
                 if evaluate(&plan.properties[index].disable, &live) == Bit::One {
+                    state.canceled += state.pending.len() as u64;
                     state.pending.clear();
                 }
             }
@@ -441,6 +479,8 @@ impl Properties {
             let disabled = !property.disable.is_empty()
                 && evaluate(&property.disable, &|id, _| read(store, id)) == Bit::One;
             if disabled {
+                state.disabled += 1;
+                state.canceled += state.pending.len() as u64;
                 state.pending.clear();
             } else {
                 if property.antecedent.is_empty()
@@ -450,6 +490,8 @@ impl Properties {
                         sample: state.sample,
                         started: slot,
                     });
+                } else {
+                    state.vacuous += 1;
                 }
                 // Every attempt has the same delay window. A true observation
                 // satisfies the whole eligible prefix, otherwise expire only
@@ -468,7 +510,10 @@ impl Properties {
                         .is_some_and(|a| state.sample - a.sample >= u64::from(threshold))
                     {
                         let attempt = state.pending.pop_front().expect("eligible attempt");
-                        if value != Bit::One {
+                        if value == Bit::One {
+                            state.passed += 1;
+                        } else {
+                            state.failed += 1;
                             self.failures.push(Failure {
                                 property: index,
                                 attempt,
@@ -628,6 +673,7 @@ impl Properties {
         clock: DigitalClock,
     ) {
         for (state, property) in self.image.states.iter_mut().zip(&plan.properties) {
+            state.unfinished += state.pending.len() as u64;
             for attempt in state.pending.drain(..) {
                 effects.report_property(
                     plan,
@@ -707,6 +753,23 @@ impl Properties {
             .zip(&plan.properties)
             .zip(&self.index.histories)
         {
+            let total = [
+                state.disabled,
+                state.vacuous,
+                state.passed,
+                state.failed,
+                state.canceled,
+                state.unfinished,
+            ]
+            .into_iter()
+            .try_fold(state.pending.len() as u64, u64::checked_add);
+            if total != Some(state.sample)
+                || (property.disable.is_empty() && (state.disabled != 0 || state.canceled != 0))
+                || (property.antecedent.is_empty() && state.vacuous != 0)
+                || (property.window.1 == 0 && (state.canceled != 0 || state.unfinished != 0))
+            {
+                return Err("invalid assertion outcome counts".into());
+            }
             if state.last.is_some() != (state.sample != 0)
                 || state.last.is_some_and(beyond)
                 || state.history.len() != inputs.len()

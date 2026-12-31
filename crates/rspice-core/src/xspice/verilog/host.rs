@@ -1194,6 +1194,12 @@ impl DigitalHost {
         self.effects.severities()
     }
 
+    pub(super) fn property_reports(&self) -> Vec<super::HdlPropertyReport> {
+        self.properties
+            .as_ref()
+            .map_or_else(Vec::new, |properties| properties.reports(&self.plan))
+    }
+
     /// Whether time may advance past `tick`: not once the design has
     /// finished at an earlier tick (IEEE 1364-2005 section 17.4.1). The tick
     /// it finished at still completes every region.

@@ -1641,6 +1641,14 @@ endmodule
         assert_eq!(image(&restored), saved);
         for host in [&mut accepted, &mut retry, &mut restored] {
             host.advance_to(7).unwrap();
+            let stats = host.property_reports();
+            let p = &stats[0];
+            assert_eq!(
+                (
+                    p.samples, p.attempts, p.vacuous, p.passed, p.failed, p.pending
+                ),
+                (4, 2, 2, 1, 1, 0)
+            );
             host.end_hdl_run(7, 7e-9);
             host.end_hdl_run(7, 7e-9);
             let records = host.drain_hdl_output();
@@ -1649,13 +1657,15 @@ endmodule
             assert!(records[0].text.contains("from tick 1"));
             assert!(records[0].text.contains("$past(d,2)=0"), "{records:?}");
         }
-        for field in ["history", "pending"] {
+        for field in ["history", "pending", "failed", "canceled"] {
             let mut value = serde_json::to_value(&saved).unwrap();
             let state = &mut value["properties"]["states"][0];
             if field == "history" {
                 state["history"][0] = json!([]);
-            } else {
+            } else if field == "pending" {
                 state["pending"][1]["sample"] = json!(1);
+            } else {
+                state[field] = json!(u64::MAX);
             }
             let invalid: HostCheckpoint = serde_json::from_value(value).unwrap();
             assert!(

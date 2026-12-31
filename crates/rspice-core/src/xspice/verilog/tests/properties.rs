@@ -39,6 +39,10 @@ module top;
 endmodule"#,
         |r| {
             assert_eq!(r.errors, 3, "{r:?}");
+            assert_eq!(r.properties.len(), 2);
+            for p in &r.properties {
+                assert_eq!((p.samples, p.disabled, p.attempts, p.vacuous), (5, 1, 2, 2));
+            }
             let failures: Vec<_> = diagnostics(r)
                 .map(|f| {
                     assert!(f.origin.file.ends_with("prop.sv"));
@@ -126,6 +130,29 @@ fn a_grant_can_discharge_two_attempts_and_a_reset_between_edges_cancels_one() {
 endmodule"#,
         |r| {
             assert_eq!(r.errors, 3, "{r:?}");
+            let stats: Vec<_> = r
+                .properties
+                .iter()
+                .map(|p| {
+                    assert_eq!(
+                        (p.kind, p.scope.as_str(), p.edge),
+                        ("concurrent", "top", Some("posedge"))
+                    );
+                    assert_eq!((p.samples, p.disabled, p.attempts, p.vacuous), (7, 0, 5, 2));
+                    assert_eq!(p.attempts, p.passed + p.failed + p.canceled + p.pending);
+                    (
+                        p.label.as_deref(),
+                        p.passed,
+                        p.failed,
+                        p.canceled,
+                        p.pending,
+                    )
+                })
+                .collect();
+            assert_eq!(
+                stats,
+                [(Some("grant"), 2, 1, 1, 1), (Some("next"), 1, 2, 1, 1)]
+            );
             let events: Vec<_> = diagnostics(r)
                 .map(|f| {
                     let HdlStream::Diagnostic { severity } = f.stream else {

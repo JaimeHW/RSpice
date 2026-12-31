@@ -867,11 +867,34 @@ pub enum HdlTestbenchEnd {
     TickCeiling,
 }
 
+/// One elaborated check, including zero-attempt and unfinished instances.
+/// Samples partition into disabled, vacuous and nonvacuous attempts. Each
+/// attempt passes, fails, is canceled by a live reset, or remains pending.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct HdlPropertyReport {
+    pub kind: &'static str,
+    pub scope: String,
+    pub label: Option<String>,
+    pub file: String,
+    pub line: u32,
+    pub clock: Option<String>,
+    pub edge: Option<&'static str>,
+    pub samples: u64,
+    pub disabled: u64,
+    pub attempts: u64,
+    pub vacuous: u64,
+    pub passed: u64,
+    pub failed: u64,
+    pub canceled: u64,
+    pub pending: u64,
+}
+
 /// What a testbench run produced.
 #[derive(Debug, Clone)]
 pub struct HdlTestbenchReport {
     /// Every output record, in emission order.
     pub records: Vec<crate::config::HdlOutputRecord>,
+    pub properties: Vec<HdlPropertyReport>,
     pub end: HdlTestbenchEnd,
     /// The level of the `$finish`, `$stop` or `$fatal` that ended the run.
     pub finish_level: Option<u8>,
@@ -1258,6 +1281,7 @@ fn execute_testbench(
     let severities = host.hdl_severities();
     Ok(HdlTestbenchReport {
         records,
+        properties: host.property_reports(),
         end,
         finish_level: finish.map(|finish| finish.level),
         end_tick,
