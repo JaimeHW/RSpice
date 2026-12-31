@@ -1178,7 +1178,8 @@ fn with_op_bias(app: &mut RSpiceApp, load: &str, save: &str) {
 
 /// A folder of its own for a design saved as `rc.rsch`, empty.
 pub(super) fn design_folder(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("rspice-op-bias-{name}-{}", std::process::id()));
+    let dir = rspice_app_state::fixture_root::canonical_temp_dir()
+        .join(format!("rspice-op-bias-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("the design's folder");
     dir
@@ -1491,7 +1492,7 @@ fn a_loadbias_card_on_a_blocks_sheet_starts_the_block_from_its_file() {
     )
     .expect("the bias file");
     let named = |file: &str| dir.join(file).display().to_string().replace('\\', "/");
-    let mut app = rc_block_with_directive(&format!(".loadbias {}", named("block.txt")));
+    let mut app = rc_block_with_directive(&format!(".loadbias \"{}\"", named("block.txt")));
     let (_, volts) = ran(&mut app, "X1.OUT");
     assert!(
         volts[0] == 0.25,
@@ -1499,7 +1500,7 @@ fn a_loadbias_card_on_a_blocks_sheet_starts_the_block_from_its_file() {
         volts[0]
     );
 
-    let mut app = rc_block_with_directive(&format!(".loadbias {}", named("gone.txt")));
+    let mut app = rc_block_with_directive(&format!(".loadbias \"{}\"", named("gone.txt")));
     app.invalidate_simulation_preflight();
     start(&mut app.state, &mut app.simulation_controller, false);
     app.settle_preflight();

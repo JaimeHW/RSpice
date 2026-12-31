@@ -32,6 +32,20 @@ mod settings;
 mod sheets;
 mod simulate;
 
+/// Opening a project or its Models page starts an asynchronous disk check.
+/// Let it finish before reading a file status or a missing-file notice.
+#[cfg(not(target_arch = "wasm32"))]
+fn settle_model_files(app: &mut crate::RSpiceApp) {
+    let started = std::time::Instant::now();
+    while app.state.model.follow_model_files_look() {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(60),
+            "checking model files"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
 /// A dock's header height at a desktop window: the document bar's, as the
 /// shell lays it out. A test that draws a dock on its own passes it.
 fn dock_header_height() -> f32 {

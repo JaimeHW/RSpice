@@ -262,15 +262,7 @@ fn linked_files_not_found_on_open_are_said_once_and_located_from_the_notice() {
 
     let mut e = Engineer::new_project("blank");
     assert!(e.replay.app.state.load_project_from_path(&project));
-    // The files are looked at beside the opening, which does not wait.
-    let started = std::time::Instant::now();
-    while e.replay.app.state.model.follow_model_files_look() {
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(60),
-            "the linked files are looked at"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
+    crate::feature_tests::settle_model_files(&mut e.replay.app);
     let notices = e.replay.app.state.model.notices.take();
     let said = notices
         .iter()

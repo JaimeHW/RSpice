@@ -472,6 +472,7 @@ fn locate_file_repoints_a_row_at_the_file_where_it_now_is() {
     drop(before);
     e.setup_page("Analyses");
     e.setup_page("Models");
+    crate::feature_tests::settle_model_files(&mut e.replay.app);
     let row = row_of(&mut e, "diodes.lib");
     assert!(
         row.label.contains("Not found"),
