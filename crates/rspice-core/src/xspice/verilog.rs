@@ -942,21 +942,37 @@ pub fn run_digital_testbench_observed(
     }
 }
 
-fn execute_testbench(
+/// Compile, elaborate and link the testbench without executing its processes.
+/// A legal declaration with no executable content is sufficient here. A
+/// simulation with a ceiling of zero would still run initial blocks and
+/// could perform file I/O or fail at time zero.
+pub fn compile_digital_testbench(
+    sources: &[(std::path::PathBuf, String)],
+    options: &HdlTestbenchOptions,
+    control: TestbenchControl<'_>,
+) -> Result<(), DigitalRunError> {
+    match prepare_testbench(sources, options, &control) {
+        Ok(_) | Err(DigitalRunError::NoDigitalContent { .. }) => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+fn check_cancelled(control: &TestbenchControl<'_>) -> Result<(), DigitalRunError> {
+    if control.cancelled.is_some_and(|cancelled| cancelled()) {
+        Err(DigitalRunError::Scheduler(
+            crate::xspice::event_scheduler::SchedulerError::Aborted,
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+fn prepare_testbench(
     sources: &[(std::path::PathBuf, String)],
     options: &HdlTestbenchOptions,
     control: &TestbenchControl<'_>,
-) -> Result<HdlTestbenchReport, DigitalRunError> {
-    let poll = || {
-        if control.cancelled.is_some_and(|cancelled| cancelled()) {
-            Err(DigitalRunError::Scheduler(
-                crate::xspice::event_scheduler::SchedulerError::Aborted,
-            ))
-        } else {
-            Ok(())
-        }
-    };
-    poll()?;
+) -> Result<CanonicalDigitalPlan, DigitalRunError> {
+    check_cancelled(control)?;
     let compiler = VerilogACompiler::new(CompilerOptions {
         include_paths: options.include_dirs.clone(),
         defines: control.defines.to_vec(),
@@ -1047,7 +1063,7 @@ fn execute_testbench(
         .into_iter()
         .filter(|module| !instantiated.contains(module))
     {
-        poll()?;
+        check_cancelled(control)?;
         let artifact = prepared.compile(Some(&module)).map_err(compile_error)?;
         if !artifact.mir.equations.is_empty() || !artifact.digital.absdelta.is_empty() {
             return Err(DigitalRunError::MixedSignalModule {
@@ -1124,6 +1140,16 @@ fn execute_testbench(
             })?
             .plan
     };
+    Ok(plan)
+}
+
+fn execute_testbench(
+    sources: &[(std::path::PathBuf, String)],
+    options: &HdlTestbenchOptions,
+    control: &TestbenchControl<'_>,
+) -> Result<HdlTestbenchReport, DigitalRunError> {
+    let plan = prepare_testbench(sources, options, control)?;
+    let poll = || check_cancelled(control);
     let resolution = TimeResolution::new(plan.timing.precision_exponent)?;
     let ceiling = match (options.tick_ceiling, control.end_tick) {
         (Some(_), Some(_)) => {

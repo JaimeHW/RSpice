@@ -49,7 +49,7 @@ use super::manifest::Row;
 use super::select::{Candidate, Class};
 
 /// The schema of a [`CaseResult`].
-pub const RESULT_SCHEMA: &str = "rspice-ivtest-case/1";
+pub const RESULT_SCHEMA: &str = "rspice-ivtest-case/2";
 
 /// The prefix of a worker's answer line; any other line on its standard
 /// output is not the protocol's and is ignored.
@@ -100,8 +100,7 @@ pub struct CaseSpec {
     pub specify: bool,
     /// `-Tmin`/`-Ttyp`/`-Tmax`, as `min`/`typ`/`max`.
     pub delay_select: Option<String>,
-    /// Compile and run time zero only (compile-error and compile-only
-    /// tests, which Icarus never executes).
+    /// Compile and elaborate without starting the simulator (CE and CO).
     pub compile_only: bool,
     pub schedule: Schedule,
     /// Whether the gold log holds standard error with standard output, as
@@ -211,7 +210,7 @@ fn execute_end(spec: &CaseSpec) -> RunEnd {
     use rspice_core::config::{HdlDelaySelect, HdlStream};
     use rspice_core::xspice::verilog::{
         DigitalRunError, HdlSchedule, HdlTestbenchEnd, HdlTestbenchOptions, SourceLanguage,
-        run_digital_testbench,
+        compile_digital_testbench, run_digital_testbench,
     };
 
     let path = spec.root.join(&spec.source);
@@ -245,12 +244,18 @@ fn execute_end(spec: &CaseSpec) -> RunEnd {
             Schedule::Source => HdlSchedule::Source,
             Schedule::Reverse => HdlSchedule::ReverseActive,
         },
-        tick_ceiling: spec.compile_only.then_some(0),
         icarus_extensions: true,
         ..HdlTestbenchOptions::default()
     };
-    match run_digital_testbench(&[(spec.source.clone(), text)], &options) {
-        Ok(report) => {
+    let sources = [(spec.source.clone(), text)];
+    let result = if spec.compile_only {
+        compile_digital_testbench(&sources, &options, Default::default()).map(|()| None)
+    } else {
+        run_digital_testbench(&sources, &options).map(Some)
+    };
+    match result {
+        Ok(None) => RunEnd::Compiled,
+        Ok(Some(report)) => {
             let mut stdout = String::new();
             let mut files: Vec<judge::ProducedFile> = Vec::new();
             for record in &report.records {
@@ -565,7 +570,7 @@ fn classify(root: &Path, candidate: &Candidate, runs: Pending) -> Result<TestRep
         RunEnd::CompileError { .. } if class == Class::CompileError => "unverified-rejection",
         RunEnd::CompileError { .. } => "compile-error",
         RunEnd::RuntimeError { .. } => "runtime-error",
-        RunEnd::Completed { .. } if class == Class::CompileError => "accepted",
+        RunEnd::Compiled => "accepted",
         RunEnd::Completed { .. } => "output-mismatch",
         RunEnd::NoContent { .. } => "no-content",
         RunEnd::InternalError { .. } => "internal-error",
@@ -862,6 +867,29 @@ mod tests {
         assert!(ce.compile_only);
         assert!(!ce.specify);
         assert_eq!(ce.delay_select, None);
+    }
+
+    #[test]
+    #[cfg(feature = "verilog-digital")]
+    fn compile_only_checks_the_source_without_executing_tick_zero() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("ivltests")).unwrap();
+        let test = candidate("CO", &["-g2012"], Check::PassedLine { strict: true });
+        let spec = CaseSpec::for_candidate(dir.path(), &test, Schedule::Source);
+        let check = |source: &str| {
+            fs::write(dir.path().join(&spec.source), source).unwrap();
+            execute(&spec).end
+        };
+        for source in [
+            "module top; endmodule",
+            "module top; initial $fatal(1, \"runtime\"); endmodule",
+        ] {
+            assert_eq!(check(source), RunEnd::Compiled);
+        }
+        assert!(matches!(
+            check("module top; initial @; endmodule"),
+            RunEnd::CompileError { .. }
+        ));
     }
 
     #[test]

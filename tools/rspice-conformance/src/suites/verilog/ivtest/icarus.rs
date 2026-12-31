@@ -180,11 +180,7 @@ fn run_one(tools: &Tools<'_>, candidate: &Candidate) -> IcarusReport {
         return finish(tools, candidate, end, compiler_text, started);
     }
     if !class.runs() {
-        let end = RunEnd::Completed {
-            end: "compiled".to_owned(),
-            stdout: String::new(),
-            files: Vec::new(),
-        };
+        let end = RunEnd::Compiled;
         return finish(tools, candidate, end, compiler_text, started);
     }
     let (before, after) = &entry.runtime_flags;

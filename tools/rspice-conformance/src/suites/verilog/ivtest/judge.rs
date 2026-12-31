@@ -65,6 +65,8 @@ pub struct ProducedFile {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum RunEnd {
+    /// The requested compile and elaboration completed. No processes ran.
+    Compiled,
     /// The run ended (`$finish`, `$stop`, no event left, or the tick
     /// ceiling), with its standard output and the files it wrote.
     Completed {
@@ -94,7 +96,10 @@ impl RunEnd {
     pub fn compiled(&self) -> bool {
         matches!(
             self,
-            Self::Completed { .. } | Self::NoContent { .. } | Self::RuntimeError { .. }
+            Self::Compiled
+                | Self::Completed { .. }
+                | Self::NoContent { .. }
+                | Self::RuntimeError { .. }
         )
     }
 }
@@ -403,11 +408,8 @@ pub fn judge(class: Class, expectation: &Expectation, end: &RunEnd) -> Verdict {
             other => Verdict::Fail(format!("compiled without error; {}", describe(other))),
         },
         Class::CompileOnly => match end {
-            RunEnd::CompileError { message } => {
-                Verdict::Fail(format!("compile error: {}", clip(message)))
-            }
-            RunEnd::Timeout { .. } | RunEnd::Crash { .. } => Verdict::Fail(describe(end)),
-            _ => Verdict::Pass("compiled".to_owned()),
+            RunEnd::Compiled => Verdict::Pass("compiled".to_owned()),
+            _ => Verdict::Fail(describe(end)),
         },
         Class::RuntimeError => match end {
             RunEnd::RuntimeError { message } => {
@@ -808,6 +810,7 @@ const VERILOG_KEYWORDS: &[&str] = &[
 /// A one-line account of a run that did not complete.
 fn describe(end: &RunEnd) -> String {
     match end {
+        RunEnd::Compiled => "compiled".to_owned(),
         RunEnd::Completed { end, .. } => format!("ran to {end}"),
         RunEnd::CompileError { message } => format!("compile error: {}", clip(message)),
         RunEnd::Refused { token, .. } => format!("refused {token}"),
@@ -1373,8 +1376,9 @@ mod tests {
     }
 
     #[test]
-    fn a_compile_only_test_passes_once_compiled() {
+    fn compile_only_requires_a_successful_compile_without_a_run() {
         let none = Expectation::None;
+        assert!(judge(Class::CompileOnly, &none, &RunEnd::Compiled).passed());
         for end in [
             completed(""),
             RunEnd::NoContent {
@@ -1384,7 +1388,7 @@ mod tests {
                 message: "tick did not settle".to_owned(),
             },
         ] {
-            assert!(judge(Class::CompileOnly, &none, &end).passed(), "{end:?}");
+            assert!(!judge(Class::CompileOnly, &none, &end).passed(), "{end:?}");
         }
         assert!(
             !judge(
