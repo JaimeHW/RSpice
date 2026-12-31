@@ -678,7 +678,8 @@ use super::*;
 // Version 269 records affine absdelta enable margins and binding identities.
 // Version 270 checks stateful operations in all analog function declarations.
 // Version 271 binds concurrent assertions to their selected generate scopes.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 271;
+// Version 272 preserves simulation checks for concurrent assumptions.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 272;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]

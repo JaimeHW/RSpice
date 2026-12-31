@@ -72,6 +72,9 @@ pub enum PropertyFailure {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DigitalProperty {
+    /// In simulation an assumption is checked like an assertion. It is
+    /// never a constraint on the values driven by the design.
+    pub assumption: bool,
     pub scope: DigitalScopeId,
     pub label: Option<SmolStr>,
     pub clock: DigitalSignalId,

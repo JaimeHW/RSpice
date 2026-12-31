@@ -204,7 +204,11 @@ impl Properties {
             .iter()
             .zip(&plan.properties)
             .map(|(state, property)| super::super::HdlPropertyReport {
-                kind: "concurrent",
+                kind: if property.assumption {
+                    "assume_property"
+                } else {
+                    "concurrent"
+                },
                 scope: plan.scopes[property.scope.index()].path.to_string(),
                 label: property.label.as_ref().map(ToString::to_string),
                 file: property

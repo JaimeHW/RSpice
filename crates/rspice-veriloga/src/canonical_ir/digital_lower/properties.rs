@@ -310,6 +310,7 @@ pub(super) fn lower(
         .transpose()?
         .unwrap_or_else(|| PropertyFailure::Error("".into()));
     Ok(DigitalProperty {
+        assumption: decl.assumption,
         scope: owner.id,
         label: decl.label.clone(),
         clock,

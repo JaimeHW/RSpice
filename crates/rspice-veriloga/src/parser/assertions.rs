@@ -99,9 +99,14 @@ impl Parser<'_> {
         } else {
             None
         };
-        if self.current().text.as_deref() != Some("assert") {
-            return Err(self.property_error("only assert property is supported at module scope"));
-        }
+        let assumption = match self.current().text.as_deref() {
+            Some("assert") => false,
+            Some("assume") => true,
+            _ => {
+                return Err(self
+                    .property_error("expected assert property or assume property at module scope"));
+            }
+        };
         self.advance();
         if !self.check(TokenKind::SvReserved) || self.current().text.as_deref() != Some("property")
         {
@@ -185,6 +190,7 @@ impl Parser<'_> {
             return Err(self.property_error("only failure actions are supported"));
         };
         module.properties.push(crate::ast::ConcurrentAssertion {
+            assumption,
             label,
             generate_scope: None,
             clock,

@@ -64,6 +64,41 @@ fn generated_property_scopes_bind_local_clocks_signals_and_action_arguments() {
 }
 
 #[test]
+fn simulation_checks_concurrent_assumptions_without_constraining_the_design() {
+    exercise(
+        r#"module top;
+    bit clk, rst, req, ack;
+    ready: assume property (@(posedge clk) disable iff (rst) (req |=> ack));
+    still_low: assert property (@(posedge clk) !ack);
+    initial begin
+        rst=1; req=1;
+        #1 clk=1;
+        #1 clk=0; rst=0;
+        #1 clk=1;
+        #1 clk=0; req=0;
+        #1 clk=1;
+        #1 $finish;
+    end
+    endmodule"#,
+        |r| {
+            assert_eq!((r.errors, r.properties.len()), (1, 2), "{r:?}");
+            let p = &r.properties[0];
+            assert_eq!(p.kind, "assume_property");
+            assert_eq!(
+                (
+                    p.samples, p.disabled, p.attempts, p.failed, p.vacuous, p.pending
+                ),
+                (3, 1, 1, 1, 1, 0)
+            );
+            assert_eq!(r.properties[1].passed, 3);
+            let msg = diagnostics(r).next().unwrap();
+            assert_eq!(msg.tick, 5);
+            assert!(msg.text.contains("assume property ready failed"));
+        },
+    );
+}
+
+#[test]
 fn wrapped_implications_preserve_macro_actions_and_four_state_resets() {
     exercise(
         r#"`define CHECK(label,body) label: assert property (@(posedge clk) disable iff ((!rst_n || clr) !== '0) (body)) else begin $error("%m: %s at %0d",`"label`",`__LINE__); end
@@ -433,6 +468,9 @@ endmodule"#,
 fn unsupported_property_forms_do_not_compile_as_immediates_or_vacuous_successes() {
     for body in [
         "assert property (d);",
+        "assume property (d);",
+        "a: assume property (@(posedge c) d); a: assert property (@(posedge c) d);",
+        "assume property (@(posedge c) d) else n=1;",
         "assert property (@(c) d);",
         "assert property (@(posedge c) d |-> ##[2:1] d);",
         "assert property (@(posedge c) d |-> ##[1:$] d);",

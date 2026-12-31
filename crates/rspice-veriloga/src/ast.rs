@@ -4620,6 +4620,7 @@ pub(crate) enum ClockingSkew {
 /// from the start of each attempt, including any non-overlap offset.
 #[derive(Debug, Clone)]
 pub(crate) struct ConcurrentAssertion {
+    pub assumption: bool,
     pub label: Option<SmolStr>,
     pub generate_scope: Option<SmolStr>,
     pub clock: Identifier,

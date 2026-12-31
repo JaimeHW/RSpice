@@ -846,7 +846,14 @@ impl HdlEffects {
             tick: clock.tick,
             seconds: clock.absolute_seconds,
             stream: HdlStream::Diagnostic { severity },
-            text: format!("assert property {label} {detail}"),
+            text: format!(
+                "{} property {label} {detail}",
+                if property.assumption {
+                    "assume"
+                } else {
+                    "assert"
+                }
+            ),
             origin: HdlOrigin {
                 scope: scope.path.to_string(),
                 file: property
