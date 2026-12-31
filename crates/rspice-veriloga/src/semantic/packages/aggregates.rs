@@ -514,6 +514,84 @@ fn visible_object<'a>(
     Some(object)
 }
 
+/// A package's function has one closed layout, independent of which
+/// instances import it. Reuse the ordinary record layout and slice pass
+/// before binding the resulting integral argument and result widths.
+pub(super) fn package_routine(
+    mut routine: DigitalRoutine,
+    mut types: SvTypes,
+    mut parameters: Parameters<'_>,
+) -> Result<(DigitalRoutine, SvTypes), SemanticError> {
+    for a in &routine.arguments {
+        if a.dynamic_array && types.objects.contains_key(&a.name) {
+            return Err(error(
+                "a packed struct argument must be a value".into(),
+                a.span,
+            ));
+        }
+    }
+    for item in routine.digital_variables.iter().flat_map(|d| &d.items) {
+        if !item.dimensions.is_empty() && types.objects.contains_key(&item.name) {
+            return Err(error(
+                "expected a scalar packed struct local".into(),
+                item.span,
+            ));
+        }
+    }
+    let mut module = Module::new("$package_routine", routine.span);
+    module.language = SourceLanguage::SystemVerilog;
+    if let Some(typed) = &mut routine.typed {
+        for (symbol, path) in std::mem::take(&mut typed.members) {
+            if let Some(root) = path.segments.first()
+                && types.objects.contains_key(&root.name)
+            {
+                if root.index.is_some() {
+                    return Err(error(
+                        "a struct element requires an array".into(),
+                        root.span,
+                    ));
+                }
+                module.pending_hierarchical_references.insert(
+                    symbol,
+                    ScopedHierarchicalReference {
+                        source: path,
+                        origin: Vec::new(),
+                        scopes: Vec::new(),
+                        index_dependencies: Vec::new(),
+                    },
+                );
+            } else {
+                typed.members.insert(symbol, path);
+            }
+        }
+    }
+    types.aliases.append(&mut parameters.parameter_types);
+    module.sv_types = Some(Arc::new(types));
+    module.digital_routines.push(routine);
+    module
+        .digital_routines
+        .extend(std::mem::take(&mut parameters.functions).into_values());
+    module.localparams = parameters.finish();
+    specialize(&mut module)?;
+    let mut routine = module.digital_routines.swap_remove(0);
+    let mut types = Arc::unwrap_or_clone(module.sv_types.unwrap());
+    if let Some(fields) = &types.enum_fields {
+        for ((site, _), key) in &fields.references {
+            if let Some(origin) = fields.aliases.get(key) {
+                Arc::make_mut(routine.enums.get_or_insert_with(Default::default))
+                    .fields
+                    .insert(*site, origin.clone());
+            }
+        }
+    }
+    for key in types.objects.values() {
+        if let Some(ty) = types.aliases.get_mut(key) {
+            ty.aggregate = None;
+        }
+    }
+    Ok((routine, types))
+}
+
 /// Called on the initial module and after every instance override. Keep the
 /// template's original ranges, patterns and source paths for the next one.
 pub(crate) fn specialize(module: &mut Module) -> Result<(), SemanticError> {

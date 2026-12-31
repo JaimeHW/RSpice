@@ -3641,6 +3641,11 @@ impl SemanticAnalyzer {
     }
 
     fn enum_field(&self, site: Span, object: &SmolStr) -> Option<(&SmolStr, Span)> {
+        if let Some((_, enums)) = &self.routine_enums
+            && let Some((name, origin)) = enums.fields.get(&site)
+        {
+            return Some((name, *origin));
+        }
         let fields = self.sv_types.as_deref()?.enum_fields.as_deref()?;
         let alias = fields.references.get(&(site, object.clone()))?;
         let (name, origin) = fields.aliases.get(alias)?;

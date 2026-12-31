@@ -4213,6 +4213,9 @@ pub struct DigitalRoutine {
 /// the packed storage shape. A typedef alias retains the original span.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct RoutineEnums {
+    /// A package routine owns its member sites even when the caller
+    /// never imports the enclosing record type by name.
+    pub fields: std::collections::HashMap<Span, (SmolStr, Span)>,
     pub variables: std::collections::HashMap<SmolStr, Span>,
     pub result: Option<Span>,
 }

@@ -119,6 +119,14 @@ impl<'u> Parameters<'u> {
         span: Span,
         cast: bool,
     ) -> Result<(), SemanticError> {
+        // Field casts and dimension queries use the synthetic alias
+        // "<record> <field>" introduced by the aggregate pass.
+        if let Some((prefix, field)) = name.split_once(' ') {
+            let mut base = SmolStr::from(prefix);
+            self.bind_name(scope, &mut base, span, true)?;
+            *name = format!("{base} {field}").into();
+            return Ok(());
+        }
         let resolved = match name.split_once("::") {
             Some((package, member)) => Some(self.unit.scoped(package, member, span)?),
             None => match self.unit.lookup(scope, name, span)? {

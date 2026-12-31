@@ -383,6 +383,98 @@ endmodule"#;
 }
 
 #[test]
+fn package_routines_size_and_select_nested_records_in_results_arguments_and_locals() {
+    let source = r#"package p;
+  localparam int W=3;
+  typedef struct packed {logic [W-1:0] code; logic valid;} item_t;
+  typedef struct packed {logic parity; item_t val;} word_t;
+  function automatic word_t make_word(item_t packet);
+    word_t result;
+    result.val=packet;
+    result.val.valid=!packet.valid;
+    result.parity=^result.val.code;
+    return result;
+  endfunction
+  function automatic item_t decode(input word_t raw);
+    decode=raw.val;
+    if (raw.parity !== ^raw.val.code) decode.valid=0;
+  endfunction
+endpackage
+module m;
+  import p::*;
+  item_t item,replay;
+  word_t raw;
+  logic [4:0] made;
+  logic [3:0] decoded,damaged;
+  initial begin
+      item=4'b1000;
+      raw=make_word(item);
+      made=raw;
+      decoded=p::decode(raw);
+      raw.parity=!raw.parity;
+      replay=decode(raw);
+      damaged=replay;
+  end
+endmodule"#;
+    assert_eq!(
+        execute(source, ["made", "decoded", "damaged"]),
+        ["11001", "1001", "1000"]
+    );
+}
+
+#[test]
+fn package_routine_record_fields_retain_enum_identity_and_named_casts() {
+    let source = r#"package p;
+ typedef enum logic [1:0] {IDLE=0,GO=2} state_t;
+ typedef struct packed {logic ok; state_t state;} packet_t;
+ function automatic packet_t make(input state_t val);
+     packet_t r;
+     r.ok=1'b1;
+     r.state=val;
+     return r;
+ endfunction
+ function automatic state_t get(packet_t r);
+    return r.state;
+ endfunction
+endpackage
+module m;
+ import p::*;
+ state_t out;
+ packet_t r;
+ logic [1:0] bits;
+ initial begin r=make(GO); out=get(r); bits=out; end
+endmodule"#;
+    assert_eq!(execute(source, ["bits"]), ["10"]);
+    let bad = source.replace("r.state=val", "r.state=2'b10");
+    let err = VerilogACompiler::default()
+        .prepare_testbench_roots(&[("bad.sv".into(), bad)], SystemVerilog, None)
+        .and_then(|unit| unit.compile(Some("m")))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("enum"), "{err}");
+    let patterns = r#"package p;
+  typedef struct packed { logic flag; logic [1:3] data; } packet_t;
+  function automatic packet_t build(input logic [2:0] data);
+      packet_t result;
+      result='{flag:1'b1,data:data};
+      return result;
+  endfunction
+  function automatic int width(input packet_t obj);
+      return $bits(obj.data);
+  endfunction
+endpackage
+module m;
+  logic [3:0] made;
+  logic [7:0] w;
+  initial begin
+      made=p::build(5);
+      w=p::width(made);
+  end
+endmodule"#;
+    assert_eq!(execute(patterns, ["made", "w"]), ["1101", "00000011"]);
+}
+
+#[test]
 fn explicit_pattern_types_supply_element_widths_before_the_outer_assignment() {
     let source = r#"package p;
         typedef logic [0:3] nib;
@@ -411,6 +503,8 @@ fn invalid_package_layouts_are_checked_even_if_not_imported() {
         "typedef struct packed {logic a,b;} rec; localparam rec P[2]='{'{1,0},'{a:1}};",
         "typedef struct packed {logic a,b;} rec; localparam rec P[2]='{'{1,0}};",
         "typedef struct packed {logic a,b;} rec; localparam rec P[0]='{'{1,0}};",
+        "typedef struct packed {logic a,b;} rec; function automatic rec f(rec r); return r.missing; endfunction",
+        "typedef struct packed {logic a,b;} rec; function automatic rec f(rec r); return r[0].a; endfunction",
         "typedef struct packed {unknown member;} rec;",
         "typedef struct packed {logic [999:0][999:0] big;} rec;",
         "typedef union packed {logic [1:0][3:0] a;logic [8:0] b;} u;",

@@ -802,6 +802,69 @@ pub(super) fn bind_signature(
 }
 
 impl Unit {
+    fn package_signature(
+        &self,
+        scope: Scope<'_>,
+        mut routine: DigitalRoutine,
+    ) -> Result<DigitalRoutine, SemanticError> {
+        let mut parameters = Parameters::new(self);
+        let mut types = SvTypes::default();
+        let mut bind = |target: &TypeRef, object: &SmolStr| -> Result<(), SemanticError> {
+            let name: SmolStr = target.written().into();
+            if !types.aliases.contains_key(&name) {
+                let found = match &target.package {
+                    Some(p) => Some(self.scoped(p, &target.name, target.span)?),
+                    None => self.lookup(scope, &target.name, target.span)?,
+                };
+                let Some((owner, Declared::Typedef(alias))) = found else {
+                    return Err(missing(target));
+                };
+                if owner == scope && alias.span.start >= target.span.start {
+                    return Err(error(
+                        format!("typedef `{}` must be declared before use", alias.name),
+                        target.span,
+                    ));
+                }
+                types
+                    .aliases
+                    .insert(name.clone(), parameters.import_type(owner, alias)?);
+            }
+            if types.aliases[&name].aggregate.is_some() {
+                types.objects.insert(object.clone(), name);
+            }
+            Ok(())
+        };
+        if let DigitalRoutineKind::Function(result) = &routine.kind
+            && let Some(target) = &result.named
+        {
+            bind(target, &routine.name)?;
+        }
+        for arg in &routine.arguments {
+            if let Some(target) = &arg.ty.named {
+                bind(target, &arg.name)?;
+            }
+        }
+        if let Some(typed) = &routine.typed {
+            for (index, target) in &typed.locals {
+                if let Some(decl) = routine.digital_variables.get(*index) {
+                    for item in &decl.items {
+                        bind(target, &item.name)?;
+                    }
+                }
+            }
+        }
+        if !types.objects.is_empty() {
+            (routine, types) = aggregates::package_routine(routine, types, parameters)?;
+        }
+        resolve_signature(&mut routine, |target| {
+            types
+                .aliases
+                .get(target.written().as_str())
+                .ok_or_else(|| missing(target))
+        })?;
+        Ok(routine)
+    }
+
     /// Close package signatures before checking even unused nettypes.
     /// Only functions with a named type need a replacement.
     pub(super) fn bind_routine_types(&mut self) -> Result<(), SemanticError> {
@@ -817,24 +880,7 @@ impl Unit {
                 if routine.typed.is_none() {
                     continue;
                 }
-                let mut routine = routine.clone();
-                let mut parameters = Parameters::new(self);
-                resolve_signature(&mut routine, |target| {
-                    let found = match &target.package {
-                        Some(p) => Some(self.scoped(p, &target.name, target.span)?),
-                        None => self.lookup(scope, &target.name, target.span)?,
-                    };
-                    let Some((owner, Declared::Typedef(alias))) = found else {
-                        return Err(missing(target));
-                    };
-                    if owner == scope && alias.span.start >= target.span.start {
-                        return Err(error(
-                            format!("typedef `{}` must be declared before use", alias.name),
-                            target.span,
-                        ));
-                    }
-                    parameters.import_type(owner, alias)
-                })?;
+                let routine = self.package_signature(scope, routine.clone())?;
                 bound.push((package.cloned(), index, routine));
             }
         }
