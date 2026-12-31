@@ -36,6 +36,59 @@ fn ordered_and_named_arguments_keep_nominal_shape_and_storage_domain() {
 }
 
 #[test]
+fn imported_packed_parameters_keep_their_axes_through_generate_and_qualified_reads() {
+    let p = compile(
+        "package shapes;
+            parameter int N=2;
+            typedef logic [0:N-1][4:2] rows_t;
+        endpackage
+        package tables;
+            import shapes::*;
+            parameter rows_t Words={3'b101,3'b011};
+        endpackage
+        module leaf #(parameter int I=0)();
+            import tables::*;
+            if (Words[I][4]) begin: high
+                logic [2:0] value=Words[I];
+            end else begin: low
+                logic [2:0] value=Words[I];
+            end
+        endmodule
+        module top;
+            leaf #(.I(0)) a();
+            leaf #(.I(1)) b();
+            logic [7:0] total=$bits(tables::Words);
+            logic [7:0] count=$size(tables::Words);
+            logic [7:0] width=$size(tables::Words,2);
+            logic bitval=tables::Words[0][3];
+        endmodule",
+    )
+    .unwrap();
+    assert_eq!(initial(&p, "a.high.value"), "101");
+    assert_eq!(initial(&p, "b.low.value"), "011");
+    assert_eq!(initial(&p, "total"), "00000110");
+    assert_eq!(initial(&p, "count"), "00000010");
+    assert_eq!(initial(&p, "width"), "00000011");
+    assert_eq!(initial(&p, "bitval"), "0");
+}
+
+#[test]
+fn unused_packages_also_validate_packed_parameter_dimensions() {
+    let source = |n| {
+        format!(
+            "package p;
+            typedef bit [{n}:0][3:0] words_t;
+            parameter words_t Table='0;
+        endpackage
+        module top; endmodule"
+        )
+    };
+    compile(&source(2)).unwrap();
+    let err = compile(&source(1_000_000)).unwrap_err().to_string();
+    assert!(err.contains("width"), "{err}");
+}
+
+#[test]
 fn a_typed_value_parameter_converts_after_both_overrides_are_bound() {
     let plan = compile(
         "module leaf #(parameter type T=logic, parameter T P='1)();

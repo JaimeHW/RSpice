@@ -94,6 +94,12 @@ impl Unit {
                 .into_values()
                 .collect();
             module.localparams = params.finish();
+            let count = module.localparams.len();
+            mark_typed_parameters(&mut module, count);
+            if !module.packed_rows.is_empty() {
+                crate::parser::flatten_typed_objects(&mut module)
+                    .map_err(|e| error(e.to_string(), e.span))?;
+            }
             aggregates::specialize(&mut module)?;
         }
         if d.typedefs.iter().any(|decl| decl.enumeration().is_some()) {

@@ -38,6 +38,17 @@ use crate::source::Span;
 use smol_str::SmolStr;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+/// A package declaration has no parsing module to record a named
+/// parameter's deferred packed axes. Register them on import, before
+/// generating a branch or querying a dimension, just like a localparam.
+fn mark_typed_parameters(module: &mut Module, added: usize) {
+    for p in module.localparams.iter().take(added) {
+        if p.sv_type.is_some() {
+            module.packed_rows.entry(p.name.clone()).or_default();
+        }
+    }
+}
+
 /// Bind the packages, imports and nettypes of a parsed unit.
 pub(crate) fn resolve(source: &mut SourceFile) -> crate::error::CompileResult<()> {
     let systemverilog = source.items.iter().any(|item| match item {
@@ -89,13 +100,16 @@ pub(crate) fn resolve(source: &mut SourceFile) -> crate::error::CompileResult<()
         for parameter in &mut added {
             parameter.span = start;
         }
+        let count = added.len();
         if let Some(template) = &mut module.generate_template {
             template
                 .module
                 .localparams
                 .splice(0..0, added.iter().cloned());
+            mark_typed_parameters(&mut template.module, count);
         }
         module.localparams.splice(0..0, added);
+        mark_typed_parameters(module, count);
         // Keep const objects as variables. They are initialized before module
         // variables, but are never parameters in ranges or generate conditions.
         if !bound.constants.is_empty() {
