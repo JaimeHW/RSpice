@@ -924,6 +924,7 @@ impl ResultsReads<'_> {
             ResultViewer::Sweep => return sweep::printed(self),
             ResultViewer::Op => op_inspector::printed(self),
             ResultViewer::Events => events::printed(self),
+            ResultViewer::Optimization => optimization::printed(self),
             ResultViewer::Contribution => sensitivity::printed(self),
             ResultViewer::TransferFunction => transfer_function::printed(self),
             ResultViewer::PoleZero => pz::printed(self),

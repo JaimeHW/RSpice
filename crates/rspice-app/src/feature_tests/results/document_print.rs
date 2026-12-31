@@ -144,7 +144,12 @@ fn run_sheet_printed(app: &mut RSpiceApp) -> ResolvedHardcopyDocument {
         shown.model.workspace.content.project.id().as_uuid()
     );
     resolve_retained_hardcopy_source(&shown, &source_key, HardcopyScope::ActivePlotDocument)
-        .expect("the run's sheet prints")
+        .unwrap_or_else(|error| {
+            panic!(
+                "the run's {:?} sheet prints: {error:?}",
+                shown.results.results.session.viewer
+            )
+        })
 }
 
 fn plot_of(resolved: &ResolvedHardcopyDocument) -> &SemanticPlot {

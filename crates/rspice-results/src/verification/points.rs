@@ -1,9 +1,9 @@
 //! The points one run solved, named the way a verification sheet heads them.
 //!
-//! A point is where evidence was solved, not an analysis: an AC and a
-//! transient solved at the same point are one point. Two sources name one. A
-//! task the run set expanded to a point carries that point's record; a corner
-//! or sweep family solved inside one analysis names each member instead.
+//! An AC analysis and a transient at the same conditions share one point.
+//! A task expanded by the run set carries the point's record. A deck
+//! step records its coordinates on the analysis, while a corner or sweep
+//! family solved inside one analysis names each member instead.
 //! Evidence from an analysis that was attributed to no point was solved at the
 //! deck's own conditions, and those are one point too.
 
@@ -15,7 +15,8 @@ use crate::analysis_result::AnalysisResult;
 use crate::family_measurements::FamilyMemberId;
 use crate::family_metadata::AnalysisResultFamilyMetadata;
 use crate::provenance::{
-    AnalysisResultPvtPoint, AnalysisResultSweptAxis, AnalysisResultSweptValue,
+    AnalysisResultFamilyMember, AnalysisResultPvtPoint, AnalysisResultStepCoordinate,
+    AnalysisResultSweptAxis, AnalysisResultSweptValue,
 };
 use crate::run::UnrunSolve;
 use crate::specification_verdict::{Candidate, CandidateSource};
@@ -30,6 +31,8 @@ pub enum PointSource {
     Attributed(AnalysisResultPvtPoint),
     /// A member of a corner or sweep family solved inside one analysis.
     Member(FamilyMemberId),
+    /// A deck `.STEP` whose coordinates belong to the analysis itself.
+    Step(AnalysisResultFamilyMember),
 }
 
 /// One point the run solved.
@@ -146,7 +149,24 @@ impl RunPoints {
                     Some(record) => {
                         place(PointKey::attributed(record), &|| attributed_point(record))
                     }
-                    None => place(PointKey::Deck, &deck_point),
+                    None => match analysis.family_member() {
+                        Some(member @ AnalysisResultFamilyMember::StepPoint { coordinate, .. }) => {
+                            // Several analyses can share a step. Its coordinates, not the
+                            // analysis or the position in the sweep, identify the point.
+                            let key = coordinate
+                                .iter()
+                                .map(|axis| {
+                                    (
+                                        axis.name.to_ascii_uppercase(),
+                                        axis.value.to_bits(),
+                                        axis.unit.clone(),
+                                    )
+                                })
+                                .collect();
+                            place(PointKey::Step(key), &|| step_point(member, coordinate))
+                        }
+                        _ => place(PointKey::Deck, &deck_point),
+                    },
                 });
             own.push(own_point);
             for (member, key, point) in family {
@@ -248,7 +268,7 @@ impl RunPoints {
         let conditions = |point: &Point, nominal| match &point.source {
             PointSource::Attributed(record) if record.trial().is_none() != nominal => None,
             PointSource::Attributed(record) => Some(PointKey::drawn_at(record)),
-            PointSource::Deck | PointSource::Member(_) => None,
+            PointSource::Deck | PointSource::Member(_) | PointSource::Step(_) => None,
         };
         let joined = self.points.iter().enumerate().find_map(|(trials, point)| {
             let drawn_at = conditions(point, false)?;
@@ -351,6 +371,7 @@ impl MemberKey {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum PointKey {
     Deck,
+    Step(Vec<(String, u64, String)>),
     Attributed {
         sections: String,
         sections_by_file: ModelSections,
@@ -452,6 +473,31 @@ fn deck_point() -> Point {
         detail: "The deck's own conditions".to_owned(),
         source: PointSource::Deck,
     }
+}
+
+/// A parameter sweep may also vary temperature. Preserve every axis without
+/// turning the step into a PVT attribution for a scoped specification.
+fn step_point(
+    member: &AnalysisResultFamilyMember,
+    coordinate: &[AnalysisResultStepCoordinate],
+) -> Point {
+    let mut point = Point {
+        source: PointSource::Step(member.clone()),
+        ..deck_point()
+    };
+    for axis in coordinate {
+        if axis.name.eq_ignore_ascii_case(TEMPERATURE_TARGET) && axis.unit == "°C" {
+            point.temperature_celsius = Some(axis.value);
+        } else {
+            point.swept_values.push(AnalysisResultSweptValue {
+                axis: AnalysisResultSweptAxis::Parameter,
+                name: axis.name.clone(),
+                value: crate::number_format::spice_coordinate(axis.value, &axis.unit),
+            });
+        }
+    }
+    point.detail = full_label(&point);
+    point
 }
 
 fn attributed_point(record: &AnalysisResultPvtPoint) -> Point {

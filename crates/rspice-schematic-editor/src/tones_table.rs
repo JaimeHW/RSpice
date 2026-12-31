@@ -449,7 +449,7 @@ impl<'a> ToneTable<'a> {
     /// Browsers deliver a paste from the keyboard. Keep that target visible
     /// until text arrives, the user cancels, or they move to another control.
     fn paste_prompt(&self, ui: &mut Ui, inset: f32, events: &mut Vec<ToneTableEvent>) -> bool {
-        let (row, _) = ui.allocate_exact_size(
+        let (row, response) = ui.allocate_exact_size(
             egui::vec2(ui.available_width(), TOOLBAR_HEIGHT),
             egui::Sense::hover(),
         );
@@ -458,6 +458,9 @@ impl<'a> ToneTable<'a> {
             "Press {} to replace all rows",
             ui.ctx().format_shortcut(&key)
         );
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), &prompt)
+        });
         let mut bar = ui.new_child(
             UiBuilder::new()
                 .max_rect(row.shrink2(egui::vec2(inset, 0.0)))

@@ -99,7 +99,9 @@ pub(crate) fn is_exportable(analysis: &AnalysisResult) -> bool {
 }
 
 /// The sheet's tables in its words, for a printed page.
-fn printed(state: ResultsReads<'_>) -> Vec<(String, rspice_results_ui::printed::PrintedTable)> {
+pub(super) fn printed(
+    state: ResultsReads<'_>,
+) -> Vec<(String, rspice_results_ui::printed::PrintedTable)> {
     let plan = optimization_plan(state);
     active_optimization(&state.model.simulation, plan.as_deref())
         .and_then(|(_, view)| {

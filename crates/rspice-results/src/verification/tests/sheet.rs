@@ -146,6 +146,51 @@ fn analyses_solved_at_one_point_share_its_column() {
     assert_eq!(sheet.rows[0].cells[1].evidence_count, 1);
 }
 
+/// Each coordinate of a deck sweep is a point even without a PVT record.
+#[test]
+fn deck_steps_share_a_column_only_at_the_same_coordinates() {
+    use crate::provenance::{AnalysisResultFamilyMember, AnalysisResultStepCoordinate};
+
+    let step = |index, resistance, kind, value| {
+        let member = AnalysisResultFamilyMember::StepPoint {
+            index,
+            coordinate: vec![
+                AnalysisResultStepCoordinate {
+                    name: "temp".into(),
+                    value: 125.0,
+                    unit: "°C".into(),
+                },
+                AnalysisResultStepCoordinate {
+                    name: "r".into(),
+                    value: resistance,
+                    unit: String::new(),
+                },
+            ],
+        };
+        measured(kind, None, &[("gain", value)])
+            .with_provenance(provenance(None).with_family_member(Some(member)).unwrap())
+    };
+    let run = history(vec![
+        step(0, 1000.0, AnalysisType::Ac, 44.0),
+        step(0, 1000.0, AnalysisType::Transient, 43.0),
+        step(1, 2000.0, AnalysisType::Ac, 39.0),
+    ]);
+    let specs = vec![limit("gain", Some(40.0), None, "dB")];
+    let policy = SpecificationPolicy::default();
+    let sheet = build(&specs, &policy, &run, None);
+    assert_rows_agree(&sheet, &specs, &policy, &run);
+    assert_eq!(sheet.points.len(), 2);
+    assert_eq!(sheet.points[0].temperature_celsius, Some(125.0));
+    assert_eq!(sheet.points[0].label, "r = 1k");
+    assert_eq!(sheet.points[1].label, "r = 2k");
+    assert_eq!(sheet.rows[0].cells[0].value, Some(43.0));
+    assert_eq!(
+        cell_statuses(&sheet, 0),
+        [CellStatus::Pass, CellStatus::Fail]
+    );
+    assert_eq!(sheet.rows[0].verdict.as_ref().unwrap().evidence_count(), 2);
+}
+
 /// A run set that swept a design variable gives one column per value,
 /// though every value ran at the same corner.
 #[test]

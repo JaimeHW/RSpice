@@ -143,7 +143,7 @@ enum KindReads {
 
 /// What only preparing a run set reads.
 struct RunSetReads {
-    projection: Option<rspice_design::projection::DesignProjectionKey>,
+    projection: Option<PlanProjection>,
     topology: Vec<(String, u64)>,
     design_management: rspice_design_model::design_management::DesignManagementCatalog,
     configuration_sets: rspice_design::configuration_set::ConfigurationSetCatalog,
@@ -330,7 +330,7 @@ impl RunInputIdentity {
     /// for the reader, or `None` when every one is unchanged.
     fn moved_in(&self, state: &impl RunHost) -> Option<&'static str> {
         self.first_moved(state, |live| match &self.0.reads {
-            KindReads::RunSet(reads) => reads.compared(state.model(), live),
+            KindReads::RunSet(reads) => reads.compared(state.model(), live, false),
             KindReads::ManualDeck(reads) => reads.compared(state, live),
         })
     }
@@ -344,7 +344,7 @@ impl RunInputIdentity {
         let KindReads::RunSet(reads) = &self.0.reads else {
             return None;
         };
-        self.first_moved(state, |live| reads.compared(state.model(), live))
+        self.first_moved(state, |live| reads.compared(state.model(), live, true))
     }
 
     fn first_moved(
@@ -397,11 +397,17 @@ impl RunInputIdentity {
 type Compared = (Vec<(bool, &'static str)>, Vec<(bool, &'static str)>);
 
 impl RunSetReads {
-    /// A design whose key could not be taken is never confirmed unchanged.
-    fn compared(&self, model: &Model, live: &LiveInputs<'_>) -> Compared {
+    /// Preflight can report a configuration error that still holds. Dispatch
+    /// always requires an actual projection key.
+    fn compared(&self, model: &Model, live: &LiveInputs<'_>, preflight: bool) -> Compared {
+        let comparable = match &self.projection {
+            Some(Ok(_)) => true,
+            Some(Err(_)) => preflight,
+            None => false,
+        };
         let first = vec![
             (
-                self.projection.is_some() && self.projection == projection_key(model),
+                comparable && self.projection == projection_key(model),
                 "the design",
             ),
             (
@@ -485,10 +491,20 @@ fn stimuli_read(model: &Model) -> BTreeMap<String, ContentDigest> {
         .collect()
 }
 
-/// The projection key of the design the open test runs; `None` when it
-/// cannot be taken.
-fn projection_key(model: &Model) -> Option<rspice_design::projection::DesignProjectionKey> {
-    model.plan_design_projection_key()
+/// A configuration error is a stable reason a preflight can refuse a run.
+type PlanProjection = Result<
+    rspice_design::projection::DesignProjectionKey,
+    crate::state::workspace::PlanConfigurationError,
+>;
+
+fn projection_key(model: &Model) -> Option<PlanProjection> {
+    model.plan_design_projection_key().map(Ok).or_else(|| {
+        model
+            .workspace
+            .plan_configuration_sets(model.sim_setup.design())
+            .err()
+            .map(Err)
+    })
 }
 
 /// The topology revision of every open schematic buffer and, last, of the
