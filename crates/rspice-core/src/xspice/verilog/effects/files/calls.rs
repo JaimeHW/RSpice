@@ -240,6 +240,9 @@ impl HdlEffects {
                     let Some(descriptor) = self.descriptor_or_warn(plan, site, args, clock) else {
                         return Ok(outcome);
                     };
+                    if descriptor == 0 && self.config.icarus_compatibility {
+                        return Ok(outcome);
+                    }
                     if let Err(message) = self.files.write_targets(&self.config.files, descriptor) {
                         self.warn(plan, site, clock, &message);
                     }

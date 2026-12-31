@@ -576,6 +576,7 @@ fn short_binary_scan_reports_only_partial_fields_in_compatibility_mode() {
     $display("%0d %0d", a, data);
     $fclose(fd);
     $fdisplay(0, "ignored");
+    $fflush(0);
   end
 endmodule"#;
     for icarus_extensions in [false, true] {
@@ -596,7 +597,13 @@ endmodule"#;
                 ]
             );
         } else {
-            assert_eq!(warnings(&report), ["$fdisplay: invalid MCD (0x00000000)"]);
+            assert_eq!(
+                warnings(&report),
+                [
+                    "$fdisplay: invalid MCD (0x00000000)",
+                    "$fflush: invalid MCD (0x00000000)"
+                ]
+            );
         }
     }
 }
