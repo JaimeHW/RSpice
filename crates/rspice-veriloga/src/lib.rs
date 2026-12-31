@@ -533,6 +533,16 @@ impl VerilogACompiler {
             .with_default_time_scale(self.options.default_time_scale)
             .allowing_icarus_extensions(self.options.icarus_extensions)
             .parse_all()
+            .map(|mut file| {
+                if self.options.icarus_parameter_widths {
+                    for item in &mut file.items {
+                        if let ast::Item::Module(module) = item {
+                            module.icarus_parameter_widths = true;
+                        }
+                    }
+                }
+                file
+            })
             .map_err(|errors| {
                 CompileError::multiple(errors.into_iter().map(CompileError::Parser).collect())
             })
@@ -626,6 +636,9 @@ pub struct CompilerOptions {
     /// array targets. Also diagnose Icarus's possible nested comments.
     /// Verilog-AMS compilation keeps the IEEE 1364 §9.3 restrictions by default.
     pub icarus_extensions: bool,
+    /// Widen untyped parameter sums, differences and products in the
+    /// Icarus default dialect. Strict expression widths leave this off.
+    pub icarus_parameter_widths: bool,
     /// Maximum same-module ancestors allowed in digital hierarchy. An
     /// explicit limit never relaxes the ordinary cycle and resource checks.
     pub recursive_module_limit: Option<u32>,

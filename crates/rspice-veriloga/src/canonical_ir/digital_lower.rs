@@ -260,6 +260,7 @@ pub(crate) fn parameter_assignments(
     objects: crate::semantic::bits::ObjectTypes,
     parameter_array_types: crate::ast::ParameterArrayTypes,
     time_scale: crate::time_scale::ModuleTimeScale,
+    icarus_parameter_widths: bool,
 ) -> Result<Vec<ParameterAssignment>, Vec<DigitalLoweringDiagnostic>> {
     constants::parameter_assignments(
         declarations,
@@ -268,6 +269,7 @@ pub(crate) fn parameter_assignments(
         objects,
         parameter_array_types,
         time_scale,
+        icarus_parameter_widths,
     )
 }
 

@@ -704,7 +704,8 @@ use super::*;
 // Version 295 retains semantic options and recursion limits when specializing instances.
 // Version 296 classifies invalid casts and implicit nets as language errors.
 // Version 297 ignores out-of-range constant packed-array writes without changing neighbors.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 297;
+// Version 298 keys opt-in Icarus arithmetic widths on untyped parameters.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 298;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]

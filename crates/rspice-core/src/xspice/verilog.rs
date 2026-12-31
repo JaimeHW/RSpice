@@ -815,6 +815,8 @@ pub struct HdlTestbenchOptions {
     /// Accept Icarus extensions for procedural variable overrides, unknown
     /// constant selectors and out-of-range continuous array targets.
     pub icarus_extensions: bool,
+    /// Icarus default arithmetic widths for untyped parameter declarations.
+    pub icarus_parameter_widths: bool,
     /// Limit repeated instantiation by counting same-module ancestors.
     /// None leaves cycle and resource checks at their ordinary bounds.
     pub recursive_module_limit: Option<u32>,
@@ -841,6 +843,7 @@ impl Default for HdlTestbenchOptions {
             schedule: HdlSchedule::default(),
             tick_ceiling: None,
             icarus_extensions: false,
+            icarus_parameter_widths: false,
             recursive_module_limit: None,
             default_time_scale: None,
         }
@@ -1028,6 +1031,7 @@ fn prepare_testbench(
         defines: control.defines.to_vec(),
         delay_select: compiler_delay_select(options.delay_select),
         icarus_extensions: options.icarus_extensions,
+        icarus_parameter_widths: options.icarus_parameter_widths,
         recursive_module_limit: options.recursive_module_limit,
         default_time_scale: options.default_time_scale,
         ..CompilerOptions::default()

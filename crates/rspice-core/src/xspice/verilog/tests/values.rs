@@ -6,6 +6,38 @@
 use super::*;
 
 #[test]
+fn widened_parameter_arithmetic_is_explicit_and_keeps_typed_defaults() {
+    // Icarus 13 agrees in -g2005 and -g2012. Use SV here for $bits.
+    let source = r#"module top;
+    parameter s=1'h1 + 1'h1;
+    parameter d=1'h0 - 1'h1;
+    parameter m=(2'h3 + 2'h3) * 2'h3;
+    localparam neg=4'sh8 - 4'sd1;
+    parameter [0:0] fixed=1'h1 + 1'h1;
+    initial begin
+        $display("%0d %b %0d %b %0d %b %0d %0d", $bits(s),s,$bits(d),d,$bits(m),m,$bits(neg),neg);
+        $display("%b %b", fixed, 1'h1+1'h1);
+    end
+endmodule"#;
+    for (icarus_extensions, icarus_parameter_widths, expected) in [
+        (false, false, "1 0 1 1 2 10 4 7\n0 0\n"),
+        (true, false, "1 0 1 1 2 10 4 7\n0 0\n"),
+        (true, true, "2 10 2 11 5 10010 5 -9\n0 0\n"),
+    ] {
+        let report = testbench(
+            &[("top.sv", source)],
+            &HdlTestbenchOptions {
+                source_language: Some(SourceLanguage::SystemVerilog),
+                icarus_extensions,
+                icarus_parameter_widths,
+                ..Default::default()
+            },
+        );
+        assert_eq!(stdout(&report), expected);
+    }
+}
+
+#[test]
 fn parameter_specialization_keeps_the_selected_selector_rules() {
     let source = r#"module top; child #(.W(5)) c(); endmodule
 module child #(parameter W=3);

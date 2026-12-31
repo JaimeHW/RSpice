@@ -289,6 +289,7 @@ impl ParameterHierarchy {
             crate::semantic::bits::ObjectTypes::of(source),
             source.parameter_array_types.clone(),
             source.time_scale,
+            source.icarus_parameter_widths,
         )
         .map_err(|errors| {
             semantic_error(

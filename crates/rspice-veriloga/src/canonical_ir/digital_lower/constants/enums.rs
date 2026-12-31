@@ -77,7 +77,7 @@ pub(crate) fn validate_enums(module: &Module) -> Result<crate::ast::SvEnumValues
                 raw.sv_integral = None;
                 let key = "$rspice enum source";
                 resolved.bits.remove(key);
-                resolve_one(key, &raw, &mut resolved, module.time_scale).map_err(invalid)?;
+                resolve_one(key, &raw, &mut resolved, module.time_scale, false).map_err(invalid)?;
                 let Some((bits, _)) = resolved.bits.get(key) else {
                     return Err(fail("requires an integral value".into()));
                 };

@@ -128,6 +128,7 @@ impl ParameterAssignments {
             source.objects.clone(),
             source.parameter_array_types.clone(),
             module.time_scale,
+            module.icarus_parameter_widths,
         )
         .map_err(|errors| {
             let diagnostic = &errors[0].diagnostic;

@@ -683,7 +683,13 @@ fn resolve_names(
             )]
         })?;
         if ready {
-            resolve_one(&name, &declaration, resolved, time_scale)?;
+            resolve_one(
+                &name,
+                &declaration,
+                resolved,
+                time_scale,
+                source.icarus_parameter_widths,
+            )?;
             active.remove(&name);
             finished.insert(name);
             continue;
@@ -722,6 +728,7 @@ pub(super) fn parameter_assignments(
     objects: crate::semantic::bits::ObjectTypes,
     parameter_array_types: crate::ast::ParameterArrayTypes,
     time_scale: crate::time_scale::ModuleTimeScale,
+    icarus_parameter_widths: bool,
 ) -> Result<Vec<ParameterAssignment>, Vec<DigitalLoweringDiagnostic>> {
     let prepared = declarations
         .iter()
@@ -737,6 +744,7 @@ pub(super) fn parameter_assignments(
     let declarations: Vec<_> = prepared.iter().map(|value| value.as_ref()).collect();
     let mut unavailable = HashSet::new();
     let source = DigitalConstants {
+        icarus_parameter_widths,
         objects,
         parameter_array_types,
         definitions: declarations.iter().map(|value| (*value).clone()).collect(),
@@ -776,7 +784,14 @@ pub(super) fn parameter_assignments(
             && declaration.param_type != ParamType::String
             && !reads.iter().any(|name| unavailable.contains(name.as_str()));
         let mut resolved_value = can_resolve
-            && resolve_one(&declaration.name, declaration, &mut resolved, time_scale).is_ok();
+            && resolve_one(
+                &declaration.name,
+                declaration,
+                &mut resolved,
+                time_scale,
+                icarus_parameter_widths,
+            )
+            .is_ok();
         if packed && !resolved_value {
             // A packed bound can refer to a later parameter. The shared graph
             // resolver handles that dependency and diagnoses cycles; default
@@ -839,11 +854,48 @@ fn fixed_assignment(
 mod enums;
 pub(crate) use enums::validate_enums;
 
+/// Icarus 13 grows + and - by one bit and * to the sum of its operand
+/// widths when inferring a parameter. Propagate the outer width through
+/// the existing expression lowering. An explicit type or range, casts,
+/// comparisons and other self-determined subexpressions remain boundaries.
+fn inferred_arithmetic_width(root: &Expression, shapes: &expressions::Shapes) -> Option<u32> {
+    use crate::ast::BinaryOp::{Add, Mul, Sub};
+    let arithmetic = |expr: &Expression| matches!(expr,Expression::Binary(binary) if matches!(binary.op,Add|Sub|Mul));
+    if !arithmetic(root) {
+        return None;
+    }
+    let mut pending = vec![(root, false)];
+    let mut widths: Vec<u32> = Vec::new();
+    while let Some((expr, visited)) = pending.pop() {
+        if let Expression::Binary(binary) = expr
+            && arithmetic(expr)
+        {
+            if !visited {
+                pending.push((expr, true));
+                pending.push((&binary.right, false));
+                pending.push((&binary.left, false));
+                continue;
+            }
+            let right = widths.pop()?;
+            let left = widths.pop()?;
+            widths.push(if binary.op == Mul {
+                left.saturating_add(right)
+            } else {
+                left.max(right).saturating_add(1)
+            });
+        } else {
+            widths.push(shapes.get(expr).width);
+        }
+    }
+    widths.pop()
+}
+
 fn resolve_one(
     name: &str,
     declaration: &ParameterDecl,
     resolved: &mut ResolvedConstants,
     time_scale: crate::time_scale::ModuleTimeScale,
+    icarus_parameter_widths: bool,
 ) -> Result<(), Vec<DigitalLoweringDiagnostic>> {
     let refuse = |detail| {
         vec![DigitalLoweringDiagnostic::refusal(
@@ -941,6 +993,20 @@ fn resolve_one(
         let shape = shapes.get(expression);
         let mode = if declaration.type_is_explicit && declaration.param_type == ParamType::Real {
             expressions::Mode::Real
+        } else if icarus_parameter_widths
+            && !shape.real
+            && !declaration.type_is_explicit
+            && let Some(width) = inferred_arithmetic_width(expression, &shapes)
+        {
+            if width > crate::semantic::MAX_DIGITAL_VECTOR_WIDTH {
+                return Err(refuse(format!(
+                    "Inferred parameter `{name}` exceeds the digital vector width limit"
+                )));
+            }
+            expressions::Mode::Bits(Context {
+                width,
+                signed: true,
+            })
         } else {
             expressions::value_mode(shape)
         };
@@ -1965,7 +2031,14 @@ pub(super) fn override_literal(
     // This name cannot shadow an operand: the expression is evaluated before
     // resolve_one publishes its result in the constant environment.
     let name = "$rspice_override";
-    resolve_one(name, declaration, &mut resolved, time_scale).map_err(diagnostic)?;
+    resolve_one(
+        name,
+        declaration,
+        &mut resolved,
+        time_scale,
+        source.icarus_parameter_widths,
+    )
+    .map_err(diagnostic)?;
     resolved_literal(name, &resolved, declaration.span)
 }
 
@@ -2000,7 +2073,8 @@ fn close_override_pattern(
     // This key cannot collide with an authored or escaped source identifier.
     let name = "\0rspice_override_element";
     resolved.bits.remove(name);
-    resolve_one(name, &leaf, resolved, time_scale).map_err(diagnostic)?;
+    // A typed array pattern assigns to the declared element width.
+    resolve_one(name, &leaf, resolved, time_scale, false).map_err(diagnostic)?;
     // Numeric integer arrays use the analog numeric declaration contract.
     // The assignment has already rounded/truncated in the typed evaluator;
     // retain its exact integer spelling for subsequent numeric analysis.

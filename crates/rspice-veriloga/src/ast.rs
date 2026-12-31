@@ -534,6 +534,7 @@ pub struct Module {
     /// by all specializations and modules until the next scoped directive.
     pub(crate) discipline_defaults:
         Option<std::sync::Arc<std::collections::BTreeMap<SmolStr, SmolStr>>>,
+    pub(crate) icarus_parameter_widths: bool,
     /// Timing declaration in effect where this module begins.
     pub time_scale: crate::time_scale::ModuleTimeScale,
     /// Both operands were declared by the module itself.
@@ -934,6 +935,7 @@ impl Module {
             discipline_defaults: None,
             time_scale: crate::time_scale::ModuleTimeScale::default(),
             local_time_scale: false,
+            icarus_parameter_widths: false,
             compilation_precision: None,
             name: name.into(),
             ports: Vec::new(),

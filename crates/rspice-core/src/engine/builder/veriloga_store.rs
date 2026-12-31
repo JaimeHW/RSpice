@@ -76,6 +76,7 @@ impl CompiledModuleKey {
             equation_per_statement,
             terminal_charges,
             icarus_extensions,
+            icarus_parameter_widths,
             recursive_module_limit,
             default_time_scale,
         } = options;
@@ -86,6 +87,9 @@ impl CompiledModuleKey {
         }
         if *icarus_extensions {
             frame(&mut hash, b"icarus-procedural-selects");
+        }
+        if *icarus_parameter_widths {
+            frame(&mut hash, b"icarus-parameter-widths");
         }
         if let Some(limit) = recursive_module_limit {
             frame(&mut hash, b"recursive-module-limit");
@@ -912,6 +916,10 @@ endmodule
             icarus_extensions: true,
             ..CompilerOptions::default()
         };
+        let widened = CompilerOptions {
+            icarus_parameter_widths: true,
+            ..CompilerOptions::default()
+        };
         let scaled = |unit, precision| CompilerOptions {
             default_time_scale: Some(
                 rspice_veriloga::time_scale::ModuleTimeScale::new(unit, precision).unwrap(),
@@ -943,6 +951,7 @@ endmodule
             key_of(SOURCE, &per_statement),
             key_of(SOURCE, &routed),
             key_of(SOURCE, &icarus),
+            key_of(SOURCE, &widened),
             key_of(SOURCE, &limited(0)),
             key_of(SOURCE, &limited(5)),
             key_of(SOURCE, &scaled(0, 0)),
