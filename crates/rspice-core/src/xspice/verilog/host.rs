@@ -1481,6 +1481,7 @@ impl DigitalHost {
                 ),
             });
         }
+        self.effects.report_elaboration(&self.plan);
         if self.checks.is_some() {
             for warning in checks::TimingChecks::start_warnings(&self.plan) {
                 self.effects.warn_unsited(None, &warning);

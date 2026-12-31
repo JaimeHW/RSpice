@@ -69,6 +69,81 @@ fn sv_module_static_initializers_use_each_specialized_scope_and_array_layout() {
 }
 
 #[test]
+fn sv_elaboration_reports_precede_procedures_even_after_linking_roots() {
+    use crate::config::{HdlPoint, HdlSeverity, HdlStream};
+    let source = r#"module leaf #(parameter int DEPTH=0);
+        function automatic int twice(input int n);
+          $display("never executed"); return n*2;
+        endfunction
+        if (DEPTH>0) begin : enabled
+          $info("%m size %0d", twice(DEPTH));
+          $warning("bits %0h",DEPTH);
+        end else $error("inactive");
+      endmodule
+      module root;
+        leaf #(.DEPTH(3)) child();
+        initial begin $display("done"); #1 $error("procedural"); end
+      endmodule : root
+      module other;
+        $info("extra");
+      endmodule"#;
+    for schedule in [HdlSchedule::Source, HdlSchedule::ReverseActive] {
+        let report = testbench(
+            &[("checks.sv", source)],
+            &HdlTestbenchOptions {
+                schedule,
+                ..Default::default()
+            },
+        );
+        assert_eq!(stdout(&report), "done\n");
+        assert_eq!((report.warnings, report.errors, report.fatals), (1, 1, 0));
+        let mut messages: Vec<_> = report
+            .records
+            .iter()
+            .filter_map(|record| match record.stream {
+                HdlStream::Diagnostic { severity } => Some((
+                    severity,
+                    record.text.as_str(),
+                    record.origin.scope.as_str(),
+                    record.origin.line,
+                    matches!(record.point, HdlPoint::Initialization),
+                )),
+                _ => None,
+            })
+            .collect();
+        // Independent roots may be visited in either order.
+        assert_eq!(messages.len(), 4);
+        messages[..3].sort_by_key(|entry| entry.3);
+        assert_eq!(
+            messages,
+            [
+                (
+                    HdlSeverity::Info,
+                    "root.child.enabled size 6",
+                    "root.child.enabled",
+                    6,
+                    true
+                ),
+                (
+                    HdlSeverity::Warning,
+                    "bits 3",
+                    "root.child.enabled",
+                    7,
+                    true
+                ),
+                (HdlSeverity::Info, "extra", "other", 15, true),
+                (HdlSeverity::Error, "procedural", "root", 12, false)
+            ]
+        );
+        assert!(
+            report.records[0..3]
+                .iter()
+                .all(|record| matches!(record.point, HdlPoint::Initialization))
+        );
+    }
+}
+
+#[test]
 fn an_initial_block_reads_nets_the_continuous_assignments_already_drive() {
     // Icarus: `b = [zzzz 0000] a=0101 e=0011 f=0111 g=0110`.
     let printed = both_orders(

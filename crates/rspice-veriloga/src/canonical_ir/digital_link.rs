@@ -223,6 +223,13 @@ pub fn link_digital_plans(
             .chain(instance.plan.real_aliases.iter().map(|item| item.span))
             .chain(instance.plan.analog_probes.iter().map(|item| item.span))
             .chain(instance.plan.system_calls.iter().map(|item| item.span))
+            .chain(
+                instance
+                    .plan
+                    .elaboration_messages
+                    .iter()
+                    .map(|item| item.span),
+            )
             .chain(instance.plan.routines.iter().map(|item| item.span))
             // A resolution function has spans of its own, in the file that
             // declares it -- which can be a file nothing else of the design
@@ -854,6 +861,12 @@ pub fn link_digital_plans(
                 }
             }
             plan.clocking.push(block);
+        }
+        for message in &source.elaboration_messages {
+            let mut message = message.clone();
+            message.scope.0 += layout.tables.scopes;
+            relocate_span(&mut message.span, &layout.map);
+            plan.elaboration_messages.push(message);
         }
         for property in &source.properties {
             let mut property = property.clone();

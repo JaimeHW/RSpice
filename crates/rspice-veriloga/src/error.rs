@@ -576,6 +576,9 @@ pub enum SemanticErrorKind {
     #[error("{}", sentence(.0))]
     InvalidExpression(String),
 
+    #[error("{message}")]
+    Elaboration { fatal: bool, message: String },
+
     #[error("Circular dependency in {0}")]
     CircularDependency(String),
 
@@ -638,6 +641,8 @@ impl SemanticErrorKind {
             Self::IncompatibleDisciplines(_, _) => "VA-SEM-INCOMPATIBLE-DISCIPLINES",
             Self::InvalidAnalogOperator(_) => "VA-SEM-INVALID-ANALOG-OPERATOR",
             Self::InvalidExpression(_) => "VA-SEM-INVALID-EXPRESSION",
+            Self::Elaboration { fatal: true, .. } => "VA-SEM-ELABORATION-FATAL",
+            Self::Elaboration { fatal: false, .. } => "VA-SEM-ELABORATION-ERROR",
             Self::CircularDependency(_) => "VA-SEM-CIRCULAR-DEPENDENCY",
             Self::MissingAttribute(_) => "VA-SEM-MISSING-ATTRIBUTE",
             Self::ArgumentCountMismatch { .. } => "VA-SEM-ARGUMENT-COUNT",

@@ -1203,10 +1203,7 @@ fn execute_testbench(
     // land, as it ends.
     let mut records = Vec::new();
     let mut release = |batch: Vec<crate::config::HdlOutputRecord>| {
-        for mut record in batch {
-            record.point = crate::config::HdlPoint::Transient {
-                time: record.seconds,
-            };
+        for record in batch {
             match control.output {
                 Some(sink) => sink.emit(&record),
                 None => records.push(record),

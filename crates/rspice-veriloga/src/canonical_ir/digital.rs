@@ -1800,6 +1800,23 @@ pub struct DigitalSignalAlias {
     pub name: SmolStr,
 }
 
+/// Successful elaboration retains the non-terminating checks so a cached
+/// plan reports the same diagnostics as one freshly compiled from source.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DigitalElaborationMessage {
+    pub severity: DigitalElaborationSeverity,
+    pub scope: DigitalScopeId,
+    pub text: String,
+    pub span: SourceSpanRef,
+    pub origin: Option<DigitalSourceLine>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DigitalElaborationSeverity {
+    Info,
+    Warning,
+}
+
 /// The discrete-domain half of a module, lowered.
 ///
 /// Lifted out beside the analog body rather than folded into it, for the same
@@ -1819,6 +1836,8 @@ pub struct CanonicalDigitalPlan {
     pub content_identity: [u8; 32],
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub elaboration_parameters: Vec<DigitalElaborationParameter>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub elaboration_messages: Vec<DigitalElaborationMessage>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub signals: Vec<DigitalSignal>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -2732,6 +2751,11 @@ impl DigitalSourceOrigins {
                 .chain(processes)
                 .chain(calls)
                 .chain(
+                    plan.elaboration_messages
+                        .iter()
+                        .map(|message| (message.span, &message.origin)),
+                )
+                .chain(
                     plan.properties
                         .iter()
                         .map(|property| (property.span, &property.origin)),
@@ -2833,7 +2857,8 @@ impl CanonicalDigitalPlan {
     /// Whether this plan needs a digital runtime. Retained constants still
     /// participate in serialization and identity even without executable work.
     pub fn has_executable_content(&self) -> bool {
-        !self.signals.is_empty()
+        !self.elaboration_messages.is_empty()
+            || !self.signals.is_empty()
             || !self.arrays.is_empty()
             || !self.bit_aliases.is_empty()
             || !self.real_aliases.is_empty()

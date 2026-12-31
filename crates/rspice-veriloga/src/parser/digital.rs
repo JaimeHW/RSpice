@@ -1760,7 +1760,7 @@ impl Parser<'_> {
     /// Every name is accepted here; which ones exist, and with what
     /// arguments, is the analyzer's question, so an unknown task is refused
     /// with its name rather than as a token mismatch.
-    fn parse_system_task_enable(&mut self) -> Result<DigitalStatement, ParseError> {
+    pub(super) fn parse_system_task_enable(&mut self) -> Result<DigitalStatement, ParseError> {
         let start = self.current_span();
         let name: SmolStr = self.current().text.clone().unwrap_or_default().into();
         self.advance();

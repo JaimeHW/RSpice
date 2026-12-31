@@ -2620,6 +2620,12 @@ impl VerilogACompiler {
                     DigitalLoweringClass::Refusal(DigitalRefusalKind::InvalidExpression) => {
                         error::SemanticErrorKind::InvalidExpression(entry.diagnostic.message)
                     }
+                    DigitalLoweringClass::Refusal(DigitalRefusalKind::Elaboration { fatal }) => {
+                        error::SemanticErrorKind::Elaboration {
+                            fatal,
+                            message: entry.diagnostic.message,
+                        }
+                    }
                     // Every other refusal is a construct this lowering does not
                     // build. An invariant cannot arrive here — the check above
                     // returned — and reads the same way if one ever does.

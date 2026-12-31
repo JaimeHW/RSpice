@@ -1508,6 +1508,26 @@ impl<'a> Parser<'a> {
         let nets_before = module.nets.len();
 
         match self.current().kind {
+            TokenKind::SystemIdentifier
+                if module.language == SourceLanguage::SystemVerilog
+                    && matches!(
+                        self.current().text.as_deref(),
+                        Some("$fatal" | "$error" | "$warning" | "$info")
+                    ) =>
+            {
+                // IEEE 1800-2017 section 20.11. Carry the task through the
+                // same generate expansion and per-instance binding as a body.
+                let body = self.parse_system_task_enable()?;
+                let id = DigitalProcessId(self.next_process_id);
+                self.next_process_id += 1;
+                module.digital_processes.push(DigitalProcess {
+                    id,
+                    kind: DigitalProcessKind::Elaboration,
+                    span: body.span(),
+                    body,
+                    generate_scope: None,
+                });
+            }
             TokenKind::Import => {
                 let imports = self.parse_import_declaration()?;
                 module.imports.extend(imports);

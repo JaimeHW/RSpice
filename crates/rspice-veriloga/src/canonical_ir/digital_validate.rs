@@ -246,6 +246,7 @@ impl CanonicalDigitalPlan {
         if self.signals.is_empty()
             && self.processes.is_empty()
             && self.system_calls.is_empty()
+            && self.elaboration_messages.is_empty()
             && self.delays.checks.is_empty()
             && self.properties.is_empty()
         {
@@ -256,6 +257,9 @@ impl CanonicalDigitalPlan {
         }
         for process in &mut self.processes {
             process.origin = locate(process.span);
+        }
+        for message in &mut self.elaboration_messages {
+            message.origin = locate(message.span);
         }
         for site in &mut self.system_calls {
             site.origin = locate(site.span);
@@ -332,6 +336,7 @@ impl CanonicalDigitalPlan {
                     &self.real_resolvers,
                     &self.properties,
                     &self.clocking,
+                    &self.elaboration_messages,
                 ),
             ),
         )
@@ -2078,6 +2083,13 @@ impl CanonicalDigitalPlan {
                     "digital scopes must be dense, named, and follow their parents",
                 ));
             }
+        }
+        if self
+            .elaboration_messages
+            .iter()
+            .any(|item| item.scope.index() >= self.scopes.len())
+        {
+            return Err(error("elaboration diagnostic references an invalid scope"));
         }
         if self.dump_parameters.iter().any(|parameter| {
             parameter.scope.index() >= self.scopes.len() || parameter.name.is_empty()

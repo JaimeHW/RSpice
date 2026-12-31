@@ -383,7 +383,8 @@ use smol_str::SmolStr;
 /// Version 269 checks SystemVerilog primitive closing names.
 /// Version 270 binds required SystemVerilog parameters before specializing each instance.
 /// Version 271 preserves zero-tolerance timer deadlines and their source argument identity.
-pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 271;
+/// Version 272 reports selected SystemVerilog elaboration tasks before time zero.
+pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 272;
 
 /// Collision-resistant identity of one exact preprocessed source closure.
 pub fn source_identity(source_text: &str) -> String {

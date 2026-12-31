@@ -44,9 +44,9 @@ use std::sync::Arc;
 
 use rspice_veriloga::canonical_ir::cfg::{CfgFunction, CfgValueKind};
 use rspice_veriloga::canonical_ir::digital::{
-    CanonicalDigitalPlan, DigitalRadix, DigitalScopeKind, DigitalSourceLine, DigitalSystemArgument,
-    DigitalSystemCall, DigitalSystemCallId, DigitalSystemCallKind, DigitalSystemLane,
-    DigitalValueClass,
+    CanonicalDigitalPlan, DigitalElaborationSeverity, DigitalRadix, DigitalScopeKind,
+    DigitalSourceLine, DigitalSystemArgument, DigitalSystemCall, DigitalSystemCallId,
+    DigitalSystemCallKind, DigitalSystemLane, DigitalValueClass,
 };
 use rspice_veriloga::canonical_ir::digital_eval::{
     DigitalClock, DigitalEvalError, DigitalFunctionOutcome, DigitalScalar, DigitalTaskControl,
@@ -60,6 +60,30 @@ use rspice_veriloga::four_state::FourStateBit;
 pub(crate) use crate::config::{HdlOrigin, HdlOutputRecord, HdlPoint, HdlSeverity, HdlStream};
 use crate::xspice::verilog::store::DigitalSignalStore;
 use format::{FormatArgument, FormatContext, TimeFormat};
+
+/// Elaboration precedes scheduling, including on a cache hit. Compile-only
+/// and executing callers see the same scope, source and severity.
+pub(super) fn elaboration_records(
+    plan: &CanonicalDigitalPlan,
+) -> impl Iterator<Item = HdlOutputRecord> + '_ {
+    plan.elaboration_messages.iter().map(|message| {
+        let severity = match message.severity {
+            DigitalElaborationSeverity::Info => HdlSeverity::Info,
+            DigitalElaborationSeverity::Warning => HdlSeverity::Warning,
+        };
+        HdlOutputRecord {
+            point: HdlPoint::Initialization,
+            tick: 0,
+            seconds: 0.0,
+            stream: HdlStream::Diagnostic { severity },
+            text: message.text.clone(),
+            origin: HdlEffects::source_origin(
+                plan.scopes[message.scope.index()].path.to_string(),
+                message.origin.as_ref(),
+            ),
+        }
+    })
+}
 
 /// The run options the effects read, fixed for the host's life.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -699,12 +723,30 @@ impl HdlEffects {
         news
     }
 
+    pub(super) fn report_elaboration(&mut self, plan: &CanonicalDigitalPlan) {
+        for record in elaboration_records(plan) {
+            if matches!(
+                record.stream,
+                HdlStream::Diagnostic {
+                    severity: HdlSeverity::Warning
+                }
+            ) {
+                self.severities.warnings = self.severities.warnings.saturating_add(1);
+            }
+            self.journal.push(record);
+        }
+    }
+
     fn origin(plan: &CanonicalDigitalPlan, site: &DigitalSystemCall) -> HdlOrigin {
         let scope = plan
             .scopes
             .get(site.scope.index())
             .map_or_else(String::new, |scope| scope.path.to_string());
-        match &site.origin {
+        Self::source_origin(scope, site.origin.as_ref())
+    }
+
+    fn source_origin(scope: String, origin: Option<&DigitalSourceLine>) -> HdlOrigin {
+        match origin {
             Some(line) => HdlOrigin {
                 scope,
                 file: line.file.to_string(),

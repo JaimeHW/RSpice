@@ -3923,6 +3923,8 @@ impl std::fmt::Display for DigitalProcessId {
 /// Which procedural process this is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DigitalProcessKind {
+    /// A module or generate item checked at elaboration, never scheduled.
+    Elaboration,
     /// `always`: restarts as soon as it finishes (IEEE 1364-2005 section 9.9.2).
     Always,
     /// `initial`: runs once (IEEE 1364-2005 section 9.9.1).
@@ -3938,6 +3940,7 @@ pub enum DigitalProcessKind {
 impl DigitalProcessKind {
     pub const fn keyword(self) -> &'static str {
         match self {
+            Self::Elaboration => "elaboration system task",
             Self::Always => "always",
             Self::Initial => "initial",
             Self::AlwaysFf => "always_ff",

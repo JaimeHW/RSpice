@@ -103,6 +103,89 @@ fn sv_primitive_and_package_labels_match_at_unit_scope() {
 }
 
 #[test]
+fn elaboration_tasks_follow_only_the_selected_instances_and_report_the_macro_site() {
+    let files = Sources::new();
+    files.write(
+        "guard.svh",
+        r#"`define CHECK(W) $error("bad depth %0d in %m",W)
+module leaf #(parameter int DEPTH=0);
+  if (DEPTH <= 0) begin : bad
+    `CHECK(DEPTH);
+  end
+endmodule : leaf
+"#,
+    );
+    let make = |depth| {
+        format!(
+            r#"`include "guard.svh"
+module m;
+  leaf #(.DEPTH(2)) ok();
+  leaf #(.DEPTH({depth})) dut();
+  if(0) begin : unused $fatal(1, "inactive", bad_name); end
+  initial $display("done");
+endmodule : m"#
+        )
+    };
+    files.write("root.sv", &make(3));
+    files.compiles(&["root.sv"], "m");
+    files.write("root.sv", &make(0));
+    let err = files.refusal(&["root.sv"], "m");
+    assert_eq!((file_of(&err), err.line), ("guard.svh", Some(4)), "{err:?}");
+    assert_eq!(err.code, "VA-SEM-ELABORATION-ERROR");
+    assert!(err.message.contains("bad depth 0 in m.dut.bad"), "{err:?}");
+}
+
+#[test]
+fn elaboration_tasks_reject_nonconstant_values_without_running_side_effects() {
+    let files = Sources::new();
+    for (item, detail) in [
+        ("int data; $warning(\"%d\",data);", "constant"),
+        ("int data; $info(data++);", "constant"),
+        ("$info($time);", "constant"),
+        ("$info($random);", "constant"),
+        (
+            "int data; function int change(); data++; return 1; endfunction $info(change());",
+            "constant",
+        ),
+        ("$fatal(7,\"bad\");", "finish number"),
+        ("$display(\"invalid item\");", "module item"),
+        ("$finish;", "module item"),
+    ] {
+        files.write("bad.sv", &format!("module m;\n{item}\nendmodule"));
+        let err = files.refusal(&["bad.sv"], "m");
+        assert_eq!(err.line, Some(2), "{item}: {err:?}");
+        assert!(err.message.contains(detail), "{item}: {err:?}");
+    }
+    files.write("plain.v", "module m; $info(\"SV only\"); endmodule");
+    assert_eq!(files.refusal(&["plain.v"], "m").line, Some(1));
+}
+
+#[test]
+fn active_elaboration_fatal_cannot_turn_into_a_time_zero_process() {
+    let files = Sources::new();
+    files.write(
+        "fatal.sv",
+        r#"module m;
+      function automatic int count(input int n); return 2*n; endfunction
+      for(genvar i=0;i<2;i++) begin : lane
+        if(i==1) begin : check_width
+          $fatal(1,"lane %m requires %0d bits",count(i));
+        end
+      end
+      initial $display("too late");
+    endmodule"#,
+    );
+    let err = files.refusal(&["fatal.sv"], "m");
+    assert_eq!(err.code, "VA-SEM-ELABORATION-FATAL", "{err:?}");
+    assert_eq!(err.line, Some(5), "{err:?}");
+    assert!(
+        err.message
+            .contains("lane m.lane[1].check_width requires 2 bits"),
+        "{err:?}"
+    );
+}
+
+#[test]
 fn dynamic_storage_and_interface_features_get_specific_refusals() {
     let files = Sources::new();
     for dimension in ["[]", "[$]", "[$:8]"] {

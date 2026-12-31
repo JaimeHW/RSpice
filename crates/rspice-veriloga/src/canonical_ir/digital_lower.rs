@@ -94,6 +94,7 @@ mod connection_shapes;
 mod constant_functions;
 mod constants;
 mod disable;
+mod elaboration_tasks;
 mod expressions;
 pub(crate) use expressions::{Shape as ExpressionShape, operator_shape};
 mod clocking;
@@ -281,6 +282,8 @@ pub(crate) enum DigitalRefusalKind {
     InvalidContribution,
     /// An expression or argument the standard rules out where it stands.
     InvalidExpression,
+    /// A selected module item intentionally stops elaboration.
+    Elaboration { fatal: bool },
 }
 
 /// One diagnostic from the discrete-domain lowering, with the class that
@@ -1382,8 +1385,22 @@ fn lower_with_analog_variables(
             );
         }
     }
+    let mut elaboration_messages = Vec::new();
     let root_start = processes.len();
     for process in locals.processes(0, &digital.processes).iter() {
+        if process.kind == AstKind::Elaboration {
+            match elaboration_tasks::evaluate(
+                process,
+                &module_constants,
+                &root_scope,
+                &calls,
+                timing.precision_exponent,
+            ) {
+                Ok(message) => elaboration_messages.push(message),
+                Err(error) => diagnostics.push(error),
+            }
+            continue;
+        }
         match lower_process(
             process,
             allocate(),
@@ -1532,6 +1549,19 @@ fn lower_with_analog_variables(
             }
         }
         for process in locals.processes(frame + 1, &instance.processes).iter() {
+            if process.kind == AstKind::Elaboration {
+                match elaboration_tasks::evaluate(
+                    process,
+                    constants,
+                    frame_scope,
+                    &calls,
+                    timing.precision_exponent,
+                ) {
+                    Ok(message) => elaboration_messages.push(message),
+                    Err(error) => diagnostics.push(error),
+                }
+                continue;
+            }
             match lower_process(
                 process,
                 allocate(),
@@ -2019,6 +2049,7 @@ fn lower_with_analog_variables(
         external_routines,
         external_scopes: calls.external_scopes,
         start_order,
+        elaboration_messages,
         elaboration_parameters: std::iter::once(("", &digital.elaboration_parameters))
             .chain(
                 digital
@@ -3239,6 +3270,7 @@ fn lower_process(
         AstKind::Initial if process.static_initializer => DigitalProcessKind::StaticInitializer,
         AstKind::Initial => DigitalProcessKind::Initial,
         AstKind::Final => DigitalProcessKind::Final,
+        AstKind::Elaboration => unreachable!("elaboration tasks never enter the scheduler"),
     };
 
     let entry = lowerer.builder.create_block();

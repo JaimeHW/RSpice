@@ -2973,7 +2973,9 @@ impl SemanticAnalyzer {
     // the linked control flow, where all callees are known.
     fn check_specialized_process(&mut self, process: &DigitalProcess) {
         let body = match process.kind {
-            DigitalProcessKind::Always | DigitalProcessKind::Initial => return,
+            DigitalProcessKind::Always
+            | DigitalProcessKind::Initial
+            | DigitalProcessKind::Elaboration => return,
             DigitalProcessKind::Final => {
                 let mut found = None;
                 super::digital_routines::find_function_violation::<true>(&process.body, &mut found);
@@ -3181,6 +3183,9 @@ impl SemanticAnalyzer {
 
         self.digital_scopes.clear();
         match &process.body {
+            // A generic declaration may contain checks in a branch no
+            // instance selects. Check and format only the specialized calls.
+            _ if process.kind == DigitalProcessKind::Elaboration => {}
             // The process's own event control was resolved above, each bad
             // name in it reported there, so only the statement it guards is
             // left to check. Checking the control again reported every one of
