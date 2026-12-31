@@ -523,6 +523,9 @@ impl Lower {
                         term.span,
                     );
                 }
+                if let Some(Expression::NullArgument(span)) = call.args.get(4) {
+                    return invalid("absdelta enable may not be null", *span);
+                }
                 let operands = std::array::from_fn(|index| {
                     call.args
                         .get(index)
@@ -773,6 +776,12 @@ fn event_function(expression: &Expression) -> CompileResult<Option<EventExpr>> {
             .map(Box::new)
     };
     let max = if name == "cross" { 5 } else { 4 };
+    if args.len() == max && argument(max - 1).is_none() {
+        return invalid(
+            format!("{name} enable may not be null"),
+            args[max - 1].span(),
+        );
+    }
     if args.len() > max || argument(0).is_none() {
         return invalid(
             format!(

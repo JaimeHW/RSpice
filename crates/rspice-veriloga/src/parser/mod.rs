@@ -3969,6 +3969,22 @@ impl<'a> Parser<'a> {
 
     /// Parse a single event term
     fn parse_event_primary(&mut self) -> Result<EventExpr, ParseError> {
+        // The final enable may be omitted with its comma. Unlike the
+        // preceding optional positions, it cannot be an explicit null.
+        fn event_enable(
+            name: &str,
+            operand: Option<Expression>,
+        ) -> Result<Option<Box<Expression>>, ParseError> {
+            match operand {
+                Some(Expression::NullArgument(span)) => Err(ParseError::new(
+                    ParseErrorKind::InvalidEventExpression(format!(
+                        "{name} enable may not be null"
+                    )),
+                    span,
+                )),
+                value => Ok(value.map(Box::new)),
+            }
+        }
         let start = self.current_span();
 
         match self.current().kind {
@@ -4016,10 +4032,7 @@ impl<'a> Parser<'a> {
                     .next()
                     .filter(|arg| !matches!(arg, Expression::NullArgument(_)))
                     .map(Box::new);
-                let enable = args
-                    .next()
-                    .filter(|arg| !matches!(arg, Expression::NullArgument(_)))
-                    .map(Box::new);
+                let enable = event_enable("cross", args.next())?;
                 if args.next().is_some() {
                     return Err(self.error(ParseErrorKind::InvalidEventExpression(
                         "cross event accepts at most 5 arguments".into(),
@@ -4065,10 +4078,7 @@ impl<'a> Parser<'a> {
                     .next()
                     .filter(|arg| !matches!(arg, Expression::NullArgument(_)))
                     .map(Box::new);
-                let enable = args
-                    .next()
-                    .filter(|arg| !matches!(arg, Expression::NullArgument(_)))
-                    .map(Box::new);
+                let enable = event_enable("above", args.next())?;
                 if args.next().is_some() {
                     return Err(self.error(ParseErrorKind::InvalidEventExpression(
                         "above event accepts at most 4 arguments".into(),
@@ -4095,9 +4105,23 @@ impl<'a> Parser<'a> {
                 }
                 let mut args = args.into_iter();
                 let start_time = args.next().unwrap();
-                let period = args.next().map(Box::new);
-                let time_tol = args.next().map(Box::new);
-                let enable = args.next().map(Box::new);
+                if matches!(start_time, Expression::NullArgument(_)) {
+                    return Err(ParseError::new(
+                        ParseErrorKind::InvalidEventExpression(
+                            "timer start_time may not be null".into(),
+                        ),
+                        start_time.span(),
+                    ));
+                }
+                let period = args
+                    .next()
+                    .filter(|arg| !matches!(arg, Expression::NullArgument(_)))
+                    .map(Box::new);
+                let time_tol = args
+                    .next()
+                    .filter(|arg| !matches!(arg, Expression::NullArgument(_)))
+                    .map(Box::new);
+                let enable = event_enable("timer", args.next())?;
                 if args.next().is_some() {
                     return Err(self.error(ParseErrorKind::InvalidEventExpression(
                         "timer event accepts at most 4 arguments".into(),
@@ -6680,6 +6704,10 @@ mod tests {
             ("cross(V(p, n), 1, , 1.0e-3)", "expr_tol requires"),
             ("above(V(p, n), , 1.0e-3)", "expr_tol requires"),
             ("cross(, 1)", "expression may not be null"),
+            ("timer(,1)", "start_time may not be null"),
+            ("timer(1,,,)", "enable may not be null"),
+            ("cross(V(p),1,,,)", "enable may not be null"),
+            ("above(V(p),,,)", "enable may not be null"),
         ] {
             let source = format!(
                 "module a(p, n); inout p, n; electrical p, n; real x; analog @({event}) x = 1.0; endmodule"

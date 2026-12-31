@@ -1265,13 +1265,9 @@ impl<'a> ExprConverter<'a> {
                 // timer(start_time [, period [, time_tol [, enable]]])
                 validate_arg_range(&func.name, func.args.len(), 1, Some(4))?;
                 let start_time = self.convert(arena, &func.args[0])?;
-                let optional = |arena: &mut ExprArena, index: usize| match func.args.get(index) {
-                    Some(expr) => self.convert(arena, expr).map(Some),
-                    None => Ok(None),
-                };
-                let period = optional(arena, 1)?;
-                let time_tol = optional(arena, 2)?;
-                let enable = optional(arena, 3)?;
+                let period = self.convert_optional_argument(arena, &func.args, 1)?;
+                let time_tol = self.convert_optional_argument(arena, &func.args, 2)?;
+                let enable = self.convert_optional_argument(arena, &func.args, 3)?;
                 Ok(arena.push_heavy(Heavy::Timer {
                     start_time,
                     period,
@@ -1582,13 +1578,9 @@ impl<'a> ExprConverter<'a> {
             "timer" => {
                 validate_arg_range(&call.name, call.args.len(), 1, Some(4))?;
                 let start_time = self.convert(arena, require_arg(0)?)?;
-                let optional = |arena: &mut ExprArena, index: usize| match call.args.get(index) {
-                    Some(expr) => self.convert(arena, expr).map(Some),
-                    None => Ok(None),
-                };
-                let period = optional(arena, 1)?;
-                let time_tol = optional(arena, 2)?;
-                let enable = optional(arena, 3)?;
+                let period = self.convert_optional_argument(arena, &call.args, 1)?;
+                let time_tol = self.convert_optional_argument(arena, &call.args, 2)?;
+                let enable = self.convert_optional_argument(arena, &call.args, 3)?;
                 Ok(arena.push_heavy(Heavy::Timer {
                     start_time,
                     period,

@@ -6058,6 +6058,7 @@ impl SemanticAnalyzer {
         let number = |value| Self::number_expr(value, span);
         let fixed_period = args
             .get(1)
+            .filter(|p| !matches!(p, Expression::NullArgument(_)))
             .map_or(Some(0.0), |p| self.eval_const_invariant(p));
         if let (Some(t), Some(p)) = (fixed_start, fixed_period) {
             let (due, _) =
@@ -6257,12 +6258,12 @@ impl SemanticAnalyzer {
                 if let Some(period) = period {
                     args.push(self.lower_expression_with_side_effects(period, module, sink)?);
                 } else if time_tol.is_some() || enable.is_some() {
-                    args.push(Self::number_expr(0.0, *span));
+                    args.push(Expression::NullArgument(*span));
                 }
                 if let Some(time_tol) = time_tol {
                     args.push(self.lower_expression_with_side_effects(time_tol, module, sink)?);
                 } else if enable.is_some() {
-                    args.push(Self::number_expr(0.0, *span));
+                    args.push(Expression::NullArgument(*span));
                 }
                 if let Some(enable) = enable {
                     args.push(self.lower_expression_with_side_effects(enable, module, sink)?);
@@ -11402,8 +11403,8 @@ impl SemanticAnalyzer {
                 continue;
             }
             let authorized = match normalized.as_str() {
-                "cross" => (1..=4).contains(&index),
-                "above" => (1..=3).contains(&index),
+                "cross" => (1..=3).contains(&index),
+                "above" | "timer" => (1..=2).contains(&index),
                 "zi_zp" | "zi_zd" | "laplace_zp" | "laplace_zd" => index == 1,
                 _ => false,
             };

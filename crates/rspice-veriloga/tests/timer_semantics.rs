@@ -515,6 +515,25 @@ endmodule
 }
 
 #[test]
+fn timer_null_period_and_tolerance_keep_the_later_enable_slot() {
+    let model = DeviceFixture::compile(
+        "module slots(p,n); inout p,n; electrical p,n; integer ticks;
+         analog begin
+           @(timer(1n,,,1)) ticks=ticks+1;
+           @(timer(1n,1n,,1)) ticks=ticks+10;
+           @(timer(1n,,0,0)) ticks=ticks+100;
+           I(p,n)<+ticks;
+         end endmodule",
+    );
+    let mut device = model.device("A", &[1, 0]);
+    for (time, expected) in [(0.0, 0.0), (1e-9, 11.0), (2e-9, 21.0)] {
+        evaluate(&mut device, time, time.min(1e-9));
+        device.advance_state();
+        assert_eq!(device.variable("ticks"), Some(expected));
+    }
+}
+
+#[test]
 fn disabled_timer_neither_fires_nor_limits_the_stepper() {
     let model = DeviceFixture::compile(
         r#"

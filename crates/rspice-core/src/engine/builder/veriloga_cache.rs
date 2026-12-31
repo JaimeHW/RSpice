@@ -650,7 +650,8 @@ use super::*;
 // Version 241 retains enum types for non-ANSI routine parameters and results.
 // Version 242 checks explicit and named loop variable types.
 // Version 243 samples incoming timer enables before replaying deferred events.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 243;
+// Version 244 preserves omitted event argument slots during lowering.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 244;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]

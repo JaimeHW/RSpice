@@ -8051,6 +8051,14 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
                 )));
             }
         };
+        let period = match period {
+            Some(id) if matches!(&self.expression(id)?.kind, HirExprKind::NullArgument) => None,
+            period => period,
+        };
+        let time_tol = match time_tol {
+            Some(id) if matches!(&self.expression(id)?.kind, HirExprKind::NullArgument) => None,
+            time_tol => time_tol,
+        };
         let Some(slot) = self.limits.canonical_timer_slot(expr_id) else {
             return Err(self.unsupported(format!(
                 "analog operator timer expression {expr_id} state slot"
