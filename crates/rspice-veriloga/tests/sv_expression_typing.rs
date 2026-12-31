@@ -144,6 +144,39 @@ fn execute<const N: usize>(source: &str, outputs: [&str; N]) -> [String; N] {
 const WIDTHS: [usize; 11] = [1, 7, 8, 31, 32, 33, 53, 63, 64, 65, 129];
 
 #[test]
+fn for_variables_require_a_data_type_even_with_var() {
+    for decl in ["var logic [3:0]", "var idx_t", "idx_t", "var reg [3:0]"] {
+        let source = format!(
+            "module m;
+             typedef logic [3:0] nibble_t;
+             typedef nibble_t idx_t;
+             var [7:0] observed;
+             if (1) begin : g
+                 initial begin
+                     observed=0;
+                     for ({decl} k=0; k<2; k++)
+                         observed={{observed[3:0], k}};
+                 end
+             end
+             endmodule"
+        );
+        assert_eq!(execute(&source, ["observed"]), ["00000001"], "{decl}");
+    }
+    for decl in ["var", "var [3:0]", "var signed", "int j=1, var [3:0]"] {
+        let source = format!("module m; initial for({decl} k=0; k<2; k++); endmodule");
+        let error = VerilogACompiler::default()
+            .prepare_testbench_roots(&[("bad.sv".into(), source)], SystemVerilog, None)
+            .and_then(|unit| unit.compile(Some("m")))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("explicit data type") && error.contains("for loop"),
+            "{decl}: {error}"
+        );
+    }
+}
+
+#[test]
 fn specialized_child_keeps_the_operand_types_and_product_width() {
     let source = "module leaf #(parameter W=4) ();
         logic signed [W-1:0] a;

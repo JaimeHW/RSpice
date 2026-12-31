@@ -367,7 +367,8 @@ use smol_str::SmolStr;
 /// Version 253 lists what each `$simprobe` can ask for and the variables of every module placed inside another.
 /// Version 254 preserves the exact HDL names of converter supply ports.
 /// Version 255 retains enum types for non-ANSI routine parameters and results.
-pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 255;
+/// Version 256 checks explicit and named loop variable types.
+pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 256;
 
 /// Collision-resistant identity of one exact preprocessed source closure.
 pub fn source_identity(source_text: &str) -> String {

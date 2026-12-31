@@ -648,7 +648,8 @@ use super::*;
 // Version 239 separates the index and value histories of indexed writes.
 // Version 240 preserves the exact HDL names of converter supply ports.
 // Version 241 retains enum types for non-ANSI routine parameters and results.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 241;
+// Version 242 checks explicit and named loop variable types.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 242;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]

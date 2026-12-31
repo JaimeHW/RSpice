@@ -2212,6 +2212,7 @@ impl Parser<'_> {
         self.packed_variable_declaration()
             || self.check(TokenKind::Integer)
             || self.digital_keyword_is("time")
+            || self.at_typed_net_declaration()
     }
 
     // Keep each initializer on its declaration: it can see earlier loop
@@ -2221,9 +2222,23 @@ impl Parser<'_> {
         declarations: &mut Vec<DigitalVariableDecl>,
     ) -> Result<(), ParseError> {
         let mut names = std::collections::HashSet::new();
+        let mut named = false;
         loop {
             if self.for_declaration_follows() {
                 let start = self.current_span();
+                // IEEE 1800 section 12.7.1 requires a data_type even with var.
+                // The ordinary variable declaration allows an implicit type.
+                if self.sv_var() {
+                    self.advance();
+                    if self.sv_var() || !self.for_declaration_follows() {
+                        return Err(ParseError::expected(
+                            "an explicit data type after `var` in a for loop",
+                            self.current().describe(),
+                            self.current_span(),
+                        ));
+                    }
+                }
+                let mut inner = Vec::new();
                 let (kind, signedness, range) =
                     if Self::four_state_atom(self.current()) || self.sv_qualified_atom() {
                         let (sign, range) = self.parse_atom_shape()?;
@@ -2231,6 +2246,19 @@ impl Parser<'_> {
                     } else if let Some(ty) = self.take_sv_variable_type() {
                         let (sign, range) = self.sv_integral_shape(ty, start)?;
                         (DigitalVariableKind::Integral(ty), sign, range)
+                    } else if self.at_typed_net_declaration() {
+                        let target = self.parse_type_ref()?;
+                        let range = self.parse_optional_vector_range()?;
+                        inner = self.parse_packed_tail()?;
+                        self.pattern_targets
+                            .locals
+                            .insert((start.source.raw(), start.start), target);
+                        named = true;
+                        (
+                            DigitalVariableKind::Integral(SvIntegralType::Logic),
+                            Signedness::Unsigned,
+                            range,
+                        )
                     } else {
                         self.expect(TokenKind::Reg)?;
                         (
@@ -2240,7 +2268,7 @@ impl Parser<'_> {
                         )
                     };
                 declarations.push(DigitalVariableDecl {
-                    local_packed: None,
+                    local_packed: (!inner.is_empty()).then(|| inner.into()),
                     const_lifetime: None,
                     kind,
                     signedness,
@@ -2270,6 +2298,21 @@ impl Parser<'_> {
             });
             if !self.match_token(TokenKind::Comma) {
                 break;
+            }
+        }
+        if named {
+            for decl in declarations {
+                if self
+                    .pattern_targets
+                    .locals
+                    .contains_key(&(decl.span.source.raw(), decl.span.start))
+                {
+                    self.mark_local_axes(
+                        &decl.range,
+                        decl.local_packed.as_deref().unwrap_or_default(),
+                        &decl.items,
+                    );
+                }
             }
         }
         Ok(())
