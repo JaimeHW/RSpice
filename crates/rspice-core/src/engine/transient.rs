@@ -6850,6 +6850,17 @@ impl Engine {
         )
         .with_auxiliary_indices(lte_auxiliary_indices, size)
         .map_err(SimulationError::Circuit)?;
+        if !circuit.nature_tolerances.is_empty() {
+            let mut limits: Vec<_> = circuit
+                .nature_tolerances
+                .iter()
+                .filter_map(|(&node, row)| row.limits.potential.map(|value| (node - 1, value)))
+                .collect();
+            limits.sort_unstable_by_key(|&(node, _)| node);
+            lte_estimator = lte_estimator
+                .with_node_abstols(limits, num_nodes)
+                .map_err(SimulationError::Circuit)?;
+        }
         // An error in the extrapolated voltage enters a second derivative
         // divided by dt twice. Keep the integrator's own predictor on these
         // chains, including when restarting a saved history.
@@ -11083,6 +11094,9 @@ impl Engine {
                 )
             });
             let mut xyce_weighted_update_norm = None;
+            // NOX evaluates a proposal on the next pass, after replacing
+            // the previous iterate. Preserve its local update result too.
+            let mut nature_step_converged = circuit.nature_tolerances.is_empty();
             // Portless models still execute the candidate/acceptance lifecycle
             // below, but there are no circuit equations to solve.
             if size == 0 {
@@ -11480,7 +11494,15 @@ impl Engine {
                     );
                     match decision {
                         nox_status::XyceNoxDecision::Accepted { test, return_code }
-                            if behavioral_converged =>
+                            if behavioral_converged
+                                && nature_step_converged
+                                && self.nature_kcl_converged(
+                                    &circuit,
+                                    &matrix,
+                                    &new_solution,
+                                    direct_correction_rhs.unwrap_or(&rhs),
+                                    direct_correction_rhs.is_some(),
+                                ) =>
                         {
                             nonlinear_iterations = _iter;
                             log::trace!(
@@ -11724,6 +11746,8 @@ impl Engine {
 
                         // If this Newton step was numerically bad, keep the sanitized
                         // candidate and continue Newton iterations.
+                        nature_step_converged = !has_bad_values
+                            && self.nature_update_converged(&circuit, &new_solution, sol);
                         if has_bad_values {
                             if _iter == 0 && globalization_active {
                                 let seed_start = DiagnosticTimer::start(diagnostic_timing_enabled);
@@ -11880,7 +11904,19 @@ impl Engine {
                                 );
                             match decision {
                                 damped_status::XyceDampedDecision::Accepted { .. }
-                                    if behavioral_converged =>
+                                    if behavioral_converged
+                                        && nature_step_converged
+                                        && self.nature_kcl_converged(
+                                            &circuit,
+                                            &matrix,
+                                            &new_solution,
+                                            if uses_direct_device_correction {
+                                                &correction_rhs
+                                            } else {
+                                                &rhs
+                                            },
+                                            uses_direct_device_correction,
+                                        ) =>
                                 {
                                     converged = true;
                                     total_postsolve_nanos +=
@@ -11918,6 +11954,14 @@ impl Engine {
                             new_solution.copy_from_slice(sol);
                             if self.newton_solve_settled(&circuit, &mut matrix, &new_solution)
                                 && !restamp_linear
+                                && nature_step_converged
+                                && self.nature_kcl_converged(
+                                    &circuit,
+                                    &matrix,
+                                    &new_solution,
+                                    &rhs,
+                                    false,
+                                )
                             {
                                 converged = true;
                                 break;
@@ -12080,6 +12124,7 @@ impl Engine {
                         total_postsolve_convergence_nanos +=
                             postsolve_convergence_start.elapsed().as_nanos();
                         if update_converged_for_acceptance
+                            && nature_step_converged
                             && device_converged
                             && behavioral_converged
                         {
@@ -13007,6 +13052,7 @@ impl Engine {
                             truncation::ChargeInterpolation {
                                 relative,
                                 voltage_abstol: transient_lte_abstol,
+                                circuit: &circuit,
                                 accepted: &solution,
                                 candidate: &new_solution,
                             }

@@ -793,11 +793,12 @@ impl Engine {
                 }
                 Self::reset_nonfinite_values(&mut new_solution);
 
-                let converged = self.node_voltage_convergence_met(
-                    &solution,
-                    &new_solution,
-                    circuit.num_nodes(),
-                );
+                let converged =
+                    self.node_voltage_convergence_met(
+                        &solution,
+                        &new_solution,
+                        circuit.num_nodes(),
+                    ) && self.nature_update_converged(circuit, &solution, &new_solution);
                 self.update_device_states_for_dc(circuit, matrix.team(), &new_solution);
                 solution = new_solution;
                 let device_converged =
@@ -1538,7 +1539,8 @@ impl Engine {
             Self::reset_nonfinite_values(&mut new_solution);
 
             let voltage_converged =
-                self.node_voltage_convergence_met(&solution, &new_solution, node_count);
+                self.node_voltage_convergence_met(&solution, &new_solution, node_count)
+                    && self.nature_update_converged(circuit, &solution, &new_solution);
             self.update_device_states_for_dc_with_junction_gmin(
                 circuit,
                 matrix.team(),

@@ -1113,6 +1113,15 @@ impl Engine {
                 ctx.xyce_static_history,
             )
         };
+        if !self.nature_kcl_converged(
+            circuit,
+            matrix,
+            solution,
+            if direct { correction } else { rhs },
+            direct,
+        ) {
+            return Ok(false);
+        }
         Ok(converged
             || self.converged_within_behavioral_rounding(
                 circuit,

@@ -1615,13 +1615,14 @@ impl Engine {
             Self::reset_nonfinite_values(&mut new_solution);
             Self::enforce_node_voltage_hints(circuit, matrix, &mut new_solution, node_hints);
 
-            let voltage_converged = self.dc_newton_update_convergence_met(
-                &solution,
-                &new_solution,
-                &accepted_reference,
-                node_count,
-                iteration,
-            );
+            let voltage_converged =
+                self.dc_newton_update_convergence_met(
+                    &solution,
+                    &new_solution,
+                    &accepted_reference,
+                    node_count,
+                    iteration,
+                ) && self.nature_update_converged(circuit, &solution, &new_solution);
             self.update_device_states_for_dc(circuit, matrix.team(), &new_solution);
             let device_converged = self.devices_converged_after_solve(
                 circuit,
@@ -2504,13 +2505,14 @@ impl Engine {
                 voltage_box.project(new_solution);
             }
             // Check convergence (both voltage change and device convergence)
-            let voltage_converged = self.dc_newton_update_convergence_met(
-                &solution,
-                new_solution,
-                &startup_seed,
-                node_count,
-                iteration,
-            );
+            let voltage_converged =
+                self.dc_newton_update_convergence_met(
+                    &solution,
+                    new_solution,
+                    &startup_seed,
+                    node_count,
+                    iteration,
+                ) && self.nature_update_converged(circuit, &solution, new_solution);
             let linearized_residual_converged = if uses_direct_correction {
                 linearized_delta.clear();
                 linearized_delta.extend(
@@ -3371,13 +3373,14 @@ impl Engine {
             Self::reset_nonfinite_values(&mut new_solution);
             Self::enforce_node_voltage_hints(circuit, matrix, &mut new_solution, node_hints);
 
-            let voltage_converged = self.dc_newton_update_convergence_met(
-                &solution,
-                &new_solution,
-                &startup_seed,
-                node_count,
-                iteration,
-            );
+            let voltage_converged =
+                self.dc_newton_update_convergence_met(
+                    &solution,
+                    &new_solution,
+                    &startup_seed,
+                    node_count,
+                    iteration,
+                ) && self.nature_update_converged(circuit, &solution, &new_solution);
             self.update_device_states_for_operating_point(
                 circuit,
                 matrix.team(),
@@ -4285,13 +4288,14 @@ impl Engine {
             }
             Self::enforce_node_voltage_hints(circuit, matrix, new_solution, node_constraints);
 
-            let voltage_converged = self.dc_newton_update_convergence_met(
-                &solution,
-                new_solution,
-                &startup_seed,
-                circuit.num_nodes(),
-                iteration,
-            );
+            let voltage_converged =
+                self.dc_newton_update_convergence_met(
+                    &solution,
+                    new_solution,
+                    &startup_seed,
+                    circuit.num_nodes(),
+                    iteration,
+                ) && self.nature_update_converged(circuit, &solution, new_solution);
             self.update_device_states_for_operating_point(
                 circuit,
                 matrix.team(),

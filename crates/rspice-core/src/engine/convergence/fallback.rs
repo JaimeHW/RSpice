@@ -397,7 +397,8 @@ impl Engine {
             Self::reset_nonfinite_values(&mut new_solution);
 
             let voltage_converged =
-                self.node_voltage_convergence_met(&solution, &new_solution, node_count);
+                self.node_voltage_convergence_met(&solution, &new_solution, node_count)
+                    && self.nature_update_converged(circuit, &solution, &new_solution);
             self.update_device_states_for_scaled_dc(
                 circuit,
                 matrix.team(),

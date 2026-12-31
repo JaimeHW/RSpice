@@ -167,7 +167,9 @@ impl Engine {
                 circuit.set_xyce_memristor_operating_point_mode(true);
                 circuit.update_nonlinear(&proposal);
             }
-            if self.node_voltage_convergence_met(&solution, &proposal, circuit.num_nodes()) {
+            if self.node_voltage_convergence_met(&solution, &proposal, circuit.num_nodes())
+                && self.nature_update_converged(circuit, &solution, &proposal)
+            {
                 std::mem::swap(&mut solution, &mut proposal);
                 break;
             }
@@ -274,7 +276,9 @@ impl Engine {
                 circuit.set_xyce_memristor_operating_point_mode(true);
                 circuit.update_nonlinear(&proposal);
             }
-            if self.node_voltage_convergence_met(&solution, &proposal, circuit.num_nodes()) {
+            if self.node_voltage_convergence_met(&solution, &proposal, circuit.num_nodes())
+                && self.nature_update_converged(circuit, &solution, &proposal)
+            {
                 std::mem::swap(&mut solution, &mut proposal);
                 break;
             }

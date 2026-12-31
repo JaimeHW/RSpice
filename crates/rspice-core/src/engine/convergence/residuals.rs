@@ -546,6 +546,9 @@ impl Engine {
         solution: &[Value],
         rhs: &[Value],
     ) -> bool {
+        if !self.nature_kcl_converged(circuit, probe, solution, rhs, false) {
+            return false;
+        }
         if self.config.resolved_numerical_policy().nonlinear == crate::config::NonlinearPolicy::Xyce
         {
             // Xyce 7.10's DC NOX status test accepts the candidate when
@@ -780,6 +783,9 @@ impl Engine {
         solution: &[Value],
         correction_rhs: &[Value],
     ) -> bool {
+        if !self.nature_kcl_converged(circuit, matrix, solution, correction_rhs, true) {
+            return false;
+        }
         if self.config.resolved_numerical_policy().nonlinear == crate::config::NonlinearPolicy::Xyce
         {
             return correction_rhs
@@ -808,10 +814,12 @@ impl Engine {
         {
             return false;
         }
-        next.iter()
-            .zip(solution)
-            .take(circuit.num_nodes())
-            .all(|(new, old)| (new - old).abs() <= self.voltage_abstol())
+        self.nature_update_converged(circuit, solution, &next)
+            && next
+                .iter()
+                .zip(solution)
+                .take(circuit.num_nodes())
+                .all(|(new, old)| (new - old).abs() <= self.voltage_abstol())
     }
 
     /// The nodal floor the operating point was solved at: none while the
@@ -1136,7 +1144,8 @@ impl Engine {
             self.voltage_abstol(),
             self.voltage_reltol(),
         );
-        fixed_point_converged || circuit.has_jfet_gate_generation_branches()
+        self.nature_update_converged(circuit, solution, &next_solution)
+            && (fixed_point_converged || circuit.has_jfet_gate_generation_branches())
     }
 
     /// Whether the last linear solve of `matrix` knows the node voltages to

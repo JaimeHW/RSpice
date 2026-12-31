@@ -360,6 +360,73 @@ impl Engine {
         }
     }
 
+    /// Test in physical coordinates, against the two actual iterates. A
+    /// predictor or a fixed set of Newton weights can be much larger.
+    #[inline]
+    pub(in crate::engine) fn nature_update_converged(
+        &self,
+        circuit: &CircuitData,
+        old: &[Value],
+        new: &[Value],
+    ) -> bool {
+        if circuit.nature_tolerances.is_empty() {
+            return true;
+        }
+        let (absolute, relative) = (self.voltage_abstol(), self.voltage_reltol());
+        circuit.nature_tolerances.iter().all(|(&node, row)| {
+            let Some(limit) = row.limits.potential else {
+                return true;
+            };
+            let (Some(&a), Some(&b)) = (old.get(node - 1), new.get(node - 1)) else {
+                return false;
+            };
+            a.is_finite()
+                && b.is_finite()
+                && (b - a).abs() <= absolute.min(limit) + relative * a.abs().max(b.abs())
+        })
+    }
+
+    /// Only for a fresh physical load at the candidate. An affine residual
+    /// of the preceding Newton system measures the linear solve instead.
+    #[inline]
+    pub(in crate::engine) fn nature_kcl_converged(
+        &self,
+        circuit: &CircuitData,
+        matrix: &StaticMatrix,
+        point: &[Value],
+        rhs: &[Value],
+        direct: bool,
+    ) -> bool {
+        if !circuit.has_nature_flow_limits {
+            return true;
+        }
+        let (absolute, relative) = (self.current_abstol(), self.residual_reltol());
+        circuit.nature_tolerances.iter().all(|(&node, data)| {
+            let Some(limit) = data.limits.flow else {
+                return true;
+            };
+            let row = node - 1;
+            let Some(&source) = rhs.get(row) else {
+                return false;
+            };
+            let imbalance = if direct {
+                source
+            } else {
+                let Ok(product) = matrix.row_product_from_column(row, 0, point) else {
+                    return false;
+                };
+                product - source
+            };
+            let peak = data
+                .analog_peak
+                .max(data.mixed_peak)
+                .max(data.generated_peak);
+            peak.is_finite()
+                && imbalance.is_finite()
+                && imbalance.abs() <= absolute.min(limit) + relative * peak
+        })
+    }
+
     #[inline]
     pub(crate) fn device_convergence_criteria(&self) -> NonlinearConvergenceCriteria {
         NonlinearConvergenceCriteria::new(
@@ -572,6 +639,76 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn physical_node_tests_are_independent_of_weights_and_raw_residuals() {
+        let mut circuit = CircuitData::new();
+        let node = circuit.get_or_create_node("p");
+        circuit.has_nature_flow_limits = true;
+        circuit.nature_tolerances.entry(node).or_default().limits =
+            rspice_veriloga_runtime::NatureTolerances {
+                potential: Some(1e-18),
+                flow: Some(1e-24),
+            };
+        let matrix = StaticMatrix::from_triplets(1, 1, &[(0, 0, 1.0)]).unwrap();
+        let root = 3.0_f64.ln() / 1e10;
+        for policy in [NumericalPolicy::NATIVE, NumericalPolicy::XYCE] {
+            let mut engine = Engine::default();
+            engine.config.numerical_policy = Some(policy);
+            engine.config.convergence_config.voltage_reltol = 1e-6;
+            engine.config.convergence_config.residual_reltol = 1e-6;
+            for (from, to, step_ok, flow_ok) in [
+                (0.0, 0.5, true, false),
+                (4.0, 0.0, false, true),
+                (0.1, 0.0, true, true),
+            ] {
+                let a = root * (1.0 + from * 1e-6);
+                let b = root * (1.0 + to * 1e-6);
+                let leaves = ((b * 1e10).exp() - 4.0) * 1e-14;
+                let enters = 1e-14_f64;
+                let error = leaves + enters;
+                let scale = leaves.abs().max(enters);
+                let step_ratio = (b - a).abs() / (1e-18 + 1e-6 * a.abs().max(b.abs()));
+                let kcl_ratio = error.abs() / (1e-24 + 1e-6 * scale);
+                assert_eq!(step_ratio <= 1.0, step_ok);
+                assert_eq!(kcl_ratio <= 1.0, flow_ok);
+                circuit.nature_tolerances.get_mut(&node).unwrap().mixed_peak = scale;
+                assert_eq!(
+                    engine.nature_update_converged(&circuit, &[a], &[b]),
+                    step_ok
+                );
+                for (direct, rhs) in [(true, -error), (false, b - error)] {
+                    assert_eq!(
+                        engine.nature_kcl_converged(&circuit, &matrix, &[b], &[rhs], direct),
+                        flow_ok
+                    );
+                }
+            }
+            // Global bounds can tighten the local ones. A declared zero
+            // permits exact equality and never needs a 0/0 sentinel.
+            engine.config.convergence_config.voltage_abstol = 1e-21;
+            engine.config.convergence_config.current_abstol = 1e-27;
+            circuit.nature_tolerances.get_mut(&node).unwrap().mixed_peak = 0.0;
+            assert!(!engine.nature_update_converged(&circuit, &[0.0], &[1e-20]));
+            assert!(!engine.nature_kcl_converged(&circuit, &matrix, &[0.0], &[1e-26], true));
+            let row = circuit.nature_tolerances.get_mut(&node).unwrap();
+            row.limits.potential = Some(0.0);
+            row.limits.flow = Some(0.0);
+            for (value, pass) in [(0.0, true), (1e-30, false)] {
+                assert_eq!(
+                    engine.nature_update_converged(&circuit, &[0.0], &[value]),
+                    pass
+                );
+                assert_eq!(
+                    engine.nature_kcl_converged(&circuit, &matrix, &[0.0], &[value], true),
+                    pass
+                );
+            }
+            let row = circuit.nature_tolerances.get_mut(&node).unwrap();
+            row.limits.potential = Some(1e-18);
+            row.limits.flow = Some(1e-24);
+        }
+    }
 
     #[test]
     fn node_voltage_convergence_ignores_branch_current_unknowns() {

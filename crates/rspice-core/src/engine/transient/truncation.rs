@@ -145,6 +145,7 @@ pub(super) struct ChargeSamples {
 pub(super) struct ChargeInterpolation<'a> {
     pub relative: Value,
     pub voltage_abstol: Value,
+    pub circuit: &'a crate::circuit::CircuitData,
     pub accepted: &'a [Value],
     pub candidate: &'a [Value],
 }
@@ -170,7 +171,17 @@ impl ChargeInterpolation<'_> {
         let change = (Engine::differential_voltage(self.candidate, p, n)
             - Engine::differential_voltage(self.accepted, p, n))
         .abs();
-        (change > 0.0).then(|| self.voltage_abstol / change)
+        (change > 0.0).then(|| {
+            let mut limit = self.voltage_abstol;
+            if !self.circuit.nature_tolerances.is_empty() {
+                for node in [p, n] {
+                    if let Some(bound) = self.circuit.node_nature_tolerances(node).potential {
+                        limit = limit.min(bound);
+                    }
+                }
+            }
+            limit / change
+        })
     }
 }
 
