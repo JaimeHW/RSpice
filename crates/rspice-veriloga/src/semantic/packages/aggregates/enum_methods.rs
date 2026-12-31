@@ -83,7 +83,7 @@ fn receiver<'a>(
     module: &'a Module,
     path: &'a ScopedHierarchicalReference,
 ) -> Option<(&'a SmolStr, &'a str)> {
-    let [object, .., method] = path.source.segments.as_slice() else {
+    let [_, .., method] = path.source.segments.as_slice() else {
         return None;
     };
     if path.source.absolute
@@ -96,17 +96,10 @@ fn receiver<'a>(
     {
         return None;
     }
-    for level in (1..=path.origin.len()).rev() {
-        if let Some(scope) = module.hierarchical_scopes.get(&path.origin[..level]) {
-            if let Some(name) = scope.members.get(&object.name) {
-                return Some((name, &method.name));
-            }
-            if scope.children.contains(&object.name) {
-                return None;
-            }
-        }
-    }
-    Some((&object.name, &method.name))
+    Some((
+        visible_object(&module.hierarchical_scopes, path)?,
+        &method.name,
+    ))
 }
 
 pub(super) fn bind(module: &Module) -> Result<Methods, SemanticError> {

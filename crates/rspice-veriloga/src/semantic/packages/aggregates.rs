@@ -477,6 +477,26 @@ mod patterns;
 mod waveform;
 pub(crate) use waveform::word_layouts;
 
+// Follow the nearest declaration before trying a module-level object.
+// A closer scalar or nested generate block also hides an outer record.
+fn visible_object<'a>(
+    scopes: &'a HashMap<Vec<HierarchicalScopeKey>, HierarchicalScope>,
+    path: &'a ScopedHierarchicalReference,
+) -> Option<&'a SmolStr> {
+    let object = &path.source.segments.first()?.name;
+    for level in (1..=path.origin.len()).rev() {
+        if let Some(scope) = scopes.get(&path.origin[..level]) {
+            if let Some(name) = scope.members.get(object) {
+                return Some(name);
+            }
+            if scope.children.contains(object) {
+                return None;
+            }
+        }
+    }
+    Some(object)
+}
+
 /// Called on the initial module and after every instance override. Keep the
 /// template's original ranges, patterns and source paths for the next one.
 pub(crate) fn specialize(module: &mut Module) -> Result<(), SemanticError> {
@@ -536,6 +556,15 @@ pub(crate) fn specialize(module: &mut Module) -> Result<(), SemanticError> {
         if ty.aggregate.is_some() {
             let layout = builder.layout(key.clone(), ty, 0, module.span)?;
             layouts.insert(key.clone(), layout);
+        }
+    }
+    for (key, ty) in &field_types {
+        if let Some(origin) = &ty.enumeration
+            && let Some((_, name)) = key.rsplit_once(' ')
+        {
+            Arc::make_mut(types.enum_fields.get_or_insert_with(Default::default))
+                .aliases
+                .insert(key.clone(), (name.into(), origin.span));
         }
     }
     types.aliases.append(&mut field_types);
@@ -647,16 +676,29 @@ pub(crate) fn specialize(module: &mut Module) -> Result<(), SemanticError> {
             // Only a step method reads the field. Reuse the normal slice
             // calculation, including mixed two-state/four-state coercion.
             reference.source.segments.pop();
-            reference.source.segments[0].name = method.object.clone();
+            let object = method.object.clone();
             if let Some(current) = method.receiver_mut() {
-                *current = bindings.enum_field(&reference, &rows)?;
+                *current = bindings.enum_field(&reference, &object, &rows)?;
             }
         }
     }
     bindings.methods = methods.sites;
     let mut seen = Vec::new();
     for (symbol, reference) in &module.pending_hierarchical_references {
-        if let Some(field) = bindings.resolve(reference, &rows)? {
+        if let Some(object) = visible_object(&module.hierarchical_scopes, reference)
+            && let Some(field) = bindings.resolve(reference, object, &rows)?
+        {
+            // The final bit or part select (if present) extends beyond
+            // this path's span. Only an exact whole-member use retains
+            // enum type, regardless of how its storage is flattened.
+            if let Some(fields) = &mut types.enum_fields
+                && fields.aliases.contains_key(&field.layout.key)
+            {
+                Arc::make_mut(fields).references.insert(
+                    (reference.source.span, object.clone()),
+                    field.layout.key.clone(),
+                );
+            }
             bindings.fields.insert(symbol.clone(), field);
             seen.push(symbol.clone());
         }

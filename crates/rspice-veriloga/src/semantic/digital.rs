@@ -3509,7 +3509,28 @@ impl SemanticAnalyzer {
         types.object_enum(name)
     }
 
-    pub(super) fn enum_target<'a>(&self, target: &'a DigitalLValue) -> Option<(&'a SmolStr, Span)> {
+    fn enum_field(&self, site: Span, object: &SmolStr) -> Option<(&SmolStr, Span)> {
+        let fields = self.sv_types.as_deref()?.enum_fields.as_deref()?;
+        let alias = fields.references.get(&(site, object.clone()))?;
+        let (name, origin) = fields.aliases.get(alias)?;
+        Some((name, *origin))
+    }
+
+    pub(super) fn enum_target<'a>(
+        &'a self,
+        target: &'a DigitalLValue,
+    ) -> Option<(&'a SmolStr, Span)> {
+        let object = match target {
+            DigitalLValue::Identifier { name, .. }
+            | DigitalLValue::BitSelect { name, .. }
+            | DigitalLValue::PartSelect { name, .. } => name,
+            DigitalLValue::ArraySelect(s) => &s.name,
+            DigitalLValue::IndexedPartSelect(s) => &s.name,
+            DigitalLValue::Concat { .. } => return None,
+        };
+        if let Some(field) = self.enum_field(target.span(), object) {
+            return Some(field);
+        }
         let name = match target {
             DigitalLValue::Identifier { name, .. } => name,
             _ => self.sv_types.as_deref()?.enum_target(target)?,
@@ -3518,6 +3539,25 @@ impl SemanticAnalyzer {
     }
 
     fn enum_value_origin(&self, value: &Expression) -> Option<Span> {
+        let storage = match value {
+            Expression::Digital(DigitalExpr::IntegralCast(cast))
+                if cast.target.is_storage_view() =>
+            {
+                &*cast.operand
+            }
+            _ => value,
+        };
+        let object = match storage {
+            Expression::Identifier(id) => Some(&id.name),
+            Expression::ArrayAccess(access) => Some(&access.array),
+            Expression::Digital(expr) => expr.base_name(),
+            _ => None,
+        };
+        if let Some(object) = object
+            && let Some((_, origin)) = self.enum_field(storage.span(), object)
+        {
+            return Some(origin);
+        }
         match value {
             Expression::Identifier(id) => self.enum_binding(&id.name, true),
             Expression::Call(call) => self.digital_routines.get(&call.name)?.result_enum,
@@ -3646,10 +3686,14 @@ impl SemanticAnalyzer {
     }
 
     fn check_enum_assignment(&mut self, target: &DigitalLValue, value: &Expression) {
-        if let DigitalLValue::Identifier { name, .. } = target {
+        if let DigitalLValue::Identifier { name, span } = target
+            && self.enum_field(*span, name).is_none()
+        {
             self.check_named_enum_assignment(name, value);
-        } else if let Some((name, expected)) = self.enum_target(target) {
-            self.check_enum_value(name, expected, value);
+        } else if let Some((name, expected)) = self.enum_target(target)
+            && let Some(span) = self.enum_mismatch(expected, value)
+        {
+            self.errors.push(SvTypes::assignment_error(name, span));
         }
     }
 
@@ -4536,7 +4580,17 @@ impl SemanticAnalyzer {
                     && let Some(types) = self.sv_types.as_deref()
                     && let Some(ty) = cast.type_name(Some(types))
                 {
-                    if !types.aliases[&ty.name].unpacked.is_empty() {
+                    let alias = &types.aliases[&ty.name];
+                    // A packed assignment pattern uses a private field
+                    // alias for context sizing. This generated conversion
+                    // must not act as an explicit user-written enum cast.
+                    if let Some(fields) = types.enum_fields.as_deref()
+                        && let Some((field, origin)) = fields.aliases.get(&ty.name)
+                        && let Some(span) = self.enum_mismatch(*origin, &cast.operand)
+                    {
+                        self.errors.push(SvTypes::assignment_error(field, span));
+                    }
+                    if !alias.unpacked.is_empty() {
                         self.record_error_at(
                             SemanticErrorKind::UnsupportedFeature(
                                 "casts to unpacked array types are not supported".into(),

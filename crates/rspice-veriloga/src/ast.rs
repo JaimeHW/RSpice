@@ -307,8 +307,19 @@ pub(crate) struct BoundNettype {
     pub(crate) packed: Option<Box<SvPackedType>>,
 }
 
+/// Whole packed member references and their nominal types, before each
+/// reference is rewritten to a slice or a view of a union.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct EnumFieldSites {
+    pub aliases: std::collections::HashMap<SmolStr, (SmolStr, Span)>,
+    // Generate iterations share the written span. The storage symbol
+    // disambiguates the concrete object chosen in each scope.
+    pub references: std::collections::HashMap<(Span, SmolStr), SmolStr>,
+}
+
 #[derive(Debug, Default, Clone)]
 pub(crate) struct SvTypes {
+    pub enum_fields: Option<std::sync::Arc<EnumFieldSites>>,
     /// Nettype bindings of authored generate items. Every instance and
     /// iteration shares the declaration's original resolver slot.
     pub generated_nettypes: Option<std::sync::Arc<std::collections::HashMap<Span, BoundNettype>>>,

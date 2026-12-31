@@ -518,6 +518,127 @@ fn enum_steps_match_x_and_z_exactly_and_invalid_values_use_the_type_default() {
 }
 
 #[test]
+fn packed_enum_fields_keep_identity_through_reads_writes_and_patterns() {
+    let source = |body: &str| {
+        format!(
+            "module m;
+         typedef enum logic [1:0] {{IDLE,SEND}} mode_t;
+         typedef mode_t alias_t;
+         typedef enum logic [1:0] {{STOP,GO}} other_t;
+         typedef struct packed {{logic ready; alias_t state;}} payload_t;
+         typedef struct packed {{payload_t payload; logic valid;}} frame_t;
+         frame_t src,dst;
+         mode_t sampled;
+         logic [7:0] observed;
+         {body}
+         endmodule"
+        )
+    };
+    let good = source(
+        "initial begin
+            observed=0;
+            dst=0;
+            src='{'{1'b0,SEND},1'b1};
+            dst.payload.state=src.payload.state;
+            sampled=dst.payload.state;
+            observed[7:6]=sampled;
+            dst.payload.state=mode_t'(3);
+            observed[5:4]=dst.payload.state;
+            dst.payload.state[0]=0;
+            observed[3:2]=dst.payload.state;
+            dst.payload.state=(src.valid ? SEND : IDLE);
+            observed[1:0]=dst.payload.state;
+        end",
+    );
+    assert_eq!(execute(&good, ["observed"]), ["01111001"]);
+    let generated = source(
+        "if (1) begin : g
+             frame_t packet;
+             initial begin
+                 packet=0;
+                 packet.payload.state=SEND;
+                 sampled=packet.payload.state;
+                 observed=sampled;
+             end
+         end",
+    );
+    assert_eq!(execute(&generated, ["observed"]), ["00000001"]);
+    for body in [
+        "initial dst.payload.state=3;",
+        "initial dst.payload.state<=GO;",
+        "initial dst.payload.state=1 ? SEND : 1;",
+        "initial dst.payload='{1'b0,3};",
+        "initial dst.payload='{state:GO,ready:1};",
+        "assign dst.payload.state=0;",
+        "if (1) begin : g frame_t packet; initial packet.payload.state=3; end",
+        "other_t other; initial other=src.payload.state;",
+        "task t(output int x); x=1; endtask initial t(dst.payload.state);",
+    ] {
+        let error = VerilogACompiler::default()
+            .prepare_testbench_roots(&[("bad.sv".into(), source(body))], SystemVerilog, None)
+            .and_then(|unit| unit.compile(Some("m")))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("same enum type"), "{body}: {error}");
+    }
+}
+
+#[test]
+fn repeated_member_sites_bind_to_each_generated_storage_symbol() {
+    let source = "module m;
+        typedef enum logic [1:0] {IDLE,SEND} mode_t;
+        typedef struct packed {mode_t state;} frame_t;
+        for (genvar i=0; i<3; i++) begin : g
+            frame_t packet;
+            mode_t sampled;
+            initial begin
+                packet.state=SEND;
+                sampled=packet.state;
+            end
+        end
+    endmodule";
+    let compiler = VerilogACompiler::default();
+    let plan = compiler
+        .prepare_testbench_roots(
+            &[("generated.sv".into(), source.into())],
+            SystemVerilog,
+            None,
+        )
+        .and_then(|unit| unit.compile(Some("m")))
+        .unwrap()
+        .digital;
+    assert_eq!(plan.processes.len(), 3);
+}
+
+#[test]
+fn implicit_two_state_member_coercion_does_not_erase_an_enum_check() {
+    let good = "module m;
+        typedef enum bit signed [2:0] {NEG=-1, POS=1} sign_t;
+        typedef struct packed {logic ready; sign_t state;} frame_t;
+        frame_t packet;
+        sign_t sampled;
+        logic [7:0] observed;
+        initial begin
+            packet=0;
+            packet.state=NEG;
+            sampled=packet.state;
+            observed=sampled;
+        end
+    endmodule";
+    assert_eq!(execute(good, ["observed"]), ["11111111"]);
+    let bad = good.replace("state=NEG", "state=3");
+    let error = VerilogACompiler::default()
+        .prepare_testbench_roots(&[("bad.sv".into(), bad)], SystemVerilog, None)
+        .and_then(|unit| unit.compile(Some("m")))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("state") && error.contains("same enum type"),
+        "{error}"
+    );
+}
+
+#[test]
 fn nested_packed_enum_methods_preserve_field_types_and_ignore_neighbor_bits() {
     let source = r#"module m;
         typedef enum logic [3:0] {A=4,B=1,C=7} t;

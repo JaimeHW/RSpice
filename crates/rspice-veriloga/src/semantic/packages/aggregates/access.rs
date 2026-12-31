@@ -6,7 +6,7 @@ use std::cell::RefCell;
 pub(super) struct Field<'a> {
     name: SmolStr,
     offset: u32,
-    layout: &'a Layout,
+    pub(super) layout: &'a Layout,
     coerce: bool,
     whole: bool,
     array_index: Option<Expression>,
@@ -36,21 +36,19 @@ impl<'a> Access<'a> {
     pub(super) fn resolve(
         &self,
         r: &ScopedHierarchicalReference,
+        object: &SmolStr,
         arrays: &HashMap<SmolStr, (VectorBounds, VectorBounds)>,
     ) -> Result<Option<Field<'a>>, SemanticError> {
         if r.source.absolute || r.source.branch.is_some() || r.source.segments.len() < 2 {
             return Ok(None);
         }
         let first = &r.source.segments[0];
-        let Some(mut layout) = self.objects.get(&first.name).copied() else {
+        let Some(mut layout) = self.objects.get(object).copied() else {
             return Ok(None);
         };
         let object_width = layout.bounds.width();
         let storage_two_state = layout.two_state;
-        let mut offset = match (
-            arrays.get(&first.name),
-            r.scopes.first().and_then(|s| s.index),
-        ) {
+        let mut offset = match (arrays.get(object), r.scopes.first().and_then(|s| s.index)) {
             (None, None) => 0,
             (Some((rows, _)), Some(row)) if rows.contains(row) => {
                 rows.checked_position_of(row).unwrap() as u32 * layout.bounds.width()
@@ -91,11 +89,11 @@ impl<'a> Access<'a> {
             offset += field.offset;
         }
         Ok(Some(Field {
-            name: first.name.clone(),
+            name: object.clone(),
             offset,
             layout,
             coerce,
-            array_index: if first.index.is_some() && !arrays.contains_key(&first.name) {
+            array_index: if first.index.is_some() && !arrays.contains_key(object) {
                 Some(
                     r.index_dependencies
                         .first()
@@ -106,7 +104,7 @@ impl<'a> Access<'a> {
                 None
             },
             whole: first.index.is_none()
-                && !arrays.contains_key(&first.name)
+                && !arrays.contains_key(object)
                 && object_width == layout.bounds.width(),
         }))
     }
@@ -232,11 +230,12 @@ impl<'a> Access<'a> {
     pub(super) fn enum_field(
         &self,
         reference: &ScopedHierarchicalReference,
+        object: &SmolStr,
         rows: &HashMap<SmolStr, (VectorBounds, VectorBounds)>,
     ) -> Result<Expression, SemanticError> {
         let span = reference.source.span;
         let field = self
-            .resolve(reference, rows)?
+            .resolve(reference, object, rows)?
             .ok_or_else(|| error("unresolved packed enum field".into(), span))?;
         Ok(field
             .target(&self.shapes, Select::Whole, span)?
