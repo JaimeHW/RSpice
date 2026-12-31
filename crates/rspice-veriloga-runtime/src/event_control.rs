@@ -271,9 +271,16 @@ pub fn generated_crossing_time_between(
     if scale == 0.0 || !scale.is_finite() {
         return time;
     }
-    let accepted_scaled = accepted_magnitude / scale;
-    let candidate_scaled = candidate_magnitude / scale;
-    let fraction = (accepted_scaled / (accepted_scaled + candidate_scaled)).clamp(0.0, 1.0);
+    // Avoid rounding two scaled operands (and doing two extra divisions)
+    // on normal ramps. Retain the scaled form when their sum overflows.
+    let sum = accepted_magnitude + candidate_magnitude;
+    let fraction = if sum.is_finite() {
+        accepted_magnitude / sum
+    } else {
+        let accepted_scaled = accepted_magnitude / scale;
+        let candidate_scaled = candidate_magnitude / scale;
+        accepted_scaled / (accepted_scaled + candidate_scaled)
+    };
     // Subtracting the times and adding the interval back can round past
     // the candidate even when the fraction is exactly one.
     let estimate = accepted_time + fraction * (time - accepted_time);
@@ -326,13 +333,13 @@ pub struct CrossingDecision {
 /// as zero, so `@(cross(V(in) - th)) q = V(in) > th;` would never change
 /// `q`. Such a candidate is an ordinary point on the near side.
 ///
-/// With both tolerances specified, the actual near and far samples must
+/// With an explicit time tolerance, the actual near and far samples must
 /// bracket the root within the requested window. A secant ending on a
 /// flat tail can estimate a root arbitrarily close to a late sample.
-/// The LRM leaves an omitted
-/// `expr_tol` to the simulator, and RSpice's is what the expression moves over
-/// the default time window, 64 ulps of the time's scale: the landing is held
-/// to that window, inside any tighter `time_tol`. A default scaled by the
+/// The LRM leaves an omitted `expr_tol` to the simulator. RSpice uses the
+/// expression's change over the default time window of 64 ulps at the
+/// time's scale. The landing is held to that window, inside any tighter
+/// `time_tol`. A default scaled by the
 /// expression's two values instead shrinks with the bracket and not with time,
 /// so once a step is shorter than about a hundredth of the time it ends at, it
 /// asks for a landing nearer the root than time can be written, and every
@@ -403,29 +410,39 @@ pub fn decide_crossing(
             time_error <= effective_time_tol.min(default_window)
         };
         let width = time - accepted.time;
-        if rule.expr_tol > 0.0
-            && rule.time_tol > 0.0
+        if rule.time_tol > 0.0
             && width > rule.time_tol
             && time - rule.time_tol < time
             && accepted.value != 0.0
         {
             // Only a new solve can verify the sign at a proposed bound.
-            // Aim just short of an interior secant so linear crossings
-            // can cheaply verify a nearby sign. Bisect
-            // if the secant hugs an endpoint: even a saturated monitor must
-            // make geometric progress. The caller retains the far bound on
-            // rejection, and promotes a new near bound only upon acceptance.
+            // An interior secant can find the exact zero on a ramp. With
+            // only a few floats in the tolerance window, bias it to land
+            // just beyond the root. Bisect if it hugs an endpoint so even
+            // a saturated monitor makes geometric progress. The caller
+            // retains the far bound on rejection and promotes a new near
+            // bound only upon acceptance.
             let half = rule.time_tol * 0.5;
             let guard = width * 0.125;
-            let near = crossing_time - half;
-            let target = if near >= accepted.time + guard && near <= time - guard {
-                near
+            let probe = if half > margin(crossing_time) {
+                crossing_time
+            } else {
+                crossing_time + margin(crossing_time)
+            };
+            let target = if probe >= accepted.time + guard && probe <= time - guard {
+                probe
             } else if width <= 4.0 * rule.time_tol && crossing_time <= accepted.time + half {
                 // The near bound is already close to this estimate. Check
                 // the far side directly once the bracket is small.
                 (crossing_time + margin(crossing_time)).max(accepted.time + half)
             } else {
                 accepted.time + width * 0.5
+            };
+            // Close to the float grid either guard can round away.
+            let target = if target <= accepted.time || target >= time {
+                accepted.time + width * 0.5
+            } else {
+                target
             };
             (target > accepted.time && target < time).then_some(target)
         } else if resolved {
@@ -1088,6 +1105,46 @@ mod tests {
                     assert!(tried.len() < 64, "{tried:?}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_rounded_secant_cannot_waive_a_time_only_request() {
+        let root = 0.1 + 1.0e20_f64.ln() / 200.0;
+        let rule = CrossingRule {
+            direction: 1,
+            time_tol: 1e-3,
+            expr_tol: 0.0,
+            enabled: true,
+            same_time_static: false,
+        };
+        let (tried, _, actual) = chase(
+            |t| 1e-20 - (-200.0 * (t - 0.1).max(0.0)).exp(),
+            0.0,
+            1.0,
+            rule,
+        );
+        assert!(
+            actual >= root && actual - root <= rule.time_tol,
+            "{tried:?}"
+        );
+        assert!(tried.len() < 64, "{tried:?}");
+    }
+
+    #[test]
+    fn an_interior_linear_root_needs_only_one_near_side_check() {
+        let root = 0.456;
+        for expr_tol in [0.0, 1e-12, 1e-3] {
+            let rule = CrossingRule {
+                direction: 1,
+                time_tol: 1e-9,
+                expr_tol,
+                enabled: true,
+                same_time_static: false,
+            };
+            let (tried, landed, actual) = chase(|t| t - root, 0.0, 1.0, rule);
+            assert!(actual > root && actual - root <= rule.time_tol, "{tried:?}");
+            assert!(tried.len() <= 4 && landed.len() <= 1, "{tried:?}");
         }
     }
 
