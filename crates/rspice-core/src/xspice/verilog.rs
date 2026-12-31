@@ -951,7 +951,14 @@ pub fn compile_digital_testbench(
     options: &HdlTestbenchOptions,
     control: TestbenchControl<'_>,
 ) -> Result<(), DigitalRunError> {
-    prepare_testbench(sources, options, &control).map(|_| ())
+    if let Some(plan) = prepare_testbench(sources, options, &control)?
+        && let Some(sink) = control.output
+    {
+        for record in effects::elaboration_records(&plan) {
+            sink.emit(&record);
+        }
+    }
+    Ok(())
 }
 
 fn no_testbench_content(sources: &[(std::path::PathBuf, String)]) -> DigitalRunError {

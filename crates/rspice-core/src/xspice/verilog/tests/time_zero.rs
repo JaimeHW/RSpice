@@ -69,6 +69,40 @@ fn sv_module_static_initializers_use_each_specialized_scope_and_array_layout() {
 }
 
 #[test]
+fn compile_only_reports_each_elaboration_task_without_starting_the_scheduler() {
+    use crate::config::{HdlOutputCollector, HdlPoint};
+    let sink = HdlOutputCollector::new();
+    let sources = [(
+        "checks.sv".into(),
+        r#"module a;
+          $info("check %m");
+          initial $fatal(1, "not during compilation");
+        endmodule
+        module b;
+          $warning("check %m");
+        endmodule"#
+            .to_owned(),
+    )];
+    compile_digital_testbench(
+        &sources,
+        &HdlTestbenchOptions::default(),
+        TestbenchControl {
+            output: Some(&sink),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut messages = sink.take();
+    messages.sort_by_key(|message| message.origin.line);
+    assert_eq!(messages.len(), 2);
+    for (message, (line, text)) in messages.iter().zip([(2, "check a"), (6, "check b")]) {
+        assert_eq!(message.text, text);
+        assert_eq!(message.origin.line, line);
+        assert!(matches!(message.point, HdlPoint::Initialization));
+    }
+}
+
+#[test]
 fn sv_elaboration_reports_precede_procedures_even_after_linking_roots() {
     use crate::config::{HdlPoint, HdlSeverity, HdlStream};
     let source = r#"module leaf #(parameter int DEPTH=0);
