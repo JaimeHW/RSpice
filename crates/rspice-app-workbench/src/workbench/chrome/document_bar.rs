@@ -1064,6 +1064,12 @@ fn document_tabs(
         messages,
     } = tabs;
     let active = authoritative_active_document(state, documents);
+    // A strip of schematics from the default library can omit the repeated
+    // view suffix when it shrinks. Mixed views keep it to distinguish them.
+    let compact = documents.iter().all(|doc| {
+        matches!(&doc.id, WorkspaceDocumentId::CellView(v) if v.view == "schematic")
+            && doc.library.is_none()
+    });
     let mut menu = None;
     let listened = ui.ctx().accesskit_node_builder(ui.id(), |_| ()).is_some();
     let view = ui.clip_rect().x_range();
@@ -1093,6 +1099,7 @@ fn document_tabs(
                 document_tab(
                     ui,
                     DocumentTabPresentation {
+                        compact,
                         document,
                         selected,
                         closable: closable[index],
@@ -1491,6 +1498,7 @@ struct DocumentTabResponse {
 
 struct DocumentTabPresentation<'a> {
     document: &'a WorkspaceDocument,
+    compact: bool,
     selected: bool,
     closable: bool,
     size: Vec2,
@@ -1577,6 +1585,7 @@ fn document_tab(
     presentation: DocumentTabPresentation<'_>,
 ) -> DocumentTabResponse {
     let DocumentTabPresentation {
+        compact,
         document,
         selected,
         closable,
@@ -1668,12 +1677,23 @@ fn document_tab(
         t.color.text_dim
     };
     let label_left = rect.left() + TAB_PADDING_X + lock;
-    let label_right = rect.right() - mark_width(ui.ctx(), dirty, closable);
+    let simple = compact && size.x < TAB_WIDTH;
+    let mark_space = if simple && !t.touch && !ui.rect_contains_pointer(rect) {
+        if dirty { 17.0 } else { TAB_PADDING_X }
+    } else {
+        mark_width(ui.ctx(), dirty, closable)
+    };
+    let label_right = rect.right() - mark_space;
     let label_clip = egui::Rect::from_min_max(
         egui::pos2(label_left, rect.top()),
         egui::pos2(label_right.max(label_left), rect.bottom()),
     );
-    let painted_label = cut_label(ui, document, &font, (label_right - label_left).max(0.0));
+    let room = (label_right - label_left).max(0.0);
+    let painted_label = if simple {
+        elide_text(ui, &document.name, &font, room)
+    } else {
+        cut_label(ui, document, &font, room)
+    };
     let shortened = painted_label != label;
     let galley = ui.painter().layout_no_wrap(painted_label, font, ink);
     ui.painter().with_clip_rect(label_clip).galley(
@@ -1761,8 +1781,7 @@ fn document_tab(
         close_clicked = close_response.clicked();
     }
     theme::paint_focus_ring(ui, &response, rect);
-    // A cell view's tab names its library, cell and view whole when hovered,
-    // as the path chip does: its own text leaves out what it can.
+    // Hovering a cell view's tab reveals the complete library, cell and view.
     let whole = match &document.id {
         WorkspaceDocumentId::CellView(reference) => Some(format!(
             "{} / {} / {}",

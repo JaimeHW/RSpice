@@ -485,9 +485,9 @@ fn parameters_contents(
             // A group's band reaches the pane's edges, past the form's inset,
             // as the section band above it does.
             let reach = ui.max_rect().x_range().expand(f32::from(inset));
-            // Whether the last thing drawn is a shut group's band: the next
-            // band stands right on it, so shut groups stack as one list.
-            let mut on_shut_band = false;
+            // A closed group or the last rule of a full-width table can
+            // meet the next band or footer directly.
+            let mut flush_edge = false;
             // A multi-tone's added tones stand under the group their field is
             // in, the sine's own, rather than after the whole form.
             let tones_group = is_multi_tone(component_type)
@@ -506,10 +506,10 @@ fn parameters_contents(
                 })
                 .map(|table| table.category.clone());
             for group in &groups {
-                ui.add_space(if on_shut_band { 0.0 } else { GROUP_GAP });
+                ui.add_space(if flush_edge { 0.0 } else { GROUP_GAP });
                 let open = group.category.is_empty()
                     || form_group_fold(ui, draft, component_type, group, reach);
-                on_shut_band = !open;
+                flush_edge = !open;
                 if !open {
                     continue;
                 }
@@ -529,17 +529,19 @@ fn parameters_contents(
                 if tones_group.as_deref() == Some(group.category.as_str()) {
                     ui.add_space(ROW_GAP);
                     // A follower's tones are its stimulus's.
-                    added_tones(
+                    flush_edge = added_tones(
                         ui,
                         draft,
                         component_type,
                         advisories,
                         pane.driven_by.is_some(),
+                        reach,
                     );
                 }
                 if table_group.as_deref() == Some(group.category.as_str()) {
                     ui.add_space(ROW_GAP);
-                    frequency_table(ui, draft, component_type, pane.driven_by.is_some());
+                    flush_edge =
+                        frequency_table(ui, draft, component_type, pane.driven_by.is_some(), reach);
                 }
             }
 
@@ -548,7 +550,7 @@ fn parameters_contents(
                     // The points are in the setpoint's unit, which the Mode sets.
                     draft.pwl_editor.value_unit = draft.load_mode().unit().to_owned();
                 }
-                on_shut_band = false;
+                flush_edge = false;
                 // No heading here: the point table heads itself, and two
                 // stacked headings over one table read as two tables.
                 ui.add_space(GROUP_GAP);
@@ -574,15 +576,15 @@ fn parameters_contents(
             }
 
             if is_multi_tone(component_type) && !tones_in_a_group {
-                on_shut_band = false;
                 ui.add_space(GROUP_GAP);
                 // A follower's tones are its stimulus's.
-                added_tones(
+                flush_edge = added_tones(
                     ui,
                     draft,
                     component_type,
                     advisories,
                     pane.driven_by.is_some(),
+                    reach,
                 );
             }
 
@@ -591,7 +593,7 @@ fn parameters_contents(
             // join their categories in schema order, which reflowed the grid
             // and put whole groups between the switch and what it sat under.
             if advanced_count > 0 {
-                ui.add_space(if on_shut_band { 0.0 } else { GROUP_GAP });
+                ui.add_space(if flush_edge { 0.0 } else { GROUP_GAP });
                 let open = advanced_fold(
                     ui,
                     draft,
@@ -600,7 +602,7 @@ fn parameters_contents(
                     advanced_count,
                     reach,
                 );
-                on_shut_band = !open;
+                flush_edge = !open;
                 if open {
                     for (index, group) in advanced_groups.iter().enumerate() {
                         // The band's rows start clear of it; the groups after
@@ -621,9 +623,8 @@ fn parameters_contents(
                 }
             }
 
-            // A closed band meets the footer just as it meets another band.
-            // Fields and the separate scrolling pane keep their inset.
-            if pane.beside_another || !on_shut_band {
+            // Fields, validation messages and the split pane keep their inset.
+            if pane.beside_another || !flush_edge {
                 ui.add_space(FORM_BOTTOM_AIR);
             }
         });
@@ -1462,7 +1463,7 @@ impl crate::tones_table::ToneTableWords for FrequencyWords {
     }
 
     fn add(&self) -> String {
-        "Add".to_owned()
+        "Add row".to_owned()
     }
 
     fn column(&self, column: usize) -> String {
@@ -1482,7 +1483,7 @@ impl crate::tones_table::ToneTableWords for FrequencyWords {
     }
 
     fn paste(&self) -> Option<String> {
-        Some("Paste".to_owned())
+        Some("Paste table".to_owned())
     }
 }
 
@@ -1492,14 +1493,16 @@ impl crate::tones_table::ToneTableWords for FrequencyWords {
 /// setting states it in. A cell left writes the table back in order of
 /// frequency; a cell whose text is no value keeps the text, with the reason
 /// under the table, and holds Apply back until it is put right. Paste
-/// replaces the table with three columns from the clipboard.
+/// replaces the table with three columns from the clipboard. Returns whether
+/// a table rule is the last thing drawn.
 fn frequency_table(
     ui: &mut Ui,
     draft: &mut ComponentPropertyDraft,
     kind: rspice_design::schematic::component_type::ComponentType,
     read_only: bool,
-) {
-    use crate::tones_table::{INSET, TABLE_GAP, ToneTable, ToneTableEvent};
+    reach: egui::Rangef,
+) -> bool {
+    use crate::tones_table::{ToneTable, ToneTableEvent};
     use rspice_design::properties::field_text_problem;
     use rspice_design::schematic::component_type::ComponentType;
     use rspice_design::schematic::transfer::{
@@ -1545,7 +1548,7 @@ fn frequency_table(
     let events = ToneTable::new("component_properties.frequency_table", &rows, "", &words)
         .units(columns.map(|(_, unit)| unit))
         .read_only(read_only)
-        .show(ui, &kept, &refused, &mut |_| {});
+        .show_in_form(ui, reach, &kept, &refused);
 
     let paste_refusal = ui.make_persistent_id("component_properties.frequency_table.paste");
     let mut next = rows.clone();
@@ -1613,8 +1616,9 @@ fn frequency_table(
         .chain(ui.data(|data| data.get_temp::<String>(paste_refusal)))
         .collect::<Vec<_>>()
         .join(" \u{b7} ");
+    let flush_edge = !rows.is_empty() && hint.is_empty();
     if !hint.is_empty() {
-        let width = ui.available_width() - INSET;
+        let width = ui.available_width();
         let galley = ui.fonts_mut(|fonts| fonts.layout_job(hint_layout_job(&hint, width)));
         let (rect, response) = ui.allocate_exact_size(
             vec2(
@@ -1625,7 +1629,7 @@ fn frequency_table(
         );
         let palette = Tokens::get(ui.ctx()).color;
         ui.painter().galley(
-            egui::pos2(rect.left() + INSET, rect.top() + TRACK_GAP),
+            egui::pos2(rect.left(), rect.top() + TRACK_GAP),
             galley,
             if refusals > 0 {
                 palette.err
@@ -1635,7 +1639,7 @@ fn frequency_table(
         );
         response.on_hover_text(hint);
     }
-    ui.add_space(TABLE_GAP);
+    flush_edge
 }
 
 /// The table's words.
@@ -1670,15 +1674,17 @@ impl crate::tones_table::ToneTableWords for ToneWords {
 /// A multi-tone sine's added tones, in the table the stimulus editor edits
 /// them in. A cell left writes its tone back into the `tones` field; a cell
 /// whose text is no value keeps the text, with the reason under the table,
-/// and holds Apply back until it is put right.
+/// and holds Apply back until it is put right. Returns whether the last
+/// table rule can meet the next band or footer.
 fn added_tones(
     ui: &mut Ui,
     draft: &mut ComponentPropertyDraft,
     kind: rspice_design::schematic::component_type::ComponentType,
     advisories: &[SourceContractFinding],
     read_only: bool,
-) {
-    use crate::tones_table::{INSET, TABLE_GAP, ToneTable, ToneTableEvent};
+    reach: egui::Rangef,
+) -> bool {
+    use crate::tones_table::{ToneTable, ToneTableEvent};
     use rspice_design::properties::{
         field_text_problem, tone_cell_definition, tone_frequency_refused, tones_table, tones_text,
     };
@@ -1711,7 +1717,7 @@ fn added_tones(
     };
     let events = ToneTable::new("component_properties.tones", &rows, unit, &ToneWords)
         .read_only(read_only)
-        .show(ui, &kept, &refused, &mut |_| {});
+        .show_in_form(ui, reach, &kept, &refused);
 
     let mut next = rows.clone();
     let mut changed = false;
@@ -1781,8 +1787,9 @@ fn added_tones(
         .chain(contract.map(|finding| finding.message.clone()))
         .collect::<Vec<_>>()
         .join(" \u{b7} ");
+    let flush_edge = !rows.is_empty() && hint.is_empty();
     if !hint.is_empty() {
-        let width = ui.available_width() - INSET;
+        let width = ui.available_width();
         let galley = ui.fonts_mut(|fonts| fonts.layout_job(hint_layout_job(&hint, width)));
         let (rect, response) = ui.allocate_exact_size(
             vec2(
@@ -1793,7 +1800,7 @@ fn added_tones(
         );
         let palette = Tokens::get(ui.ctx()).color;
         ui.painter().galley(
-            egui::pos2(rect.left() + INSET, rect.top() + TRACK_GAP),
+            egui::pos2(rect.left(), rect.top() + TRACK_GAP),
             galley,
             if refusals > 0 {
                 palette.err
@@ -1803,7 +1810,7 @@ fn added_tones(
         );
         response.on_hover_text(hint);
     }
-    ui.add_space(TABLE_GAP);
+    flush_edge
 }
 
 /// The caption track: label, required marker and unsaved-edit dot.
@@ -2284,6 +2291,52 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn paste_table_replaces_frequency_rows_and_rejects_incomplete_input() {
+        use rspice_design::schematic::transfer::{FREQUENCY_TABLE, MODE, TABLE_FIELD};
+        let (sheet, mut draft) = opened(ComponentType::Vcvs);
+        draft.set_value(MODE, PropertyValue::string(FREQUENCY_TABLE));
+        let ctx = egui::Context::default();
+        rspice_ui_kit::Theme::default().apply(&ctx);
+        let mut frame = |events| form_frame(&ctx, &sheet, &mut draft, true, events);
+        drop(frame(Vec::new()));
+        let painted = texts(frame(Vec::new()));
+        let center = |label: &str| {
+            painted
+                .iter()
+                .find(|(text, _)| text == label)
+                .unwrap()
+                .1
+                .center()
+        };
+        let pos = center("Paste table");
+        assert_eq!(pos.y, center("Add row").y);
+        let click = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for values in ["100\t-1\t-10\n2k\t-4\t-60", "1k -3"] {
+            let out = frame(vec![
+                egui::Event::PointerMoved(pos),
+                click(true),
+                click(false),
+            ]);
+            assert!(
+                out.viewport_output
+                    .values()
+                    .any(|v| v.commands.contains(&egui::ViewportCommand::RequestPaste))
+            );
+            drop(frame(vec![egui::Event::Paste(values.to_owned())]));
+            drop(frame(Vec::new()));
+        }
+        assert_eq!(
+            draft.get_value(TABLE_FIELD),
+            Some(&PropertyValue::string("(100, -1, -10) (2k, -4, -60)"))
+        );
     }
 
     /// Pressed inside a disabled `Ui`, the head leaves the section as it was.

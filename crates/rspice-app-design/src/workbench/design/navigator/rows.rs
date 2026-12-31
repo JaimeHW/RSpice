@@ -14,7 +14,7 @@ use crate::workbench::docks::navigator::{
 /// How far one level of a tree is set in.
 pub(super) const LEVEL_INDENT: f32 = 12.0;
 /// From the icon's centre to the caret's, and to the name.
-const CARET_BEFORE_ICON: f32 = 18.0;
+pub(super) const CARET_BEFORE_ICON: f32 = 18.0;
 pub(super) const NAME_AFTER_ICON: f32 = 13.5;
 /// Air at the row's right end, and between the name and what stands there.
 const RIGHT_INSET: f32 = 8.0;
@@ -81,8 +81,7 @@ pub(super) struct Row<'a> {
     pub selected: bool,
     /// The row where the canvas stands.
     pub place: bool,
-    /// The row is one of the design's structure: its name is bright, and a
-    /// line under each row that holds it comes down past it.
+    /// Structural rows keep their names bright even when inactive.
     pub structure: bool,
     /// The row can be dragged to another place.
     pub draggable: bool,
@@ -172,16 +171,6 @@ pub(super) fn draw(ui: &mut Ui, row: Row<'_>) -> RowResponse {
     }
     let bright = row.selected || row.place || row.structure;
     let icon_x = rect.left() + row.column.icon_x() + LEVEL_INDENT * row.level as f32;
-    if row.structure {
-        for level in 0..row.level {
-            let caret = row.column.icon_x() + LEVEL_INDENT * level as f32 - CARET_BEFORE_ICON;
-            ui.painter().vline(
-                rect.left() + caret,
-                rect.y_range(),
-                egui::Stroke::new(1.0, t.color.border),
-            );
-        }
-    }
     let caret_id = row.id.with("disclosure");
     let caret_pressed = unfolded.is_some_and(|unfolded| {
         let caret = egui::Rect::from_center_size(

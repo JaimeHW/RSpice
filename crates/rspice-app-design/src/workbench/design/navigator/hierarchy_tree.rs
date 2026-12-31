@@ -98,6 +98,8 @@ pub struct TreeLine {
     pub level: usize,
     /// The row that holds this one.
     pub parent: Option<usize>,
+    /// The final direct child in display order. The branch ends at this row.
+    last_child: Option<usize>,
     /// Whether the row is unfolded; `None` where nothing stands under it.
     pub unfolded: Option<bool>,
     pub node: NavigatorTreeNode,
@@ -121,6 +123,42 @@ pub struct TreeLines {
 }
 
 impl TreeLines {
+    /// Paint only the part of each branch inside this row. The parent may
+    /// be outside the visible range of the scrolling tree.
+    fn paint_branches(&self, ui: &Ui, index: usize, rect: egui::Rect) {
+        let line = &self.lines[index];
+        let palette = crate::ui::tokens::Tokens::get(ui.ctx()).color;
+        let stroke = egui::Stroke::new(1.0, palette.border.lerp_to_gamma(palette.text_dim, 0.32));
+        let caret = |level: usize| {
+            rect.left() + Column::Unfolding.icon_x() - rows::CARET_BEFORE_ICON
+                + LEVEL_INDENT * level as f32
+        };
+        let middle = rect.center().y;
+        let painter = ui.painter();
+        if line.last_child.is_some() {
+            painter.vline(caret(line.level), middle + 6.0..=rect.bottom(), stroke);
+        }
+        let mut child = index;
+        while let Some(parent) = self.lines[child].parent {
+            let ancestor = &self.lines[parent];
+            let x = caret(ancestor.level);
+            if ancestor.last_child != Some(child) {
+                painter.vline(x, rect.y_range(), stroke);
+            } else if child == index {
+                painter.vline(x, rect.top()..=middle, stroke);
+            }
+            if child == index {
+                let end = if line.unfolded.is_some() {
+                    caret(line.level) - 5.0
+                } else {
+                    caret(line.level) + rows::CARET_BEFORE_ICON - 10.0
+                };
+                painter.hline(x..=end, middle, stroke);
+            }
+            child = parent;
+        }
+    }
+
     /// Whether there is a structure to show: a block placed, or a drawing of
     /// several sheets. One drawing of one sheet is the canvas itself.
     pub fn worth_drawing(&self) -> bool {
@@ -436,7 +474,11 @@ impl<'a> Walk<'a> {
     ) -> usize {
         let at = self.lines.lines.len();
         self.lines.index.insert(node.clone(), at);
+        if let Some(parent) = parent {
+            self.lines.lines[parent].last_child = Some(at);
+        }
         self.lines.lines.push(TreeLine {
+            last_child: None,
             root: Arc::clone(&self.root),
             level,
             parent,
@@ -717,7 +759,7 @@ pub(super) fn show(
             picked: picked == Some(index),
             in_front: *line.path() == front && *line.root == front_root,
         };
-        match &line.item {
+        let result = match &line.item {
             TreeItem::Block(block) => block_row(ui, cx, row, block),
             TreeItem::Sheet(sheet) => {
                 let below = lines.lines[index + 1..]
@@ -731,7 +773,9 @@ pub(super) fn show(
                 });
                 (response, ask)
             }
-        }
+        };
+        lines.paint_branches(ui, index, result.0.rect);
+        result
     });
     gestures.finish(ui, cx);
     let Some(asked) = asked else {

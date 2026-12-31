@@ -35,11 +35,8 @@ pub(in crate::workbench) fn show_surface(cx: &mut Cx<'_, DesignFeature>, ui: &mu
     cx.state.touch_strip_canvas = show_document(ui, cx, view_type);
 }
 
-/// The document in front, in the design feature's context: its banners and
-/// the armed tool's options, the page its view draws, then the crumb of
-/// where it sits in the hierarchy. A Verilog-A view's page is code's, drawn
-/// after. A schematic or a symbol returns the canvas it drew, for the touch
-/// strip to stand on.
+/// Draw the active document below its tabs, banners and tool options.
+/// Return the canvas bounds for the touch strip.
 fn show_document(
     ui: &mut Ui,
     cx: &mut Cx<'_, DesignFeature>,
@@ -51,7 +48,7 @@ fn show_document(
     if cx.model.safe_mode.opened_read_only.is_none() {
         read_only_banner(ui, cx.model, cx.wb);
     }
-    occurrence_scope_banner(ui, cx.model);
+    schematic_header(ui, &mut canvas_frame_in(cx));
     pick_banner(ui, cx.wb);
     tool_options::show(ui, cx.model, cx.state);
     let content_rect = ui.available_rect_before_wrap();
@@ -69,13 +66,6 @@ fn show_document(
         }
         ViewType::Symbol => {
             canvas = crate::schematic::symbol_editor::show(ui, &mut canvas_frame_in(cx), symbols);
-            // In its own view a symbol is no level of a descent: its tab and
-            // the inspector name it, and a crumb would only cover the
-            // drawing. Edited in place, the crumbs are the way back.
-            if canvas_frame_in(cx).facts().symbol_in_place().is_none() {
-                live_chip(ui.ctx(), cx.peers.cloud_session(), None, content_rect);
-                return canvas;
-            }
         }
         // A Verilog, Verilog-A or Verilog-AMS view is a document, not a
         // drawing: it is no level of a descent, and its own heading and the
@@ -89,14 +79,8 @@ fn show_document(
         }
         view_type => unsupported_document(ui, cx.model, view_type),
     }
-    let path = breadcrumb(ui.ctx(), &mut canvas_frame_in(cx), content_rect);
-    live_chip(ui.ctx(), cx.peers.cloud_session(), Some(path), content_rect);
+    live_chip(ui.ctx(), cx.peers.cloud_session(), content_rect);
     canvas
-}
-
-/// The path of the document in front, over the canvas.
-fn breadcrumb_id() -> Id {
-    Id::new("workbench.design.canvas-breadcrumb")
 }
 
 fn live_chip_id() -> Id {
@@ -105,15 +89,13 @@ fn live_chip_id() -> Id {
 
 /// What stands in the corner of the canvas over the drawing.
 pub fn canvas_corner(ctx: &Context) -> impl Iterator<Item = Rect> {
-    [breadcrumb_id(), live_chip_id()]
-        .into_iter()
-        .filter_map(|id| {
-            ctx.memory(|memory| {
-                let layer = egui::LayerId::new(Order::Middle, id);
-                let shown = memory.areas().is_visible(&layer);
-                memory.area_rect(id).filter(|_| shown)
-            })
+    [live_chip_id()].into_iter().filter_map(|id| {
+        ctx.memory(|memory| {
+            let layer = egui::LayerId::new(Order::Middle, id);
+            let shown = memory.areas().is_visible(&layer);
+            memory.area_rect(id).filter(|_| shown)
         })
+    })
 }
 
 /// Paint what the others in the live session do on the drawing in front.
@@ -132,34 +114,22 @@ fn show_others(ui: &Ui, cx: &mut Cx<'_, DesignFeature>, canvas: Rect) {
     );
 }
 
-/// Say beside the document's path what the live session means for drawing on
-/// it, where that is not as usual.
-fn live_chip(ctx: &Context, cloud: &dyn CloudSessionPort, path: Option<Rect>, canvas: Rect) {
-    const GAP: f32 = 7.0;
+/// Keep the live session notice in the corner of the drawing.
+fn live_chip(ctx: &Context, cloud: &dyn CloudSessionPort, canvas: Rect) {
     let Some(says) = cloud.drawing_notice() else {
         return;
     };
     let t = Tokens::get(ctx);
-    let font = theme::sans(CANVAS_BREADCRUMB_FONT_SIZE, FontWeight::Regular);
-    let width = ctx.fonts_mut(|fonts| {
-        let line = fonts.layout_no_wrap(says.to_owned(), font.clone(), t.color.text);
-        line.size().x + 2.0 * f32::from(CANVAS_BREADCRUMB_INSET)
-    });
-    let at = match path {
-        Some(path) if path.right() + GAP + width <= canvas.right() - GAP => {
-            egui::pos2(path.right() + GAP, path.top())
-        }
-        Some(path) => egui::pos2(path.left(), path.bottom() + GAP),
-        None => canvas.min + CANVAS_BREADCRUMB_OFFSET,
-    };
+    let font = theme::sans(BREADCRUMB_FONT_SIZE, FontWeight::Regular);
+    let at = canvas.min + LIVE_CHIP_OFFSET;
     egui::Area::new(live_chip_id())
         .order(Order::Middle)
         .fixed_pos(at)
         .constrain_to(canvas)
         .show(ctx, |ui| {
             on_canvas(&t).show(ui, |ui| {
-                ui.set_max_width(canvas.width() - 2.0 * CANVAS_BREADCRUMB_OFFSET.x - 18.0);
-                ui.set_min_height(CANVAS_BREADCRUMB_HEIGHT);
+                ui.set_max_width(canvas.width() - 2.0 * LIVE_CHIP_OFFSET.x - 18.0);
+                ui.set_min_height(LIVE_CHIP_HEIGHT);
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     let says = egui::RichText::new(says).font(font).color(t.color.text);
                     ui.add(egui::Label::new(says).selectable(false));
@@ -174,24 +144,23 @@ fn on_canvas(t: &Tokens) -> egui::Frame {
         .fill(with_alpha(t.color.bg_panel, 240))
         .stroke(Stroke::new(1.0, t.color.border))
         .corner_radius(t.radius)
-        .inner_margin(egui::Margin::symmetric(CANVAS_BREADCRUMB_INSET, 0))
+        .inner_margin(egui::Margin::symmetric(LIVE_CHIP_INSET, 0))
         .shadow(t.shadow())
 }
 
-/// Where the document's path stands from the corner of the canvas.
-const CANVAS_BREADCRUMB_OFFSET: Vec2 = Vec2::new(10.0, 9.0);
-const CANVAS_BREADCRUMB_HEIGHT: f32 = 27.0;
-const CANVAS_BREADCRUMB_INSET: i8 = 9;
+/// Dimensions of the live session notice.
+const LIVE_CHIP_OFFSET: Vec2 = Vec2::new(10.0, 9.0);
+const LIVE_CHIP_HEIGHT: f32 = 27.0;
+const LIVE_CHIP_INSET: i8 = 9;
 
 /// Side of a canvas banner's problem mark, sized to the banner's text.
 const CANVAS_BANNER_MARK_SIDE: f32 = 12.0;
 const CANVAS_BANNER_MARK_GAP: f32 = 7.0;
-const CANVAS_BREADCRUMB_FONT_SIZE: f32 = tokens::FS_1;
-const CANVAS_BREADCRUMB_SEPARATOR: &str = " / ";
-const CANVAS_BREADCRUMB_ELISION: &str = "\u{2026}";
+const BREADCRUMB_FONT_SIZE: f32 = tokens::FS_1;
+const BREADCRUMB_SEPARATOR: f32 = 22.0;
+const BREADCRUMB_ELISION: &str = "\u{2026}";
 
-/// One crumb on the canvas breadcrumb: what it reads, and the occurrence level
-/// it opens.
+/// A label and the optional occurrence level it opens.
 ///
 /// `level` is the argument `focus_workspace_breadcrumb` takes, so a
 /// crumb navigates through the occurrence routes rather than by rewriting the
@@ -215,24 +184,83 @@ impl BreadcrumbCrumb {
     }
 }
 
-/// Draw where the document in front sits in the hierarchy, over its canvas.
-/// Returns where that stands.
-pub fn breadcrumb(ctx: &Context, canvas: &mut CanvasFrame<'_>, content_rect: Rect) -> Rect {
-    let t = Tokens::get(ctx);
+/// The hierarchy path and sheet picker share a row below the document tabs.
+/// A single-sheet root has no navigation to show and keeps the canvas height.
+pub fn schematic_header(ui: &mut Ui, canvas: &mut CanvasFrame<'_>) {
     let in_place = symbol_in_place_breadcrumb_segments(&canvas.facts());
     let leaves_in_place = in_place.is_some();
-    let crumbs = in_place.unwrap_or_else(|| hierarchy_breadcrumb_segments(canvas.model));
-    // The sheet in front, after the view, while the drawing has more than
-    // one; a symbol edited in place is no sheet of it.
-    let sheets = if leaves_in_place {
-        Vec::new()
-    } else {
-        sheet_rows(canvas.model)
-    };
+    let sheets = sheet_rows(canvas.model);
     let current_sheet = canvas
         .model
         .active_sheet_id()
         .and_then(|id| sheets.iter().find(|row| row.id == id));
+    let nested = matches!(
+        canvas.model.workspace.content.active_view_type(),
+        Some(ViewType::Schematic | ViewType::Testbench)
+    ) && !canvas.model.workspace.content.occurrence_path().is_root();
+    if !leaves_in_place && current_sheet.is_none() && !nested {
+        occurrence_scope_banner(ui, canvas.model);
+        return;
+    }
+    let t = Tokens::get(ui.ctx());
+    let (row, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 34.0), Sense::hover());
+    ui.painter().rect_filled(row, 0.0, t.color.bg_inset);
+    ui.painter().hline(
+        row.x_range(),
+        row.bottom() - 0.5,
+        Stroke::new(1.0, t.color.border),
+    );
+    let mut room = row.shrink2(egui::vec2(12.0, 0.0));
+    let occurrences = master_occurrence_paths(canvas.model);
+    if occurrences.len() > 1 {
+        let message = format!(
+            "Edits apply to all {} instances of {}.",
+            occurrences.len(),
+            canvas.model.workspace.content.active_view.cell
+        );
+        let label = ui.painter().layout_no_wrap(
+            message,
+            theme::sans(tokens::FS_1, FontWeight::Regular),
+            t.color.text_dim,
+        );
+        let start = room.right() - label.size().x;
+        let mark =
+            Rect::from_center_size(egui::pos2(start - 13.0, room.center().y), Vec2::splat(12.0));
+        // Leave enough space for a parent link, the current instance and
+        // the sheet picker. In narrower panes the warning gets its own row.
+        if mark.left() - room.left() > 320.0 {
+            paint_problem_mark(ui.painter(), mark, Problem::Warning);
+            ui.painter().galley(
+                egui::pos2(start, room.center().y - label.size().y * 0.5),
+                label,
+                t.color.text_dim,
+            );
+            ui.interact(
+                room.with_min_x(mark.left()),
+                ui.id().with("shared-instances"),
+                Sense::hover(),
+            )
+            .on_hover_ui(|ui| {
+                ui.label(occurrences.join("\n"));
+            });
+            room = room.with_max_x(mark.left() - 24.0);
+        } else {
+            occurrence_scope_banner(ui, canvas.model);
+        }
+    }
+    if room.width() < 36.0 {
+        return;
+    }
+    let full = in_place.unwrap_or_else(|| hierarchy_breadcrumb_segments(canvas.model));
+    // The full spelling remains available on hover. In the header only
+    // occurrence levels distinguish one instance of a cell from another.
+    let tooltip = full
+        .iter()
+        .map(|c| c.label.as_str())
+        .collect::<Vec<_>>()
+        .join(" / ");
+    let path = &full[1..full.len() - 1];
+    let path = if path.len() > 1 { path } else { &[] };
     let editable = !canvas.model.drawing_in_front_read_only();
     // A level of the parent is a way out of the in-place edit, which holds
     // while something is still being drawn: its crumbs say so.
@@ -240,46 +268,62 @@ pub fn breadcrumb(ctx: &Context, canvas: &mut CanvasFrame<'_>, content_rect: Rec
         .then(|| canvas.design.symbol.editor.draft_activity())
         .flatten()
         .map(crate::workbench::app::actions::workspace::symbol_in_place::still_editing);
-    let maximum_frame_width = (content_rect.width() * 0.5 - 16.0).max(80.0);
     let mut focused_level = None;
     let mut sheet_request = None;
-
-    let drawn = egui::Area::new(breadcrumb_id())
-        .order(Order::Middle)
-        .fixed_pos(content_rect.min + CANVAS_BREADCRUMB_OFFSET)
-        .constrain_to(content_rect)
-        .show(ctx, |ui| {
-            on_canvas(&t).show(ui, |ui| {
-                let inner_width = (maximum_frame_width - 18.0).max(62.0);
-                ui.set_max_width(inner_width);
-                ui.set_min_height(CANVAS_BREADCRUMB_HEIGHT);
-                ui.spacing_mut().item_spacing = Vec2::ZERO;
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    let sheet_width =
-                        current_sheet.map_or(0.0, |sheet| sheet_part_width(ui, &sheet.name));
-                    let shown = crumbs_within(ui, &crumbs, (inner_width - sheet_width).max(1.0));
-                    let last = shown.len().saturating_sub(1);
-                    for (index, crumb) in shown.iter().enumerate() {
-                        if index > 0 {
-                            breadcrumb_separator(ui, &t);
-                        }
-                        let held = held.as_deref().filter(|_| index != last);
-                        if breadcrumb_crumb(ui, &t, crumb, index == last, held)
-                            && let Some(level) = crumb.level
-                        {
-                            focused_level = Some(level);
-                        }
-                    }
-                    if let Some(sheet) = current_sheet {
-                        sheet_request = sheet_part(ui, &t, &sheets, sheet, editable);
-                    }
-                });
-            });
-        });
-
+    let mut header = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt("design.document-path")
+            .max_rect(room)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    header.shrink_clip_rect(room);
+    header.spacing_mut().item_spacing = Vec2::ZERO;
+    // Reserve the separator and caret before eliding long paths.
+    let reserve = current_sheet.map_or(0.0, |sheet| {
+        (crumb_width(&header, &sheet.name, FontWeight::Medium)
+            + 24.0
+            + BREADCRUMB_CARET
+            + BREADCRUMB_CARET_GAP)
+            .min(room.width() * 0.5)
+    });
+    let shown = crumbs_within(&header, path, (header.available_width() - reserve).max(0.0));
+    for (index, crumb) in shown.iter().enumerate() {
+        if index > 0 {
+            let (gap, _) =
+                header.allocate_exact_size(egui::vec2(BREADCRUMB_SEPARATOR, 14.0), Sense::hover());
+            WorkbenchIcon::ChevronRight.paint(
+                header.painter(),
+                Rect::from_center_size(gap.center(), Vec2::splat(12.0)),
+                t.color.text_dim,
+            );
+        }
+        if breadcrumb_crumb(
+            &mut header,
+            &t,
+            crumb,
+            index + 1 == shown.len(),
+            held.as_deref(),
+            &tooltip,
+        ) && let Some(level) = crumb.level
+        {
+            focused_level = Some(level);
+        }
+    }
+    if let Some(sheet) = current_sheet {
+        if !path.is_empty() {
+            let (gap, _) = header.allocate_exact_size(egui::vec2(24.0, 16.0), Sense::hover());
+            header.painter().vline(
+                gap.center().x,
+                gap.y_range(),
+                Stroke::new(1.0, t.color.border),
+            );
+        }
+        let width = header.available_width();
+        sheet_request = sheet_part(&mut header, &t, &sheets, sheet, editable, width);
+    }
     if let Some(request) = sheet_request {
         canvas.workbench.outbox.push(request);
-        crate::workbench::app_state::return_engineering_canvas_focus(ctx);
+        crate::workbench::app_state::return_engineering_canvas_focus(ui.ctx());
     }
 
     match focused_level {
@@ -301,54 +345,29 @@ pub fn breadcrumb(ctx: &Context, canvas: &mut CanvasFrame<'_>, content_rect: Rec
             .focus_workspace_breadcrumb(level),
         None => {}
     }
-    drawn.response.rect
 }
 
-/// What stands between the view and the sheet in front.
-const CANVAS_BREADCRUMB_SHEET_SEPARATOR: &str = " \u{00b7} ";
 /// The picker's caret after the sheet's name: its side, and its gap.
-const CANVAS_BREADCRUMB_CARET: f32 = 10.0;
-const CANVAS_BREADCRUMB_CARET_GAP: f32 = 4.0;
+const BREADCRUMB_CARET: f32 = 10.0;
+const BREADCRUMB_CARET_GAP: f32 = 4.0;
 
-/// How wide the sheet part is: its separator, the sheet's name and the
-/// caret.
-fn sheet_part_width(ui: &Ui, name: &str) -> f32 {
-    crumb_width(ui, CANVAS_BREADCRUMB_SHEET_SEPARATOR, FontWeight::Regular)
-        + crumb_width(ui, name, FontWeight::Medium)
-        + CANVAS_BREADCRUMB_CARET_GAP
-        + CANVAS_BREADCRUMB_CARET
-}
-
-/// The sheet in front, after the view: its name and a caret, a press on
-/// which opens the drawing's sheets, the one in front marked, and New sheet.
-/// Returns what the reader picked.
+/// The sheet selector stays visible even if the path has to shorten.
 fn sheet_part(
     ui: &mut Ui,
     t: &Tokens,
     sheets: &[SheetRow],
     current: &SheetRow,
     editable: bool,
+    width: f32,
 ) -> Option<SheetRequest> {
-    ui.add(
-        egui::Label::new(
-            egui::RichText::new(CANVAS_BREADCRUMB_SHEET_SEPARATOR)
-                .font(theme::sans(
-                    CANVAS_BREADCRUMB_FONT_SIZE,
-                    FontWeight::Regular,
-                ))
-                .color(t.color.text_faint),
-        )
-        .selectable(false),
-    );
-    let galley = ui.painter().layout_no_wrap(
-        current.name.clone(),
-        theme::sans(CANVAS_BREADCRUMB_FONT_SIZE, FontWeight::Medium),
-        t.color.text,
-    );
+    let font = theme::sans(BREADCRUMB_FONT_SIZE, FontWeight::Medium);
+    let room = (width - BREADCRUMB_CARET_GAP - BREADCRUMB_CARET).max(0.0);
+    let name = rspice_ui_kit::panels::elide_middle(ui, &current.name, &font, room);
+    let galley = ui.painter().layout_no_wrap(name, font, t.color.text);
     let (rect, response) = ui.allocate_exact_size(
         egui::vec2(
-            galley.size().x + CANVAS_BREADCRUMB_CARET_GAP + CANVAS_BREADCRUMB_CARET,
-            galley.size().y,
+            galley.size().x + BREADCRUMB_CARET_GAP + BREADCRUMB_CARET,
+            ui.available_height().min(26.0),
         ),
         Sense::click(),
     );
@@ -363,11 +382,8 @@ fn sheet_part(
     WorkbenchIcon::ChevronDown.paint(
         ui.painter(),
         Rect::from_center_size(
-            egui::pos2(
-                rect.right() - CANVAS_BREADCRUMB_CARET * 0.5,
-                rect.center().y,
-            ),
-            Vec2::splat(CANVAS_BREADCRUMB_CARET),
+            egui::pos2(rect.right() - BREADCRUMB_CARET * 0.5, rect.center().y),
+            Vec2::splat(BREADCRUMB_CARET),
         ),
         t.color.text_dim,
     );
@@ -380,6 +396,7 @@ fn sheet_part(
     }
     theme::paint_focus_ring_outset(ui, &response, rect);
 
+    let response = response.on_hover_text(current.announced());
     let labels: Vec<String> = sheets.iter().map(SheetRow::announced).collect();
     let new_sheet = MenuRow::command("New sheet").enabled(editable);
     // As wide as its widest row, and never narrower than the name it opens
@@ -390,6 +407,7 @@ fn sheet_part(
         .fold(new_sheet.width(ui).max(rect.width()), f32::max);
     let mut picked = None;
     crate::ui::widgets::menu_popup(&response)
+        .align(egui::RectAlign::BOTTOM_START)
         .width(width)
         .show(|ui| {
             let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
@@ -433,36 +451,20 @@ fn symbol_in_place_breadcrumb_segments(facts: &CanvasFacts<'_>) -> Option<Vec<Br
     Some(crumbs)
 }
 
-fn breadcrumb_separator(ui: &mut Ui, t: &Tokens) {
-    ui.add(
-        egui::Label::new(
-            egui::RichText::new(CANVAS_BREADCRUMB_SEPARATOR)
-                .font(theme::sans(
-                    CANVAS_BREADCRUMB_FONT_SIZE,
-                    FontWeight::Regular,
-                ))
-                .color(t.color.text_faint),
-        )
-        .selectable(false),
-    );
-}
-
-/// Paint one crumb and report whether it was activated.
-///
-/// A crumb that opens a level is a control: it takes focus, answers the pointer
-/// and the keyboard alike, and underlines itself so the affordance is visible
-/// before the click rather than only after it. One `held` for a reason is
-/// a greyed link that says it on hover and in the status line when pressed.
+/// Ancestors are links. While a symbol edit is in flight, pressing a
+/// disabled ancestor explains what must be finished first.
 fn breadcrumb_crumb(
     ui: &mut Ui,
     t: &Tokens,
     crumb: &BreadcrumbCrumb,
-    is_view: bool,
+    current: bool,
     held: Option<&str>,
+    tooltip: &str,
 ) -> bool {
+    let held = held.filter(|_| !current);
     if let (Some(reason), Some(_)) = (held, crumb.level) {
         let text = egui::RichText::new(crumb.label.as_str())
-            .font(theme::sans(CANVAS_BREADCRUMB_FONT_SIZE, FontWeight::Medium))
+            .font(theme::sans(BREADCRUMB_FONT_SIZE, FontWeight::Medium))
             .color(t.color.text_faint);
         // accessibility-pointer-shim: a greyed crumb takes no focus; its
         // sense only hears a press, to say why the level cannot be opened.
@@ -481,29 +483,23 @@ fn breadcrumb_crumb(
         response.on_disabled_hover_text(reason);
         return false;
     }
-    let navigable = crumb.level.is_some();
+    let navigable = !current && crumb.level.is_some();
     let text = egui::RichText::new(crumb.label.as_str())
-        .font(theme::sans(
-            CANVAS_BREADCRUMB_FONT_SIZE,
-            if is_view {
-                FontWeight::Regular
-            } else {
-                FontWeight::Medium
-            },
-        ))
-        .color(if is_view {
-            t.color.text_dim
-        } else {
+        .font(theme::sans(BREADCRUMB_FONT_SIZE, FontWeight::Medium))
+        .color(if current {
             t.color.text
+        } else {
+            t.color.text_dim
         });
-    let mut label = egui::Label::new(text).selectable(false);
+    let mut label = egui::Label::new(text).selectable(false).truncate();
     if navigable {
         label = label.sense(Sense::click());
     }
-    let response = ui.add(label);
+    let response = ui.add(label).on_hover_text(tooltip);
     if !navigable {
         return false;
     }
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Link, true, crumb.label.as_str())
     });
@@ -543,8 +539,8 @@ fn crumbs_within(ui: &Ui, crumbs: &[BreadcrumbCrumb], available: f32) -> Vec<Bre
         .iter()
         .map(|crumb| crumb_width(ui, &crumb.label, FontWeight::Medium))
         .collect();
-    let separator = crumb_width(ui, CANVAS_BREADCRUMB_SEPARATOR, FontWeight::Regular);
-    let elision = crumb_width(ui, CANVAS_BREADCRUMB_ELISION, FontWeight::Medium);
+    let separator = BREADCRUMB_SEPARATOR;
+    let elision = crumb_width(ui, BREADCRUMB_ELISION, FontWeight::Medium);
     let row = |kept: &[usize], elided: bool| -> f32 {
         let painted = kept.len() + usize::from(elided);
         kept.iter().map(|index| widths[*index]).sum::<f32>()
@@ -554,9 +550,8 @@ fn crumbs_within(ui: &Ui, crumbs: &[BreadcrumbCrumb], available: f32) -> Vec<Bre
 
     let mut kept: Vec<usize> = (0..crumbs.len()).collect();
     let mut elided = false;
-    // Position 0 is the outermost crumb and the last two are the deepest level
-    // and the view, so the middle is everything from index 1 up to len - 3.
-    while row(&kept, elided) > available && kept.len() > 3 {
+    // Keep the root link and the current instance as the path shortens.
+    while row(&kept, elided) > available && kept.len() > 2 {
         kept.remove(1);
         elided = true;
     }
@@ -564,9 +559,22 @@ fn crumbs_within(ui: &Ui, crumbs: &[BreadcrumbCrumb], available: f32) -> Vec<Bre
     let mut shown = Vec::with_capacity(kept.len() + 1);
     for (position, index) in kept.into_iter().enumerate() {
         if position == 1 && elided {
-            shown.push(BreadcrumbCrumb::label_only(CANVAS_BREADCRUMB_ELISION));
+            shown.push(BreadcrumbCrumb::label_only(BREADCRUMB_ELISION));
         }
         shown.push(crumbs[index].clone());
+    }
+    // Leave the root link usable even with long cell names in narrow panes.
+    if shown.len() > 1 && row(&[0, crumbs.len() - 1], elided) > available {
+        if elided {
+            shown.remove(1);
+        }
+        let font = theme::sans(BREADCRUMB_FONT_SIZE, FontWeight::Medium);
+        let room = (available - separator).max(0.0);
+        let root = widths[0].min(room * 0.35);
+        let last = shown.len() - 1;
+        shown[0].label = rspice_ui_kit::panels::elide_middle(ui, &shown[0].label, &font, root);
+        shown[last].label =
+            rspice_ui_kit::panels::elide_middle(ui, &shown[last].label, &font, room - root);
     }
     shown
 }
@@ -575,15 +583,14 @@ fn crumb_width(ui: &Ui, text: &str, weight: FontWeight) -> f32 {
     ui.painter()
         .layout_no_wrap(
             text.to_owned(),
-            theme::sans(CANVAS_BREADCRUMB_FONT_SIZE, weight),
+            theme::sans(BREADCRUMB_FONT_SIZE, weight),
             egui::Color32::PLACEHOLDER,
         )
         .size()
         .x
 }
 
-/// The whole occurrence path, library first; a row too narrow for it elides
-/// the middle rather than any choice dropping levels.
+/// The full path used for navigation and the document tooltip.
 pub fn hierarchy_breadcrumb_segments(model: &Model) -> Vec<BreadcrumbCrumb> {
     let active = &model.workspace.content.active_view;
     let occurrence = model
@@ -594,9 +601,7 @@ pub fn hierarchy_breadcrumb_segments(model: &Model) -> Vec<BreadcrumbCrumb> {
         .unwrap_or_else(|| DocumentOccurrence::rooted(active.clone()));
     let deepest = occurrence.depth() - 1;
     let mut crumbs = Vec::with_capacity(occurrence.depth() + 2);
-    // The root cellview is a crumb because the canvas names what is open,
-    // but it is not a path segment: the occurrence below it comes from the
-    // path type, whose root is implicit.
+    // The tooltip includes the library and view around the occurrence levels.
     crumbs.push(BreadcrumbCrumb::label_only(occurrence.root.library.clone()));
     for level in 0..=deepest {
         crumbs.push(occurrence_level_crumb(&occurrence, level));
@@ -731,7 +736,7 @@ fn read_only_banner(
             "Read only: {} is a read-only library.",
             model.workspace.content.active_view.library
         ),
-        // The chip beside the path says it.
+        // The live session notice says it.
         ReadOnlyCause::LiveSession => return,
     };
     let view = model.workspace.content.active_view.clone();

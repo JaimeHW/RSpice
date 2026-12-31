@@ -1,7 +1,7 @@
 //! Moving between the sheets of a drawing, driven through whole application
 //! frames: the sheet rows of the Navigator's design tree, where each gesture on a row
 //! does what the matching Design > Sheet command does to the drawing, and
-//! the canvas path chip, which names the sheet in front and picks another.
+//! the document header, which names the sheet in front and picks another.
 
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -72,15 +72,19 @@ fn on_canvas(user: &User) -> String {
     model.sheet_name(model.active_sheet_id().expect("an active sheet"))
 }
 
-/// The colour the navigator letters `text` in, left of the canvas.
-fn navigator_lettering(user: &User, text: &str) -> Option<egui::Color32> {
+/// The page number carries the active sheet's accent in the design tree.
+fn page_ink(user: &User, row: &str) -> Option<egui::Color32> {
+    let bounds = user.expect(row);
+    let page = row.split_once(' ').unwrap().0;
     user.shapes.iter().find_map(|clipped| match &clipped.shape {
-        egui::Shape::Text(shape) if shape.galley.job.text == text && shape.pos.x < 307.0 => shape
-            .galley
-            .job
-            .sections
-            .first()
-            .map(|section| section.format.color),
+        egui::Shape::Text(shape) if shape.galley.job.text == page && bounds.contains(shape.pos) => {
+            shape
+                .galley
+                .job
+                .sections
+                .first()
+                .map(|section| section.format.color)
+        }
         _ => None,
     })
 }
@@ -148,32 +152,19 @@ fn the_tree_lists_the_sheets_of_a_drawing_of_more_than_one() {
     assert!(first.bottom() <= second.top() && second.bottom() <= divider.bottom());
 }
 
-/// The sheet on the canvas is lettered as the navigator letters where the
-/// canvas stands, and the mark follows the sheet the commands page to.
+/// The page marker follows the sheet the commands page to.
 #[test]
 fn the_sheet_on_the_canvas_is_marked_and_follows_the_page_commands() {
     let mut user = drawing(&["Input stage", "Output stage"]);
     let t = Tokens::get(&user.ctx);
-    assert_eq!(
-        navigator_lettering(&user, "Input stage"),
-        Some(t.color.text)
-    );
-    assert_eq!(
-        navigator_lettering(&user, "Output stage"),
-        Some(t.color.text_dim)
-    );
+    assert_eq!(page_ink(&user, "1 Input stage"), Some(t.color.accent));
+    assert_eq!(page_ink(&user, "2 Output stage"), Some(t.color.text_dim));
 
     user.app.execute_command_key(SheetsCommand::NextSheet.key());
     user.settle();
     assert_eq!(on_canvas(&user), "Output stage");
-    assert_eq!(
-        navigator_lettering(&user, "Output stage"),
-        Some(t.color.text)
-    );
-    assert_eq!(
-        navigator_lettering(&user, "Input stage"),
-        Some(t.color.text_dim)
-    );
+    assert_eq!(page_ink(&user, "2 Output stage"), Some(t.color.accent));
+    assert_eq!(page_ink(&user, "1 Input stage"), Some(t.color.text_dim));
 
     user.app.execute_command_key(SheetsCommand::NewSheet.key());
     user.settle();
@@ -321,28 +312,35 @@ fn a_search_finds_sheets_by_name() {
     assert!(user.find("Nothing matches nothing like it.").is_some());
 }
 
-/// Where the path chip at the canvas's top names `sheet`.
-fn chip(user: &User, sheet: &str) -> Option<egui::Rect> {
+/// The sheet selector sits between the tabs and the drawing.
+fn sheet_selector(user: &User, sheet: &str) -> Option<egui::Rect> {
     let canvas = user.expect("Schematic canvas");
     user.named
         .iter()
         .find(|(name, rect)| {
-            name == sheet && canvas.contains(rect.center()) && rect.top() < canvas.top() + 40.0
+            name == sheet
+                && canvas.x_range().contains(rect.center().x)
+                && rect.bottom() <= canvas.top()
         })
         .map(|(_, rect)| *rect)
 }
 
-/// The path chip ends with the sheet in front, and a press on it lists the
+/// The document header names the sheet in front. A press on it lists the
 /// drawing's sheets and New sheet. A sheet picked there is shown, and the
 /// canvas keeps the keyboard, so Page Down pages on from it.
 #[test]
-fn the_path_chip_names_the_sheet_in_front_and_picks_another() {
+fn the_header_names_the_sheet_in_front_and_picks_another() {
     let mut user = drawing(&["Input stage", "Output stage", "Bias"]);
     let canvas = user.expect("Schematic canvas");
-    let at = chip(&user, "Input stage")
-        .expect("the chip names the sheet in front")
+    let at = sheet_selector(&user, "Input stage")
+        .expect("the selector names the sheet in front")
         .center();
 
+    let tab = user.expect("top \u{b7} Schematic");
+    assert!(
+        at.y > tab.bottom() && at.y < canvas.top(),
+        "sheet navigation stays below the tabs"
+    );
     user.press(at, egui::PointerButton::Primary);
     user.settle();
     for row in ["1 Input stage", "2 Output stage", "3 Bias", "New sheet"] {
@@ -355,12 +353,17 @@ fn the_path_chip_names_the_sheet_in_front_and_picks_another() {
     }
     choose(&mut user, "2 Output stage", at);
     assert_eq!(on_canvas(&user), "Output stage");
-    assert!(chip(&user, "Output stage").is_some(), "the chip follows");
+    assert!(
+        sheet_selector(&user, "Output stage").is_some(),
+        "the selector follows"
+    );
 
     user.frame(key(egui::Key::PageDown, egui::Modifiers::NONE));
     user.settle();
     assert_eq!(on_canvas(&user), "Bias", "Page Down pages on from the pick");
-    let at = chip(&user, "Bias").expect("the chip follows").center();
+    let at = sheet_selector(&user, "Bias")
+        .expect("the selector follows")
+        .center();
 
     user.press(at, egui::PointerButton::Primary);
     user.settle();
@@ -374,12 +377,15 @@ fn the_path_chip_names_the_sheet_in_front_and_picks_another() {
     );
 }
 
-/// A drawing of one sheet names no sheet on the chip.
+/// One sheet needs neither a path nor a sheet selector.
 #[test]
-fn the_path_chip_of_a_one_sheet_drawing_names_no_sheet() {
+fn a_single_sheet_root_has_no_extra_navigation() {
     let user = drawing(&["Input stage"]);
-    assert!(user.find("schematic").is_some(), "the chip names the view");
-    assert!(chip(&user, "Input stage").is_none());
+    assert!(
+        user.find("schematic").is_none(),
+        "the tab already names the view"
+    );
+    assert!(sheet_selector(&user, "Input stage").is_none());
 }
 
 /// A name another sheet has is refused where it was typed: Enter leaves the

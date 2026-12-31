@@ -5,7 +5,8 @@ use crate::workbench::RSpiceApp;
 use egui::{Rect, Vec2};
 use rspice_app_design::workbench::design::surface::tests::descended;
 use rspice_app_design::workbench::design::surface::{
-    breadcrumb, hierarchy_breadcrumb_segments, master_occurrence_paths, occurrence_scope_banner,
+    hierarchy_breadcrumb_segments, master_occurrence_paths, occurrence_scope_banner,
+    schematic_header,
 };
 use rspice_app_state::state::{ComponentType, Point, ViewType};
 
@@ -70,6 +71,16 @@ fn a_breadcrumb_level_opens_the_occurrence_it_names() {
     assert_eq!(app.state.model.workspace.content.active_view.cell, "top");
 }
 
+#[test]
+fn a_single_sheet_root_reserves_no_navigation_row() {
+    let mut app = RSpiceApp::test_instance();
+    let _ = rspice_app_workbench::ui::raster::render(RASTER_VIEWPORT, |ui, _| {
+        let top = ui.cursor().top();
+        schematic_header(ui, &mut app.state.canvas_frame());
+        assert_eq!(ui.cursor().top(), top);
+    });
+}
+
 /// A crumb states the instance *and* its master. Two occurrences of one
 /// master must not paint the same crumb, and one instance name under two
 /// masters must not either — which is what a crumb truncated to either half
@@ -80,11 +91,7 @@ fn breadcrumb_segments_render_instance_and_master() {
         let mut app = RSpiceApp::test_instance();
         descended(&mut app.state.model, instance, master);
         rspice_app_workbench::ui::raster::render(RASTER_VIEWPORT, |ui, _| {
-            breadcrumb(
-                ui.ctx(),
-                &mut app.state.canvas_frame(),
-                Rect::from_min_size(egui::Pos2::ZERO, RASTER_VIEWPORT),
-            );
+            schematic_header(ui, &mut app.state.canvas_frame());
         })
     }
 

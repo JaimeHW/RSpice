@@ -1971,3 +1971,30 @@ fn a_button_cell_reports_its_press_and_not_the_rows() {
     assert_eq!(response.pressed, Some((1, 1)));
     assert_eq!(response.clicked, None, "the button is not the row");
 }
+
+#[test]
+fn a_standalone_row_action_is_visible_and_clickable_without_selection() {
+    use crate::icons::Icon;
+    let ctx = context();
+    let columns = [Column::number("Frequency", 120.0), Column::words("", 38.0)];
+    let draw = |ui: &mut egui::Ui| {
+        DataTable::new("frequencies", &columns, 3)
+            .standard_rows()
+            .cell_selection()
+            .show(ui, |row| {
+                vec![
+                    Cell::number(row.to_string()).editable(),
+                    Cell::empty().action(Icon::Trash, format!("Remove entry {}", row + 1)),
+                ]
+            })
+    };
+    let (_, geometry, _) = frame(&ctx, WIDTH, Vec::new(), draw);
+    for row in 0..3 {
+        assert!(geometry.one(&format!("table.action.{row}.1")).is_some());
+    }
+    let position = geometry.one("table.action.1.1").unwrap().center();
+    let (response, _, _) = frame(&ctx, WIDTH, click(position), draw);
+    assert_eq!(response.pressed, Some((1, 1)));
+    assert_eq!(response.edit, None);
+    assert_eq!(response.clicked, None);
+}

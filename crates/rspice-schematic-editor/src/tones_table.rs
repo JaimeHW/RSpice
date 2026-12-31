@@ -16,9 +16,17 @@
 //! comma typed into a cell never splits its tone before the cell is done.
 
 use egui::{Rect, Response, Ui, UiBuilder};
-use rspice_ui_kit::panels::{WorkbenchIcon, icon_button, labeled_icon_button_sized};
+use rspice_ui_kit::icons::Icon;
+use rspice_ui_kit::panels::{
+    WorkbenchIcon, icon_button, labeled_icon_button_named, labeled_icon_button_sized,
+    labeled_icon_button_width,
+};
 use rspice_ui_kit::theme::{self, FontWeight};
 use rspice_ui_kit::tokens::{self, Tokens};
+use rspice_ui_kit::widgets::Problem;
+use rspice_ui_kit::widgets::table::{
+    Cell, CellEditor, Column, DataTable, EditOutcome, LineHeights, Selection, TableState,
+};
 
 /// Height of one editable row, and of the title row over the table.
 const ROW_HEIGHT: f32 = 24.0;
@@ -44,9 +52,8 @@ const ROOMY_CELL: f32 = 72.0;
 const CELL_TEXT_INSET: f32 = 6.0;
 /// The Add press, and the room the title row keeps for it.
 const ADD_SIZE: egui::Vec2 = egui::vec2(72.0, 22.0);
-const ADD_ROOM: f32 = 86.0;
-/// The room the title row keeps for a Paste press besides Add.
-const PASTE_ROOM: f32 = 80.0;
+/// Five points above and below the frequency table's toolbar controls.
+const TOOLBAR_HEIGHT: f32 = ADD_SIZE.y + 10.0;
 
 /// The words a table is drawn and announced with, in its caller's language.
 pub trait ToneTableWords {
@@ -109,6 +116,17 @@ pub struct ToneTable<'a> {
     words: &'a dyn ToneTableWords,
 }
 
+/// Component properties use the same grid and keyboard editing as PWL points.
+/// The draft owns committed values. Only the open cell needs a text buffer.
+#[derive(Default, Clone)]
+struct FormGrid {
+    table: TableState,
+    editing: Option<(usize, String)>,
+    focus: bool,
+    awaiting_paste: bool,
+    frame: u64,
+}
+
 impl<'a> ToneTable<'a> {
     /// The tones `rows`, each an amplitude in `amplitude_unit`, a frequency
     /// and a phase, drawn under `id_salt` with `words`.
@@ -166,8 +184,8 @@ impl<'a> ToneTable<'a> {
     ) -> Vec<ToneTableEvent> {
         let mut events = Vec::new();
         ui.add_space(TABLE_GAP);
-        self.title_row(ui, &mut events);
-        self.take_paste(ui, &mut events);
+        self.title_row(ui, INSET, &mut events);
+        self.take_paste(ui, &mut events, false);
         if self.rows.is_empty() {
             return events;
         }
@@ -195,6 +213,187 @@ impl<'a> ToneTable<'a> {
         events
     }
 
+    /// Use the form's full horizontal span for the grid. Its title and
+    /// actions share the label margins of the controls above.
+    pub(crate) fn show_in_form(
+        &self,
+        ui: &mut Ui,
+        reach: egui::Rangef,
+        shown: Shown<'_>,
+        refused: Refused<'_>,
+    ) -> Vec<ToneTableEvent> {
+        let bar_height = self.title_height();
+        let key = ui.make_persistent_id((self.id_salt, "properties"));
+        let frame = ui.ctx().cumulative_frame_nr();
+        let mut grid = ui
+            .data(|d| d.get_temp::<FormGrid>(key))
+            .filter(|g| g.frame.saturating_add(1) >= frame)
+            .unwrap_or_default();
+        grid.frame = frame;
+        let rows = self.rows.len();
+        let lines = LineHeights::standard(&Tokens::get(ui.ctx()));
+        let height = if rows == 0 {
+            0.0
+        } else {
+            lines.head + rows as f32 * lines.row + 1.0
+        };
+        let given = ui.available_rect_before_wrap();
+        let block = Rect::from_min_size(
+            egui::pos2(reach.min, given.top()),
+            egui::vec2(reach.span(), bar_height + height),
+        );
+        let mut child = ui.new_child(
+            UiBuilder::new()
+                .id_salt(self.id_salt)
+                .max_rect(block)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        child.set_clip_rect(Rect::from_x_y_ranges(reach, ui.clip_rect().y_range()));
+        child.spacing_mut().item_spacing.y = 0.0;
+        let mut events = Vec::new();
+        let inset = given.left() - reach.min;
+        if grid.awaiting_paste && !self.read_only {
+            grid.awaiting_paste = self.paste_prompt(&mut child, inset, &mut events);
+        } else {
+            grid.awaiting_paste = self.title_row(&mut child, inset, &mut events);
+            if !self.read_only {
+                self.take_paste(&mut child, &mut events, false);
+            }
+        }
+        if rows > 0 {
+            self.form_rows(&mut child, &mut grid, height, shown, refused, &mut events);
+        }
+        if events
+            .iter()
+            .any(|event| matches!(event, ToneTableEvent::Remove(_) | ToneTableEvent::Paste(_)))
+        {
+            grid = FormGrid::default();
+        }
+        ui.data_mut(|d| d.insert_temp(key, grid));
+        ui.advance_cursor_after_rect(Rect::from_min_size(
+            given.min,
+            egui::vec2(given.width(), child.min_rect().height()),
+        ));
+        events
+    }
+
+    fn form_rows(
+        &self,
+        ui: &mut Ui,
+        grid: &mut FormGrid,
+        height: f32,
+        shown: Shown<'_>,
+        refused: Refused<'_>,
+        events: &mut Vec<ToneTableEvent>,
+    ) {
+        let rows = self.rows.len();
+        const INDEX: f32 = 36.0;
+        const REMOVE: f32 = 38.0;
+        let controls = if self.read_only { 0.0 } else { REMOVE };
+        let width = ((ui.available_width() - INDEX - controls) / 3.0).max(ROOMY_CELL);
+        let mut columns = vec![Column::number("#", INDEX).unsortable()];
+        for (index, unit) in self.units.iter().enumerate() {
+            columns.push(
+                Column::number(self.words.column(index), width)
+                    .note(*unit)
+                    .unsortable(),
+            );
+        }
+        if !self.read_only {
+            columns.push(Column::words("", REMOVE).unsortable());
+        }
+        let value =
+            |slot: usize| shown(slot).unwrap_or_else(|| self.rows[slot / 3][slot % 3].clone());
+        let mut open = grid
+            .editing
+            .take()
+            .filter(|(slot, _)| !self.read_only && slot / 3 < rows);
+        let focus = std::mem::take(&mut grid.focus);
+        let editor = open.as_mut().map(|(slot, text)| CellEditor {
+            row: *slot / 3,
+            column: *slot % 3 + 1,
+            text,
+            focus,
+        });
+        let can_paste = !self.read_only && self.words.paste().is_some();
+        let result = DataTable::new(self.id_salt, &columns, rows)
+            .state(&mut grid.table)
+            .standard_rows()
+            .cell_selection()
+            .max_height(height)
+            .reveal_selection(focus)
+            .takes_paste(can_paste)
+            .editing(editor)
+            .show(ui, |row| {
+                let mut cells = vec![Cell::faint((row + 1).to_string())];
+                for column in 0..3 {
+                    let slot = row * 3 + column;
+                    let text = value(slot);
+                    let invalid = refused(slot, &text);
+                    let mut cell = Cell::number(text);
+                    if invalid {
+                        cell = cell.marked(Problem::Failure);
+                    }
+                    if !self.read_only {
+                        cell = cell
+                            .editable()
+                            .named(self.words.cell(&self.words.column(column), row + 1));
+                    }
+                    cells.push(cell);
+                }
+                if !self.read_only {
+                    cells.push(Cell::empty().action(Icon::Trash, self.words.remove(row + 1)));
+                }
+                cells
+            });
+        if self.read_only {
+            return;
+        }
+        if let Some((row, 4)) = result.pressed {
+            events.push(ToneTableEvent::Remove(row));
+        } else if open.is_none()
+            && result.delete
+            && let Some(row) = grid.table.selected_row().filter(|r| *r < rows)
+        {
+            events.push(ToneTableEvent::Remove(row));
+        }
+        if open.is_none() && result.focused && can_paste {
+            self.take_paste(ui, events, true);
+        }
+        let mut next = result
+            .edit
+            .filter(|(_, c)| (1..=3).contains(c))
+            .map(|(r, c)| r * 3 + c - 1);
+        if let Some(outcome) = result.edited
+            && let Some((slot, text)) = open.take()
+        {
+            events.push(ToneTableEvent::Left {
+                slot,
+                text,
+                escaped: outcome == EditOutcome::Cancel,
+            });
+            if outcome == EditOutcome::Commit && next.is_none() {
+                next = match result.tabbed_past {
+                    Some((row, 1)) => Some((row + 1) * 3),
+                    Some((row, _)) => (row * 3).checked_sub(1),
+                    None => Some(slot + 3),
+                };
+            }
+        }
+        if let Some(slot) = next.filter(|s| *s < rows * 3) {
+            grid.editing = Some((slot, value(slot)));
+            grid.table.selection = Some(Selection {
+                row: slot / 3,
+                key: None,
+                column: Some(slot % 3 + 1),
+            });
+            grid.focus = true;
+            ui.ctx().request_repaint();
+        } else {
+            grid.editing = open;
+        }
+    }
+
     /// Each column's head, with its unit.
     fn heads(&self) -> [String; 3] {
         std::array::from_fn(|column| match self.units[column] {
@@ -208,16 +407,18 @@ impl<'a> ToneTable<'a> {
         egui::Id::new((self.id_salt, "paste asked"))
     }
 
-    /// The clipboard's text, on the frames just after the Paste press asked
-    /// for it.
-    fn take_paste(&self, ui: &mut Ui, events: &mut Vec<ToneTableEvent>) {
+    /// A focused table accepts keyboard paste. A toolbar request may deliver
+    /// its text a frame or two after the button took focus.
+    fn take_paste(&self, ui: &mut Ui, events: &mut Vec<ToneTableEvent>, focused: bool) {
         let id = self.paste_asked_id();
-        let Some(asked) = ui.data(|data| data.get_temp::<u64>(id)) else {
-            return;
-        };
-        if ui.ctx().cumulative_frame_nr() > asked + 2 {
-            ui.data_mut(|data| data.remove::<u64>(id));
-            return;
+        if !focused {
+            let Some(asked) = ui.data(|data| data.get_temp::<u64>(id)) else {
+                return;
+            };
+            if ui.ctx().cumulative_frame_nr() > asked + 2 {
+                ui.data_mut(|data| data.remove::<u64>(id));
+                return;
+            }
         }
         let pasted = ui.input_mut(|input| {
             let text = input.events.iter().find_map(|event| match event {
@@ -237,15 +438,82 @@ impl<'a> ToneTable<'a> {
         }
     }
 
-    /// The title, and the Add press at the row's end.
-    fn title_row(&self, ui: &mut Ui, events: &mut Vec<ToneTableEvent>) {
+    fn title_height(&self) -> f32 {
+        if !self.read_only && self.words.paste().is_some() {
+            TOOLBAR_HEIGHT
+        } else {
+            ROW_HEIGHT
+        }
+    }
+
+    /// Browsers deliver a paste from the keyboard. Keep that target visible
+    /// until text arrives, the user cancels, or they move to another control.
+    fn paste_prompt(&self, ui: &mut Ui, inset: f32, events: &mut Vec<ToneTableEvent>) -> bool {
+        let (row, _) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), TOOLBAR_HEIGHT),
+            egui::Sense::hover(),
+        );
+        let key = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::V);
+        let prompt = format!(
+            "Press {} to replace all rows",
+            ui.ctx().format_shortcut(&key)
+        );
+        let mut bar = ui.new_child(
+            UiBuilder::new()
+                .max_rect(row.shrink2(egui::vec2(inset, 0.0)))
+                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+        );
+        let cancel = labeled_icon_button_sized(
+            &mut bar,
+            WorkbenchIcon::Close,
+            "Cancel",
+            false,
+            78.0,
+            ADD_SIZE.y,
+        );
+        let remaining = bar.available_rect_before_wrap();
+        bar.painter().text(
+            remaining.left_center(),
+            egui::Align2::LEFT_CENTER,
+            prompt,
+            theme::sans(tokens::FS_1, FontWeight::Regular),
+            Tokens::get(ui.ctx()).color.text,
+        );
+        if cancel.clicked()
+            || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+            || ui.input(|i| {
+                i.pointer.any_pressed()
+                    && !i.pointer.interact_pos().is_some_and(|at| row.contains(at))
+            })
+        {
+            return false;
+        }
+        self.take_paste(ui, events, true);
+        events.is_empty()
+    }
+
+    /// Return true when the browser is waiting for the keyboard paste.
+    fn title_row(&self, ui: &mut Ui, inset: f32, events: &mut Vec<ToneTableEvent>) -> bool {
         let width = ui.available_width();
-        let (row, _) = ui.allocate_exact_size(egui::vec2(width, ROW_HEIGHT), egui::Sense::hover());
+        let (row, _) =
+            ui.allocate_exact_size(egui::vec2(width, self.title_height()), egui::Sense::hover());
         let paste = self.words.paste().filter(|_| !self.read_only);
+        let add = self.words.add();
+        let add_width = labeled_icon_button_width(ui, &add, false).max(ADD_SIZE.x);
+        let paste_width = paste
+            .as_ref()
+            .map_or(0.0, |label| labeled_icon_button_width(ui, label, false));
         let room = if self.read_only {
             0.0
         } else {
-            (ADD_ROOM + if paste.is_some() { PASTE_ROOM } else { 0.0 }).min(row.width())
+            (inset
+                + add_width
+                + if paste.is_some() {
+                    paste_width + CELL_GAP
+                } else {
+                    0.0
+                })
+            .min(row.width())
         };
         let lead = Rect::from_min_max(row.min, egui::pos2(row.right() - room, row.bottom()));
         let clip = ui.clip_rect();
@@ -255,7 +523,7 @@ impl<'a> ToneTable<'a> {
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
         );
         lead_ui.set_clip_rect(clip.intersect(lead));
-        lead_ui.add_space(INSET);
+        lead_ui.add_space(inset);
         lead_ui.add(
             egui::Label::new(
                 egui::RichText::new(self.words.title(self.rows.len()))
@@ -265,7 +533,7 @@ impl<'a> ToneTable<'a> {
             .truncate(),
         );
         if self.read_only {
-            return;
+            return false;
         }
         let tail = Rect::from_min_max(egui::pos2(lead.right(), row.top()), row.max);
         let mut tail_ui = ui.new_child(
@@ -274,13 +542,14 @@ impl<'a> ToneTable<'a> {
                 .layout(egui::Layout::right_to_left(egui::Align::Center)),
         );
         tail_ui.set_clip_rect(clip.intersect(tail));
-        tail_ui.add_space(INSET);
+        tail_ui.spacing_mut().item_spacing.x = CELL_GAP;
+        tail_ui.add_space(inset);
         if labeled_icon_button_sized(
             &mut tail_ui,
             WorkbenchIcon::Add,
-            &self.words.add(),
+            &add,
             false,
-            ADD_SIZE.x,
+            add_width,
             ADD_SIZE.y,
         )
         .clicked()
@@ -288,20 +557,30 @@ impl<'a> ToneTable<'a> {
             events.push(ToneTableEvent::Add);
         }
         if let Some(label) = paste {
-            tail_ui.add_space(CELL_GAP);
-            if rspice_ui_kit::widgets::Button::new(&label)
-                .ghost()
-                .compact()
-                .show(&mut tail_ui)
-                .clicked()
-            {
-                let frame = tail_ui.ctx().cumulative_frame_nr();
-                tail_ui.data_mut(|data| data.insert_temp(self.paste_asked_id(), frame));
-                tail_ui
-                    .ctx()
-                    .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+            let hint = format!(
+                "Replace all rows with three columns from the clipboard.\n{}\nSeparate values with tabs, commas or spaces.",
+                self.heads().join("  \u{b7}  ")
+            );
+            let button = labeled_icon_button_named(
+                &mut tail_ui,
+                WorkbenchIcon::Paste,
+                &label,
+                &hint,
+                false,
+                paste_width,
+                ADD_SIZE.y,
+            );
+            if button.clicked() {
+                if cfg!(target_arch = "wasm32") {
+                    button.request_focus();
+                    return true;
+                }
+                let frame = ui.ctx().cumulative_frame_nr();
+                ui.data_mut(|data| data.insert_temp(self.paste_asked_id(), frame));
+                rspice_ui_kit::input::request_paste(ui.ctx());
             }
         }
+        false
     }
 
     /// The column heads: each name and its unit on one line, or the unit

@@ -1169,7 +1169,7 @@ impl DataTable<'_> {
                 theme::paint_focus_frame(ui, &ui.painter().with_clip_rect(clip), cell_rect);
             }
             if let (Some((icon, name)), Some(room)) = (&cell.action, action_room)
-                && (selected || ui.rect_contains_pointer(rect))
+                && (cell.text.is_empty() || selected || ui.rect_contains_pointer(rect))
             {
                 let mut holder = ui.new_child(
                     egui::UiBuilder::new()
@@ -1181,6 +1181,12 @@ impl DataTable<'_> {
                 let button = crate::widgets::IconButton::new(*icon)
                     .size(ACTION_SIZE.x, ACTION_SIZE.y)
                     .tooltip(name);
+                #[cfg(any(test, feature = "test-support"))]
+                crate::probe::probe(
+                    ui,
+                    &format!("table.action.{index}.{}", self.page_column(column_index)),
+                    room,
+                );
                 if button.show(&mut holder).clicked() {
                     answered.pressed = Some(column_index);
                 }

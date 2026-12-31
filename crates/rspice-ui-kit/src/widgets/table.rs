@@ -937,8 +937,9 @@ impl Cell {
 
     /// The same words with a small `icon` button called `name` at the cell's
     /// right end: an action on what the cell holds, such as clearing it. It
-    /// shows on the row under the pointer and on the selected row, and its
-    /// room is kept on every row. A press is reported in
+    /// shows on the row under the pointer and on the selected row. In an
+    /// empty cell the button stands alone and is always visible. The table
+    /// keeps its room on every row. A press is reported in
     /// [`TableResponse::pressed`].
     pub fn action(mut self, icon: Icon, name: impl Into<String>) -> Self {
         self.action = Some((icon, name.into()));
