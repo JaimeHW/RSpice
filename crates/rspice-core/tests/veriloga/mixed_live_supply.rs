@@ -936,6 +936,138 @@ endmodule
 }
 
 #[test]
+fn saved_converter_rechecks_rail_identity_and_gain_width_at_the_same_path() {
+    use rspice_core::engine::{
+        TransientCheckpoint, TransientCheckpointEncoding, TransientStartupMode,
+    };
+    const DIGITAL: &str = "`timescale 1ns/1ps
+        module pulse_train(q); output q; reg q;
+          initial begin q=0; #3 q=1; #4 q=0; #2 q=1; end
+        endmodule\n";
+    const RULES: &str = "connectmodule drive(d, a, rail, RAIL);
+        input d; logic d; output a; electrical a;
+        inout rail, RAIL; electrical rail, RAIL;
+        parameter [1:0] gain=1;
+        analog I(a)<+(V(a)-(d ? gain*(V(rail)-V(RAIL))/3.0 : 0.0))/20.0;
+        endmodule
+        connectrules supplied;
+        connect drive #(.gain(-2'd1),.rail(vhi),.RAIL(vlo));
+        endconnectrules\n";
+    let module = SourceFile::new("v", DIGITAL);
+    for nested in [false, true] {
+        let source = if nested {
+            format!(
+                "{DIGITAL}module top(q); inout q; electrical q; pulse_train h(q); endmodule\n{RULES}"
+            )
+        } else {
+            RULES.to_owned()
+        };
+        let file = SourceFile::new("vams", &source);
+        let card = if nested {
+            format!("xh q top\n.va \"{}\" top module=top", file.path())
+        } else {
+            format!(
+                "xh q pulse_train\n.hdl \"{}\"\n.veriloga \"{}\"",
+                module.path(),
+                file.path()
+            )
+        };
+        let deck = parse(&format!(
+            "* supply changes with a pending digital update\nv1 vhi 0 pwl(0 2.5 4n 2.5 6n 2 12n 2)\nv2 vlo 0 0.5\nrl q 0 1k\n{card}\n.tran 0.1n 12n\n.end\n"
+        ));
+        let engine = Engine::default();
+        let stop = 12e-9;
+        let step = 1e-10;
+        let (baseline, schedule) = engine
+            .run_tran_checkpoint_schedule_with_startup_mode_and_abort(
+                &deck,
+                stop,
+                step,
+                TransientStartupMode::OperatingPoint,
+                &[2e-9, 5e-9, 8e-9],
+                &rspice_core::NoAbort,
+            )
+            .unwrap();
+        let check = |result: &TransientResult, gain: f64| {
+            let voltages = series(result, "q");
+            let supply = series(result, "vhi");
+            let mut seen = 0u8;
+            for (i, &t) in result.time.iter().enumerate() {
+                let ns = t * 1e9;
+                let (phase, high) = match ns {
+                    0.1..=2.9 => (1, false),
+                    3.1..=6.9 => (2, true),
+                    7.1..=8.9 => (4, false),
+                    9.1..=12.0 => (8, true),
+                    _ => continue,
+                };
+                seen |= phase;
+                let expected = if high {
+                    gain * (supply[i] - 0.5) / (3.0 * 1.02)
+                } else {
+                    0.0
+                };
+                assert!(
+                    (voltages[i] - expected).abs() < 1e-6,
+                    "{card} at {ns} ns: {} vs {expected}",
+                    voltages[i]
+                );
+            }
+            assert_eq!(seen, 15);
+        };
+        check(&baseline, 3.0);
+        assert_eq!(schedule.len(), 3);
+        for entry in &schedule {
+            let bytes = entry
+                .checkpoint
+                .to_bytes(TransientCheckpointEncoding::Packed)
+                .unwrap();
+            let restored = TransientCheckpoint::from_bytes(&bytes).unwrap();
+            let (resumed, _) = engine
+                .run_tran_resume_with_abort(&deck, &restored, stop, step, &rspice_core::NoAbort)
+                .unwrap();
+            let tail = |result: &TransientResult| {
+                result
+                    .time
+                    .iter()
+                    .copied()
+                    .zip(series(result, "q").iter().copied())
+                    .filter(|(t, _)| *t > entry.checkpoint.time)
+                    .collect::<Vec<_>>()
+            };
+            let expected = tail(&baseline);
+            assert!(!expected.is_empty());
+            assert_eq!(tail(&resumed), expected, "{card}");
+        }
+        for (changed, gain) in [
+            (
+                source.replace(".rail(vhi),.RAIL(vlo)", ".RAIL(vhi),.rail(vlo)"),
+                -3.0,
+            ),
+            (source.replace("[1:0]", "[2:0]"), 7.0),
+        ] {
+            std::fs::write(&file.0, changed).unwrap();
+            let rejected = engine.run_tran_resume_with_abort(
+                &deck,
+                &schedule[1].checkpoint,
+                stop,
+                step,
+                &rspice_core::NoAbort,
+            );
+            let message = rejected.expect_err("stale converter restored").to_string();
+            assert!(
+                message.contains("checkpoint")
+                    && (message.contains("identity") || message.contains("source")),
+                "{card}, gain {gain}: {message}"
+            );
+            check(&engine.run_tran(&deck, stop, step).unwrap(), gain);
+            std::fs::write(&file.0, &source).unwrap();
+            check(&engine.run_tran(&deck, stop, step).unwrap(), 3.0);
+        }
+    }
+}
+
+#[test]
 fn connect_parameter_arithmetic_agrees_at_deck_and_hierarchy_boundaries() {
     let hold = SourceFile::new("v", HOLD_ONE);
     let cases = [
