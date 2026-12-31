@@ -194,7 +194,7 @@ impl HierarchyElaborator<'_> {
             source.parameters[index].is_given = true;
         }
         crate::semantic::packages::type_parameters::expand(&mut source)?;
-        let mut analyzer = SemanticAnalyzer::new().with_limexp(self.analyzed.limexp);
+        let mut analyzer = self.analyzed.reanalysis();
         analyzer.disciplines = self.analyzed.disciplines.clone();
         analyzer.implicit_discrete_ports =
             crate::semantic::interconnect::implicitly_discrete_ports_of(

@@ -6,6 +6,73 @@
 use super::*;
 
 #[test]
+fn parameter_specialization_keeps_the_selected_selector_rules() {
+    let source = r#"module top; child #(.W(5)) c(); endmodule
+module child #(parameter W=3);
+    reg [W-1:0] q;
+    initial begin
+        q = -1;
+        q[W-1:1'bx] = 0;
+        $display("%b", q);
+    end
+endmodule"#;
+    let run = |enabled| {
+        run_digital_testbench(
+            &[("child.v".into(), source.into())],
+            &HdlTestbenchOptions {
+                top_module: Some("top".into()),
+                verilog_mode: true,
+                icarus_extensions: enabled,
+                ..Default::default()
+            },
+        )
+    };
+    assert_eq!(stdout(&run(true).unwrap()), "11111\n");
+    let error = run(false).unwrap_err().to_string();
+    assert!(error.contains("constant bounds"), "{error}");
+}
+
+#[test]
+fn recursive_limit_counts_same_module_ancestors_and_preserves_cycle_checks() {
+    let source = r#"module top; rec #(2) t(); rec #(2) u(); endmodule
+module rec #(parameter N=2);
+  generate if (N>0) begin: g
+    rec #(N-1) u();
+  end else begin: leaf
+    initial $display("ok");
+  end endgenerate
+endmodule"#;
+    let run = |source: &str, depth| {
+        run_digital_testbench(
+            &[("recursive.v".into(), source.into())],
+            &HdlTestbenchOptions {
+                top_module: Some("top".into()),
+                verilog_mode: true,
+                recursive_module_limit: depth,
+                ..Default::default()
+            },
+        )
+    };
+    for limit in [None, Some(2), Some(5)] {
+        assert_eq!(stdout(&run(source, limit).unwrap()), "ok\nok\n");
+    }
+    for limit in [0, 1] {
+        let message = run(source, Some(limit)).unwrap_err().to_string();
+        assert!(
+            message.contains("recursive.v:4:")
+                && message.contains(&format!("recursive module limit of {limit}")),
+            "{message}"
+        );
+    }
+    let cycle = source.replace("#(N-1)", "#(N)");
+    let message = run(&cycle, Some(5)).unwrap_err().to_string();
+    assert!(
+        message.contains("specialization repeats ancestor"),
+        "{message}"
+    );
+}
+
+#[test]
 fn possible_nested_comments_are_a_compatibility_diagnostic_only_in_active_text() {
     for name in ["tb.v", "tb.sv"] {
         let extension = HdlTestbenchOptions {

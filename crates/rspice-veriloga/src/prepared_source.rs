@@ -413,9 +413,9 @@ impl PreparedRuntimeSource {
         }
         measurements.checkpoint(crate::PipelinePhase::Semantic)?;
         let started = web_time::Instant::now();
-        let mut analyzed = crate::semantic::SemanticAnalyzer::new()
-            .discarding_output_tasks(self.analyzed.discard_output_tasks)
-            .with_limexp(self.analyzed.limexp)
+        let mut analyzed = self
+            .analyzed
+            .reanalysis()
             .analyze_selected(&self.analyzed.source, Some(name))?;
         analyzed.discipline_resolution = self.analyzed.discipline_resolution;
         analyzed.terminal_charges = self.analyzed.terminal_charges;

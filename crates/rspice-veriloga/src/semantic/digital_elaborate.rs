@@ -647,6 +647,23 @@ impl DigitalElaborator<'_> {
         ancestors: &[HierarchyFrame],
         path: &str,
     ) -> CompileResult<HierarchyFrame> {
+        // Count only modules with the same definition along this path.
+        // Siblings and intervening generate scopes do not consume a level.
+        if let Some(limit) = self.analyzed.recursive_module_limit
+            && ancestors
+                .iter()
+                .filter(|parent| parent.key.module == instance.module)
+                .nth(limit as usize)
+                .is_some()
+        {
+            return Err(semantic_error(
+                SemanticErrorKind::InvalidExpression(format!(
+                    "Instance `{path}` of `{}` exceeds the requested recursive module limit of {limit} (-pRECURSIVE_MOD_LIMIT).",
+                    instance.module
+                )),
+                instance.span,
+            ));
+        }
         let parent_scope = &ancestors.last().expect("instance parent").scope;
         let connection = self.connections.modules.get(&instance.module).cloned();
         let bound = self.connections.bound_occurrences.get(path).cloned();
@@ -1537,7 +1554,7 @@ pub(super) fn specialize_module(
         crate::semantic::packages::type_parameters::expand(&mut source)?;
     }
     validate_parameter_ranges(&source, path)?;
-    let mut analyzer = super::SemanticAnalyzer::new().with_limexp(analyzed.limexp);
+    let mut analyzer = analyzed.reanalysis();
     analyzer.disciplines = analyzed.disciplines.clone();
     analyzer.implicit_discrete_ports = super::interconnect::implicitly_discrete_ports_of(
         &analyzed.source,

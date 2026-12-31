@@ -626,6 +626,9 @@ pub struct CompilerOptions {
     /// array targets. Also diagnose Icarus's possible nested comments.
     /// Verilog-AMS compilation keeps the IEEE 1364 §9.3 restrictions by default.
     pub icarus_extensions: bool,
+    /// Maximum same-module ancestors allowed in digital hierarchy. An
+    /// explicit limit never relaxes the ordinary cycle and resource checks.
+    pub recursive_module_limit: Option<u32>,
     /// Fallback for modules without a timescale directive or time declaration.
     pub default_time_scale: Option<time_scale::ModuleTimeScale>,
 }
@@ -2178,6 +2181,7 @@ impl VerilogACompiler {
         let mut analyzer = SemanticAnalyzer::new()
             .discarding_output_tasks(self.options.discard_output_tasks)
             .allowing_icarus_extensions(self.options.icarus_extensions)
+            .with_recursive_module_limit(self.options.recursive_module_limit)
             .with_limexp(replay.map_or(self.options.limexp, |meta| meta.limexp_mode()));
         let mut analyzed = if module_name.is_some() {
             analyzer.analyze_selected(&source_file, module_name)?
@@ -2536,10 +2540,8 @@ impl VerilogACompiler {
             source
                 .items
                 .insert(index + 1, ast::Item::Module(module.clone()));
-            let mut promoted = SemanticAnalyzer::new()
-                .discarding_output_tasks(analyzed.discard_output_tasks)
-                .allowing_icarus_extensions(self.options.icarus_extensions)
-                .with_limexp(analyzed.limexp)
+            let mut promoted = analyzed
+                .reanalysis()
                 .analyze_selected(&source, Some(name))?;
             promoted.discipline_resolution = analyzed.discipline_resolution;
             promoted.terminal_charges = analyzed.terminal_charges;

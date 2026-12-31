@@ -76,6 +76,7 @@ impl CompiledModuleKey {
             equation_per_statement,
             terminal_charges,
             icarus_extensions,
+            recursive_module_limit,
             default_time_scale,
         } = options;
         let mut hash = blake3::Hasher::new();
@@ -85,6 +86,10 @@ impl CompiledModuleKey {
         }
         if *icarus_extensions {
             frame(&mut hash, b"icarus-procedural-selects");
+        }
+        if let Some(limit) = recursive_module_limit {
+            frame(&mut hash, b"recursive-module-limit");
+            frame(&mut hash, &limit.to_le_bytes());
         }
         if let Some(scale) = default_time_scale {
             frame(&mut hash, b"default-time-scale");
@@ -913,6 +918,10 @@ endmodule
             ),
             ..CompilerOptions::default()
         };
+        let limited = |depth| CompilerOptions {
+            recursive_module_limit: Some(depth),
+            ..CompilerOptions::default()
+        };
         let per_statement = CompilerOptions {
             equation_per_statement: !options.equation_per_statement,
             ..CompilerOptions::default()
@@ -934,6 +943,8 @@ endmodule
             key_of(SOURCE, &per_statement),
             key_of(SOURCE, &routed),
             key_of(SOURCE, &icarus),
+            key_of(SOURCE, &limited(0)),
+            key_of(SOURCE, &limited(5)),
             key_of(SOURCE, &scaled(0, 0)),
             key_of(SOURCE, &scaled(0, -3)),
             key_of(SOURCE, &scaled(-3, -3)),

@@ -420,7 +420,8 @@ use smol_str::SmolStr;
 /// Version 306 recognizes binary NAND and NOR under Icarus extensions.
 /// Version 307 binds clocking events and signals through interface modports.
 /// Version 308 checks nested comments in active Icarus source.
-pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 308;
+/// Version 309 retains semantic options and recursion limits when specializing instances.
+pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 309;
 
 /// Collision-resistant identity of one exact preprocessed source closure.
 pub fn source_identity(source_text: &str) -> String {

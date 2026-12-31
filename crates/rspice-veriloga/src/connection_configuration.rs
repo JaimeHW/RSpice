@@ -169,9 +169,8 @@ impl ConnectionConfiguration {
                 }
                 combined.items.push(item);
             }
-            SemanticAnalyzer::new()
-                .discarding_output_tasks(analyzed.discard_output_tasks)
-                .with_limexp(analyzed.limexp)
+            analyzed
+                .reanalysis()
                 .analyze_selected(&combined, analyzed.selected_root.as_deref())?
         };
         configured.source_specialization = analyzed.source_specialization.clone();

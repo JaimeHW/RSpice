@@ -44,12 +44,24 @@ pub struct AnalyzedFile {
     /// The analysis compiled output tasks as warned no-ops; a re-analysis of
     /// the same file does the same.
     pub(crate) discard_output_tasks: bool,
+    pub(crate) icarus_extensions: bool,
+    pub(crate) recursive_module_limit: Option<u32>,
     pub(crate) limexp: crate::LimexpMode,
     pub(crate) terminal_charges: bool,
     pub(crate) discipline_resolution: crate::connect::ResolutionMode,
 }
 
 impl AnalyzedFile {
+    /// A selected root, specialized child or configured connection keeps
+    /// the semantic options in force when the original file was prepared.
+    pub(crate) fn reanalysis(&self) -> super::SemanticAnalyzer {
+        super::SemanticAnalyzer::new()
+            .discarding_output_tasks(self.discard_output_tasks)
+            .allowing_icarus_extensions(self.icarus_extensions)
+            .with_recursive_module_limit(self.recursive_module_limit)
+            .with_limexp(self.limexp)
+    }
+
     pub(crate) fn terminal_charges_for(&self, module: &str) -> bool {
         self.terminal_charges || self.source.items.iter().any(|item| {
             matches!(item, crate::ast::Item::Module(declared) if declared.name == module

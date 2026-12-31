@@ -938,7 +938,7 @@ pub(super) fn analyze_occurrence(
     transition: f64,
     default_discipline: Option<SmolStr>,
 ) -> CompileResult<AnalyzedModule> {
-    let mut analyzer = SemanticAnalyzer::new().with_limexp(file.limexp);
+    let mut analyzer = file.reanalysis();
     analyzer.disciplines = file.disciplines.clone();
     analyzer.implicit_discrete_ports =
         super::interconnect::implicitly_discrete_ports_of(&file.source, source, &file.disciplines);

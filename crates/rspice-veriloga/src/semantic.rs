@@ -688,6 +688,7 @@ pub struct SemanticAnalyzer {
     /// ([`crate::CompilerOptions::discard_output_tasks`]).
     discard_output_tasks: bool,
     icarus_extensions: bool,
+    recursive_module_limit: Option<u32>,
     limexp: crate::LimexpMode,
     /// Names whose declaration was refused: a use of one is not reported
     /// again as an undeclared symbol.
@@ -926,6 +927,7 @@ impl SemanticAnalyzer {
             inout_writes: Vec::new(),
             discard_output_tasks: false,
             icarus_extensions: false,
+            recursive_module_limit: None,
             limexp: crate::LimexpMode::default(),
             local_counter: 0,
             next_analog_site: 0,
@@ -1008,6 +1010,11 @@ impl SemanticAnalyzer {
         self
     }
 
+    pub(crate) fn with_recursive_module_limit(mut self, limit: Option<u32>) -> Self {
+        self.recursive_module_limit = limit;
+        self
+    }
+
     pub(crate) fn with_limexp(mut self, mode: crate::LimexpMode) -> Self {
         self.limexp = mode;
         self
@@ -1053,6 +1060,8 @@ impl SemanticAnalyzer {
             warnings: Vec::new(),
             connection_configuration: None,
             discard_output_tasks: self.discard_output_tasks,
+            icarus_extensions: self.icarus_extensions,
+            recursive_module_limit: self.recursive_module_limit,
             limexp: self.limexp,
             terminal_charges: false,
             discipline_resolution: Default::default(),
@@ -1285,6 +1294,8 @@ impl SemanticAnalyzer {
             connect_rules,
             connection_configuration: None,
             discard_output_tasks: self.discard_output_tasks,
+            icarus_extensions: self.icarus_extensions,
+            recursive_module_limit: self.recursive_module_limit,
             limexp: self.limexp,
             terminal_charges: false,
             discipline_resolution: Default::default(),
