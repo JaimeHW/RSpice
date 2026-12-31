@@ -13,7 +13,7 @@ from unittest.mock import Mock, patch
 
 from browser_workbench import WorkbenchBrowser, controls, unsaved
 from check_browser_workbench import (
-    results_storage, run_saved_project, segments_named, stored_window_pair,
+    points_kept_before_stop, results_storage, run_saved_project, segments_named, stored_window_pair,
     verify_clock_rejection, verify_exported_samples, verify_quota_stop,
 )
 from check_browser_release import ReleaseHandler, stage_release, startup_ready, verify_worker_urls
@@ -294,6 +294,16 @@ class BrowserWorkbenchTests(unittest.TestCase):
                       "time,I(V1)\n0,5\n0.0005,5\n0.001,5\n"):
             with self.assertRaises(AssertionError):
                 verify_exported_samples(wrong)
+
+    def test_a_quota_stop_reports_a_grouped_partial_count(self):
+        def read(count):
+            return points_kept_before_stop(f"storage is full; {count} points kept (979.6 KiB)")
+
+        self.assertEqual(read("405,504"), 405504)
+        self.assertEqual(read("12"), 12)
+        for invalid in ("0", "1,000,000", "40,55", "405,,504"):
+            with self.subTest(invalid=invalid), self.assertRaises(AssertionError):
+                read(invalid)
 
     def test_a_quota_stop_must_keep_rows_that_read_back_within_the_quota(self):
         kept = {"chunks": 3, "full": True, "record": {"rows": 524288},

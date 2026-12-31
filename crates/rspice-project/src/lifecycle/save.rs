@@ -95,6 +95,50 @@ impl PreparedBrowserSave {
         &self.staged.bytes
     }
 
+    /// Saving retries segments that only the page held. Once the store confirms
+    /// every segment of such a run, drop its temporary refusal from the frozen
+    /// file as well as from the live run. A clipped run keeps its stop.
+    pub fn acknowledge_stored_results(
+        &mut self,
+        kept: impl Fn(&str, rspice_results::store_reader::SegmentDigest) -> bool,
+    ) -> Result<(), ProjectLifecycleError> {
+        let runs = &self.staged.candidate.simulation_results.runs;
+        let mut recovered = Vec::new();
+        for (index, run) in runs.iter().enumerate() {
+            if !run
+                .results_storage_stop
+                .as_ref()
+                .is_some_and(|stop| stop.kept_nothing())
+            {
+                continue;
+            }
+            let segments = run.stored_segments();
+            if !segments.is_empty()
+                && segments
+                    .iter()
+                    .all(|segment| kept(&self.intent.project_id, segment.digest))
+            {
+                recovered.push(index);
+            }
+        }
+        if recovered.is_empty() {
+            return Ok(());
+        }
+        let mut candidate = self.staged.candidate.clone();
+        for index in recovered {
+            candidate.simulation_results.runs[index].results_storage_stop = None;
+        }
+        self.replace_candidate(candidate)
+    }
+
+    fn replace_candidate(&mut self, candidate: ProjectFile) -> Result<(), ProjectLifecycleError> {
+        let (bytes, staged_digest) = serialized_project(&candidate)?;
+        self.staged.candidate = candidate;
+        self.staged.bytes = bytes;
+        self.staged.staged_digest = staged_digest;
+        Ok(())
+    }
+
     /// Name a default-named project after `file_name`, the file the reader
     /// picked for its first save, as a desktop save names it after its path,
     /// and serialize it again: the file written holds the name, and the
@@ -114,10 +158,7 @@ impl PreparedBrowserSave {
         let Some(before) = project.name_after_file(saved_in, file_name) else {
             return Ok(None);
         };
-        let (bytes, staged_digest) = serialized_project(&candidate)?;
-        self.staged.candidate = candidate;
-        self.staged.bytes = bytes;
-        self.staged.staged_digest = staged_digest;
+        self.replace_candidate(candidate)?;
         Ok(Some(before))
     }
 }

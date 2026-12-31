@@ -124,21 +124,6 @@ pub(super) async fn run_browser_write<P>(
         }
     };
     let (handle, target, newly_registered, picked) = prepared;
-    let bytes = match bytes_for(payload, picked.as_deref()) {
-        Ok(bytes) if bytes.len() as u64 > crate::io::project_io::BROWSER_FILE_BYTES => {
-            Err(crate::io::project_io::BROWSER_FILE_TOO_LARGE.to_owned())
-        }
-        produced => produced,
-    };
-    let bytes = match bytes {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            if newly_registered {
-                release_browser_handle(target.handle_id.expect("registered browser handle"));
-            }
-            return BrowserWriteResult::Failed(error.into());
-        }
-    };
     let lock = match acquire_browser_web_lock(
         target.intent.binding_id,
         persist_binding || target.intent.backend == BrowserBindingBackend::Opfs,
@@ -154,7 +139,10 @@ pub(super) async fn run_browser_write<P>(
         }
     };
     let result =
-        run_browser_write_locked(&handle, &target, suggested_name, persist_binding, &bytes).await;
+        run_browser_write_locked(&handle, &target, suggested_name, persist_binding, || {
+            bytes_for(payload, picked.as_deref())
+        })
+        .await;
     let release = release_browser_web_lock(lock).await;
     if let Err(error) = release {
         log::warn!("browser canonical lock release reported an error: {error}");
@@ -178,7 +166,7 @@ pub(super) async fn run_browser_write_locked(
     target: &BrowserWriteTarget,
     save_name: &str,
     persist_binding: bool,
-    bytes: &[u8],
+    bytes_for: impl FnOnce() -> Result<Vec<u8>, String>,
 ) -> BrowserWriteResult {
     if target.intent.backend == BrowserBindingBackend::ExternalFile
         && let Err(error) = ensure_write_permission(handle).await
@@ -189,6 +177,18 @@ pub(super) async fn run_browser_write_locked(
     // store has them first. Asked for after the permission, which the press
     // allows for a few seconds only.
     rspice_app_state::state::run_store::browser::until_settled().await;
+    // Only now is it known which previously refused results this save recovered.
+    let bytes = match bytes_for() {
+        Ok(bytes) if bytes.len() as u64 > crate::io::project_io::BROWSER_FILE_BYTES => {
+            return BrowserWriteResult::Failed(
+                crate::io::project_io::BROWSER_FILE_TOO_LARGE
+                    .to_owned()
+                    .into(),
+            );
+        }
+        Ok(bytes) => bytes,
+        Err(error) => return BrowserWriteResult::Failed(error.into()),
+    };
     if persist_binding
         && browser_binding_store_supported()
         && let Err(error) = indexed_db_validate_generation(
@@ -214,7 +214,7 @@ pub(super) async fn run_browser_write_locked(
     }
     let staged_digest = match target
         .intent
-        .publish_bytes(&BrowserStorage(handle), bytes)
+        .publish_bytes(&BrowserStorage(handle), &bytes)
         .await
     {
         Ok(digest) => digest,

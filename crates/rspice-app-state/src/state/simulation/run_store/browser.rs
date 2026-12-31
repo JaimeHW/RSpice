@@ -571,6 +571,15 @@ pub async fn until_settled() {
     }
 }
 
+/// Whether this tab's store has confirmed the segment for the project being saved.
+pub fn keeps_segment(project: &str, digest: SegmentDigest) -> bool {
+    with(|client| {
+        client.store.as_deref() == Some(project)
+            && client.standing == Standing::Held
+            && client.kept.contains_key(&digest.0)
+    })
+}
+
 /// What a save says of the runs whose results the open project's store does not keep, if any:
 /// its file names their segments, and only this page holds them.
 pub fn saved_without(simulation: &SimulationState) -> Option<String> {

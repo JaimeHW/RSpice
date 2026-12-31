@@ -1933,6 +1933,12 @@ pub fn start_browser_project_write(
                     .name_after_file(prepared.saved_in.as_deref(), file_name)
                     .map_err(|error| error.to_string())?;
             }
+            prepared
+                .save
+                .acknowledge_stored_results(
+                    rspice_app_state::state::run_store::browser::keeps_segment,
+                )
+                .map_err(|error| error.to_string())?;
             Ok(prepared.save.take_bytes())
         },
         complete,

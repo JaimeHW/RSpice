@@ -542,7 +542,7 @@ def verify_exported_samples(text):
     return {"signals": header[1:], "rows": len(samples)}
 
 
-def second_tab_refused(browser):
+def second_tab_refused(browser, filename):
     """A second tab that opens the project finds its results store held by the first, and keeps
     nothing of its own in it."""
     first = browser.call("GET", "/window")
@@ -551,10 +551,23 @@ def second_tab_refused(browser):
     try:
         browser.navigate(browser.origin)
         wait_until_ready(browser)
-        browser.capture("second-tab-opened")
-        # A click anywhere on the workbench gives it the keyboard; the schematic rail button
-        # is drawn whichever workspace the tab opens on.
+        # A new tab has a session of its own. Select the first tab's actual OPFS file
+        # through Open project, substituting only the OS picker in headless Chrome.
         browser.click("Schematic", "button")
+        browser.record_input("open_saved_project", filename=filename)
+        browser.script("""
+            const filename = arguments[0];
+            const picker = window.showOpenFilePicker;
+            window.showOpenFilePicker = async () => {
+                window.showOpenFilePicker = picker;
+                const root = await navigator.storage.getDirectory();
+                const directory = await root.getDirectoryHandle('rspice-projects');
+                return [await directory.getFileHandle(filename)];
+            };
+        """, filename)
+        choose_command(browser, "Open project", group="File")
+        wait_until_ready(browser)
+        browser.capture("second-tab-opened")
         statement = stated_storage(browser, HELD_ELSEWHERE, "the second tab refused the results store")
         browser.capture("second-tab-refused")
     finally:
@@ -642,6 +655,17 @@ def verify_quota_stop(result, quota):
 FULL = "this browser's storage for RSpice is full"
 
 
+def points_kept_before_stop(line):
+    """Read the grouped count and check that only part of the million-point run was kept."""
+    kept = re.search(r"; (\d{1,3}(?:,\d{3})*) points kept \(", line)
+    if not kept:
+        raise AssertionError(f"The full storage's line does not say how many points it kept: {line!r}")
+    count = int(kept.group(1).replace(",", ""))
+    if not 0 < count < 1_000_000:
+        raise AssertionError(f"The full storage kept none or all of the run's points: {line!r}")
+    return count
+
+
 def quota_stop_cuts_a_page_run(browser):
     """A run whose samples outgrow the storage the browser gives RSpice keeps the rows the store
     took: the Console says the storage is full and how many of the run's points it kept. The run
@@ -678,18 +702,14 @@ def quota_stop_cuts_a_page_run(browser):
     finally:
         browser.cdp("Storage.overrideQuotaForOrigin", {"origin": browser.origin})
     line = rendered[0]["label"]
-    kept = re.search(r"; (\d+) points kept \(", line)
-    if not kept:
-        raise AssertionError(f"The full storage's line does not say how many points it kept: {line!r}")
-    if not 0 < int(kept.group(1)) < 1_000_000:
-        raise AssertionError(f"The full storage kept none or all of the run's points: {line!r}")
+    kept = points_kept_before_stop(line)
     # The run cut to the rows the store kept is whole: it passes its check and the project saves.
     if reports(controls(stopped), ", corrupted") or reports(controls(stopped), "Damaged result"):
         raise AssertionError("The run cut to the rows the full store kept fails its check")
     browser.click("Schematic", "button")
     choose_command(browser, "Save", group="File")
     wait_for(lambda: not unsaved(browser.snapshot()), "the project saved with the cut run", 60)
-    return {"quota_bytes": quota, "finding": line, "points_kept": int(kept.group(1))}
+    return {"quota_bytes": quota, "finding": line, "points_kept": kept}
 
 
 NOT_IN_BROWSER = "its samples are not kept in this browser"
@@ -708,6 +728,9 @@ def quota_refusal_keeps_nothing(browser):
         raise AssertionError("The storage estimate failed: " + estimate["error"])
     # Less than the store keeps past a segment for closing it, so the segment cannot begin.
     quota = int(estimate["usage"]) + (64 << 10)
+    before = json.loads(next(iter(canonical_projects(browser).values())))
+    store = before["workspace"]["project"]["id"]
+    stored = set(results_store_files(browser, store))
     # A run the store does not keep already, small enough to finish at once.
     edit_transient(browser, ("Stop time", "3m"), ("Max step", "auto"))
     browser.cdp("Storage.overrideQuotaForOrigin", {"origin": browser.origin, "quotaSize": quota})
@@ -724,24 +747,41 @@ def quota_refusal_keeps_nothing(browser):
                                      if "Not kept: " + FULL in c["label"]],
                             "the finding of the run not kept", 60)
         refused = browser.capture("quota-refusal-not-kept")
+        added = set(results_store_files(browser, store)) - stored
+        if any(name.startswith("runs/") for name in added):
+            raise AssertionError(f"The refused run wrote results: {added}")
         browser.click("Collapse console", "button")
     finally:
         browser.cdp("Storage.overrideQuotaForOrigin", {"origin": browser.origin})
     line = rendered[0]["label"]
-    if "; 0 points kept" not in line:
-        raise AssertionError(f"The run not kept does not say no point is kept: {line!r}")
+    if "Only this page holds this run's results" not in line or "save the project again" not in line:
+        raise AssertionError(f"The finding does not explain how to keep the page's results: {line!r}")
     if reports(controls(refused), ", corrupted") or reports(controls(refused), "Damaged result"):
         raise AssertionError("The run not kept fails its check")
     browser.click("Schematic", "button")
     choose_command(browser, "Save", group="File")
     wait_for(lambda: not unsaved(browser.snapshot()), "the project saved with the run not kept", 60)
+    saved = json.loads(next(iter(canonical_projects(browser).values())))
+    previous = {run["run_id"] for run in before["simulation_results"]["runs"]}
+    new = [run for run in saved["simulation_results"]["runs"] if run["run_id"] not in previous]
+    if len(new) != 1 or not new[0]["success"] or new[0].get("results_storage_stop"):
+        raise AssertionError("A single save did not clear the recovered run's storage refusal")
+    stops = {run["run_id"]: run["results_storage_stop"] for run in before["simulation_results"]["runs"]
+             if run.get("results_storage_stop")}
+    saved_stops = {run["run_id"]: run.get("results_storage_stop") for run in saved["simulation_results"]["runs"]}
+    if not stops or any(saved_stops.get(run_id) != stop for run_id, stop in stops.items()):
+        raise AssertionError("Recovering one run lost the earlier run's partial storage stop")
+    waveforms = new[0]["analyses"][0]["waveforms"]
+    if not waveforms or not all(stored_window_pair(w["x"], w["y"]) for w in waveforms):
+        raise AssertionError("The recovered run has incomplete stored samples")
+    expected = f'{waveforms[0]["x"]["rows"]:,} points'
     browser.call("POST", "/refresh", {})
     wait_until_ready(browser)
     browser.click("Schematic canvas", "canvas")
     choose_command(browser, "Open results workspace")
 
     def points(shown):
-        return [c for c in controls(shown) if c["value"].endswith(" pts") and c["value"] != "0 pts"]
+        return [c for c in controls(shown) if c["value"] == expected]
 
     wait_for(lambda: points(browser.snapshot()), "the reopened run reading the points the save kept", 60)
     browser.click("Expand console", "button")
@@ -992,7 +1032,7 @@ def run(browser):
     saved_project = saved_project_round_trip(browser)
     saved_run = run_saved_project(browser)
     results_reload = results_survive_reload(browser)
-    second_tab = second_tab_refused(browser)
+    second_tab = second_tab_refused(browser, saved_project["opfs_file"])
     quota_stop = quota_stop_keeps_rows(browser)
     quota_page_run = quota_stop_cuts_a_page_run(browser)
     quota_refusal = quota_refusal_keeps_nothing(browser)
