@@ -7430,6 +7430,55 @@ endmodule
     }
 }
 
+#[test]
+fn analog_owned_real_and_integer_ports_publish_one_sample_at_the_crossing() {
+    for declaration in ["output real level;", "output level; real level;"] {
+        let model = ModelFile::new(
+            "fractional_sample",
+            &format!(
+                r#"
+`timescale 1ns/1ps
+`include "disciplines.vams"
+module fractional_sample(p, level, code, valid);
+    input p; electrical p;
+    {declaration}
+    output integer code;
+    output reg valid;
+    analog begin
+        @(cross(V(p) - 0.5, +1)) begin
+            code = code + 1;
+            level = 0.125 - code * 0.75;
+        end
+    end
+    always @(code) valid = (code == 1 && level == -0.625);
+endmodule
+"#
+            ),
+        );
+        let bits = (0..32).rev().map(|i| format!("c{i}")).collect::<Vec<_>>();
+        let deck = format!(
+            "* fractional analog output and clocked observer\n\
+             .param vcc=1\n\
+             vin p 0 pwl(0 0 10n 1 20n 0 30n 1)\n\
+             x1 p level {} valid fractional_sample\n\
+             rlevel level 0 10k\n\
+             rvalid valid 0 1k\n\
+             .va \"{}\" fractional_sample\n\
+             .end\n",
+            bits.join(" "),
+            model.deck_path()
+        );
+        let result = run(&deck, 40e-9, 1e-9);
+        let valid = change_times(&result, "valid");
+        assert_eq!(valid.len(), 2, "{declaration}: {valid:?}");
+        for (time, expected) in valid.iter().zip([5e-9, 25e-9]) {
+            assert!((time - expected).abs() < 2e-12, "{valid:?}");
+        }
+        let voltage = *waveform(&result, "level").last().unwrap();
+        assert!((voltage + 1.375).abs() < 1e-8, "{declaration} {voltage}");
+    }
+}
+
 /// **An integer output port the analog body writes is driven by it.**
 ///
 /// The analog half counts upward threshold crossings into `code`; the port's

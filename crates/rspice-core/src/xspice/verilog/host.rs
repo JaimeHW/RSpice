@@ -1749,12 +1749,39 @@ impl DigitalHost {
         candidate_seconds: f64,
         participant: &mut (impl DigitalActiveParticipant + ?Sized),
     ) -> Result<(), DigitalRunError> {
+        self.force_group_from_analog_at(
+            drives,
+            &[],
+            tick,
+            clock_seconds,
+            candidate_seconds,
+            participant,
+        )
+    }
+
+    /// Publish every variable driven by the same analog update before
+    /// waking readers. A reader can observe a real and a word together.
+    pub(super) fn force_group_from_analog_at(
+        &mut self,
+        drives: &[(DigitalSignalId, FourStateValue)],
+        reals: &[(DigitalSignalId, f64)],
+        tick: u64,
+        clock_seconds: f64,
+        candidate_seconds: f64,
+        participant: &mut (impl DigitalActiveParticipant + ?Sized),
+    ) -> Result<(), DigitalRunError> {
         for (signal, value) in drives {
             self.store.check_force(*signal, value, &self.plan)?;
+        }
+        for (signal, _) in reals {
+            self.store.check_force_real(*signal, &self.plan)?;
         }
         self.set_event_clock(tick, Some(clock_seconds))?;
         for (signal, value) in drives {
             self.store.force(*signal, value.clone(), &self.plan)?;
+        }
+        for (signal, value) in reals {
+            self.store.force_real(*signal, *value, &self.plan)?;
         }
         self.analog_ready = Some(Vec::new());
         self.analog_activation_seconds = Some(clock_seconds);

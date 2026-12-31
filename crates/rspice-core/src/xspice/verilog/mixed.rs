@@ -1748,7 +1748,7 @@ pub struct MixedSignalHost {
     /// nothing.
     analog_probes: Vec<AnalogProbeWiring>,
     discrete_inputs: Vec<DiscreteAnalogInput>,
-    /// Analog-owned integer output ports; see `analog_drivers.rs`. Empty for
+    /// Analog-owned numeric output ports; see `analog_drivers.rs`. Empty for
     /// every module whose analog body writes no port.
     analog_drivers: Vec<analog_drivers::AnalogDriver>,
     /// Counter storage slot to local subscriber, sorted once at binding.

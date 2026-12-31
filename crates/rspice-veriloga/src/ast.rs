@@ -893,14 +893,18 @@ impl Module {
             || !self.continuous_assigns.is_empty()
             || !self.digital_processes.is_empty()
             || !self.digital_routines.is_empty()
-            || self.variables.iter().any(|declaration| {
-                declaration.var_type == VarType::Integer
-                    && declaration.items.iter().any(|item| {
-                        self.port_declarations
-                            .iter()
-                            .any(|port| port.names.contains(&item.name))
-                    })
-            })
+            || (self
+                .port_declarations
+                .iter()
+                .any(|p| p.direction == PortDirection::Output)
+                && self.variables.iter().any(|declaration| {
+                    matches!(declaration.var_type, VarType::Integer | VarType::Real)
+                        && declaration.items.iter().any(|item| {
+                            self.port_declarations
+                                .iter()
+                                .any(|port| port.names.contains(&item.name))
+                        })
+                }))
     }
 
     pub fn new(name: impl Into<SmolStr>, span: Span) -> Self {

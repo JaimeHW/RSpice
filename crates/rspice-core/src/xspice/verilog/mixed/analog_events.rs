@@ -257,14 +257,9 @@ impl MixedSignalHost {
         if self.state.digital.is_view() {
             return Ok(false);
         }
-        let mut targets = self.analog_event_targets(solution)?;
-        // Analog-owned integer ports publish in the same lane; see
-        // `analog_drivers.rs`.
+        let targets = self.analog_event_targets(solution)?;
         let driven = self.analog_driver_targets(solution)?;
-        if !driven.is_empty() {
-            targets.push(driven);
-        }
-        if targets.is_empty() {
+        if targets.is_empty() && driven.is_none() {
             return Ok(false);
         }
         let time = self.trial.as_ref().expect("active trial").time_seconds;
@@ -274,13 +269,20 @@ impl MixedSignalHost {
         let tick = trial.published_tick;
         // Publish every aggregate together. Digital controls may rearm between
         // source assignments, never between members of one assignment.
-        for group in targets {
-            let drives: Vec<_> = group
-                .into_iter()
-                .map(|(signal, value)| (signal, FourStateValue::from_u64(32, u64::from(value))))
-                .collect();
+        for group in targets
+            .into_iter()
+            .map(analog_drivers::OutputBank::counters)
+            .chain(driven)
+        {
             self.with_analog_participant(solution, |digital, producer| {
-                digital.force_many_from_analog_at(&drives, tick, time, time, producer)
+                digital.force_group_from_analog_at(
+                    &group.words,
+                    &group.reals,
+                    tick,
+                    time,
+                    time,
+                    producer,
+                )
             })?;
         }
         Ok(true)

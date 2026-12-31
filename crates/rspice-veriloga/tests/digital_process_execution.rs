@@ -4286,6 +4286,23 @@ fn a_module_level_real_holds_state_across_a_clock_edge() {
     );
 }
 
+#[test]
+fn a_separate_real_declaration_completes_the_output_variable() {
+    for declaration in ["output real q;", "output q; real q;"] {
+        let mut h = Harness::rnm(&format!(
+            "module dut(clk,q); input clk; {declaration}
+             always @(posedge clk) q = -2.375;
+             endmodule"
+        ));
+        h.set("clk", "0");
+        let state = expect_suspended(h.run()).resume_state().clone();
+        h.set("clk", "1");
+        expect_suspended(h.resume(0, &state));
+        assert_eq!(h.get_real("q"), -2.375);
+        assert_eq!(h.drive_count(), 0);
+    }
+}
+
 /// A blocking write to a real variable takes effect where it is written.
 ///
 /// The other half of section 6.2's pair, and it goes straight into the store

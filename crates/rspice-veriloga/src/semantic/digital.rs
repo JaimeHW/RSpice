@@ -1442,7 +1442,7 @@ impl SemanticAnalyzer {
             }
         }
         for signal in &analyzed.digital.signals {
-            // An analog-owned integer port is the analog variable of the same
+            // An analog-owned numeric port is the analog variable of the same
             // name, which the analog body reads and writes as its own; the
             // discrete net only follows it.
             if self.analog_owned_ports.contains(&signal.name) {
@@ -1456,8 +1456,7 @@ impl SemanticAnalyzer {
                         .push((variable, signal.name.clone())),
                     None => self.record_error_at(
                         SemanticErrorKind::InvalidExpression(format!(
-                            "The integer port `{}` is owned by the analog body, but it has no \
-                             analog variable; declare it `integer` in the module.",
+                            "The analog-owned port `{}` has no matching analog variable.",
                             signal.name
                         )),
                         signal.span,
@@ -1581,6 +1580,9 @@ impl SemanticAnalyzer {
                 .position(|variable| variable.name == signal.name)
             {
                 analyzed.variables[slot].is_state = true;
+                if let Some(symbol) = self.symbols.lookup_mut(&signal.name) {
+                    symbol.attrs.is_state = true;
+                }
                 slot
             } else {
                 let slot = analyzed.variables.len();
@@ -1995,29 +1997,38 @@ impl SemanticAnalyzer {
                     );
                     continue;
                 }
-                let integer_port = (declaration.var_type == VarType::Integer)
-                    .then(|| {
-                        module
-                            .port_declarations
-                            .iter()
-                            .find(|port| port.names.contains(&item.name))
-                    })
-                    .flatten();
+                let numeric_port = module
+                    .port_declarations
+                    .iter()
+                    .find(|port| port.names.contains(&item.name));
+                let real = declaration.var_type == VarType::Real;
+                if numeric_port.is_some()
+                    && let Some(first) = seen.get(&item.name)
+                {
+                    self.record_error_at(
+                        SemanticErrorKind::DuplicateSymbol {
+                            name: item.name.clone(),
+                            first_defined: *first,
+                        },
+                        item.span,
+                    );
+                    continue;
+                }
                 // A module with processes and no analog block gives the
                 // continuous domain nothing that could own the variable, so
                 // the discrete one does even when it only reads it.
-                if (!written.contains(&item.name) && integer_port.is_none() && reads_stay_analog)
+                if (!written.contains(&item.name) && numeric_port.is_none() && reads_stay_analog)
                     || seen.contains_key(&item.name)
                 {
                     continue;
                 }
-                if let Some(port) = integer_port {
+                if let Some(port) = numeric_port {
                     if port.direction != PortDirection::Output {
                         self.record_error_at(
                             SemanticErrorKind::VariableInputPort {
                                 name: item.name.clone(),
                                 direction: port.direction.label(),
-                                variable: "integer",
+                                variable: if real { "real" } else { "integer" },
                             },
                             item.span,
                         );
@@ -2028,8 +2039,9 @@ impl SemanticAnalyzer {
                     {
                         self.record_error_at(
                             SemanticErrorKind::InvalidExpression(format!(
-                                "Integer port `{}` cannot also be declared an analog net or given \
+                                "{} port `{}` cannot also be declared an analog net or given \
                                  a discipline; keep one declaration.",
+                                if real { "Real" } else { "Integer" },
                                 item.name
                             )),
                             item.span,
@@ -2037,6 +2049,16 @@ impl SemanticAnalyzer {
                         continue;
                     }
                     if let Some(port_range) = &port.range {
+                        if real {
+                            self.record_error_at(
+                                SemanticErrorKind::UnsupportedFeature(format!(
+                                    "real output `{}` has no bit width and cannot have a packed range",
+                                    item.name
+                                )),
+                                port_range.span,
+                            );
+                            continue;
+                        }
                         if self.resolve_vector_range(Some(port_range), "integer port")
                             != Some(INTEGER_BOUNDS)
                         {
@@ -2102,7 +2124,7 @@ impl SemanticAnalyzer {
                     signedness,
                     range,
                     width,
-                    redeclares_port: integer_port.is_some(),
+                    redeclares_port: numeric_port.is_some(),
                     span: item.span,
                 });
             }

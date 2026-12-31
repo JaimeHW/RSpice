@@ -1,4 +1,4 @@
-//! Analog-owned integer output ports.
+//! Analog-owned numeric output ports.
 //!
 //! `output integer code;` written by the analog body and by no discrete
 //! process is the port's one driver: Verilog-AMS LRM 2.4 section 7.3 lets
@@ -16,13 +16,42 @@
 
 use super::*;
 
-/// One analog `integer` variable driving one discrete signal.
+/// One analog variable driving one discrete signal of the same type.
 #[derive(Clone)]
 pub(super) struct AnalogDriver {
     /// The analog variable, by the name the compiled model reads it by.
     variable: String,
     /// The local digital signal it drives: the port.
     signal: DigitalSignalId,
+    real: bool,
+}
+
+#[derive(Default)]
+pub(super) struct OutputBank {
+    pub words: Vec<(DigitalSignalId, FourStateValue)>,
+    pub reals: Vec<(DigitalSignalId, f64)>,
+}
+
+impl OutputBank {
+    pub fn counters(values: Vec<(DigitalSignalId, u32)>) -> Self {
+        Self {
+            words: values
+                .into_iter()
+                .map(|(signal, value)| (signal, FourStateValue::from_u64(32, u64::from(value))))
+                .collect(),
+            reals: Vec::new(),
+        }
+    }
+
+    pub fn remap(mut self, signals: &[DigitalSignalId]) -> Self {
+        for (signal, _) in &mut self.words {
+            *signal = signals[usize::from(*signal)];
+        }
+        for (signal, _) in &mut self.reals {
+            *signal = signals[usize::from(*signal)];
+        }
+        self
+    }
 }
 
 /// Resolve the artifact's analog drivers against its digital plan.
@@ -52,6 +81,7 @@ pub(super) fn wire(
             Ok(AnalogDriver {
                 variable: variable.name.to_string(),
                 signal: signal.id,
+                real: signal.kind.is_real(),
             })
         })
         .collect()
@@ -59,7 +89,7 @@ pub(super) fn wire(
 
 impl MixedSignalHost {
     /// Every analog-owned port whose candidate value differs from what its
-    /// discrete signal holds, as (local signal, 32-bit pattern).
+    /// discrete signal holds, preserving the numeric type of each value.
     ///
     /// Evaluates the analog half at the candidate first, through the same
     /// preparation the matrix assembly uses, so the value is the one this
@@ -67,9 +97,9 @@ impl MixedSignalHost {
     pub(super) fn analog_driver_targets(
         &mut self,
         solution: &[f64],
-    ) -> Result<Vec<(DigitalSignalId, u32)>, MixedSignalError> {
+    ) -> Result<Option<OutputBank>, MixedSignalError> {
         if self.analog_drivers.is_empty() {
-            return Ok(Vec::new());
+            return Ok(None);
         }
         self.sample_discrete_inputs()?;
         let classify = if self.trial.as_ref().is_some_and(|trial| trial.probe) {
@@ -83,7 +113,7 @@ impl MixedSignalHost {
             solution,
             classify,
         )?;
-        let mut targets = Vec::new();
+        let mut targets = OutputBank::default();
         for driver in &self.analog_drivers {
             let value = self
                 .analog
@@ -91,19 +121,30 @@ impl MixedSignalHost {
                 .filter(|value| value.is_finite())
                 .ok_or_else(|| MixedSignalError::InvalidBridge {
                     detail: format!(
-                        "analog-owned port `{}` has no finite integer value",
+                        "analog-owned port `{}` has no finite numeric value",
                         driver.variable
                     ),
                 })?;
+            if driver.real {
+                if self
+                    .state
+                    .digital
+                    .read_real(driver.signal)
+                    .map(f64::to_bits)
+                    != Some(value.to_bits())
+                {
+                    targets.reals.push((driver.signal, value));
+                }
+                continue;
+            }
             // The analog half carries an `integer` in an `f64`; the discrete
             // net holds its 32-bit two's-complement pattern.
             let bits = value.round() as i64 as u32;
-            if self.state.digital.read(driver.signal)
-                != Some(&FourStateValue::from_u64(32, u64::from(bits)))
-            {
-                targets.push((driver.signal, bits));
+            let word = FourStateValue::from_u64(32, u64::from(bits));
+            if self.state.digital.read(driver.signal) != Some(&word) {
+                targets.words.push((driver.signal, word));
             }
         }
-        Ok(targets)
+        Ok((!targets.words.is_empty() || !targets.reals.is_empty()).then_some(targets))
     }
 }

@@ -1976,24 +1976,10 @@ impl MixedDigitalCoordinator {
             targets.extend(
                 host.analog_event_targets(solution)?
                     .into_iter()
-                    .map(|group| {
-                        group
-                            .into_iter()
-                            .map(|(signal, value)| (map.signals[usize::from(signal)], value))
-                            .collect::<Vec<_>>()
-                    }),
+                    .map(analog_drivers::OutputBank::counters)
+                    .chain(host.analog_driver_targets(solution)?)
+                    .map(|bank| bank.remap(&map.signals)),
             );
-            // Analog-owned integer ports publish in the same lane, as one
-            // co-timed group per instance; see `analog_drivers.rs`.
-            let driven = host.analog_driver_targets(solution)?;
-            if !driven.is_empty() {
-                targets.push(
-                    driven
-                        .into_iter()
-                        .map(|(signal, value)| (map.signals[usize::from(signal)], value))
-                        .collect(),
-                );
-            }
         }
         // A trial that has located an event inside its step is never
         // accepted: it is solved again at the event's own instant, and the
@@ -2017,10 +2003,6 @@ impl MixedDigitalCoordinator {
             let tick = hdl_tick(cursor.time, |at| at.nearest_tick(self.resolution))?;
             cursor.published_tick = cursor.published_tick.max(tick);
             for group in targets {
-                let drives: Vec<_> = group
-                    .into_iter()
-                    .map(|(signal, value)| (signal, FourStateValue::from_u64(32, u64::from(value))))
-                    .collect();
                 let external = participant
                     .as_mut()
                     .map(|external| &mut **external as &mut dyn DigitalActiveParticipant);
@@ -2033,8 +2015,9 @@ impl MixedDigitalCoordinator {
                 };
                 let digital = self.digital.make_mut_recycling(&mut self.spare);
                 digital.sample_analog_probes(&self.probes);
-                let result = digital.force_many_from_analog_at(
-                    &drives,
+                let result = digital.force_group_from_analog_at(
+                    &group.words,
+                    &group.reals,
                     cursor.published_tick,
                     cursor.time,
                     cursor.time,

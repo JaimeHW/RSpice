@@ -4081,6 +4081,8 @@ fn discrete_ports_read_by_analog_equations_use_typed_state_inputs() {
         ("output reg q;", "initial q=1;", false),
         ("input q; wire q;", "", false),
         ("output real q;", "initial q=1.5;", true),
+        ("output q; real q;", "initial q=1.5;", true),
+        ("output q; integer q;", "initial q=-1;", false),
     ] {
         let source = format!(
             "module dut(p,q); inout p; electrical p; {declaration}
@@ -4225,6 +4227,24 @@ fn an_input_real_port_is_refused() {
         error.contains("only an output port be a variable"),
         "expected section 12.3.3's rule, got {error:?}"
     );
+}
+
+#[test]
+fn separate_real_ports_obey_variable_ownership_and_shape() {
+    let error = parse_error("module m(q); output real signed q; endmodule\n");
+    assert!(error.contains("signing qualifier"), "{error}");
+    for (declarations, reason) in [
+        ("input q; real q;", "only an output"),
+        ("inout q; real q;", "only an output"),
+        ("output [2:0] q; real q;", "no bit width"),
+        ("output q; real q; real q;", "Duplicate symbol"),
+        ("output wire q; real q;", "Duplicate symbol"),
+        ("output q; real q; analog q=1; initial q=0;", "both"),
+        ("output real q; analog q=1; initial q=0;", "both"),
+    ] {
+        let error = analyze_error(&format!("module m(q); {declarations} endmodule\n"));
+        assert!(error.contains(reason), "{declarations}: {error}");
+    }
 }
 
 /// A packed range on a `real` is refused rather than read as a width.

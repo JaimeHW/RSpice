@@ -2566,6 +2566,13 @@ impl<'a> Parser<'a> {
     ) -> Result<(Signedness, Option<VectorRange>), ParseError> {
         Ok(match net_type {
             Some(PortNetType::Variable(ty)) => self.sv_integral_shape(ty, span)?,
+            Some(PortNetType::Real)
+                if matches!(self.current().kind, TokenKind::Signed | TokenKind::Unsigned) =>
+            {
+                return Err(self.error(ParseErrorKind::UnexpectedToken(
+                    "a real output cannot have a signing qualifier".into(),
+                )));
+            }
             Some(PortNetType::Integer) => (Signedness::Signed, self.parse_optional_vector_range()?),
             Some(PortNetType::Time) => (
                 Signedness::Unsigned,
@@ -2826,10 +2833,15 @@ impl<'a> Parser<'a> {
                 items,
                 span: declaration.span,
             }),
-            // Keep integer declarations in the common numeric ownership pass.
+            // Compact outputs use the same numeric ownership pass as an
+            // output completed by a separate real or integer declaration.
             // A declaration initializer does not select a simulation domain.
-            PortNetType::Integer => module.variables.push(VariableDecl {
-                var_type: VarType::Integer,
+            PortNetType::Integer | PortNetType::Real => module.variables.push(VariableDecl {
+                var_type: if net_type == PortNetType::Real {
+                    VarType::Real
+                } else {
+                    VarType::Integer
+                },
                 items: items
                     .into_iter()
                     .map(|item| VariableItem {
@@ -2858,20 +2870,6 @@ impl<'a> Parser<'a> {
                     span: declaration.span,
                 })
             }
-            // `output real vout;` stands for `output vout; real vout;` with the
-            // second declaration being the discrete domain's. The range and the
-            // `signed` marker ride along rather than being dropped: a real has
-            // neither, and the analyzer refuses each by name where it can say
-            // which one was written.
-            PortNetType::Real => module.digital_variables.push(DigitalVariableDecl {
-                local_packed: None,
-                const_lifetime: None,
-                kind: DigitalVariableKind::Real,
-                signedness: declaration.signedness,
-                range: declaration.range.clone(),
-                items,
-                span: declaration.span,
-            }),
         }
     }
 

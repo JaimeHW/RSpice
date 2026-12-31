@@ -411,7 +411,8 @@ use smol_str::SmolStr;
 /// Version 297 resolves named casts against types in the declaring package.
 /// Version 298 specializes packed records and enum fields in package routines.
 /// Version 299 binds per-type default disciplines after numeric port specialization.
-pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 299;
+/// Version 300 carries typed real and integer analog outputs in one event group.
+pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 300;
 
 /// Collision-resistant identity of one exact preprocessed source closure.
 pub fn source_identity(source_text: &str) -> String {

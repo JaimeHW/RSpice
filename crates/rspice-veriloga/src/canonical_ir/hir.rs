@@ -1069,7 +1069,7 @@ pub struct HirDiscreteEdge {
     pub edge: super::digital::AnalogDigitalEvent,
 }
 
-/// An analog-owned integer output port: the analog `integer` variable that is
+/// An analog-owned numeric output port: the analog variable that is
 /// the one driver of a discrete signal (Verilog-AMS LRM 2.4 section 7.3 lets
 /// only its own domain write it). The mixed host publishes the variable's
 /// candidate value into the signal in the coupled trial that produced it.
@@ -1143,7 +1143,7 @@ pub struct HirModel {
     /// discrete input bound to the edge's signal.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub discrete_edges: Vec<HirDiscreteEdge>,
-    /// Analog `integer` variables that drive discrete output ports.
+    /// Analog numeric variables that drive discrete output ports.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub analog_drivers: Vec<HirAnalogDriver>,
     /// Discrete input value slots read inside analog event bodies. A transient
@@ -1968,11 +1968,16 @@ impl HirModel {
                 || self
                     .variables
                     .get(usize::from(driver.variable))
-                    .is_none_or(|variable| variable.value_type != CanonicalValueType::Integer)
+                    .is_none_or(|variable| {
+                        !matches!(
+                            variable.value_type,
+                            CanonicalValueType::Integer | CanonicalValueType::Real
+                        )
+                    })
         }) {
             diagnostics.push(IrDiagnostic::global_error(
                 CompilerPhase::HirValidation,
-                "analog drivers must be distinct integer variables, not discrete inputs, each driving one signal",
+                "analog drivers must be distinct integer or real variables, each driving one signal and separate from discrete inputs",
             ));
         }
         let mut settled = HashSet::new();

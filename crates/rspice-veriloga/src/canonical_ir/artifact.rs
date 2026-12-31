@@ -396,11 +396,25 @@ impl CanonicalIrArtifact {
             }
         }
         for driver in &self.hir.analog_drivers {
+            let ty = self
+                .hir
+                .variables
+                .get(usize::from(driver.variable))
+                .map(|v| v.value_type);
             if signals.get(&driver.signal).is_none_or(|signal| {
-                signal.kind.is_real() || !signal.integer || !signal.procedurally_assignable
+                !signal.procedurally_assignable
+                    || match ty {
+                        Some(super::hir::CanonicalValueType::Real) => {
+                            !signal.kind.is_real() || signal.integer
+                        }
+                        Some(super::hir::CanonicalValueType::Integer) => {
+                            signal.kind.is_real() || !signal.integer
+                        }
+                        _ => true,
+                    }
             }) {
                 diagnostics.push(artifact_error(format!(
-                    "analog driver of '{}' needs a discrete integer variable",
+                    "analog driver of '{}' needs a matching discrete numeric variable",
                     driver.signal
                 )));
             }

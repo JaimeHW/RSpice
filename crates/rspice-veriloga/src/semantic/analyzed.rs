@@ -268,7 +268,7 @@ pub struct AnalyzedModule {
     /// `@(d)` on a discrete signal). Each value slot is also a discrete input,
     /// bound to the event's signal through [`Self::discrete_bindings`].
     pub discrete_edges: Vec<AnalyzedDiscreteEdge>,
-    /// Analog-owned integer output ports: (analog variable slot, discrete
+    /// Analog-owned numeric output ports: (analog variable slot, discrete
     /// signal). The variable is the port's one driver; the mixed host
     /// publishes its value into the signal in the coupled trial that set it.
     pub analog_drivers: Vec<(usize, SmolStr)>,

@@ -692,7 +692,8 @@ use super::*;
 // Version 283 resolves named casts against types in the declaring package.
 // Version 284 specializes packed records and enum fields in package routines.
 // Version 285 binds per-type default disciplines after numeric port specialization.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 285;
+// Version 286 carries typed real and integer analog outputs in one event group.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 286;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]

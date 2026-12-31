@@ -2984,12 +2984,12 @@ impl SemanticAnalyzer {
             };
 
             for item in &var_decl.items {
-                let completes_integer_port = var_decl.var_type == VarType::Integer
+                let completes_numeric_port = var_decl.var_type != VarType::String
                     && self
                         .symbols
                         .lookup(&item.name)
                         .is_some_and(|symbol| symbol.kind == SymbolKind::Port);
-                if completes_integer_port {
+                if completes_numeric_port {
                     if let Some((direction @ (PortDirection::Input | PortDirection::Inout), _)) =
                         port_info.get(&item.name)
                     {
@@ -2997,7 +2997,11 @@ impl SemanticAnalyzer {
                             SemanticErrorKind::VariableInputPort {
                                 name: item.name.clone(),
                                 direction: direction.label(),
-                                variable: "integer",
+                                variable: if var_decl.var_type == VarType::Real {
+                                    "real"
+                                } else {
+                                    "integer"
+                                },
                             },
                             item.span,
                         )
@@ -3062,7 +3066,7 @@ impl SemanticAnalyzer {
                         .flatten(),
                 });
 
-                if completes_integer_port {
+                if completes_numeric_port {
                     // Complete the header declaration while retaining duplicate-variable
                     // diagnostics on any later declaration of the same name.
                     let symbol = self.symbols.lookup_mut(&item.name).expect("port exists");
