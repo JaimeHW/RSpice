@@ -663,7 +663,8 @@ use super::*;
 // Version 254 runs SystemVerilog static initializers before procedural and continuous activity.
 // Version 255 checks SystemVerilog primitive closing names.
 // Version 256 binds required SystemVerilog parameters before specializing each instance.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 256;
+// Version 257 preserves zero-tolerance timer deadlines and their source argument identity.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 257;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]

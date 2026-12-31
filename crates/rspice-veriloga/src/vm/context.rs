@@ -937,7 +937,11 @@ pub(crate) struct TimerFirings {
     sites: usize,
     /// Immutable module facts and host resolution survive trial resets.
     pub(crate) live_enables: Option<std::sync::Arc<Vec<bool>>>,
+    pub(crate) explicit_tolerances: Option<std::sync::Arc<Vec<bool>>>,
     pub(crate) step_floor: f64,
+    /// A rejected solve must not report a resolution error. Check this
+    /// only when accepting the point that would actually publish the event.
+    pub(crate) resolution_error: Option<Box<str>>,
 }
 
 impl TimerFirings {
@@ -952,11 +956,17 @@ impl TimerFirings {
         } else {
             self.extra = other.extra.clone();
         }
-        match (&self.live_enables, &other.live_enables) {
-            (Some(a), Some(b)) if std::sync::Arc::ptr_eq(a, b) => {}
-            (None, None) => {}
-            _ => self.live_enables.clone_from(&other.live_enables),
+        for (dest, source) in [
+            (&mut self.live_enables, &other.live_enables),
+            (&mut self.explicit_tolerances, &other.explicit_tolerances),
+        ] {
+            match (&*dest, source) {
+                (Some(a), Some(b)) if std::sync::Arc::ptr_eq(a, b) => {}
+                (None, None) => {}
+                _ => dest.clone_from(source),
+            }
         }
+        self.resolution_error.clone_from(&other.resolution_error);
     }
 
     pub(crate) fn configure(&mut self, sites: usize) {
@@ -968,6 +978,7 @@ impl TimerFirings {
     fn clear(&mut self) {
         self.first = 0;
         self.extra.fill(0);
+        self.resolution_error = None;
     }
 
     #[inline]
@@ -1767,6 +1778,9 @@ impl VmContext {
     }
 
     pub(crate) fn validate_acceptance(&self, planned_delays: bool) -> Result<(), VmError> {
+        if let Some(error) = &self.timer_firings.resolution_error {
+            return Err(VmError::InvalidRuntimeOperation(error.to_string()));
+        }
         if let Some(journal) = &self.analog_effects {
             journal
                 .validate_candidate()

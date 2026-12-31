@@ -3325,7 +3325,12 @@ pub unsafe extern "C" fn rspice_timer_state_native(
     let (result, next_event) = match crate::vm::timer_site_evaluation(
         [operands[0], operands[1], operands[2], operands[3]],
         timer_id,
-        unsafe { ctx.timer_firings.as_ref() },
+        // Both fields are distinct and exclusively owned by this dispatch.
+        unsafe {
+            ctx.timer_firings
+                .as_mut()
+                .map(|timers| (timers, ctx.event_deferral.as_ref().copied().unwrap_or(0)))
+        },
         ctx.time,
         ctx.timestep,
         ctx.timer_accepted_time,

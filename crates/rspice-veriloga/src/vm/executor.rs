@@ -2082,12 +2082,13 @@ impl<'a> Vm<'a> {
                     self.stack.push(0.0);
                     return Ok(());
                 }
+                let timestep = self.context.timestep();
                 let (result, next_event) = crate::vm::timer_site_evaluation(
                     [start_time, period, time_tol, enable],
                     *timer_id,
-                    Some(&self.context.timer_firings),
+                    Some((&mut self.context.timer_firings, self.context.event_deferral)),
                     self.context.time,
-                    self.context.timestep(),
+                    timestep,
                     self.context.timer_accepted_time,
                 )?;
                 if let Some(next_event) = next_event {

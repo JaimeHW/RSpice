@@ -122,6 +122,65 @@ fn gated_timer_restart_before_at_and_after_arming_and_firing() {
 }
 
 #[test]
+fn zero_tolerance_timer_pairs_use_the_physical_clock_floor() {
+    let ulp = 1.0_f64.next_up() - 1.0;
+    // At the 1 s binade the physical clock reserves eight representable
+    // increments. With TMAX=100 us this exceeds the 1e-15 s dialect minimum.
+    // At equality the second deadline must remain independently reachable.
+    for (maximum, offset) in [(100e-6_f64, 4), (100e-6, 8), (0.1, 32)] {
+        let target = 1.0 + offset as f64 * ulp;
+        let minimum = (maximum * 1e-11).max(8.0 * ulp);
+        let model = write_model(
+            &format!("adjacent_{}_{offset}.va", std::process::id()),
+            &format!(
+                "module pair(a,b,order); output a,b,order; electrical a,b,order;
+                 real first=1.0,second=1.0; integer hits;
+                 analog begin
+                   @(timer({target:.17e},0,0)) begin second=$abstime; hits=10*hits+2; end
+                   @(timer(1.0,0,0)) begin first=$abstime; hits=10*hits+1; end
+                   V(a)<+(first-1.0)*4503599627370496.0;
+                   V(b)<+(second-1.0)*4503599627370496.0;
+                   V(order)<+hits;
+                 end endmodule"
+            ),
+        );
+        let deck = Netlist::parse(&format!(
+            "adjacent clocks\nX1 a b order pair\n.va \"{model}\" pair\n.end\n"
+        ))
+        .unwrap();
+        let result = Engine::default().run_tran(&deck, 1.01, maximum);
+        let _ = std::fs::remove_file(model);
+        if target - 1.0 < minimum {
+            let error = result.unwrap_err().to_string();
+            for expected in [
+                "resolution".to_owned(),
+                format!("{target:.17e}"),
+                "achievable".to_owned(),
+                format!("{minimum:.17e}"),
+            ] {
+                assert!(error.contains(&expected), "{error}");
+            }
+        } else {
+            assert_eq!(target - 1.0, minimum);
+            let result = result.unwrap();
+            assert!(result.time.contains(&1.0) && result.time.contains(&target));
+            for (name, expected) in [("a", 0.0), ("b", offset as f64), ("order", 12.0)] {
+                let node = result
+                    .node_names
+                    .iter()
+                    .position(|n| n.eq_ignore_ascii_case(name))
+                    .unwrap();
+                assert_eq!(
+                    result.voltages[node].last(),
+                    Some(&expected),
+                    "{name}, minimum={minimum:.17e} s"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn deferred_newton_hint_costs_one_extra_iteration_at_the_timer() {
     for step_hint in [false, true] {
         let cost = |retry: bool| {

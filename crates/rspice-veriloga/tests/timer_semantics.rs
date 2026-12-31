@@ -432,6 +432,98 @@ fn a_retried_gated_timer_publishes_random_and_file_effects_once() {
 }
 
 #[test]
+fn adjacent_timers_preserve_both_absolute_times_and_incoming_gate() {
+    let ulp = 1.0_f64.next_up() - 1.0;
+    for offset in [0, 8, 16, 17, 32] {
+        let later = 1.0 + offset as f64 * ulp;
+        let early = "@(timer(1.0,0,0)) begin first=$abstime; a=a+1; en=1; end";
+        let late = format!(
+            "@(timer({later:.17e},0,0)) begin second=$abstime; b=b+1; end
+             @(timer({later:.17e},0.5,0,en)) begin gated=$abstime; c=c+1; end"
+        );
+        for events in [format!("{early} {late}"), format!("{late} {early}")] {
+            let fixture = DeviceFixture::compile(&format!(
+                "module pair(p,n); inout p,n; electrical p,n;
+                 integer a,b,c,en; real first,second,gated;
+                 analog begin {events} I(p,n)<+a+b+c; end endmodule"
+            ));
+            let mut device = fixture.device("X", &[1, 0]);
+            device.set_analog_step_floor(8.0 * ulp);
+            evaluate(&mut device, 0.0, 0.0);
+            device.advance_state();
+            assert_eq!(device.try_transient_event_time().unwrap(), Some(1.0));
+            evaluate(&mut device, 1.0, 1.0);
+            device.try_advance_state().unwrap();
+            if offset != 0 {
+                assert_eq!(device.variable("b"), Some(0.0), "{events}");
+                assert_eq!(device.try_transient_event_time().unwrap(), Some(later));
+                let saved = device.checkpoint_state().unwrap();
+                device = fixture.device("X", &[1, 0]);
+                device.set_analog_step_floor(8.0 * ulp);
+                device.validate_checkpoint_state(&saved).unwrap();
+                device.apply_validated_checkpoint_state(&saved);
+                evaluate(&mut device, later, later - 1.0);
+                device.try_advance_state().unwrap();
+            }
+            assert_eq!(device.variable("a"), Some(1.0));
+            assert_eq!(device.variable("b"), Some(1.0));
+            assert_eq!(device.variable("c"), Some(f64::from(offset != 0)));
+            assert_eq!(device.variable("first"), Some(1.0));
+            assert_eq!(device.variable("second"), Some(later));
+            assert_eq!(
+                device.variable("gated"),
+                Some(if offset != 0 { later } else { 0.0 })
+            );
+        }
+    }
+}
+
+#[test]
+fn a_timer_resolution_failure_is_transactional_and_only_for_explicit_zero() {
+    let ulp = f64::EPSILON;
+    let requested = 1.0 + 4.0 * ulp;
+    let achievable = 1.0 + 8.0 * ulp;
+    for (args, strict) in [
+        (",0,0,1", true),
+        (",0,,1", false),
+        ("", false),
+        (",0,1u", false),
+    ] {
+        let fixture = DeviceFixture::compile(&format!(
+            "module close(p,n); inout p,n; electrical p,n; integer a,b;
+             analog begin @(timer(1.0)) a=a+1;
+               @(timer({requested:.17e}{args})) b=b+1; I(p,n)<+a+b;
+             end endmodule"
+        ));
+        let mut device = fixture.device("X", &[1, 0]);
+        device.set_analog_step_floor(8.0 * ulp);
+        evaluate(&mut device, 0.0, 0.0);
+        device.try_advance_state().unwrap();
+        evaluate(&mut device, 1.0, 1.0);
+        device.try_advance_state().unwrap();
+        let saved = device.checkpoint_state().unwrap();
+        evaluate(&mut device, achievable, 8.0 * ulp);
+        if strict {
+            let error = device.try_advance_state().unwrap_err().to_string();
+            for expected in [
+                "resolution".to_owned(),
+                format!("{requested:.17e}"),
+                format!("{achievable:.17e}"),
+            ] {
+                assert!(error.contains(&expected), "{error}");
+            }
+            // A rejected trial cannot poison a later, resolvable evaluation.
+            device.apply_validated_checkpoint_state(&saved);
+            device.set_analog_step_floor(4.0 * ulp);
+            evaluate(&mut device, requested, 4.0 * ulp);
+        }
+        device.try_advance_state().unwrap();
+        assert_eq!(device.variable("a"), Some(1.0));
+        assert_eq!(device.variable("b"), Some(1.0));
+    }
+}
+
+#[test]
 fn an_invalid_timer_site_is_rejected_before_sizing_the_trial() {
     use rspice_veriloga::codegen::{AssignmentStep, Instruction};
     let mut model = DeviceFixture::compile(

@@ -18,6 +18,7 @@ pub use rspice_veriloga_runtime::transport_delay::{
     DelayBuffer, DelayCheckpoint, DelayConfiguration,
 };
 
+#[cfg(test)]
 /// Evaluate a Verilog-A timer and return both its event level (1 or 0) and the
 /// next absolute event time that the transient stepper must not skip, by the
 /// rules of [`rspice_veriloga_runtime::evaluate_generated_timer_since`].
@@ -50,7 +51,7 @@ pub(crate) fn timer_event_evaluation(
 pub(crate) fn timer_site_evaluation(
     [start, period, tolerance, enable]: [f64; 4],
     site: usize,
-    timers: Option<&super::context::TimerFirings>,
+    timers: Option<(&mut super::context::TimerFirings, u8)>,
     time: f64,
     timestep: f64,
     accepted_time: f64,
@@ -66,23 +67,42 @@ pub(crate) fn timer_site_evaluation(
         )));
     }
     let observe = enable == 0.0
-        && timers.is_some_and(|timers| {
+        && timers.as_ref().is_some_and(|(timers, _)| {
             (period <= 0.0 || period >= timers.step_floor)
                 && timers
                     .live_enables
                     .as_ref()
                     .is_some_and(|sites| sites.get(site) == Some(&true))
         });
-    let (fired, next) = timer_event_evaluation(
+    let (occurrence, next) = rspice_veriloga_runtime::timer_occurrence(
         start,
         period,
         tolerance,
         if observe { 1.0 } else { enable },
         time,
         timestep,
-        accepted_time,
+        Some(accepted_time),
     );
-    Ok((if observe { 0.0 } else { fired }, next))
+    if !observe
+        && tolerance == 0.0
+        && let Some(deadline) = occurrence
+        && deadline < time
+        && let Some((timers, mode)) = timers
+        && mode & super::context::EVENT_SAMPLE == 0
+        && deadline > accepted_time
+        && deadline - accepted_time < timers.step_floor
+        && (period <= 0.0 || period >= timers.step_floor)
+        && timers
+            .explicit_tolerances
+            .as_ref()
+            .is_some_and(|flags| flags.get(site) == Some(&true))
+    {
+        timers.resolution_error = Some(format!(
+            "timer site {site} lost time resolution: requested {deadline:.17e} s after {accepted_time:.17e} s; achievable {time:.17e} s (solver hard minimum {:.17e} s, zero time_tol)",
+            timers.step_floor
+        ).into_boxed_str());
+    }
+    Ok((f64::from(!observe && occurrence.is_some()), next))
 }
 
 #[cfg(test)]

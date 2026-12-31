@@ -508,15 +508,16 @@ pub fn evaluate_generated_timer(
     current_time: Value,
     timestep: Value,
 ) -> (bool, Option<Value>) {
-    evaluate_generated_timer_since(
+    let (event, next) = timer_occurrence(
         start_time,
         period,
         time_tol,
         enable,
         current_time,
         timestep,
-        0.0,
-    )
+        None,
+    );
+    (event.is_some(), next)
 }
 
 /// Evaluate a timer from its current arguments and the accepted lower endpoint.
@@ -536,6 +537,31 @@ pub fn evaluate_generated_timer_since(
     timestep: Value,
     accepted_time: Value,
 ) -> (bool, Option<Value>) {
+    let (event, next) = timer_occurrence(
+        start_time,
+        period,
+        time_tol,
+        enable,
+        current_time,
+        timestep,
+        Some(accepted_time),
+    );
+    (event.is_some(), next)
+}
+
+/// Return the nominal occurrence and the successor, both on the same phase
+/// grid the solver uses. Only a caller lacking the original lower clock can
+/// need a roundoff window around its reconstructed endpoints. A known
+/// endpoint must never consume another zero-tolerance site's future deadline.
+pub fn timer_occurrence(
+    start_time: Value,
+    period: Value,
+    time_tol: Value,
+    enable: Value,
+    current_time: Value,
+    timestep: Value,
+    accepted_time: Option<Value>,
+) -> (Option<Value>, Option<Value>) {
     if !start_time.is_finite()
         || !period.is_finite()
         || !time_tol.is_finite()
@@ -545,7 +571,7 @@ pub fn evaluate_generated_timer_since(
         || enable == 0.0
         || timestep < 0.0
     {
-        return (false, None);
+        return (None, None);
     }
 
     // Move a pre-existing periodic schedule to its first nonnegative
@@ -566,14 +592,21 @@ pub fn evaluate_generated_timer_since(
         start_time
     };
 
-    // Apply the same roundoff allowance to either endpoint, even for a
-    // one-ULP step. Never let it span adjacent periodic occurrences.
+    // When an allowance is needed, apply it symmetrically and stay within
+    // both the specified tolerance and one quarter of any positive period.
     let endpoint = |time: Value| {
-        let roundoff = 16.0 * Value::EPSILON * time.abs();
-        if period <= 0.0 {
-            return time + roundoff;
+        if accepted_time.is_some() && time_tol == 0.0 {
+            return time;
         }
-        let cap = 0.25 * period;
+        let roundoff = 16.0 * Value::EPSILON * time.abs();
+        let mut cap = if period > 0.0 {
+            0.25 * period
+        } else {
+            Value::INFINITY
+        };
+        if time_tol > 0.0 {
+            cap = cap.min(time_tol);
+        }
         let upper = time + roundoff.min(cap);
         // Rounding up can otherwise consume the next distinct occurrence
         // where the spacing between representable times doubles.
@@ -585,7 +618,7 @@ pub fn evaluate_generated_timer_since(
     };
     let horizon = endpoint(current_time);
     if start_time > horizon {
-        return (false, Some(start_time));
+        return (None, Some(start_time));
     }
     let (event, next) = if period > 0.0 {
         let mut cycle = ((horizon - start_time) / period).floor();
@@ -608,23 +641,29 @@ pub fn evaluate_generated_timer_since(
     // A wide interval can lose the lower endpoint completely on subtraction.
     // Use its saved value for both ways a solver constructs a step (t+h or
     // end-t). Standalone evaluations may supply a different interval.
-    let lower =
-        if current_time - accepted_time == timestep || accepted_time + timestep == current_time {
-            accepted_time
-        } else {
-            // Width-only callers can lose many ulps of a small accepted
-            // time. Bound the open endpoint by half a timestep ulp. A
-            // full first step (dt == now) still starts at exactly zero.
-            let mut inferred = current_time - timestep;
-            if inferred > 0.0 && inferred < timestep {
-                inferred += 0.5 * (timestep - timestep.next_down());
-            }
-            inferred
-        };
+    let lower = if let Some(accepted) = accepted_time
+        && (current_time - accepted == timestep || accepted + timestep == current_time
+            // Independently converted HDL times and widths can disagree
+            // by the rounding of one clock. Keep that accepted endpoint
+            // without extending it to cover another site's deadline.
+            || (timestep > 0.0 && accepted > 0.0 && accepted <= current_time
+                && ((current_time - timestep)-accepted).abs() <= Value::EPSILON * current_time))
+    {
+        accepted
+    } else {
+        // Width-only callers can lose many ulps of a small accepted
+        // time. Bound the open endpoint by half a timestep ulp. A
+        // full first step (dt == now) still starts at exactly zero.
+        let mut inferred = current_time - timestep;
+        if inferred > 0.0 && inferred < timestep {
+            inferred += 0.5 * (timestep - timestep.next_down());
+        }
+        inferred
+    };
     let fired = event >= 0.0
         && event <= horizon
         && (event > endpoint(lower) || (current_time == 0.0 && event == 0.0));
-    (fired, next)
+    (fired.then_some(event), next)
 }
 
 #[cfg(test)]
@@ -692,6 +731,65 @@ mod tests {
         assert_eq!(timer(1.0, 0.25, 1.0, 1.7, 0.1), (false, Some(1.75)));
         assert_eq!(timer(1.8, -1.0, 1.0, 1.75, 0.05), (false, Some(1.8)));
         assert_eq!(timer(1.8, -1.0, 1.0, 1.8, 0.05), (true, None));
+    }
+
+    #[test]
+    fn an_independently_rounded_step_keeps_its_original_open_endpoint() {
+        let accepted = 1e-9_f64;
+        let time = 1.001e-9;
+        let width = 1e-12;
+        assert!(time - width < accepted && accepted + width > time);
+        for start in [accepted, accepted.next_up()] {
+            let (event, next) = timer_occurrence(start, 0.0, 0.0, 1.0, time, width, Some(accepted));
+            assert_eq!(event, (start > accepted).then_some(start));
+            assert_eq!(next, None);
+        }
+        let next = accepted.next_up();
+        assert_eq!(
+            timer_occurrence(next, 0.0, 1e-30, 1.0, accepted, accepted, Some(0.0)),
+            (None, Some(next))
+        );
+    }
+
+    #[test]
+    fn zero_tolerance_timers_keep_distinct_absolute_deadlines_across_binades() {
+        for origin in [0.5_f64, 1.0, 2.0] {
+            for base in [origin.next_down(), origin, origin.next_up()] {
+                let previous = base - 0.03125;
+                for n in [0, 1, 4, 8, 16, 17, 32] {
+                    let later = f64::from_bits(base.to_bits() + n);
+                    for period in [-1.0, 0.0, 0.25] {
+                        let eval = |at, from| {
+                            timer_occurrence(later, period, 0.0, 1.0, at, at - from, Some(from))
+                        };
+                        let next = (period > 0.0).then_some(later + period);
+                        if n == 0 {
+                            assert_eq!(eval(base, previous), (Some(base), next));
+                        } else {
+                            assert_eq!(eval(base, previous), (None, Some(later)));
+                            assert_eq!(eval(later, base), (Some(later), next));
+                        }
+                        assert_eq!(eval(later.next_up(), later), (None, next));
+                    }
+                    let start = later - 0.125;
+                    let (event, next) = timer_occurrence(
+                        start,
+                        0.125,
+                        0.0,
+                        1.0,
+                        base,
+                        base - previous,
+                        Some(previous),
+                    );
+                    if n == 0 {
+                        assert_eq!(event, Some(base));
+                    } else {
+                        assert!(event.is_none());
+                        assert_eq!(next, Some(later));
+                    }
+                }
+            }
+        }
     }
 
     #[test]

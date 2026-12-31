@@ -119,6 +119,12 @@ enum EventImage {
     TimerSchedule,
 }
 
+#[derive(Debug, Clone, Default)]
+struct TimerSites {
+    count: usize,
+    explicit_tolerances: Option<std::sync::Arc<Vec<bool>>>,
+}
+
 /// Static bytecode facts only. Accepted values, origins, and histories belong
 /// to the individual instance, including when it reuses a checked artifact.
 #[derive(Debug)]
@@ -130,7 +136,7 @@ struct RuntimeStateLayout {
     max_cross_detector: Option<usize>,
     max_timer: Option<usize>,
     timer_instructions: usize,
-    canonical_timers: std::sync::OnceLock<usize>,
+    canonical_timers: std::sync::OnceLock<TimerSites>,
     timer_reads_variables: bool,
     integral_slots: Box<[usize]>,
     integral_resets: Box<[IntegralReset]>,
@@ -307,23 +313,61 @@ impl RuntimeStateLayout {
     /// Canonical numbering is dense across executed timer sites. Check the
     /// emitted upper bound before asking any per-site scan for storage. The
     /// bytecode-only contract uses the number of emitted instructions.
-    fn timer_sites(&self, artifact: Option<&CanonicalIrArtifact>) -> Result<usize, VmError> {
-        use crate::canonical_ir::{CanonicalStateFamily, CanonicalStateLayout};
-        let Some(last) = self.max_timer else {
-            return Ok(0);
+    fn timer_sites(&self, artifact: Option<&CanonicalIrArtifact>) -> Result<TimerSites, VmError> {
+        use crate::canonical_ir::{
+            CanonicalStateFamily, CanonicalStateLayout, CanonicalStateOperator, HirExprKind,
         };
-        let count = artifact.map_or(self.timer_instructions, |artifact| {
-            *self.canonical_timers.get_or_init(|| {
-                CanonicalStateLayout::from_hir(&artifact.hir)
-                    .family_len(CanonicalStateFamily::TimerEvent)
-            })
-        });
+        let Some(last) = self.max_timer else {
+            return Ok(TimerSites::default());
+        };
+        let sites = if let Some(artifact) = artifact {
+            self.canonical_timers
+                .get_or_init(|| {
+                    let layout = CanonicalStateLayout::from_hir(&artifact.hir);
+                    let count = layout.family_len(CanonicalStateFamily::TimerEvent);
+                    // The numerical default is zero. Preserve the source distinction
+                    // between omitted tolerances and explicit requests for zero.
+                    let mut explicit: Option<Vec<bool>> = None;
+                    let expressions = &artifact.hir.expressions;
+                    for site in layout.sites() {
+                        if site.kind != CanonicalStateOperator::Timer {
+                            continue;
+                        }
+                        let (HirExprKind::Call { args, .. }
+                        | HirExprKind::SystemFunction { args, .. }) =
+                            &expressions[usize::from(site.operator)].kind
+                        else {
+                            continue;
+                        };
+                        if let Some(tolerance) = args.get(2)
+                            && !matches!(
+                                expressions[usize::from(*tolerance)].kind,
+                                HirExprKind::NullArgument
+                            )
+                        {
+                            explicit.get_or_insert_with(|| vec![false; count])
+                                [site.slot as usize] = true;
+                        }
+                    }
+                    TimerSites {
+                        count,
+                        explicit_tolerances: explicit.map(std::sync::Arc::new),
+                    }
+                })
+                .clone()
+        } else {
+            TimerSites {
+                count: self.timer_instructions,
+                explicit_tolerances: None,
+            }
+        };
+        let count = sites.count;
         if last >= count {
             return Err(VmError::InvalidRuntimeConfiguration(format!(
                 "timer slot {last} is outside the module's {count} timer sites"
             )));
         }
-        Ok(count)
+        Ok(sites)
     }
 
     fn allocate(&self, context: &mut VmContext, model: &CompiledModel) -> Result<(), VmError> {
@@ -4270,8 +4314,9 @@ impl VerilogADevice {
         let layout = facts.runtime_layout(&model);
         layout.allocate(&mut context, &model)?;
         let timer_sites = layout.timer_sites(canonical_artifact)?;
-        if timer_sites > 0 {
-            context.timer_firings.configure(timer_sites);
+        if timer_sites.count > 0 {
+            context.timer_firings.configure(timer_sites.count);
+            context.timer_firings.explicit_tolerances = timer_sites.explicit_tolerances;
             context.timer_firings.live_enables =
                 facts.in_place_steps(&model).live_timer_enables.clone();
         }
