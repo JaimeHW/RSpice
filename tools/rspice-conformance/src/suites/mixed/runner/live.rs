@@ -147,6 +147,10 @@ impl Request {
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(in super::super) struct DispatchEvidence {
+    pub preparing: bool,
+    /// The poll that returned each task's terminal result. This includes
+    /// a failed task even when it could not report engine backends.
+    pub observed: Vec<(usize, String, String, bool)>,
     pub source: String,
     pub snapshot: String,
     pub receipt: String,
@@ -175,8 +179,19 @@ impl DispatchEvidence {
     }
 
     fn validate(&self, result: &CaseResult, requires_verilog_host: bool) -> Result<(), String> {
+        // Combining reports keeps the first small-signal backend. Check each
+        // task first so another task cannot hide a runtime fallback.
+        let route = super::Route::from_token(&result.route).ok_or("unknown result route")?;
+        for (index, backends) in &self.completed {
+            if let Some(error) = super::super::classify::backend_mismatch(route, backends) {
+                return Err(format!("task {index}: {error}"));
+            }
+        }
         if result.outcome != "completed" {
-            return Ok(()); // Let the runner report the actual failure, including timeouts.
+            return self.validate_inputs();
+        }
+        if self.preparing {
+            return Err("completed while still in preparation".into());
         }
         let count = self.analyses.len();
         if self.source.is_empty()
@@ -188,6 +203,39 @@ impl DispatchEvidence {
             return Err("missing or duplicate prepared task identity".into());
         }
         let mut ran = vec![false; count];
+        let mut observed = vec![false; count];
+        for (index, label, route, ok) in &self.observed {
+            if *index >= count
+                || !ok
+                || route != &result.route
+                || std::mem::replace(&mut observed[*index], true)
+            {
+                return Err(format!(
+                    "invalid terminal result for {label} at task {index}"
+                ));
+            }
+            // The Fourier projection uses the solved orbit. It does not
+            // perform a third independent circuit solve or report a backend.
+            if label == "PSS Spectrum" {
+                if *index != 2
+                    || !result
+                        .results
+                        .get(1)
+                        .is_some_and(|o| o.label == "PSS" && o.kind == "tran")
+                    || !result
+                        .results
+                        .get(2)
+                        .is_some_and(|o| o.label == *label && o.kind == "ac")
+                    || !self
+                        .observed
+                        .iter()
+                        .any(|(slot, name, ..)| *slot == 1 && name == "PSS")
+                {
+                    return Err("orphaned PSS spectrum".into());
+                }
+                ran[*index] = true;
+            }
+        }
         let mut merged = ExecutionBackends::default();
         for (index, backends) in &self.completed {
             if *index >= count || std::mem::replace(&mut ran[*index], true) {
@@ -198,12 +246,20 @@ impl DispatchEvidence {
             }
             merged.merge(backends);
         }
-        if let Some(missing) = ran.iter().position(|done| !done) {
+        if let Some(missing) = ran
+            .iter()
+            .zip(observed)
+            .position(|(ran, observed)| !ran || !observed)
+        {
             return Err(format!("missing completed task {}", self.analyses[missing]));
         }
         if Some(&merged) != result.backends.as_ref() {
             return Err("task backend reports disagree with the case result".into());
         }
+        self.validate_inputs()
+    }
+
+    fn validate_inputs(&self) -> Result<(), String> {
         for (path, hash) in &self.dependencies {
             let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
             let source = rspice_core::netlist::decode_source_bytes(&bytes)
@@ -306,6 +362,18 @@ impl Ticket {
             return Err("altered live result or dispatch receipt".into());
         }
         let result = CaseResult::decode(&self.output, &bytes)?;
+        if let Some(expected) = super::refusals::expected(
+            &self.request.design,
+            &self.request.variant,
+            &self.request.analysis,
+        ) && expected.check(&result).is_ok()
+        {
+            expected.verify_dispatch(
+                &receipt.dispatch,
+                &self.request.analysis,
+                &self.request.route,
+            )?;
+        }
         receipt
             .dispatch
             .validate(&result, self.request.requires_verilog_host)?;
@@ -341,15 +409,77 @@ mod tests {
             receipt: "receipt".into(),
             analyses: vec!["tran0".into()],
             completed: vec![(0, host)],
+            observed: vec![(0, "Transient".into(), "interp".into(), true)],
             ..Default::default()
         };
         (result, evidence)
     }
 
     #[test]
+    fn a_spectrum_needs_its_pss_and_cannot_supply_a_periodic_ac_task() {
+        use crate::suites::mixed::case::Observation;
+        use rspice_core::backends::AnalogBackend;
+        let (mut case, mut proof) = one_task();
+        proof.analyses.clear();
+        proof.observed.clear();
+        for (i, (label, kind)) in [
+            ("DC Operating Point", "op"),
+            ("PSS", "tran"),
+            ("PSS Spectrum", "ac"),
+            ("PAC", "ac"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            case.results.push(Observation {
+                label: label.into(),
+                kind: kind.into(),
+                ..Default::default()
+            });
+            proof.analyses.push(label.into());
+            proof
+                .observed
+                .push((i, label.into(), case.route.clone(), true));
+        }
+        let mut backend = case.backends.clone().unwrap();
+        backend.small_signal = Some(AnalogBackend::Interpreter);
+        case.backends = Some(backend.clone());
+        proof.completed.push((1, backend.clone()));
+        assert!(proof.validate(&case, true).unwrap_err().contains("PAC"));
+        proof.completed.push((3, backend));
+        proof.validate(&case, true).unwrap();
+        case.results.swap(2, 3);
+        assert!(
+            proof
+                .validate(&case, true)
+                .unwrap_err()
+                .contains("orphaned")
+        );
+        case.results.swap(2, 3);
+        proof.completed[2].1.small_signal = Some(AnalogBackend::NativeJit);
+        assert!(
+            proof
+                .validate(&case, true)
+                .unwrap_err()
+                .contains("task 3: route mismatch")
+        );
+        proof.completed.remove(1);
+        proof.completed.remove(1);
+        assert!(
+            proof
+                .validate(&case, true)
+                .unwrap_err()
+                .contains("missing completed task PSS")
+        );
+    }
+
+    #[test]
     fn every_prepared_task_needs_its_own_completion_and_backend() {
         let (case, mut proof) = one_task();
         proof.analyses.push("tran1".into());
+        proof
+            .observed
+            .push((1, "Transient".into(), "interp".into(), true));
         assert!(
             proof
                 .validate(&case, true)

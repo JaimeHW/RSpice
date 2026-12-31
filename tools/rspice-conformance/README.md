@@ -202,8 +202,10 @@ removals or substitutions in its tolerance file.
 rspice-mixed-corpus run --design C8 --variant sv --analysis tran --expect-route interp --strict --expect-quantity ovs:O6,codes:O6,xab:O7,sv_clock:O6,sv_biquad:O6,sv_codes:O6,sv_plateaus:O6
 ```
 
-Use ordinary runs for expected refusals, perturbation, recording or external
-comparisons. With `--producer`, adding `--expect-route` also checks the
+For the seven negative controls, `--strict` requires the declared refusal
+at its original instance and stage, including any prerequisite analyses.
+Use ordinary runs for perturbation, recording or external comparisons.
+With `--producer`, adding `--expect-route` also checks the
 returned metadata and observation shape. Replaying a case cannot qualify live
 execution. The Verilog host marker identifies the discrete engine only.
 The runner records the full Git commit at build time. For source archives,

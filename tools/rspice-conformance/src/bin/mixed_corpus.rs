@@ -77,7 +77,7 @@ enum Commands {
         worker: Option<PathBuf>,
         #[arg(long)]
         expect_route: Option<String>,
-        /// Require a live run with all selected cells and comparisons passing.
+        /// Require every live comparison or the exact expected refusal for a control.
         #[arg(long, conflicts_with_all = ["record", "producer"])]
         strict: bool,
         /// Exact quantity IDs and oracles for one selected cell, e.g. ovs:O6,codes:O6.

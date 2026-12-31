@@ -293,6 +293,10 @@ fn headless_case(
         Ok(sealed) => sealed,
         Err(refusal) => return result.failed(hdl_refusal(&refusal)),
     };
+    if let Some(proof) = evidence.as_deref_mut() {
+        proof.dependencies(&sealed.dependencies);
+        proof.preparing = true;
+    }
     let lowered = match kind {
         "mc-tran" | "step-tran" | "ckpt" => {
             family_tasks(request, kind, &sealed, origin, source, &cards)
@@ -338,7 +342,7 @@ fn headless_case(
             .iter()
             .map(ToString::to_string)
             .collect();
-        proof.dependencies(&sealed.dependencies);
+        proof.preparing = false;
         proof.dependencies(&metadata.sealed_source_dependencies);
         if let Err(error) = proof.data_files(metadata.sealed_data_files) {
             return result.failed(harness_error(error));
@@ -470,6 +474,18 @@ fn headless_case(
                 continue;
             };
             let mut done = active.swap_remove(index);
+            if let Some(proof) = evidence.as_deref_mut() {
+                let route = match &done.runner {
+                    TaskRun::Native(_) => Route::compiled(),
+                    TaskRun::Worker(_) => Route::Worker,
+                };
+                proof.observed.push((
+                    order[&done.instance],
+                    done.label.clone(),
+                    route.token().into(),
+                    outcome.is_ok(),
+                ));
+            }
             // What the task logged after the last poll that found it running.
             logs[order[&done.instance]].extend(done.runner.drain_engine_log());
             if let Some(backends) = done.runner.backends() {

@@ -24,6 +24,7 @@ use super::{Outcome, Route, analytic, events, oracle, probes};
 use crate::suites::perturb::{self, Perturbation};
 
 pub(super) mod live;
+mod refusals;
 pub use live::run_live_case;
 
 /// What `run` was asked to do.
@@ -35,7 +36,7 @@ pub struct RunOptions {
     pub analysis: Option<String>,
     pub record: bool,
     pub extended: bool,
-    /// Positive qualification: every selected cell and quantity must pass.
+    /// Verify each comparison or the precise expected refusal.
     pub strict: bool,
     /// Independently pinned `id:oracle` pairs for a single cell.
     pub expected_quantities: Vec<String>,
@@ -222,6 +223,13 @@ fn check_quantities(
     analysis: &str,
     pinned: &[String],
 ) -> Result<(), String> {
+    if refusals::expected(design.id(), variant, analysis).is_some() {
+        return if pinned.is_empty() {
+            Ok(())
+        } else {
+            Err("a refusal cannot satisfy --expect-quantity".into())
+        };
+    }
     let mut actual = BTreeSet::new();
     for q in design.quantities_for(variant, analysis) {
         if !actual.insert(format!("{}:{}", q.id, q.oracle)) {
@@ -458,14 +466,23 @@ fn finish(
     if options.strict {
         for cell in &cells {
             let row = &cell.row;
+            if refusals::expected(design.id(), &row.variant, &row.analysis).is_some() {
+                if row.outcome != Outcome::Refused || !cell.quantities.is_empty() {
+                    findings.push(format!(
+                        "{} {} {}: expected a verified refusal, observed {} ({})",
+                        row.variant, row.analysis, row.route, row.outcome, row.detail
+                    ));
+                }
+                continue;
+            }
             if row.outcome != Outcome::Pass {
                 findings.push(format!(
                     "{} {} {}: expected pass, observed {}",
                     row.variant, row.analysis, row.route, row.outcome
                 ));
             }
-            // The classifier can still pass if one of several comparisons
-            // disappears. Match each report to its declared quantity in order.
+            // A missing or substituted comparison must be caught even
+            // if the producer generated the same number of reports.
             let expected: Vec<_> = design
                 .quantities_for(&row.variant, &row.analysis)
                 .map(|q| format!("{} ({})", q.id, q.oracle))
@@ -478,9 +495,9 @@ fn finish(
                 ));
             }
             for quantity in &cell.quantities {
-                if quantity.passed.is_none() {
+                if quantity.passed != Some(true) {
                     findings.push(format!(
-                        "{} {} {}: {} not compared: {}",
+                        "{} {} {}: {} did not pass: {}",
                         row.variant, row.analysis, row.route, quantity.name, quantity.detail
                     ));
                 }
@@ -864,6 +881,7 @@ pub fn primary_observation<'a>(result: &'a CaseResult, analysis: &str) -> Option
 fn requires_verilog_host(design: &Design, variant: &str, analysis: &str, o5: bool) -> bool {
     let kind = observation_kind(analysis_kind(analysis).unwrap_or(analysis));
     !o5 && matches!(kind, "tran" | "mc" | "step" | "ckpt")
+        && refusals::expected(design.id(), variant, analysis).is_none()
         && design.file.variants.iter().any(|v| {
             v.name == variant
                 && v.families
@@ -906,6 +924,29 @@ fn validate_result(
     let kind = analysis_kind(analysis).unwrap_or(analysis);
     let wanted = observation_kind(kind);
     let mut expected = vec![wanted];
+    if matches!(kind, "pss" | "pac" | "pnoise") {
+        let mut stages = vec![
+            ("DC Operating Point", "op"),
+            ("PSS", "tran"),
+            ("PSS Spectrum", "ac"),
+        ];
+        match kind {
+            "pac" => stages.push(("PAC", "ac")),
+            "pnoise" => stages.push(("PNoise", "noise")),
+            _ => {}
+        }
+        let actual: Vec<_> = result
+            .results
+            .iter()
+            .map(|o| (o.label.as_str(), o.kind.as_str()))
+            .collect();
+        if actual != stages {
+            return Err(format!(
+                "expected periodic stages {stages:?}, got {actual:?}"
+            ));
+        }
+        expected.extend(["op", "ac"]);
+    }
     if (!o5 && super::design::at_transient_state(analysis)) || matches!(kind, "pac" | "pnoise") {
         expected.push("tran");
     }
@@ -1026,6 +1067,28 @@ fn evaluate_cell(
         && let Some(failure) = super::classify::route_failure(route, result)
     {
         return (failure, dispatch, route, Vec::new());
+    }
+    if let Some(expected) = refusals::expected(design.id(), variant, analysis) {
+        let mut status = classify(end, kind, &instances, &[]);
+        if let CaseEnd::Completed(result) = end {
+            // Check structured fields before reducing the observation to
+            // a human-readable row. In particular a PSS failure and a
+            // PNOISE failure describe different executions of the same deck.
+            if status.outcome == Outcome::Refused {
+                if let Err(detail) = expected.check(result) {
+                    status = Classification {
+                        outcome: Outcome::Wrong,
+                        detail,
+                    };
+                }
+            } else if result.outcome == "completed" {
+                status = Classification {
+                    outcome: Outcome::Wrong,
+                    detail: format!("expected {expected:?}, but simulation completed"),
+                };
+            }
+        }
+        return (status, dispatch, route, Vec::new());
     }
     let stretch = perturb::active_time();
     let mut verdicts = Vec::new();
@@ -2033,6 +2096,58 @@ mod tests {
             }
             assert!(remaining.is_empty(), "missing cells {remaining:?}");
         }
+    }
+
+    #[test]
+    fn mixed_baseline_preserves_the_identity_of_every_required_and_dormant_comparison() {
+        use sha2::{Digest, Sha256};
+
+        // The independent inventory for the three routes is identical. Sort
+        // before hashing so changing declaration order alone has no effect.
+        fn pin(mut ids: Vec<String>, count: usize, sha256: &str) {
+            assert_eq!(ids.len(), count);
+            ids.sort_unstable();
+            assert_eq!(format!("{:x}", Sha256::digest(ids.concat())), sha256);
+        }
+        let (mut cells, mut positive, mut dormant) = (Vec::new(), Vec::new(), Vec::new());
+        // Standalone P06 probes exercise the harness outside this baseline.
+        let baseline: Vec<_> = (1..=12).map(|n| format!("C{n}")).collect();
+        for design in selected_designs(&baseline).unwrap() {
+            for (v, a) in design.cells() {
+                let id = format!("{}/{v}/{a}", design.id());
+                let negative = refusals::expected(design.id(), &v, &a).is_some();
+                let host = requires_verilog_host(&design, &v, &a, false);
+                cells.push(format!(
+                    "{id}\t{}\t{}\n",
+                    u8::from(negative),
+                    u8::from(host)
+                ));
+                check_quantities(&design, &v, &a, &[]).unwrap();
+                let list = if negative {
+                    &mut dormant
+                } else {
+                    &mut positive
+                };
+                for q in design.quantities_for(&v, &a) {
+                    list.push(format!("{id}\t{}:{}\n", q.id, q.oracle));
+                }
+            }
+        }
+        pin(
+            cells,
+            149,
+            "b146c8a6f9b84e162d2ecaf5685b48f2516e43cf1d27d46a3ac8760ec066c2db",
+        );
+        pin(
+            positive,
+            513,
+            "dfae4737fcde5e59489c610199d58ab1ac8fb055000b9f795f0979240a62f355",
+        );
+        pin(
+            dormant,
+            4,
+            "170b8c0b979982b514a949eec1f9008b3f3f564083c083b37c79e1bd50d7c932",
+        );
     }
 
     #[test]
