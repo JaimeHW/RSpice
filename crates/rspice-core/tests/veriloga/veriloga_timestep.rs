@@ -958,6 +958,113 @@ fn a_cross_step_costs_no_newton_failure_whatever_its_size() {
     );
 }
 
+#[test]
+fn saturated_crossing_timestamps_remain_inside_both_windows() {
+    // A loose expression window accepts the entire positive tail. Only
+    // re-evaluating the actual monitor on both sides constrains the time.
+    let root_ns = 0.25 + 10_000.0_f64.ln() / 50.0;
+    let curved = "1e-4-exp(-50.0*max(V(a)-0.25,0.0))";
+    for (shape, signal, direction, tolerance) in [
+        ("rising", curved, 1, 1e-3),
+        ("falling", curved, -1, 1e-3),
+        ("tight", curved, 1, 1e-9),
+        ("linear", "(V(a)-0.4342068074395237)*0.005", 1, 1e-3),
+    ] {
+        let model = write_model(
+            &format!("saturated_cross_{shape}_{}.va", std::process::id()),
+            &format!(
+                r#"module sat(o,n,a); output o,n; input a; electrical o,n,a;
+               real tc; integer hits;
+               analog begin
+                 @(cross({direction}*({signal}),{direction},1p,{tolerance:e})) begin
+                   tc=$abstime; hits=hits+1;
+                 end
+                 V(o)<+tc*1e9;
+                 V(n)<+hits;
+               end endmodule"#
+            ),
+        );
+        let deck=Netlist::parse(&format!(
+            "independent event windows\nV1 a 0 PWL(0 0 2n 2)\nX1 o n a sat\n.va \"{model}\" sat\n.end\n"
+        )).unwrap();
+        for step_ps in [1000.0, 500.0, 300.0, 200.0, 100.0, 50.0, 20.0, 5.0, 0.5] {
+            let result = Engine::new(SimulationConfig::default())
+                .run_tran(&deck, 1.5e-9, step_ps * 1e-12)
+                .unwrap();
+            let final_voltage = |name: &str| {
+                let index = result
+                    .node_names
+                    .iter()
+                    .position(|node| node.eq_ignore_ascii_case(name))
+                    .unwrap();
+                *result.voltages[index].last().unwrap()
+            };
+            assert_eq!(final_voltage("n"), 1.0, "{shape}, {step_ps} ps");
+            let event_ns = final_voltage("o");
+            let residual = if shape == "linear" {
+                (event_ns - root_ns) * 0.005
+            } else {
+                1e-4 - (-50.0 * (event_ns - 0.25).max(0.0)).exp()
+            };
+            assert!(
+                (root_ns - 1e-15..=root_ns + 1e-3 + 1e-15).contains(&event_ns)
+                    && (-1e-16..=tolerance + 1e-16).contains(&residual),
+                "{shape} {step_ps} ps -> {event_ns:e} ns ({root_ns:e}), residual {residual:e}"
+            );
+        }
+        let _ = std::fs::remove_file(model);
+    }
+}
+
+#[test]
+fn nearby_opposite_crossings_resume_from_verified_brackets() {
+    let model = write_model(
+        &format!("near_cross_{}.va", std::process::id()),
+        "module pair(rise,fall,seq,a); output rise,fall,seq; input a;
+           electrical rise,fall,seq,a; integer order; real tr,tf;
+           analog begin
+             @(cross(exp(-50*max(V(a)-0.2504,0))-1e-4,-1,1f,1m)) begin
+               order=10*order+2; tf=$abstime;
+             end
+             @(cross(1e-4-exp(-50*max(V(a)-0.25,0)),1,1f,1m)) begin
+               order=10*order+1; tr=$abstime;
+             end
+             V(rise)<+tr*1e9; V(fall)<+tf*1e9; V(seq)<+order;
+           end endmodule",
+    );
+    let deck = format!(
+        "nearby crossing checkpoint\nV1 a 0 PWL(0 0 2n 2)\nX1 rise fall seq a pair\n.va \"{model}\" pair\n.end\n"
+    );
+    let root_ns = 0.25 + 10_000.0_f64.ln() / 50.0;
+    for split_ns in [root_ns - 0.00001, root_ns, root_ns + 0.0002] {
+        let result = super::transient_checkpoint::assert_scheduled_deck_resumes_exactly(
+            "nearby crossings",
+            &deck,
+            0.75e-9,
+            split_ns * 1e-9,
+            300e-12,
+            SimulationConfig::default(),
+        );
+        let final_voltage = |name: &str| {
+            let i = result
+                .node_names
+                .iter()
+                .position(|s| s.eq_ignore_ascii_case(name))
+                .unwrap();
+            *result.voltages[i].last().unwrap()
+        };
+        assert_eq!(final_voltage("seq"), 12.0);
+        for (name, root) in [("rise", root_ns), ("fall", root_ns + 0.0004)] {
+            let observed = final_voltage(name);
+            assert!(
+                (root - 1e-15..=root + 1e-6 + 1e-15).contains(&observed),
+                "{name}: {observed} ns vs. {root} ns"
+            );
+        }
+    }
+    let _ = std::fs::remove_file(model);
+}
+
 /// A smooth root that its landings stop short of still fires, inside its
 /// expression tolerance.
 ///

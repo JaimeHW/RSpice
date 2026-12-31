@@ -326,8 +326,10 @@ pub struct CrossingDecision {
 /// as zero, so `@(cross(V(in) - th)) q = V(in) > th;` would never change
 /// `q`. Such a candidate is an ordinary point on the near side.
 ///
-/// A landed candidate resolves the crossing when it lies within `time_tol` of
-/// the estimated root and within `expr_tol` of zero. The LRM leaves an omitted
+/// With both tolerances specified, the actual near and far samples must
+/// bracket the root within the requested window. A secant ending on a
+/// flat tail can estimate a root arbitrarily close to a late sample.
+/// The LRM leaves an omitted
 /// `expr_tol` to the simulator, and RSpice's is what the expression moves over
 /// the default time window, 64 ulps of the time's scale: the landing is held
 /// to that window, inside any tighter `time_tol`. A default scaled by the
@@ -400,7 +402,33 @@ pub fn decide_crossing(
             let default_window = generated_event_effective_tolerance(0.0, time_scale);
             time_error <= effective_time_tol.min(default_window)
         };
-        if resolved {
+        let width = time - accepted.time;
+        if rule.expr_tol > 0.0
+            && rule.time_tol > 0.0
+            && width > rule.time_tol
+            && time - rule.time_tol < time
+            && accepted.value != 0.0
+        {
+            // Only a new solve can verify the sign at a proposed bound.
+            // Aim just short of an interior secant so linear crossings
+            // can cheaply verify a nearby sign. Bisect
+            // if the secant hugs an endpoint: even a saturated monitor must
+            // make geometric progress. The caller retains the far bound on
+            // rejection, and promotes a new near bound only upon acceptance.
+            let half = rule.time_tol * 0.5;
+            let guard = width * 0.125;
+            let near = crossing_time - half;
+            let target = if near >= accepted.time + guard && near <= time - guard {
+                near
+            } else if width <= 4.0 * rule.time_tol && crossing_time <= accepted.time + half {
+                // The near bound is already close to this estimate. Check
+                // the far side directly once the bracket is small.
+                (crossing_time + margin(crossing_time)).max(accepted.time + half)
+            } else {
+                accepted.time + width * 0.5
+            };
+            (target > accepted.time && target < time).then_some(target)
+        } else if resolved {
             None
         } else {
             generated_refinement_time_past(
@@ -937,6 +965,52 @@ mod tests {
         }
     }
 
+    #[test]
+    fn nonlinear_crossings_meet_independent_time_and_expression_bounds() {
+        let root = 0.25 + 10_000.0_f64.ln() / 50.0;
+        for direction in [-1, 1] {
+            for expr_tol in [1e-3, 1e-9] {
+                for end in [0.44, 0.5, 0.6144, 1.0, 1000.0] {
+                    let expression = |t: Value| {
+                        direction as Value * (1.0e-4 - (-50.0 * (t - 0.25).max(0.0)).exp())
+                    };
+                    let rule = CrossingRule {
+                        direction,
+                        time_tol: 1e-3,
+                        expr_tol,
+                        enabled: true,
+                        same_time_static: false,
+                    };
+                    let (tried, _, event) = chase(expression, 0.0, end, rule);
+                    assert!(
+                        event > root && event <= root + rule.time_tol,
+                        "{event}: {tried:?}"
+                    );
+                    assert!(expression(event).abs() <= expr_tol, "{event}: {tried:?}");
+                    assert!(tried.len() < 64, "{tried:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_flat_near_side_cannot_force_a_time_tolerance_walk() {
+        let root = 0.75;
+        let rule = CrossingRule {
+            direction: 1,
+            time_tol: 1e-9,
+            expr_tol: 1e-3,
+            enabled: true,
+            same_time_static: false,
+        };
+        let (tried, _, event) = chase(|t| (t - root).max(-1.0e-15), 0.0, 1.0, rule);
+        assert!(
+            event > root && event <= root + rule.time_tol,
+            "{event}: {tried:?}"
+        );
+        assert!(tried.len() < 64, "{tried:?}");
+    }
+
     /// The crossing rule every route shares (VAMS-LRM 2.4 5.10.3.1: the
     /// event occurs after the crossing).
     #[test]
@@ -971,9 +1045,16 @@ mod tests {
         let tight = decide_crossing(below, 1.0, 1.0, rule(0, 1.0e-15, 0.0));
         assert_eq!(tight.refinement_time, Some(0.5 + 1.0e-15 / 2.0));
 
-        // A candidate past the root within time_tol and expr_tol resolves
-        // the crossing.
-        let landed = decide_crossing(below, 1.0e-6, 0.5 + 1.0e-6, rule(0, 1.0e-3, 1.0e-3));
+        // An estimate can appear resolved even though the true root
+        // is much earlier. Verify with an actual close sample.
+        let far = decide_crossing(below, 1.0e-6, 0.5 + 1.0e-6, rule(0, 1.0e-3, 1.0e-3));
+        assert!(far.refinement_time.is_some());
+        let near = CrossingAccepted {
+            time: 0.4995,
+            value: -5.0e-4,
+            ..below
+        };
+        let landed = decide_crossing(near, 1.0e-6, 0.5 + 1.0e-6, rule(0, 1.0e-3, 1.0e-3));
         assert!(landed.fired);
         assert_eq!(landed.refinement_time, None);
 

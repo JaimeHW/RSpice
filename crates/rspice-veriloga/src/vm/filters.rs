@@ -456,6 +456,14 @@ mod tests {
         cross.commit();
 
         assert_eq!(cross.eval_event(0.25, 1.0, 1, 0.6, 0.5, true), Ok(1.0));
+        assert!(
+            cross.candidate_refinement_time().is_some(),
+            "a secant near the end is not a verified sign bracket"
+        );
+        cross.begin_evaluation();
+        assert_eq!(cross.eval_event(-0.5, 0.5, 1, 0.6, 0.5, true), Ok(0.0));
+        cross.commit();
+        assert_eq!(cross.eval_event(0.25, 1.0, 1, 0.6, 0.5, true), Ok(1.0));
         assert_eq!(
             cross.candidate_refinement_time(),
             None,
