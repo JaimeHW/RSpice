@@ -1841,10 +1841,9 @@ impl SemanticAnalyzer {
             for item in &declaration.items {
                 // Check after elaboration so enum methods have their resolved type.
                 if let Some(value) = &item.init
-                    && let Some(types) = self.sv_types.as_deref()
-                    && let Some(origin) = types.object_enum(&item.name)
+                    && self.sv_types.is_some()
                 {
-                    self.check_enum_value(&item.name, origin, value);
+                    self.check_named_enum_assignment(&item.name, value);
                 }
                 self.push_digital_signal(
                     &mut signals,
@@ -3570,8 +3569,86 @@ impl SemanticAnalyzer {
         }
     }
 
+    // IEEE 1800 section 7.6 requires equivalent element types for
+    // unpacked array copies, in either direction. A single enum element
+    // may still be read as an integer. Check before splitting the driver
+    // into one connection per word, even when no type queries are present.
+    fn check_named_enum_assignment(&mut self, name: &SmolStr, value: &Expression) {
+        let expected = self.enum_binding(name, false);
+        let Some(types) = self
+            .sv_types
+            .as_deref()
+            .filter(|t| !t.enum_ranks.is_empty())
+        else {
+            if let Some(origin) = expected {
+                self.check_enum_value(name, origin, value);
+            }
+            return;
+        };
+        let array = expected.zip(types.enum_ranks.get(name).copied());
+        let mut pending = Vec::new();
+        let mut expr = value;
+        loop {
+            match (expr, array) {
+                (Expression::Conditional(c), _) => {
+                    pending.push(&*c.else_expr);
+                    expr = &c.then_expr;
+                    continue;
+                }
+                (Expression::ArrayLiteral(literal), Some((origin, rank))) => {
+                    if let Some(span) = self.enum_pattern_mismatch(origin, rank, &literal.elements)
+                    {
+                        self.errors.push(SvTypes::assignment_error(name, span));
+                        return;
+                    }
+                }
+                (Expression::Identifier(id), _)
+                    if (array.is_some() || types.enum_ranks.contains_key(&id.name))
+                        && self.enum_binding(&id.name, false) != expected =>
+                {
+                    self.record_error_at(
+                        SemanticErrorKind::InvalidExpression(format!(
+                            "array copy from `{}` to `{name}` requires equivalent enum element types", id.name
+                        )),
+                        id.span,
+                    );
+                    return;
+                }
+                _ if expected.is_some() && self.enum_value_origin(expr) != expected => {
+                    self.errors
+                        .push(SvTypes::assignment_error(name, expr.span()));
+                    return;
+                }
+                _ => {}
+            }
+            let Some(next) = pending.pop() else { break };
+            expr = next;
+        }
+    }
+
+    // Check each written expression once. Replication changes the number
+    // of elements, never their types or the remaining unpacked rank.
+    fn enum_pattern_mismatch(
+        &self,
+        origin: Span,
+        rank: usize,
+        elements: &[ArrayLiteralElement],
+    ) -> Option<Span> {
+        elements.iter().find_map(|item| match item {
+            ArrayLiteralElement::Replication(rep) => {
+                self.enum_pattern_mismatch(origin, rank, &rep.elements)
+            }
+            ArrayLiteralElement::Value(Expression::ArrayLiteral(row)) if rank > 1 => {
+                self.enum_pattern_mismatch(origin, rank - 1, &row.elements)
+            }
+            ArrayLiteralElement::Value(expr) => self.enum_mismatch(origin, expr),
+        })
+    }
+
     fn check_enum_assignment(&mut self, target: &DigitalLValue, value: &Expression) {
-        if let Some((name, expected)) = self.enum_target(target) {
+        if let DigitalLValue::Identifier { name, .. } = target {
+            self.check_named_enum_assignment(name, value);
+        } else if let Some((name, expected)) = self.enum_target(target) {
             self.check_enum_value(name, expected, value);
         }
     }

@@ -370,7 +370,8 @@ use smol_str::SmolStr;
 /// Version 256 checks explicit and named loop variable types.
 /// Version 257 samples incoming timer enables before replaying deferred events.
 /// Version 258 preserves omitted event argument slots during lowering.
-pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 258;
+/// Version 259 checks enum identity across unpacked array assignments.
+pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 259;
 
 /// Collision-resistant identity of one exact preprocessed source closure.
 pub fn source_identity(source_text: &str) -> String {

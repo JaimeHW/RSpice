@@ -358,6 +358,54 @@ fn continuous_copy_subscribes_only_to_the_corresponding_word() {
 }
 
 #[test]
+fn array_copies_preserve_enum_identity_through_aliases_in_both_directions() {
+    let source = |body: &str| {
+        format!(
+            "module m;
+         typedef enum integer {{OFF,ON}} flag_t;
+         typedef flag_t alias_t;
+         typedef enum integer {{COLD,WARM}} state_t;
+         {body}
+         endmodule"
+        )
+    };
+    for body in [
+        "flag_t src[2]; wire integer dst[2]; assign dst=src;",
+        "alias_t src[2]; integer dst[2]; initial dst=src;",
+        "integer src[2]; alias_t dst[2]; assign dst=src;",
+        "alias_t src[2]; state_t dst[2]; initial dst=src;",
+        "alias_t src[2][2]; integer dst[2][2]; assign dst=src;",
+        "integer dst[2], other[2]; alias_t src[2]; bit use_src; assign dst=use_src ? src : other;",
+        "if (1) begin : g alias_t src[2]; wire integer dst[2]; assign dst=src; end",
+        "alias_t dst[2]; initial dst='{ON,3};",
+        "alias_t dst[2]; initial dst='{2{1}};",
+        "alias_t dst[2][2]; initial dst='{'{ON,OFF},'{ON,COLD}};",
+    ] {
+        let error = compile(&source(body))
+            .err()
+            .unwrap_or_else(|| panic!("accepted {body}"));
+        let reason = if body.contains("'{") {
+            "same enum type"
+        } else {
+            "equivalent enum element types"
+        };
+        assert!(error.to_string().contains(reason), "{body}: {error}");
+    }
+    for body in [
+        "integer src[2]; wire integer dst[2]; assign dst=src;",
+        "alias_t src[2]; flag_t dst[1:0]; assign dst=src;",
+        "flag_t src[2]; alias_t dst[1:0]; initial dst=src;",
+        "alias_t dst[2]; initial dst='{ON,OFF};",
+        "alias_t dst[2]; initial dst='{2{ON}};",
+        "alias_t dst[2][2]; initial dst='{'{ON,OFF},'{OFF,ON}};",
+        "alias_t src[2]; integer dst[2]; initial begin dst[0]=src[0]; dst[1]=src[1]; end",
+        "if (1) begin : g alias_t src[2]; flag_t dst[2]; assign dst=src; end",
+    ] {
+        compile(&source(body)).unwrap_or_else(|err| panic!("{body}: {err}"));
+    }
+}
+
+#[test]
 fn continuous_array_drivers_check_shape_element_type_and_each_variable_writer() {
     for (body, message) in [
         ("wire a[2][3], b[3][2]; assign a=b;", "equal extents"),

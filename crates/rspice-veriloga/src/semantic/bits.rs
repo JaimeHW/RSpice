@@ -11,7 +11,7 @@ pub(crate) struct ObjectTypes {
 }
 
 // Enum aliases and their members share the declaration span used by
-// SvTypes::can_assign. Keep nominal identity out of ordinary layouts.
+// assignment checks. Keep nominal identity out of ordinary layouts.
 pub(crate) type EnumOrigins = Option<Arc<HashMap<SmolStr, crate::source::Span>>>;
 
 fn inherit_enum(enums: &mut EnumOrigins, name: &SmolStr, source: &str) {
