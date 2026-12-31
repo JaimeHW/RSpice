@@ -1928,6 +1928,91 @@ endmodule
 }
 
 #[test]
+fn absdelta_live_threshold_and_fixed_controls_observe_the_instantaneous_ramp() {
+    let source = Source::new(
+        r#"
+`timescale 1ps/1fs
+module samples(a,moving,fixed,events);
+ input a; electrical a;
+ output moving,fixed,events; wreal moving,fixed,events;
+ real live,held,count=0;
+ assign moving=live; assign fixed=held; assign events=count;
+ always @(absdelta(V(a),0.75-0.5*V(a),1p,1u,1)) begin
+   live=1+V(a); count=count+1;
+ end
+ always @(absdelta(V(a),0.3,1p,1u,1)) held=1+V(a);
+ analog I(a)<+0;
+endmodule
+module consume(a,moving,fixed,events);
+ input a; electrical a;
+ input moving,fixed,events; wreal moving,fixed,events;
+ analog I(a)<+0;
+endmodule
+"#,
+    );
+    let deck=Netlist::parse(&format!(
+        "* live threshold\nV1 a 0 PWL(0 0 1n 1)\nX1 a moving fixed events samples\nX2 a moving fixed events consume\n.va \"{}\" samples module=samples\n.va \"{}\" consume module=consume\n.end\n",
+        source.path(),source.path()
+    )).unwrap();
+    for step_ps in [1000.0, 500.0, 300.0, 200.0, 100.0, 20.0, 5.0, 0.5] {
+        let result = Engine::default()
+            .run_tran(&deck, 1.1e-9, step_ps * 1e-12)
+            .unwrap();
+        assert_eq!(
+            result
+                .real_trace_named("events")
+                .unwrap()
+                .last()
+                .unwrap()
+                .value,
+            3.0
+        );
+        for (name, expected) in [
+            ("moving", &[0.0, 500.0, 2500.0 / 3.0][..]),
+            ("fixed", &[0.0, 300.0, 600.0, 900.0][..]),
+        ] {
+            let trace = result.real_trace_named(name).unwrap();
+            let samples: Vec<_> = trace.iter().filter(|p| p.value >= 1.0).collect();
+            assert_eq!(
+                samples.len(),
+                expected.len(),
+                "{name} {step_ps} ps {trace:?}"
+            );
+            let mut previous = 0.0;
+            for (index, (point, &ps)) in samples.iter().zip(expected).enumerate() {
+                let value = point.value - 1.0;
+                assert!(
+                    (point.time * 1e12 - ps).abs() <= 0.003 && (value - ps * 1e-3).abs() <= 3e-6,
+                    "{name} {step_ps} ps {trace:?}"
+                );
+                if index != 0 {
+                    let threshold = if name == "moving" {
+                        0.75 - 0.5 * value
+                    } else {
+                        0.3
+                    };
+                    assert!(
+                        (value - previous - threshold).abs() <= 1e-6,
+                        "{name} {step_ps} ps {trace:?}"
+                    );
+                }
+                previous = value;
+            }
+        }
+        if step_ps >= 500.0 {
+            assert!(
+                result
+                    .time
+                    .windows(2)
+                    .any(|pair| pair[1] - pair[0] > 250e-12),
+                "observations alone cannot force analog samples: {:?}",
+                result.time
+            );
+        }
+    }
+}
+
+#[test]
 fn absdelta_digital_only_observation_does_not_force_analog_sampling_steps() {
     let source = Source::new(
         r#"
@@ -2492,6 +2577,62 @@ endmodule
                 "{name}@{time}: {actual} != {expected}"
             );
         }
+    }
+}
+
+#[test]
+fn live_absdelta_retries_and_checkpoint_replay_only_supported_events() {
+    use rspice_core::xspice::event_scheduler::SchedulerLimits;
+    use rspice_core::xspice::verilog::MixedSignalHost;
+    use rspice_veriloga::vm::IntegrationCoefficients;
+    let source = r#"
+`timescale 1ps/1fs
+module observer(a);
+ input a; electrical a;
+ integer count=0;
+ always @(absdelta(V(a),0.75-0.5*V(a),1p,1u)) count=count+1;
+ analog I(a)<+0;
+endmodule
+"#;
+    let compile = || {
+        MixedSignalHost::compile(source, None, "observer", &[1], SchedulerLimits::default())
+            .unwrap()
+    };
+    let count = |host: &MixedSignalHost| {
+        u32::from_str_radix(&host.read_digital("count").unwrap(), 2).unwrap()
+    };
+    let trial = |host: &mut MixedSignalHost, start: f64, end: f64, expected| {
+        host.begin_trial(
+            end * 1e-9,
+            (end - start) * 1e-9,
+            IntegrationCoefficients::inactive(),
+            end == 0.0,
+            false,
+        )
+        .unwrap();
+        settle_standalone_observer(host, &[end]);
+        assert_eq!(count(host), expected, "{start}..{end}");
+    };
+    let mut host = compile();
+    trial(&mut host, 0.0, 0.0, 1);
+    host.accept_trial().unwrap();
+    trial(&mut host, 0.0, 0.93, 3);
+    host.reject_trial().unwrap();
+    assert_eq!(count(&host), 1);
+    trial(&mut host, 0.0, 0.55, 2);
+    host.accept_trial().unwrap();
+    let mut resumed = compile();
+    resumed.restore(&host.checkpoint().unwrap()).unwrap();
+    for candidate in [&mut host, &mut resumed] {
+        trial(candidate, 0.55, 1.0, 3);
+        candidate.reject_trial().unwrap();
+        assert_eq!(count(candidate), 2);
+        trial(candidate, 0.55, 0.82, 2);
+        candidate.accept_trial().unwrap();
+        trial(candidate, 0.82, 0.9, 3);
+        candidate.accept_trial().unwrap();
+        trial(candidate, 0.9, 1.0, 3);
+        candidate.accept_trial().unwrap();
     }
 }
 

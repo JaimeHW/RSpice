@@ -1,4 +1,4 @@
-//! Interpolated A2D observations for VAMS-2023 sections 5.10.3.4 and 8.4.6.
+//! Interpolated A2D observations for Verilog-AMS 2.4 and 2023 sections 5.10.3.4 and 8.4.6.
 //!
 //! An observer does not request analog breakpoints. The caller supplies an
 //! accepted history and a candidate interval, merges its events with the other
@@ -27,6 +27,8 @@ pub struct AbsDeltaControls {
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct AbsDeltaState {
     sample: Option<AbsDeltaSample>,
+    /// Sampled along with the expression, including consumed interior events.
+    delta: f64,
     event: Option<AbsDeltaSample>,
     enabled: bool,
     direction: i8,
@@ -39,7 +41,7 @@ impl AbsDeltaState {
     /// Versioned, architecture-independent accepted history. Floating-point
     /// lanes contain IEEE bits, including the sign of zero. No speculative
     /// interval or unevaluated controls belong in this image.
-    pub fn checkpoint_words(self) -> [u64; 8] {
+    pub fn checkpoint_words(self) -> [u64; 9] {
         let sample = self.sample.map(|v| [v.time.to_bits(), v.value.to_bits()]);
         let event = self.event.map(|v| [v.time.to_bits(), v.value.to_bits()]);
         let flags = u64::from(sample.is_some())
@@ -49,7 +51,7 @@ impl AbsDeltaState {
         let [sample_time, sample_value] = sample.unwrap_or([0; 2]);
         let [event_time, event_value] = event.unwrap_or([0; 2]);
         [
-            1,
+            2,
             flags,
             sample_time,
             sample_value,
@@ -62,16 +64,19 @@ impl AbsDeltaState {
                 _ => unreachable!(),
             },
             self.extremum.to_bits(),
+            self.delta.to_bits(),
         ]
     }
 
     /// Decode without evaluating an expression or consuming an event. The
     /// owning circuit must separately match the observer site and accepted time.
     pub fn from_checkpoint_words(words: &[u64]) -> Result<Self, String> {
-        let &[version, flags, st, sv, et, ev, direction, extremum] = words else {
-            return Err("absdelta checkpoint requires eight words".into());
+        let &[version, flags, st, sv, et, ev, direction, extremum, delta] = words else {
+            return Err(
+                "absdelta checkpoint v2 requires nine words including the live delta".into(),
+            );
         };
-        if version != 1 || flags & !15 != 0 || direction > 2 {
+        if version != 2 || flags & !15 != 0 || direction > 2 {
             return Err("invalid absdelta checkpoint schema or flags".into());
         }
         let sample =
@@ -93,6 +98,7 @@ impl AbsDeltaState {
             };
         let state = Self {
             sample: sample(flags & 1 != 0, st, sv)?,
+            delta: f64::from_bits(delta),
             event: sample(flags & 2 != 0, et, ev)?,
             enabled: flags & 4 != 0,
             pending: flags & 8 != 0,
@@ -100,13 +106,14 @@ impl AbsDeltaState {
             extremum: f64::from_bits(extremum),
         };
         if !state.extremum.is_finite()
+            || !nonnegative(state.delta)
             || (state.enabled && state.event.is_none())
             || (!state.enabled && (state.pending || state.direction != 0))
         {
             return Err("inconsistent absdelta checkpoint history".into());
         }
         match state.sample {
-            None if flags != 0 || direction != 0 || extremum != 0 => {
+            None if flags != 0 || direction != 0 || extremum != 0 || delta != 0 => {
                 return Err("uninitialized absdelta checkpoint has history".into());
             }
             // A disabled initialization can retain an older event from a
@@ -130,6 +137,10 @@ impl AbsDeltaState {
 
     pub fn last_sample(self) -> Option<AbsDeltaSample> {
         self.sample
+    }
+
+    pub fn last_delta(self) -> Option<f64> {
+        self.sample.map(|_| self.delta)
     }
 }
 
@@ -366,6 +377,9 @@ impl AbsDeltaInterval {
             return Ok(None);
         }
         let first = self.at_time(earliest, start);
+        if self.state.delta != self.delta && earliest < self.endpoint.time {
+            return self.live_amplitude_event(start, event, first);
+        }
         if (first.value - event.value).abs() >= self.delta {
             return Ok(Some(first));
         }
@@ -381,6 +395,59 @@ impl AbsDeltaInterval {
         }
         let point = self.at_value(threshold, start)?;
         Ok((point.time >= earliest).then_some(point))
+    }
+
+    fn delta_at(&self, time: f64, start: AbsDeltaSample) -> f64 {
+        if time >= self.endpoint.time || self.state.delta == self.delta {
+            return self.delta;
+        }
+        let fraction = (time - start.time) / (self.endpoint.time - start.time);
+        self.state.delta + fraction * (self.delta - self.state.delta)
+    }
+
+    /// On a linear segment, the two signed distances from the last
+    /// observation to the moving thresholds are affine. If neither threshold
+    /// is met at the first allowed sample, only the one exceeded at the end
+    /// can be reached in the interval. Solve for its actual meeting time.
+    fn live_amplitude_event(
+        &self,
+        start: AbsDeltaSample,
+        event: AbsDeltaSample,
+        first: AbsDeltaSample,
+    ) -> Result<Option<AbsDeltaSample>, AbsDeltaError> {
+        let delta = self.delta_at(first.time, start);
+        if (first.value - event.value).abs() >= delta {
+            return Ok(Some(first));
+        }
+        let end_change = self.endpoint.value - event.value;
+        if end_change.abs() < self.delta {
+            return Ok(None);
+        }
+        let sign = end_change.signum();
+        let mut before = delta - sign * (first.value - event.value);
+        let mut after = end_change.abs() - self.delta;
+        if !before.is_finite() || !after.is_finite() {
+            // Opposite finite extremes can overflow intermediate differences.
+            let scale = first
+                .value
+                .abs()
+                .max(event.value.abs())
+                .max(self.endpoint.value.abs())
+                .max(delta)
+                .max(self.delta);
+            before = delta / scale - sign * (first.value / scale - event.value / scale);
+            after = (self.endpoint.value / scale - event.value / scale).abs() - self.delta / scale;
+        }
+        let scale = before.max(after);
+        if scale <= 0.0 {
+            return Err(AbsDeltaError::UnrepresentableEvent);
+        }
+        let fraction = (before / scale) / (before / scale + after / scale);
+        let time = first.time + fraction * (self.endpoint.time - first.time);
+        if !time.is_finite() || time < first.time {
+            return Err(AbsDeltaError::UnrepresentableEvent);
+        }
+        Ok(Some(self.at_time(time, start)))
     }
 
     fn at_value(&self, value: f64, start: AbsDeltaSample) -> Result<AbsDeltaSample, AbsDeltaError> {
@@ -418,6 +485,10 @@ impl AbsDeltaInterval {
     }
 
     fn emit(&mut self, sample: AbsDeltaSample, reason: AbsDeltaReason) -> AbsDeltaEvent {
+        self.state.delta = self
+            .state
+            .sample
+            .map_or(self.delta, |start| self.delta_at(sample.time, start));
         self.state.sample = Some(sample);
         self.state.event = Some(sample);
         self.state.enabled = true;
@@ -451,6 +522,7 @@ impl AbsDeltaInterval {
                 .event
                 .is_some_and(|event| (self.endpoint.value - event.value).abs() >= self.delta);
         self.state.sample = Some(self.endpoint);
+        self.state.delta = self.delta;
         self.state.enabled = self.enabled;
         if !self.enabled {
             self.state.direction = 0;

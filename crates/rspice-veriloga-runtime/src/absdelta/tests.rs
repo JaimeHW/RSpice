@@ -111,7 +111,9 @@ fn checkpoint_retains_disabled_and_uninitialized_observers() {
 fn checkpoint_rejects_invalid_observer_histories() {
     let good = initialized(0.0).checkpoint_words();
     for (lane, value) in [
-        (0, 2),
+        (0, 1),
+        (8, f64::NAN.to_bits()),
+        (8, (-1.0f64).to_bits()),
         (1, 16),
         (2, (-1.0f64).to_bits()),
         (3, f64::NAN.to_bits()),
@@ -131,7 +133,7 @@ fn checkpoint_rejects_invalid_observer_histories() {
             "{lane}: {value}"
         );
     }
-    assert!(AbsDeltaState::from_checkpoint_words(&good[..7]).is_err());
+    assert!(AbsDeltaState::from_checkpoint_words(&good[..8]).is_err());
     let mut bad = AbsDeltaState::default().checkpoint_words();
     bad[3] = 1;
     assert!(AbsDeltaState::from_checkpoint_words(&bad).is_err());
@@ -192,6 +194,82 @@ fn initialization_dc_and_enable_transitions_sample_once() {
         consume(interval(off, 1.0, 0.0, controls())).1[0].reason,
         AbsDeltaReason::Enabled
     );
+}
+
+#[test]
+fn live_delta_uses_instantaneous_threshold_across_retries_and_resume() {
+    let at = |time: f64| AbsDeltaControls {
+        delta: 0.75 - 0.5 * time,
+        ..controls()
+    };
+    for sign in [-1.0, 1.0] {
+        for steps in [1, 2, 3, 10, 33, 200] {
+            let mut state = consume(interval(AbsDeltaState::default(), 0.0, 0.0, at(0.0))).0;
+            let mut observed = Vec::new();
+            for i in 1..=steps {
+                let end = i as f64 / steps as f64;
+                let mut rejected = interval(state, 1.0, sign, at(1.0));
+                let _ = rejected.next_event().unwrap();
+                let saved =
+                    AbsDeltaState::from_checkpoint_words(&state.checkpoint_words()).unwrap();
+                let (candidate, events) = consume(interval(saved, end, sign * end, at(end)));
+                state = candidate;
+                for event in events {
+                    let t = event.sample.time;
+                    let prior = observed.last().copied().unwrap_or(0.0);
+                    close(t - prior, at(t).delta);
+                    close(event.sample.value, sign * t);
+                    observed.push(t);
+                }
+            }
+            assert_eq!(observed.len(), 2, "{sign}, {steps}: {observed:?}");
+            close(observed[0], 0.5);
+            close(observed[1], 5.0 / 6.0);
+        }
+    }
+}
+
+#[test]
+fn consumed_live_delta_observation_replaces_its_speculative_suffix() {
+    let at = |time: f64| AbsDeltaControls {
+        delta: 0.75 - 0.5 * time,
+        ..controls()
+    };
+    let initial = consume(interval(AbsDeltaState::default(), 0.0, 0.0, at(0.0))).0;
+    let mut pending = interval(initial, 1.0, 1.0, at(1.0));
+    let first = pending.next_event().unwrap().unwrap();
+    close(first.sample.time, 0.5);
+    assert!(pending.candidate().is_none());
+    let restored = AbsDeltaState::from_checkpoint_words(&first.state.checkpoint_words()).unwrap();
+    assert_eq!(restored, first.state);
+    let (_, events) = consume(interval(restored, 1.0, 0.5, at(1.0)));
+    assert!(
+        events.is_empty(),
+        "feedback held the signal constant after the first observation"
+    );
+    let (_, events) = consume(interval(restored, 1.0, 1.0, at(1.0)));
+    assert_eq!(events.len(), 1);
+    close(events[0].sample.time, 5.0 / 6.0);
+    assert_eq!(pending.next_event().unwrap().unwrap(), events[0]);
+}
+
+#[test]
+fn increasing_threshold_respects_minimum_spacing_at_the_event() {
+    let at = |t: f64| AbsDeltaControls {
+        delta: 0.1 + 0.2 * t,
+        time_tolerance: 0.15,
+        ..controls()
+    };
+    let initial = consume(interval(AbsDeltaState::default(), 0.0, 0.0, at(0.0))).0;
+    let (_, events) = consume(interval(initial, 1.0, 1.0, at(1.0)));
+    let mut previous = 0.0;
+    for event in &events {
+        let t = event.sample.time;
+        assert!(t - previous >= 0.15);
+        close(t, ((previous + 0.1) / 0.8_f64).max(previous + 0.15));
+        previous = t;
+    }
+    assert_eq!(events.len(), 4);
 }
 
 #[test]
@@ -377,7 +455,8 @@ fn finite_extreme_interpolation_and_invalid_operands_are_explicit() {
         delta: f64::MAX,
         ..controls()
     };
-    let (_, events) = consume(interval(initialized(-f64::MAX), 2.0, f64::MAX, control));
+    let initial = consume(interval(AbsDeltaState::default(), 0.0, -f64::MAX, control)).0;
+    let (_, events) = consume(interval(initial, 2.0, f64::MAX, control));
     assert_eq!(events.len(), 2);
     close(events[0].sample.time, 1.0);
     assert_eq!(events[0].sample.value, 0.0);

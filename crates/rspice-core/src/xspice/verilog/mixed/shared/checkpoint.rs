@@ -30,7 +30,7 @@ pub struct CoordinatorCheckpoint {
     topology: [u8; 32],
     time: u64,
     digital: HostCheckpoint,
-    observers: Vec<[u64; 8]>,
+    observers: Vec<[u64; 9]>,
     probes: Vec<Option<u64>>,
 }
 
@@ -175,6 +175,9 @@ impl MixedDigitalCoordinator {
             if sample.time != time || sample.value.to_bits() != values[0].to_bits() {
                 return Err("observer checkpoint does not match accepted time and probe".into());
             }
+            if state.last_delta().map(f64::to_bits) != Some(values[1].to_bits()) {
+                return Err("observer checkpoint delta differs from accepted control".into());
+            }
             let precision = observer
                 .time_scale
                 .parameter_value("timePrecision")
@@ -220,7 +223,13 @@ impl MixedDigitalCoordinator {
             digital.checkpoint(budget)
         })?;
         Ok(CoordinatorCheckpoint {
-            version: 1,
+            // Version 2 observer images include the sampled delta. Existing
+            // circuits without observers retain their unchanged schema.
+            version: if self.accepted_observers.is_empty() {
+                1
+            } else {
+                2
+            },
             topology: self.checkpoint_topology()?,
             time: time.to_bits(),
             digital,
@@ -250,7 +259,12 @@ impl MixedDigitalCoordinator {
         if self.trial_open {
             return Err("cannot restore coordinator during a trial".into());
         }
-        if image.version != 1 || image.topology != self.checkpoint_topology()? {
+        let version = if self.accepted_observers.is_empty() {
+            1
+        } else {
+            2
+        };
+        if image.version != version || image.topology != self.checkpoint_topology()? {
             return Err("coordinator checkpoint schema, topology or time policy differs".into());
         }
         if image.observers.len() != self.accepted_observers.len()
