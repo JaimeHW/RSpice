@@ -520,6 +520,7 @@ fn reachable_instructions(function: &CfgFunction) -> Vec<bool> {
 struct Writer<'a> {
     exclusive: Option<DigitalProcessId>,
     continuous: Option<DigitalProcessId>,
+    initializer: bool,
     name: &'static str,
     span: SourceSpanRef,
     origin: Option<&'a DigitalSourceLine>,
@@ -530,6 +531,7 @@ impl<'a> Writer<'a> {
         Self {
             exclusive: None,
             continuous: None,
+            initializer: false,
             name,
             span,
             origin: None,
@@ -545,6 +547,7 @@ impl<'a> Writer<'a> {
         };
         Self {
             exclusive,
+            initializer: process.kind == DigitalProcessKind::StaticInitializer,
             continuous: (process.kind == DigitalProcessKind::ContinuousAssign)
                 .then_some(process.id),
             name,
@@ -599,6 +602,7 @@ struct Writers<'a> {
     claims: Vec<(WritePrefix, Writer<'a>)>,
     visits: Vec<Visits>,
     pending: Vec<DigitalRoutineId>,
+    initialized: std::collections::HashSet<DigitalSignalId>,
 }
 
 impl<'a> Writers<'a> {
@@ -685,6 +689,19 @@ impl<'a> Writers<'a> {
                     {
                         continue;
                     }
+                    // Static assignments precede the first procedural write.
+                    // A continuous driver conflicts with either kind of
+                    // initializer, including a single element of an array.
+                    if writer.initializer
+                        && !routine
+                        && matches!(
+                            node.kind,
+                            DigitalBlockingWrite { .. } | DigitalArrayBlockingWrite { .. }
+                        )
+                    {
+                        self.initialized.insert(prefix.first);
+                        continue;
+                    }
                     let mut owner = writer;
                     if !routine
                         && let Some(id) = writer.continuous
@@ -695,7 +712,8 @@ impl<'a> Writers<'a> {
                         // and a declaration initializer. The other members
                         // of the same concatenation can be resolved nets.
                         if let Some(signal) = self.plan.signal(prefix.first)
-                            && signal.initial_value.is_some()
+                            && (signal.initial_value.is_some()
+                                || self.initialized.contains(&prefix.first))
                         {
                             self.claim(Some(prefix), Writer::ordinary("initializer", signal.span));
                         }
@@ -809,13 +827,25 @@ pub(super) fn validate(plan: &CanonicalDigitalPlan) -> IrValidationResult {
         plan,
         claims: Vec::new(),
         pending: Vec::new(),
+        initialized: Default::default(),
         visits: (0..plan.routines.len())
             .map(|_| Visits::default())
             .collect(),
     };
     // Static declaration initialization precedes all procedures (1800
     // section 6.8). Only an explicit initial block is a competing process.
-    for process in &plan.processes {
+    for process in plan
+        .processes
+        .iter()
+        .filter(|p| p.kind == DigitalProcessKind::StaticInitializer)
+    {
+        writers.walk(Writer::process(process), &process.function)?;
+    }
+    for process in plan
+        .processes
+        .iter()
+        .filter(|p| p.kind != DigitalProcessKind::StaticInitializer)
+    {
         writers.walk(Writer::process(process), &process.function)?;
     }
     for output in plan.clocking.iter().flat_map(|block| &block.outputs) {

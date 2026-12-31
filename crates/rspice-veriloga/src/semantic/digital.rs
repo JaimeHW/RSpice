@@ -687,6 +687,8 @@ impl AnalyzedDigitalSignal {
 /// A process with its static sensitivity resolved.
 #[derive(Debug, Clone)]
 pub struct AnalyzedDigitalProcess {
+    /// A single batch of module declaration assignments, before any processes.
+    pub(crate) static_initializer: bool,
     /// Shared storage aliases for lexical locals read by extracted analog events.
     pub analog_local_inputs: HashMap<Span, SmolStr>,
     pub id: DigitalProcessId,
@@ -1152,6 +1154,9 @@ impl SemanticAnalyzer {
         let mut processes = Vec::new();
         for process in &module.digital_processes {
             processes.push(self.analyze_digital_process(process, &signals, &index));
+        }
+        if module.language == SourceLanguage::SystemVerilog {
+            self.stage_sv_initializers(&mut signals, &index, &mut processes);
         }
         let mut routines = self.analyze_digital_routines(module, &signals, &index);
 
@@ -3029,6 +3034,116 @@ impl SemanticAnalyzer {
         }
     }
 
+    /// A variable declaration is not a parameter. Keep constant values in
+    /// the initial store, and lower reads of live storage or impure calls
+    /// in one straight-line program per instance (IEEE 1800-2017 6.8).
+    fn stage_sv_initializers(
+        &mut self,
+        signals: &mut [AnalyzedDigitalSignal],
+        index: &HashMap<SmolStr, usize>,
+        processes: &mut Vec<AnalyzedDigitalProcess>,
+    ) {
+        use crate::canonical_ir::digital::{DigitalSystemCallKind, DigitalTimeQuery};
+        let mut pending = Vec::new();
+        for (slot, signal) in signals.iter().enumerate() {
+            let Some(value) = &signal.initializer else {
+                continue;
+            };
+            if signal.is_const
+                || matches!(
+                    value,
+                    Expression::Number(_)
+                        | Expression::StringLit(_)
+                        | Expression::Digital(DigitalExpr::FourState(_))
+                )
+            {
+                continue;
+            }
+            let reads_storage =
+                |name: &SmolStr| index.get(name).is_some_and(|&i| !signals[i].is_const);
+            let mut runtime = false;
+            let mut dimensions = Vec::new();
+            let mut expression = Some(value);
+            while let Some(root) = expression {
+                crate::ast::visit_expression_while(root, &mut |part| {
+                    runtime |= match part {
+                        // Object queries do not evaluate the queried expression.
+                        // Only an optional dimension argument can be a live read.
+                        Expression::SystemFunction(call)
+                            if call.is_object_query() && !call.is_subarray() =>
+                        {
+                            dimensions.extend(call.args.get(1));
+                            return false;
+                        }
+                        Expression::Identifier(id) => reads_storage(&id.name),
+                        Expression::ArrayAccess(access) => reads_storage(&access.array),
+                        Expression::Digital(expr) => expr.base_name().is_some_and(reads_storage),
+                        // Even a parameterless function can read or modify
+                        // module storage. Call its instance specialization.
+                        Expression::Call(call) => !call.resolved_builtin,
+                        Expression::SystemFunction(call) => {
+                            DigitalTimeQuery::from_name(&call.name).is_some()
+                                || DigitalSystemCallKind::from_name(&call.name).is_some()
+                        }
+                        _ => false,
+                    };
+                    !runtime
+                });
+                expression = if runtime { None } else { dimensions.pop() };
+            }
+            if runtime {
+                self.check_digital_expression(value, signals, index);
+                pending.push(slot);
+            }
+        }
+        if pending.is_empty() {
+            return;
+        }
+        // Integral and real declarations can occupy different AST tables.
+        // Keep their source order for a deterministic startup on either
+        // scheduler, including multiple declarations on one line.
+        pending.sort_by_key(|&slot| signals[slot].span.start);
+        let span = signals[pending[0]].span;
+        let statements = pending
+            .into_iter()
+            .map(|slot| {
+                let signal = &mut signals[slot];
+                DigitalStatement::BlockingAssign(DigitalAssign {
+                    target: DigitalLValue::Identifier {
+                        name: signal.name.clone(),
+                        span: signal.span,
+                    },
+                    value: signal.initializer.take().expect("pending initializer"),
+                    timing: None,
+                    read_modify_write: false,
+                    span: signal.span,
+                })
+            })
+            .collect();
+        let id = processes
+            .iter()
+            .map(|p| p.id.0)
+            .max()
+            .map_or(0, |id| id + 1);
+        processes.push(AnalyzedDigitalProcess {
+            static_initializer: true,
+            analog_local_inputs: HashMap::new(),
+            id: DigitalProcessId(id),
+            kind: DigitalProcessKind::Initial,
+            sensitivity: None,
+            implicit_sensitivity: false,
+            body: DigitalStatement::Block(DigitalBlock {
+                name: None,
+                variables: Vec::new(),
+                digital_variables: Vec::new(),
+                statements,
+                span,
+            }),
+            generate_scope: None,
+            span,
+        });
+    }
+
     fn analyze_digital_process(
         &mut self,
         process: &DigitalProcess,
@@ -3087,6 +3202,7 @@ impl SemanticAnalyzer {
         self.digital_scopes.clear();
 
         AnalyzedDigitalProcess {
+            static_initializer: false,
             analog_local_inputs: HashMap::new(),
             id: process.id,
             kind: process.kind,

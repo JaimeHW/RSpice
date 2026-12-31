@@ -82,6 +82,7 @@ pub(crate) fn process_label(process: &CfgDigitalProcess, ordinal: usize) -> Stri
     let name = match kind {
         DigitalProcessKind::Always => "always",
         DigitalProcessKind::Initial => "initial",
+        DigitalProcessKind::StaticInitializer => "static initializer",
         DigitalProcessKind::Final => "final",
         DigitalProcessKind::ContinuousAssign => "continuous assign",
     };

@@ -1016,6 +1016,11 @@ impl DigitalHost {
             {
                 return Err("process frame or event barrier belongs to another execution".into());
             }
+            if self.plan.processes[slot.process].kind == DigitalProcessKind::StaticInitializer
+                && slot.status != ProcessStatus::Finished
+            {
+                return Err("a static initializer cannot have pending work".into());
+            }
             if self.plan.processes[slot.process].kind == DigitalProcessKind::Final
                 && !matches!(
                     slot.status,
@@ -3922,6 +3927,57 @@ endmodule"#;
     }
 
     #[test]
+    fn sv_module_static_initializers_run_once_per_fresh_store_and_never_on_restore() {
+        const SOURCE: &str = r#"`timescale 1ns/1ns
+            module tb;
+              int calls;
+              function automatic int next();
+                calls = calls + 1;
+                return calls;
+              endfunction
+              int saved=next();
+              initial begin #1 saved=9; #1 saved=saved+calls; end
+            endmodule"#;
+        let values =
+            |h: &DigitalHost| ["calls", "saved"].map(|n| h.read(signal(h, n)).unwrap().to_u64());
+        let cold = sv_host(SOURCE);
+        let warm: CanonicalDigitalPlan =
+            serde_json::from_slice(&serde_json::to_vec(cold.plan.as_ref()).unwrap()).unwrap();
+        assert_eq!(warm.content_identity, cold.plan.content_identity);
+        for staged in [false, true] {
+            let make = || {
+                let mut host = DigitalHost::new(
+                    &warm,
+                    TimeResolution::new(-9).unwrap(),
+                    SchedulerLimits::default(),
+                );
+                host.set_staged_start(staged);
+                host
+            };
+            let mut original = make();
+            original.start().unwrap();
+            original.advance_to(0).unwrap();
+            assert_eq!(values(&original), [Some(1), Some(1)]);
+            original.advance_to(1).unwrap();
+            assert_eq!(values(&original), [Some(1), Some(9)]);
+            let saved = transport(&image(&original));
+            let mut restored = make();
+            restored
+                .restore_checkpoint(&saved, HostCheckpointLimits::default())
+                .unwrap();
+            assert_eq!(image(&restored), saved);
+            restored.advance_to(2).unwrap();
+            original.advance_to(2).unwrap();
+            assert_eq!(values(&restored), [Some(1), Some(10)]);
+            assert_eq!(image(&restored), image(&original));
+            let mut fresh = make();
+            fresh.start().unwrap();
+            fresh.advance_to(0).unwrap();
+            assert_eq!(values(&fresh), [Some(1), Some(1)]);
+        }
+    }
+
+    #[test]
     fn static_initializer_can_end_the_run_before_startup() {
         use crate::xspice::verilog::effects::HdlFinishKind;
         for (action, kind) in [
@@ -3929,22 +3985,27 @@ endmodule"#;
             ("$stop", HdlFinishKind::Stop),
             (r#"$fatal(1, "halt")"#, HdlFinishKind::Fatal),
         ] {
-            let mut host = sv_host(&format!(
-                r#"`timescale 1ns/1ns
-                module tb;
-                    logic ran;
-                    function automatic logic startup();
-                        begin {action}; startup=1; end
-                    endfunction
-                    initial ran=1;
-                    initial begin static logic saved=startup(); ran=saved; end
-                endmodule"#
-            ));
-            host.start().unwrap();
-            let finish = host.hdl_finish().unwrap();
-            assert_eq!((finish.kind, finish.tick), (kind, 0));
-            assert_eq!(host.read(signal(&host, "ran")).unwrap().spelling(), "x");
-            assert!(host.checkpoint(HostCheckpointLimits::default()).is_err());
+            for declaration in [
+                "initial begin static logic saved=startup(); ran=saved; end",
+                "logic saved=startup(); initial ran=saved;",
+            ] {
+                let mut host = sv_host(&format!(
+                    r#"`timescale 1ns/1ns
+                    module tb;
+                        logic ran;
+                        function automatic logic startup();
+                            begin {action}; startup=1; end
+                        endfunction
+                        initial ran=1;
+                        {declaration}
+                    endmodule"#
+                ));
+                host.start().unwrap();
+                let finish = host.hdl_finish().unwrap();
+                assert_eq!((finish.kind, finish.tick), (kind, 0));
+                assert_eq!(host.read(signal(&host, "ran")).unwrap().spelling(), "x");
+                assert!(host.checkpoint(HostCheckpointLimits::default()).is_err());
+            }
         }
     }
 

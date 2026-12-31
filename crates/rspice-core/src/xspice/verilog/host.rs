@@ -1507,6 +1507,28 @@ impl DigitalHost {
         if self.reverse_active {
             order.reverse();
         }
+        // Module and package declaration assignments see the fresh store,
+        // before sensitivity registration or any other startup work. Their
+        // finished slots must never enter a time-zero active queue.
+        for &index in &order {
+            if self.plan.processes[self.slots[index].process].kind
+                != DigitalProcessKind::StaticInitializer
+            {
+                continue;
+            }
+            self.run_activation(index, 0)?;
+            if self.hdl_finish().is_some() {
+                return Ok(());
+            }
+            if self.slots[index].status != ProcessStatus::Finished {
+                return Err(DigitalRunError::Compile {
+                    detail: format!(
+                        "{} suspended during static initialization",
+                        self.describe(index)
+                    ),
+                });
+            }
+        }
         // IEEE 1800-2017 6.21. Initialize static declarations even in
         // final procedures before any initial or always body can write.
         // The retained frames enter the ordinary scheduling order below.
@@ -1534,6 +1556,9 @@ impl DigitalHost {
         let mut implicit = Vec::new();
         order.retain(|&index| {
             let process = &self.plan.processes[self.slots[index].process];
+            if process.kind == DigitalProcessKind::StaticInitializer {
+                return false;
+            }
             if process.kind == DigitalProcessKind::Final {
                 self.slots[index].status = ProcessStatus::AwaitingFinal;
                 return false;

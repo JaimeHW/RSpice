@@ -660,7 +660,8 @@ use super::*;
 // Version 251 validates SystemVerilog closing labels against opening names.
 // Version 252 applies destination widths while closing packed overrides.
 // Version 253 specializes converter bodies with typed and positional overrides.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 253;
+// Version 254 runs SystemVerilog static initializers before procedural and continuous activity.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 254;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]

@@ -197,7 +197,9 @@ impl HdlVariableCapture {
                     .into_iter()
                     .filter_map(|driver| {
                         let kind = match driver.kind {
-                            DigitalProcessKind::Initial => HdlDriverKind::Initial,
+                            DigitalProcessKind::Initial | DigitalProcessKind::StaticInitializer => {
+                                HdlDriverKind::Initial
+                            }
                             DigitalProcessKind::Always => HdlDriverKind::Always,
                             DigitalProcessKind::ContinuousAssign => HdlDriverKind::Assign,
                             // Final procedures execute after the last accepted

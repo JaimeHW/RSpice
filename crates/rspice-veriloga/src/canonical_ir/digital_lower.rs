@@ -3236,6 +3236,7 @@ fn lower_process(
         AstKind::Always | AstKind::AlwaysFf | AstKind::AlwaysComb | AstKind::AlwaysLatch => {
             DigitalProcessKind::Always
         }
+        AstKind::Initial if process.static_initializer => DigitalProcessKind::StaticInitializer,
         AstKind::Initial => DigitalProcessKind::Initial,
         AstKind::Final => DigitalProcessKind::Final,
     };

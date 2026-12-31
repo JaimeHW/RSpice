@@ -1047,6 +1047,13 @@ impl CanonicalDigitalPlan {
                 let mut startup = None;
                 for block in &function.blocks {
                     match &block.terminator {
+                        CfgTerminator::Wait { .. }
+                            if process.is_some_and(|p| {
+                                p.kind == DigitalProcessKind::StaticInitializer
+                            }) =>
+                        {
+                            return Err(error("a module initializer cannot suspend"));
+                        }
                         CfgTerminator::Wait {
                             wait: DigitalWait::Startup,
                             ..

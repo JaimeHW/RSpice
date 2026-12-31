@@ -15,6 +15,60 @@ fn source_order(source: &str) -> String {
 }
 
 #[test]
+fn sv_module_static_initializers_read_defaults_before_time_zero() {
+    let printed = both_orders(
+        r#"`begin_keywords "1800-2017"
+        module tb;
+          bit a;
+          logic b=a;
+          logic [2:0] uninitialized;
+          logic [2:0] saved=uninitialized;
+          bit [2:0] bits=uninitialized;
+          int t=$time;
+          logic updated;
+          always_comb updated=~b;
+          always @(b) $display("spurious event");
+          initial begin
+            a=1;
+            uninitialized='1;
+            $display("value=%b word=%b bits=%b t=%0d",b,saved,bits,t);
+            #1 $display("comb=%b",updated);
+          end
+        endmodule
+        `end_keywords
+    "#,
+    );
+    assert_eq!(printed, "value=0 word=xxx bits=000 t=0\ncomb=1\n");
+}
+
+#[test]
+fn sv_module_static_initializers_use_each_specialized_scope_and_array_layout() {
+    let printed = both_orders(
+        r#"`begin_keywords "1800-2017"
+        package p; const int OFFSET=3; endpackage
+        module leaf #(parameter BASE=1)(output int result);
+          bit [7:0] start;
+          int items [2:1]='{BASE+start,p::OFFSET-start};
+          int copied [0:1]=items;
+          function automatic int combine(input int delta);
+            return (copied[0]*10)+copied[1]+delta;
+          endfunction
+          int computed=combine(start);
+          initial begin start=7; result=computed; end
+        endmodule
+        module tb;
+          wire signed [31:0] a,b;
+          leaf #(.BASE(1)) l(a);
+          leaf #(.BASE(5)) r(b);
+          initial #1 $display("%0d %0d",a,b);
+        endmodule
+        `end_keywords
+    "#,
+    );
+    assert_eq!(printed, "13 53\n");
+}
+
+#[test]
 fn an_initial_block_reads_nets_the_continuous_assignments_already_drive() {
     // Icarus: `b = [zzzz 0000] a=0101 e=0011 f=0111 g=0110`.
     let printed = both_orders(

@@ -1185,6 +1185,9 @@ pub enum DigitalProcessKind {
     ContinuousAssign,
     /// SystemVerilog zero-time procedure invoked only at normal termination.
     Final,
+    /// A batch of SystemVerilog declaration assignments, executed once
+    /// before the host starts any procedural or continuous activity.
+    StaticInitializer,
 }
 
 impl DigitalProcessKind {
@@ -1194,6 +1197,7 @@ impl DigitalProcessKind {
             Self::Initial => "initial",
             Self::ContinuousAssign => "assign",
             Self::Final => "final",
+            Self::StaticInitializer => "initializer",
         }
     }
 

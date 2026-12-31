@@ -20,7 +20,7 @@ use rspice_veriloga::{
     ast::SourceLanguage::SystemVerilog,
     canonical_ir::{
         DigitalClock,
-        digital::DigitalInitialValue,
+        digital::{DigitalInitialValue, DigitalProcessKind},
         digital_eval::{
             DigitalDeferredUpdate, DigitalDrive, DigitalEnvironment, DigitalProcessOutcome,
             DigitalRealDrive, start,
@@ -127,9 +127,19 @@ fn execute<const N: usize>(source: &str, outputs: [&str; N]) -> [String; N] {
             })
             .collect(),
     );
-    assert_eq!(plan.processes.len(), 1);
+    let (startup, procedures): (Vec<_>, Vec<_>) = plan
+        .processes
+        .iter()
+        .partition(|p| p.kind == DigitalProcessKind::StaticInitializer);
+    for process in startup {
+        assert!(matches!(
+            start(&plan, process, &mut signals).unwrap(),
+            DigitalProcessOutcome::Finished
+        ));
+    }
+    assert_eq!(procedures.len(), 1);
     assert!(matches!(
-        start(&plan, &plan.processes[0], &mut signals).unwrap(),
+        start(&plan, procedures[0], &mut signals).unwrap(),
         DigitalProcessOutcome::Finished
     ));
     outputs.map(|name| {

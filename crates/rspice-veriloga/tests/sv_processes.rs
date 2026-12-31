@@ -255,6 +255,34 @@ fn static_declaration_init_precedes_procedures_but_initial_is_a_second_writer() 
 }
 
 #[test]
+fn module_static_initialization_is_separate_from_procedural_and_continuous_ownership() {
+    let plan = top("bit src; logic a=src, b=d; always_ff @(posedge clk) a <= d; always_comb b=a;")
+        .expect("a declaration is not a competing process");
+    assert_eq!(plan.processes.len(), 3, "one startup per instance");
+    let error = top("bit src; logic a=src; assign a=d;")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("conflicting writers") && error.contains("initializer"),
+        "{error}"
+    );
+    conflict("bit src; logic a=src; initial a=0; always_comb a=d;");
+    assert!(top("bit src; logic a=~src; initial a=0;").is_ok());
+    for body in [
+        "logic a=missing;",
+        "logic a=later; bit later;",
+        "const int x=1; int a=x++;",
+        "logic a=src; localparam B=a;",
+        "logic a=src; logic [a:0] data;",
+        "logic a=src; if (a) begin:g wire v; end",
+        "int a=g(); task g(); #1 d=1; endtask",
+        "function automatic int g(); #1 return 1; endfunction int a=g();",
+    ] {
+        assert!(top(&format!("bit src; {body}")).is_err(), "accepted {body}");
+    }
+}
+
+#[test]
 fn conflicting_procedures_report_both_source_spans() {
     let source =
         "module top; logic clk, q;\n always_ff @(posedge clk) q <= 1;\n initial q=0;\n endmodule";
