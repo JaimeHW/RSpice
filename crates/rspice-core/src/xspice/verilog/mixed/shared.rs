@@ -726,6 +726,7 @@ impl MixedDigitalCoordinator {
         self.lookahead.forget();
         let digital = self.digital.make_mut();
         digital.configure_effects(super::super::effects::HdlEffectsConfig {
+            icarus_compatibility: false,
             default_dump_file: None,
             strict_real_format: false,
             delay_select: config.delay_select,

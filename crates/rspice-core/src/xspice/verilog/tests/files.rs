@@ -517,6 +517,44 @@ endmodule
 }
 
 #[test]
+fn real_dump_header_compatibility_preserves_the_real_values() {
+    use crate::io::vcd::{VcdValue, parse_vcd_bytes_with_limits};
+    let source = r#"module t;
+        parameter real SCALE = 1.25;
+        real sample;
+        initial begin
+            $dumpfile("wave.vcd"); $dumpvars(0, t);
+            sample = SCALE;
+            #3 sample = 2.0 * SCALE;
+        end
+    endmodule"#;
+    for (icarus_extensions, width) in [(false, 64), (true, 1)] {
+        let report = testbench(
+            &[("tb.v", source)],
+            &HdlTestbenchOptions {
+                icarus_extensions,
+                verilog_mode: true,
+                ..Default::default()
+            },
+        );
+        let text = written(&report, "wave.vcd");
+        let doc = parse_vcd_bytes_with_limits(text.as_bytes(), Default::default()).unwrap();
+        assert_eq!(doc.signals.len(), 2);
+        for signal in &doc.signals {
+            assert_eq!(signal.width, width);
+            assert_eq!(signal.changes[0].value, VcdValue::Real(1.25));
+            if signal.variables[0].name == "sample" {
+                assert_eq!(signal.changes[1].tick, 3);
+                assert_eq!(signal.changes[1].value, VcdValue::Real(2.5));
+            } else {
+                assert_eq!(signal.variables[0].name, "SCALE");
+                assert_eq!(signal.changes.len(), 1);
+            }
+        }
+    }
+}
+
+#[test]
 fn dumps_keep_one_identity_for_memory_and_colliding_escaped_names() {
     use crate::io::vcd::parse_vcd_bytes_with_limits;
     let directory = run_directory("memory-word-name");

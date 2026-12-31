@@ -1225,6 +1225,7 @@ fn execute_testbench(
     );
     files.check_write = control.check_write;
     host.configure_effects(effects::HdlEffectsConfig {
+        icarus_compatibility: options.icarus_extensions,
         default_dump_file: control.default_dump_file.map(str::to_owned),
         strict_real_format: control.strict_real_format,
         delay_select: options.delay_select,

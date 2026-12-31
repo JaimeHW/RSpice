@@ -109,6 +109,7 @@ pub(super) fn elaboration_records(
 /// The run options the effects read, fixed for the host's life.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct HdlEffectsConfig {
+    pub icarus_compatibility: bool,
     pub default_dump_file: Option<String>,
     pub strict_real_format: bool,
     pub delay_select: crate::config::HdlDelaySelect,

@@ -1564,7 +1564,13 @@ impl HdlEffects {
                 HeaderLine::Upscope => header.push_str("$upscope $end\n"),
                 HeaderLine::Var { var, kind, name } => {
                     let var = *var;
-                    let width = self.dump.vars[var].width;
+                    // Icarus declares a single real quantity in the VCD
+                    // header. Storage and value formatting stay binary64.
+                    let width = if self.config.icarus_compatibility && self.dump.vars[var].real {
+                        1
+                    } else {
+                        self.dump.vars[var].width
+                    };
                     let range = self.dump.vars[var]
                         .range
                         .map(|(msb, lsb)| format!(" [{msb}:{lsb}]"))
