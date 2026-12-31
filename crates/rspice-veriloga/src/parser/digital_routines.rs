@@ -188,13 +188,27 @@ impl Parser<'_> {
             // An event's storage starts at a known level so that the first
             // trigger is a change.
             for item in &mut items {
-                item.init.get_or_insert_with(|| {
-                    Expression::Number(NumberLit {
-                        value: 0.0,
-                        raw: "0".into(),
-                        span: item.span,
-                    })
-                });
+                if item.init.is_some() {
+                    if self.language != SourceLanguage::SystemVerilog {
+                        return Err(ParseError::expected(
+                            "a named event declaration without an initializer",
+                            "an initializer",
+                            item.span,
+                        ));
+                    }
+                    return Err(ParseError::new(
+                        ParseErrorKind::UnsupportedConstruct {
+                            context: "named event".into(),
+                            found: "an initializer (event aliasing)".into(),
+                        },
+                        item.span,
+                    ));
+                }
+                item.init = Some(Expression::Number(NumberLit {
+                    value: 0.0,
+                    raw: "0".into(),
+                    span: item.span,
+                }));
             }
         }
         Ok(DigitalVariableDecl {

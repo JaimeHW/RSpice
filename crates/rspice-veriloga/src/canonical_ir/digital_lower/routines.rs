@@ -1032,25 +1032,11 @@ impl ProcessLowerer<'_> {
         block: BlockId,
         trigger: &crate::ast::DigitalEventTrigger,
     ) -> BlockId {
-        let source = match &trigger.target {
-            DigitalLValue::Identifier { name, span } => {
-                Expression::Identifier(crate::ast::Identifier {
-                    name: name.clone(),
-                    span: *span,
-                })
-            }
-            DigitalLValue::ArraySelect(access) => {
-                Expression::Digital(crate::ast::DigitalExpr::ArraySelect(access.clone()))
-            }
-            _ => {
-                self.error(
-                    "`->` names an event or an element of an event array",
-                    trigger.span,
-                );
-                return block;
-            }
-        };
-        let current = self.expression(block, &source);
+        // Sampling each coordinate once matters for `-> a[i++]`. The
+        // synthetic read and toggle must always refer to the same cell.
+        let mut target = trigger.target.clone();
+        self.capture_selectors(block, &mut target);
+        let current = self.expression(block, &target.read_expression());
         let width = self.value_width(current);
         // Local slots start at X. Case comparison makes the first trigger
         // observable even there, then alternates 0 and 1 on each trigger.
@@ -1069,7 +1055,7 @@ impl ProcessLowerer<'_> {
                 signed: false,
             },
         );
-        self.write(block, &trigger.target, toggled, false);
+        self.write(block, &target, toggled, false);
         block
     }
 

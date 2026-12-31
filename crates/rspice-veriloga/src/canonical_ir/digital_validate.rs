@@ -2885,13 +2885,14 @@ fn check_expressions(
                     .iter()
                     .any(|array| array.storage == selection.array)
                 || !selection.array.cell_range().is_some_and(|range| {
-                    range
-                        .map(super::ids::DigitalSignalId::new)
-                        .all(|id| event_signals.contains(&id))
+                    range.map(super::ids::DigitalSignalId::new).all(|id| {
+                        event_signals.contains(&id)
+                            || plan.signal(id).is_some_and(|signal| signal.event)
+                    })
                 })
             {
                 return Err(error(
-                    "analog assignment-event selection requires an occurrence array without an edge qualifier",
+                    "event selection requires an occurrence array without an edge qualifier",
                 ));
             }
         }

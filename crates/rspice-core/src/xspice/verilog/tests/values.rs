@@ -6,6 +6,75 @@
 use super::*;
 
 #[test]
+fn event_arrays_address_the_triggered_cell_without_firing_on_index_changes() {
+    // IEEE 1364-2005 §9.7.3. Icarus 13 declines event_array, while
+    // Verilator 5.048 accepts it in explicit 1364-2005 mode.
+    let source = r#"module tb;
+  event ev[2:4];
+  integer seen[2:4], selected, which, sender;
+  genvar i;
+  generate for (i=2; i<=4; i=i+1) begin: listeners
+    always @(ev[i]) seen[i]=seen[i]+1;
+  end endgenerate
+  always @(ev[which]) selected=selected+1;
+  initial begin
+    seen[2]=0; seen[3]=0; seen[4]=0; selected=0;
+    which=2; sender=2;
+    #1 -> ev[2];
+    #1 which=3;
+    #1 -> ev[sender];
+    #1 -> ev[3];
+    #1 -> ev[4];
+    #1 -> ev[3];
+    #1 -> ev[3];
+    #1 $display("%0d %0d %0d %0d",seen[2],seen[3],seen[4],selected);
+  end
+endmodule"#;
+    for schedule in [HdlSchedule::Source, HdlSchedule::ReverseActive] {
+        let report = testbench(
+            &[("events.v", source)],
+            &HdlTestbenchOptions {
+                schedule,
+                verilog_mode: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(stdout(&report), "2 3 1 4\n");
+    }
+    let increment = r#"module tb;
+  event ev[2:4];
+  integer idx=2, first=0, second=0;
+  always @(ev[2]) first=first+1;
+  always @(ev[3]) second=second+1;
+  initial begin
+    #1 -> ev[idx++];
+    #1 $display("%0d %0d %0d",idx,first,second);
+  end
+endmodule"#;
+    assert_eq!(both_sv_orders(increment), "3 1 0\n");
+    for body in [
+        "event copy=n;",
+        "initial -> n[1];",
+        "initial -> ev;",
+        "initial @(posedge ev[3]) ;",
+        "initial data=ev[2];",
+        "initial ev[2]=data;",
+    ] {
+        let source = format!("module tb; event n,ev[2:4]; reg data; {body} endmodule");
+        let err = run_digital_testbench(
+            &[("invalid.sv".into(), source)],
+            &HdlTestbenchOptions::default(),
+        )
+        .expect_err(body)
+        .to_string();
+        assert!(
+            err.contains("invalid.sv:1:") && err.to_ascii_lowercase().contains("named event"),
+            "{body}: {err}"
+        );
+    }
+}
+
+#[test]
 fn widened_parameter_arithmetic_is_explicit_and_keeps_typed_defaults() {
     // Icarus 13 agrees in -g2005 and -g2012. Use SV here for $bits.
     let source = r#"module top;

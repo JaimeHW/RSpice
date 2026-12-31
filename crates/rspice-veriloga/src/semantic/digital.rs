@@ -3283,27 +3283,23 @@ impl SemanticAnalyzer {
                 }
                 continue;
             }
-            if let Expression::Identifier(identifier) = &term.signal
-                && self.names_digital_event(&identifier.name, signals, index)
-            {
-                // IEEE 1364-2005 section 9.7.3: a named event is waited for,
-                // and has no edges.
+            if let Some(name) = self.check_event_element(&term.signal, signals, index) {
                 if term.edge.is_some() {
                     self.record_error_at(
                         SemanticErrorKind::InvalidExpression(format!(
-                            "`{}` is a named event, which has no edges; write `@{}`",
-                            identifier.name, identifier.name
+                            "`{name}` is a named event, which has no edges"
                         )),
                         term.span,
                     );
-                    continue;
+                } else if matches!(term.signal, Expression::Identifier(_)) {
+                    resolved.push(AnalyzedSensitivity {
+                        edge: None,
+                        signal: name.clone(),
+                        span: term.span,
+                    });
+                } else {
+                    computed = true;
                 }
-                self.check_event_declared_before(&identifier.name, term.span, signals, index);
-                resolved.push(AnalyzedSensitivity {
-                    edge: None,
-                    signal: identifier.name.clone(),
-                    span: term.span,
-                });
                 continue;
             }
             self.check_digital_expression(&term.signal, signals, index);
@@ -4121,6 +4117,54 @@ impl SemanticAnalyzer {
         })
     }
 
+    /// IEEE 1364-2005 §§4.9, 9.7.3. A named event can have unpacked
+    /// dimensions, but cannot be sliced or used as an integral value.
+    pub(super) fn check_event_element<'e>(
+        &mut self,
+        expr: &'e Expression,
+        signals: &[AnalyzedDigitalSignal],
+        index: &HashMap<SmolStr, usize>,
+    ) -> Option<&'e SmolStr> {
+        let name = match expr {
+            Expression::Identifier(id) => &id.name,
+            Expression::ArrayAccess(access) => &access.array,
+            Expression::Digital(DigitalExpr::ArraySelect(access)) => &access.name,
+            _ => return None,
+        };
+        if !self.names_digital_event(name, signals, index) {
+            return None;
+        }
+        let rank = self.unpacked_rank(name, signals, index);
+        let valid = match expr {
+            Expression::Identifier(_) => rank == 0,
+            Expression::ArrayAccess(access) if rank == 1 && access.packed.is_none() => {
+                self.check_digital_expression(&access.index, signals, index);
+                true
+            }
+            Expression::Digital(DigitalExpr::ArraySelect(access)) => {
+                if let Some((coordinates, None)) = access.split(rank) {
+                    for coordinate in coordinates {
+                        self.check_digital_expression(coordinate, signals, index);
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        };
+        if !valid {
+            self.record_error_at(
+                SemanticErrorKind::InvalidExpression(format!(
+                    "Named event `{name}` requires {rank} unpacked indices and no packed selection"
+                )),
+                expr.span(),
+            );
+        }
+        self.check_event_declared_before(name, expr.span(), signals, index);
+        Some(name)
+    }
+
     fn unpacked_rank(
         &self,
         name: &SmolStr,
@@ -4332,6 +4376,17 @@ impl SemanticAnalyzer {
             return false;
         }
         let target = self.resolve_digital_name(name, index);
+        if matches!(&target, Resolution::ProcessLocal(local) if local.kind == ProcessLocalKind::Event)
+            || matches!(&target, Resolution::Digital(id) if signals[*id].class == DigitalSignalClass::Variable(DigitalVariableKind::Event))
+        {
+            self.record_error_at(
+                SemanticErrorKind::InvalidExpression(format!(
+                    "`{name}` is a named event, which has no value to assign; trigger it with `->`"
+                )),
+                span,
+            );
+            return false;
+        }
         if self.reject_read_only(name, span, &target, signals) {
             return false;
         }
@@ -4833,6 +4888,16 @@ impl SemanticAnalyzer {
                     return;
                 }
                 if let DigitalExpr::ArraySelect(select) = digital {
+                    if self.names_digital_event(&select.name, signals, index) {
+                        self.record_error_at(
+                            SemanticErrorKind::InvalidExpression(format!(
+                                "`{}` is a named event, which has no value to read",
+                                select.name
+                            )),
+                            select.span,
+                        );
+                        return;
+                    }
                     self.check_array_packed_select(select, signals, index);
                 }
                 if let Some(name) = digital.base_name() {
@@ -4871,6 +4936,16 @@ impl SemanticAnalyzer {
                 }
             }
             Expression::ArrayAccess(access) => {
+                if self.names_digital_event(&access.array, signals, index) {
+                    self.record_error_at(
+                        SemanticErrorKind::InvalidExpression(format!(
+                            "`{}` is a named event, which has no value to read",
+                            access.array
+                        )),
+                        access.span,
+                    );
+                    return;
+                }
                 if matches!(
                     self.resolve_digital_name(&access.array, index),
                     Resolution::Undeclared

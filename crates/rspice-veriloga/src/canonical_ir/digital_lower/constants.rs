@@ -1145,6 +1145,14 @@ pub(super) fn initializers(
         return Ok(vec![initializer(signal, constants, time_scale)?]);
     };
     let len = bounds.width() as usize;
+    // The parser supplies a single initial toggle level for a named
+    // event. Each unpacked element needs its own occurrence history.
+    if matches!(
+        signal.class,
+        crate::semantic::DigitalSignalClass::Variable(crate::ast::DigitalVariableKind::Event)
+    ) {
+        return Ok(vec![initializer(signal, constants, time_scale)?; len]);
+    }
     let Some(expression) = &signal.initializer else {
         return Ok(vec![None; len]);
     };

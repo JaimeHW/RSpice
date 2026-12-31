@@ -636,6 +636,12 @@ impl SemanticAnalyzer {
         signals: &[AnalyzedDigitalSignal],
         index: &HashMap<SmolStr, usize>,
     ) {
+        if self
+            .check_event_element(&trigger.target.read_expression(), signals, index)
+            .is_some()
+        {
+            return;
+        }
         let name = match &trigger.target {
             DigitalLValue::Identifier { name, .. } => name,
             _ => {
@@ -649,10 +655,6 @@ impl SemanticAnalyzer {
             }
         };
         if is_reference_symbol(name) && !index.contains_key(name) {
-            return;
-        }
-        if self.names_digital_event(name, signals, index) {
-            self.check_event_declared_before(name, trigger.span, signals, index);
             return;
         }
         self.record_error_at(

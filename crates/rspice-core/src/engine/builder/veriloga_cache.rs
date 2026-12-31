@@ -706,7 +706,8 @@ use super::*;
 // Version 297 ignores out-of-range constant packed-array writes without changing neighbors.
 // Version 298 keys opt-in Icarus arithmetic widths on untyped parameters.
 // Version 299 retains Icarus warnings for inert waits and empty event sets.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 299;
+// Version 300 lowers named events as individually addressable array elements.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 300;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]

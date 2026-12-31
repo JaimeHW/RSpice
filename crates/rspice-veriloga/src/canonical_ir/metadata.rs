@@ -425,7 +425,8 @@ use smol_str::SmolStr;
 /// Version 311 ignores out-of-range constant packed-array writes without changing neighbors.
 /// Version 312 keys opt-in Icarus arithmetic widths on untyped parameters.
 /// Version 313 retains Icarus warnings for inert waits and empty event sets.
-pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 313;
+/// Version 314 lowers named events as individually addressable array elements.
+pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 314;
 
 /// Collision-resistant identity of one exact preprocessed source closure.
 pub fn source_identity(source_text: &str) -> String {

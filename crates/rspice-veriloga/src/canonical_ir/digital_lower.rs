@@ -6366,6 +6366,26 @@ impl ProcessLowerer<'_> {
             self.warn_empty_sensitivity(event.span, &wait);
             return wait;
         };
+        // An individual constant event (notably a generated waiter) can
+        // subscribe to just one cell without a runtime expression observer.
+        if let [term] = terms.as_slice()
+            && term.edge.is_none()
+            && let Expression::ArrayAccess(access) = &term.signal
+            && let Some(array) = self.digital_array(&access.array)
+            && self
+                .signals
+                .get(usize::from(array.base))
+                .is_some_and(|signal| signal.event)
+            && let Some(index) = self.constant(&access.index)
+        {
+            return DigitalWait::Event(
+                array
+                    .element(index)
+                    .into_iter()
+                    .map(|id| DigitalSensitivityTerm::whole(id, None))
+                    .collect(),
+            );
+        }
         if terms.iter().all(|term| {
             signal_name(&term.signal).is_some_and(|name| {
                 self.resolved_signal(name).is_some()
@@ -6454,6 +6474,18 @@ impl ProcessLowerer<'_> {
             }
             _ => return None,
         };
+        // Named events are occurrences. Re-evaluating the index alone
+        // cannot fire the listener, even if two cells have different
+        // internal toggle values.
+        if let Some(array) = self.digital_array(name)
+            && self
+                .signals
+                .get(usize::from(array.base))
+                .is_some_and(|signal| signal.event)
+        {
+            let signed = indices.len() == 1 && self.self_signed(indices[0]);
+            return Some((array, indices, signed));
+        }
         let source = self.assignment_array_source(name)?.clone();
         if !self.retained_analog_coordinates(&source, &indices) {
             self.error(
