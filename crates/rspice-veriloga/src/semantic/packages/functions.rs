@@ -98,13 +98,13 @@ impl<'u> Parameters<'u> {
             }
         }
         let mut result = Ok(());
-        crate::parser::bind_package_routine(&mut function, |symbol| {
+        crate::parser::bind_package_routine(&mut function, |symbol, cast| {
             if *symbol == original.name {
                 // Both a recursive call and a write to the function result
                 // must use the same name by which this copy was imported.
                 *symbol = name.clone();
             } else if result.is_ok() {
-                result = self.bind_name(scope, symbol, original.span);
+                result = self.bind_name(scope, symbol, original.span, cast);
             }
         });
         result?;
@@ -117,6 +117,7 @@ impl<'u> Parameters<'u> {
         scope: Scope<'u>,
         name: &mut SmolStr,
         span: Span,
+        cast: bool,
     ) -> Result<(), SemanticError> {
         let resolved = match name.split_once("::") {
             Some((package, member)) => Some(self.unit.scoped(package, member, span)?),
@@ -132,6 +133,10 @@ impl<'u> Parameters<'u> {
             ));
         };
         let base = match declaration {
+            Declared::Typedef(ty) if cast => {
+                *name = self.register_type(owner, ty)?;
+                return Ok(());
+            }
             Declared::Routine(f) => &f.name,
             Declared::Parameter(p) => &p.name,
             Declared::Const(_, item) => {
@@ -165,6 +170,18 @@ impl<'u> Parameters<'u> {
         let mut pending = vec![expression];
         while let Some(expr) = pending.pop() {
             let span = expr.span();
+            if let Expression::Digital(DigitalExpr::IntegralCast(cast)) = expr {
+                if let IntegralCastTarget::Width(size) = &mut cast.target {
+                    match size.as_mut() {
+                        Expression::Identifier(id) => {
+                            self.bind_name(scope, &mut id.name, id.span, true)?
+                        }
+                        other => pending.push(other),
+                    }
+                }
+                pending.push(cast.operand.as_mut());
+                continue;
+            }
             let name = match expr {
                 Expression::Identifier(id) => Some(&mut id.name),
                 Expression::Call(call) if !call.resolved_builtin => Some(&mut call.name),
@@ -175,7 +192,7 @@ impl<'u> Parameters<'u> {
                 _ => None,
             };
             if let Some(name) = name {
-                self.bind_name(scope, name, span)?;
+                self.bind_name(scope, name, span, false)?;
             }
             crate::semantic::flow_probes::for_child_mut(expr, &mut |child| pending.push(child));
         }

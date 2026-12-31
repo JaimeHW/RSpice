@@ -129,3 +129,33 @@ fn a_package_cannot_capture_a_callers_variable_or_function() {
         assert!(err.contains("missing") && err.contains("package"), "{err}");
     }
 }
+
+#[test]
+fn named_casts_in_imported_parameters_and_functions_keep_the_declaring_type() {
+    let source = r#"package p;
+  parameter int W=7;
+  typedef logic [W-1:0] data_t;
+  typedef struct packed {logic valid; data_t data;} word_t;
+  localparam word_t Data = '{valid:1,data:7'h22};
+  localparam data_t Low=data_t'(Data);
+  function automatic data_t low(input logic [7:0] raw);
+      return data_t'(raw);
+  endfunction
+endpackage
+module m;
+  typedef logic [1:0] data_t;
+  logic [6:0] a,b;
+  initial begin
+      a=p::Low;
+      b=p::low(8'hf5);
+  end
+endmodule"#;
+    assert_eq!(execute(source, ["a", "b"]), ["0100010", "1110101"]);
+    let bad = source.replace("data_t'(Data)", "data_t");
+    let err = VerilogACompiler::default()
+        .prepare_testbench_roots(&[("bad.sv".into(), bad)], SystemVerilog, None)
+        .and_then(|unit| unit.compile(Some("m")))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("rather than a value"), "{err}");
+}

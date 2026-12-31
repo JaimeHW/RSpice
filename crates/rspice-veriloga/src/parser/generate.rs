@@ -610,10 +610,10 @@ fn absorb(module: &mut Module, expanded: Module) {
 /// Only names free in the function need binding in the declaring package.
 pub(crate) fn bind_package_routine(
     routine: &mut DigitalRoutine,
-    qualify: impl FnMut(&mut SmolStr),
+    qualify: impl FnMut(&mut SmolStr, bool),
 ) {
     let qualify = std::cell::RefCell::new(qualify);
-    let bind = |name: &mut SmolStr| qualify.borrow_mut()(name);
+    let bind = |name: &mut SmolStr, cast: bool| qualify.borrow_mut()(name, cast);
     let mut id = 0;
     let mut resolver = Unroller::for_bindings(&mut id);
     resolver.package_name = Some(&bind);
@@ -735,7 +735,7 @@ struct Unroller<'a> {
     array_targets: Option<std::collections::HashSet<SmolStr>>,
     records: Option<&'a RecordAccess>,
     calls: Option<&'a calls::Bindings<'a>>,
-    package_name: Option<&'a dyn Fn(&mut SmolStr)>,
+    package_name: Option<&'a dyn Fn(&mut SmolStr, bool)>,
     packed: HashMap<SmolStr, packed::Shape>,
     patterns: Option<packed::LocalPatterns>,
     packed_error: std::cell::RefCell<Option<ParseError>>,
@@ -1459,7 +1459,7 @@ impl Unroller<'_> {
         if let Some(qualified) = self.scoped_names.get(name) {
             *name = qualified.clone();
         } else if let Some(qualify) = self.package_name {
-            qualify(name);
+            qualify(name, false);
         }
     }
 
@@ -1689,7 +1689,16 @@ impl Unroller<'_> {
                     self.packed_error.borrow_mut().get_or_insert(error);
                 }
                 if let IntegralCastTarget::Width(width) = &mut cast.target {
-                    self.substitute(width);
+                    // A bare cast size can instead name a type in the
+                    // declaring package. Retain local name shadowing.
+                    if let Some(qualify) = self.package_name
+                        && let Expression::Identifier(id) = width.as_mut()
+                        && !self.scoped_names.contains_key(&id.name)
+                    {
+                        qualify(&mut id.name, true);
+                    } else {
+                        self.substitute(width);
+                    }
                 }
                 self.substitute(&mut cast.operand);
             }

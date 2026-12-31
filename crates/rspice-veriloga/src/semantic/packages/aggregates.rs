@@ -36,16 +36,33 @@ impl<'u> Parameters<'u> {
         target: &mut TypeRef,
     ) -> Result<(), SemanticError> {
         let (owner, ty) = self.lookup_type(scope, target)?;
-        let key = owner.qualify(&ty.name);
-        if !self.parameter_types.contains_key(&key) {
-            let data = self.import_type(owner, ty)?;
-            self.parameter_types.insert(key, data);
-        }
+        self.register_type(owner, ty)?;
         target.package = Some(match owner {
             Scope::Package(p) => p.into(),
             Scope::Unit => "$unit".into(),
         });
         Ok(())
+    }
+
+    pub(super) fn register_type(
+        &mut self,
+        owner: Scope<'u>,
+        ty: &'u SvTypedef,
+    ) -> Result<SmolStr, SemanticError> {
+        let key = owner.qualify(&ty.name);
+        if !self.parameter_types.contains_key(&key) {
+            if self.binding_depth >= 128 {
+                return Err(error(
+                    format!("cyclic or excessively nested package type `{key}`"),
+                    ty.span,
+                ));
+            }
+            self.binding_depth += 1;
+            let data = self.import_type(owner, ty);
+            self.binding_depth -= 1;
+            self.parameter_types.insert(key.clone(), data?);
+        }
+        Ok(key)
     }
 
     pub(super) fn attach_types(&mut self, mut types: Option<Arc<SvTypes>>) -> Option<Arc<SvTypes>> {

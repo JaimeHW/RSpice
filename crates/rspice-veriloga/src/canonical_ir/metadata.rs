@@ -408,7 +408,8 @@ use smol_str::SmolStr;
 /// Version 294 bounds dynamic indexed selections within packed struct parameter elements.
 /// Version 295 specializes packed struct rows and hierarchical port widths.
 /// Version 296 keeps nested formatted strings separate from literal formats.
-pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 296;
+/// Version 297 resolves named casts against types in the declaring package.
+pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 297;
 
 /// Collision-resistant identity of one exact preprocessed source closure.
 pub fn source_identity(source_text: &str) -> String {

@@ -689,7 +689,8 @@ use super::*;
 // Version 280 bounds dynamic indexed selections within packed struct parameter elements.
 // Version 281 specializes packed struct rows and hierarchical port widths.
 // Version 282 keeps nested formatted strings separate from literal formats.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 282;
+// Version 283 resolves named casts against types in the declaring package.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 283;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
