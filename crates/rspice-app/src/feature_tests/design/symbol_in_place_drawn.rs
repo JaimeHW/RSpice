@@ -273,14 +273,14 @@ fn in_place_the_symbol_row_offers_the_way_back() {
         .filter(|control| control.role == Role::Button)
         .map(|control| control.label.as_str())
         .collect();
-    // The key is lettered as the host writes it: Enter, or ↩ on a Mac.
+    // Replay sets its own keyboard layout independently of the test host.
     let enter = rspice_app_state::state::shortcuts::ShortcutStroke::new(
         egui::Key::Enter,
         false,
         false,
         false,
     )
-    .display_label_for(egui::os::OperatingSystem::default());
+    .display_label_for(fixture.replay.ctx().os());
     let back = format!("Return to parent ({enter})");
     assert!(buttons.contains(&back.as_str()), "{buttons:?}");
 

@@ -539,6 +539,13 @@ fn the_menu_key_opens_the_focused_plots_menu() {
 /// answered X and Y itself before, where no list or rebinding reached them.
 #[test]
 fn the_one_axis_zoom_keys_are_listed_commands_a_rebinding_moves() {
+    use egui::os::OperatingSystem::{Mac, Nix};
+
+    rebind_one_axis_zoom(Nix, CommandPlatform::Desktop);
+    rebind_one_axis_zoom(Mac, CommandPlatform::Mac);
+}
+
+fn rebind_one_axis_zoom(os: egui::os::OperatingSystem, platform: CommandPlatform) {
     let registry = command_registry();
     let defaults = ShortcutPreferences::default();
     for (axis, key) in [(OneAxisZoom::X, Key::X), (OneAxisZoom::Y, Key::Y)] {
@@ -554,7 +561,7 @@ fn the_one_axis_zoom_keys_are_listed_commands_a_rebinding_moves() {
             defaults
                 .effective_bindings(&CommandRegistry, command)
                 .iter()
-                .any(|binding| binding.supports(CommandPlatform::Desktop)
+                .any(|binding| binding.supports(platform)
                     && binding.sequence().strokes()
                         == [ShortcutStroke::new(key, false, false, false)]),
             "{axis:?} is not on {key:?}"
@@ -562,6 +569,7 @@ fn the_one_axis_zoom_keys_are_listed_commands_a_rebinding_moves() {
     }
 
     let mut desk = Desk::new();
+    desk.ctx.set_os(os);
     desk.focus_plot();
     assert!(!desk.zoom_x_armed());
     desk.press(Key::X, Modifiers::NONE);
@@ -579,7 +587,7 @@ fn the_one_axis_zoom_keys_are_listed_commands_a_rebinding_moves() {
             &CommandRegistry,
             ResultsCommand::OneAxisZoom(OneAxisZoom::X).key(),
             ShortcutBindingSlot::Primary,
-            vec![CommandPlatform::Desktop],
+            vec![platform],
             Some(
                 ShortcutSequence::new(vec![ShortcutStroke::new(Key::X, false, false, true)])
                     .expect("one stroke"),

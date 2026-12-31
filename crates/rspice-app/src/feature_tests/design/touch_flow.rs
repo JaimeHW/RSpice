@@ -353,11 +353,19 @@ impl Finger {
 /// Redo. The rest now sit behind More tools, each two taps away.
 #[test]
 fn a_phone_reaches_draw_wire_and_undo_from_the_tool_row() {
+    use egui::os::OperatingSystem::{Mac, Nix};
+
+    phone_tool_row(Nix, "F5");
+    phone_tool_row(Mac, "⌘↩");
+}
+
+fn phone_tool_row(os: egui::os::OperatingSystem, run_key: &str) {
     let mut phone = Finger::new(Vec2::new(390.0, 844.0));
+    phone.ctx.set_os(os);
     phone.wake();
     // The row has room for two buttons beside Run: Select, and More tools.
     let more = phone.expect("More tools");
-    let run = phone.expect("Run the test at 27 °C (F5)");
+    let run = phone.expect(&format!("Run the test at 27 °C ({run_key})"));
     assert!(
         more.right() <= run.left(),
         "More tools {more:?} clears Run {run:?}"
