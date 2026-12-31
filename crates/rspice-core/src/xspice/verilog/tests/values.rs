@@ -236,6 +236,11 @@ endmodule"#;
             true,
             "constant selector",
         ),
+        (
+            "logic [1:0][1:0] q; integer i; assign q[i]=0;",
+            false,
+            "constant selector",
+        ),
     ] {
         let result = run_digital_testbench(
             &[("tb.sv".into(), format!("module tb; {body} endmodule"))],
@@ -400,18 +405,26 @@ endmodule"#,
 }
 
 /// IEEE 1800-2017 §11.5.1. A generate iteration outside a packed
-/// dimension reads unknown bits. It is not an elaboration failure.
+/// dimension reads unknown bits and writes no bits (br_gh840a/b).
 #[test]
 fn an_invalid_generated_packed_index_only_poisons_that_slice() {
     let values = both_sv_orders(
         r#"module tb;
   logic [1:0][1:0] input_word = 4'b0011;
   logic [2:0][1:0] result;
-  for(genvar i=0; i<3; i++) assign result[i] = input_word[i];
-  initial #1 $display("%b", result);
+  logic [1:0][1:0] narrow;
+  for(genvar i=0; i<3; i++) begin: g
+    assign result[i] = input_word[i];
+    assign narrow[i] = input_word[i];
+  end
+  initial begin
+    #1 $display("%b %b", result, narrow);
+    input_word = 4'b0110;
+    #1 $display("%b %b", result, narrow);
+  end
 endmodule"#,
     );
-    assert_eq!(values, "xx0011\n");
+    assert_eq!(values, "xx0011 0011\nxx0110 0110\n");
 }
 
 /// Indexed part-selects (IEEE 1364-2005 section 5.2.1): `+:` and `-:` on a

@@ -4066,7 +4066,8 @@ impl SemanticAnalyzer {
     }
 
     fn unknown_selector(&self, expression: &Expression) -> bool {
-        self.icarus_extensions
+        (self.icarus_extensions
+            || crate::canonical_ir::digital_lower::packed_axis_selector(expression))
             && crate::canonical_ir::digital_lower::unknown_selector(
                 expression,
                 &self.digital_selector_constants,

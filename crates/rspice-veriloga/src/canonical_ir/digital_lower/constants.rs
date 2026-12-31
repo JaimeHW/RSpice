@@ -212,8 +212,8 @@ pub(super) fn analyzed_selector(
     )
 }
 
-/// Only a genuinely constant X/Z expression can denote an ignored target
-/// in compatibility mode. A runtime value, overflowing integer and invalid
+/// Only a genuinely constant X/Z expression can denote an ignored target.
+/// A runtime value, overflowing integer and invalid
 /// constant expression all require their ordinary diagnostics.
 pub(super) fn unknown_selector(
     expression: &Expression,

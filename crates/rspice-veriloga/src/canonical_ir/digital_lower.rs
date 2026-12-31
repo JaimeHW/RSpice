@@ -167,6 +167,19 @@ pub(crate) fn scoped_selector_constant(
     constants::analyzed_selector(expression, &resolved, time_scale, scopes)
 }
 
+/// Invalid coordinates in a flattened SystemVerilog packed array are
+/// represented by the compiler's axis operation yielding X. A constant
+/// invalid coordinate still denotes a constant, ignored write in standard
+/// mode. The caller must additionally prove the entire selector is constant.
+pub(crate) fn packed_axis_selector(expression: &Expression) -> bool {
+    let mut found = false;
+    crate::ast::visit_expression_while(expression, &mut |node| {
+        found |= matches!(node, Expression::SystemFunction(f) if f.name == crate::ast::PACKED_AXIS_INDEX);
+        !found
+    });
+    found
+}
+
 pub(crate) fn unknown_selector(
     expression: &Expression,
     source: &DigitalConstants,
@@ -8128,7 +8141,7 @@ impl ProcessLowerer<'_> {
     }
 
     fn unknown_selector(&self, expression: &Expression) -> bool {
-        self.calls.icarus_extensions
+        (self.calls.icarus_extensions || packed_axis_selector(expression))
             && constants::unknown_selector(
                 expression,
                 self.constants,

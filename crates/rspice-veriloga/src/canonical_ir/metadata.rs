@@ -422,7 +422,8 @@ use smol_str::SmolStr;
 /// Version 308 checks nested comments in active Icarus source.
 /// Version 309 retains semantic options and recursion limits when specializing instances.
 /// Version 310 classifies invalid casts and implicit nets as language errors.
-pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 310;
+/// Version 311 ignores out-of-range constant packed-array writes without changing neighbors.
+pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 311;
 
 /// Collision-resistant identity of one exact preprocessed source closure.
 pub fn source_identity(source_text: &str) -> String {

@@ -703,7 +703,8 @@ use super::*;
 // Version 294 checks nested comments in active Icarus source.
 // Version 295 retains semantic options and recursion limits when specializing instances.
 // Version 296 classifies invalid casts and implicit nets as language errors.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 296;
+// Version 297 ignores out-of-range constant packed-array writes without changing neighbors.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 297;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
