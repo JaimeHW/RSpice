@@ -436,7 +436,8 @@ fn adjacent_timers_preserve_both_absolute_times_and_incoming_gate() {
     let ulp = 1.0_f64.next_up() - 1.0;
     for offset in [0, 8, 16, 17, 32] {
         let later = 1.0 + offset as f64 * ulp;
-        let early = "@(timer(1.0,0,0)) begin first=$abstime; a=a+1; en=1; end";
+        let early = "@(timer(1.0,0,0)) begin first=$abstime; a=a+1; en=1; end
+                     @(timer(1.5,0,0)) begin neighbor=$abstime; d=d+1; end";
         let late = format!(
             "@(timer({later:.17e},0,0)) begin second=$abstime; b=b+1; end
              @(timer({later:.17e},0.5,0,en)) begin gated=$abstime; c=c+1; end"
@@ -444,8 +445,8 @@ fn adjacent_timers_preserve_both_absolute_times_and_incoming_gate() {
         for events in [format!("{early} {late}"), format!("{late} {early}")] {
             let fixture = DeviceFixture::compile(&format!(
                 "module pair(p,n); inout p,n; electrical p,n;
-                 integer a,b,c,en; real first,second,gated;
-                 analog begin {events} I(p,n)<+a+b+c; end endmodule"
+                 integer a,b,c,d,en; real first,second,gated,neighbor;
+                 analog begin {events} I(p,n)<+a+b+c+d; end endmodule"
             ));
             let mut device = fixture.device("X", &[1, 0]);
             device.set_analog_step_floor(8.0 * ulp);
@@ -474,6 +475,63 @@ fn adjacent_timers_preserve_both_absolute_times_and_incoming_gate() {
                 device.variable("gated"),
                 Some(if offset != 0 { later } else { 0.0 })
             );
+            // The advertised periodic successor has the same separation
+            // from a different one-shot. The previously disabled clock also
+            // stays in phase and fires on this cycle.
+            assert_eq!(device.try_transient_event_time().unwrap(), Some(1.5));
+            evaluate(&mut device, 1.5, 1.5 - later);
+            device.try_advance_state().unwrap();
+            assert_eq!(device.variable("c"), Some(1.0), "{events}");
+            assert_eq!(device.variable("d"), Some(1.0));
+            assert_eq!(device.variable("neighbor"), Some(1.5));
+            let next = 1.5 + offset as f64 * ulp;
+            if offset != 0 {
+                assert_eq!(device.try_transient_event_time().unwrap(), Some(next));
+                evaluate(&mut device, next, next - 1.5);
+                device.try_advance_state().unwrap();
+            }
+            assert_eq!(device.variable("c"), Some(1.0 + f64::from(offset != 0)));
+            assert_eq!(device.variable("gated"), Some(next));
+        }
+    }
+}
+
+#[test]
+fn a_periodic_timer_reports_the_first_missed_tick_even_on_a_later_tick() {
+    let ulp = f64::EPSILON;
+    let floor = 8.0 * ulp;
+    for period in [0.25 * ulp, 4.0 * ulp, floor] {
+        let fixture = DeviceFixture::compile(&format!(
+            "module ticks(p,n); inout p,n; electrical p,n; integer q;
+             analog begin @(timer(1.0,{period:.17e},0)) q=q+1;
+             I(p,n)<+q; end endmodule"
+        ));
+        let mut device = fixture.device("X", &[1, 0]);
+        device.set_analog_step_floor(floor);
+        evaluate(&mut device, 0.0, 0.0);
+        device.try_advance_state().unwrap();
+        evaluate(&mut device, 1.0, 1.0);
+        device.try_advance_state().unwrap();
+        assert_eq!(device.variable("q"), Some(1.0));
+        let saved = device.checkpoint_state().unwrap();
+        evaluate(&mut device, 1.0 + floor, floor);
+        if period == floor {
+            device.try_advance_state().unwrap();
+            assert_eq!(device.variable("q"), Some(2.0));
+        } else {
+            let error = device.try_advance_state().unwrap_err().to_string();
+            let requested = if period < ulp {
+                format!("within {period:.17e} s")
+            } else {
+                format!("requested {:.17e} s", 1.0 + period)
+            };
+            assert!(
+                error.contains(&requested)
+                    && error.contains(&format!("achievable {:.17e} s", 1.0 + floor)),
+                "{error}"
+            );
+            device.apply_validated_checkpoint_state(&saved);
+            assert_eq!(device.variable("q"), Some(1.0));
         }
     }
 }

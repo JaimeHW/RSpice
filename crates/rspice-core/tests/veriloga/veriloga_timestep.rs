@@ -481,8 +481,55 @@ fn analog_timer_near_the_model_floor_lands_without_an_invalid_equalized_step() {
     let _ = std::fs::remove_file(model);
 }
 
-/// A re-arming analog timer finer than the solver's floor paces the whole
-/// analysis at that floor, and the run still reaches a round `tstop`.
+#[test]
+fn explicit_zero_timer_rejects_a_skipped_cycle_but_not_a_future_deadline() {
+    for (start, period, stop, step, missed) in [
+        (
+            0.0_f64,
+            1e-15_f64,
+            1e-3_f64,
+            1e-3_f64,
+            Some((1e-15_f64, 1e-14_f64)),
+        ),
+        (1.0, 1e-13, 1.0, 0.1, None),
+        (1.0, 1e-13, 1.0 + 1e-14, 0.1, Some((1.0, 1.0 + 1e-14))),
+    ] {
+        let gate = if start == 0.0 {
+            "$abstime < 5e-14"
+        } else {
+            "1"
+        };
+        let model = write_model(
+            &format!("strict_march_{}.va", std::process::id()),
+            &format!(
+                "module strict_march(p); output p; electrical p; integer q;
+                analog begin @(timer({start:.17e},{period:.17e},0,{gate})) q=q+1;
+                    V(p)<+q; end endmodule"
+            ),
+        );
+        let deck = Netlist::parse(&format!(
+            "strict march\nX1 out strict_march\n.va \"{model}\" strict_march\n.end\n"
+        ))
+        .unwrap();
+        let result = Engine::default().run_tran(&deck, stop, step);
+        let _ = std::fs::remove_file(model);
+        if let Some((requested, achievable)) = missed {
+            let error = result.unwrap_err().to_string();
+            assert!(
+                error.contains("lost time resolution")
+                    && error.contains(&format!("requested {requested:.17e} s"))
+                    && error.contains(&format!("achievable {achievable:.17e} s")),
+                "{error}"
+            );
+        } else {
+            let result = result.unwrap();
+            assert_eq!(result.time.last().copied(), Some(start));
+        }
+    }
+}
+
+/// Without an explicit tolerance, a re-arming timer finer than the solver's
+/// floor paces the analysis at that floor and reaches a round `tstop`.
 ///
 /// `timer(0, 1f)` asks for another activation a femtosecond after every point
 /// the solver lands on, and ngspice's floor for a millisecond run under a
@@ -526,7 +573,7 @@ fn a_sub_minimum_analog_timer_marches_to_a_round_stop_time() {
         &format!("floor_march_{}.va", std::process::id()),
         "module floor_march(p); inout p; electrical p; integer q, armed; \
          analog begin @(initial_step) q = 1; armed = $abstime < 1.00005e-10; \
-         @(timer(0.0, 1.0e-15, 0.0, armed)) q = 1; V(p) <+ q; end endmodule\n",
+         @(timer(0.0, 1.0e-15, , armed)) q = 1; V(p) <+ q; end endmodule\n",
     );
     let deck = Netlist::parse(&format!(
         "floor march\nX1 out floor_march\nR1 out 0 1k\n.va \"{model}\" floor_march\n.end\n"

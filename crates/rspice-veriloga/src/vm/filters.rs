@@ -83,24 +83,60 @@ pub(crate) fn timer_site_evaluation(
         timestep,
         Some(accepted_time),
     );
-    if !observe
+    if enable != 0.0
         && tolerance == 0.0
-        && let Some(deadline) = occurrence
-        && deadline < time
+        && time > accepted_time
+        && start < time
         && let Some((timers, mode)) = timers
         && mode & super::context::EVENT_SAMPLE == 0
-        && deadline > accepted_time
-        && deadline - accepted_time < timers.step_floor
-        && (period <= 0.0 || period >= timers.step_floor)
+        && (occurrence.is_some() || (period > 0.0 && period < timers.step_floor))
         && timers
             .explicit_tolerances
             .as_ref()
             .is_some_and(|flags| flags.get(site) == Some(&true))
     {
-        timers.resolution_error = Some(format!(
-            "timer site {site} lost time resolution: requested {deadline:.17e} s after {accepted_time:.17e} s; achievable {time:.17e} s (solver hard minimum {:.17e} s, zero time_tol)",
-            timers.step_floor
-        ).into_boxed_str());
+        // The latest cycle can coincide with the endpoint while the first
+        // one was skipped. Check only elapsed deadlines, so a final on-time
+        // callback is still legal even when the next period is too short.
+        let subminimum = period > 0.0 && period < timers.step_floor;
+        let first = if subminimum {
+            rspice_veriloga_runtime::timer_occurrence(
+                start,
+                period,
+                0.0,
+                1.0,
+                accepted_time,
+                0.0,
+                Some(accepted_time),
+            )
+            .1
+        } else {
+            occurrence
+        };
+        let requested = match first {
+            Some(deadline)
+                if deadline > accepted_time
+                    && deadline < time
+                    && (deadline - accepted_time < timers.step_floor
+                    // A remaining interval below the floor can also force
+                    // the solver to land at the stop time.
+                    || time - deadline < timers.step_floor
+                    || subminimum) =>
+            {
+                Some(format!("{deadline:.17e} s"))
+            }
+            None if subminimum && start <= accepted_time => {
+                // There is no distinct binary64 value for the next cycle.
+                Some(format!("a tick within {period:.17e} s"))
+            }
+            _ => None,
+        };
+        if let Some(requested) = requested {
+            timers.resolution_error = Some(format!(
+                "timer site {site} lost time resolution: requested {requested} after {accepted_time:.17e} s; achievable {time:.17e} s (solver hard minimum {:.17e} s, zero time_tol)",
+                timers.step_floor
+            ).into_boxed_str());
+        }
     }
     Ok((f64::from(!observe && occurrence.is_some()), next))
 }
