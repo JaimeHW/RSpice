@@ -607,6 +607,7 @@ struct Substitution {
 }
 
 /// A level of conditional compilation. The active flag includes all parents.
+#[derive(Clone)]
 struct Conditional {
     active: bool,
     taken: bool,
@@ -685,6 +686,7 @@ fn push_str_bounded(result: &mut String, value: &str, max_bytes: usize) -> Resul
 
 /// Verilog-A Preprocessor
 pub struct Preprocessor {
+    pub(crate) icarus_extensions: bool,
     /// A `` `__FILE__ `` expansion makes this compilation unit depend on the
     /// spelling of its source paths, even after preprocessing.
     expanded_file_name: std::sync::atomic::AtomicBool,
@@ -734,6 +736,7 @@ impl Preprocessor {
     /// Create a new preprocessor with standard definitions
     pub fn new() -> Self {
         let mut pp = Self {
+            icarus_extensions: false,
             expanded_file_name: std::sync::atomic::AtomicBool::new(false),
             macros: HashMap::new(),
             include_paths: Vec::new(),
@@ -1467,7 +1470,9 @@ impl Preprocessor {
                     || source.contains("//"))))
         .then(Vec::new);
         let mut continued_comments = Vec::new();
-        let source = self.strip_comments(source, runs.as_mut(), &mut continued_comments)?;
+        let mut nested = Vec::new();
+        let source =
+            self.strip_comments(source, runs.as_mut(), &mut continued_comments, &mut nested)?;
         if let Some(recorder) = self.recorder.as_deref_mut() {
             recorder.begin(
                 self.current_file
@@ -1505,6 +1510,36 @@ impl Preprocessor {
                 break;
             };
             provider.checkpoint()?;
+            // Icarus's lexer diagnoses an inner /* only when it reaches
+            // simulation source. A skipped conditional or a `define body
+            // never reaches it. Replaying any *preceding* same-line
+            // conditionals keeps this check off the normal text path.
+            if !nested.is_empty()
+                && pending.is_none()
+                && !written_line.trim_start().starts_with("`define")
+            {
+                let first = nested.partition_point(|&(line, _)| line < line_num);
+                for &(line, offset) in &nested[first..] {
+                    if line != line_num {
+                        break;
+                    }
+                    let mut before = levels.clone();
+                    // lines() may have trimmed a CR adjacent to the opener.
+                    self.inline_conditionals(
+                        written_line.get(..offset).unwrap_or(written_line),
+                        &mut before,
+                        line_num + 1,
+                        true,
+                    )?;
+                    if active(&before) {
+                        return Err(PreprocessorError::new(
+                            "Possible nested comment in Icarus mode",
+                            self.current_file.clone(),
+                            line_num + 1,
+                        ));
+                    }
+                }
+            }
             // A conditional directive in mid-line (IEEE 1364-2005 clause 19
             // places directives anywhere): the text it leaves out becomes
             // blanks, so every kept character stays in its column.
@@ -2268,10 +2303,12 @@ impl Preprocessor {
         source: &str,
         mut runs: Option<&mut Vec<reading::CopiedRun>>,
         continued_comments: &mut Vec<usize>,
+        nested: &mut Vec<(usize, usize)>,
     ) -> Result<String, PreprocessorError> {
         let mut out = String::with_capacity(source.len());
         let mut chars = source.char_indices().peekable();
         let mut line = 1usize;
+        let mut line_start = 0usize;
         let mut in_string = false;
         // A backslash inside a comment can still continue a macro definition.
         // Record those line ends without leaking a backslash into ordinary code.
@@ -2294,6 +2331,7 @@ impl Preprocessor {
             if ch == '\n' {
                 line += 1;
                 copy(&mut out, at, ch);
+                line_start = out.len();
                 in_string = false; // strings do not span raw newlines
                 continue;
             }
@@ -2306,6 +2344,7 @@ impl Preprocessor {
                         chars.next();
                         if next == '\n' {
                             line += 1;
+                            line_start = out.len();
                         }
                     }
                 } else if ch == '"' {
@@ -2315,6 +2354,17 @@ impl Preprocessor {
             }
 
             match ch {
+                '\\' if self.icarus_extensions => {
+                    // Slashes in an escaped identifier are ordinary characters.
+                    copy(&mut out, at, ch);
+                    while let Some(&(next_at, next)) = chars.peek() {
+                        if next.is_whitespace() {
+                            break;
+                        }
+                        chars.next();
+                        copy(&mut out, next_at, next);
+                    }
+                }
                 '"' => {
                     in_string = true;
                     copy(&mut out, at, ch);
@@ -2335,15 +2385,21 @@ impl Preprocessor {
                         chars.next(); // consume '*'
                         let mut prev = '\0';
                         let mut closed = false;
+                        let mut saw_inner = false;
                         for (next_at, next) in chars.by_ref() {
                             if next == '\n' {
                                 comment_end(line, next_at);
                                 line += 1;
                                 copy(&mut out, next_at, '\n');
+                                line_start = out.len();
                             }
                             if prev == '*' && next == '/' {
                                 closed = true;
                                 break;
+                            }
+                            if self.icarus_extensions && !saw_inner && prev == '/' && next == '*' {
+                                saw_inner = true;
+                                nested.push((line - 1, out.len() - line_start));
                             }
                             prev = next;
                         }
@@ -2371,7 +2427,7 @@ impl Preprocessor {
         line: usize,
     ) -> Result<String, PreprocessorError> {
         let mut runs = Vec::new();
-        self.strip_comments(&text, Some(&mut runs), &mut Vec::new())
+        self.strip_comments(&text, Some(&mut runs), &mut Vec::new(), &mut Vec::new())
             .map_err(|mut error| {
                 error.line += line.saturating_sub(1);
                 error

@@ -622,7 +622,8 @@ pub struct CompilerOptions {
     /// A module can also opt in with `(* rspice_terminal_charges *)`.
     pub terminal_charges: bool,
     /// Accept Icarus extensions for procedural variable overrides, unknown
-    /// constant selectors and out-of-range continuous array targets.
+    /// constant selectors, binary NAND/NOR and out-of-range continuous
+    /// array targets. Also diagnose Icarus's possible nested comments.
     /// Verilog-AMS compilation keeps the IEEE 1364 §9.3 restrictions by default.
     pub icarus_extensions: bool,
     /// Fallback for modules without a timescale directive or time declaration.
@@ -782,6 +783,7 @@ impl VerilogACompiler {
     /// Build a preprocessor configured from the compiler options.
     fn configured_preprocessor(&self) -> Preprocessor {
         let mut pp = Preprocessor::new();
+        pp.icarus_extensions = self.options.icarus_extensions;
         pp.set_string_overrides(&self.options.string_overrides);
 
         for inc_path in &self.options.include_paths {
@@ -808,6 +810,7 @@ impl VerilogACompiler {
     /// consulted.
     fn configured_in_memory_preprocessor(&self) -> Preprocessor {
         let mut pp = Preprocessor::new();
+        pp.icarus_extensions = self.options.icarus_extensions;
         pp.set_string_overrides(&self.options.string_overrides);
 
         for name in &self.options.undefines {

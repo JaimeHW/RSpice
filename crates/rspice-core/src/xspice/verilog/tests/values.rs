@@ -6,6 +6,45 @@
 use super::*;
 
 #[test]
+fn possible_nested_comments_are_a_compatibility_diagnostic_only_in_active_text() {
+    for name in ["tb.v", "tb.sv"] {
+        let extension = HdlTestbenchOptions {
+            verilog_mode: true,
+            icarus_extensions: true,
+            ..Default::default()
+        };
+        let standard = HdlTestbenchOptions {
+            verilog_mode: true,
+            ..Default::default()
+        };
+        let source =
+            "/*\n /* not a second comment */\nmodule t; initial $display(\"ok\"); endmodule";
+        assert_eq!(stdout(&testbench(&[(name, source)], &standard)), "ok\n");
+        let message = run_digital_testbench(&[(name.into(), source.into())], &extension)
+            .expect_err("possible nested comment")
+            .to_string();
+        assert!(
+            message.contains(&format!("{name}:2:")) && message.contains("Possible nested comment"),
+            "{message}"
+        );
+        let source = r#"`ifdef OFF
+/* /* */
+`endif
+`ifdef OFF /* /* */ `endif
+`define NOTE /* /* */
+module t;
+  reg \path/*dir/* ;
+  // /* /*
+  initial $display("/* /* */");
+endmodule"#;
+        assert_eq!(
+            stdout(&testbench(&[(name, source)], &extension)),
+            "/* /* */\n"
+        );
+    }
+}
+
+#[test]
 fn binary_nand_and_nor_are_icarus_extensions_with_distinct_precedence() {
     let source = r#"module tb;
   reg [3:0] a, b, c;
