@@ -401,7 +401,8 @@ use smol_str::SmolStr;
 /// Version 287 retains time queries and typed arguments for deferred property diagnostics.
 /// Version 288 binds inline genvars before inferring generated implicit nets.
 /// Version 289 evaluates typed sampled predicates from preponed signal values.
-pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 289;
+/// Version 290 lowers chained overlapping assertion gates at the same sample.
+pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 290;
 
 /// Collision-resistant identity of one exact preprocessed source closure.
 pub fn source_identity(source_text: &str) -> String {

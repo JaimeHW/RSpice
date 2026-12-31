@@ -244,6 +244,42 @@ fn sampled_integral_expressions_retain_direction_width_sign_and_unknowns() {
 }
 
 #[test]
+fn chained_overlapped_implications_count_vacuity_and_delay_only_the_inner_check() {
+    exercise(
+        r#"module top;
+        bit c; logic a,b,g;
+        grant: assert property (@(posedge c) (a |-> b |-> g));
+        delayed: assert property (@(posedge c) (a |-> (b |=> g)));
+        initial begin
+            a=0;b=1;g=0;
+            #1 c=1;
+            #1 c=0;a=1;b=1'bx;
+            #1 c=1;
+            #1 c=0;b=1;
+            #1 c=1;
+            #1 c=0;g=1;
+            #1 c=1;
+            #1 c=0;g=0;b=0;
+            #1 c=1;
+            #1 $finish;
+        end
+    endmodule"#,
+        |r| {
+            assert_eq!(r.errors, 2, "{r:?}");
+            assert_eq!(diagnostics(r).map(|m| m.tick).collect::<Vec<_>>(), [5, 9]);
+            for p in &r.properties {
+                assert_eq!(
+                    (
+                        p.samples, p.vacuous, p.attempts, p.passed, p.failed, p.pending
+                    ),
+                    (5, 3, 2, 1, 1, 0)
+                );
+            }
+        },
+    );
+}
+
+#[test]
 fn wrapped_implications_preserve_macro_actions_and_four_state_resets() {
     exercise(
         r#"`define CHECK(label,body) label: assert property (@(posedge clk) disable iff ((!rst_n || clr) !== '0) (body)) else begin $error("%m: %s at %0d",`"label`",`__LINE__); end
@@ -620,6 +656,8 @@ fn unsupported_property_forms_do_not_compile_as_immediates_or_vacuous_successes(
         "assert property (@(posedge c) d |-> ##[2:1] d);",
         "assert property (@(posedge c) d |-> ##[1:$] d);",
         "assert property (@(posedge c) d |=> ##4096 d);",
+        "assert property (@(posedge c) d |=> d |-> d);",
+        "assert property (@(posedge c) d |-> ##1 (d |-> d));",
         "assert property (@(posedge c) d |-> @(posedge d) d);",
         "assert property (@(posedge c) d |-> d[*2]);",
         "assert property (@(posedge c) $past(d,0));",

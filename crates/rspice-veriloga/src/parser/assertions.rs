@@ -103,8 +103,9 @@ impl Parser<'_> {
             Some("assert") => false,
             Some("assume") => true,
             _ => {
-                return Err(self
-                    .property_error("expected assert property or assume property at module scope"));
+                return Err(self.property_error(
+                    "expected assert property or assume property at module scope",
+                ));
             }
         };
         self.advance();
@@ -142,15 +143,19 @@ impl Parser<'_> {
         } else {
             None
         };
-        let groups = self.implication_groups();
+        let mut groups = self.implication_groups();
         for _ in 0..groups {
             self.advance();
         }
-        let first = self.parse_expression()?;
-        let (antecedent, window, consequent) = if matches!(
-            self.current().kind,
-            TokenKind::OverlappedImplication | TokenKind::NonoverlappedImplication
-        ) {
+        let mut first = self.parse_expression()?;
+        let mut chain = 0;
+        let (antecedent, window, consequent) = loop {
+            if !matches!(
+                self.current().kind,
+                TokenKind::OverlappedImplication | TokenKind::NonoverlappedImplication
+            ) {
+                break (None, (0, 0), first);
+            }
             let offset = u16::from(self.check(TokenKind::NonoverlappedImplication));
             self.advance();
             let (min, max) = if !self.match_token(TokenKind::DoubleHash) {
@@ -171,13 +176,38 @@ impl Parser<'_> {
             if max + offset > crate::ast::MAX_PROPERTY_DELAY {
                 return Err(self.property_error("combined delay exceeds 4096 clock ticks"));
             }
-            (
-                Some(first),
-                (min + offset, max + offset),
-                self.parse_expression()?,
-            )
-        } else {
-            (None, (0, 0), first)
+            // Right-associative a |-> b |-> c starts the inner check
+            // only when both a and b match this edge. A false or unknown
+            // gate makes that sample vacuous. Delayed outer gates would
+            // need separate attempts at different sample points.
+            let nested = self.implication_groups();
+            for _ in 0..nested {
+                self.advance();
+            }
+            groups += nested;
+            let next = self.parse_expression()?;
+            if !matches!(
+                self.current().kind,
+                TokenKind::OverlappedImplication | TokenKind::NonoverlappedImplication
+            ) {
+                break (Some(first), (min + offset, max + offset), next);
+            }
+            if max + offset != 0 {
+                return Err(self.property_error(
+                    "chained implications require overlapping, undelayed outer gates",
+                ));
+            }
+            chain += 1;
+            if chain >= crate::canonical_ir::digital_properties::MAX_OPERATIONS {
+                return Err(self.property_error("too many chained implications"));
+            }
+            let span = first.span().extend(next.span());
+            first = Expression::Binary(BinaryExpr {
+                op: BinaryOp::And,
+                left: Box::new(first),
+                right: Box::new(next),
+                span,
+            });
         };
         for _ in 0..=groups {
             self.expect(TokenKind::RParen)?;

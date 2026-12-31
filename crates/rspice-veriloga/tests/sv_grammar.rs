@@ -169,6 +169,7 @@ fn property_grouping_preserves_expression_precedence_and_rejects_invalid_actions
         &module(
             r#"
       x: assert property (@(posedge c) ((a) && b) |-> d);
+      chain: assert property (@(posedge c) (a |-> b |=> d));
       y: assert property (@(posedge c) (((a) && b) |=> ##[1:2] (d)));
       z: assert property (@(posedge c) disable iff ((a || b) !== '0) (((d |-> b))))
           else begin $error("at %m: %s %0d","d",4); end
@@ -179,7 +180,7 @@ fn property_grouping_preserves_expression_precedence_and_rejects_invalid_actions
     for body in [
         "assert property (@(posedge c) (a |-> b);",
         "assert property (@(posedge c) (a |-> b) && d);",
-        "assert property (@(posedge c) (a |-> b |=> d));",
+        "assert property (@(posedge c) (a |=> b |=> d));",
         "assert property (@(posedge c) disable iff ($past(a)) d);",
         "assert property (@(posedge c) d) else begin $error(); a=1; end",
         "assert property (@(posedge c) d) else begin $error(\"%d\",a++); end",
