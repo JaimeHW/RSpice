@@ -4542,6 +4542,7 @@ impl<'a> Parser<'a> {
     fn parse_binary(&mut self, minimum: u8) -> Result<Expression, ParseError> {
         enum Infix {
             Binary(BinaryOp),
+            Negated(BinaryOp),
             Xnor,
             ArithmeticShiftRight,
             Equality { negate: bool, wildcard: bool },
@@ -4572,6 +4573,29 @@ impl<'a> Parser<'a> {
                 T::BitXor => (4, Binary(BinaryOp::BitXor)),
                 T::BitXnor => (4, Infix::Xnor),
                 T::BitAnd => (5, Binary(BinaryOp::BitAnd)),
+                T::BitNot => {
+                    let Some(next) = self
+                        .tokens
+                        .get(self.pos + 1)
+                        .filter(|token| self.current_span().end == token.span.start)
+                    else {
+                        break;
+                    };
+                    // Icarus groups binary NOR with XOR and binary NAND
+                    // with AND. Both are left associative.
+                    let (precedence, op, name) = match next.kind {
+                        T::BitAnd => (5, BinaryOp::BitAnd, "NAND"),
+                        T::BitOr => (4, BinaryOp::BitOr, "NOR"),
+                        _ => break,
+                    };
+                    if !self.icarus_extensions || self.language == SourceLanguage::VerilogAms {
+                        return Err(self.error(ParseErrorKind::Expected {
+                            expected: "a standard binary operator".into(),
+                            found: format!("binary {name} (requires Icarus extensions)"),
+                        }));
+                    }
+                    (precedence, Infix::Negated(op))
+                }
                 T::Eq => (6, Binary(BinaryOp::Eq)),
                 T::Ne => (6, Binary(BinaryOp::Ne)),
                 T::CaseEq | T::CaseNe | T::WildcardEq | T::WildcardNe => (
@@ -4602,6 +4626,9 @@ impl<'a> Parser<'a> {
             if precedence < minimum {
                 break;
             }
+            if matches!(op, Infix::Negated(_)) {
+                self.advance();
+            }
             self.advance();
             self.operator_attributes()?;
             let right = Box::new(self.parse_binary(precedence + 1)?);
@@ -4612,6 +4639,16 @@ impl<'a> Parser<'a> {
                     op,
                     left: lhs,
                     right,
+                    span,
+                }),
+                Infix::Negated(op) => Expression::Unary(UnaryExpr {
+                    op: UnaryOp::BitNot,
+                    operand: Box::new(Expression::Binary(BinaryExpr {
+                        op,
+                        left: lhs,
+                        right,
+                        span,
+                    })),
                     span,
                 }),
                 Infix::Xnor => Expression::Digital(DigitalExpr::Xnor(XnorExpr {

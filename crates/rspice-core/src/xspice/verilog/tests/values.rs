@@ -6,6 +6,52 @@
 use super::*;
 
 #[test]
+fn binary_nand_and_nor_are_icarus_extensions_with_distinct_precedence() {
+    let source = r#"module tb;
+  reg [3:0] a, b, c;
+  initial begin
+    a = 4'b0110; b = 4'b1010; c = 4'b0001;
+    $display("%b %b %b %b %b %b", a ~& b, a ~| b, a | b ~| c, a ^ b ~| c, a ~& b & c, a ~| b & c);
+    a = 4'bx1z0; b = 4'b0110;
+    $display("%b %b %b %b", a ~& b, a ~| b, ~&a, ~|a);
+  end
+endmodule"#;
+    for name in ["tb.v", "tb.sv"] {
+        let options = HdlTestbenchOptions {
+            verilog_mode: true,
+            icarus_extensions: true,
+            ..Default::default()
+        };
+        let report = testbench(&[(name, source)], &options);
+        assert_eq!(
+            stdout(&report),
+            "1101 0001 0110 0010 0001 1001\n10x1 x001 1 0\n"
+        );
+        for (symbol, operation) in [("~&", "NAND"), ("~|", "NOR")] {
+            let fixture = format!("module tb; reg a,b; initial a = a {symbol} b; endmodule");
+            let result = run_digital_testbench(
+                &[(name.into(), fixture.clone())],
+                &HdlTestbenchOptions {
+                    verilog_mode: true,
+                    ..Default::default()
+                },
+            );
+            let message = result.expect_err(operation).to_string();
+            assert!(
+                message.contains(operation) && message.contains("Icarus extensions"),
+                "{message}"
+            );
+            let split = fixture.replace(symbol, &format!("~ {}", &symbol[1..]));
+            assert!(run_digital_testbench(&[(name.into(), split)], &options).is_err());
+        }
+    }
+    assert_eq!(
+        both_orders("module t; initial $display(\"%b %b\", ~&4'b1010, ~|4'b0101); endmodule"),
+        "1 0\n"
+    );
+}
+
+#[test]
 fn constant_unknown_selects_preserve_neighbors_only_in_compatibility_mode() {
     // Verified with iverilog 13 -g2005. Invalid fixed part bounds are
     // diagnostics in the standard language modes (including SV 2017).
