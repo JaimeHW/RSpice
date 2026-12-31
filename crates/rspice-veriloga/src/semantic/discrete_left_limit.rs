@@ -22,12 +22,14 @@
 //! mirroring the one it reads. An operating point has no "before", and both
 //! read the settled value.
 //!
-//! The analog statements a digital process's `@(cross/above/timer/absdelta)`
+//! The analog statements a digital process's `@(cross/above/absdelta)`
 //! synthesizes — the guard of its occurrence counter and its `$operandK`
 //! observations — read twins too. They stand for the process's own wait: an
 //! `above` re-armed by a threshold its body moved must compare against the
 //! moved threshold at `T`, or the next crossing would start from a level the
-//! process already left.
+//! process already left. Direction and enable on cross/above, and timer
+//! arguments, check the incoming interval. The acceptance pass refreshes
+//! timer deadlines from the settled inputs.
 
 use super::*;
 

@@ -6205,6 +6205,26 @@ impl SemanticAnalyzer {
         }
     }
 
+    /// A digital wait's clock, direction and enable describe the incoming
+    /// interval. An update on its closing tick cannot arm an elapsed timer
+    /// or suppress an earlier crossing. Keep these reads on the same bank
+    /// as an analog block's. Acceptance refreshes outgoing timer deadlines
+    /// from the settled samples.
+    fn lower_interval_operand(
+        &mut self,
+        operator: &str,
+        name: &str,
+        expression: &Expression,
+        module: &mut AnalyzedModule,
+        sink: &mut Vec<AnalyzedStatement>,
+    ) -> CompileResult<Expression> {
+        self.validate_event_control(operator, name, expression)?;
+        let depth = std::mem::take(&mut self.assignment_events.operand_depth);
+        let lowered = self.lower_expression_with_side_effects(expression, module, sink);
+        self.assignment_events.operand_depth = depth;
+        lowered
+    }
+
     /// VAMS 2.4 5.10.3 distinguishes the monitored expression (which can
     /// use a filter) from timer start/period and selected detector controls.
     fn validate_event_control(
@@ -6330,8 +6350,7 @@ impl SemanticAnalyzer {
                 let direction = direction
                     .as_deref()
                     .map(|direction| {
-                        self.validate_event_control("cross", "direction", direction)?;
-                        self.lower_expression_with_side_effects(direction, module, sink)
+                        self.lower_interval_operand("cross", "direction", direction, module, sink)
                     })
                     .transpose()?
                     .unwrap_or_else(|| Self::number_expr(0.0, *span));
@@ -6352,8 +6371,9 @@ impl SemanticAnalyzer {
                     args.push(Self::number_expr(0.0, *span));
                 }
                 if let Some(enable) = enable {
-                    self.validate_event_control("cross", "enable", enable)?;
-                    args.push(self.lower_expression_with_side_effects(enable, module, sink)?);
+                    args.push(
+                        self.lower_interval_operand("cross", "enable", enable, module, sink)?,
+                    );
                 }
                 EventLowering::Guard(Expression::Call(CallExpr {
                     resolved_builtin: false,
@@ -6415,8 +6435,9 @@ impl SemanticAnalyzer {
                     args.push(Self::number_expr(0.0, *span));
                 }
                 if let Some(enable) = enable {
-                    self.validate_event_control("above", "enable", enable)?;
-                    args.push(self.lower_expression_with_side_effects(enable, module, sink)?);
+                    args.push(
+                        self.lower_interval_operand("above", "enable", enable, module, sink)?,
+                    );
                 }
                 EventLowering::Guard(Expression::Call(CallExpr {
                     resolved_builtin: false,
@@ -6432,11 +6453,17 @@ impl SemanticAnalyzer {
                 enable,
                 span,
             } => {
-                self.validate_event_control("timer", "start_time", start)?;
-                let mut args = vec![self.lower_expression_with_side_effects(start, module, sink)?];
+                let mut args = vec![self.lower_interval_operand(
+                    "timer",
+                    "start_time",
+                    start,
+                    module,
+                    sink,
+                )?];
                 if let Some(period) = period {
-                    self.validate_event_control("timer", "period", period)?;
-                    args.push(self.lower_expression_with_side_effects(period, module, sink)?);
+                    args.push(
+                        self.lower_interval_operand("timer", "period", period, module, sink)?,
+                    );
                 } else if time_tol.is_some() || enable.is_some() {
                     args.push(Expression::NullArgument(*span));
                 }
@@ -6448,8 +6475,9 @@ impl SemanticAnalyzer {
                     args.push(Expression::NullArgument(*span));
                 }
                 if let Some(enable) = enable {
-                    self.validate_event_control("timer", "enable", enable)?;
-                    args.push(self.lower_expression_with_side_effects(enable, module, sink)?);
+                    args.push(
+                        self.lower_interval_operand("timer", "enable", enable, module, sink)?,
+                    );
                 }
                 // Use physical step filters: transient startup is already
                 // served by the timer, even when analysis("ic") is true.

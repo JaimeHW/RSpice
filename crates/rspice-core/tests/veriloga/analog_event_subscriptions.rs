@@ -869,6 +869,94 @@ fn an_analog_digital_edge_samples_its_active_region_before_nonblocking_updates()
 }
 
 #[test]
+fn digital_timer_subscriptions_sample_the_incoming_deadline_and_rearm_on_settlement() {
+    let source = Source::new(
+        r#"
+`timescale 1ps/1fs
+module gated(out,tick,stamp);
+ output out,tick,stamp; electrical out,tick,stamp;
+ integer late=0, future=0, missed=0, at_edge=0;
+ real programmed=1n, total=0, last=0;
+ reg armed=0;
+ initial #452 begin armed=1; programmed=451p; end
+ always @(timer(451p,,,armed)) missed=missed+1;
+ always @(timer(452p,,,armed)) missed=missed+1;
+ always @(timer(452p,,,!armed)) at_edge=at_edge+1;
+ always @(timer(programmed)) missed=missed+1;
+ always @(timer(451p,400p,,armed)) begin late=late+1; last=$abstime; end
+ always @(timer(452.25p,400p,0,armed)) begin future=future+1; total=total+$abstime; end
+ analog begin
+    V(out)<+late+10*future+100*missed+1000*at_edge;
+    V(tick)<+last*1e9;
+    V(stamp)<+total*1e9;
+ end
+endmodule
+"#,
+    );
+    let deck = Netlist::parse(&format!(
+        "digital timer gate\nX1 out tick stamp gated\n.va \"{}\" gated module=gated\n.end\n",
+        source.path()
+    ))
+    .unwrap();
+    for step in [300e-12, 5e-12, 0.5e-12] {
+        let result = Engine::default().run_tran(&deck, 0.9e-9, step).unwrap();
+        // Both 451 ps one-shots stay silent. At 452 ps only the previously
+        // armed site fires. One late and two future ticks fire, including
+        // the one just 250 fs after the digital write.
+        for (name, expected) in [
+            ("out", 1021.0),
+            ("tick", 0.851),
+            ("stamp", 0.45225 + 0.85225),
+        ] {
+            let actual = voltage(&result, name, 0.9e-9);
+            assert!(
+                (actual - expected).abs() < 1e-12,
+                "{name} at {step}: {actual}"
+            );
+        }
+    }
+}
+
+#[test]
+fn digital_cross_and_above_controls_survive_a_later_disable() {
+    // Use one detector per run. An independent request to refine the same
+    // root can hide a lost subscription.
+    for event in [
+        "cross(V(a)-0.451,1,1p,1m,armed)",
+        "above(V(a)-0.451,1p,1m,armed)",
+        "cross(V(a)-0.451,armed?1:-1,1p,1m)",
+    ] {
+        let source = Source::new(&format!(
+            r#"
+`timescale 1ps/1fs
+module digital_gate(a,counts,stamp);
+ input a; output counts,stamp; electrical a,counts,stamp;
+ integer hits=0; real at=0; reg armed=1;
+ initial #452 armed=0;
+ always @({event}) begin hits=hits+1; at=$abstime; end
+ analog begin V(counts)<+hits; V(stamp)<+at*1e9; end
+endmodule
+"#
+        ));
+        let deck = Netlist::parse(&format!(
+            "digital crossing gate\nV1 a 0 PWL(0 0 1n 1)\nX1 a counts stamp digital_gate\n.va \"{}\" digital_gate module=digital_gate\n.end\n",
+            source.path()
+        ))
+        .unwrap();
+        for step in [300e-12, 5e-12, 0.5e-12] {
+            let result = Engine::default().run_tran(&deck, 0.9e-9, step).unwrap();
+            let count = voltage(&result, "counts", 0.9e-9);
+            let stamp = voltage(&result, "stamp", 0.9e-9);
+            assert_eq!(count, 1.0, "{event} {step}");
+            assert!(
+                (0.451 - 1e-15..=0.452 + 1e-15).contains(&stamp),
+                "{event} {step}: {stamp}"
+            );
+        }
+    }
+}
+
+#[test]
 fn analog_cross_and_timer_subscriptions_survive_hierarchy_and_independent_clocks() {
     let source = Source::new(
         r#"
