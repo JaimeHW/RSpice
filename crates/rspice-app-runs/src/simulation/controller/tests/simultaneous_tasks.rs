@@ -573,46 +573,53 @@ fn stop_keeps_the_tasks_that_had_finished_in_their_order() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn stop_keeps_every_finished_task_in_one_update() {
+    use rspice_simulation::runner::TestTaskPool;
+
     const QUICK: usize = 24;
-    if cores() < 2 {
-        use std::io::Write;
-        writeln!(
-            std::io::stderr(),
-            "skipped: two tasks at once need two cores"
-        )
-        .expect("announce the missing core count");
-        return;
-    }
     let quick = ".op\n.ac dec 20 1 1meg\n".repeat(QUICK / 2);
     let deck = format!(
-        "* quick tasks behind an endless one\n\
+        "* quick tasks behind a held transient\n\
          V1 in 0 DC 1 AC 1 SIN(0 1 1k)\n\
          R1 in out 1k\n\
          C1 out 0 100n\n\
-         .tran 10u 20\n\
+         .tran 1u 1m\n\
          {quick}.end\n"
     );
-    let mut state = deck_host(&deck, 2);
+    // Start only the transient and hold its worker until Stop. Even a long
+    // transient can finish before the other tasks on a busy machine.
+    let first = TestTaskPool::new(1);
+    let held = first.hold();
+    let mut state = deck_host(&deck, 1);
     let mut controller = SimulationController::new();
+    controller.solve_tasks_in(&first);
     controller.keeping_budget = LIMIT;
     press_run(&mut state, &mut controller);
+    frames_until(&mut state, &mut controller, |state, _| solving(state) == 1);
+
+    // The first task already has its worker. Let the rest take turns on
+    // a second worker while the first stays held.
+    controller.solve_tasks_in(&TestTaskPool::new(1));
+    controller.pool.width = 2;
     frames_until(&mut state, &mut controller, |state, _| {
         let record = &state.model.simulation.execution.started_tasks;
-        record.iter().filter(|task| task.finished.is_some()).count() == QUICK
+        record.len() == QUICK + 1 && record[1..].iter().all(|task| task.finished.is_some())
     });
+    assert!(
+        controller.runner.is_running(),
+        "the transient is still held"
+    );
     state
         .model
         .simulation
         .request_abort_active_run()
         .expect("the run is stoppable");
     let export_io = MockExportWorkflowIo::default();
-    // The first update tells the endless task to stop; the one after it has
-    // stopped keeps everything.
+    // Deliver Stop before releasing the transient. Once it has stopped,
+    // a single update must keep every finished task.
     controller.update(&mut state, &export_io);
-    if controller.has_active_batch() {
-        crate::simulation::controller::test_execution::wait_until_settled(&controller);
-        controller.update(&mut state, &export_io);
-    }
+    drop(held);
+    crate::simulation::controller::test_execution::wait_until_settled(&controller);
+    controller.update(&mut state, &export_io);
     assert!(!controller.has_active_batch(), "one update was enough");
     let run = stopped_run(&state);
     assert_eq!(run.analyses.len(), QUICK + 1);
