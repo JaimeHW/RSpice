@@ -49,8 +49,8 @@ pub use rspice_veriloga_runtime::{
     GeneratedVerilogAParameterBound, GeneratedVerilogAParameterDescriptor,
     GeneratedVerilogAParameterScope, GeneratedVerilogAPersistentState,
     GeneratedVerilogARollbackState, GeneratedVerilogAStampPattern,
-    GeneratedVerilogATerminalDescriptor, GeneratedVerilogATerminalDirection, Value, arithmetic,
-    integer,
+    GeneratedVerilogATerminalDescriptor, GeneratedVerilogATerminalDirection, NatureTolerances,
+    Value, arithmetic, integer,
 };
 #[cfg(feature = "veriloga-builtins-base")]
 use rspice_veriloga_runtime::{
@@ -904,6 +904,7 @@ impl BuiltinVerilogADevices {
             request,
             record_tasks,
             true,
+            None,
         )
     }
 
@@ -933,6 +934,33 @@ impl BuiltinVerilogADevices {
             request,
             record_tasks,
             false,
+            None,
+        )
+    }
+
+    /// Companion and correction loads share the same per-branch observer.
+    #[doc(hidden)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn stamp_all_observing(
+        &mut self,
+        matrix: &mut StaticMatrix,
+        rhs: &mut [Value],
+        voltages: &[Value],
+        num_nodes: usize,
+        request: GeneratedEvaluationRequest,
+        physical_rhs: bool,
+        observe: &mut dyn FnMut(usize, Value),
+    ) -> Result<(), GeneratedVerilogAEvaluationError> {
+        let record_tasks = request.evaluation_mode == GeneratedEvaluationMode::NewtonLimited;
+        self.stamp_all_in_form(
+            matrix,
+            rhs,
+            voltages,
+            num_nodes,
+            request,
+            record_tasks,
+            physical_rhs,
+            Some(observe),
         )
     }
 
@@ -946,6 +974,7 @@ impl BuiltinVerilogADevices {
         request: GeneratedEvaluationRequest,
         record_tasks: bool,
         physical_rhs: bool,
+        mut observe: Option<&mut dyn FnMut(usize, Value)>,
     ) -> Result<(), GeneratedVerilogAEvaluationError> {
         let request = GeneratedEvaluationRequest {
             analysis: self
@@ -965,6 +994,10 @@ impl BuiltinVerilogADevices {
                     request,
                     record_tasks,
                     physical_rhs,
+                    match &mut observe {
+                        Some(callback) => Some(&mut **callback),
+                        None => None,
+                    },
                 )
                 .map_err(|source| GeneratedVerilogAEvaluationError {
                     instance_name: device.instance_name.clone(),
@@ -2198,6 +2231,15 @@ impl BuiltinVerilogAInstance {
             .filter(|&node| node > 0)
     }
 
+    /// Translate declared physical limits after topology and terminal binding.
+    #[doc(hidden)]
+    pub fn bound_node_tolerances(&self) -> impl Iterator<Item = (usize, NatureTolerances)> + '_ {
+        builtins::descriptor(self.model_name)
+            .map_or(&[][..], |descriptor| descriptor.node_tolerances)
+            .iter()
+            .map(|&(index, limits)| (self.nodes[index], limits))
+    }
+
     /// Each terminal whose potential is not a voltage, with the circuit node
     /// it sits on and that potential's units. The shipped models declare only
     /// `electrical` and `thermal` terminals.
@@ -2672,6 +2714,7 @@ impl BuiltinVerilogAInstance {
             },
             false,
             true,
+            None,
         )
     }
 
@@ -2704,6 +2747,7 @@ impl BuiltinVerilogAInstance {
             request,
             record_tasks,
             false,
+            None,
         )
     }
 
@@ -2720,6 +2764,7 @@ impl BuiltinVerilogAInstance {
         request: GeneratedEvaluationRequest,
         record_tasks: bool,
         physical_rhs: bool,
+        observe: Option<&mut dyn FnMut(usize, Value)>,
     ) -> Result<(), GeneratedEvaluationError> {
         let GeneratedEvaluationRequest {
             analysis,
@@ -2787,6 +2832,9 @@ impl BuiltinVerilogAInstance {
             if physical_rhs {
                 stamper = stamper.with_physical_rhs(physical_iterate);
             }
+            if let Some(observe) = observe {
+                stamper = stamper.with_flow_observer(observe);
+            }
             self.kind.stamp(&ctx, &mut stamper);
             stamper.non_finite_contribution()
         } else {
@@ -2808,6 +2856,9 @@ impl BuiltinVerilogAInstance {
             );
             if physical_rhs {
                 stamper = stamper.with_physical_rhs(physical_iterate);
+            }
+            if let Some(observe) = observe {
+                stamper = stamper.with_flow_observer(observe);
             }
             self.kind.stamp(&ctx, &mut stamper);
             let non_finite = stamper.non_finite_contribution();

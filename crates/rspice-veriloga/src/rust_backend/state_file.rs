@@ -513,6 +513,24 @@ impl Default for ParameterContext {
     out.push_str(&format!(
         "    pub const INTERNAL_STATE_NODES: &[usize] = &[{internal_state_nodes}];\n"
     ));
+    let runtime = &options.runtime_path;
+    write!(
+        out,
+        "    pub const NODE_TOLERANCES: &[(usize, {runtime}::NatureTolerances)] = &["
+    )
+    .unwrap();
+    for (i, (index, limit)) in artifact.hir.node_tolerances.iter().enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        write!(
+            out,
+            "({index}, {runtime}::NatureTolerances {{ potential: {:?}, flow: {:?} }})",
+            limit.potential, limit.flow
+        )
+        .unwrap();
+    }
+    out.push_str("];\n");
     out.push_str(&format!(
         "    pub const BRANCH_COUNT: usize = {branch_count};\n"
     ));

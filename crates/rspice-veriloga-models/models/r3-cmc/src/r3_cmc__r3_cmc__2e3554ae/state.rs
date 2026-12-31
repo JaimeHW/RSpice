@@ -572,6 +572,7 @@ impl Instance {
 	pub const INTERNAL_NODE_NAMES: [&str; 4] = ["i1", "i2", "__flow_state0", "__flow_state1"];
 
 	pub const INTERNAL_STATE_NODES: &[usize] = &[2, 3];
+	pub const NODE_TOLERANCES: &[(usize, rspice_veriloga_runtime::NatureTolerances)] = &[(0, rspice_veriloga_runtime::NatureTolerances { potential: Some(1e-6), flow: Some(1e-12) }), (1, rspice_veriloga_runtime::NatureTolerances { potential: Some(1e-6), flow: Some(1e-12) }), (2, rspice_veriloga_runtime::NatureTolerances { potential: Some(1e-6), flow: Some(1e-12) }), (3, rspice_veriloga_runtime::NatureTolerances { potential: Some(0.0001), flow: Some(1e-9) }), (4, rspice_veriloga_runtime::NatureTolerances { potential: Some(1e-6), flow: Some(1e-12) }), (5, rspice_veriloga_runtime::NatureTolerances { potential: Some(1e-6), flow: Some(1e-12) })];
 	pub const BRANCH_COUNT: usize = 0;
 	pub const PARAMETER_COUNT: usize = 128;
 	pub const VARIABLE_COUNT: usize = 344;

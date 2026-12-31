@@ -2132,6 +2132,8 @@ pub struct GeneratedStamper<'a> {
     /// external-node prefix; contributions involving later internal nodes are
     /// deliberately ignored while their external endpoint is still recorded.
     terminal_currents: Option<&'a mut [Value]>,
+    /// Physical current magnitudes before summing contributions on a row.
+    flow_observer: Option<&'a mut dyn FnMut(usize, Value)>,
     voltages: &'a [Value],
     /// A non-finite value reached the Jacobian.
     ///
@@ -2199,6 +2201,7 @@ impl<'a> GeneratedStamper<'a> {
             cache,
             rhs: Some(rhs),
             terminal_currents: None,
+            flow_observer: None,
             voltages,
             saw_non_finite_matrix: false,
             saw_non_finite_rhs: false,
@@ -2249,6 +2252,7 @@ impl<'a> GeneratedStamper<'a> {
             cache,
             rhs: Some(rhs),
             terminal_currents: Some(terminal_currents),
+            flow_observer: None,
             voltages,
             saw_non_finite_matrix: false,
             saw_non_finite_rhs: false,
@@ -2268,6 +2272,7 @@ impl<'a> GeneratedStamper<'a> {
             cache,
             rhs: None,
             terminal_currents: None,
+            flow_observer: None,
             voltages,
             saw_non_finite_matrix: false,
             saw_non_finite_rhs: false,
@@ -2521,6 +2526,14 @@ impl<'a> GeneratedStamper<'a> {
         }
     }
 
+    /// Report branch-current magnitudes on physical circuit nodes, including
+    /// internal endpoints. Matrix indices are zero based, node IDs are not.
+    #[doc(hidden)]
+    pub fn with_flow_observer(mut self, observer: &'a mut dyn FnMut(usize, Value)) -> Self {
+        self.flow_observer = Some(observer);
+        self
+    }
+
     #[inline]
     fn observe_terminal_current_pair(
         &mut self,
@@ -2528,6 +2541,17 @@ impl<'a> GeneratedStamper<'a> {
         neg: Option<usize>,
         value: Value,
     ) {
+        if let Some(observe) = &mut self.flow_observer {
+            for local in [pos, neg].into_iter().flatten() {
+                if let Some(row) = self
+                    .cache
+                    .node_axis(local)
+                    .and_then(|axis| self.cache.axis_matrix_index(axis))
+                {
+                    observe(row + 1, value.abs());
+                }
+            }
+        }
         let Some(currents) = &mut self.terminal_currents else {
             return;
         };
@@ -4206,7 +4230,7 @@ mod fixed_lane_tests {
         const INSTANCE_PARAMETER: GeneratedVerilogAParameterDescriptor =
             GeneratedVerilogAParameterDescriptor::instance("instance_only", Some(1.0));
 
-        assert_eq!(GENERATED_VERILOGA_DESCRIPTOR_ABI_VERSION, 8);
+        assert_eq!(GENERATED_VERILOGA_DESCRIPTOR_ABI_VERSION, 9);
         const ARRAY: GeneratedVerilogAParameterDescriptor =
             GeneratedVerilogAParameterDescriptor::instance("coefficients", Some(0.0)).array();
         const {
@@ -4911,19 +4935,26 @@ mod fixed_lane_tests {
         let mut cache = GeneratedStaticStampCache::default();
         cache.link(&matrix, &nodes, &branches, 2);
 
+        let mut flows = Vec::new();
         {
+            let mut observe = |node, value| flows.push((node, value));
             let mut stamper = GeneratedStamper::new_with_static_cache_and_terminal_currents(
                 &mut matrix,
                 &mut rhs,
                 &voltages,
                 &cache,
                 &mut currents,
-            );
+            )
+            .with_flow_observer(&mut observe);
             stamper.stamp_current_sparse_local::<0, 0>(Some(0), Some(2), 2.0, [], [], [], [], 1.0);
             stamper.stamp_current_sparse_local::<0, 0>(Some(1), Some(2), 3.0, [], [], [], [], 1.0);
             stamper.stamp_potential_branch_local(Some(0), Some(2), 0, 4.0);
         }
 
+        assert_eq!(
+            flows,
+            [(1, 2.), (2, 2.), (1, 3.), (2, 3.), (1, 1.), (2, 1.)]
+        );
         assert_eq!(
             currents,
             [1.0, 3.0, -4.0],

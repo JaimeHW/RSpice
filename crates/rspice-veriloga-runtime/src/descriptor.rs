@@ -61,7 +61,8 @@ impl NatureTolerances {
 /// Version 6 carries each parameter's units and description from its source.
 /// Version 7 carries the module's operating-point outputs.
 /// Version 8 carries union and exclusion intervals as declaration clauses.
-pub const GENERATED_VERILOGA_DESCRIPTOR_ABI_VERSION: u32 = 8;
+/// Version 9 carries local physical potential and flow tolerances.
+pub const GENERATED_VERILOGA_DESCRIPTOR_ABI_VERSION: u32 = 9;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GeneratedVerilogAParameterScope {
@@ -362,6 +363,8 @@ pub struct GeneratedVerilogAModelDescriptor {
     /// Sorted indices into `internal_node_names` occupied by mathematical states.
     /// Hosts must exclude these unknowns from electrical shunts and voltage clamps.
     pub internal_state_nodes: &'static [usize],
+    /// Ordered by local node index, terminals before internal nodes.
+    pub node_tolerances: &'static [(usize, NatureTolerances)],
     pub branch_count: usize,
     /// Every matrix location and right-hand-side row the model's stamps can
     /// write, whatever its parameters and bias.

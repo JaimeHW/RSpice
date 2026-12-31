@@ -7,7 +7,7 @@
 pub use rspice_core_devices::device::veriloga_builtins::GeneratedVerilogAModelDescriptor;
 use rspice_core_devices::device::veriloga_builtins::{
     GENERATED_VERILOGA_DESCRIPTOR_ABI_VERSION, GeneratedVerilogATerminalDirection,
-    generated_veriloga_model_descriptor, generated_veriloga_model_descriptors,
+    NatureTolerances, generated_veriloga_model_descriptor, generated_veriloga_model_descriptors,
 };
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
@@ -139,6 +139,17 @@ fn validate_generated_veriloga_descriptor(
     {
         return Err(format!(
             "generated Verilog-A model '{}' has invalid internal-state metadata",
+            descriptor.model_name
+        ));
+    }
+    if !NatureTolerances::valid_layout(
+        descriptor.node_tolerances,
+        descriptor.terminals.len(),
+        descriptor.internal_node_names.len(),
+        descriptor.internal_state_nodes,
+    ) {
+        return Err(format!(
+            "generated Verilog-A model '{}' has invalid physical node tolerances",
             descriptor.model_name
         ));
     }
@@ -282,7 +293,7 @@ fn generated_veriloga_descriptor_signature(
     descriptor: &GeneratedVerilogAModelDescriptor,
 ) -> String {
     let mut hasher = Sha256::new();
-    hasher.update(b"rspice-generated-veriloga-descriptor-signature-v4\0");
+    hasher.update(b"rspice-generated-veriloga-descriptor-signature-v5\0");
     hash_u64(&mut hasher, u64::from(descriptor.abi_version));
     hash_text(&mut hasher, descriptor.model_name);
     hash_text(&mut hasher, descriptor.module_name);
@@ -293,6 +304,14 @@ fn generated_veriloga_descriptor_signature(
     hash_u64(&mut hasher, descriptor.internal_state_nodes.len() as u64);
     for &index in descriptor.internal_state_nodes {
         hash_u64(&mut hasher, index as u64);
+    }
+    hash_u64(&mut hasher, descriptor.node_tolerances.len() as u64);
+    for &(index, limits) in descriptor.node_tolerances {
+        hash_u64(&mut hasher, index as u64);
+        for value in [limits.potential, limits.flow] {
+            // NaNs are invalid, so all-ones distinguishes absence from zero.
+            hash_u64(&mut hasher, value.map_or(u64::MAX, f64::to_bits));
+        }
     }
     hash_generated_veriloga_interface(&mut hasher, descriptor);
     format!("{:x}", hasher.finalize())
@@ -431,6 +450,7 @@ mod descriptor_v2_tests {
             total_node_count: 2,
             internal_node_names: &["state"],
             internal_state_nodes: &[],
+            node_tolerances: &[],
             branch_count: 0,
             stamp_pattern:
                 rspice_core_devices::device::veriloga_builtins::GeneratedVerilogAStampPattern::EMPTY,
@@ -451,6 +471,26 @@ mod descriptor_v2_tests {
         };
         validate_generated_veriloga_descriptor(&BASE).unwrap();
         validate_generated_veriloga_descriptor(&state).unwrap();
+        let local = GeneratedVerilogAModelDescriptor {
+            node_tolerances: &[(
+                1,
+                NatureTolerances {
+                    potential: None,
+                    flow: Some(0.),
+                },
+            )],
+            ..BASE
+        };
+        validate_generated_veriloga_descriptor(&local).unwrap();
+        assert_ne!(
+            generated_veriloga_descriptor_signature(&BASE),
+            generated_veriloga_descriptor_signature(&local)
+        );
+        let invalid = GeneratedVerilogAModelDescriptor {
+            internal_state_nodes: &[0],
+            ..local
+        };
+        assert!(validate_generated_veriloga_descriptor(&invalid).is_err());
         assert_ne!(
             generated_veriloga_descriptor_signature(&BASE),
             generated_veriloga_descriptor_signature(&state)

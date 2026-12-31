@@ -405,6 +405,7 @@ impl Instance {
 	pub const INTERNAL_NODE_NAMES: [&str; 7] = ["di", "si", "gi", "gm", "bi", "sbulk", "dbulk"];
 
 	pub const INTERNAL_STATE_NODES: &[usize] = &[];
+	pub const NODE_TOLERANCES: &[(usize, rspice_veriloga_runtime::NatureTolerances)] = &[(0, rspice_veriloga_runtime::NatureTolerances { potential: Some(1e-6), flow: Some(1e-12) }), (1, rspice_veriloga_runtime::NatureTolerances { potential: Some(1e-6), flow: Some(1e-12) }), (2, rspice_veriloga_runtime::NatureTolerances { potential: Some(1e-6), flow: Some(1e-12) }), (3, rspice_veriloga_runtime::NatureTolerances { potential: Some(1e-6), flow: Some(1e-12) }), (4, rspice_veriloga_runtime::NatureTolerances { potential: Some(0.0001), flow: Some(1e-9) }), (5, rspice_veriloga_runtime::NatureTolerances { potential: Some(1e-6), flow: Some(1e-12) }), (6, rspice_veriloga_runtime::NatureTolerances { potential: Some(1e-6), flow: Some(1e-12) }), (7, rspice_veriloga_runtime::NatureTolerances { potential: Some(1e-6), flow: Some(1e-12) }), (8, rspice_veriloga_runtime::NatureTolerances { potential: Some(1e-6), flow: Some(1e-12) }), (9, rspice_veriloga_runtime::NatureTolerances { potential: Some(1e-6), flow: Some(1e-12) }), (10, rspice_veriloga_runtime::NatureTolerances { potential: Some(1e-6), flow: Some(1e-12) }), (11, rspice_veriloga_runtime::NatureTolerances { potential: Some(1e-6), flow: Some(1e-12) })];
 	pub const BRANCH_COUNT: usize = 3;
 	pub const PARAMETER_COUNT: usize = 48;
 	pub const VARIABLE_COUNT: usize = 205;
