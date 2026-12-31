@@ -410,18 +410,16 @@ impl RuntimeStateLayout {
     }
 }
 
-/// Collision-resistant identity of every ordered runtime slot/table that a
-/// compiled native or browser image addresses by numeric index.
+/// Identity of each runtime slot/table addressed by a compiled image or
+/// an accepted-state checkpoint.
 ///
 /// Canonical MIR authenticates the equations, but derivative-shadow variables
 /// and several bytecode-era runtime tables are materialized only in
 /// [`CompiledModel`].  Their exact order is therefore part of the executable
 /// ABI and must participate in cross-allocation cache reuse.
-#[cfg(any(feature = "native", feature = "wasm-jit"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct CompiledModelLayoutIdentity(pub(crate) blake3::Hash);
 
-#[cfg(any(feature = "native", feature = "wasm-jit"))]
 pub(crate) fn compiled_model_layout_identity(model: &CompiledModel) -> CompiledModelLayoutIdentity {
     fn usize_field(hasher: &mut blake3::Hasher, value: usize) {
         hasher.update(&(value as u64).to_le_bytes());
@@ -482,7 +480,8 @@ pub(crate) fn compiled_model_layout_identity(model: &CompiledModel) -> CompiledM
     }
 
     let mut hasher = blake3::Hasher::new();
-    hasher.update(b"rspice-compiled-model-layout-v1\0");
+    hasher.update(b"rspice-compiled-model-layout-v2\0");
+    hasher.update(&[model.limexp as u8]);
     if model.row_charges.is_some() {
         // The same source and MIR can also use per-site histories.
         hasher.update(b"terminal-charges\0");
@@ -497,6 +496,19 @@ pub(crate) fn compiled_model_layout_identity(model: &CompiledModel) -> CompiledM
     usize_field(&mut hasher, model.parameters.len());
     for parameter in &model.parameters {
         string_field(&mut hasher, &parameter.name);
+        hasher.update(&[
+            u8::from(parameter.is_integer),
+            u8::from(parameter.is_array),
+            u8::from(parameter.is_public),
+            u8::from(parameter.instance_string.is_some()),
+        ]);
+        if let Some(input) = &parameter.instance_string {
+            string_field(&mut hasher, &input.suffix);
+            usize_field(&mut hasher, input.values.len());
+            for value in &input.values {
+                string_field(&mut hasher, value);
+            }
+        }
     }
 
     usize_field(&mut hasher, model.num_variables);
@@ -8416,6 +8428,11 @@ impl VerilogADevice {
 
     fn checkpoint_shape_identity(&self) -> SmolStr {
         let mut hasher = blake3::Hasher::new();
+        // The source digest alone cannot distinguish elaborations of a
+        // parameterized hierarchy. Keep this off the Newton and retry paths.
+        hasher.update(b"rspice-instance-checkpoint-v2\0");
+        hasher.update(&crate::canonical_ir::CANONICAL_IR_SCHEMA_VERSION.to_le_bytes());
+        hasher.update(compiled_model_layout_identity(&self.model).0.as_bytes());
         let mut add_bytes = |bytes: &[u8]| {
             hasher.update(&(bytes.len() as u64).to_le_bytes());
             hasher.update(bytes);
@@ -8423,10 +8440,15 @@ impl VerilogADevice {
         add_bytes(self.model.name.as_bytes());
         add_bytes(self.model.source_digest.as_bytes());
         add_bytes(self.name.as_bytes());
+        add_bytes(&self.context.port_connected);
+        add_bytes(&self.context.param_given);
+        hasher.update(&self.context.multiplicity.to_bits().to_le_bytes());
         for value in [
+            self.context.parameters.len(),
             self.node_mapping.len(),
             self.internal_node_indices.len(),
             self.branch_current_indices.len(),
+            self.branch_equation_abstols.len(),
             self.context.variables.len(),
             self.context.state_values.len(),
             self.context.delay_buffers.len(),
@@ -8438,11 +8460,20 @@ impl VerilogADevice {
         ] {
             hasher.update(&(value as u64).to_le_bytes());
         }
-        for value in self.context.parameters.iter() {
+        for value in self
+            .context
+            .parameters
+            .iter()
+            .chain(self.branch_equation_abstols.iter())
+        {
             hasher.update(&value.to_bits().to_le_bytes());
         }
-        hasher.update(&self.context.param_given);
-        for value in self.node_mapping.iter() {
+        for value in self
+            .node_mapping
+            .iter()
+            .chain(self.internal_node_indices.iter())
+            .chain(self.branch_current_indices.iter())
+        {
             hasher.update(&(*value as u64).to_le_bytes());
         }
         SmolStr::new(hasher.finalize().to_hex().as_str())

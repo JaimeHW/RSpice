@@ -324,6 +324,69 @@ fn branch_guards_follow_solver_phase_and_held_event_state() {
 }
 
 #[test]
+fn checkpoint_rejects_equal_size_solver_rebindings_and_different_multiplicity() {
+    let make = || Circuit::new("V(a)<+V(g);").device;
+    let original = make().checkpoint_state().unwrap();
+    let mut device = make();
+    device.validate_checkpoint_state(&original).unwrap();
+    device.set_branch_current_indices(&[4]);
+    assert!(device.validate_checkpoint_state(&original).is_err());
+    device.set_branch_current_indices(&[3]);
+    device.validate_checkpoint_state(&original).unwrap();
+    device.set_multiplicity(2.0);
+    assert!(device.validate_checkpoint_state(&original).is_err());
+    device.set_multiplicity(1.0);
+    device.validate_checkpoint_state(&original).unwrap();
+}
+
+#[test]
+fn checkpoint_binds_to_resolved_layout_even_with_unchanged_source_digest() {
+    let source = "discipline tiny; potential Voltage; flow Current;
+        flow.abstol=1e-20; enddiscipline
+        module x(p); inout p; tiny p,mid; parameter real g=1.0;
+        analog begin I(p,mid)<+g*V(p,mid); I(mid)<+V(mid); end endmodule";
+    let report = VerilogACompiler::default()
+        .compile_runtime(source, None)
+        .unwrap();
+    let model = report.model;
+    let make = |model| {
+        // Native images check the canonical artifact at load time. Raw
+        // bytecode must also reject reuse at the checkpoint boundary.
+        let mut d = if cfg!(any(
+            feature = "native",
+            all(target_arch = "wasm32", feature = "wasm-jit")
+        )) {
+            VerilogADevice::try_new_with_canonical_ir("X1", model, &report.canonical_ir, &[1])?
+        } else {
+            VerilogADevice::try_new("X1", model, &[1])?
+        };
+        d.try_set_internal_node_indices(&[2])?;
+        Ok(d)
+    };
+    let image = make(model.clone()).unwrap().checkpoint_state().unwrap();
+    let mut device = make(model.clone()).unwrap();
+    device.validate_checkpoint_state(&image).unwrap();
+    device.set_internal_node_indices(&[3]);
+    assert!(device.validate_checkpoint_state(&image).is_err());
+    let reject = |changed| {
+        assert!(
+            make(changed)
+                .and_then(|d| d.validate_checkpoint_state(&image))
+                .is_err()
+        )
+    };
+    let mut changed = model.clone();
+    changed.node_tolerances[0].1.flow = Some(1e-22);
+    reject(changed);
+    let mut changed = model.clone();
+    changed.terminal_names[0] = "P".into();
+    reject(changed);
+    let mut changed = model;
+    changed.parameters[0].is_integer = true;
+    reject(changed);
+}
+
+#[test]
 fn branch_retry_and_checkpoint_restore_the_accepted_kind() {
     let mut circuit = Circuit::new("if(V(g)>0.5) V(a)<+0;");
     let kind = circuit.switches[0];
