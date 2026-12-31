@@ -252,6 +252,9 @@ pub(super) struct InstanceCoordinates<'a> {
 #[derive(Clone, Debug)]
 pub(super) struct ShootingBasis {
     unknowns: usize,
+    /// Physical voltage floors by matrix row and their corresponding
+    /// perturbation scales. Usually empty.
+    potential_limits: std::collections::BTreeMap<usize, (Option<Value>, Value)>,
     #[cfg(feature = "veriloga")]
     models: Vec<ModelCoordinates>,
     /// The carried code models, which close `z` and follow the discrete
@@ -472,7 +475,10 @@ impl Probe {
 
 impl ShootingBasis {
     /// Lay out the coordinates of `image`.
-    pub(super) fn of(image: &CapturedTransientState) -> Result<Self, SimulationError> {
+    pub(super) fn of(
+        image: &CapturedTransientState,
+        (voltage_abstol, current_abstol): (Value, Value),
+    ) -> Result<Self, SimulationError> {
         let circuit = &image.circuit;
         let unknowns = image.solution.len();
         let num_nodes = circuit.num_nodes();
@@ -511,6 +517,23 @@ impl ShootingBasis {
             .collect();
         let mut basis = Self {
             unknowns,
+            potential_limits: circuit
+                .nature_tolerances
+                .iter()
+                .map(|(&node, row)| {
+                    // A fixed one-volt scale can jump outside the device's
+                    // domain. For a sensitive KCL row use the host voltage
+                    // resolution as the minimum probe scale. This changes
+                    // the difference step, never the voltage acceptance bound.
+                    let potential = row.limits.potential;
+                    let mut scale = potential
+                        .map_or(1.0, |limit| limit / voltage_abstol.max(Value::MIN_POSITIVE));
+                    if row.limits.flow.is_some_and(|limit| limit < current_abstol) {
+                        scale = scale.min(voltage_abstol);
+                    }
+                    (node - 1, (potential, scale.clamp(Value::EPSILON, 1.0)))
+                })
+                .collect(),
             #[cfg(feature = "veriloga")]
             models: Vec::new(),
             code_models: Vec::new(),

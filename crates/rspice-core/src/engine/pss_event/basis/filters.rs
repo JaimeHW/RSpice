@@ -407,10 +407,24 @@ impl ShootingBasis {
     /// is measured against: for a filter's state no less than its size over
     /// a period, which its value at one instant may be far below.
     pub(in crate::engine::pss_event) fn scale(&self, index: usize, value: Value) -> Value {
+        if let Some(&(_, scale)) = self.potential_limits.get(&index) {
+            return value.abs().max(scale);
+        }
         match self.filter_at(index) {
             Some((filter, state)) => value.abs().max(filter.sizes[state]),
             None => self.unit(index).scale(value),
         }
+    }
+
+    pub(in crate::engine::pss_event) fn potential_abstol(
+        &self,
+        index: usize,
+        global: Value,
+    ) -> Value {
+        self.potential_limits
+            .get(&index)
+            .and_then(|&(limit, _)| limit)
+            .map_or(global, |limit| global.min(limit))
     }
 
     /// The absolute tolerance of coordinate `index` where a filter gives it

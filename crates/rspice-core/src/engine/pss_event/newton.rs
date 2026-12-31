@@ -589,9 +589,12 @@ impl Orbit<'_> {
             CoordinateUnit::Angle => 0.0,
             CoordinateUnit::Model => self.basis.filter_floor(index).unwrap_or(0.0),
         };
+        let floor = self
+            .basis
+            .potential_abstol(index, resolution.max(self.config.abstol));
         (self.config.tolerance * peak)
-            .max(resolution)
-            .max(self.config.abstol)
+            .max(floor)
+            .max(Value::MIN_POSITIVE)
     }
 
     /// Every coordinate's periodicity tolerance over the period `traversal`

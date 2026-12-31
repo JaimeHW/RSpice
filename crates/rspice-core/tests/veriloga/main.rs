@@ -91,6 +91,8 @@ mod mixed_step_estimate;
 #[cfg(feature = "veriloga")]
 mod module_charge;
 #[cfg(feature = "veriloga")]
+mod nature_tolerances;
+#[cfg(feature = "veriloga")]
 mod nested_ddt;
 #[cfg(feature = "veriloga")]
 mod periodic_filters;

@@ -1233,6 +1233,10 @@ impl PssCircuit {
             current
         } else if self.basis.node_units[index + 1] == CoordinateUnit::ScaledCharge {
             charge / 1e-9
+        } else if !self.nature_tolerances.is_empty() {
+            self.node_nature_tolerances(index + 1)
+                .potential
+                .map_or(node, |limit| node.min(limit))
         } else {
             node
         }

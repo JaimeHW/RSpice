@@ -334,7 +334,7 @@ impl Orbit<'_> {
         let unknowns = self.states.iter().map(|&row| {
             let floor = match self.basis.unit(row) {
                 CoordinateUnit::Ampere => abstol,
-                _ => vntol,
+                _ => self.basis.potential_abstol(row, vntol),
             };
             RefinementTolerance::from_peak(peak(&|over| over.peaks[row]), reltol, floor)
         });

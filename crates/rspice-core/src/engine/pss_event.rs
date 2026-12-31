@@ -1219,7 +1219,8 @@ impl Engine {
         let last = images.last().ok_or_else(|| {
             SimulationError::Circuit("PSS stabilization captured no boundary image".to_string())
         })?;
-        let provisional = ShootingBasis::of(last)?;
+        let physical_limits = (resolved.voltage_abstol(), resolved.current_abstol());
+        let provisional = ShootingBasis::of(last, physical_limits)?;
         let history = boundary::events(&provisional, &probes);
         let guard = super::transient::switch_crossing::RESOLVED_SHARE * period;
         let candidate_probes: Vec<(Value, &basis::Probe)> = images
@@ -1283,7 +1284,7 @@ impl Engine {
         {
             return Err(refusal);
         }
-        let mut basis = ShootingBasis::of(&image)?;
+        let mut basis = ShootingBasis::of(&image, physical_limits)?;
         basis.fix_clocks(&image.circuit, period);
         basis
             .count_turns(

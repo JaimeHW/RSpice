@@ -5179,6 +5179,7 @@ impl Engine {
                             settled
                         };
                     let voltage_converged = physical_update_converged
+                        && self.nature_update_converged(circuit, &new_solution, &proposal)
                         && (update_weights.is_none()
                             || super::transient::select_xyce_transient_update_norm(
                                 uses_damped_newton,
@@ -5331,7 +5332,9 @@ impl Engine {
         } else {
             self.pss_stamp_system(circuit, matrix, rhs, step, solution, true, None)?;
         }
-        if !self.pss_residual_convergence_met(circuit, matrix, solution, rhs, step) {
+        if !self.nature_kcl_converged(circuit, matrix, solution, rhs, false)
+            || !self.pss_residual_convergence_met(circuit, matrix, solution, rhs, step)
+        {
             return Ok(false);
         }
         let check_winding_residual = correction_form && !circuit.inductors.is_empty();
