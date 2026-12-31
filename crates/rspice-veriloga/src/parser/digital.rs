@@ -540,9 +540,7 @@ impl Parser<'_> {
         // driver and the same resolution as plain wreal are required.
         if self.check(TokenKind::Real) {
             if module.language == SourceLanguage::SystemVerilog {
-                return Err(self.unsupported_current(
-                    "a built-in net with real data in SystemVerilog. Declare a nettype of real data (IEEE 1800-2017 §6.7.1)",
-                ));
+                return Err(self.invalid_sv_real_net());
             }
             if !plain_wire || strength.is_some() {
                 return Err(self.unsupported_current(

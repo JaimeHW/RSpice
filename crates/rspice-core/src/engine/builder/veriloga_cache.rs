@@ -672,7 +672,8 @@ use super::*;
 // Version 263 evaluates live four-state disable expressions on wrapped properties.
 // Version 264 preserves explicit timer tolerance sites in serialized bytecode.
 // Version 265 retains two-state parameter domains on invalid bit selects.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 265;
+// Version 266 rejects built-in SystemVerilog nets with real data at their declaration.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 266;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]

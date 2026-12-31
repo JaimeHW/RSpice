@@ -1018,9 +1018,25 @@ fn traditional_ams_math_does_not_claim_systemverilog_routine_names() {
 #[test]
 fn real_data_on_a_builtin_systemverilog_wire_requires_a_nettype() {
     let files = Sources::new();
-    files.write("m.sv", "module m; wire real r; endmodule");
-    let refusal = files.refusal(&["m.sv"], "m");
-    assert!(refusal.message.contains("nettype"), "{refusal:?}");
+    for source in [
+        "module m;\nwire real r; endmodule",
+        "module m(\ninput wire real r); endmodule",
+        "module m(\noutput wire real r); endmodule",
+        "module m(r);\ninout tri real r; endmodule",
+    ] {
+        files.write("m.sv", source);
+        let refusal = files.refusal(&["m.sv"], "m");
+        assert_eq!(refusal.line, Some(2), "{refusal:?}");
+        assert_eq!(refusal.code, "VA-PARSE-EXPECTED", "{refusal:?}");
+        assert!(refusal.message.contains("nettype"), "{refusal:?}");
+        assert!(refusal.message.contains("built-in net"), "{refusal:?}");
+    }
+    files.write(
+        "m.sv",
+        "package pk; nettype real rn; endpackage\n\
+        module m(input pk::rn src, output pk::rn dst); assign dst=src; endmodule",
+    );
+    files.compiles(&["m.sv"], "m");
 }
 
 #[test]

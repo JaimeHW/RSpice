@@ -2410,6 +2410,9 @@ impl<'a> Parser<'a> {
             } else {
                 None
             };
+        if explicit_net.is_some() && self.check(TokenKind::Real) {
+            return Err(self.invalid_sv_real_net());
+        }
         let nettype = self.parse_named_net_or_port_type()?;
         let (net_type, discipline) = if nettype.is_some() {
             (Some(explicit_net.unwrap_or(PortNetType::Nettype)), None)
@@ -2427,6 +2430,14 @@ impl<'a> Parser<'a> {
             net_type,
             nettype,
         })
+    }
+
+    fn invalid_sv_real_net(&self) -> ParseError {
+        ParseError::expected(
+            "a four-state integral type on a built-in net in SystemVerilog. Use a nettype for real data (IEEE 1800-2017 §6.7.1)",
+            self.current().describe(),
+            self.current_span(),
+        )
     }
 
     /// VAMS-2023 6.5.2 puts the discipline before a net/reg type. Preserve the
