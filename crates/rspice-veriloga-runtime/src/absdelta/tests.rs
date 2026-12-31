@@ -39,6 +39,113 @@ fn initialized(value: f64) -> AbsDeltaState {
 }
 
 #[test]
+fn live_enable_rebases_at_the_interpolated_sample_and_survives_retry() {
+    let disabled = AbsDeltaControls {
+        enable: 0.0,
+        delta: 0.75,
+        ..controls()
+    };
+    let (accepted, events) = consume(interval(AbsDeltaState::default(), 0.0, 0.0, disabled));
+    assert!(events.is_empty());
+    let trial = || {
+        interval(accepted, 1.0, 1.0, controls())
+            .with_enable_bounds([(-0.25, 0.75, true)], false)
+            .unwrap()
+    };
+    let mut rejected = trial();
+    let first = rejected.next_event().unwrap().unwrap();
+    assert_eq!(first.reason, AbsDeltaReason::Enabled);
+    assert_eq!(
+        first.sample,
+        AbsDeltaSample {
+            time: 0.25,
+            value: 0.25
+        }
+    );
+    assert_eq!(first.state.last_delta(), Some(0.625));
+    assert!(rejected.candidate().is_none());
+    let (finished, events) = consume(trial());
+    assert_eq!(events.len(), 3);
+    assert_eq!(events[0], first);
+    // x - previous = 0.75 - 0.5 x during this observation.
+    close(events[1].sample.time, 2.0 / 3.0);
+    close(events[2].sample.time, 17.0 / 18.0);
+    let resumed = AbsDeltaState::from_checkpoint_words(&first.state.checkpoint_words()).unwrap();
+    let (restored, remaining) = consume(
+        interval(resumed, 1.0, 1.0, controls())
+            .with_enable_bounds([(0.0, 0.75, true)], false)
+            .unwrap(),
+    );
+    assert_eq!(remaining, events[1..]);
+    assert_eq!(restored, finished);
+}
+
+#[test]
+fn enable_windows_clip_observations_on_both_sides_including_equality() {
+    let off = AbsDeltaControls {
+        enable: 0.0,
+        ..controls()
+    };
+    let disabled = consume(interval(AbsDeltaState::default(), 0.0, 0.0, off)).0;
+    let active = initialized(0.0);
+    for (inclusive, expected) in [(false, vec![0.25]), (true, vec![0.25, 0.5])] {
+        let (ended, events) = consume(
+            interval(active, 1.0, 1.0, off)
+                .with_enable_bounds([(0.5, -0.5, inclusive)], false)
+                .unwrap(),
+        );
+        assert_eq!(
+            events.iter().map(|v| v.sample.time).collect::<Vec<_>>(),
+            expected
+        );
+        assert!(!ended.enabled);
+    }
+    // Both endpoints can be disabled, or both enabled with a disabled gap.
+    let bounds = [(-0.25, 0.75, true), (0.75, -0.25, false)];
+    let (ended, events) = consume(
+        interval(disabled, 1.0, 1.0, off)
+            .with_enable_bounds(bounds, false)
+            .unwrap(),
+    );
+    assert_eq!(
+        events.iter().map(|v| v.sample.time).collect::<Vec<_>>(),
+        [0.25, 0.5]
+    );
+    assert!(!ended.enabled);
+    let (ended, events) = consume(
+        interval(active, 1.0, 1.0, controls())
+            .with_enable_bounds(bounds, true)
+            .unwrap(),
+    );
+    assert_eq!(
+        events.iter().map(|v| v.sample.time).collect::<Vec<_>>(),
+        [0.75, 1.0]
+    );
+    assert_eq!(events[0].reason, AbsDeltaReason::Enabled);
+    assert!(ended.enabled);
+
+    let strict = consume(
+        interval(disabled, 1.0, 1.0, controls())
+            .with_enable_bounds([(-0.25, 0.75, false)], false)
+            .unwrap(),
+    )
+    .1;
+    assert_eq!(strict[0].sample.time, 0.25_f64.next_up());
+    let change = AbsDeltaControls {
+        delta: 0.0,
+        ..controls()
+    };
+    let events = consume(
+        interval(disabled, 1.0, 1.0, change)
+            .with_enable_bounds([(-0.25, 0.75, false)], false)
+            .unwrap(),
+    )
+    .1;
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].sample.time, 1.0);
+}
+
+#[test]
 fn checkpoint_retains_suppressed_events_and_turning_points() {
     let control = AbsDeltaControls {
         time_tolerance: 1.0,

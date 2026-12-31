@@ -770,20 +770,26 @@ impl CanonicalDigitalPlan {
             if !valid
                 || !event_signals.insert(observer.signal)
                 || self.drivers_of(observer.signal).next().is_some()
-                || observer.operands.iter().any(|id| {
-                    self.analog_probe(*id).is_none_or(|probe| {
-                        probe.retained
-                            || probe.event_signal.is_some()
-                            || probe.quantity != super::digital::DigitalAnalogQuantity::RealVariable
-                            || !matches!(
-                                probe.target,
-                                super::digital::DigitalAnalogProbeTarget::Variable { .. }
-                            )
+                || (observer.enable_outside && observer.enable_bounds.is_empty())
+                || observer
+                    .operands
+                    .iter()
+                    .chain(observer.enable_bounds.iter().map(|(id, _)| id))
+                    .any(|id| {
+                        self.analog_probe(*id).is_none_or(|probe| {
+                            probe.retained
+                                || probe.event_signal.is_some()
+                                || probe.quantity
+                                    != super::digital::DigitalAnalogQuantity::RealVariable
+                                || !matches!(
+                                    probe.target,
+                                    super::digital::DigitalAnalogProbeTarget::Variable { .. }
+                                )
+                        })
                     })
-                })
             {
                 return Err(error(
-                    "absdelta requires an independent initialized occurrence signal and five analog operand probes",
+                    "absdelta requires an independent initialized occurrence signal, five operand probes and valid enable bounds",
                 ));
             }
         }

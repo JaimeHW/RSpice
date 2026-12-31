@@ -251,6 +251,23 @@ impl MixedDigitalCoordinator {
                 cursor.observation_time.is_none(),
             )
             .map_err(observation_error)?;
+            if !observer.enable_bounds.is_empty() && cursor.observation_time.is_some() {
+                // These are evaluated real margins, never interpolated booleans.
+                // The cursor bank only advances with an accepted or settled interval.
+                let bounds = observer.enable_bounds.iter().map(|&(probe, inclusive)| {
+                    let id = usize::from(probe);
+                    let left = cursor.observation_probes.get(id).copied().flatten();
+                    let right = endpoint[id];
+                    (
+                        left.unwrap_or(f64::NAN),
+                        right.unwrap_or(f64::NAN),
+                        inclusive,
+                    )
+                });
+                interval = interval
+                    .with_enable_bounds(bounds, observer.enable_outside)
+                    .map_err(observation_error)?;
+            }
             let next = interval.next_event().map_err(observation_error)?;
             observers.push(PendingObservation {
                 signal: observer.signal,

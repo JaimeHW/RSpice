@@ -169,6 +169,24 @@ impl MixedDigitalCoordinator {
                 })
                 .collect();
             let values = values?;
+            if !observer.enable_bounds.is_empty() {
+                let mut inside = true;
+                for &(probe, inclusive) in &observer.enable_bounds {
+                    let margin = self
+                        .accepted_observation_probes
+                        .get(usize::from(probe))
+                        .copied()
+                        .flatten()
+                        .filter(|value| value.is_finite())
+                        .ok_or_else(|| {
+                            format!("observer {index} checkpoint has no enable bound")
+                        })?;
+                    inside &= margin > 0.0 || (inclusive && margin == 0.0);
+                }
+                if (inside ^ observer.enable_outside) != (values[4] != 0.0) {
+                    return Err("observer enable bounds differ from accepted control".into());
+                }
+            }
             let sample = state
                 .last_sample()
                 .ok_or("accepted observer has no sample")?;

@@ -1744,8 +1744,18 @@ fn lower_with_analog_variables(
                     continue;
                 };
                 let mut ids = [DigitalAnalogProbeId::from(0); 5];
+                let mut bounds: Vec<_> = binding
+                    .enable_bounds
+                    .iter()
+                    .map(|(_, inclusive)| (DigitalAnalogProbeId::from(0), *inclusive))
+                    .collect();
                 let mut complete = true;
-                for (name, id) in operands.iter().zip(&mut ids) {
+                let margins = binding
+                    .enable_bounds
+                    .iter()
+                    .map(|(name, _)| name)
+                    .zip(bounds.iter_mut().map(|(id, _)| id));
+                for (name, id) in operands.iter().zip(&mut ids).chain(margins) {
                     let Some(variable) = variables.get(name) else {
                         diagnostics.push(DigitalLoweringDiagnostic::invariant(
                             "absdelta operand has no relocated analog storage",
@@ -1772,6 +1782,8 @@ fn lower_with_analog_variables(
                         time_scale,
                         signal,
                         operands: ids,
+                        enable_bounds: bounds,
+                        enable_outside: binding.enable_outside,
                         span: binding.span.into(),
                     });
                 }

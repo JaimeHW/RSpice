@@ -212,6 +212,10 @@ pub struct AbsDeltaInterval {
     expression_tolerance: f64,
     enabled: bool,
     immediate: Option<AbsDeltaReason>,
+    // First representable instant on each side of a switching boundary.
+    // Infinity marks a missing transition. The two can occur in either order.
+    enable_at: f64,
+    disable_at: f64,
     done: bool,
 }
 
@@ -281,8 +285,81 @@ impl AbsDeltaInterval {
             expression_tolerance,
             enabled,
             immediate,
+            enable_at: f64::INFINITY,
+            disable_at: f64::INFINITY,
             done: false,
         })
+    }
+
+    /// Split an observation at the edges of an interpolated enable window.
+    /// Each bound supplies its signed margin at both accepted and candidate
+    /// samples, and whether zero is inside. Positive margins are inside. A
+    /// disjunction supplies the complementary window with outside = true.
+    /// No control expression is evaluated here or on interior activations.
+    pub fn with_enable_bounds(
+        mut self,
+        bounds: impl IntoIterator<Item = (f64, f64, bool)>,
+        outside: bool,
+    ) -> Result<Self, AbsDeltaError> {
+        let Some(start) = self.state.sample else {
+            return Ok(self);
+        };
+        // Zero delta observes only solver samples, including enable changes.
+        if self.delta == 0.0
+            || start.time >= self.endpoint.time
+            || self.immediate == Some(AbsDeltaReason::Initialization)
+        {
+            return Ok(self);
+        }
+        let mut enter = f64::NEG_INFINITY;
+        let mut exit = f64::INFINITY;
+        for (left, right, inclusive) in bounds {
+            if !left.is_finite() || !right.is_finite() {
+                return Err(AbsDeltaError::InvalidExpression);
+            }
+            let inside = |margin: f64| margin > 0.0 || (inclusive && margin == 0.0);
+            let (before, after) = (inside(left), inside(right));
+            if before == after {
+                if !before {
+                    // One unsatisfied bound makes the whole intersection empty.
+                    return Ok(self);
+                }
+                continue;
+            }
+            let root =
+                crate::generated_crossing_time_between(left, start.time, right, self.endpoint.time);
+            let first = if after == inclusive {
+                root
+            } else {
+                root.next_up()
+            }
+            .clamp(start.time.next_up(), self.endpoint.time);
+            if after {
+                enter = enter.max(first);
+            } else {
+                exit = exit.min(first);
+            }
+        }
+        // Endpoint controls remain authoritative, e.g. across a discontinuous
+        // change or a re-evaluation of an already consumed sample.
+        if enter >= exit
+            || (enter.is_infinite() ^ outside) != self.state.enabled
+            || (exit.is_infinite() ^ outside) != self.enabled
+        {
+            return Ok(self);
+        }
+        let enter = if enter.is_finite() {
+            enter
+        } else {
+            f64::INFINITY
+        };
+        (self.enable_at, self.disable_at) = if outside {
+            (exit, enter)
+        } else {
+            (enter, exit)
+        };
+        self.immediate = None;
+        Ok(self)
     }
 
     /// Candidate history is available only after all interval events have been
@@ -304,11 +381,11 @@ impl AbsDeltaInterval {
             self.finish();
             return Ok(None);
         };
-        if !self.enabled
+        if self.enable_at < self.disable_at
+            || (!self.enabled && self.disable_at.is_infinite())
             || (start.value == self.endpoint.value && (!self.state.pending || self.delta == 0.0))
         {
-            self.finish();
-            return Ok(None);
+            return Ok(self.finish_or_enable(start));
         }
         if self.delta == 0.0 {
             // Value-change mode observes endpoints only and ignores tolerances.
@@ -344,15 +421,31 @@ impl AbsDeltaInterval {
             (None, Some(amplitude)) => Some((amplitude, AbsDeltaReason::Delta)),
             (None, None) => None,
         };
-        if let Some((sample, reason)) = next {
+        if let Some((sample, reason)) = next
+            && sample.time < self.disable_at
+        {
             if reason == AbsDeltaReason::Direction {
                 self.state.direction = direction;
                 self.state.extremum = sample.value;
             }
             return Ok(Some(self.emit(sample, reason)));
         }
-        self.finish();
-        Ok(None)
+        Ok(self.finish_or_enable(start))
+    }
+
+    fn finish_or_enable(&mut self, start: AbsDeltaSample) -> Option<AbsDeltaEvent> {
+        if !self.enable_at.is_finite() {
+            self.finish();
+            return None;
+        }
+        if self.disable_at < self.enable_at {
+            // Past the disabled gap of a disjunction.
+            self.disable_at = f64::INFINITY;
+        }
+        let sample = self.at_time(self.enable_at, start);
+        self.enable_at = f64::INFINITY;
+        self.state.direction = 0;
+        Some(self.emit(sample, AbsDeltaReason::Enabled))
     }
 
     fn amplitude_event(

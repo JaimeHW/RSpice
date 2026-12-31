@@ -620,6 +620,9 @@ pub fn link_digital_plans(
             observer.operands = observer
                 .operands
                 .map(|probe| layout.map.analog_probes[usize::from(probe)]);
+            for (probe, _) in &mut observer.enable_bounds {
+                *probe = layout.map.analog_probes[usize::from(*probe)];
+            }
             relocate_span(&mut observer.span, &layout.map);
             plan.absdelta.push(observer);
         }

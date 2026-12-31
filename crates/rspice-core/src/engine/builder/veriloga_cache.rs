@@ -675,7 +675,8 @@ use super::*;
 // Version 266 rejects built-in SystemVerilog nets with real data at their declaration.
 // Version 267 identifies each immediate assertion and assumption for outcome reporting.
 // Version 268 propagates explicit nature tolerances through flattened node bindings.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 268;
+// Version 269 records affine absdelta enable margins and binding identities.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 269;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]

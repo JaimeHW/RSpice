@@ -2879,6 +2879,10 @@ pub struct DigitalAbsDeltaObserver {
     pub time_scale: crate::time_scale::ModuleTimeScale,
     pub signal: DigitalSignalId,
     pub operands: [DigitalAnalogProbeId; 5],
+    /// Signed affine margins of the enable window, and whether zero is inside.
+    pub enable_bounds: Vec<(DigitalAnalogProbeId, bool)>,
+    /// The observer is enabled outside the intersection of the bounds.
+    pub enable_outside: bool,
     pub span: SourceSpanRef,
 }
 

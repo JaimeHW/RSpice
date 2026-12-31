@@ -1882,7 +1882,7 @@ module observer(a);
  input a; electrical a;
  parameter real increment=0.1;
  real sampled=0;
- always @(absdelta(V(a),increment,,1u)) sampled=V(a);
+ always @(absdelta(V(a),increment,,1u,V(a)>=increment)) sampled=V(a);
 endmodule
 module wrapper(a,b);
  input a,b; electrical a,b;
@@ -1917,7 +1917,13 @@ endmodule
     let mut operands = std::collections::BTreeSet::new();
     for observer in &linked.plan.absdelta {
         assert!(signals.insert(observer.signal));
-        for id in observer.operands {
+        assert_eq!(observer.enable_bounds.len(), 1);
+        assert!(observer.enable_bounds[0].1);
+        for id in observer
+            .operands
+            .into_iter()
+            .chain(observer.enable_bounds.iter().map(|(id, _)| *id))
+        {
             assert!(operands.insert(id));
             let probe = linked.plan.analog_probe(id).unwrap();
             assert_eq!(probe.quantity, DigitalAnalogQuantity::RealVariable);
@@ -1930,9 +1936,44 @@ endmodule
     }
     linked.plan.validate().unwrap();
     let mut corrupted = linked.plan.clone();
-    corrupted.absdelta[0].operands[0] =
-        rspice_veriloga::canonical_ir::ids::DigitalAnalogProbeId::new(u32::MAX);
+    let invalid = rspice_veriloga::canonical_ir::ids::DigitalAnalogProbeId::new(u32::MAX);
+    corrupted.absdelta[0].operands[0] = invalid;
     assert!(corrupted.validate().is_err());
+    let mut corrupted = linked.plan;
+    corrupted.absdelta[0].enable_bounds[0].0 = invalid;
+    assert!(corrupted.validate().is_err());
+}
+
+#[test]
+fn absdelta_does_not_resample_nonlinear_or_stateful_enable_expressions() {
+    use rspice_veriloga::{CompilerOptions, VerilogACompiler};
+    let source = r#"
+module observer(a);
+ input a; electrical a;
+ integer seed=13;
+ real sampled=0;
+ always @(absdelta(V(a),0.1,,,V(a)*V(a) > 0.25)) sampled=V(a);
+ always @(absdelta(V(a),0.1,,,V(a) > $rdist_uniform(seed,0,1))) sampled=V(a);
+ analog I(a)<+0;
+endmodule
+"#;
+    let report = VerilogACompiler::new(CompilerOptions {
+        enable_ams: true,
+        ..Default::default()
+    })
+    .compile_runtime(source, Some("observer"))
+    .unwrap();
+    assert_eq!(report.canonical_ir.digital.absdelta.len(), 2);
+    for observer in &report.canonical_ir.digital.absdelta {
+        assert!(observer.enable_bounds.is_empty());
+    }
+    // Materialization replaces each random call with a read of a temporary.
+    // Count the actual system function sites rather than the resulting reads.
+    assert_eq!(report.model.analog_system_calls.len(), 1);
+    assert_eq!(
+        report.model.analog_system_calls[0].site.function,
+        rspice_veriloga_runtime::AnalogSystemFunction::RdistUniform
+    );
 }
 
 #[test]
@@ -2094,6 +2135,75 @@ endmodule
                     .windows(2)
                     .any(|pair| pair[1] - pair[0] > 250e-12),
                 "observations alone cannot force analog samples: {:?}",
+                result.time
+            );
+        }
+    }
+}
+
+#[test]
+fn absdelta_interpolates_enable_edges_and_enclosed_windows_without_analog_steps() {
+    let source = Source::new(
+        r#"
+`timescale 1ps/1fs
+module samples(a,late,early,narrow,gap);
+ input a; electrical a;
+ output late,early,narrow,gap; wreal late,early,narrow,gap;
+ parameter real level=0.451;
+ real r,f,w,g;
+ assign late=r; assign early=f; assign narrow=w; assign gap=g;
+ always @(absdelta(V(a),0.1,1p,1u,V(a)>level)) r=1+V(a);
+ always @(absdelta(V(a),0.1,1p,1u,level>=V(a))) f=1+V(a);
+ always @(absdelta(V(a),0.1,1p,1u,V(a)>=0.450999 && V(a)<0.451001)) w=1+V(a);
+ always @(absdelta(V(a),0.1,1p,1u,$abstime<251p || $abstime>=351p)) g=1+V(a);
+ analog I(a)<+0;
+endmodule
+module consume(a,late,early,narrow,gap);
+ input a; electrical a;
+ input late,early,narrow,gap; wreal late,early,narrow,gap;
+ analog I(a)<+0;
+endmodule
+"#,
+    );
+    let deck = Netlist::parse(&format!(
+        "* gated observations\nV1 a 0 PWL(0 0 1n 1)\nX1 a late early narrow gap samples\nX2 a late early narrow gap consume\n.va \"{}\" samples module=samples\n.va \"{}\" consume module=consume\n.end\n",
+        source.path(), source.path()
+    )).unwrap();
+    for step_ps in [1000.0, 300.0, 5.0, 0.5] {
+        let result = Engine::default()
+            .run_tran(&deck, 0.9e-9, step_ps * 1e-12)
+            .unwrap();
+        for (name, expected) in [
+            ("late", &[451.0, 551.0, 651.0, 751.0, 851.0][..]),
+            ("early", &[0.0, 100.0, 200.0, 300.0, 400.0][..]),
+            ("narrow", &[450.999][..]),
+            (
+                "gap",
+                &[0.0, 100.0, 200.0, 351.0, 451.0, 551.0, 651.0, 751.0, 851.0][..],
+            ),
+        ] {
+            let trace = result.real_trace_named(name).unwrap();
+            let samples: Vec<_> = trace.iter().filter(|p| p.value >= 1.0).collect();
+            assert_eq!(
+                samples.len(),
+                expected.len(),
+                "{name} {step_ps} ps {trace:?}"
+            );
+            for (sample, &ps) in samples.iter().zip(expected) {
+                assert!(
+                    (sample.time * 1e12 - ps).abs() <= 0.001
+                        && (sample.value - 1.0 - ps * 1e-3).abs() <= 1e-6,
+                    "{name} {step_ps} ps {trace:?}"
+                );
+            }
+        }
+        if step_ps >= 300.0 {
+            assert!(
+                result
+                    .time
+                    .windows(2)
+                    .any(|pair| pair[1] - pair[0] > 150e-12),
+                "{:?}",
                 result.time
             );
         }
@@ -2677,8 +2787,9 @@ fn live_absdelta_retries_and_checkpoint_replay_only_supported_events() {
 `timescale 1ps/1fs
 module observer(a);
  input a; electrical a;
- integer count=0;
+ integer count=0, gated=0;
  always @(absdelta(V(a),0.75-0.5*V(a),1p,1u)) count=count+1;
+ always @(absdelta(V(a),0.1,1p,1u,V(a)>0.451 && V(a)<0.881)) gated=gated+1;
  analog I(a)<+0;
 endmodule
 "#;
@@ -2700,6 +2811,12 @@ endmodule
         .unwrap();
         settle_standalone_observer(host, &[end]);
         assert_eq!(count(host), expected, "{start}..{end}");
+        let gated = u32::from_str_radix(&host.read_digital("gated").unwrap(), 2).unwrap();
+        let expected = [0.451, 0.551, 0.651, 0.751, 0.851]
+            .into_iter()
+            .filter(|&time| time <= end)
+            .count();
+        assert_eq!(gated as usize, expected, "gate {start}..{end}");
     };
     let mut host = compile();
     trial(&mut host, 0.0, 0.0, 1);

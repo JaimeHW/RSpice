@@ -15,6 +15,9 @@ pub struct AnalogEventBinding {
     /// Normal analog evaluation slots for expr, delta, time_tol, expr_tol, enable.
     /// An interpolating observer owns the occurrence signal instead of an analog counter.
     pub observation: Option<[SmolStr; 5]>,
+    /// Signed margins of an interpolable enable window and whether zero is inside.
+    pub enable_bounds: Vec<(SmolStr, bool)>,
+    pub enable_outside: bool,
     pub variable: SmolStr,
     pub signal: SmolStr,
     pub span: Span,
@@ -66,6 +69,7 @@ pub(super) fn lower(source: &Module, connect_module: bool) -> CompileResult<Lowe
         reserve_locals(&block.statements, &mut analog_local_names);
     }
     let mut lower = Lower {
+        source,
         names: source
             .variables
             .iter()
@@ -182,7 +186,12 @@ pub(super) fn lower(source: &Module, connect_module: bool) -> CompileResult<Lowe
             }));
     }
     for (operands, binding) in lower.observers {
-        for (value, name) in operands.into_iter().zip(binding.observation.unwrap()) {
+        let names = binding
+            .observation
+            .unwrap()
+            .into_iter()
+            .chain(binding.enable_bounds.into_iter().map(|(name, _)| name));
+        for (value, name) in operands.into_iter().zip(names) {
             block
                 .statements
                 .push(AnalogStatement::Assignment(AssignmentStmt {
@@ -266,7 +275,8 @@ struct LocalDeclaration {
     span: Span,
 }
 
-struct Lower {
+struct Lower<'a> {
+    source: &'a Module,
     local_scopes: Vec<HashMap<SmolStr, LocalDeclaration>>,
     local_inputs: HashMap<Span, SmolStr>,
     local_declarations: Vec<DigitalVariableDecl>,
@@ -276,12 +286,115 @@ struct Lower {
     ports: BTreeSet<SmolStr>,
     driver_updates: Vec<(SmolStr, SmolStr, Span)>,
     functions: Vec<(EventExpr, AnalogEventBinding)>,
-    observers: Vec<([Expression; 5], AnalogEventBinding)>,
+    observers: Vec<(Vec<Expression>, AnalogEventBinding)>,
     variable_events: BTreeMap<SmolStr, AnalogEventBinding>,
     candidates: BTreeSet<SmolStr>,
     arrays: BTreeMap<SmolStr, Vec<ArrayDimension>>,
 }
-impl Lower {
+impl Lower<'_> {
+    /// Classify affine terms of the interpolated sample bank. Reuse only
+    /// branch values, time and constants. In particular never copy a function
+    /// call, filter, variable update or a data-dependent branch index.
+    fn affine_term(&self, value: &Expression) -> Option<bool> {
+        let constant = |term: &Expression| match term {
+            Expression::Number(_) => true,
+            Expression::Identifier(id) => self
+                .source
+                .parameters
+                .iter()
+                .chain(&self.source.localparams)
+                .any(|p| p.name == id.name),
+            _ => false,
+        };
+        let mut live = false;
+        let mut pending = vec![value];
+        while let Some(term) = pending.pop() {
+            match term {
+                Expression::BranchAccess(BranchAccess::Nodes {
+                    pos_indices,
+                    neg_indices,
+                    ..
+                }) if pos_indices.iter().chain(neg_indices).all(constant) => live = true,
+                Expression::BranchAccess(BranchAccess::Branch { index, .. })
+                    if index.as_deref().is_none_or(constant) =>
+                {
+                    live = true
+                }
+                Expression::SystemFunction(f) if f.name == "$abstime" && f.args.is_empty() => {
+                    live = true
+                }
+                Expression::Unary(op) if matches!(op.op, UnaryOp::Pos | UnaryOp::Neg) => {
+                    pending.push(&op.operand)
+                }
+                Expression::Binary(op)
+                    if matches!(op.op, BinaryOp::Add | BinaryOp::Sub)
+                        || (op.op == BinaryOp::Mul
+                            && (constant(&op.left) || constant(&op.right))) =>
+                {
+                    pending.push(&op.left);
+                    pending.push(&op.right);
+                }
+                _ if constant(term) => {}
+                _ => return None,
+            }
+        }
+        Some(live)
+    }
+
+    /// A conjunction of affine comparisons cuts out one interval. For a
+    /// disjunction use De Morgan's law to find the single disabled interval.
+    /// Keep the original boolean as the authoritative sampled enable for
+    /// all expressions, including nonlinear and discrete controls.
+    fn enable_window(&self, value: &Expression) -> Option<(bool, Vec<(Expression, bool)>)> {
+        let mut outside = None;
+        let mut bounds = Vec::new();
+        let mut pending = vec![(value, false)];
+        while let Some((term, negated)) = pending.pop() {
+            if let Expression::Unary(op) = term
+                && op.op == UnaryOp::Not
+            {
+                pending.push((&op.operand, !negated));
+                continue;
+            }
+            let Expression::Binary(op) = term else {
+                return None;
+            };
+            match op.op {
+                BinaryOp::And | BinaryOp::Or => {
+                    let disjoint = (op.op == BinaryOp::Or) ^ negated;
+                    if outside.replace(disjoint).is_some_and(|old| old != disjoint) {
+                        return None;
+                    }
+                    pending.push((&op.left, negated));
+                    pending.push((&op.right, negated));
+                }
+                BinaryOp::Gt | BinaryOp::Ge | BinaryOp::Lt | BinaryOp::Le => {
+                    let live = self.affine_term(&op.left)? | self.affine_term(&op.right)?;
+                    if !live {
+                        return None;
+                    }
+                    let complement = negated ^ outside.unwrap_or(false);
+                    let greater = matches!(op.op, BinaryOp::Gt | BinaryOp::Ge) ^ complement;
+                    let inclusive = matches!(op.op, BinaryOp::Le | BinaryOp::Ge) ^ complement;
+                    let (left, right) = if greater {
+                        (&op.left, &op.right)
+                    } else {
+                        (&op.right, &op.left)
+                    };
+                    let margin = Expression::Binary(BinaryExpr {
+                        op: BinaryOp::Sub,
+                        left: left.clone(),
+                        right: right.clone(),
+                        span: op.span,
+                    });
+                    bounds.push((margin, inclusive));
+                }
+                _ => return None,
+            }
+        }
+        Some((outside.unwrap_or(false), bounds))
+    }
+
     /// The counter a `driver_update` wait on `call`'s port is lowered onto,
     /// one per port.
     fn driver_update(&mut self, term: &EventTerm, call: &CallExpr) -> CompileResult<SmolStr> {
@@ -336,6 +449,8 @@ impl Lower {
                 self.names.insert(signal.clone());
                 let binding = AnalogEventBinding {
                     observation: None,
+                    enable_bounds: Vec::new(),
+                    enable_outside: false,
                     array: source_variable
                         .as_ref()
                         .is_some_and(|name| self.arrays.contains_key(name)),
@@ -526,17 +641,33 @@ impl Lower {
                 if let Some(Expression::NullArgument(span)) = call.args.get(4) {
                     return invalid("absdelta enable may not be null", *span);
                 }
-                let operands = std::array::from_fn(|index| {
-                    call.args
-                        .get(index)
-                        .filter(|arg| !matches!(arg, Expression::NullArgument(_)))
-                        .cloned()
-                        .unwrap_or_else(|| number(i32::from(index == 4), term.span))
-                });
+                let mut operands: Vec<_> = (0..5)
+                    .map(|index| {
+                        call.args
+                            .get(index)
+                            .filter(|arg| !matches!(arg, Expression::NullArgument(_)))
+                            .cloned()
+                            .unwrap_or_else(|| number(i32::from(index == 4), term.span))
+                    })
+                    .collect();
                 let mut binding = self.binding(term.span, None);
                 binding.observation = Some(std::array::from_fn(|index| {
                     format!("{}$operand{index}", binding.variable).into()
                 }));
+                if let Some((outside, margins)) =
+                    call.args.get(4).and_then(|arg| self.enable_window(arg))
+                {
+                    binding.enable_outside = outside;
+                    for (margin, inclusive) in margins {
+                        let mut name: SmolStr =
+                            format!("{}$operand{}", binding.variable, operands.len()).into();
+                        while !self.names.insert(name.clone()) {
+                            name = format!("{name}$").into();
+                        }
+                        binding.enable_bounds.push((name, inclusive));
+                        operands.push(margin);
+                    }
+                }
                 *self.bindings.last_mut().expect("new observer binding") = binding.clone();
                 self.observers.push((operands, binding.clone()));
                 term.signal = identifier(&binding.signal, term.span);
@@ -932,6 +1063,12 @@ impl AssignmentEvents {
                         .iter()
                         .enumerate()
                         .map(|(index, name)| (name.clone(), Some(index)))
+                        .chain(
+                            binding
+                                .enable_bounds
+                                .iter()
+                                .map(|(name, _)| (name.clone(), None)),
+                        )
                         .collect(),
                     None => vec![(binding.variable.clone(), None)],
                 })
