@@ -517,6 +517,60 @@ endmodule
 }
 
 #[test]
+fn dumps_keep_one_identity_for_memory_and_colliding_escaped_names() {
+    use crate::io::vcd::parse_vcd_bytes_with_limits;
+    let directory = run_directory("memory-word-name");
+    for (first, second, width) in [
+        ("$dumpvars(0, mem[0]);", "$dumpvars(0, tb);", 8),
+        ("$dumpvars(0, tb);", "$dumpvars(0, mem[0]);", 1),
+    ] {
+        let source = format!(
+            r#"module tb;
+  reg [7:0] mem [0:1];
+  reg \mem[0] ;
+  reg \literal.dot ;
+  initial begin
+    $dumpfile("clash.vcd");
+    {first} {second}
+    mem[0] = 8'd12;
+    \mem[0] = 1'b1;
+    \literal.dot = 1'b1;
+    #1 mem[0] = 8'd15;
+    #1 \mem[0] = 1'b0;
+  end
+endmodule"#
+        );
+        let report = bench_in(&directory, &source, false);
+        let text = written(&report, "clash.vcd");
+        let doc = parse_vcd_bytes_with_limits(text.as_bytes(), Default::default()).unwrap();
+        assert_eq!(doc.signals.len(), 2, "{text}");
+        assert!(
+            doc.signals
+                .iter()
+                .all(|signal| signal.variables[0].scope == ["tb"]),
+            "{text}"
+        );
+        let word = doc
+            .signals
+            .iter()
+            .find(|signal| signal.variables[0].name.starts_with(r"\mem[0]"))
+            .unwrap();
+        assert_eq!(word.width, width);
+        assert!(
+            doc.signals
+                .iter()
+                .any(|signal| signal.variables[0].name == r"\literal.dot")
+        );
+        assert!(
+            warnings(&report)
+                .iter()
+                .any(|line| line.contains("array word tb.mem[0] will conflict"))
+        );
+    }
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[test]
 fn dumpvars_selects_memory_words_once_at_registration() {
     use crate::io::vcd::{VcdValue, parse_vcd_bytes_with_limits};
     let directory = run_directory("memory-words");

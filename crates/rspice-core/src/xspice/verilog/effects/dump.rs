@@ -379,38 +379,6 @@ fn is_linked(plan: &CanonicalDigitalPlan) -> bool {
         })
 }
 
-/// A signal's place in the hierarchy: its enclosing scope path and its own
-/// name. A flattened plan names a child's signal `u1.x` under the root it was
-/// compiled for; a linked plan prefixes every name with its root, which is an
-/// instance path that may have dots of its own (`x1.xtb`), and names the net
-/// a port joins after the port (see [`port_net_spelling`]).
-fn hierarchy(plan: &CanonicalDigitalPlan, name: &str, linked: bool) -> (String, String) {
-    if let Some((instance, port)) = port_net_spelling(name) {
-        return (instance.to_owned(), port.to_owned());
-    }
-    let roots: Vec<&str> = plan
-        .scopes
-        .iter()
-        .filter(|scope| scope.parent.is_none())
-        .map(|scope| scope.path.as_str())
-        .collect();
-    let rooted = linked
-        || (roots.len() > 1
-            && roots.iter().any(|root| {
-                name.strip_prefix(root)
-                    .is_some_and(|rest| rest.starts_with('.'))
-            }));
-    let full = if rooted || roots.is_empty() {
-        name.to_owned()
-    } else {
-        format!("{}.{name}", roots[0])
-    };
-    match full.rsplit_once('.') {
-        Some((scope, leaf)) => (scope.to_owned(), leaf.to_owned()),
-        None => (String::new(), full),
-    }
-}
-
 /// The design's scopes and variables as a dump lays them out (IEEE 1364-2005
 /// section 18.2.3.4). Each scope lists its variables and then its scopes,
 /// each group in the order Icarus Verilog lists it: named events, nets,
@@ -466,6 +434,53 @@ fn signal_kind(signal: &DigitalSignal) -> (u8, &'static str) {
 }
 
 impl DumpTree {
+    /// A signal's place in the hierarchy: its enclosing scope path and its own
+    /// name. A flattened plan names a child's signal `u1.x` under the root it was
+    /// compiled for; a linked plan prefixes every name with its root, which is an
+    /// instance path that may have dots of its own (`x1.xtb`), and names the net
+    /// a port joins after the port (see [`port_net_spelling`]).
+    fn hierarchy(&self, name: &str) -> (String, String) {
+        if let Some((instance, port)) = port_net_spelling(name) {
+            return (instance.to_owned(), port.to_owned());
+        }
+        let rooted = self.linked
+            || (self.roots.len() > 1
+                && self.roots.iter().any(|&root| {
+                    name.strip_prefix(&self.nodes[root].path)
+                        .is_some_and(|rest| rest.starts_with('.'))
+                }));
+        let full = if rooted || self.roots.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{}.{name}", self.nodes[self.roots[0]].path)
+        };
+        // A Verilog escaped identifier is terminated by whitespace. Neither
+        // that delimiter nor any dot inside the identifier changes the VCD
+        // scope or variable identity.
+        if let Some((path, escaped)) = full.rsplit_once(".\\") {
+            let escaped = escaped.trim_end();
+            if !escaped.contains(char::is_whitespace) {
+                return (path.to_owned(), format!("\\{escaped}"));
+            }
+        }
+        let Some((scope, leaf)) = full.rsplit_once('.') else {
+            return (String::new(), full);
+        };
+        // A non-shadowing escaped name may have lost its delimiters when
+        // parsed. Only declared scopes can introduce a hierarchy boundary.
+        let mut path = scope;
+        while !self.by_path.contains_key(path) {
+            let Some((parent, _)) = path.rsplit_once('.') else {
+                break;
+            };
+            path = parent;
+        }
+        if path.len() != scope.len() {
+            return (path.to_owned(), format!("\\{}", &full[path.len() + 1..]));
+        }
+        (scope.to_owned(), leaf.to_owned())
+    }
+
     fn new(plan: &CanonicalDigitalPlan) -> Self {
         let mut tree = Self {
             linked: is_linked(plan),
@@ -513,10 +528,10 @@ impl DumpTree {
                 continue;
             }
             let (rank, kind) = signal_kind(signal);
-            tree.member(plan, &signal.name, rank, kind, index);
+            tree.member(&signal.name, rank, kind, index);
         }
         for alias in &plan.signal_aliases {
-            tree.member(plan, &alias.name, 1, "wire", alias.signal.index());
+            tree.member(&alias.name, 1, "wire", alias.signal.index());
         }
         // Parameters follow the nets, as Icarus Verilog lists them; a real
         // one is a `real`, the VCD having no real parameter type.
@@ -586,15 +601,8 @@ impl DumpTree {
     }
 
     /// Add the variable a plan names `name` to its scope, once.
-    fn member(
-        &mut self,
-        plan: &CanonicalDigitalPlan,
-        name: &str,
-        rank: u8,
-        kind: &'static str,
-        signal: u32,
-    ) {
-        let (scope, name) = hierarchy(plan, name, self.linked);
+    fn member(&mut self, name: &str, rank: u8, kind: &'static str, signal: u32) {
+        let (scope, name) = self.hierarchy(name);
         // A net elaboration made for a port expression has no source name.
         if name.starts_with("__rspice_") {
             return;
@@ -616,8 +624,8 @@ impl DumpTree {
     }
 
     /// The scope and place of the variable a plan names `name`.
-    fn var(&self, plan: &CanonicalDigitalPlan, name: &str, signal: u32) -> Option<(usize, usize)> {
-        let (scope, name) = hierarchy(plan, name, self.linked);
+    fn var(&self, name: &str, signal: u32) -> Option<(usize, usize)> {
+        let (scope, name) = self.hierarchy(name);
         let node = *self.by_path.get(&scope)?;
         let member = self.nodes[node]
             .vars
@@ -1043,11 +1051,11 @@ impl HdlEffects {
                 DigitalSystemArgument::Signal(signal) => plan
                     .signals
                     .get(signal.index() as usize)
-                    .and_then(|declared| tree.var(plan, &declared.name, signal.index())),
+                    .and_then(|declared| tree.var(&declared.name, signal.index())),
                 DigitalSystemArgument::Alias(alias) => plan
                     .signal_aliases
                     .get(*alias as usize)
-                    .and_then(|alias| tree.var(plan, &alias.name, alias.signal.index())),
+                    .and_then(|alias| tree.var(&alias.name, alias.signal.index())),
                 DigitalSystemArgument::MemoryWord {
                     array,
                     operand,
@@ -1068,7 +1076,7 @@ impl HdlEffects {
                         );
                         continue;
                     };
-                    let (scope, name) = hierarchy(plan, &signal.name, tree.linked);
+                    let (scope, name) = tree.hierarchy(&signal.name);
                     if let Some(&node) = tree.by_path.get(&scope) {
                         let (rank, kind) = signal_kind(signal);
                         items.push((
@@ -1114,7 +1122,30 @@ impl HdlEffects {
                         Variable::Member(index) => {
                             (&scope.vars[*index], self.dump.scanned.contains(&scope.path))
                         }
-                        Variable::Word(word) => (word, false),
+                        Variable::Word(word) => {
+                            // Scope members are sorted by kind and name.
+                            // Check for an escaped declaration that spells
+                            // this word without scanning a large scope for
+                            // every explicit memory element.
+                            let conflict = (0..=4).any(|rank| {
+                                scope
+                                    .vars
+                                    .binary_search_by(|member| {
+                                        (member.rank, &member.name).cmp(&(rank, &word.name))
+                                    })
+                                    .is_ok()
+                            });
+                            if conflict {
+                                self.warn(
+                                    plan,
+                                    site,
+                                    clock,
+                                    &format!("array word {}.{} will conflict with an escaped identifier.",
+                                        scope.path, word.name.trim_start_matches('\\')),
+                                );
+                            }
+                            (word, conflict && self.dump.scanned.contains(&scope.path))
+                        }
                     };
                     let full = format!("{}.{}", scope.path, var.name);
                     if scanned || self.dump.named.contains(&full) {
