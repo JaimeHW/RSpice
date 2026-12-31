@@ -35,6 +35,8 @@ pub struct Tolerance {
     pub abs_db: Option<f64>,
     pub abs_deg: Option<f64>,
     pub edge_abs: f64,
+    /// An unreached phase crossover represents unbounded gain margin.
+    pub gain_margin: bool,
 }
 
 impl Tolerance {
@@ -45,6 +47,12 @@ impl Tolerance {
             abs_db: quantity.abs_db,
             abs_deg: quantity.abs_deg,
             edge_abs: quantity.edge_abs.unwrap_or(0.0),
+            gain_margin: quantity.measure.kind == "stb"
+                && quantity
+                    .measure
+                    .params
+                    .as_deref()
+                    .is_some_and(|p| p == ["gm"]),
         }
     }
 
@@ -162,10 +170,10 @@ pub fn compare(actual: &Measured, expected: &Expected, tolerance: Tolerance) -> 
             events(actual, expected, tolerance)
         }
         (Measured::Values(actual), Expected::Interval([low, high])) => {
-            let Some(value) = actual.first() else {
-                return Verdict::fail("no value to place in the interval");
+            let [value] = actual.as_slice() else {
+                return Verdict::fail("an interval requires exactly one value");
             };
-            let inside = *value >= *low && *value <= *high;
+            let inside = value.is_finite() && *value >= *low && *value <= *high;
             let detail = format!("{value:.6e} in [{low:.6e}, {high:.6e}]");
             if inside {
                 Verdict::pass(0.0, detail)
@@ -195,6 +203,20 @@ fn shape(measured: &Measured) -> &'static str {
     }
 }
 
+// NaN never wins a worst-error comparison, so a bad *later* sample used
+// to disappear from the verdict. An invalid denominator must fail too.
+fn normalized_error(diff: f64, allowed: f64) -> f64 {
+    if !(diff.is_finite() && allowed.is_finite() && allowed >= 0.0) {
+        f64::INFINITY
+    } else if diff == 0.0 {
+        0.0
+    } else if allowed == 0.0 {
+        f64::INFINITY
+    } else {
+        diff / allowed
+    }
+}
+
 fn scalars(actual: &[f64], expected: &[f64], tolerance: Tolerance) -> Verdict {
     if actual.len() != expected.len() {
         return Verdict::fail(format!(
@@ -208,16 +230,12 @@ fn scalars(actual: &[f64], expected: &[f64], tolerance: Tolerance) -> Verdict {
     }
     let mut worst = (0usize, 0.0f64, 0.0f64, 0.0f64);
     for (index, (a, e)) in actual.iter().zip(expected).enumerate() {
-        // Equal infinities (a gain margin no sweep reaches) agree.
-        let diff = if a == e { 0.0 } else { (a - e).abs() };
+        if tolerance.gain_margin && actual.len() == 1 && *a == f64::INFINITY && a == e {
+            return Verdict::pass(0.0, "unbounded gain margin on both sweeps".into());
+        }
+        let diff = (a - e).abs();
         let allowed = tolerance.allowed(*e);
-        let severity = if allowed > 0.0 {
-            diff / allowed
-        } else if diff == 0.0 {
-            0.0
-        } else {
-            f64::INFINITY
-        };
+        let severity = normalized_error(diff, allowed);
         if severity > worst.1 || index == 0 {
             worst = (index, severity, diff, allowed);
         }
@@ -259,12 +277,7 @@ fn complex(actual: &[Complex64], expected: &[Complex64], tolerance: Tolerance) -
     let mut worst = (0usize, -1.0f64, 0.0, 0.0);
     for (index, (a, e)) in actual.iter().zip(expected).enumerate() {
         let (db, deg) = db_deg(*a, *e);
-        let severity = if db.is_finite() && deg.is_finite() {
-            (db.abs() / abs_db.max(f64::MIN_POSITIVE))
-                .max(deg.abs() / abs_deg.max(f64::MIN_POSITIVE))
-        } else {
-            f64::INFINITY
-        };
+        let severity = normalized_error(db.abs(), abs_db).max(normalized_error(deg.abs(), abs_deg));
         if severity > worst.1 {
             worst = (index, severity, db, deg);
         }
@@ -317,6 +330,9 @@ pub fn root_response(
         ("pole", poles, expected_poles),
         ("zero", zeros, expected_zeros),
     ] {
+        if actual.iter().chain(expected).any(|root| !root.is_finite()) {
+            return Verdict::fail(format!("nonfinite {label} in the response"));
+        }
         if actual.len() != expected.len() {
             return Verdict::fail(format!(
                 "{label} count differs: RSpice {}, oracle {}",
@@ -338,12 +354,7 @@ pub fn root_response(
         let actual = response(poles, zeros, omega, omega_zero);
         let expected = response(expected_poles, expected_zeros, omega, omega_zero);
         let (db, deg) = db_deg(actual, expected);
-        let severity = if db.is_finite() && deg.is_finite() {
-            (db.abs() / abs_db.max(f64::MIN_POSITIVE))
-                .max(deg.abs() / abs_deg.max(f64::MIN_POSITIVE))
-        } else {
-            f64::INFINITY
-        };
+        let severity = normalized_error(db.abs(), abs_db).max(normalized_error(deg.abs(), abs_deg));
         if severity > worst.1 {
             worst = (omega, severity, db, deg);
         }
@@ -441,13 +452,7 @@ fn roots(
         unmatched.remove(position);
         let diff = (a - e).norm();
         let allowed = tolerance.allowed(e.norm());
-        let severity = if allowed > 0.0 {
-            diff / allowed
-        } else if diff == 0.0 {
-            0.0
-        } else {
-            f64::INFINITY
-        };
+        let severity = normalized_error(diff, allowed);
         if severity >= worst.0 {
             worst = (
                 severity,
@@ -482,13 +487,7 @@ fn events(
                 ));
             }
             let diff = (at - et).abs();
-            let severity = if tolerance.edge_abs > 0.0 {
-                diff / tolerance.edge_abs
-            } else if diff == 0.0 {
-                0.0
-            } else {
-                f64::INFINITY
-            };
+            let severity = normalized_error(diff, tolerance.edge_abs);
             if severity > worst.severity {
                 worst = Verdict::from_severity(
                     severity,
@@ -505,6 +504,9 @@ fn events(
 
 /// Every edge of every net lies on `t0 + k·period` within `edge_abs`.
 pub fn lattice(traces: &BTreeMap<String, Trace>, t0: f64, period: f64, edge_abs: f64) -> Verdict {
+    if !t0.is_finite() || !period.is_finite() || period <= 0.0 {
+        return Verdict::fail("invalid edge lattice");
+    }
     let moved = crate::suites::perturb::active().map(|_| perturbed_traces(traces));
     let traces = moved.as_ref().unwrap_or(traces);
     let mut worst = Verdict::pass(0.0, "every edge on the lattice".into());
@@ -518,13 +520,7 @@ pub fn lattice(traces: &BTreeMap<String, Trace>, t0: f64, period: f64, edge_abs:
             let time = pair[1].0;
             let k = ((time - t0) / period).round();
             let diff = (time - (t0 + k * period)).abs();
-            let severity = if edge_abs > 0.0 {
-                diff / edge_abs
-            } else if diff == 0.0 {
-                0.0
-            } else {
-                f64::INFINITY
-            };
+            let severity = normalized_error(diff, edge_abs);
             if severity > worst.severity {
                 worst = Verdict::from_severity(
                     severity,
@@ -592,13 +588,7 @@ pub fn identical(
             );
             let diff = (a - e).abs();
             let allowed = tolerance.allowed(e);
-            let severity = if allowed > 0.0 {
-                diff / allowed
-            } else if diff == 0.0 {
-                0.0
-            } else {
-                f64::INFINITY
-            };
+            let severity = normalized_error(diff, allowed);
             if severity > worst.severity {
                 worst = Verdict::from_severity(
                     severity,
@@ -636,13 +626,7 @@ pub fn identical(
                 return Verdict::fail(format!("net {net}: {av} vs {ev} at {et:e}"));
             }
             let diff = (crate::suites::perturb::actual(*at) - et).abs();
-            let severity = if tolerance.edge_abs > 0.0 {
-                diff / tolerance.edge_abs
-            } else if diff == 0.0 {
-                0.0
-            } else {
-                f64::INFINITY
-            };
+            let severity = normalized_error(diff, tolerance.edge_abs);
             if severity > worst.severity {
                 worst = Verdict::from_severity(
                     severity,
@@ -703,6 +687,32 @@ mod tests {
             rel,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn invalid_later_samples_cannot_hide_behind_a_passing_first_value() {
+        for sample in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let ordinary = [1., 2.];
+            let invalid = [1., sample];
+            for (a, e) in [(ordinary, invalid), (invalid, ordinary), (invalid, invalid)] {
+                let verdict = scalars(&a, &e, tol(0.1, 0.2));
+                assert!(
+                    !verdict.pass && verdict.detail.starts_with("[1]"),
+                    "{verdict:?}"
+                );
+            }
+            assert!(!scalars(&[sample], &[sample], tol(0.1, 0.2)).pass);
+            assert!(!scalars(&[1.], &[1.], tol(sample, 0.)).pass);
+        }
+        let margin = Tolerance {
+            gain_margin: true,
+            ..tol(0.01, 0.)
+        };
+        assert!(scalars(&[f64::INFINITY], &[f64::INFINITY], margin).pass);
+        assert!(!scalars(&[1.], &[f64::INFINITY], margin).pass);
+        assert!(!scalars(&[f64::NEG_INFINITY], &[f64::NEG_INFINITY], margin).pass);
+        let two = Measured::Values(vec![1., 9.]);
+        assert!(!compare(&two, &Expected::Interval([0., 2.]), margin).pass);
     }
 
     #[test]
