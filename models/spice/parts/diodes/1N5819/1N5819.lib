@@ -1,0 +1,10 @@
+* Schottky rectifier, 40 V, 1 A average at 75 C ambient, DO-15.
+* The 1 A rating assumes a resistive load and leads held at ambient 10 mm
+* from the case. The forward fit covers 10 mA to 5 A at a fixed 25 C junction.
+* Currents above the average rating are peaks. Set junction temperature
+* externally. Temperature scaling uses Diotec's 0.69 eV Schottky assumption.
+* Leakage and off-temperature curves are estimates. The sheet specifies
+* leakage limits at 40 V only. Capacitance is fitted at 4 V reverse (80 pF).
+* Switching includes junction charge only. No avalanche or self-heating.
+.model 1N5819 D(TNOM=25 IS=231.62u N=3.2315 RS=13.14m EG=0.69 XTI=2
++ CJO=221.51p VJ=600m M=0.5 TT=0 Vpk=40)

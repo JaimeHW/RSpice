@@ -836,13 +836,20 @@ mod tests {
     #[test]
     fn a_copied_file_takes_a_name_the_project_does_not_have() {
         let one = Folder::of(&[("diodes.lib", DIODES)]);
-        let other = Folder::of(&[("diodes.lib", ".model BAT54 D(Is=1u)\n")]);
+        let other = Folder::of(&[("diodes.lib", ".model 1N5819 D(Is=1u)\n")]);
         let mut model = project(&[&one.0, &other.0]);
-        for (name, library) in [("1N4007", "diodes"), ("BAT54", "diodes-2")] {
+        let folder = other.0.file_name().unwrap().to_string_lossy();
+        let second = format!("diodes.lib ({folder})");
+        for (name, library) in [("1N4007", "diodes"), ("1N5819", second.as_str())] {
             let index = model.parts_index();
-            let place = index.find(&SourceKey::All, &PartQuery::new(name), |_| true)[0].place;
+            // The folder's 1N5819 shares its number with a shipped device.
+            let place = index.find(&SourceKey::All, &PartQuery::new(name), |part| {
+                part.in_folder.is_some()
+            })[0]
+                .place;
             let part = index.at(place).expect("the part found");
             let copied = model.copy_folder_part_into_project(part).unwrap().part;
+            assert_eq!(copied.name, name);
             assert_eq!(copied.library.as_deref(), Some(library));
         }
     }

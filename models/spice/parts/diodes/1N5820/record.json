@@ -1,0 +1,16 @@
+{
+  "maker": "Diotec Semiconductor",
+  "line": "1N5820 series",
+  "order_codes": ["1N5820"],
+  "sheet": {
+    "number": "1N5820 ... 1N5822",
+    "revision": "Version 2026-04-02",
+    "date": "2 April 2026",
+    "address": "https://diotec.com/request/datasheet/1n5820.pdf"
+  },
+  "ratings": [
+    {"name": "Vr", "value": 20, "unit": "V"}
+  ],
+  "rated_temperature": [-50, 150],
+  "also_sold_as": []
+}

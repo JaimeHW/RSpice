@@ -93,6 +93,12 @@ named_parts! {
     "bipolar" / "2N3906",
     "diodes" / "1N4148",
     "diodes" / "1N4733A",
+    "diodes" / "1N5817",
+    "diodes" / "1N5818",
+    "diodes" / "1N5819",
+    "diodes" / "1N5820",
+    "diodes" / "1N5821",
+    "diodes" / "1N5822",
     "mosfets" / "2N7002",
     "regulators" / "LM317",
 }

@@ -1,0 +1,10 @@
+* Schottky rectifier, 30 V, 3 A average at 75 C ambient, axial DO-201.
+* The average rating assumes a resistive load and leads held at ambient
+* 10 mm from the case. The band marks the cathode (second terminal).
+* Typical forward fit at 25 C junction from 11 mA to 10 A. Currents above
+* the average rating are peaks. Set junction temperature externally.
+* Leakage and temperature scaling are estimates. Leakage limits apply at
+* 30 V reverse at 25 and 100 C. Only the 4 V capacitance (80 pF) is fitted.
+* Switching includes junction charge only. No avalanche or self-heating.
+.model 1N5821 D(TNOM=25 IS=2.19693u N=2.13232 RS=4.66216m
++ EG=0.69 XTI=2 CJO=221.51p VJ=600m M=0.5 TT=0 Vpk=30)

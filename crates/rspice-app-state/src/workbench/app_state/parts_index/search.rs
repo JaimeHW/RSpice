@@ -871,6 +871,8 @@ mod tests {
             assert_eq!(devices(typed), ["2N7002"], "{typed}");
         }
         assert_eq!(devices("1n4"), ["1N4148", "1N4733A"]);
+        assert_eq!(devices("diotec 1n5819"), ["1N5819"]);
+        assert_eq!(devices("diotec 1n5822"), ["1N5822"]);
         assert_eq!(devices("zener 5.1V"), ["1N4733A"]);
     }
 
