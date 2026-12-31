@@ -202,6 +202,7 @@ impl Parser<'_> {
                 rows = Some(self.parse_udp_table(&context)?);
             } else if self.at_word("endprimitive") {
                 self.advance();
+                self.parse_end_label("primitive", Some(&name))?;
                 break;
             } else {
                 return Err(refusal(

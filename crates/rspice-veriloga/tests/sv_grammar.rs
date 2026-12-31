@@ -56,6 +56,53 @@ fn sv_end_labels_match_modules_and_named_generate_and_procedural_blocks() {
 }
 
 #[test]
+fn sv_subroutine_closing_labels_refer_to_the_declared_routine() {
+    let files = Sources::new();
+    for (item, closing) in [
+        ("task automatic run; begin end endtask", "run"),
+        ("function automatic int f(); return 1; endfunction", "f"),
+    ] {
+        files.write(
+            "good.sv",
+            &format!("module m;\n{item} : {closing}\nendmodule : m"),
+        );
+        files.compiles(&["good.sv"], "m");
+        files.write(
+            "bad.sv",
+            &format!("module m;\n{item} : wrong\nendmodule : m"),
+        );
+        let error = files.refusal(&["bad.sv"], "m");
+        assert_eq!(error.line, Some(2), "{error:?}");
+        assert!(
+            error.message.contains("wrong") && error.message.contains(closing),
+            "{error:?}"
+        );
+    }
+}
+
+#[test]
+fn sv_primitive_and_package_labels_match_at_unit_scope() {
+    let files = Sources::new();
+    for (item, name) in [
+        (
+            "primitive buffer1(y,a); output y; input a; table 0 : 0; 1 : 1; endtable endprimitive",
+            "buffer1",
+        ),
+        ("package p; parameter N=3; endpackage", "p"),
+    ] {
+        files.write("good.sv", &format!("{item} : {name}\nmodule m; endmodule"));
+        files.compiles(&["good.sv"], "m");
+        files.write("bad.sv", &format!("{item} : wrong\nmodule m; endmodule"));
+        let error = files.refusal(&["bad.sv"], "m");
+        assert_eq!(error.line, Some(1), "{error:?}");
+        assert!(
+            error.message.contains("wrong") && error.message.contains(name),
+            "{error:?}"
+        );
+    }
+}
+
+#[test]
 fn dynamic_storage_and_interface_features_get_specific_refusals() {
     let files = Sources::new();
     for dimension in ["[]", "[$]", "[$:8]"] {

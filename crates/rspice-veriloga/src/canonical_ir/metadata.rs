@@ -380,7 +380,8 @@ use smol_str::SmolStr;
 /// Version 266 applies destination widths while closing packed overrides.
 /// Version 267 specializes converter bodies with typed and positional overrides.
 /// Version 268 runs SystemVerilog static initializers before procedural and continuous activity.
-pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 268;
+/// Version 269 checks SystemVerilog primitive closing names.
+pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 269;
 
 /// Collision-resistant identity of one exact preprocessed source closure.
 pub fn source_identity(source_text: &str) -> String {
