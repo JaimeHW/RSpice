@@ -657,7 +657,8 @@ use super::*;
 // Version 248 checks split port shapes against declared storage and source bounds.
 // Version 249 preserves the signed width of exact parameters in analog expressions.
 // Version 250 checks analog event operands in the selected language profile.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 250;
+// Version 251 validates SystemVerilog closing labels against opening names.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 251;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]

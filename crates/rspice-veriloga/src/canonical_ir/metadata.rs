@@ -376,7 +376,8 @@ use smol_str::SmolStr;
 /// Version 262 checks split port shapes against declared storage and source bounds.
 /// Version 263 preserves the signed width of exact parameters in analog expressions.
 /// Version 264 checks analog event operands in the selected language profile.
-pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 264;
+/// Version 265 validates SystemVerilog closing labels against opening names.
+pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 265;
 
 /// Collision-resistant identity of one exact preprocessed source closure.
 pub fn source_identity(source_text: &str) -> String {

@@ -14,6 +14,48 @@ use std::sync::atomic::{AtomicU64, Ordering};
 static NONCE: AtomicU64 = AtomicU64::new(0);
 
 #[test]
+fn sv_end_labels_match_modules_and_named_generate_and_procedural_blocks() {
+    let files = Sources::new();
+    files.write(
+        "labels.sv",
+        r#"
+        module child; endmodule : child
+        module m;
+          if (1) begin : outer
+            if (1) begin : inner
+              child c();
+              initial begin : startup
+                fork : report $display("done"); join : report
+              end : startup
+            end : inner
+          end : outer
+        endmodule : m
+    "#,
+    );
+    files.compiles(&["labels.sv"], "m");
+    for (body, name) in [
+        ("endmodule : M", "module `m`"),
+        (
+            "if(0) begin : one end : other endmodule",
+            "generate block `one`",
+        ),
+        ("initial begin : one end : other endmodule", "block `one`"),
+        ("initial fork : one join : other endmodule", "fork `one`"),
+        ("initial begin end : other endmodule", "no matching block"),
+    ] {
+        files.write("bad.sv", &format!("module m;\n{body}\n"));
+        let error = files.refusal(&["bad.sv"], "m");
+        assert_eq!(error.line, Some(2), "{error:?}");
+        assert!(
+            error.message.contains("end label") && error.message.contains(name),
+            "{error:?}"
+        );
+    }
+    files.write("plain.v", "module m; endmodule : m");
+    assert_eq!(files.refusal(&["plain.v"], "m").line, Some(1));
+}
+
+#[test]
 fn dynamic_storage_and_interface_features_get_specific_refusals() {
     let files = Sources::new();
     for dimension in ["[]", "[$]", "[$:8]"] {

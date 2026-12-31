@@ -292,6 +292,7 @@ impl Parser<'_> {
             self.parse_generate_block_item(&mut block)?;
         }
         self.expect(TokenKind::End)?;
+        self.parse_end_label("generate block", block.name.as_deref())?;
         block.span = start.extend(self.previous_span());
         reject_declarations(&block.items)?;
         Ok(block)

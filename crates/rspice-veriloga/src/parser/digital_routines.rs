@@ -845,6 +845,7 @@ impl Parser<'_> {
             self.parameter_scopes.leave();
         }
         self.expect(TokenKind::Join)?;
+        self.parse_end_label("fork", name.as_deref())?;
         Ok(DigitalStatement::Fork(DigitalBlock {
             name,
             variables,

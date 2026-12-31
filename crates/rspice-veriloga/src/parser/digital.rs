@@ -2027,6 +2027,7 @@ impl Parser<'_> {
         }
 
         self.expect(TokenKind::End)?;
+        self.parse_end_label("block", name.as_deref())?;
         Ok(DigitalStatement::Block(DigitalBlock {
             name,
             variables,

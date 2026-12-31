@@ -1107,16 +1107,10 @@ impl<'a> Parser<'a> {
         }
 
         self.advance();
-        if interface && self.match_token(TokenKind::Colon) {
-            let label = self.expect_identifier("interface end label")?;
-            if label != module.name.as_str() {
-                return Err(ParseError::expected(
-                    format!("interface name `{}`", module.name),
-                    label,
-                    self.previous_span(),
-                ));
-            }
-        }
+        self.parse_end_label(
+            if interface { "interface" } else { "module" },
+            Some(&module.name),
+        )?;
         self.time_scale = inherited;
         module.span = start.extend(self.previous_span());
         // IEEE 1364-2005 section 12.2: with a parameter port list, a
@@ -1168,6 +1162,28 @@ impl<'a> Parser<'a> {
         module.reserved_identifiers = self.authored_identifiers.clone();
         module.escaped_cell_names = std::mem::take(&mut self.escaped_cell_names);
         Ok(module)
+    }
+
+    /// SV closing labels repeat the opening name. Check them during
+    /// parsing, including blocks that specialization may later discard.
+    fn parse_end_label(&mut self, construct: &str, name: Option<&str>) -> Result<(), ParseError> {
+        if self.language != SourceLanguage::SystemVerilog || !self.match_token(TokenKind::Colon) {
+            return Ok(());
+        }
+        let label = self.expect_identifier("end label")?;
+        if Some(label.as_str()) == name {
+            return Ok(());
+        }
+        let detail = match name {
+            Some(expected) => {
+                format!("the end label `{label}` does not match {construct} `{expected}`")
+            }
+            None => format!("the end label `{label}` has no matching {construct} name"),
+        };
+        Err(ParseError::new(
+            ParseErrorKind::UnexpectedToken(detail),
+            self.previous_span(),
+        ))
     }
 
     fn finish_module(

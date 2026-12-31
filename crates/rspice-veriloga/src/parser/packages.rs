@@ -64,7 +64,7 @@ impl Parser<'_> {
             }
         }
         self.advance(); // `endpackage`
-        self.parse_end_label("package", &name)?;
+        self.parse_end_label("package", Some(&name))?;
         package.span = start.extend(self.previous_span());
         Ok(package)
     }
@@ -98,24 +98,6 @@ impl Parser<'_> {
             _ => return self.unsupported_current("package item"),
         };
         self.error(ParseErrorKind::SvRefused(message))
-    }
-
-    /// `: name` after an `end...` keyword, which must repeat the name.
-    fn parse_end_label(&mut self, construct: &str, name: &str) -> Result<(), ParseError> {
-        if !self.match_token(TokenKind::Colon) {
-            return Ok(());
-        }
-        let label = self.expect_identifier("end label")?;
-        if label != name {
-            return Err(ParseError::new(
-                ParseErrorKind::UnexpectedToken(format!(
-                    "the end label `{label}` of {construct} `{name}` names another {construct} \
-                     (IEEE 1800-2017 section 9.3.5)"
-                )),
-                self.previous_span(),
-            ));
-        }
-        Ok(())
     }
 
     /// `import p::x, q::* ;` (section 26.3).
