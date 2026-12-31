@@ -95,13 +95,17 @@ fn a_changed_pvt_basis_keeps_successful_points_and_the_failed_family_after_reloa
             ".tran 1e-8 1e-6 0.5e-6 1e-8",
             ".ac dec 2 1e3 1e4",
         ] {
-            // A `.TEMP` list is a PVT family of any analysis; a `.STEP TEMP`
-            // of a swept one is a family of whole sweeps instead
-            // (`step_family.rs`).
+            // An operating point needs a common node basis for its summary.
+            // Swept analyses keep independent curves at each temperature.
+            let summary = analysis == ".op";
             let source = format!("{CONDITIONAL}.temp {temperatures}\n{analysis}\n.end\n");
             let run = super::super::test_execution::run_manual_batch_with_lifecycle(
                 &source,
-                rspice_results::run::SimulationRunLifecycle::Failed,
+                if summary {
+                    rspice_results::run::SimulationRunLifecycle::Failed
+                } else {
+                    rspice_results::run::SimulationRunLifecycle::Completed
+                },
             );
             let mut state = crate::state::SimulationState::default();
             state.retained.next_run_id = run.id;
@@ -109,13 +113,36 @@ fn a_changed_pvt_basis_keeps_successful_points_and_the_failed_family_after_reloa
             let persisted = crate::io::capture_simulation_results(&state);
             persisted
                 .validate()
-                .expect("successful points and a failed family remain saveable");
+                .expect("the temperature run remains saveable");
             let decoded = serde_json::from_slice(&serde_json::to_vec(&persisted).unwrap()).unwrap();
             let mut restored = crate::state::SimulationState::default();
             crate::io::restore_simulation_results(decoded, &mut restored).unwrap();
             let restored = &restored.retained.runs[0];
-            assert_eq!(restored.analyses.len(), 3);
+            assert_eq!(restored.analyses.len(), if summary { 3 } else { 2 });
             assert!(restored.analyses[..2].iter().all(|point| point.success));
+            restored.validate_provenance().unwrap();
+            if !summary {
+                for (point, temp) in restored
+                    .analyses
+                    .iter()
+                    .zip(temperatures.split_whitespace())
+                {
+                    assert_eq!(
+                        point
+                            .waveforms
+                            .iter()
+                            .any(|wave| wave.name.to_ascii_lowercase().contains("extra")),
+                        temp == "27",
+                        "{analysis} at {temp}: {:?}",
+                        point
+                            .waveforms
+                            .iter()
+                            .map(|wave| wave.name.as_str())
+                            .collect::<Vec<_>>()
+                    );
+                }
+                continue;
+            }
             let family = &restored.analyses[2];
             assert!(!family.success);
             assert!(family.waveforms.is_empty());
@@ -126,7 +153,6 @@ fn a_changed_pvt_basis_keeps_successful_points_and_the_failed_family_after_reloa
                     .unwrap()
                     .contains("point 2 changed the solved node basis")
             );
-            restored.validate_provenance().unwrap();
         }
     }
 }

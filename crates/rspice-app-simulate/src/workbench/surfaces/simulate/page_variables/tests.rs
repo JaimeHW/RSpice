@@ -803,7 +803,12 @@ fn find_in_design_selects_every_part_on_the_drawing_that_reads_the_name() {
     assert!(view.refresh(plan_id, variables(&harness.model, plan_id), &[], 4, uses));
 
     find_in_design(&mut harness.cx(), "RLOAD");
-    let selection = &harness.model.schematic.session.editor.selection;
+    let reveal = harness
+        .wb
+        .outbox
+        .take::<crate::workbench::framework::requests::ShowOnSchematic>()
+        .expect("Find asks the design to reveal the uses");
+    let selection = &reveal.selection;
     assert!(selection.has_component(901), "R3 reads RLOAD");
     assert!(selection.has_component(903), "R5 reads RLOAD");
     assert!(!selection.has_component(902), "R4 reads W1 only");

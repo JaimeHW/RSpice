@@ -388,11 +388,7 @@ fn an_overlay_row_names_the_run_it_came_from() {
 
     assert_eq!(rows.len(), 2, "the active run and its overlay");
     assert_eq!(rows[0].name, "V(out)", "the active run owns the plain name");
-    assert!(
-        rows[1].name.contains("run "),
-        "an overlay row does not say which run it is: {}",
-        rows[1].name
-    );
+    assert_eq!(rows[1].name, "V(out) · Run 1");
 }
 
 /// The cursor table is painted, not built from widgets, so nothing about it

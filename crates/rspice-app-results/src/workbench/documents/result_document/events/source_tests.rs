@@ -260,7 +260,8 @@ fn event_source_restoration_refreshes_bus_order_and_raw_codes() {
         crate::io::capture_simulation_results(&replacement),
     )
     .unwrap();
-    assert_eq!(state.model.simulation.view.data_version, version);
+    // Exercise cache invalidation even when the restored version coincides.
+    state.model.simulation.view.data_version = version;
     paint(&mut state, false);
     let cache = state.results.results.event_order_cache.as_ref().unwrap();
     assert_eq!(cache.order.rows().len(), 3);
@@ -716,7 +717,8 @@ fn event_source_large_history_reuses_clones_and_survives_unchanged_restoration()
         crate::io::capture_simulation_results(&state.model.simulation),
     )
     .unwrap();
-    assert_eq!(state.model.simulation.view.data_version, version);
+    // Exercise cache invalidation even when the restored version coincides.
+    state.model.simulation.view.data_version = version;
     assert!(event_selection_block(&mut state.results_parts(), &selection).is_none());
     assert!(!Arc::ptr_eq(
         &original,

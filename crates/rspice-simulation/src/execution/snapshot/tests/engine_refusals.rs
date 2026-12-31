@@ -283,7 +283,8 @@ V1 d 0 1\n\
 .op\n\
 .end\n"
         .to_owned();
-    run.run_set = Some(global_parameter_run_set("LVAL", &["0.5u", "0.1u"]));
+    // Preparation checks the nominal parameter point. Put the uncovered length there.
+    run.run_set = Some(global_parameter_run_set("LVAL", &["0.1u"]));
     let snapshot = PreparedRunSnapshot::new(run).expect("the reference deck is covered");
     let unstopped = CountingAbort::new(usize::MAX);
     assert_eq!(snapshot.engine_refusals(&unstopped).len(), 1);

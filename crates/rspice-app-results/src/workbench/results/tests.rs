@@ -234,7 +234,9 @@ fn the_cursor_commands_move_the_stepping_cursor_to_each_feature() {
         "the Δ column reads one period: {painted:?}"
     );
     assert!(
-        painted.iter().any(|text| text == "1/\u{0394}x 1.000 kHz"),
+        painted
+            .iter()
+            .any(|text| text.ends_with("Δ 1.000 ms  (1.000 kHz)")),
         "and 1/Δx its frequency: {painted:?}"
     );
 

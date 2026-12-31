@@ -52,7 +52,7 @@ fn task_ground_and_formal_port_bindings_survive_reload_without_deck_history() {
                 let mut state = crate::io::simulation_state_from_results(loaded).unwrap();
                 let analysis = &mut state.retained.runs[0].analyses[0];
                 for index in 0..outputs.len() {
-                    if deferred {
+                    if deferred && analysis.analysis_type != crate::state::AnalysisType::DcOp {
                         materialize_deferred_saved_output(analysis, index).unwrap();
                     }
                     let receipt = &analysis.saved_output_receipts[index];

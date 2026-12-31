@@ -640,7 +640,8 @@ fn completed_result_attaches_to_started_run_when_active_selection_changes() {
     );
     assert_eq!(
         state.model.simulation.active_run().map(|run| run.id),
-        Some(started_run_id)
+        Some(older_run_id),
+        "completion preserves the run the user chose to inspect"
     );
     assert_eq!(started_run.lifecycle, SimulationRunLifecycle::Completed);
 }

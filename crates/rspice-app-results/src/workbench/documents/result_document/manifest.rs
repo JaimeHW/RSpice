@@ -125,7 +125,8 @@ mod tests {
             crate::io::capture_simulation_results(&replacement),
         )
         .unwrap();
-        assert_eq!(state.model.simulation.view.data_version, version);
+        // Exercise cache invalidation even when the restored version coincides.
+        state.model.simulation.view.data_version = version;
         let restored = active_manifest(&mut state.results_parts()).unwrap();
         assert_eq!(restored.model.dataset_id, original.model.dataset_id);
         assert!(

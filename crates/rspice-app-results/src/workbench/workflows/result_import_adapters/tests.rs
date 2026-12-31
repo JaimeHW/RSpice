@@ -697,7 +697,7 @@ fn a_vector_no_f64_sample_can_hold_reaches_the_grid_one_bit_at_a_time() {
     assert!(
         parsed.notes.iter().any(
             |note| note.starts_with("1 vector variable is wider than 53 bits")
-                && note.contains("one column per bit")
+                && note.contains("one signal per bit")
         ),
         "unexpected notes: {:?}",
         parsed.notes

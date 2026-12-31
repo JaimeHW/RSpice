@@ -338,11 +338,14 @@ fn scoped_deferred_probes_resolve_after_project_reload() {
         crate::io::restore_simulation_results(restored, &mut state).unwrap();
         let mut analysis = state.retained.runs[0].analyses[0].clone();
         for index in 0..outputs.len() {
-            assert_eq!(
-                analysis.saved_output_receipts[index].status,
-                SavedOutputMaterializationStatus::Deferred
-            );
-            materialize_deferred_saved_output(&mut analysis, index).unwrap();
+            // A single operating-point sample is kept immediately.
+            if analysis.analysis_type != crate::state::AnalysisType::DcOp {
+                assert_eq!(
+                    analysis.saved_output_receipts[index].status,
+                    SavedOutputMaterializationStatus::Deferred
+                );
+                materialize_deferred_saved_output(&mut analysis, index).unwrap();
+            }
             analysis.validate_retained_evidence().unwrap();
             let names = analysis.saved_output_receipts[index]
                 .status
@@ -410,7 +413,7 @@ fn raw_scope_lookup_preserves_quantity_namespaces_and_does_not_rewrite_retained_
 }
 
 #[test]
-fn deferred_op_outputs_use_physical_tables_after_renaming_and_project_reload() {
+fn unsaved_op_outputs_use_physical_tables_after_renaming_and_project_reload() {
     use crate::io::project_io::ProjectSimulationResults;
     use crate::state::SimulationState;
 
@@ -456,7 +459,10 @@ fn deferred_op_outputs_use_physical_tables_after_renaming_and_project_reload() {
                     let result =
                         state.materialize_deferred_saved_output(run.run_id, run.analyses[0].id, 1);
                     if let Some(expected) = expected {
-                        result.unwrap();
+                        assert!(
+                            result.is_err(),
+                            "an operating point is already materialized"
+                        );
                         check_value(&state.retained.runs[0], 1, expected);
                         let visible = state
                             .view
@@ -466,6 +472,10 @@ fn deferred_op_outputs_use_physical_tables_after_renaming_and_project_reload() {
                             .unwrap();
                         close(visible.y.read_whole().unwrap()[0], expected);
                     } else {
+                        assert!(matches!(
+                            state.retained.runs[0].analyses[0].saved_output_receipts[1].status,
+                            SavedOutputMaterializationStatus::Unavailable { .. }
+                        ));
                         assert!(
                             result.is_err(),
                             "derived={derived}: {query}, reload={reload}"

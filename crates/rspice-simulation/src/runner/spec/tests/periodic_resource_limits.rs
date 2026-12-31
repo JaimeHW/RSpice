@@ -204,19 +204,19 @@ pub(super) fn run_consumer_with_limit_checks(
     };
     let result = run(limits).expect("consumer accepts the captured custom policy");
     if matches!(spec, AnalysisSpec::Psp { .. } | AnalysisSpec::Hbsp { .. }) {
-        // Native scattering/covariance fits, but publishing the sideband paths
-        // and direct aliases of this two-port fixture needs 684 scalar values.
-        // The shooting carrier first projects 13 unknowns onto DC and the
-        // 63 harmonics below Nyquist on its 128-interval grid. Each
-        // coefficient occupies two scalar values.
         let requested_values = if matches!(spec, AnalysisSpec::Psp { .. }) {
+            // The shooting carrier first projects 13 unknowns onto DC and the
+            // 63 harmonics below Nyquist on its 128-interval grid.
             13 * (1 + 63) * 2
         } else {
-            684
+            // Two ports with three sidebands each. At each of three frequencies
+            // the solver holds four complex matrices: scattering, covariance
+            // and the termination covariance of each port.
+            6 * 6 * 3 * 4 * 2
         };
-        let mut display_limited = limits;
-        display_limited.max_result_values = 600;
-        let limited = run(display_limited);
+        let mut limited_results = limits;
+        limited_results.max_result_values = 600;
+        let limited = run(limited_results);
         assert!(
             matches!(
                 &limited,

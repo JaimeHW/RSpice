@@ -183,7 +183,7 @@ fn the_table_the_toolbar_and_the_navigator_state_the_sheet() {
     refresh(&mut harness);
     let sheet = sheet(&harness).clone();
     assert!(sheet.is_judged());
-    assert_eq!(counts_line(&sheet), "4 specifications \u{b7} 1 fails");
+    assert_eq!(counts_line(&sheet), "4 specifications · 1 fails · 2 near");
 
     let view = sheet_view(&harness.model, None, egui::Color32::TRANSPARENT);
     assert_eq!(

@@ -229,7 +229,7 @@ fn an_operating_point_is_refused_before_the_file_picker() {
     assert!(io.byte_files.borrow().is_empty());
     let message = refusal(&state);
     assert!(
-        message.contains("SPICE rawfile") || message.contains("samples"),
+        message.contains("operating point") && message.contains("CSV or TSV"),
         "{message}"
     );
 }

@@ -1250,7 +1250,7 @@ mod tests {
         );
         assert_eq!(
             family.judged.unwrap().unwrap(),
-            "3 of 5 pass (60 %)\nfails Trial 0 · seed 40, Trial 2 · seed 42"
+            "3 of 5 pass (60 %)\nfails Trial 1 · seed 40, Trial 3 · seed 42"
         );
         assert_eq!(preview.value.unwrap().unwrap(), "Keeps the yield: 60 %");
         // Over a quick view Add is offered: it creates the document.
@@ -1295,9 +1295,9 @@ mod tests {
         assert_eq!(
             summary.failing,
             [
-                "Trial 0 · seed 40",
-                "Trial 2 · seed 42",
-                "Trial 4 · seed 44"
+                "Trial 1 · seed 40",
+                "Trial 3 · seed 42",
+                "Trial 5 · seed 44"
             ]
         );
         let sigma = summary.statistic_value().unwrap();

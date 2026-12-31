@@ -1094,10 +1094,13 @@ fn output_specifications_never_mix_measurements_across_retained_datasets() {
 #[test]
 fn swept_evidence_reports_how_many_points_the_value_was_chosen_from() {
     let mut run = SimulationRun::new(1);
-    for (id, value) in [(1u64, 12.0), (2, 9.0), (3, 15.0)] {
-        run.add_analysis(attributed(
+    for (id, temperature, value) in [(1u64, 27.0, 12.0), (2, 85.0, 9.0), (3, -40.0, 15.0)] {
+        run.add_analysis(at_point(
             AnalysisResult::new(id, AnalysisType::Ac, "corner")
                 .with_measurements(vec![rspice_core::MeasureResult::success("gain", value)]),
+            "TT",
+            temperature,
+            id == 1,
         ));
     }
 
@@ -1207,9 +1210,12 @@ fn unattributed_evidence_is_refused_and_failed_or_non_finite_values_count_as_fai
         AnalysisResult::new(1, AnalysisType::Ac, "legacy")
             .with_measurements(vec![rspice_core::MeasureResult::success("gain", 1.0)]),
     );
-    run.add_analysis(attributed(
+    run.add_analysis(at_point(
         AnalysisResult::failed(2, AnalysisType::Ac, "failed", "solver failed")
             .with_measurements(vec![rspice_core::MeasureResult::success("gain", 2.0)]),
+        "SS",
+        85.0,
+        false,
     ));
     run.add_analysis(attributed(
         AnalysisResult::new(3, AnalysisType::Ac, "non-finite").with_measurements(vec![
@@ -1415,7 +1421,7 @@ fn coverage_counts_only_the_points_inside_the_specification_scope() {
             AnalysisResult::new(id, AnalysisType::DcOp, process)
                 .with_measurements(vec![rspice_core::MeasureResult::success("gain", value)]),
             process,
-            27.0,
+            if id == 3 { 85.0 } else { 27.0 },
             id == 1,
         ));
     }
