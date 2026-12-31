@@ -161,6 +161,41 @@ fn elaboration_tasks_reject_nonconstant_values_without_running_side_effects() {
 }
 
 #[test]
+fn selected_guard_precedes_the_oversize_width_that_it_diagnoses() {
+    let files = Sources::new();
+    let leaf = r#"module count #(parameter int unsigned N=8)(input logic [N-1:0] data);
+      if (N==0) begin : bad $error("invalid %0d at %m", N); end
+    endmodule"#;
+    files.write("count.sv", leaf);
+    files.write(
+        "wrapper.sv",
+        "module wrapper; count #(.N(0)) u(); endmodule",
+    );
+    let diagnostics = files.refusals_with(&compiler(), &["count.sv", "wrapper.sv"], "wrapper");
+    assert_eq!(
+        diagnostics[0].code, "VA-SEM-ELABORATION-ERROR",
+        "{diagnostics:?}"
+    );
+    assert!(
+        diagnostics[0]
+            .message
+            .contains("invalid 0 at wrapper.u.bad"),
+        "{diagnostics:?}"
+    );
+    assert!(
+        diagnostics
+            .iter()
+            .any(|d| d.message.contains("4294967296 bits"))
+    );
+    files.write("standalone.sv", &leaf.replace("N=8", "N=0"));
+    let err = files.refusal(&["standalone.sv"], "count");
+    assert_eq!(err.code, "VA-SEM-ELABORATION-ERROR", "{err:?}");
+    assert!(err.message.contains("invalid 0 at count.bad"), "{err:?}");
+    files.write("safe.sv", "module wrapper; count #(.N(4)) u(); endmodule");
+    files.compiles(&["count.sv", "safe.sv"], "wrapper");
+}
+
+#[test]
 fn active_elaboration_fatal_cannot_turn_into_a_time_zero_process() {
     let files = Sources::new();
     files.write(

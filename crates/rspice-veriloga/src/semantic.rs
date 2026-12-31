@@ -1023,6 +1023,7 @@ impl SemanticAnalyzer {
                 !module.pending_hierarchical_references.is_empty()
                     || !module.interface_ports.is_empty()
                     || module.missing_parameter_value().is_some()
+                    || (ordinary > 1 && module.has_elaboration_tasks())
             }
             _ => false,
         });
@@ -1201,7 +1202,8 @@ impl SemanticAnalyzer {
                     // if checking the generic declaration actually failed.
                     Err(_)
                         if !require_instances
-                            && !module.type_parameters.is_empty()
+                            && (!module.type_parameters.is_empty()
+                                || module.has_elaboration_tasks())
                             && module.reference_sources.is_none()
                             && selected.is_some_and(|name| name != module.name.as_str()) =>
                     {
@@ -1214,14 +1216,28 @@ impl SemanticAnalyzer {
                     // Diagnostics recorded before the error that stopped the
                     // module (an undeclared name, say) come first: the stop
                     // may be their consequence.
-                    Err(e) if self.errors.is_empty() => return Err(e),
                     Err(e) => {
-                        let mut errors: Vec<CompileError> = std::mem::take(&mut self.errors)
-                            .into_iter()
-                            .map(CompileError::Semantic)
-                            .collect();
-                        errors.push(e);
-                        return Err(CompileError::multiple(errors));
+                        let cause = if self.errors.is_empty() {
+                            e
+                        } else {
+                            let mut errors: Vec<CompileError> = std::mem::take(&mut self.errors)
+                                .into_iter()
+                                .map(CompileError::Semantic)
+                                .collect();
+                            errors.push(e);
+                            CompileError::multiple(errors)
+                        };
+                        if let Some(root) = selected
+                            && (root == module.name || module.reference_context.is_some())
+                        {
+                            return Err(crate::canonical_ir::digital_lower::with_scope_guards(
+                                cause,
+                                module,
+                                root,
+                                module.reference_context.as_deref().unwrap_or_default(),
+                            ));
+                        }
+                        return Err(cause);
                     }
                 }
             }

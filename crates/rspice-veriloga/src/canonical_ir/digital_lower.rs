@@ -112,6 +112,7 @@ mod routines;
 mod system_calls;
 pub(crate) use connection_shapes::ConnectionShapes;
 use constants::ResolvedConstants;
+pub(crate) use elaboration_tasks::with_scope_guards;
 use system_calls::{CallTables, PlanCalls, ScopeFrame};
 
 use super::cfg::{CfgTerminator, CfgValueKind, CfgValueType, CfgVariable, DigitalWait, SsaBuilder};

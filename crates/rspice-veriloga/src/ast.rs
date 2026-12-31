@@ -739,6 +739,27 @@ impl Module {
         self.parameters.iter().find(|p| p.default.is_none())
     }
 
+    /// An unselected branch in the default expansion can become a
+    /// diagnostic after the caller chooses a top and binds its parameters.
+    pub(crate) fn has_elaboration_tasks(&self) -> bool {
+        let has_task = |module: &Module| {
+            module
+                .digital_processes
+                .iter()
+                .any(|process| process.kind == DigitalProcessKind::Elaboration)
+        };
+        self.language == SourceLanguage::SystemVerilog
+            && (has_task(self)
+                || self.generate_template.as_ref().is_some_and(|template| {
+                    template
+                        .module
+                        .generates
+                        .iter()
+                        .flat_map(GenerateConstruct::written_blocks)
+                        .any(|block| has_task(&block.items))
+                }))
+    }
+
     pub(crate) fn has_packed_targets(&self) -> bool {
         !self.packed_rows.is_empty()
             || self.pattern_targets.is_some()

@@ -1545,7 +1545,16 @@ pub(super) fn specialize_module(
         &analyzed.disciplines,
     );
     analyzer.current_default_transition = child.default_transition;
-    let mut analyzed = analyzer.analyze_module(&source, child.default_transition)?;
+    let mut analyzed = analyzer
+        .analyze_module(&source, child.default_transition)
+        .map_err(|cause| {
+            crate::canonical_ir::digital_lower::with_scope_guards(
+                cause,
+                &source,
+                analyzed.selected_root.as_deref().unwrap_or_default(),
+                path,
+            )
+        })?;
     analyzed.default_discipline = child.default_discipline.clone();
     let specialized = std::sync::Arc::new(SpecializedModule { source, analyzed });
     cache.insert(key.clone(), specialized.clone());
