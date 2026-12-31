@@ -83,6 +83,90 @@ fn typical_forward_curves_track_current_at_25_c() {
 }
 
 #[test]
+fn schottky_pulse_curves_include_both_ends_of_each_trace() {
+    // Typical forward voltage at 25 C. Each pair is (A, V). The upper
+    // endpoints are isolated pulses, not continuous ratings. 5.25 mV
+    // is less than half the narrowest printed stroke at fixed current.
+    let mut errors = Vec::new();
+    for (part, pairs) in [
+        (
+            "1N5817",
+            &[
+                (0.010151, 0.29332),
+                (7., 0.75006),
+                (10., 0.78895),
+                (15., 0.84435),
+                (16.43159, 0.86067),
+            ][..],
+        ),
+        (
+            "1N5818",
+            &[
+                (0.010196, 0.30736),
+                (7., 0.84537),
+                (8., 0.86479),
+                (8.87823, 0.88468),
+            ],
+        ),
+        (
+            "1N5819",
+            &[(0.010015, 0.31862), (5.3, 0.90238), (5.54871, 0.91083)],
+        ),
+        (
+            "1N5820",
+            &[
+                (0.0104294, 0.44345),
+                (9.4, 0.79635),
+                (12., 0.81393),
+                (15., 0.83033),
+                (20., 0.85285),
+                (35., 0.90228),
+                (50., 0.93875),
+                // At the top of this trace the 1 V tick lies just below
+                // 1 V on an axis interpolated from the two plot borders.
+                (70., 0.98187),
+                (78.60153, 0.99905),
+                (78.60, 1.0),
+                (78.600415, 1.0),
+            ],
+        ),
+        (
+            "1N5821",
+            &[
+                (0.0100001, 0.46450),
+                (9.4, 0.87812),
+                (12., 0.89866),
+                (15., 0.91825),
+                (20., 0.94534),
+                (35., 1.00487),
+                (50., 1.05110),
+                (52.35527, 1.05743),
+            ],
+        ),
+        (
+            "1N5822",
+            &[
+                (0.0100001, 0.49110),
+                (9.4, 0.95182),
+                (12., 0.97626),
+                (15., 0.99984),
+                (20., 1.03276),
+                (30., 1.08596),
+                (36.48360, 1.11541),
+            ],
+        ),
+    ] {
+        for &(amps, volts) in pairs {
+            let actual = forward(part, 25., amps);
+            if !actual.is_finite() || (actual - volts).abs() > 0.00525 {
+                errors.push(format!("{part} at {amps} A: {actual:.6} V vs {volts} V"));
+            }
+        }
+    }
+    assert!(errors.is_empty(), "{}", errors.join("\n"));
+}
+
+#[test]
 fn reverse_capacitance_from_terminal_admittance() {
     // Diotec gives a single typical value at 4 V. Use a 1 MHz small signal.
     for name in ["1N5817", "1N5818", "1N5819", "1N5820", "1N5821", "1N5822"] {
@@ -122,6 +206,52 @@ fn output(t: &TransientResult, start: f64) -> (f64, f64) {
         high = high.max(left).max(volts[1]);
     }
     (area / (t.time.last().unwrap() - start), high - low)
+}
+
+#[test]
+fn schottky_charges_a_reservoir_on_a_single_connection() {
+    // Single pulse, fixed 25 C. Integrate 100 uF dV/dt = I - V/100
+    // with 0.36 I + VF(I) = Vin - V, using the digitized VF curves.
+    // A 5.25 mV shift can move V by up to 5.25 mV and I by twice
+    // that divided by 0.36 ohm. Round up for interpolation and turn-on.
+    for (part, points) in [
+        (
+            "1N5820",
+            [(0.58127, 29.2595), (6.14974, 13.9592), (10.49691, 2.2193)],
+        ),
+        (
+            "1N5821",
+            [(0.57442, 29.0055), (6.09850, 13.8627), (10.42785, 2.2282)],
+        ),
+        (
+            "1N5822",
+            [(0.56796, 28.7559), (6.05016, 13.7762), (10.36669, 2.2388)],
+        ),
+    ] {
+        for step in [100e-9, 20e-9] {
+            let result = transient(
+                &format!(
+                    "Vplug in 0 PWL(0 0 2u 12 110u 12)
+Rsrc in a 0.36
+D1 a cap {part}
+C1 cap 0 100u
+Rload cap 0 100"
+                ),
+                102e-6,
+                step,
+            );
+            let t = &result.time;
+            let v = result.try_voltage_waveform_named("cap").unwrap();
+            let i = result.try_branch_current_waveform_named("vplug").unwrap();
+            for (time, (volts, amps)) in [3e-6, 30e-6, 100e-6].into_iter().zip(points) {
+                let j = t.partition_point(|&x| x < time);
+                let f = (time - t[j - 1]) / (t[j] - t[j - 1]);
+                let sample = |x: &[f64]| x[j - 1] + f * (x[j] - x[j - 1]);
+                near(sample(v), volts, 0.006);
+                near(-sample(i), amps, 0.030);
+            }
+        }
+    }
 }
 
 #[test]
