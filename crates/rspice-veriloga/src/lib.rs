@@ -530,6 +530,7 @@ impl VerilogACompiler {
     fn parse_unit(&self, parser: Parser<'_>) -> CompileResult<ast::SourceFile> {
         parser
             .selecting_delays(self.options.delay_select)
+            .with_default_time_scale(self.options.default_time_scale)
             .allowing_icarus_extensions(self.options.icarus_extensions)
             .parse_all()
             .map_err(|errors| {
@@ -624,6 +625,8 @@ pub struct CompilerOptions {
     /// constant selectors and out-of-range continuous array targets.
     /// Verilog-AMS compilation keeps the IEEE 1364 §9.3 restrictions by default.
     pub icarus_extensions: bool,
+    /// Fallback for modules without a timescale directive or time declaration.
+    pub default_time_scale: Option<time_scale::ModuleTimeScale>,
 }
 
 impl CompilerOptions {

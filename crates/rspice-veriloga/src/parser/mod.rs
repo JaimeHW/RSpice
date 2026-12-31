@@ -191,6 +191,16 @@ impl<'a> Parser<'a> {
         self
     }
 
+    pub(crate) fn with_default_time_scale(
+        mut self,
+        scale: Option<crate::time_scale::ModuleTimeScale>,
+    ) -> Self {
+        if let Some(scale) = scale {
+            self.time_scale = scale;
+        }
+        self
+    }
+
     /// Keep `select`'s value of each `min : typ : max` expression (IEEE
     /// 1364-2005 section 5.3) instead of the typical one.
     pub(crate) fn selecting_delays(

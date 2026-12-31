@@ -6,6 +6,40 @@
 
 use super::*;
 
+#[test]
+fn testbench_scale_is_only_a_fallback_including_after_resetall() {
+    let code = r#"module top;
+      initial begin
+        $printtimescale(top);
+        $printtimescale(child);
+        $printtimescale(last);
+      end
+    endmodule
+    `timescale 1ms/10us
+    module child; endmodule
+    `resetall
+    module last; endmodule"#;
+    for (default_time_scale, expected) in [
+        (None, "1ns / 1ns"),
+        (Some(ModuleTimeScale::new(0, 0).unwrap()), "1s / 1s"),
+    ] {
+        let options = HdlTestbenchOptions {
+            default_time_scale,
+            ..Default::default()
+        };
+        let output = stdout(&testbench(&[("tb.v", code)], &options));
+        assert_eq!(
+            output,
+            format!(
+                "Time scale of (top) is {expected}\nTime scale of (child) is 1ms / 10us\nTime scale of (last) is {expected}\n"
+            )
+        );
+        let sv = "module t; timeunit 1ns; timeprecision 1ps; initial $printtimescale; endmodule";
+        let output = stdout(&testbench(&[("t.sv", sv)], &options));
+        assert_eq!(output, "Time scale of (t) is 1ns / 1ps\n");
+    }
+}
+
 /// IEEE 1364-2005 sections 17.7 and 19.8. The same task runs first from
 /// the ns parent, then locally in ps. Its nested task returns at half a ns.
 #[test]

@@ -76,6 +76,7 @@ impl CompiledModuleKey {
             equation_per_statement,
             terminal_charges,
             icarus_extensions,
+            default_time_scale,
         } = options;
         let mut hash = blake3::Hasher::new();
         frame(&mut hash, b"rspice.compiled-module/v1");
@@ -84,6 +85,11 @@ impl CompiledModuleKey {
         }
         if *icarus_extensions {
             frame(&mut hash, b"icarus-procedural-selects");
+        }
+        if let Some(scale) = default_time_scale {
+            frame(&mut hash, b"default-time-scale");
+            frame(&mut hash, &scale.unit_exponent().to_le_bytes());
+            frame(&mut hash, &scale.precision_exponent().to_le_bytes());
         }
         frame(&mut hash, root.as_bytes());
         let mut files = 0_u64;
@@ -901,6 +907,12 @@ endmodule
             icarus_extensions: true,
             ..CompilerOptions::default()
         };
+        let scaled = |unit, precision| CompilerOptions {
+            default_time_scale: Some(
+                rspice_veriloga::time_scale::ModuleTimeScale::new(unit, precision).unwrap(),
+            ),
+            ..CompilerOptions::default()
+        };
         let per_statement = CompilerOptions {
             equation_per_statement: !options.equation_per_statement,
             ..CompilerOptions::default()
@@ -922,6 +934,9 @@ endmodule
             key_of(SOURCE, &per_statement),
             key_of(SOURCE, &routed),
             key_of(SOURCE, &icarus),
+            key_of(SOURCE, &scaled(0, 0)),
+            key_of(SOURCE, &scaled(0, -3)),
+            key_of(SOURCE, &scaled(-3, -3)),
             key_of(SOURCE, &searched),
             CompiledModuleKey::new(
                 "lib/other.va",
