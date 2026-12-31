@@ -172,6 +172,61 @@ endmodule
 }
 
 #[test]
+fn stateful_event_placement_is_checked_before_lowering() {
+    use rspice_veriloga::{CompileError, VerilogACompiler};
+    let compiler = VerilogACompiler::default();
+    for (expression, name) in [
+        ("cross(V(p),1)", "cross"),
+        ("above(V(p))", "above"),
+        ("posedge V(p)", "cross"),
+    ] {
+        for (prefix, suffix) in [
+            ("if (V(p)>0)", ""),
+            ("case (V(p)) 0:", "endcase"),
+            ("repeat(1)", ""),
+            ("while(i<1)", ""),
+            ("for(i=0;i<2;i=i+1)", ""),
+            ("@(timer(1n))", ""),
+        ] {
+            let body = format!("{prefix} @({expression}) x=x+1; {suffix}");
+            let source = format!(
+                "module guarded(p); input p; electrical p; integer i,x;
+                 analog begin {body} I(p)<+0; end endmodule"
+            );
+            let Err(CompileError::Semantic(error)) = compiler.compile_runtime(&source, None) else {
+                panic!("missing source-level placement error for {body}");
+            };
+            let diagnostic = error.to_string();
+            assert!(
+                diagnostic.contains(name)
+                    && diagnostic.contains("runtime control flow")
+                    && diagnostic.contains("2.4"),
+                "{body}: {diagnostic}"
+            );
+            let start = source.find(&body).unwrap();
+            assert!(
+                (start..start + body.len()).contains(&(error.span.start as usize))
+                    && error.span.end > error.span.start,
+                "{body}: {:?}",
+                error.span
+            );
+        }
+    }
+    // Parameter-only conditions and genvar unrolling produce unconditional
+    // detector sites at elaboration. Runtime guards are legal on timer.
+    DeviceFixture::compile(
+        "module guarded(p); input p; electrical p; integer x;
+         parameter integer active=1; genvar k;
+         analog begin
+           if(active) @(cross(V(p))) x=x+1;
+           for(k=0;k<2;k=k+1) @(above(V(p)-k)) x=x+1;
+           if(V(p)>0) @(timer(1n)) x=x+1;
+           I(p)<+0;
+         end endmodule",
+    );
+}
+
+#[test]
 fn event_tolerances_require_nonnegative_constants_at_the_source_operand() {
     use rspice_veriloga::{CompileError, CompilerOptions, VerilogACompiler};
     let compiler = VerilogACompiler::new(CompilerOptions {

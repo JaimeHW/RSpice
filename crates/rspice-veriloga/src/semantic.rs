@@ -6325,6 +6325,7 @@ impl SemanticAnalyzer {
                 enable,
                 span,
             } => {
+                self.validate_stateful_analog_operator_placement("cross", *span)?;
                 let signal = self.lower_expression_with_side_effects(signal, module, sink)?;
                 let direction = direction
                     .as_deref()
@@ -6369,6 +6370,9 @@ impl SemanticAnalyzer {
                 if let Some(flag) = self.qualify_edge_event_operand(edge, signal, *span, module)? {
                     return Ok(EventLowering::Guard(flag));
                 }
+                // A continuous edge lowers to cross and has its stateful
+                // placement rules. Digital edge subscriptions have no filter.
+                self.validate_stateful_analog_operator_placement("cross", *span)?;
                 let signal = self.lower_expression_with_side_effects(signal, module, sink)?;
                 EventLowering::Guard(Expression::Call(CallExpr {
                     resolved_builtin: false,
@@ -6393,6 +6397,7 @@ impl SemanticAnalyzer {
                 enable,
                 span,
             } => {
+                self.validate_stateful_analog_operator_placement("above", *span)?;
                 let signal = self.lower_expression_with_side_effects(signal, module, sink)?;
                 let mut args = vec![signal];
                 if let Some(time_tol) = time_tol {
@@ -11017,7 +11022,7 @@ impl SemanticAnalyzer {
         };
         Err(CompileError::Semantic(SemanticError::new(
             SemanticErrorKind::InvalidAnalogOperator(format!(
-                "'{operator}' analog operator must be evaluated on every Newton iteration and cannot appear {context} (VAMS-2023 section 4.5.15)"
+                "'{operator}' analog operator must be evaluated on every Newton iteration and cannot appear {context} (VAMS 2.4 and 2023 section 4.5.15)"
             )),
             self.varying_guard.unwrap_or(span),
         )))

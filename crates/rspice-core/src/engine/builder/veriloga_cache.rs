@@ -666,7 +666,8 @@ use super::*;
 // Version 257 preserves zero-tolerance timer deadlines and their source argument identity.
 // Version 258 reports selected SystemVerilog elaboration tasks before time zero.
 // Version 259 preserves active elaboration guards on rejected instance shapes.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 259;
+// Version 260 checks stateful detector placement before lowering.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 260;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
