@@ -289,6 +289,58 @@ fn scoped_parameter_rows_and_typed_patterns_keep_declared_index_order() {
 }
 
 #[test]
+fn imported_unpacked_parameter_arrays_size_each_packed_struct_before_indexing() {
+    let source = r#"package tables;
+  parameter int N=2;
+  typedef enum logic [1:0] {OFF, ON, TST} state_t;
+  typedef struct packed {logic v; state_t mode; logic [3:0] attr;} cfg_t;
+  parameter cfg_t Cfg[N]='{'{v:1, mode:ON, attr:1}, '{mode:TST, attr:'1, v:0}};
+  parameter logic [7:0] Addr[5:4]='{8'h24,8'h42};
+endpackage
+module m;
+  import tables::*;
+  logic [6:0] first, second;
+  logic [7:0] sum, check;
+  logic [1:0] state;
+  logic [3:0] field;
+  logic [2:0] select_bits;
+  initial begin
+      int i=1, j=0;
+      select_bits=0;
+      first=Cfg[0];
+      second=tables::Cfg[i];
+      state=Cfg[0].mode;
+      field=tables::Cfg[i].attr;
+      select_bits[0]=Cfg[i].mode[j];
+      j=4;
+      select_bits[1]=Cfg[i].attr[j];
+      i=2;
+      select_bits[2]=Cfg[i].v;
+      sum=Addr[5]+Addr[4];
+      check={$bits(Cfg)==14,$size(Cfg)==2,$left(Cfg)==0,$right(Cfg)==1,
+             $bits(Cfg[0])==7,$size(Addr)==2,$left(Addr)==5,$right(Addr)==4};
+  end
+endmodule"#;
+    assert_eq!(
+        execute(
+            source,
+            [
+                "first",
+                "second",
+                "state",
+                "field",
+                "sum",
+                "check",
+                "select_bits"
+            ]
+        ),
+        [
+            "1010001", "0101111", "01", "1111", "01100110", "11111111", "xx0"
+        ]
+    );
+}
+
+#[test]
 fn explicit_pattern_types_supply_element_widths_before_the_outer_assignment() {
     let source = r#"package p;
         typedef logic [0:3] nib;
@@ -314,6 +366,9 @@ fn invalid_package_layouts_are_checked_even_if_not_imported() {
     for decl in [
         "typedef union packed {logic [6:0] a; logic [7:0] b;} u;",
         "typedef struct packed {logic a,b;} rec; localparam rec P='{a:1};",
+        "typedef struct packed {logic a,b;} rec; localparam rec P[2]='{'{1,0},'{a:1}};",
+        "typedef struct packed {logic a,b;} rec; localparam rec P[2]='{'{1,0}};",
+        "typedef struct packed {logic a,b;} rec; localparam rec P[0]='{'{1,0}};",
         "typedef struct packed {unknown member;} rec;",
         "typedef struct packed {logic [999:0][999:0] big;} rec;",
         "typedef union packed {logic [1:0][3:0] a;logic [8:0] b;} u;",

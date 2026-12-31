@@ -89,6 +89,16 @@ impl Bindings {
             .collect();
         let mut data_arrays = HashSet::new();
         if !indexed.is_empty() {
+            data_arrays.extend(
+                module
+                    .parameters
+                    .iter()
+                    .chain(&module.localparams)
+                    .filter(|p| {
+                        !p.dimensions.is_empty() && p.sv_type.is_some() && indexed.contains(&p.name)
+                    })
+                    .map(|p| p.name.clone()),
+            );
             for net in &module.digital_nets {
                 if net.nettype.is_some() {
                     data_arrays.extend(

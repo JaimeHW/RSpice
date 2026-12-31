@@ -362,8 +362,13 @@ fn projections(function: &CfgFunction) -> HashMap<ValueId, std::ops::Range<i64>>
                     {
                         0..0
                     }
-                    IndexedOrigin::Dynamic(_) => continue,
-                    IndexedOrigin::Field { offset, width, .. } => span(offset, width),
+                    IndexedOrigin::Field {
+                        offset,
+                        width,
+                        stride: 0,
+                        ..
+                    } => span(offset, width),
+                    IndexedOrigin::Dynamic(_) | IndexedOrigin::Field { .. } => continue,
                     IndexedOrigin::Fixed(_) | IndexedOrigin::Whole => {
                         let offset = if let IndexedOrigin::Fixed(offset) = origin {
                             offset

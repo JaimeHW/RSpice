@@ -2340,9 +2340,16 @@ pub enum IndexedPartOrigin {
     Fixed(u32),
     Dynamic {
         expr: Box<Expression>,
-        /// Bit offset and extent of a packed member containing the rows.
-        field: Option<(u32, u32)>,
+        field: Option<IndexedPartField>,
     },
+}
+
+/// A member of one record (zero stride) or a packed array of records.
+#[derive(Debug, Clone, Copy)]
+pub struct IndexedPartField {
+    pub offset: u32,
+    pub width: u32,
+    pub stride: u32,
 }
 
 impl IndexedPartSelectExpr {

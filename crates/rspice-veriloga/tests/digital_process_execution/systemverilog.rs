@@ -1768,6 +1768,49 @@ fn dynamic_packed_rows_capture_the_clipped_slice_in_a_memory_nba() {
 }
 
 #[test]
+fn dynamic_field_origins_validate_against_the_record_stride() {
+    use rspice_veriloga::canonical_ir::{cfg::CfgValueKind, digital::IndexedOrigin};
+    let mut h = fixture(
+        "typedef struct packed { logic valid; logic [4:2] data; logic spare; } row_t;
+         localparam row_t P[2]='{'{1,5,0},'{0,3,1}};
+         logic [2:0] sample;
+         integer i,j;
+         initial begin
+             i=1; j=1;
+             sample=P[i].data[j+:3];
+         end",
+    );
+    h.plan = serde_json::from_slice(&serde_json::to_vec(&h.plan).unwrap()).unwrap();
+    h.plan.validate().unwrap();
+    expect_finished(h.run());
+    assert_eq!(h.get("sample"), "11x");
+    for invalid in [3, 4, 11] {
+        let mut plan = h.plan.clone();
+        let stride = plan.processes[0]
+            .function
+            .values
+            .iter_mut()
+            .find_map(|v| match &mut v.kind {
+                CfgValueKind::DigitalIndexedPartSelect {
+                    origin:
+                        IndexedOrigin::Field {
+                            offset: 1,
+                            width: 3,
+                            stride,
+                            ..
+                        },
+                    ..
+                } => Some(stride),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(*stride, 5);
+        *stride = invalid;
+        assert!(plan.validate().is_err());
+    }
+}
+
+#[test]
 fn dynamic_rows_are_aligned_to_the_field_and_survive_deferred_restore() {
     use rspice_veriloga::canonical_ir::{cfg::CfgValueKind, digital::IndexedOrigin};
     let mut h = fixture(

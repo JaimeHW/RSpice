@@ -53,8 +53,12 @@ fn fits_storage(
             row,
             offset,
             width: bits,
+            stride,
         } => {
-            offset.checked_add(bits).is_some_and(|end| end <= width)
+            let extent = if stride == 0 { width } else { stride };
+            extent != 0
+                && width.is_multiple_of(extent)
+                && offset.checked_add(bits).is_some_and(|end| end <= extent)
                 && size <= u64::from(bits)
                 && u64::from(bits).is_multiple_of(size)
                 && function.value(row).value_type == (CfgValueType::FourState { width: 64 })

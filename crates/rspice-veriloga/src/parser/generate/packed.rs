@@ -247,6 +247,11 @@ pub(crate) fn patterns_need_types(module: &Module) -> bool {
             .pattern_targets
             .as_ref()
             .is_some_and(|p| !p.locals.is_empty())
+        || module.hierarchical_names.values().any(|path| {
+            path.segments.first().is_some_and(|s| {
+                s.index.is_some() && (!module.imports.is_empty() || s.name.contains("::"))
+            })
+        })
         || (!module.generates.is_empty()
             && (module.pattern_targets.is_some()
                 || module.has_routine_patterns()
@@ -1102,6 +1107,58 @@ impl Shape {
             let count = terms.len();
             Some(sum(&mut terms.into_iter(), count, span))
         };
+        // An aggregate array read can already carry a checked member
+        // select. Relocate its origin to the chosen element without
+        // replacing the field's bounds by those of the entire row.
+        if let Tail::Indexed(sel) = tail
+            && let Some(field) = sel.member.as_deref()
+            && !packed.is_empty()
+        {
+            let element = range.width() * axis.stride;
+            let interval = match &field.offset {
+                IndexedPartOrigin::Fixed(n) => IndexedPartField {
+                    offset: *n,
+                    width: field.bounds.0.abs_diff(field.bounds.1) as u32 + 1,
+                    stride: element,
+                },
+                IndexedPartOrigin::Dynamic { expr, field } => {
+                    let row = (**expr).clone();
+                    dynamic = Some(match dynamic {
+                        Some(outer) => binary(BinaryOp::Add, outer, row, span),
+                        None => row,
+                    });
+                    let (offset, width) = field.map_or((0, element), |f| (f.offset, f.width));
+                    IndexedPartField {
+                        offset,
+                        width,
+                        stride: element,
+                    }
+                }
+            };
+            let offset = match dynamic {
+                Some(row) => IndexedPartOrigin::Dynamic {
+                    expr: Box::new(if fixed == 0 {
+                        row
+                    } else {
+                        binary(BinaryOp::Add, row, integer(fixed, span), span)
+                    }),
+                    field: Some(interval),
+                },
+                None => IndexedPartOrigin::Fixed(fixed as u32 + interval.offset),
+            };
+            return Ok(DigitalLValue::IndexedPartSelect(IndexedPartSelectExpr {
+                name: name.clone(),
+                indices,
+                member: Some(Box::new(IndexedPartMember {
+                    offset,
+                    ..field.clone()
+                })),
+                base: sel.base.clone(),
+                width: sel.width.clone(),
+                ascending: sel.ascending,
+                span,
+            }));
+        }
         let mut member = None;
         let descending = range.msb >= range.lsb;
         let adjustment = if ascending == descending {
@@ -1144,7 +1201,11 @@ impl Shape {
                             };
                             IndexedPartOrigin::Dynamic {
                                 expr: Box::new(origin),
-                                field: prefix,
+                                field: prefix.map(|(offset, width)| IndexedPartField {
+                                    offset,
+                                    width,
+                                    stride: 0,
+                                }),
                             }
                         }
                     },

@@ -570,6 +570,7 @@ pub(crate) fn specialize(module: &mut Module) -> Result<(), SemanticError> {
     types.aliases.append(&mut field_types);
     waveform::capture_fields(types, &layouts);
     let mut rows = HashMap::new();
+    let mut record_arrays = false;
     for parameter in module.parameters.iter_mut().chain(&mut module.localparams) {
         let Some(target) = parameter.sv_type.take() else {
             continue;
@@ -616,10 +617,29 @@ pub(crate) fn specialize(module: &mut Module) -> Result<(), SemanticError> {
             parameter_shape(parameter, ty);
         }
         types.objects.insert(parameter.name.clone(), key.clone());
-        if let Some(layout) = layouts.get(&key)
-            && let Some(expr) = &mut parameter.default
-        {
-            layout.pattern(expr, extra, &shapes)?;
+        if let Some(layout) = layouts.get(&key) {
+            if !parameter.dimensions.is_empty() {
+                if extra.is_some() || parameter.dimensions.len() != 1 {
+                    return Err(error(
+                        "a packed struct parameter supports one array dimension".into(),
+                        parameter.span,
+                    ));
+                }
+                if let Some(expr) = &mut parameter.default {
+                    layout.element_patterns(expr, &shapes)?;
+                }
+                // The element has an explicit packed range even when the
+                // struct is one bit wide. Keep its declaration site distinct
+                // from the synthetic bounds used by scalar logic.
+                parameter.packed_range.as_mut().unwrap().span = target.span;
+                module
+                    .packed_rows
+                    .entry(parameter.name.clone())
+                    .or_default();
+                record_arrays = true;
+            } else if let Some(expr) = &mut parameter.default {
+                layout.pattern(expr, extra, &shapes)?;
+            }
         }
     }
     if layouts.is_empty()
@@ -711,6 +731,13 @@ pub(crate) fn specialize(module: &mut Module) -> Result<(), SemanticError> {
         module.pending_hierarchical_references.remove(&name);
     }
     crate::parser::rewrite_aggregate_accesses(module, &bindings, rows)?;
-    bindings.finish()
+    bindings.finish()?;
+    // Member paths have become checked element selections. Now size
+    // the unpacked array and rewrite queries and reads with the same
+    // index arithmetic as ordinary integral parameter arrays.
+    if record_arrays {
+        crate::parser::flatten_typed_objects(module).map_err(|e| error(e.to_string(), e.span))?;
+    }
+    Ok(())
 }
 pub(crate) use access::Access;

@@ -959,6 +959,10 @@ pub enum IndexedOrigin {
         row: ValueId,
         offset: u32,
         width: u32,
+        /// Nonzero for a repeated field in a packed array of structs.
+        /// The displacement includes the start of the selected element.
+        #[serde(default)]
+        stride: u32,
     },
 }
 

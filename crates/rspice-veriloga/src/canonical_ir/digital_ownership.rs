@@ -419,7 +419,13 @@ pub(super) fn write_prefix(
             {
                 return None;
             }
-            if let super::digital::IndexedOrigin::Field { offset, width, .. } = origin {
+            if let super::digital::IndexedOrigin::Field {
+                offset,
+                width,
+                stride: 0,
+                ..
+            } = origin
+            {
                 return Some(WritePrefix {
                     first: signal,
                     last: signal,
@@ -427,7 +433,9 @@ pub(super) fn write_prefix(
                     high: offset.checked_add(width.checked_sub(1)?)?,
                 });
             }
-            if let super::digital::IndexedOrigin::Dynamic(_) = origin {
+            if let super::digital::IndexedOrigin::Dynamic(_)
+            | super::digital::IndexedOrigin::Field { .. } = origin
+            {
                 return WritePrefix::packed(
                     signal,
                     plan.signal(signal)?.declared_range(),

@@ -256,12 +256,20 @@ fn origin_offset<O: DigitalOperands + ?Sized>(
     Ok(match origin {
         IndexedOrigin::Whole => Some(0),
         IndexedOrigin::Fixed(offset) => Some(offset),
-        IndexedOrigin::Field { row, offset, width } => ops
+        IndexedOrigin::Field {
+            row,
+            offset,
+            width,
+            stride,
+        } => ops
             .selection_index(row, false)?
             .and_then(|n| u32::try_from(n).ok())
             .filter(|n| {
-                n.is_multiple_of(range.width())
-                    && n.checked_add(range.width()).is_some_and(|end| end <= width)
+                let inner = if stride == 0 { *n } else { *n % stride };
+                inner.is_multiple_of(range.width())
+                    && inner
+                        .checked_add(range.width())
+                        .is_some_and(|end| end <= width)
             })
             .and_then(|n| offset.checked_add(n)),
         IndexedOrigin::Dynamic(id) => ops

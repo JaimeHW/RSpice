@@ -26,6 +26,34 @@ impl Layout {
         }))
     }
 
+    /// Size each struct independently, leaving the outer pattern and its
+    /// replication counts for the unpacked parameter array checker.
+    pub(super) fn element_patterns(
+        &self,
+        value: &mut Expression,
+        shapes: &Shapes,
+    ) -> Result<(), SemanticError> {
+        match value {
+            Expression::Conditional(c) => {
+                self.element_patterns(&mut c.then_expr, shapes)?;
+                self.element_patterns(&mut c.else_expr, shapes)?;
+            }
+            Expression::ArrayLiteral(lit) if lit.assignment_pattern => {
+                let mut pending = vec![&mut lit.elements];
+                while let Some(elements) = pending.pop() {
+                    for elem in elements {
+                        match elem {
+                            ArrayLiteralElement::Value(v) => self.pattern(v, None, shapes)?,
+                            ArrayLiteralElement::Replication(r) => pending.push(&mut r.elements),
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     /// Turn the pattern into an ordered concatenation of context-sized
     /// fields. Concatenation itself would give the operands no context.
     pub(super) fn pattern(

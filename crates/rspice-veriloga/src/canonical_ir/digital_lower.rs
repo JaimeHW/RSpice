@@ -3757,7 +3757,12 @@ impl IndexedPartSelectExpr {
                 let row = lower(expr);
                 match *field {
                     None => IndexedOrigin::Dynamic(row),
-                    Some((offset, width)) => IndexedOrigin::Field { row, offset, width },
+                    Some(f) => IndexedOrigin::Field {
+                        row,
+                        offset: f.offset,
+                        width: f.width,
+                        stride: f.stride,
+                    },
                 }
             }
         }

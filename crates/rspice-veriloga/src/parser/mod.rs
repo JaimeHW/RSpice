@@ -7050,6 +7050,17 @@ pub(crate) fn pending_expansion(module: &Module) -> bool {
     !module.generates.is_empty() || generate::declares_instance_arrays(module)
 }
 
+/// A package declaration has no parsing module to record a
+/// parameter's deferred packed axes. Register them on import, before
+/// generating a branch or querying a dimension, just like a localparam.
+pub(crate) fn mark_imported_parameters(module: &mut Module, added: usize) {
+    for p in module.localparams.iter().take(added) {
+        if generate::packed::vector_pattern_default(p) {
+            module.packed_rows.entry(p.name.clone()).or_default();
+        }
+    }
+}
+
 fn defer_named_types(module: &Module, external: bool) -> bool {
     if module.language != SourceLanguage::SystemVerilog || !pending_expansion(module) {
         return false;
