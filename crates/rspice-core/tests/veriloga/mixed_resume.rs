@@ -379,6 +379,161 @@ endmodule"#,
 }
 
 #[test]
+fn pending_timer_controls_and_cross_brackets_survive_packed_interruptions() {
+    let fixture = Fixture::new("event_resume");
+    let netlist = deck(
+        &fixture,
+        "programmed.vams",
+        r#"`timescale 1ps/1fs
+module programmed(a,counts,stamp,history,observed);
+ input a; output counts,stamp,history,observed;
+ electrical a,counts,stamp,history,observed;
+ integer seq=0,samples=0;
+ reg armed=0;
+ real first=455p, spacing=120p, fired, estimate;
+ initial begin
+   #452 armed=1;
+   #100 begin first=611p; spacing=150p; end
+ end
+ always @(timer(first,spacing,0,armed)) seq=10*seq+1;
+ always @(timer(451p,200p,0,armed)) seq=10*seq+2;
+ always @(timer(452p,,,armed)) seq=10*seq+3;
+ always @(absdelta(V(a),0.75-0.5*V(a),1p,1u)) samples=samples+1;
+ analog begin
+   @(cross(exp(8*V(a))-exp(8*0.434),1,1p,1u)) fired=$abstime;
+   estimate=last_crossing(exp(8*V(a))-exp(8*0.434),1);
+   V(counts)<+seq; V(stamp)<+fired*1e9;
+   V(history)<+max(0,estimate)*1e9; V(observed)<+samples;
+ end
+endmodule"#,
+        "* retargeted clocks\n.hdl \"{source}\"\nV1 a 0 PWL(0 0 1n 1)\nX1 a counts stamp history observed programmed\n.tran 20p 900p\n.end\n",
+    );
+    let engine = Engine::default();
+    let step = 300e-12;
+    let stop = 900e-12;
+    let full = engine.run_tran(&netlist, stop, step).unwrap();
+    let wave = |name: &str| {
+        &full.voltages[full
+            .node_names
+            .iter()
+            .position(|s| s.eq_ignore_ascii_case(name))
+            .unwrap()]
+    };
+    // The 451 and 452 ps deadlines preceded the enable. A write at 552 ps
+    // replaces the pending 575 ps deadline, preserving the other site's phase.
+    let mut seams = Vec::new();
+    for (ps, before, after) in [
+        (455.0, 0, 1),
+        (611.0, 1, 11),
+        (651.0, 11, 112),
+        (761.0, 112, 1121),
+        (851.0, 1121, 11212),
+    ] {
+        let i = full
+            .time
+            .iter()
+            .position(|t| (t * 1e12 - ps).abs() < 1e-9)
+            .unwrap();
+        assert_eq!(wave("counts")[i - 1], f64::from(before), "{ps} ps");
+        assert_eq!(wave("counts")[i + 1], f64::from(after), "{ps} ps");
+        seams.push(full.time[i]);
+    }
+    assert_eq!(wave("counts").last(), Some(&11212.0));
+    assert_eq!(wave("observed").last(), Some(&3.0));
+    let stamp = *wave("stamp").last().unwrap();
+    assert!((0.434..=0.435).contains(&stamp), "{stamp}");
+    assert!((*wave("history").last().unwrap() - 0.434).abs() < 1e-6);
+    for ps in [452.0, 552.0] {
+        let i = full
+            .time
+            .iter()
+            .position(|t| (t * 1e12 - ps).abs() < 1e-9)
+            .unwrap();
+        seams.extend_from_slice(&full.time[i - 1..=i + 1]);
+    }
+    let root = full.time.partition_point(|t| *t < 434e-12);
+    seams.extend_from_slice(&full.time[root - 1..=root + 1]);
+    seams.sort_by(f64::total_cmp);
+    seams.dedup();
+    let resume = |state: &TransientCheckpoint| {
+        engine
+            .run_tran_resume_with_abort(&netlist, state, stop, step, &rspice_core::NoAbort)
+            .unwrap()
+            .0
+    };
+    // Xyce captures up to 4 fs early. Put the entrance to each
+    // capture window at the intended point so sub-fs seams get
+    // independent snapshots, even during a single root chase.
+    let schedule: Vec<_> = seams
+        .iter()
+        .map(|at| (at + rspice_core::engine::XYCE_RESTART_SCHEDULE_TOLERANCE).next_down())
+        .collect();
+    let (whole, snapshots) = engine
+        .run_tran_checkpoint_schedule_with_startup_mode_and_abort(
+            &netlist,
+            stop,
+            step,
+            TransientStartupMode::OperatingPoint,
+            &schedule,
+            &rspice_core::NoAbort,
+        )
+        .unwrap();
+    assert_eq!(whole.time, full.time);
+    assert_eq!(whole.voltages, full.voltages);
+    assert_eq!(snapshots.len(), seams.len());
+    let mut bracket = false;
+    for (entry, &at) in snapshots.into_iter().zip(&seams) {
+        let restored = packed(&entry.checkpoint);
+        assert_eq!(restored.time, at);
+        bracket |= restored.to_text().lines().any(|line| {
+            line.starts_with("event_restart ")
+                && line
+                    .split_whitespace()
+                    .nth(2)
+                    .and_then(|s| s.parse::<f64>().ok())
+                    .is_some_and(|bound| at < 434e-12 && bound >= 434e-12)
+        });
+        same_suffix(&full, &resume(&restored), at)
+            .unwrap_or_else(|error| panic!("scheduled at {at:e}: {error}"));
+    }
+    assert!(bracket, "must interrupt at least one open crossing bracket");
+
+    for at in seams {
+        let (prefix, end) = engine
+            .run_tran_checkpointed_at_with_startup_mode_and_abort(
+                &netlist,
+                (stop, step),
+                at,
+                TransientStartupMode::OperatingPoint,
+                &rspice_core::NoAbort,
+            )
+            .unwrap();
+        assert_eq!(prefix.time.last(), Some(&at));
+        let checkpoint = end.into_checkpoint().unwrap();
+        let suffix = resume(&packed(&checkpoint));
+        if at >= 452e-12 {
+            // Every arm, retarget and timer landing here is intrinsic.
+            assert_eq!(prefix.time, full.time[..prefix.time.len()]);
+            same_suffix(&full, &suffix, at).unwrap_or_else(|error| panic!("at {at:e}: {error}"));
+        } else {
+            // A forced stop before the first deadline can prevent the
+            // original overrun trial from ever opening a sign bracket.
+            // Compare both encodings of that distinct adaptive history.
+            same_suffix(&resume(&checkpoint), &suffix, at)
+                .unwrap_or_else(|error| panic!("forced at {at:e}: {error}"));
+            for name in ["counts", "observed"] {
+                let i = full
+                    .node_names
+                    .iter()
+                    .position(|s| s.eq_ignore_ascii_case(name))
+                    .unwrap();
+                assert_eq!(suffix.voltages[i].last(), wave(name).last());
+            }
+        }
+    }
+}
+
+#[test]
 fn computed_event_baselines_survive_packed_checkpoint_while_selected_bit_is_high() {
     let fixture = Fixture::new("expression_resume");
     let netlist = deck(
