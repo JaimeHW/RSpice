@@ -1154,6 +1154,7 @@ pub(crate) fn for_each_program_mut(
         lookup_tables: _,
         internal_nodes: _,
         internal_state_nodes: _,
+        node_tolerances: _,
         branch_sources,
         shorting_switches: _,
         transition_tolerances: _,

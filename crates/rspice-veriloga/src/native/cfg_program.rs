@@ -2725,6 +2725,7 @@ pub(crate) mod tests {
             executed_correspondence: Default::default(),
             expressions: Vec::new(),
             internal_nodes: Vec::new(),
+            node_tolerances: Vec::new(),
             ground_nodes: Vec::new(),
             external_leaves: Vec::new(),
             hoisted_ports: Vec::new(),

@@ -1006,6 +1006,20 @@ impl<'a> HierarchyElaborator<'a> {
             );
         }
 
+        // The same actual can have several formals, even within one instance.
+        // Accumulate only declared limits and leave state equations alone.
+        for (formal, &limits) in &child.connected_tolerances {
+            if let Some(binding) = scope.nodes.get(formal)
+                && binding.name != "0"
+            {
+                self.flattened
+                    .connected_tolerances
+                    .entry(binding.name.clone())
+                    .or_default()
+                    .tighten(limits);
+            }
+        }
+
         // Allocate all parameter names before rewriting defaults and ranges;
         // this makes forward references diagnostic-preserving instead of
         // accidentally binding to a similarly named parent parameter.

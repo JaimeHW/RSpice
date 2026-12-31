@@ -332,6 +332,7 @@ impl CodeGenerator {
         let phase_start = web_time::Instant::now();
         let mut model = self.generate_from_ir(&mut ir, control)?;
         model.source_digest = source_digest;
+        model.node_tolerances = module.local_node_tolerances();
         if timings {
             eprintln!(
                 "timing codegen.bytecode module={} elapsed={:.3}s assignment_steps={} stamp_programs={} variables={}",
@@ -584,6 +585,7 @@ impl CodeGenerator {
             stamp_programs: Vec::new(),
             lookup_tables: Vec::new(),
             internal_nodes: ir.internal_nodes.len(),
+            node_tolerances: Vec::new(),
             internal_state_nodes: ir
                 .internal_nodes
                 .iter()

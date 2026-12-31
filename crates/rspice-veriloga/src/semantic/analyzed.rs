@@ -89,6 +89,29 @@ pub struct SemanticWarningSite {
     pub span: Span,
 }
 
+impl AnalyzedModule {
+    /// Executable and canonical layouts share a dense port prefix followed
+    /// by internal nodes. Only explicit constraints require storage.
+    pub(crate) fn local_node_tolerances(
+        &self,
+    ) -> Vec<(usize, rspice_veriloga_runtime::NatureTolerances)> {
+        if self.connected_tolerances.is_empty() {
+            return Vec::new();
+        }
+        self.ports
+            .iter()
+            .map(|p| &p.name)
+            .chain(self.internal_nodes.iter().map(|n| &n.name))
+            .enumerate()
+            .filter_map(|(index, name)| {
+                self.connected_tolerances
+                    .get(name)
+                    .map(|&limits| (index, limits))
+            })
+            .collect()
+    }
+}
+
 /// Analyzed module with resolved types
 #[derive(Debug, Clone)]
 pub struct AnalyzedModule {
@@ -200,6 +223,8 @@ pub struct AnalyzedModule {
     /// way it rebases variable indices.
     pub analog_site_count: u32,
     pub internal_nodes: Vec<AnalyzedInternalNode>,
+    /// Per-net minima, including the contributions of flattened child ports.
+    pub(crate) connected_tolerances: HashMap<SmolStr, rspice_veriloga_runtime::NatureTolerances>,
     /// Names of nets declared `ground` (they map to the global reference)
     pub ground_nodes: Vec<SmolStr>,
     /// SPICE leaves of the elaborated hierarchy, one per occurrence; see

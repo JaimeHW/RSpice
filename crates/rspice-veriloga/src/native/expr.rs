@@ -11393,6 +11393,7 @@ mod tests {
             body: vec![AnalyzedRegion::Contribution(contribution)],
             analog_site_count: 1,
             internal_nodes: Vec::new(),
+            connected_tolerances: Default::default(),
             ground_nodes: Vec::new(),
             external_leaves: Vec::new(),
             hoisted_ports: Vec::new(),

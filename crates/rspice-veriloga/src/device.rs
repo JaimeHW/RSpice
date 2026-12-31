@@ -543,6 +543,13 @@ pub(crate) fn compiled_model_layout_identity(model: &CompiledModel) -> CompiledM
     for &node in &model.internal_state_nodes {
         usize_field(&mut hasher, node);
     }
+    usize_field(&mut hasher, model.node_tolerances.len());
+    for &(node, limits) in &model.node_tolerances {
+        usize_field(&mut hasher, node);
+        for bound in [limits.potential, limits.flow] {
+            hasher.update(&bound.unwrap_or(-1.0).to_le_bytes());
+        }
+    }
     usize_field(&mut hasher, model.branch_sources.len());
     for source in &model.branch_sources {
         hasher.update(&[u8::from(source.declared_name.is_some())]);
@@ -4149,6 +4156,16 @@ impl VerilogADevice {
                 "invalid internal state node layout".into(),
             ));
         }
+        if !rspice_veriloga_runtime::NatureTolerances::valid_layout(
+            &model.node_tolerances,
+            model.num_terminals,
+            model.internal_nodes,
+            &model.internal_state_nodes,
+        ) {
+            return Err(VmError::InvalidModel(
+                "invalid node nature tolerance layout".into(),
+            ));
+        }
         Self::validate_compiled_assignment_layout(model.num_variables, &model.assignment_steps)?;
         Self::validate_compiled_assignment_layout(
             model.num_variables,
@@ -5264,6 +5281,23 @@ impl VerilogADevice {
     /// Get the circuit node for a terminal
     pub fn node_for_terminal(&self, terminal: usize) -> usize {
         self.node_mapping.get(terminal).copied().unwrap_or(0)
+    }
+
+    /// Sparse declared limits after instance binding. Ground has no solve row.
+    pub fn bound_node_tolerances(
+        &self,
+    ) -> impl Iterator<Item = (usize, rspice_veriloga_runtime::NatureTolerances)> + '_ {
+        self.model
+            .node_tolerances
+            .iter()
+            .filter_map(|&(local, limits)| {
+                let node = if local < self.model.num_terminals {
+                    self.node_for_terminal(local)
+                } else {
+                    self.internal_node_indices[local - self.model.num_terminals]
+                };
+                (node != 0).then_some((node, limits))
+            })
     }
 
     /// A scalar public parameter's effective value, by name or alias, and
@@ -11612,15 +11646,103 @@ impl VerilogADevice {
         M: FnMut(usize, usize, f64),
         R: FnMut(usize, f64),
     {
-        if !mode.dynamic_operators_enabled() {
-            return self.clone().try_stamp_candidate_with_mode(
-                circuit_voltages,
-                matrix_add,
-                rhs_add,
-                mode,
-            );
+        self.try_stamp_observing_currents(circuit_voltages, matrix_add, rhs_add, mode, None)
+    }
+
+    /// Inspect per-contribution physical currents before a static probe
+    /// discards its private evaluation context.
+    pub fn try_stamp_observing_currents<M, R>(
+        &mut self,
+        circuit_voltages: &[f64],
+        matrix_add: M,
+        rhs_add: R,
+        mode: crate::vm::VerilogAEvaluationMode,
+        observer: Option<&mut dyn FnMut(usize, f64)>,
+    ) -> Result<(), VmError>
+    where
+        M: FnMut(usize, usize, f64),
+        R: FnMut(usize, f64),
+    {
+        let mut probe;
+        let device = if mode.dynamic_operators_enabled() {
+            self
+        } else {
+            probe = self.clone();
+            &mut probe
+        };
+        device.try_stamp_candidate_with_mode(circuit_voltages, matrix_add, rhs_add, mode)?;
+        if let Some(visit) = observer {
+            device.visit_stamped_flows(visit);
         }
-        self.try_stamp_candidate_with_mode(circuit_voltages, matrix_add, rhs_add, mode)
+        Ok(())
+    }
+
+    /// Visit each physical flow before cancellation. The callback receives
+    /// a circuit node ID and the magnitude including instance multiplicity.
+    pub fn visit_stamped_flows(&self, mut visit: impl FnMut(usize, f64)) {
+        let m = self.context.multiplicity.abs();
+        let physical = |index: &StampIndex| match index {
+            StampIndex::Terminal(_) => true,
+            StampIndex::Internal(i) => self.model.internal_state_nodes.binary_search(i).is_err(),
+            _ => false,
+        };
+        for (program, (&value, sources)) in self
+            .model
+            .stamp_programs
+            .iter()
+            .zip(self.context.currents.iter().zip(&self.matrix_indices.rhs))
+        {
+            if program.branch_ordinal.is_none() {
+                if matches!(sources.as_slice(), [p,n] if p.node == n.node) {
+                    continue;
+                }
+                for (source, location) in sources.iter().zip(&program.stamp_locations) {
+                    if let Some(row) = source.node
+                        && physical(&location.row)
+                    {
+                        visit(row + 1, value.abs() * m);
+                    }
+                }
+            }
+        }
+        for (ordinal, (source, &current)) in self
+            .model
+            .branch_sources
+            .iter()
+            .zip(&self.context.branch_current_values)
+            .enumerate()
+        {
+            if !self.branch_active.get(ordinal).copied().unwrap_or(false)
+                || self
+                    .branch_current_indices
+                    .get(ordinal)
+                    .copied()
+                    .unwrap_or(0)
+                    == 0
+            {
+                continue;
+            }
+            let endpoint = |end: &StampIndex| {
+                physical(end)
+                    .then(|| {
+                        Self::index_to_node(
+                            end,
+                            &self.node_mapping,
+                            &self.internal_node_indices,
+                            &self.branch_current_indices,
+                        )
+                    })
+                    .flatten()
+            };
+            let p = endpoint(&source.pos);
+            let n = endpoint(&source.neg);
+            if p == n {
+                continue;
+            }
+            for row in [p, n].into_iter().flatten() {
+                visit(row + 1, current.abs() * m);
+            }
+        }
     }
 
     fn try_stamp_candidate_with_mode<M, R>(

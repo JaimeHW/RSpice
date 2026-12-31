@@ -459,6 +459,7 @@ mod tests {
             lookup_tables: Vec::new(),
             internal_nodes: 0,
             internal_state_nodes: Vec::new(),
+            node_tolerances: Vec::new(),
             branch_sources: Vec::new(),
             shorting_switches: Vec::new(),
             transition_tolerances: Vec::new(),

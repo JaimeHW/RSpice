@@ -40,6 +40,10 @@ struct Circuit {
 
 impl Circuit {
     fn new(body: &str) -> Self {
+        Self::with_nodes(body, &[1, 2])
+    }
+
+    fn with_nodes(body: &str, nodes: &[usize]) -> Self {
         let source = format!(
             "module dut(p,g); inout p,g; electrical p,g;
             branch(p) a,b; integer i,j; real k; parameter integer n=1;
@@ -55,7 +59,7 @@ impl Circuit {
             "X1",
             report.model,
             &report.canonical_ir,
-            &[1, 2],
+            nodes,
         )
         .unwrap();
         device.set_internal_node_indices(&(3..=end).collect::<Vec<_>>());
@@ -100,6 +104,45 @@ fn close(actual: f64, expected: f64) {
         (actual - expected).abs() < 1e-9,
         "got {actual}, expected {expected}"
     );
+}
+
+#[test]
+fn physical_flow_scales_ignore_shorts_and_switched_off_branch_unknowns() {
+    use rspice_veriloga::vm::VerilogAEvaluationMode::{NewtonLimited, StaticDaeProbe};
+    let mut circuit = Circuit::new("if (V(g)>0.5) V(p) <+ 0; else I(p) <+ 0.125;");
+    assert_eq!(circuit.size, 3);
+    circuit.device.set_multiplicity(4.0);
+    for mode in [NewtonLimited, StaticDaeProbe] {
+        for (gate, expected) in [(1., 8.), (0., 0.5)] {
+            let mut peak = 0.0_f64;
+            circuit
+                .device
+                .try_stamp_observing_currents(
+                    &[0., gate, -2.],
+                    |_, _, _| {},
+                    |_, _| {},
+                    mode,
+                    Some(&mut |node, current| {
+                        assert_eq!(node, 1);
+                        peak = peak.max(current);
+                    }),
+                )
+                .unwrap();
+            assert_eq!(peak, expected, "gate {gate} in {mode:?}");
+        }
+    }
+    for body in ["I(p,g) <+ 2;", "V(p,g) <+ 0;"] {
+        let mut device = Circuit::with_nodes(body, &[1, 1]).device;
+        device
+            .try_stamp_observing_currents(
+                &[0., 0., 3.],
+                |_, _, _| {},
+                |_, _| {},
+                NewtonLimited,
+                Some(&mut |_, current| assert_eq!(current, 0., "{body}")),
+            )
+            .unwrap();
+    }
 }
 
 #[test]

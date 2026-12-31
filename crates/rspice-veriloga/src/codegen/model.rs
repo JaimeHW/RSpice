@@ -182,6 +182,9 @@ pub struct CompiledModel {
     /// Sorted internal-node indices occupied by private mathematical states.
     /// Hosts must exclude these from electrical shunts and voltage clamps.
     pub internal_state_nodes: Vec<usize>,
+    /// Physical node limits in local node order, with the terminals first.
+    #[serde(default)]
+    pub node_tolerances: Vec<(usize, rspice_veriloga_runtime::NatureTolerances)>,
     /// Branch-current unknowns required by potential contributions; the
     /// engine must allocate one extra system unknown per entry
     pub branch_sources: Vec<CompiledBranchSource>,

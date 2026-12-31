@@ -1541,6 +1541,7 @@ impl SemanticAnalyzer {
             base: nature.base.as_ref().map(ToString::to_string),
             units,
             abstol,
+            declared_abstol: nature.abstol.is_some() || base.is_some_and(|n| n.declared_abstol),
             attributes,
             access,
             idt_nature: nature
@@ -1679,6 +1680,7 @@ impl SemanticAnalyzer {
                             ));
                         }
                         nature.abstol = value;
+                        nature.declared_abstol = true;
                     } else {
                         nature.attributes.insert(attribute.to_string(), value);
                     }
@@ -1910,6 +1912,7 @@ impl SemanticAnalyzer {
             body: Vec::new(),
             analog_site_count: 0,
             internal_nodes: Vec::new(),
+            connected_tolerances: HashMap::new(),
             ground_nodes: Vec::new(),
             external_leaves: Vec::new(),
             hoisted_ports: Vec::new(),
@@ -3564,6 +3567,20 @@ impl SemanticAnalyzer {
             });
         }
         analyzed.formal_ports = self.formal_ports(&analyzed);
+        if self.disciplines.natures.values().any(|n| n.declared_abstol) {
+            let ports = analyzed.ports.iter().map(|p| (&p.name, &p.discipline));
+            let internal = analyzed
+                .internal_nodes
+                .iter()
+                .filter(|n| !n.is_state)
+                .map(|n| (&n.name, &n.discipline));
+            for (name, discipline) in ports.chain(internal) {
+                let limits = self.disciplines.node_tolerances(discipline);
+                if !limits.is_empty() {
+                    analyzed.connected_tolerances.insert(name.clone(), limits);
+                }
+            }
+        }
         Ok(analyzed)
     }
 

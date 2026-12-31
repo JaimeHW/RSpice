@@ -3,6 +3,55 @@
 
 use super::Value;
 
+/// Local absolute limits on a physical node. Absence leaves the host's
+/// policy in force. A declared zero requests a purely relative test.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct NatureTolerances {
+    pub potential: Option<f64>,
+    pub flow: Option<f64>,
+}
+
+impl NatureTolerances {
+    /// Validate untrusted executable metadata before indexing node bindings.
+    pub fn valid_layout(
+        entries: &[(usize, Self)],
+        terminals: usize,
+        internals: usize,
+        state_nodes: &[usize],
+    ) -> bool {
+        entries.windows(2).all(|pair| pair[0].0 < pair[1].0)
+            && entries.iter().all(|&(node, limits)| {
+                let physical = node < terminals
+                    || (node - terminals < internals
+                        && state_nodes.binary_search(&(node - terminals)).is_err());
+                physical && !limits.is_empty() && limits.is_valid()
+            })
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.potential.is_none() && self.flow.is_none()
+    }
+
+    pub fn is_valid(self) -> bool {
+        [self.potential, self.flow]
+            .into_iter()
+            .flatten()
+            .all(|value| value.is_finite() && value >= 0.0)
+    }
+
+    /// Potential and flow can have different governing declarations.
+    pub fn tighten(&mut self, other: Self) {
+        let merge = |slot: &mut Option<f64>, bound: Option<f64>| {
+            if let Some(bound) = bound {
+                *slot = Some(slot.map_or(bound, |existing| existing.min(bound)));
+            }
+        };
+        merge(&mut self.potential, other.potential);
+        merge(&mut self.flow, other.flow);
+    }
+}
+
 /// Version of the immutable catalog contract emitted beside generated models.
 ///
 /// This is intentionally independent of checkpoint and stamp-workspace

@@ -15,6 +15,7 @@ const GROUND_ENDPOINT: usize = crate::expr_converter::GROUND_NODE;
 pub(crate) fn internal_states_match(model: &CompiledModel, artifact: &CanonicalIrArtifact) -> bool {
     let nodes = &artifact.hir.internal_nodes;
     nodes.len() == model.internal_nodes
+        && artifact.hir.node_tolerances == model.node_tolerances
         && nodes
             .iter()
             .enumerate()

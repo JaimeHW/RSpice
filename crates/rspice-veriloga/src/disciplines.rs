@@ -20,6 +20,8 @@ pub struct Nature {
     pub units: String,
     /// Abstol (absolute tolerance for convergence)
     pub abstol: f64,
+    /// This nature or its parent explicitly constrained the host solver.
+    pub declared_abstol: bool,
     /// Access function name (e.g., "V" for voltage)
     pub access: String,
     /// The nature this is derived from (for ddt/idt)
@@ -40,6 +42,7 @@ impl Nature {
             base: None,
             units: units.to_string(),
             abstol,
+            declared_abstol: false,
             access: access.to_string(),
             idt_nature: None,
             ddt_nature: None,
@@ -113,6 +116,23 @@ pub struct DisciplineDb {
 }
 
 impl DisciplineDb {
+    /// Standard default natures use the simulator's configured tolerances.
+    /// An authored bound tightens only its own physical quantity.
+    pub(crate) fn node_tolerances(&self, name: &str) -> rspice_veriloga_runtime::NatureTolerances {
+        let Some(discipline) = self.get_discipline(name) else {
+            return Default::default();
+        };
+        let limit = |name: &Option<String>| {
+            self.get_nature(name.as_deref()?)
+                .filter(|n| n.declared_abstol)
+                .map(|n| n.abstol)
+        };
+        rspice_veriloga_runtime::NatureTolerances {
+            potential: limit(&discipline.potential),
+            flow: limit(&discipline.flow),
+        }
+    }
+
     /// Resolve against one discipline: the same nature may be a potential in
     /// one discipline and a flow in another. Access-name tables cannot express
     /// that distinction, or distinguish inherited natures sharing an accessor.

@@ -1195,6 +1195,10 @@ pub struct HirModel {
     pub executed_correspondence: HirExecutedCorrespondence,
     pub expressions: Vec<HirExpression>,
     pub internal_nodes: Vec<HirInternalNode>,
+    /// Strictly increasing local node indices (ports then internals).
+    /// Only explicit nature constraints are stored.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub node_tolerances: Vec<(usize, rspice_veriloga_runtime::NatureTolerances)>,
     pub ground_nodes: Vec<SmolStr>,
     /// SPICE cells the design instantiates, one per occurrence, for the host
     /// to build from its own netlist ([`crate::CompilerOptions::external_cells`]).
@@ -1635,6 +1639,7 @@ impl HirModel {
                     potential_units: None,
                 })
                 .collect(),
+            node_tolerances: module.local_node_tolerances(),
             ground_nodes: module.ground_nodes.clone(),
             external_leaves: module.external_leaves.clone(),
             hoisted_ports: module.hoisted_ports.clone(),
@@ -1986,6 +1991,25 @@ impl HirModel {
         validate_dense_branch_ids(&mut diagnostics, &self.branches);
         validate_dense_contribution_ids(&mut diagnostics, &self.contributions);
         validate_dense_internal_node_ids(&mut diagnostics, &self.internal_nodes);
+        let mut previous = None;
+        for &(index, limits) in &self.node_tolerances {
+            let physical = index < self.ports.len()
+                || self
+                    .internal_nodes
+                    .get(index - self.ports.len())
+                    .is_some_and(|node| !node.is_state);
+            if !physical
+                || previous.is_some_and(|i| i >= index)
+                || limits.is_empty()
+                || !limits.is_valid()
+            {
+                diagnostics.push(IrDiagnostic::global_error(
+                    CompilerPhase::HirValidation,
+                    format!("invalid or duplicate nature tolerance on local node {index}"),
+                ));
+            }
+            previous = Some(index);
+        }
         self.validate_expressions(&mut diagnostics);
         self.validate_arrays(&mut diagnostics);
         self.validate_parameter_aliases(&mut diagnostics);

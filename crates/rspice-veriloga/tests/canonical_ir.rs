@@ -951,6 +951,67 @@ fn tiny_resistor_hir() -> HirModel {
     lower_fixture_hir(tiny_resistor_source(), "tiny_res")
 }
 
+#[test]
+fn nature_tolerances_follow_actuals_and_children_independently() {
+    let source = r#"
+discipline precise;
+    potential Voltage;
+    flow Current;
+    potential.abstol = 1e-18;
+    flow.abstol = 1e-20;
+enddiscipline
+discipline flow_only;
+    potential Voltage;
+    flow Current;
+    flow.abstol = 0;
+enddiscipline
+module branch_cell(a,b);
+    inout a,b;
+    precise a;
+    flow_only b,mid;
+    analog begin
+        I(a,mid) <+ V(a,mid);
+        I(mid,b) <+ V(mid,b);
+    end
+endmodule
+module top(p,n,untouched);
+    inout p,n,untouched;
+    electrical p,n,untouched;
+    branch_cell first(p,p);
+    branch_cell second(n,p);
+endmodule"#;
+    let mut hir = VerilogACompiler::default()
+        .compile_canonical_ir_module(source, Some("top"))
+        .unwrap()
+        .hir;
+    let entries: Vec<_> = hir
+        .node_tolerances
+        .iter()
+        .map(|&(index, tol)| (index, tol.potential, tol.flow))
+        .collect();
+    assert_eq!(
+        entries,
+        [
+            (0, Some(1e-18), Some(0.0)),
+            (1, Some(1e-18), Some(1e-20)),
+            (3, None, Some(0.0)),
+            (4, None, Some(0.0)),
+        ]
+    );
+    assert!(tiny_resistor_hir().node_tolerances.is_empty());
+    hir.validate().unwrap();
+    for invalid in [-1.0, f64::INFINITY, f64::NAN] {
+        hir.node_tolerances[0].1.flow = Some(invalid);
+        hir.validate().unwrap_err();
+    }
+    hir.node_tolerances[0].1.flow = Some(0.0);
+    hir.node_tolerances[0].0 = 1;
+    hir.validate().unwrap_err();
+    hir.node_tolerances[0].0 = 0;
+    hir.node_tolerances[3].0 = 5;
+    hir.validate().unwrap_err();
+}
+
 fn dynamic_array_hir() -> HirModel {
     lower_fixture_hir(dynamic_array_source(), "dyn_array")
 }
