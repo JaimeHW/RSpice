@@ -3016,6 +3016,59 @@ fn packed_row_indices_are_self_determined_and_never_wrap_into_other_rows() {
 }
 
 #[test]
+fn observed_testbench_dump_and_real_format_options_are_per_run() {
+    for (strict, file, explicit, name, real) in [
+        (false, None, "", "dump.vcd", "1.25000"),
+        (true, Some("foo.vcd"), "", "foo.vcd", "1.25"),
+        (
+            false,
+            Some("foo.vcd"),
+            "$dumpfile(\"explicit.vcd\");",
+            "explicit.vcd",
+            "1.25000",
+        ),
+    ] {
+        let source = format!(
+            r#"module tb;
+            real r;
+            reg clk;
+            initial begin
+              {explicit}
+              $dumpvars(0,clk);
+              clk=0; r=1.25;
+              $display(r);
+              $display("%.3f",r);
+              #10 clk=1; #10 clk=0; #10 $finish;
+            end
+        endmodule"#
+        );
+        let result = run_digital_testbench_observed(
+            &[("tb.v".into(), source)],
+            &HdlTestbenchOptions::default(),
+            TestbenchControl {
+                default_dump_file: file,
+                strict_real_format: strict,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(stdout(&result), format!("{real}\n1.250\n"));
+        assert_eq!(result.end_tick, 30);
+        let mut dump = String::new();
+        for record in &result.records {
+            if let HdlStream::File { path, .. } = &record.stream {
+                assert_eq!(path, name);
+                dump.push_str(&record.text);
+            }
+        }
+        assert!(
+            dump.contains("#10\n1!") && dump.contains("#20\n0!"),
+            "{dump}"
+        );
+    }
+}
+
+#[test]
 fn observed_testbench_streams_sources_and_floor_aligned_time() {
     let source = "\x60timescale 1ns/1ns\nmodule tb; reg k = 0; always #1 k = ~k;\ninitial #1 $display(\"%0d\", \x60N); endmodule\n";
     let sink = crate::config::HdlOutputCollector::new();

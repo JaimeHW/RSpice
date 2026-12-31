@@ -109,6 +109,8 @@ pub(super) fn elaboration_records(
 /// The run options the effects read, fixed for the host's life.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct HdlEffectsConfig {
+    pub default_dump_file: Option<String>,
+    pub strict_real_format: bool,
     pub delay_select: crate::config::HdlDelaySelect,
     pub plusargs: Vec<String>,
     pub seed: u32,
@@ -868,7 +870,7 @@ impl HdlEffects {
                 }
             })
             .collect();
-        Ok(format::format(
+        Ok(format::format_with_real_mode(
             &args,
             &FormatContext {
                 radix: DigitalRadix::Decimal,
@@ -877,6 +879,7 @@ impl HdlEffects {
                 time_unit: scale.unit_exponent(),
                 time_format: &self.time_format,
             },
+            self.config.strict_real_format,
         ))
     }
 
@@ -1028,12 +1031,13 @@ impl HdlEffects {
                         detail: "nested format input count is out of range".into(),
                     })?;
                 let slot = slots.next().expect("one slot per nested format");
-                *slot = format::format(
+                *slot = format::format_with_real_mode(
                     &arguments[start..],
                     &FormatContext {
                         radix: DigitalRadix::Decimal,
                         ..context
                     },
+                    self.config.strict_real_format,
                 );
                 arguments.truncate(start);
                 arguments.push(FormatArgument::Text(slot));
@@ -1074,7 +1078,11 @@ impl HdlEffects {
                 _ => FormatArgument::Empty,
             });
         }
-        Ok(format::format(&arguments, &context))
+        Ok(format::format_with_real_mode(
+            &arguments,
+            &context,
+            self.config.strict_real_format,
+        ))
     }
 
     /// Perform a system task enable. `store` is the design's signals, which

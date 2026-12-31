@@ -214,6 +214,7 @@ pub(crate) fn execute(args: HdlRunArgs, config: &Config, quiet: bool) -> Result<
                 .map_or(Ok(()), |registry| registry.reserve(path, Role::HDL_FILE))
                 .map_err(|e| e.to_string())
         }),
+        ..Default::default()
     };
     let (sources, result) = match sources {
         Ok(sources) => {

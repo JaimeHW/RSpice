@@ -1486,7 +1486,13 @@ impl HdlEffects {
             let name = self
                 .dump
                 .name
-                .get_or_insert_with(|| DEFAULT_FILE.to_owned())
+                .get_or_insert_with(|| {
+                    self.config
+                        .default_dump_file
+                        .as_deref()
+                        .unwrap_or(DEFAULT_FILE)
+                        .to_owned()
+                })
                 .clone();
             let options = self.config.files.clone();
             let path = match options.resolve_write(&name) {

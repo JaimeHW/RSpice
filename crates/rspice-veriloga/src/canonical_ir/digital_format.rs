@@ -84,6 +84,17 @@ pub struct FormatContext<'a> {
 /// Format a whole argument list the way `$display` does, without the newline.
 #[doc(hidden)]
 pub fn format(arguments: &[FormatArgument<'_>], context: &FormatContext<'_>) -> String {
+    format_with_real_mode(arguments, context, false)
+}
+
+/// Explicit formats and $realtime keep their own precision. Only a real
+/// with no specification changes under the runtime's compatible mode.
+#[doc(hidden)]
+pub fn format_with_real_mode(
+    arguments: &[FormatArgument<'_>],
+    context: &FormatContext<'_>,
+    strict_real_format: bool,
+) -> String {
     let mut out = String::new();
     let mut next = 0;
     while next < arguments.len() {
@@ -104,7 +115,7 @@ pub fn format(arguments: &[FormatArgument<'_>], context: &FormatContext<'_>) -> 
                 });
                 if matches!(value, DigitalScalar::Real(_)) {
                     let mut spec = Spec::natural('g');
-                    spec.alternate = true;
+                    spec.alternate = !strict_real_format;
                     render(&spec, argument_of(value, signed), &mut out, context);
                 } else {
                     render(&spec, argument_of(value, signed), &mut out, context);

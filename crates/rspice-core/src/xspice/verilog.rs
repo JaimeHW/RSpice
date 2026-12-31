@@ -932,6 +932,11 @@ pub type TestbenchPathCheck = fn(&std::path::Path) -> Result<(), String>;
 pub struct TestbenchControl<'a> {
     /// Verilog preprocessor definitions for this compilation unit.
     pub defines: &'a [(String, Option<String>)],
+    /// Fallback for a design using $dumpvars without naming a file.
+    /// An explicit $dumpfile still takes precedence.
+    pub default_dump_file: Option<&'a str>,
+    /// Use plain %g for unformatted real arguments (vvp -compatible).
+    pub strict_real_format: bool,
     /// Inclusive stop tick computed on the design's decimal precision
     /// exponent. Resolve authored boundaries before running any HDL tasks.
     pub end_tick:
@@ -1209,6 +1214,8 @@ fn execute_testbench(
     );
     files.check_write = control.check_write;
     host.configure_effects(effects::HdlEffectsConfig {
+        default_dump_file: control.default_dump_file.map(str::to_owned),
+        strict_real_format: control.strict_real_format,
         delay_select: options.delay_select,
         plusargs: options.plusargs.clone(),
         seed: options.seed,
