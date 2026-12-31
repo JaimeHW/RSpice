@@ -694,7 +694,8 @@ use super::*;
 // Version 285 binds per-type default disciplines after numeric port specialization.
 // Version 286 carries typed real and integer analog outputs in one event group.
 // Version 287 excludes anonymous non-ANSI positions from wildcard connections.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 287;
+// Version 288 retains nominal enum identity across hierarchical references.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 288;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]

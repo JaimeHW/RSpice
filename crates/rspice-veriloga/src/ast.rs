@@ -317,8 +317,28 @@ pub(crate) struct EnumFieldSites {
     pub references: std::collections::HashMap<(Span, SmolStr), SmolStr>,
 }
 
+/// Module enum declarations create a nominal type per occurrence. Package
+/// and compilation-unit declarations retain their single shared identity.
+/// Frame indices are needed only when comparing imported types within
+/// the referring module. They never enter an executable or a cache key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct EnumOrigin {
+    pub declaration: Span,
+    pub foreign_instance: Option<usize>,
+}
+
+impl From<Span> for EnumOrigin {
+    fn from(declaration: Span) -> Self {
+        Self {
+            declaration,
+            foreign_instance: None,
+        }
+    }
+}
+
 #[derive(Debug, Default, Clone)]
 pub(crate) struct SvTypes {
+    pub foreign_enums: std::collections::BTreeMap<SmolStr, (EnumOrigin, SmolStr)>,
     pub enum_fields: Option<std::sync::Arc<EnumFieldSites>>,
     /// Nettype bindings of authored generate items. Every instance and
     /// iteration shares the declaration's original resolver slot.

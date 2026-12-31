@@ -207,6 +207,7 @@ impl Resolver {
         let dependencies = SourceParameters::new(source).dependencies(dependencies)?;
         let path = self.reference_path(owner, target);
         self.retain_dependencies(owner, target, dependencies);
+        self.import_enum(owner, target, name, symbol);
         let owner_source = &mut self.frames[owner].source;
         match borrowed {
             Borrowed::Net(net) => owner_source.digital_nets.push(net),

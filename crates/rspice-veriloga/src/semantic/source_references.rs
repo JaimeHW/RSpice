@@ -566,6 +566,49 @@ impl Resolver {
         Ok(symbol)
     }
 
+    /// A borrowed enum keeps its nominal identity in addition to the
+    /// integral bounds used for signal storage. A qualified reference to
+    /// this occurrence must still compare equal to an unqualified one.
+    fn import_enum(&mut self, owner: usize, target: usize, name: &SmolStr, symbol: &SmolStr) {
+        let Some(types) = self.frames[target].source.sv_types.as_deref() else {
+            return;
+        };
+        let Some(declaration) = types
+            .object_enum(name)
+            .or_else(|| types.enumerators.get(name).copied())
+        else {
+            return;
+        };
+        let foreign_instance =
+            (owner != target && !types.imported_enums.contains_key(&declaration)).then_some(target);
+        let rank = types.enum_ranks.get(name).copied();
+        let path = self.reference_path(owner, target);
+        let display = if path.is_empty() {
+            name.clone()
+        } else {
+            format!("{path}.{name}").into()
+        };
+        let types = Arc::make_mut(
+            self.frames[owner]
+                .source
+                .sv_types
+                .get_or_insert_with(Default::default),
+        );
+        types.foreign_enums.insert(
+            symbol.clone(),
+            (
+                EnumOrigin {
+                    declaration,
+                    foreign_instance,
+                },
+                display,
+            ),
+        );
+        if let Some(rank) = rank {
+            types.enum_ranks.insert(symbol.clone(), rank);
+        }
+    }
+
     fn import_parameter(
         &mut self,
         owner: usize,
@@ -603,7 +646,7 @@ impl Resolver {
         let target_dependencies =
             SourceParameters::new(target_source).dependencies(dependencies)?;
         let mut imported = declaration;
-        imported.name = symbol.clone();
+        let declaration_name = std::mem::replace(&mut imported.name, symbol.clone());
         imported.default = Some(value);
         imported.is_given = false;
         imported.range = None;
@@ -642,6 +685,7 @@ impl Resolver {
             });
         }
         self.retain_dependencies(owner, target, target_dependencies);
+        self.import_enum(owner, target, &declaration_name, symbol);
         self.frames[owner].source.localparams.push(imported);
         Ok(())
     }

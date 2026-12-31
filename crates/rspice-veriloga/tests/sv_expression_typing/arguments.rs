@@ -1,6 +1,45 @@
 use super::*;
 
 #[test]
+fn hierarchical_enum_types_distinguish_instances_but_share_package_origins() {
+    let compile = |statement: &str| {
+        let source = format!(
+            r#"package p;
+        typedef enum logic [1:0] {{RED,GREEN}} color_t;
+        endpackage
+        module child;
+          typedef enum logic [1:0] {{IDLE,RUN}} state_t;
+          typedef state_t alias_t;
+          state_t current;
+          alias_t other;
+          p::color_t pin;
+        endmodule
+        module m; child a(), b(); p::color_t col;
+          initial begin {statement} end
+        endmodule"#
+        );
+        VerilogACompiler::default()
+            .prepare_testbench_roots(&[("test.sv".into(), source)], SystemVerilog, None)
+            .and_then(|unit| unit.compile(Some("m")))
+    };
+    compile("a.current=a.other; a.current=a.IDLE; a.pin=b.pin; a.pin=p::RED; col=b.pin;").unwrap();
+    for statement in [
+        "a.current=b.current;",
+        "a.current=b.RUN;",
+        "a.current=2;",
+        "a.current=b.pin;",
+        "a.current=1'b0 ? a.other : b.other;",
+        "a.pin=b.current;",
+    ] {
+        let err = compile(statement).unwrap_err().to_string();
+        assert!(
+            err.contains("same enum type") && err.contains("a.") && !err.contains("$rspice"),
+            "{statement}: {err}"
+        );
+    }
+}
+
+#[test]
 fn qualified_integer_and_time_variables_keep_their_sign_width_and_unknowns() {
     for (ty, width, signed) in [
         ("integer signed", 32, true),

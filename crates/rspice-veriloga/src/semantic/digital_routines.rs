@@ -459,10 +459,12 @@ impl SemanticAnalyzer {
                     Some(target) => {
                         self.check_digital_lvalue(&target, signals, index, true);
                         if let Some((dest, expected)) = self.enum_target(&target)
-                            && Some(expected) != origin
+                            && Some(expected) != origin.map(Into::into)
                         {
-                            self.errors
-                                .push(SvTypes::assignment_error(dest, argument.span()));
+                            self.errors.push(SvTypes::assignment_error(
+                                self.enum_diagnostic_name(dest),
+                                argument.span(),
+                            ));
                         }
                     }
                     None => self.record_error_at(

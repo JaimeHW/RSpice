@@ -3493,7 +3493,10 @@ impl SemanticAnalyzer {
                     && let Some(expected) = enums.result
                     && let Some(span) = self.enum_mismatch(expected, value)
                 {
-                    self.errors.push(SvTypes::assignment_error(name, span));
+                    self.errors.push(SvTypes::assignment_error(
+                        self.enum_diagnostic_name(name),
+                        span,
+                    ));
                 }
             }
             DigitalStatement::Jump(..) | DigitalStatement::Null(_) => {}
@@ -3637,7 +3640,7 @@ impl SemanticAnalyzer {
 
     /// Only scope zero can contain the formal, result or routine-local
     /// binding. A nested local with the same name hides that binding.
-    fn enum_binding(&self, name: &SmolStr, literal: bool) -> Option<Span> {
+    fn enum_binding(&self, name: &SmolStr, literal: bool) -> Option<EnumOrigin> {
         if self.sv_types.is_none() && self.routine_enums.is_none() {
             return None;
         }
@@ -3650,16 +3653,26 @@ impl SemanticAnalyzer {
             return if scope != 0 {
                 None
             } else if name == routine {
-                enums.result
+                enums.result.map(Into::into)
             } else {
-                enums.variables.get(name).copied()
+                enums.variables.get(name).copied().map(Into::into)
             };
         }
         let types = self.sv_types.as_deref()?;
         if literal && let Some(origin) = types.enumerators.get(name) {
-            return Some(*origin);
+            return Some((*origin).into());
         }
-        types.object_enum(name)
+        types
+            .object_enum(name)
+            .map(Into::into)
+            .or_else(|| types.foreign_enums.get(name).map(|(origin, _)| *origin))
+    }
+
+    pub(super) fn enum_diagnostic_name<'a>(&'a self, name: &'a str) -> &'a str {
+        self.sv_types
+            .as_ref()
+            .and_then(|types| types.foreign_enums.get(name))
+            .map_or(name, |(_, display)| display.as_str())
     }
 
     fn enum_field(&self, site: Span, object: &SmolStr) -> Option<(&SmolStr, Span)> {
@@ -3677,7 +3690,7 @@ impl SemanticAnalyzer {
     pub(super) fn enum_target<'a>(
         &'a self,
         target: &'a DigitalLValue,
-    ) -> Option<(&'a SmolStr, Span)> {
+    ) -> Option<(&'a SmolStr, EnumOrigin)> {
         let object = match target {
             DigitalLValue::Identifier { name, .. }
             | DigitalLValue::BitSelect { name, .. }
@@ -3686,8 +3699,8 @@ impl SemanticAnalyzer {
             DigitalLValue::IndexedPartSelect(s) => &s.name,
             DigitalLValue::Concat { .. } => return None,
         };
-        if let Some(field) = self.enum_field(target.span(), object) {
-            return Some(field);
+        if let Some((name, span)) = self.enum_field(target.span(), object) {
+            return Some((name, span.into()));
         }
         let name = match target {
             DigitalLValue::Identifier { name, .. } => name,
@@ -3696,7 +3709,7 @@ impl SemanticAnalyzer {
         self.enum_binding(name, false).map(|origin| (name, origin))
     }
 
-    fn enum_value_origin(&self, value: &Expression) -> Option<Span> {
+    fn enum_value_origin(&self, value: &Expression) -> Option<EnumOrigin> {
         let storage = match value {
             Expression::Digital(DigitalExpr::IntegralCast(cast))
                 if cast.target.is_storage_view() =>
@@ -3714,11 +3727,15 @@ impl SemanticAnalyzer {
         if let Some(object) = object
             && let Some((_, origin)) = self.enum_field(storage.span(), object)
         {
-            return Some(origin);
+            return Some(origin.into());
         }
         match value {
             Expression::Identifier(id) => self.enum_binding(&id.name, true),
-            Expression::Call(call) => self.digital_routines.get(&call.name)?.result_enum,
+            Expression::Call(call) => self
+                .digital_routines
+                .get(&call.name)?
+                .result_enum
+                .map(Into::into),
             Expression::ArrayAccess(a) if a.packed.is_none() => {
                 let types = self.sv_types.as_deref()?;
                 (types.enum_ranks.get(&a.array) == Some(&1))
@@ -3740,13 +3757,18 @@ impl SemanticAnalyzer {
                     .get(&id.name)?
                     .enumeration
                     .as_ref()
-                    .map(|e| e.span)
+                    .map(|e| e.span.into())
             }
             _ => None,
         }
     }
 
-    pub(super) fn enum_mismatch(&self, expected: Span, value: &Expression) -> Option<Span> {
+    pub(super) fn enum_mismatch(
+        &self,
+        expected: impl Into<EnumOrigin>,
+        value: &Expression,
+    ) -> Option<Span> {
+        let expected = expected.into();
         let mut alternatives = Vec::new();
         let mut expr = value;
         loop {
@@ -3761,9 +3783,17 @@ impl SemanticAnalyzer {
         }
     }
 
-    pub(super) fn check_enum_value(&mut self, name: &str, expected: Span, value: &Expression) {
+    pub(super) fn check_enum_value(
+        &mut self,
+        name: &str,
+        expected: impl Into<EnumOrigin>,
+        value: &Expression,
+    ) {
         if let Some(span) = self.enum_mismatch(expected, value) {
-            self.errors.push(SvTypes::assignment_error(name, span));
+            self.errors.push(SvTypes::assignment_error(
+                self.enum_diagnostic_name(name),
+                span,
+            ));
         }
     }
 
@@ -3796,7 +3826,10 @@ impl SemanticAnalyzer {
                 (Expression::ArrayLiteral(literal), Some((origin, rank))) => {
                     if let Some(span) = self.enum_pattern_mismatch(origin, rank, &literal.elements)
                     {
-                        self.errors.push(SvTypes::assignment_error(name, span));
+                        self.errors.push(SvTypes::assignment_error(
+                            self.enum_diagnostic_name(name),
+                            span,
+                        ));
                         return;
                     }
                 }
@@ -3806,15 +3839,19 @@ impl SemanticAnalyzer {
                 {
                     self.record_error_at(
                         SemanticErrorKind::InvalidExpression(format!(
-                            "array copy from `{}` to `{name}` requires equivalent enum element types", id.name
+                            "array copy from `{}` to `{}` requires equivalent enum element types",
+                            self.enum_diagnostic_name(&id.name),
+                            self.enum_diagnostic_name(name)
                         )),
                         id.span,
                     );
                     return;
                 }
                 _ if expected.is_some() && self.enum_value_origin(expr) != expected => {
-                    self.errors
-                        .push(SvTypes::assignment_error(name, expr.span()));
+                    self.errors.push(SvTypes::assignment_error(
+                        self.enum_diagnostic_name(name),
+                        expr.span(),
+                    ));
                     return;
                 }
                 _ => {}
@@ -3828,7 +3865,7 @@ impl SemanticAnalyzer {
     // of elements, never their types or the remaining unpacked rank.
     fn enum_pattern_mismatch(
         &self,
-        origin: Span,
+        origin: EnumOrigin,
         rank: usize,
         elements: &[ArrayLiteralElement],
     ) -> Option<Span> {
@@ -3851,7 +3888,10 @@ impl SemanticAnalyzer {
         } else if let Some((name, expected)) = self.enum_target(target)
             && let Some(span) = self.enum_mismatch(expected, value)
         {
-            self.errors.push(SvTypes::assignment_error(name, span));
+            self.errors.push(SvTypes::assignment_error(
+                self.enum_diagnostic_name(name),
+                span,
+            ));
         }
     }
 
