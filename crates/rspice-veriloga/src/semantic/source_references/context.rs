@@ -104,7 +104,7 @@ impl Resolver {
                 .rev()
                 .map(|depth| origin[..depth].to_vec())
                 .find(|scope| {
-                    current.member(scope, &first.name).is_some()
+                    current.scope_member(scope, first).is_some()
                         || current.has_scope(scope, &first.name)
                         || self.local_scope(frame, scope, first).is_some()
                 })

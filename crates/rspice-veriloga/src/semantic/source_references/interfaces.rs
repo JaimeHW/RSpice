@@ -20,6 +20,23 @@ impl Frame {
 }
 
 impl Resolver {
+    fn interface_element(
+        &self,
+        parent: usize,
+        name: &SmolStr,
+        index: i64,
+        span: Span,
+    ) -> CompileResult<SmolStr> {
+        self.frames[parent]
+            .instance_element(name, index)
+            .ok_or_else(|| {
+                invalid(
+                    format!("`{name}[{index}]` is not an interface instance"),
+                    span,
+                )
+            })
+    }
+
     pub(super) fn check_modport_access(
         &mut self,
         owner: usize,
@@ -75,15 +92,13 @@ impl Resolver {
         child: &Module,
     ) -> CompileResult<Vec<Binding>> {
         let ports = &child.interface_ports;
-        let instance = &mut self.frames[parent].source.instances[ordinal];
+        let connections =
+            std::mem::take(&mut self.frames[parent].source.instances[ordinal].connections);
         let mut args = vec![None; ports.len()];
         let mut wildcard = false;
         let mut named = false;
         let mut ordered = false;
-        for (position, connection) in std::mem::take(&mut instance.connections)
-            .into_iter()
-            .enumerate()
-        {
+        for (position, connection) in connections.into_iter().enumerate() {
             let (slot, value, span) = match &connection {
                 Connection::Ordered { signal, span } => {
                     ordered = true;
@@ -111,12 +126,25 @@ impl Resolver {
                 ));
             }
             let Some(slot) = slot else {
-                instance.connections.push(connection);
+                self.frames[parent].source.instances[ordinal]
+                    .connections
+                    .push(connection);
                 continue;
             };
             let name = &ports[slot].name;
             let actual = match value {
                 Some(Expression::Identifier(id)) => id.name.clone(),
+                Some(Expression::ArrayAccess(access))
+                    if !access.normalized && access.packed.is_none() =>
+                {
+                    let index = self.constant_index(parent, &access.index).ok_or_else(|| {
+                        invalid(
+                            "interface instance index must be a constant integer",
+                            access.index.span(),
+                        )
+                    })?;
+                    self.interface_element(parent, &access.array, index, span)?
+                }
                 None if matches!(
                     connection,
                     Connection::Named {
@@ -162,14 +190,15 @@ impl Resolver {
                         span,
                     ));
                 };
-                if path.absolute
-                    || base.index.is_some()
-                    || view.index.is_some()
-                    || path.branch.is_some()
-                {
+                if path.absolute || view.index.is_some() || path.branch.is_some() {
                     return Err(error("expected a direct instance.modport connection", span));
                 }
-                (base.name.clone(), Some(view.name.clone()))
+                let name = match reference.scopes.first().and_then(|s| s.index) {
+                    Some(index) => self.interface_element(parent, &base.name, index, span)?,
+                    None if base.index.is_none() => base.name.clone(),
+                    None => return Err(invalid("interface instance index must be constant", span)),
+                };
+                (name, Some(view.name.clone()))
             } else {
                 (name, None)
             };

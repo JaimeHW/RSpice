@@ -288,6 +288,36 @@ impl Frame {
             None
         }
     }
+    // Expansion leaves the authored array name in the scope's member table
+    // and one concrete instance per index in the frame. An escaped scalar
+    // name that happens to end in brackets is not an array element.
+    fn instance_element(&self, base: &str, index: i64) -> Option<SmolStr> {
+        let name: SmolStr = format!("{base}[{index}]").into();
+        let slot = *self.instances.get(&name)?;
+        matches!(
+            self.source.instances[slot].array,
+            Some(crate::ast::InstanceArray::Element { .. })
+        )
+        .then_some(name)
+    }
+
+    fn scope_member(
+        &self,
+        scope: &[HierarchicalScopeKey],
+        key: &HierarchicalScopeKey,
+    ) -> Option<SmolStr> {
+        let member = self.member(scope, &key.name);
+        if let Some(index) = key.index
+            && let Some(base) = member
+                .as_ref()
+                .or_else(|| scope.is_empty().then_some(&key.name))
+            && let Some(element) = self.instance_element(base, index)
+        {
+            return Some(element);
+        }
+        member
+    }
+
     fn has_scope(&self, scope: &[HierarchicalScopeKey], first: &str) -> bool {
         self.source
             .hierarchical_scopes
@@ -783,7 +813,7 @@ impl Resolver {
                 let last = position + 1 == reference.scopes.len();
                 return Err(self.unentered_scope(frame, &scope, key, last, reference));
             }
-            if let Some(member) = self.frames[frame].member(&scope, &key.name) {
+            if let Some(member) = self.frames[frame].scope_member(&scope, key) {
                 if self.frames[frame]
                     .source
                     .digital_routines
@@ -827,10 +857,14 @@ impl Resolver {
                             span,
                         )
                     })?;
-                if key.index.is_some() {
-                    return Err(error(
-                        "A hierarchical reference cannot index an array of instances yet; name \
-                         the instance without an index",
+                if key.index.is_some()
+                    && !matches!(
+                        self.frames[frame].source.instances[instance].array,
+                        Some(crate::ast::InstanceArray::Element { .. })
+                    )
+                {
+                    return Err(invalid(
+                        format!("`{member}` is not an instance array"),
                         span,
                     ));
                 }

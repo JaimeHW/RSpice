@@ -696,7 +696,8 @@ use super::*;
 // Version 287 excludes anonymous non-ANSI positions from wildcard connections.
 // Version 288 retains nominal enum identity across hierarchical references.
 // Version 289 distinguishes zero-time void functions from tasks in digital calls.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 289;
+// Version 290 resolves indexed interfaces through generated modport bindings.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 290;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]

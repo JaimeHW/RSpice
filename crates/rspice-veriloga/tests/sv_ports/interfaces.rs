@@ -195,3 +195,36 @@ fn matching_end_labels_and_legacy_identifiers_are_dialect_specific() {
         .and_then(|unit| unit.compile(Some("top")))
         .unwrap();
 }
+
+#[test]
+fn interface_element_connections_require_a_real_constant_index_and_respect_the_view() {
+    for (actual, message) in [
+        ("bus", "interface instance"),
+        ("bus[2]", "interface instance"),
+        ("bus[-3].sink", "interface instance"),
+        ("bus[i]", "constant integer"),
+        ("bus[1'bx]", "constant integer"),
+        ("bus[1].source", "modport"),
+        ("scalar[0]", "interface instance"),
+        ("fake[0]", "interface instance"),
+    ] {
+        let src = format!(
+            r#"{CHANNEL}
+            module reader(channel.sink link); endmodule
+            module top;
+                integer i;
+                channel bus[1:-1](), scalar(), \fake[0] ();
+                reader rd({actual});
+            endmodule"#
+        );
+        let error = compile(&src).unwrap_err().to_string();
+        assert!(error.to_lowercase().contains(message), "{actual}: {error}");
+    }
+    let src = format!(
+        "{CHANNEL}
+        module reader(interface link); initial link.data=1; endmodule
+        module top; channel bus[1:0](); reader rd(bus[1].sink); endmodule"
+    );
+    let error = compile(&src).unwrap_err().to_string();
+    assert!(error.contains("modport input"), "{error}");
+}

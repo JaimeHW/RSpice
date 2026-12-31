@@ -95,3 +95,46 @@ fn forwarded_interfaces_share_storage_and_keep_each_concrete_width() {
     assert_eq!(h.get("small_bus.data"), "1z11");
     assert_eq!(h.get("wide_bus.data"), format!("{}z11", "1".repeat(66)));
 }
+
+#[test]
+fn generated_modports_and_indexed_references_reach_the_same_array_elements() {
+    for range in ["1:-1", "-1:1"] {
+        let mut h = fixture(&format!(
+            "interface channel #(parameter W=1)();
+                logic [W-1:0] data, reply;
+                modport tx(output data), rx(input data, output reply);
+            endinterface
+            module send #(parameter N=0)(channel.tx bus);
+                initial bus.data=6'h20+N;
+            endmodule
+            module readback(interface bus);
+                always_comb bus.reply=~bus.data;
+            endmodule
+            module top;
+                localparam int LOW=-1;
+                logic [5:0] q;
+                for(genvar i=0;i<3;i=i+1) begin : g
+                    if (i<3) begin : nest
+                        send #(.N(i)) s(ch[i+LOW]);
+                        readback r(.bus(ch[LOW+i].rx));
+                    end
+                end
+                always_comb q=ch[LOW].reply;
+                channel #(.W(6)) ch[{range}]();
+            endmodule"
+        ));
+        for _ in 0..3 {
+            for i in 0..h.plan.processes.len() {
+                h.start(i);
+            }
+        }
+        for (index, value) in [(-1, 32), (0, 33), (1, 34)] {
+            assert_eq!(h.get(&format!("ch[{index}].data")), format!("{value:06b}"));
+            assert_eq!(
+                h.get(&format!("ch[{index}].reply")),
+                format!("{:06b}", 63 - value)
+            );
+        }
+        assert_eq!(h.get("q"), "011111");
+    }
+}
