@@ -1351,14 +1351,12 @@ impl Parser<'_> {
                 Some(exact) => format!("exactly {exact}"),
                 None => format!("at least {minimum}"),
             };
-            return Err(ParseError::new(
-                ParseErrorKind::UnsupportedConstruct {
-                    context: format!("`{}` gate", gate.keyword()),
-                    found: format!(
-                        "{} terminal(s); IEEE 1364-2005 section 7 requires {required}",
-                        terminals.len()
-                    ),
-                },
+            return Err(ParseError::expected(
+                format!(
+                    "{required} terminals on a `{}` gate (IEEE 1364-2005 section 7)",
+                    gate.keyword()
+                ),
+                format!("{} terminal(s)", terminals.len()),
                 span,
             ));
         }

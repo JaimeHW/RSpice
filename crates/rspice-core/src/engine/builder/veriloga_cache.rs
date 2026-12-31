@@ -707,7 +707,8 @@ use super::*;
 // Version 298 keys opt-in Icarus arithmetic widths on untyped parameters.
 // Version 299 retains Icarus warnings for inert waits and empty event sets.
 // Version 300 lowers named events as individually addressable array elements.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 300;
+// Version 301 distinguishes invalid primitive and generate forms from unsupported syntax.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 301;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]

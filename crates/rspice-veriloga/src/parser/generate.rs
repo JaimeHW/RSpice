@@ -84,12 +84,13 @@ impl Parser<'_> {
                 TokenKind::For | TokenKind::If | TokenKind::Case | TokenKind::Begin => {
                     module.generates.push(self.parse_generate_construct()?);
                 }
-                TokenKind::Generate => return Err(ParseError::new(
-                    ParseErrorKind::UnsupportedConstruct {
-                        context: "generate region".into(),
-                        found: "IEEE 1364-2005 section 12.4 nests generate constructs directly, without reopening a region".into(),
-                    }, self.current_span(),
-                )),
+                TokenKind::Generate => {
+                    return Err(ParseError::expected(
+                        "a generate item without reopening a region (IEEE 1364-2005 section 12.4)",
+                        "a nested generate region",
+                        self.current_span(),
+                    ));
+                }
                 // A region is not a lexical scope. Only its generated blocks
                 // introduce scopes; direct module items retain the owner scope.
                 _ => self.parse_module_item(module)?,
@@ -121,8 +122,9 @@ impl Parser<'_> {
         let start = self.current_span();
         self.advance(); // `for`
         self.expect(TokenKind::LParen)?;
-        let declares_genvar =
-            self.language == SourceLanguage::SystemVerilog && self.match_token(TokenKind::Genvar);
+        let declares_genvar = (self.language == SourceLanguage::SystemVerilog
+            || self.icarus_extensions && self.language == SourceLanguage::Verilog2005)
+            && self.match_token(TokenKind::Genvar);
         let genvar: SmolStr = self.expect_identifier("generate loop variable")?.into();
         self.expect(TokenKind::Assign_)?;
         let init = self.parse_expression()?;
@@ -152,8 +154,8 @@ impl Parser<'_> {
         };
         if updated != genvar {
             return Err(ParseError::new(
-                ParseErrorKind::UnsupportedConstruct {
-                    context: "generate for".to_string(),
+                ParseErrorKind::Expected {
+                    expected: format!("an update of `{genvar}`"),
                     found: format!(
                         "an update of `{updated}`; IEEE 1364-2005 section 12.4.1 advances the \
                          loop's own genvar `{genvar}`"
@@ -310,8 +312,8 @@ impl Parser<'_> {
             // Generate regions do not nest; declarations and nested constructs do.
             TokenKind::Generate | TokenKind::Endgenerate => {
                 return Err(ParseError::new(
-                    ParseErrorKind::UnsupportedConstruct {
-                        context: "generate region".to_string(),
+                    ParseErrorKind::Expected {
+                        expected: "a generate item".into(),
                         found: format!(
                             "`{}`; IEEE 1364-2005 section 12.4 nests generate constructs \
                              directly, without reopening a region",
@@ -830,8 +832,8 @@ impl Unroller<'_> {
         };
         if !loop_.declares_genvar && !self.genvars.contains(&genvar) {
             return Err(ParseError::new(
-                ParseErrorKind::UnsupportedConstruct {
-                    context: "generate for".to_string(),
+                ParseErrorKind::Expected {
+                    expected: "a declared genvar".into(),
                     found: format!(
                         "a loop over `{}`, which is not declared `genvar`; IEEE 1364-2005 \
                          section 12.1.3.2 makes the index of a generate loop a genvar",
@@ -862,8 +864,8 @@ impl Unroller<'_> {
         // declaration in the header instead shadows the outer binding.
         if !loop_.declares_genvar && self.bindings.contains_key(&genvar) {
             return Err(ParseError::new(
-                ParseErrorKind::UnsupportedConstruct {
-                    context: "generate for".to_string(),
+                ParseErrorKind::Expected {
+                    expected: "distinct genvars for nested loops".into(),
                     found: format!(
                         "a nested loop reusing the genvar `{}`; give the inner loop its own, \
                          so every reference names one index",

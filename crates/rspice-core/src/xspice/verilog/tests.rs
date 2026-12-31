@@ -46,6 +46,51 @@ fn invalid_language_inputs_are_distinct_from_unsupported_features() {
             "module t; reg [7:0] a = $signed(8'h80); endmodule",
         ),
         (
+            "module t; wire y; buf b(y); endmodule",
+            "terminals on a `buf` gate",
+            "module t; wire y; buf b(y,1'b0); endmodule",
+        ),
+        (
+            "module t; wire y; not b(y); endmodule",
+            "terminals on a `not` gate",
+            "module t; wire y; not b(y,1'b0); endmodule",
+        ),
+        (
+            "module child(input wire a,b); endmodule module t; child c(.a(0),1); endmodule",
+            "mixed named and ordered module port connections",
+            "module child(input wire a,b); endmodule module t; child c(.a(0),.b(1)); endmodule",
+        ),
+        (
+            "module child #(parameter A=0,B=0)(); wire n; endmodule module t; child #(.A(0),1)c(); endmodule",
+            "mixed named and ordered module parameter overrides",
+            "module child #(parameter A=0,B=0)(); wire n; endmodule module t; child #(.A(0),.B(1))c(); endmodule",
+        ),
+        (
+            "module t; generate generate wire a; endgenerate endgenerate endmodule",
+            "nested generate region",
+            "module t; generate wire a; endgenerate endmodule",
+        ),
+        (
+            "module t; integer i; for(i=0;i<2;i=i+1) begin:g wire x; end endmodule",
+            "not declared `genvar`",
+            "module t; genvar i; for(i=0;i<2;i=i+1) begin:g wire x; end endmodule",
+        ),
+        (
+            "module t; genvar j; for(genvar i=0;i<2;j=j+1) begin:g wire x; end endmodule",
+            "an update of `j`",
+            "module t; for(genvar i=0;i<2;i=i+1) begin:g wire x; end endmodule",
+        ),
+        (
+            "module t; wire g; if(1) begin:g wire x; end endmodule",
+            "block name 'g' conflicts",
+            "module t; wire h; if(1) begin:g wire x; end endmodule",
+        ),
+        (
+            "module t; wire a,y; u #(1,2,3) q(y,a); endmodule primitive u(y,a); output y; input a; table 0:0; 1:1; endtable endprimitive",
+            "3 delay values",
+            "module t; wire a,y; u #(1,2) q(y,a); endmodule primitive u(y,a); output y; input a; table 0:0; 1:1; endtable endprimitive",
+        ),
+        (
             "`default_nettype none\nmodule t; assign a=1; endmodule",
             "requires a net declaration",
             "`default_nettype none\nmodule t; wire a; assign a=1; endmodule",
@@ -56,7 +101,7 @@ fn invalid_language_inputs_are_distinct_from_unsupported_features() {
             error.contains("test.v:") && error.contains(reason) && !error.contains("UNSUPPORTED"),
             "{error}"
         );
-        compile(control, true).unwrap();
+        compile(control, true).unwrap_or_else(|error| panic!("{control}: {error}"));
     }
     let standard = compile("module t; reg a; always a=1; endmodule", false).unwrap_err();
     assert!(

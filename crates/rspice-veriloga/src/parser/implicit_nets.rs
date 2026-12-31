@@ -275,8 +275,8 @@ fn constructs(
             }
             if !reserved.insert(name.clone()) {
                 return Err(ParseError::new(
-                    ParseErrorKind::UnsupportedConstruct {
-                        context: "generate scope".into(),
+                    ParseErrorKind::Expected {
+                        expected: "a unique generate scope name".into(),
                         found: format!(
                             "block name '{name}' conflicts with another declaration in this scope (VAMS-2023 6.6.2, 6.8)"
                         ),

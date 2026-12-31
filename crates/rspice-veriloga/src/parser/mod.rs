@@ -2117,8 +2117,10 @@ impl<'a> Parser<'a> {
                     break;
                 }
                 if self.check(TokenKind::Dot) != named {
-                    return Err(self.unsupported_current(
+                    return Err(ParseError::expected(
+                        "all parameter overrides in one format",
                         "mixed named and ordered module parameter overrides",
+                        self.current_span(),
                     ));
                 }
             }
@@ -2187,9 +2189,11 @@ impl<'a> Parser<'a> {
                 }
                 self.parse_attributes()?;
                 if self.check(TokenKind::Dot) != named {
-                    return Err(
-                        self.unsupported_current("mixed named and ordered module port connections")
-                    );
+                    return Err(ParseError::expected(
+                        "all ports connected by name or all by order",
+                        "mixed named and ordered module port connections",
+                        self.current_span(),
+                    ));
                 }
             }
         }

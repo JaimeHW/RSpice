@@ -426,7 +426,8 @@ use smol_str::SmolStr;
 /// Version 312 keys opt-in Icarus arithmetic widths on untyped parameters.
 /// Version 313 retains Icarus warnings for inert waits and empty event sets.
 /// Version 314 lowers named events as individually addressable array elements.
-pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 314;
+/// Version 315 distinguishes invalid primitive and generate forms from unsupported syntax.
+pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 315;
 
 /// Collision-resistant identity of one exact preprocessed source closure.
 pub fn source_identity(source_text: &str) -> String {

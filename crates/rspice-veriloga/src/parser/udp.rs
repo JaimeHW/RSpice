@@ -833,10 +833,15 @@ fn instantiate(
             })
         }
         _ => {
-            return Err(refusal(
-                &context,
-                "a named delay, or more than a rise and a fall delay, on a primitive \
-                 instance (IEEE 1364-2005 section 8.6)",
+            return Err(ParseError::expected(
+                format!(
+                    "at most a rise and a fall delay on {context} (IEEE 1364-2005 section 8.6)"
+                ),
+                if instance.parameters.iter().any(|arg| arg.name.is_some()) {
+                    "a named delay".into()
+                } else {
+                    format!("{} delay values", instance.parameters.len())
+                },
                 span,
             ));
         }
