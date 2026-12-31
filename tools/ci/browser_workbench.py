@@ -194,6 +194,9 @@ class WorkbenchBrowser:
                      "--disable-background-networking", "--disable-default-apps",
                      "--disable-extensions", "--disable-sync", "--mute-audio",
                      "--window-size=1440,1000",
+                     # The retry check counts HTTP requests. Let Chrome cache the
+                     # worker module even on runners with little free space.
+                     "--disk-cache-size=1073741824",
                      f"--user-data-dir={self.profile.name}"]
         if os.name != "nt" and getattr(os, "geteuid", lambda: -1)() == 0:
             arguments.append("--no-sandbox")
