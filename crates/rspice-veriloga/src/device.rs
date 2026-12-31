@@ -119,12 +119,6 @@ enum EventImage {
     TimerSchedule,
 }
 
-#[derive(Debug, Clone, Default)]
-struct TimerSites {
-    count: usize,
-    explicit_tolerances: Option<std::sync::Arc<Vec<bool>>>,
-}
-
 /// Static bytecode facts only. Accepted values, origins, and histories belong
 /// to the individual instance, including when it reuses a checked artifact.
 #[derive(Debug)]
@@ -136,7 +130,7 @@ struct RuntimeStateLayout {
     max_cross_detector: Option<usize>,
     max_timer: Option<usize>,
     timer_instructions: usize,
-    canonical_timers: std::sync::OnceLock<TimerSites>,
+    canonical_timers: std::sync::OnceLock<bool>,
     timer_reads_variables: bool,
     integral_slots: Box<[usize]>,
     integral_resets: Box<[IntegralReset]>,
@@ -310,64 +304,64 @@ impl RuntimeStateLayout {
         }
     }
 
-    /// Canonical numbering is dense across executed timer sites. Check the
-    /// emitted upper bound before asking any per-site scan for storage. The
-    /// bytecode-only contract uses the number of emitted instructions.
-    fn timer_sites(&self, artifact: Option<&CanonicalIrArtifact>) -> Result<TimerSites, VmError> {
+    /// Check the emitted upper bound before any per-site allocation. A raw
+    /// bytecode load also bounds the metadata by the instruction count.
+    fn timer_sites(
+        &self,
+        model: &CompiledModel,
+        artifact: Option<&CanonicalIrArtifact>,
+    ) -> Result<usize, VmError> {
         use crate::canonical_ir::{
             CanonicalStateFamily, CanonicalStateLayout, CanonicalStateOperator, HirExprKind,
         };
         let Some(last) = self.max_timer else {
-            return Ok(TimerSites::default());
+            return Ok(0);
         };
-        let sites = if let Some(artifact) = artifact {
-            self.canonical_timers
-                .get_or_init(|| {
-                    let layout = CanonicalStateLayout::from_hir(&artifact.hir);
-                    let count = layout.family_len(CanonicalStateFamily::TimerEvent);
-                    // The numerical default is zero. Preserve the source distinction
-                    // between omitted tolerances and explicit requests for zero.
-                    let mut explicit: Option<Vec<bool>> = None;
-                    let expressions = &artifact.hir.expressions;
-                    for site in layout.sites() {
-                        if site.kind != CanonicalStateOperator::Timer {
-                            continue;
-                        }
-                        let (HirExprKind::Call { args, .. }
-                        | HirExprKind::SystemFunction { args, .. }) =
-                            &expressions[usize::from(site.operator)].kind
-                        else {
-                            continue;
-                        };
-                        if let Some(tolerance) = args.get(2)
-                            && !matches!(
-                                expressions[usize::from(*tolerance)].kind,
-                                HirExprKind::NullArgument
-                            )
-                        {
-                            explicit.get_or_insert_with(|| vec![false; count])
-                                [site.slot as usize] = true;
-                        }
-                    }
-                    TimerSites {
-                        count,
-                        explicit_tolerances: explicit.map(std::sync::Arc::new),
-                    }
-                })
-                .clone()
-        } else {
-            TimerSites {
-                count: self.timer_instructions,
-                explicit_tolerances: None,
-            }
-        };
-        let count = sites.count;
-        if last >= count {
+        let flags = model.timer_explicit_tolerances.as_deref().ok_or_else(|| {
+            VmError::InvalidRuntimeConfiguration(
+                "missing timer tolerance metadata; recompile the model".into(),
+            )
+        })?;
+        let count = flags.len();
+        if last >= count || (artifact.is_none() && count > self.timer_instructions) {
             return Err(VmError::InvalidRuntimeConfiguration(format!(
                 "timer slot {last} is outside the module's {count} timer sites"
             )));
         }
-        Ok(sites)
+        // Check the persisted mask once per shared model against the executed
+        // HIR sites. No second mask is needed by canonical devices.
+        if let Some(artifact) = artifact
+            && !*self.canonical_timers.get_or_init(|| {
+                let layout = CanonicalStateLayout::from_hir(&artifact.hir);
+                if layout.family_len(CanonicalStateFamily::TimerEvent) != count {
+                    return false;
+                }
+                let expressions = &artifact.hir.expressions;
+                layout.sites().iter().all(|site| {
+                    if site.kind != CanonicalStateOperator::Timer {
+                        return true;
+                    }
+                    let (HirExprKind::Call { args, .. }
+                    | HirExprKind::SystemFunction { args, .. }) =
+                        &expressions[usize::from(site.operator)].kind
+                    else {
+                        return false;
+                    };
+                    let specified = args.get(2).is_some_and(|tolerance| {
+                        !matches!(
+                            expressions[usize::from(*tolerance)].kind,
+                            HirExprKind::NullArgument
+                        )
+                    });
+                    flags[site.slot as usize] == specified
+                })
+            })
+        {
+            return Err(VmError::InvalidRuntimeConfiguration(
+                "timer tolerance metadata does not match the canonical timer sites".into(),
+            ));
+        }
+        Ok(count)
     }
 
     fn allocate(&self, context: &mut VmContext, model: &CompiledModel) -> Result<(), VmError> {
@@ -513,6 +507,13 @@ pub(crate) fn compiled_model_layout_identity(model: &CompiledModel) -> CompiledM
     usize_field(&mut hasher, model.event_state_variables.len());
     for slot in &model.event_state_variables {
         usize_field(&mut hasher, *slot);
+    }
+    if let Some(flags) = &model.timer_explicit_tolerances {
+        hasher.update(b"timer-tolerances\0");
+        usize_field(&mut hasher, flags.len());
+        for &explicit in flags.iter() {
+            hasher.update(&[u8::from(explicit)]);
+        }
     }
     usize_field(&mut hasher, model.evaluation_input_variables.len());
     for &slot in &model.evaluation_input_variables {
@@ -4313,10 +4314,10 @@ impl VerilogADevice {
         context.zi_filters = model.zi_filters.clone();
         let layout = facts.runtime_layout(&model);
         layout.allocate(&mut context, &model)?;
-        let timer_sites = layout.timer_sites(canonical_artifact)?;
-        if timer_sites.count > 0 {
-            context.timer_firings.configure(timer_sites.count);
-            context.timer_firings.explicit_tolerances = timer_sites.explicit_tolerances;
+        let timer_sites = layout.timer_sites(&model, canonical_artifact)?;
+        if timer_sites > 0 {
+            context.timer_firings.configure(timer_sites);
+            context.timer_firings.explicit_tolerances = model.timer_explicit_tolerances.clone();
             context.timer_firings.live_enables =
                 facts.in_place_steps(&model).live_timer_enables.clone();
         }

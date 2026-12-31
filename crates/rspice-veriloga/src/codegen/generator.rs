@@ -237,7 +237,7 @@ impl CodeGenerator {
             slew_filter_count: std::cell::Cell::new(0),
             slew_sites: std::cell::RefCell::new(HashMap::new()),
             cross_detector_count: std::cell::Cell::new(0),
-            timer_state_count: std::cell::Cell::new(0),
+            timer_explicit_tolerances: std::cell::RefCell::new(Vec::new()),
             zi_filters: std::cell::RefCell::new(Vec::new()),
             zi_filter_definitions: std::cell::RefCell::new(Vec::new()),
             zi_sites: std::cell::RefCell::new(HashMap::new()),
@@ -436,7 +436,7 @@ impl CodeGenerator {
         self.slew_filter_count.set(0);
         self.slew_sites.borrow_mut().clear();
         self.cross_detector_count.set(0);
-        self.timer_state_count.set(0);
+        self.timer_explicit_tolerances.borrow_mut().clear();
         self.requires_nodeset_phase.set(false);
 
         // Every expression this module emits already lives in the IR's arena.
@@ -531,6 +531,7 @@ impl CodeGenerator {
             num_variables: ir.variables.len(),
             variable_names: ir.variables.iter().map(|v| v.name.clone()).collect(),
             event_state_variables: ir.event_state_variables.clone(),
+            timer_explicit_tolerances: None,
             evaluation_input_variables: ir
                 .variables
                 .iter()
@@ -757,6 +758,10 @@ impl CodeGenerator {
             );
         }
 
+        let timers = self.timer_explicit_tolerances.take();
+        if !timers.is_empty() {
+            model.timer_explicit_tolerances = Some(std::sync::Arc::new(timers));
+        }
         let tolerances = self.transition_tolerances.take();
         if tolerances.iter().any(Option::is_some) {
             model.transition_tolerances = tolerances;
@@ -1339,7 +1344,7 @@ impl CodeGenerator {
     /// emitted in the field order it was declared in and the node's own
     /// instruction goes last. That order is an identity obligation rather
     /// than a convenience — the per-emission state slots
-    /// (`limit_state_count`, `cross_detector_count`, `timer_state_count`) and
+    /// (`limit_state_count`, `cross_detector_count`, `timer_explicit_tolerances`) and
     /// a Zi site's sub-programs are handed out *at the visit*, so a subtree
     /// two parents share is emitted once per path, exactly as its two copies
     /// were emitted before the arena existed.
@@ -2210,7 +2215,9 @@ impl CodeGenerator {
                 } else {
                     program.instructions.push(Instruction::PushConst(1.0));
                 }
-                let timer_id = Self::allocate_slot(&self.timer_state_count);
+                let mut timers = self.timer_explicit_tolerances.borrow_mut();
+                let timer_id = timers.len();
+                timers.push(time_tol.is_some());
                 program.instructions.push(Instruction::TimerState(timer_id));
             }
             Heavy::WhiteNoise { .. } => {

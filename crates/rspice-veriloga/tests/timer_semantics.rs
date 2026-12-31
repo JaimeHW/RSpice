@@ -523,6 +523,71 @@ fn a_timer_resolution_failure_is_transactional_and_only_for_explicit_zero() {
     }
 }
 
+#[cfg(any(not(feature = "native"), feature = "native-bytecode-contract-tests"))]
+#[test]
+fn bytecode_only_timers_preserve_explicit_zero_after_serialization() {
+    let requested = 1.0 + 4.0 * f64::EPSILON;
+    let floor = 8.0 * f64::EPSILON;
+    for (args, strict) in [(",0,,1", false), (",0,0,1", true)] {
+        let fixture = DeviceFixture::compile(&format!(
+            "module close(p,n); inout p,n; electrical p,n; integer a,b;
+             analog begin @(timer(1.0)) a=a+1;
+               @(timer({requested:.17e}{args})) b=b+1; I(p,n)<+a+b;
+             end endmodule"
+        ));
+        let bytes = serde_json::to_vec(&fixture.model).unwrap();
+        let model: rspice_veriloga::CompiledModel = serde_json::from_slice(&bytes).unwrap();
+        let mut device = VerilogADevice::try_new("X", model, &[1, 0]).unwrap();
+        device.set_analog_step_floor(floor);
+        evaluate(&mut device, 0.0, 0.0);
+        device.try_advance_state().unwrap();
+        evaluate(&mut device, 1.0, 1.0);
+        device.try_advance_state().unwrap();
+        evaluate(&mut device, 1.0 + floor, floor);
+        let accepted = device.try_advance_state();
+        if strict {
+            let error = accepted.unwrap_err().to_string();
+            assert!(
+                error.contains("resolution") && error.contains(&format!("{requested:.17e}")),
+                "{error}"
+            );
+        } else {
+            accepted.unwrap();
+        }
+    }
+}
+
+#[test]
+fn canonical_timers_reject_lost_or_swapped_tolerance_metadata() {
+    let mut fixture = DeviceFixture::compile(
+        "module clock(p,n); inout p,n; electrical p,n; integer nclock;
+         analog begin @(timer(1n)) nclock=1; @(timer(2n,,0,1)) nclock=2;
+             I(p,n)<+nclock; end endmodule",
+    );
+    let flags = fixture.model.timer_explicit_tolerances.as_mut().unwrap();
+    assert_eq!(flags.as_slice(), &[false, true]);
+    std::sync::Arc::make_mut(flags).swap(0, 1);
+    let error = fixture
+        .try_device("X", &[1, 0])
+        .err()
+        .expect("swapped timer controls");
+    assert!(
+        error.to_string().contains("timer tolerance metadata"),
+        "{error}"
+    );
+    fixture.model.timer_explicit_tolerances = None;
+    let error = fixture
+        .try_device("X", &[1, 0])
+        .err()
+        .expect("lost timer controls");
+    assert!(
+        error
+            .to_string()
+            .contains("missing timer tolerance metadata"),
+        "{error}"
+    );
+}
+
 #[test]
 fn an_invalid_timer_site_is_rejected_before_sizing_the_trial() {
     use rspice_veriloga::codegen::{AssignmentStep, Instruction};

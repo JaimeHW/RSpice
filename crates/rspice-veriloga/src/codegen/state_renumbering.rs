@@ -207,6 +207,8 @@ pub(crate) struct StateSlotMapping {
     noise_metadata_sites: HashSet<ExprId>,
     /// Bytecode programs walked, in every pass.
     pub(crate) programs: usize,
+    /// Number of distinct timer sites in the executed canonical layout.
+    timer_count: usize,
     /// Of those, the ones carrying at least one state instruction.
     pub(crate) state_programs: usize,
     /// Of those, the ones every operator family paired for.
@@ -251,7 +253,10 @@ impl StateSlotMapping {
     ) -> Result<Self, PipelineCancelled> {
         let layout = CanonicalStateLayout::from_hir(hir);
         let statements = CanonicalStateLayout::statement_prefix(hir);
-        let mut mapping = Self::default();
+        let mut mapping = Self {
+            timer_count: layout.family_len(CanonicalStateFamily::TimerEvent),
+            ..Self::default()
+        };
         let mut scans: HashMap<ExprId, CanonicalStateSiteScan> = HashMap::new();
 
         mapping.walk_parameters(model, mir, &layout, &mut scans);
@@ -959,6 +964,20 @@ pub(crate) fn renumber_state_slots_with_control(
         return Err(refusal);
     }
     let moved = mapping.moved();
+    // Ordinary and noise programs can emit copies of one event site.
+    // Fold the controls onto their shared slot before dropping the map.
+    if let Some(flags) = &model.timer_explicit_tolerances
+        && (moved != 0 || flags.len() != mapping.timer_count)
+    {
+        let mut ordered = vec![false; mapping.timer_count];
+        for (emitted, &explicit) in flags.iter().enumerate() {
+            if let Some(site) = mapping.target(CanonicalStateFamily::TimerEvent, emitted) {
+                ordered[site] |= explicit;
+            }
+        }
+        model.timer_explicit_tolerances =
+            (!ordered.is_empty()).then(|| std::sync::Arc::new(ordered));
+    }
     if moved == 0 {
         return Ok(0);
     }
@@ -1112,6 +1131,7 @@ pub(crate) fn for_each_program_mut(
         num_variables: _,
         variable_names: _,
         event_state_variables: _,
+        timer_explicit_tolerances: _,
         evaluation_input_variables: _,
         evaluation_input_derivatives: _,
         event_state_derivatives: _,

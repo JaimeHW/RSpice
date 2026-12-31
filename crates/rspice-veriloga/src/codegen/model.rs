@@ -46,8 +46,8 @@ pub struct CodeGenerator {
         std::cell::RefCell<std::collections::HashMap<crate::ir::SlewSiteId, usize>>,
     /// Stateful slot allocator for `cross`.
     pub(super) cross_detector_count: std::cell::Cell<usize>,
-    /// Stateful slot allocator for `timer`.
-    pub(super) timer_state_count: std::cell::Cell<usize>,
+    /// One entry per emitted timer, indexed by its bytecode state slot.
+    pub(super) timer_explicit_tolerances: std::cell::RefCell<Vec<bool>>,
     /// Collected z-domain filters (`zi_*`).
     pub(super) zi_filters: std::cell::RefCell<Vec<crate::zfilter::ZiFilter>>,
     pub(super) zi_filter_definitions: std::cell::RefCell<Vec<CompiledZiFilterDefinition>>,
@@ -94,6 +94,9 @@ pub struct CompiledModel {
     /// ordinary inputs from speculative Newton assignments.
     #[serde(default)]
     pub event_state_variables: Vec<usize>,
+    /// Whether each timer site supplied time_tol. The bytecode operands
+    /// alone cannot distinguish an omitted tolerance from explicit zero.
+    pub timer_explicit_tolerances: Option<std::sync::Arc<Vec<bool>>>,
     /// Sorted retained source-variable slots, a subset of event_state_variables.
     pub evaluation_input_variables: Vec<usize>,
     /// Sorted derivative slots of retained procedural inputs. Each starts at
