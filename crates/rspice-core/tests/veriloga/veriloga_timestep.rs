@@ -1124,6 +1124,73 @@ fn nearby_opposite_crossings_resume_from_verified_brackets() {
     let _ = std::fs::remove_file(model);
 }
 
+#[test]
+fn live_cross_and_above_controls_are_sampled_at_the_root() {
+    // 1 V/ns through a 2 uV window: every tested ceiling can straddle
+    // both ends, and a disabled trial endpoint is inconclusive.
+    let gate = "(V(a)>0.450999 && V(a)<0.451001)";
+    for (kind, control, expected) in [
+        ("enabled", format!("cross(V(a)-0.451,1,1p,10n,{gate})"), 1.0),
+        ("above", format!("above(V(a)-0.451,1p,10n,{gate})"), 1.0),
+        (
+            "direction",
+            format!("cross(V(a)-0.451,{gate}?1:-1,1p,10n)"),
+            1.0,
+        ),
+        (
+            "inverse",
+            format!("cross(V(a)-0.451,1,1p,10n,!{gate})"),
+            0.0,
+        ),
+    ] {
+        let model = write_model(
+            &format!("edge_control_{kind}_{}.va", std::process::id()),
+            &format!(
+                "module edge_control(a,q,stamp,root); input a; output q,stamp,root;
+                electrical a,q,stamp,root; integer hits; real tc,interpolated;
+                analog begin
+                  interpolated=last_crossing(V(a)-0.451,1);
+                  @({control}) begin hits=hits+1; tc=$abstime; $discontinuity(0); $bound_step(1p); end
+                  V(q)<+hits; V(stamp)<+tc*1e9; V(root)<+max(0.0,interpolated)*1e9;
+                end endmodule"
+            ),
+        );
+        let deck = Netlist::parse(&format!(
+            "gated crossing\nV1 a 0 PWL(0 0 1n 1)\nX1 a q stamp root edge_control\n.va \"{model}\" edge_control\n.end\n"
+        ))
+        .unwrap();
+        for step in [300e-12, 5e-12, 0.5e-12] {
+            let result = Engine::default().run_tran(&deck, 0.9e-9, step).unwrap();
+            let final_value = |name: &str| {
+                let node = result
+                    .node_names
+                    .iter()
+                    .position(|x| x.eq_ignore_ascii_case(name))
+                    .unwrap();
+                *result.voltages[node].last().unwrap()
+            };
+            assert_eq!(final_value("q"), expected, "{kind}: {step}");
+            assert!((final_value("root") - 0.451).abs() < 1e-12);
+            let stamp = final_value("stamp");
+            if expected == 0.0 {
+                assert_eq!(stamp, 0.0);
+                continue;
+            }
+            assert!(
+                (0.451 - 1e-15..=0.451 + 1e-8).contains(&stamp),
+                "{kind} {step} -> {stamp}"
+            );
+            let point = result
+                .time
+                .iter()
+                .position(|&t| (t - stamp * 1e-9).abs() < 1e-22)
+                .unwrap();
+            assert!(result.time[point + 1] - result.time[point] <= 1.000001e-12);
+        }
+        let _ = std::fs::remove_file(model);
+    }
+}
+
 /// A smooth root that its landings stop short of still fires, inside its
 /// expression tolerance.
 ///

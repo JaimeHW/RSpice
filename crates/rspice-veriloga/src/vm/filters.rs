@@ -505,6 +505,31 @@ mod tests {
     }
 
     #[test]
+    fn live_crossing_controls_refine_without_arming_a_disabled_candidate() {
+        for (live_direction, live_enable) in [(false, false), (false, true), (true, false)] {
+            let mut detector = CrossDetector::default();
+            detector.configure_live_controls(live_direction, live_enable);
+            detector.reset_analysis();
+            assert_eq!(detector.eval_event(-1.0, 0.0, 1, 1e-3, 1e-3, true), Ok(0.0));
+            detector.commit();
+            let direction = if live_direction { -1 } else { 1 };
+            assert_eq!(
+                detector.eval_event(1.0, 1.0, direction, 1e-3, 1e-3, live_direction),
+                Ok(0.0)
+            );
+            assert_eq!(
+                detector.candidate_refinement_time().is_some(),
+                live_direction || live_enable
+            );
+            detector.begin_evaluation();
+            assert_eq!(
+                detector.eval_event(1e-12, 0.5 + 1e-12, 1, 1e-3, 1e-3, true),
+                Ok(1.0)
+            );
+        }
+    }
+
+    #[test]
     fn above_initial_positive_event_ignores_root_tolerance_deadband() {
         let mut above = CrossDetector::default();
         assert_eq!(above.eval_above(1.0e-9, 0.0, 0.0, 1.0, true), Ok(1.0));
@@ -603,6 +628,9 @@ pub struct CrossDetector {
     committed: CrossState,
     candidate: CrossState,
     candidate_valid: bool,
+    /// Immutable facts about this operator's input dependencies.
+    live_direction: bool,
+    live_enable: bool,
     /// Decision of the numerical evaluation, including the site's enable.
     candidate_fired: bool,
     /// Set only on the image replaying the events of the solved point.
@@ -613,6 +641,11 @@ pub struct CrossDetector {
 }
 
 impl CrossDetector {
+    pub(crate) fn configure_live_controls(&mut self, direction: bool, enable: bool) {
+        self.live_direction = direction;
+        self.live_enable = enable;
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -763,25 +796,46 @@ impl CrossDetector {
         // crossing between two values on the same side of zero; and a
         // candidate on the threshold has not crossed it
         // (`rspice_veriloga_runtime::decide_crossing`).
-        let decision = rspice_veriloga_runtime::decide_crossing(
-            rspice_veriloga_runtime::CrossingAccepted {
-                side: self.committed.side,
-                value: self.committed.value,
-                time: self.committed.time,
-            },
-            value,
-            time,
-            rspice_veriloga_runtime::CrossingRule {
-                direction,
-                time_tol,
-                expr_tol,
-                enabled,
-                same_time_static,
-            },
-        );
+        // A time-dependent control can close before this trial's end,
+        // even when it was open at the physical crossing. Locate the root
+        // first, then use direction and enable from that incoming solve.
+        // Held controls still suppress all irrelevant refinement.
+        let accepted = rspice_veriloga_runtime::CrossingAccepted {
+            side: self.committed.side,
+            value: self.committed.value,
+            time: self.committed.time,
+        };
+        let rule = rspice_veriloga_runtime::CrossingRule {
+            direction: if self.live_direction { 0 } else { direction },
+            time_tol,
+            expr_tol,
+            enabled: enabled || self.live_enable,
+            same_time_static,
+        };
+        let mut decision = rspice_veriloga_runtime::decide_crossing(accepted, value, time, rule);
+        if (self.live_direction || self.live_enable)
+            && decision.fired
+            && decision.refinement_time.is_none()
+            && expr_tol > 0.0
+            && !same_time_static
+        {
+            // A broad expression tolerance need not keep the landing inside
+            // a narrow control window. Confirm at the ordinary root precision.
+            decision.refinement_time = rspice_veriloga_runtime::decide_crossing(
+                accepted,
+                value,
+                time,
+                rspice_veriloga_runtime::CrossingRule {
+                    expr_tol: 0.0,
+                    ..rule
+                },
+            )
+            .refinement_time;
+        }
         let crossing_direction = decision.direction;
         let crossing_time = decision.time;
-        let fired = decision.fired;
+        let fired =
+            decision.fired && enabled && (direction == 0 || direction == crossing_direction);
         self.candidate_fired = fired;
         self.candidate_refinement_time = decision.refinement_time;
 
@@ -894,7 +948,11 @@ impl CrossDetector {
 
     /// Clear crossing, event, and interpolation history for a new analysis.
     pub(crate) fn reset_analysis(&mut self) {
-        *self = Self::default();
+        *self = Self {
+            live_enable: self.live_enable,
+            live_direction: self.live_direction,
+            ..Self::default()
+        };
     }
 
     pub(crate) fn checkpoint(&self) -> CrossCheckpoint {

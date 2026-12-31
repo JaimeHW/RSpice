@@ -34,6 +34,9 @@ pub(super) struct InPlaceSteps {
     /// Sites where the enable can change between two accepted points even
     /// if no analog or digital event updates a held input in the meantime.
     pub(super) live_timer_enables: Option<std::sync::Arc<Vec<bool>>>,
+    /// For cross and above, distinguish a held gate from a control which
+    /// may differ at the crossing from its value at the trial endpoint.
+    pub(super) live_detector_controls: std::collections::BTreeMap<usize, (bool, bool)>,
     /// For each delay, every definition must establish the same hold.
     sampled_inputs: std::collections::BTreeMap<usize, bool>,
 }
@@ -488,8 +491,17 @@ impl Scan<'_> {
             | PushBranchCurrent(_) => (0, Rule::Continuous),
             // An event found in a trial does not fire in it, and small-signal
             // noise adds nothing to it.
-            CrossState(_) => return zero(path, 5),
-            AboveState(_) => return zero(path, 4),
+            CrossState(site) | AboveState(site) => {
+                let crossing = matches!(instruction, CrossState(_));
+                let direction = crossing && path.stack.iter().rev().nth(3)?.motion > Motion::Held;
+                let enable = path.stack.last()?.motion > Motion::Held;
+                if direction || enable {
+                    let flags = self.found.live_detector_controls.entry(*site).or_default();
+                    flags.0 |= direction;
+                    flags.1 |= enable;
+                }
+                return zero(path, if crossing { 5 } else { 4 });
+            }
             TimerState(site) => {
                 if path.stack.last()?.motion > Motion::Held {
                     let sites = std::sync::Arc::make_mut(

@@ -386,7 +386,8 @@ use smol_str::SmolStr;
 /// Version 272 reports selected SystemVerilog elaboration tasks before time zero.
 /// Version 273 preserves active elaboration guards on rejected instance shapes.
 /// Version 274 checks stateful detector placement before lowering.
-pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 274;
+/// Version 275 refines crossings before sampling live enable and direction controls.
+pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 275;
 
 /// Collision-resistant identity of one exact preprocessed source closure.
 pub fn source_identity(source_text: &str) -> String {

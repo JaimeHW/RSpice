@@ -667,7 +667,8 @@ use super::*;
 // Version 258 reports selected SystemVerilog elaboration tasks before time zero.
 // Version 259 preserves active elaboration guards on rejected instance shapes.
 // Version 260 checks stateful detector placement before lowering.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 260;
+// Version 261 refines crossings before sampling live enable and direction controls.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 261;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]

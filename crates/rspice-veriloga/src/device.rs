@@ -4320,6 +4320,15 @@ impl VerilogADevice {
             context.timer_firings.live_enables =
                 facts.in_place_steps(&model).live_timer_enables.clone();
         }
+        if !context.cross_detectors.is_empty() {
+            for (&site, &(direction, enable)) in
+                &facts.in_place_steps(&model).live_detector_controls
+            {
+                if let Some(detector) = context.cross_detectors.get_mut(site) {
+                    detector.configure_live_controls(direction, enable);
+                }
+            }
+        }
 
         #[cfg(feature = "native")]
         let native_model = match canonical_artifact {
