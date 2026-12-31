@@ -47,6 +47,8 @@
 //! not.
 
 pub mod library;
+mod parameters;
+pub use parameters::ConnectParameter;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -153,9 +155,11 @@ pub struct InsertionRule {
     pub connect_module: SmolStr,
     /// Section 7.8.3: `merged` is the default.
     pub mode: ConnectMode,
-    /// Section 7.7.3's parameter values, retained as written. Folding them is
-    /// the instantiating pass's job, not selection's.
+    /// Section 7.7.3's arguments with formal names resolved. The original
+    /// expressions retain their spans for ordinary hierarchy elaboration.
     pub parameters: Vec<ParameterOverride>,
+    /// Resolve once per statement, shared across selected blocks and ports.
+    bound: Result<std::sync::Arc<[ConnectParameter]>, Box<ConnectError>>,
     /// The connect module's continuous-side port: the discipline it bridges
     /// after any override, and the port's own name, which is what an
     /// instantiating pass binds the analog side to.
@@ -172,11 +176,11 @@ impl InsertionRule {
     /// Two direction overrides of the same module may describe one
     /// merged instance only if they give it the same supplies and values.
     fn same_configuration(&self, other: &Self) -> Result<bool, ConnectError> {
-        let parameters = |rule: &Self| -> Result<_, ConnectError> {
-            let mut values = rule.numeric_parameters()?;
-            values.sort_by(|a, b| a.0.cmp(&b.0));
+        fn parameters(rule: &InsertionRule) -> Result<Vec<&ConnectParameter>, ConnectError> {
+            let mut values: Vec<_> = rule.bound_parameters()?.iter().collect();
+            values.sort_unstable_by(|a, b| a.name.cmp(&b.name));
             Ok(values)
-        };
+        }
         // A supply actual is a SPICE node. Only the formal is an HDL name.
         let same_net = |a: Option<&str>, b: Option<&str>| match (a, b) {
             (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
@@ -213,46 +217,19 @@ impl InsertionRule {
             .find_map(|parameter| supply_port_value(&parameter.value))
     }
 
-    /// Section 7.7.3's parameter values, folded to numbers and named.
-    ///
-    /// The rule keeps them as written because folding is the instantiating
-    /// pass's job, and this is that pass's half of it — here rather than in
-    /// the engine because [`crate::ast::Expression`] is this crate's and a
-    /// second walker over it in another crate is a second answer waiting to
-    /// happen.
-    ///
-    /// A literal, optionally signed, is the whole of what folds. Anything else
-    /// — an identifier, a call, an arithmetic expression — is refused by name
-    /// rather than guessed at, because a connect statement's parameter is
-    /// written at the top of a design where nothing is in scope to evaluate it
-    /// against.
-    ///
-    /// Section 7.7.3's positional form has no name to bind to, and a connect
-    /// module's parameter order is not part of what selection reads, so a
-    /// positional override is refused too.
+    /// Typed values in an empty parent scope. A statement need never be
+    /// instantiated, so parameter errors are reported when a rule is used.
+    pub fn bound_parameters(&self) -> Result<&[ConnectParameter], ConnectError> {
+        self.bound.as_deref().map_err(|err| (**err).clone())
+    }
+
+    /// The numeric view used by built-in converters and their reports.
     pub fn numeric_parameters(&self) -> Result<Vec<(SmolStr, f64)>, ConnectError> {
-        self.parameters
+        Ok(self
+            .bound_parameters()?
             .iter()
-            .filter(|parameter| {
-                supply_net_of(parameter).is_none() && !self.binds_supply_port(parameter)
-            })
-            .map(|parameter| {
-                let name = parameter.name.clone().ok_or_else(|| {
-                    ConnectError::PositionalConnectParameter {
-                        module: self.connect_module.clone(),
-                        span: parameter.span,
-                    }
-                })?;
-                let value = fold_literal(&parameter.value).ok_or_else(|| {
-                    ConnectError::NonLiteralConnectParameter {
-                        module: self.connect_module.clone(),
-                        parameter: name.clone(),
-                        span: parameter.span,
-                    }
-                })?;
-                Ok((name, value))
-            })
-            .collect()
+            .map(|p| (p.name.clone(), p.value))
+            .collect())
     }
 
     /// The net a `vsup` override names instead of a level: `#(.vsup(vdd))`.
@@ -305,28 +282,6 @@ pub(crate) fn inherited_net_name(value: &str) -> SmolStr {
     value.trim_end().into()
 }
 
-/// A signed numeric literal or `inf`, and nothing else. `inf` is the value
-/// of a timeout that never expires and of a resistance that conducts nothing.
-fn fold_literal(expression: &crate::ast::Expression) -> Option<f64> {
-    use crate::ast::{Expression, UnaryOp};
-    match expression {
-        Expression::Number(number) => Some(number.value),
-        Expression::Identifier(identifier) if identifier.name == "inf" => Some(f64::INFINITY),
-        Expression::Unary(unary) => {
-            let operand = fold_literal(&unary.operand)?;
-            match unary.op {
-                UnaryOp::Neg => Some(-operand),
-                UnaryOp::Pos | UnaryOp::ToReal => Some(operand),
-                UnaryOp::Not
-                | UnaryOp::BitNot
-                | UnaryOp::ToInteger
-                | UnaryOp::ArrayIndex { .. } => None,
-            }
-        }
-        _ => None,
-    }
-}
-
 /// One `connect … resolveto …;` statement.
 #[derive(Debug, Clone)]
 pub struct ResolutionRule {
@@ -371,6 +326,32 @@ impl ConnectRuleTable {
     /// Whether the source declares a `connectmodule` of this name.
     pub fn declares_connect_module(&self, name: &str) -> bool {
         self.modules.contains_key(name)
+    }
+
+    /// Omission selects a default, but the formal must still exist. Only a
+    /// proven delegation can extend a declaration with compatibility aliases.
+    pub fn validate_omitted_parameters(
+        &self,
+        rule: &InsertionRule,
+        accepts_alias: impl Fn(&str) -> bool,
+    ) -> Result<(), ConnectError> {
+        for argument in &rule.parameters {
+            if matches!(argument.value, crate::ast::Expression::NullArgument(_))
+                && let Some(name) = &argument.name
+                && !self
+                    .modules
+                    .get(&rule.connect_module)
+                    .is_some_and(|decl| decl.parameter_names.contains(name))
+                && !accepts_alias(name)
+            {
+                return Err(ConnectError::InvalidConnectParameter {
+                    module: rule.connect_module.clone(),
+                    span: argument.span,
+                    detail: format!("unknown parameter '{name}'"),
+                });
+            }
+        }
+        Ok(())
     }
 
     /// The shipped modules a block names without the source declaring them.
@@ -1246,8 +1227,11 @@ pub fn build_connect_rule_table(
     db: &DisciplineDb,
 ) -> Result<ConnectRuleTable, ConnectError> {
     let mut modules = BTreeMap::new();
+    let mut shipped = Vec::new();
+    let mut declarations = HashMap::new();
     for item in &source.items {
         if let Item::ConnectModule(module) = item {
+            declarations.insert(module.name.as_str(), module);
             let decl = connect_module_decl(module, db)?;
             if let Some(first) = modules.get(&decl.name) {
                 let first: &ConnectModuleDecl = first;
@@ -1287,7 +1271,11 @@ pub fn build_connect_rule_table(
             decl.span = insertion.span;
             implicit.insert(decl.name.clone());
             modules.insert(decl.name.clone(), decl);
+            shipped.push(module);
         }
+    }
+    for module in &shipped {
+        declarations.insert(module.name.as_str(), module);
     }
 
     let mut table = ConnectRuleTable {
@@ -1309,7 +1297,7 @@ pub fn build_connect_rule_table(
         }
         let insertion_start = table.insertions.len();
         let resolution_start = table.resolutions.len();
-        extend_table(&mut table, block, db)?;
+        extend_table(&mut table, block, db, &declarations)?;
         table.blocks.push(ConnectRuleBlock {
             name: block.name.clone(),
             span: block.span,
@@ -1324,11 +1312,12 @@ fn extend_table(
     table: &mut ConnectRuleTable,
     block: &ConnectRulesDecl,
     db: &DisciplineDb,
+    declarations: &HashMap<&str, &Module>,
 ) -> Result<(), ConnectError> {
     for item in &block.items {
         match item {
             ConnectRulesItem::Insertion(insertion) => {
-                let rule = insertion_rule(table, insertion, db)?;
+                let rule = insertion_rule(table, insertion, db, declarations)?;
                 table.insertions.push(rule);
             }
             ConnectRulesItem::Resolution(resolution) => {
@@ -1370,6 +1359,7 @@ fn insertion_rule(
     table: &ConnectRuleTable,
     insertion: &ConnectInsertion,
     db: &DisciplineDb,
+    declarations: &HashMap<&str, &Module>,
 ) -> Result<InsertionRule, ConnectError> {
     let decl = table
         .modules
@@ -1473,7 +1463,10 @@ fn insertion_rule(
         }
     }
 
+    let module = declarations[insertion.connect_module.as_str()];
+    let bound = parameters::bind(module, decl, &mut parameters).map_err(Box::new);
     Ok(InsertionRule {
+        bound,
         connect_module: insertion.connect_module.clone(),
         // Section 7.8.3: "The default is merged."
         mode: insertion.mode.unwrap_or(ConnectMode::Merged),
@@ -1694,6 +1687,7 @@ fn connect_module_decl(
         parameter_names: module
             .parameters
             .iter()
+            .filter(|p| !module.scoped_parameters.contains(&p.name))
             .map(|p| p.name.clone())
             .chain(module.aliasparams.iter().map(|p| p.alias.clone()))
             .collect(),
@@ -1888,21 +1882,10 @@ pub enum ConnectError {
     )]
     UnresolvedDiscipline { net: SmolStr },
 
-    #[error(
-        "the connect statement for '{module}' passes a parameter positionally; \
-         Verilog-AMS LRM 2.4 section 7.7.3 parameter values are bound to a connect \
-         module's parameters by name"
-    )]
-    PositionalConnectParameter { module: SmolStr, span: Span },
-
-    #[error(
-        "the connect statement for '{module}' gives parameter '{parameter}' a value that is \
-         not a numeric literal; a Verilog-AMS LRM 2.4 section 7.7.3 parameter is written \
-         where no design scope exists to evaluate an expression against"
-    )]
-    NonLiteralConnectParameter {
+    #[error("the connect statement for '{module}' has an invalid parameter override: {detail}")]
+    InvalidConnectParameter {
         module: SmolStr,
-        parameter: SmolStr,
+        detail: String,
         span: Span,
     },
 
@@ -1929,8 +1912,7 @@ impl ConnectError {
             | Self::ConnectModuleDirections { span, .. }
             | Self::OverrideIncompatible { span, .. }
             | Self::RuleDomains { span, .. }
-            | Self::PositionalConnectParameter { span, .. }
-            | Self::NonLiteralConnectParameter { span, .. } => Some(*span),
+            | Self::InvalidConnectParameter { span, .. } => Some(*span),
             _ => None,
         }
     }

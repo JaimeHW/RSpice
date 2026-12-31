@@ -638,6 +638,7 @@ mod function_effects;
 mod implicit_integrator;
 mod implicit_laplace;
 mod instance_parameters;
+pub(crate) use instance_parameters::close_instance_override as close_parameter_override;
 mod noise_operands;
 mod packed_parameters;
 mod parameter_assignments;

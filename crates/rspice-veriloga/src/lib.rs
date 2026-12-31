@@ -1087,41 +1087,41 @@ impl VerilogACompiler {
         configuration: &ConnectionConfiguration,
         control: &dyn PipelineControl,
     ) -> CompileResult<RuntimeCompileReport> {
-        self.compile_connect_runtime_selected(
-            source_package,
-            preprocessed,
-            module,
-            parameters,
-            Some(configuration),
-            control,
-        )
-    }
-
-    fn compile_connect_runtime_selected(
-        &self,
-        source_package: &str,
-        preprocessed: &str,
-        module: &str,
-        parameters: &[(&str, f64)],
-        configuration: Option<&ConnectionConfiguration>,
-        control: &dyn PipelineControl,
-    ) -> CompileResult<RuntimeCompileReport> {
         let parameters: Vec<_> = parameters
             .iter()
             .map(|&(name, value)| (name, ScalarParameterValue::Real(value)))
             .collect();
+        self.compile_connect_runtime_with_typed_parameters(
+            source_package,
+            preprocessed,
+            module,
+            &parameters,
+            configuration,
+            control,
+        )
+    }
+
+    /// Specialize an inserted body with the same closed HDL values as an
+    /// ordinary instance. In particular, keep the width of untyped parameters.
+    pub fn compile_connect_runtime_with_typed_parameters(
+        &self,
+        source_package: &str,
+        preprocessed: &str,
+        module: &str,
+        parameters: &[(&str, ScalarParameterValue)],
+        configuration: &ConnectionConfiguration,
+        control: &dyn PipelineControl,
+    ) -> CompileResult<RuntimeCompileReport> {
         let mut measurements = metrics::MetricsRecorder::with_control(preprocessed.len(), control);
-        let mut analyzed = self.analyze_preprocessed_with_parameters(
+        let analyzed = self.analyze_preprocessed_with_parameters(
             source_package,
             preprocessed,
             Some(module),
-            &parameters,
+            parameters,
             None,
             &mut measurements,
         )?;
-        if let Some(configuration) = configuration {
-            analyzed = configuration.apply(preprocessed, &analyzed, &mut measurements)?;
-        }
+        let analyzed = configuration.apply(preprocessed, &analyzed, &mut measurements)?;
         if !analyzed
             .source
             .items

@@ -935,6 +935,128 @@ endmodule
     }
 }
 
+#[test]
+fn connect_parameter_arithmetic_agrees_at_deck_and_hierarchy_boundaries() {
+    let hold = SourceFile::new("v", HOLD_ONE);
+    let cases = [
+        ("real gain=-2'd1", "", 3.0),
+        ("real gain=1", "#(.gain(-2'd1))", 3.0),
+        ("real gain=1", "#(-2'd1)", 3.0),
+        ("real gain=1", "#(.gain(2'd0-2'd1))", 3.0),
+        ("real gain=1", "#(.gain(-2'sd1))", -1.0),
+        ("real gain=1; aliasparam alt=gain", "#(.alt(-2'd1))", 3.0),
+        ("[7:0] gain=1", "#(.gain(-2'd1))", 255.0),
+        ("[7:0] gain=1", "#(.gain(2'd3))", 3.0),
+        (
+            "integer W=2; parameter [W-1:0] gain=1",
+            "#(.gain(-2'd1), .W(5))",
+            31.0,
+        ),
+        ("[1:0] gain=1", "#(.gain(4'd7))", 3.0),
+        ("signed [1:0] gain=1", "#(.gain(4'd7))", -1.0),
+        // Real assignment zeroes unknown bits, preserving the known ones.
+        ("real gain=1", "#(.gain(2'b1z))", 2.0),
+        ("real gain=1", "#(.gain(2'bx1))", 1.0),
+        ("real gain=3", "#(.gain())", 3.0),
+        ("integer gain=1", "#(.gain(-2'd1))", -1.0),
+        ("gain=1", "#(.gain(-2'd1))", 3.0),
+    ];
+    let refusals = [
+        ("gain=1", "#(.gain(2'bx1))", "X/Z"),
+        ("integer gain=1", "#(.gain(2'b1z))", "X/Z"),
+        ("real gain=1", "#(.gain(1),.gain(2))", "more than once"),
+        ("real gain=1", "#(.wrong(1))", "wrong"),
+        ("real gain=1", "#(.bogus())", "bogus"),
+        ("real gain=1", "#(.r())", "'r'"),
+        ("real gain=1", "#(.a())", "'a'"),
+        ("real gain=1", "#(1,2)", "too many positional"),
+        ("real gain=1", "#(.gain(1),2)", "mixed named"),
+        ("real gain=1", "#(1,.gain(2))", "mixed named"),
+        ("real gain=1 from [0:2]", "#(.gain(3))", "range"),
+    ];
+    for (declaration, args, expected) in cases
+        .into_iter()
+        .map(|(d, a, v)| (d, a, Ok(v)))
+        .chain(refusals.into_iter().map(|(d, a, e)| (d, a, Err(e))))
+    {
+        let rules = format!(
+            "connectmodule drive(d,a);
+                 input d; logic d; output a; electrical a;
+                 localparam real r=20;
+                 parameter {declaration};
+                 analog I(a)<+(V(a)-(d ? gain : 0.0))/r;
+             endmodule
+             connectrules chosen; connect drive {args}; endconnectrules\n"
+        );
+        let library = SourceFile::new("vams", &rules);
+        let nested = SourceFile::new(
+            "vams",
+            &format!(
+                "{HOLD_ONE}module top(q); inout q; electrical q; hold1 h(q); endmodule\n{rules}"
+            ),
+        );
+        for (index, card) in [
+            format!(
+                "xh q hold1\n.hdl \"{}\"\n.veriloga \"{}\"",
+                hold.path(),
+                library.path()
+            ),
+            format!("xh q top\n.va \"{}\" top module=top", nested.path()),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let deck = parse(&format!("* converter gain\nrl q 0 1k\n{card}\n.end\n"));
+            let engine = Engine::default();
+            let expected = match expected {
+                Ok(value) => value,
+                Err(reason) => {
+                    let error = engine
+                        .run_tran(&deck, 1e-9, 1e-10)
+                        .err()
+                        .unwrap_or_else(|| panic!("accepted {card} {declaration} {args}"));
+                    let message = error.to_string();
+                    assert!(
+                        message.contains(reason)
+                            && message
+                                .split_once(".vams:")
+                                .is_some_and(|(_, position)| position
+                                    .starts_with(|c: char| matches!(c, '1'..='9'))),
+                        "{card} {declaration} {args}: {message}"
+                    );
+                    continue;
+                }
+            };
+            for _ in 0..2 {
+                let result = engine
+                    .run_tran(&deck, 1e-9, 1e-10)
+                    .unwrap_or_else(|error| panic!("{card} {declaration} {args}: {error}"));
+                let held = series(&result, "q").last().unwrap();
+                assert!(
+                    (held - expected / 1.02).abs() < 1e-6,
+                    "{card} {declaration} {args}: {held}"
+                );
+            }
+            if index == 0 && (declaration == "gain=1" || declaration == "[7:0] gain=1") {
+                let circuit = engine.build_circuit(&deck).unwrap();
+                let report = circuit
+                    .converter_insertions()
+                    .iter()
+                    .find(|r| r.module == "drive")
+                    .unwrap();
+                assert_eq!(
+                    report.parameters[0].integral_literal.as_deref(),
+                    Some(match (declaration, args) {
+                        ("gain=1", _) => "2'b11",
+                        (_, "#(.gain(2'd3))") => "8'b00000011",
+                        _ => "8'b11111111",
+                    })
+                );
+            }
+        }
+    }
+}
+
 /// A supply port nothing binds is refused, naming the module, the port, the
 /// boundary node and the instance: a waveform source is stimulus, never an
 /// inferred rail, and no level is assumed.

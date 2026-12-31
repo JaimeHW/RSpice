@@ -7,6 +7,19 @@ use rspice_veriloga::connect::library::builtin_connect_library_source;
 
 use super::super::XspiceAutoBridgeKind as Kind;
 
+fn select_for_test(
+    table: &ConnectRuleTable,
+    db: &DisciplineDb,
+    kind: Kind,
+    node: &str,
+    instance: &str,
+    port: &str,
+    discipline: &str,
+) -> Result<Option<PlannedConnectModule>, SimulationError> {
+    select_for_boundary((table, db), None, kind, node, instance, port, discipline)
+        .map(|selected| selected.map(|(plan, _)| plan))
+}
+
 fn table(source: &str) -> (ConnectRuleTable, DisciplineDb) {
     let specification = VerilogACompiler::default()
         .connect_specification_from_preprocessed(source)
@@ -16,7 +29,7 @@ fn table(source: &str) -> (ConnectRuleTable, DisciplineDb) {
 
 fn select(kind: Kind, source: &str) -> PlannedConnectModule {
     let (table, db) = table(source);
-    select_for_boundary(&table, &db, kind, "din", "a_inv", "in", "logic")
+    select_for_test(&table, &db, kind, "din", "a_inv", "in", "logic")
         .unwrap_or_else(|error| panic!("selects: {error}"))
         .expect("a connect module is selected")
 }
@@ -56,7 +69,7 @@ fn a_logic_only_library_leaves_real_conversion_policy_unchanged() {
     let (table, db) = table(&builtin_connect_library_source());
     for kind in [Kind::RealToV, Kind::VToReal] {
         assert!(
-            select_for_boundary(&table, &db, kind, "w", "a1", "r", "logic")
+            select_for_test(&table, &db, kind, "w", "a1", "r", "logic")
                 .expect("no error")
                 .is_none()
         );
@@ -249,7 +262,7 @@ connectrules only_d2a;
 endconnectrules
 ";
     let (table, db) = table(source);
-    let error = select_for_boundary(&table, &db, Kind::Adc, "din", "a1", "in", "logic")
+    let error = select_for_test(&table, &db, Kind::Adc, "din", "a1", "in", "logic")
         .expect_err("no analog-to-discrete rule");
     assert_eq!(error.instance_name(), Some("a1"));
     let error = format!("{error}");
@@ -258,8 +271,8 @@ endconnectrules
     assert!(error.contains("logic"), "{error}");
 }
 
-/// Section 7.7.3 binds by name, and a value written where no design scope
-/// exists has to be a literal.
+/// A constant expression in a connect statement has no enclosing instance
+/// from which to read the identifier `delay`.
 #[test]
 fn a_connect_parameter_that_cannot_be_folded_is_refused() {
     let mut source = library_modules();
@@ -271,10 +284,11 @@ endconnectrules
 ",
     );
     let (table, db) = table(&source);
-    let error = select_for_boundary(&table, &db, Kind::Adc, "din", "a1", "in", "logic")
+    let error = select_for_test(&table, &db, Kind::Adc, "din", "a1", "in", "logic")
         .expect_err("an identifier is refused");
+    let error = error.to_string();
     assert!(
-        format!("{error}").contains("numeric literal"),
+        error.contains("invalid parameter override") && error.contains("tdrise"),
         "unexpected: {error}"
     );
 }
@@ -292,7 +306,7 @@ endconnectrules
 ",
     );
     let (table, db) = table(&source);
-    let selected = select_for_boundary(&table, &db, Kind::Adc, "din", "a1", "in", "logic")
+    let selected = select_for_test(&table, &db, Kind::Adc, "din", "a1", "in", "logic")
         .expect("a net-named supply selects")
         .expect("the a2d rule applies");
     assert_eq!(selected.supply_net(), Some("vdd"));

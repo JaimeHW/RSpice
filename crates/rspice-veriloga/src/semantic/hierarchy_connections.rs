@@ -687,8 +687,8 @@ fn prepare_boundaries(
             let rule = &analyzed.connect_rules.insertions()[insertion.rule_index];
             // Connect rules have no parent instance parameter scope. Validate
             // their constants before ordinary hierarchy override resolution.
-            rule.numeric_parameters()
-                .map_err(|cause| error(cause.to_string(), span))?;
+            rule.bound_parameters()
+                .map_err(|cause| error(cause.to_string(), cause.span().unwrap_or(span)))?;
             // A shipped module the source names, or declares only as its
             // signature, has no body to materialize here, and a module with
             // supply ports binds them to the circuit nets that power the

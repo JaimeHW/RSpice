@@ -182,6 +182,9 @@ pub struct ConverterSupply {
 #[non_exhaustive]
 pub struct ConverterParameter {
     pub name: String,
+    /// The exact integral override, including its width and signedness.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub integral_literal: Option<String>,
     /// In `unit`; for a level that tracks a live supply, its value at the
     /// supply's nominal level. Infinite where the parameter allows it (`txdel`,
     /// `rz`), which JSON writes as `null`.
@@ -224,6 +227,7 @@ impl ConverterParameter {
     ) -> Self {
         Self {
             name: name.to_owned(),
+            integral_literal: None,
             value,
             unit: unit.to_owned(),
             rule: rule.map(str::to_owned),
@@ -490,7 +494,11 @@ impl fmt::Display for ConverterSource {
 /// `rhi=10 Ω`.
 impl fmt::Display for ConverterParameter {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}={}", self.name, si(self.value, &self.unit))?;
+        if let Some(literal) = &self.integral_literal {
+            write!(f, "{}={literal}", self.name)?;
+        } else {
+            write!(f, "{}={}", self.name, si(self.value, &self.unit))?;
+        }
         if f.alternate() {
             return Ok(());
         }

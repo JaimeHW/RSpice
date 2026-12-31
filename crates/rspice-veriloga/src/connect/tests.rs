@@ -88,6 +88,43 @@ fn supply_overrides_resolve_exact_names_before_legacy_case_folding() {
     );
 }
 
+#[test]
+fn connect_parameters_use_declared_types_and_parameter_order() {
+    let bind = |args: &str| {
+        let source = format!(
+            "connectmodule drive(input logic d, output electrical a);
+             localparam real private_level=0;
+             parameter real gain=1;
+             parameter mask=1;
+             aliasparam g=gain;
+             endmodule
+             connectrules chosen; connect drive #({args}); endconnectrules"
+        );
+        let table = build_connect_rule_table(&parse(&source), &db()).unwrap();
+        table.insertions()[0].bound_parameters().map(|p| p.to_vec())
+    };
+    for args in [
+        "-2'd1, 4'b0011",
+        ".gain(2'd0 - 2'd1), .mask(4'b0011)",
+        ".g(-2'd1), .mask(4'b0011)",
+    ] {
+        let values = bind(args).unwrap();
+        assert_eq!(values[0].name, "gain");
+        assert_eq!(values[0].value, 3.0, "{args}");
+        assert_eq!(values[1].integral_literal().as_deref(), Some("4'b0011"));
+    }
+    assert_eq!(bind("-2'sd1").unwrap()[0].value, -1.0);
+    for args in [
+        ".g(1), .gain(2)",
+        "1,2,3",
+        ".mask(4'bx0z0)",
+        ".gain(outside)",
+    ] {
+        let error = bind(args).unwrap_err();
+        assert!(error.span().is_some(), "{args}: {error}");
+    }
+}
+
 /// The two connect modules of the LRM's section 7.8 example, verbatim apart
 /// from the behavioural bodies, which selection never reads.
 const LRM_CONNECT_MODULES: &str = "\

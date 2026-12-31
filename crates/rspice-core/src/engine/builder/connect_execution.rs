@@ -22,7 +22,7 @@ struct CompiledConnectBody {
 }
 
 /// Shared executable code; instance state is allocated independently by the
-/// normal mixed host. The selected rule's parameter values key this cache.
+/// normal mixed host. One entry belongs to one selected statement.
 #[derive(Debug)]
 pub(super) struct AuthoredConnectBody {
     configuration: Arc<rspice_veriloga::ConnectionConfiguration>,
@@ -30,6 +30,7 @@ pub(super) struct AuthoredConnectBody {
     source_package: String,
     continuous: String,
     discrete: String,
+    parameters: Box<[rspice_veriloga::connect::ConnectParameter]>,
     /// The `connect` statement that selected this body, in `source`: where a
     /// refusal with no narrower span points, such as an unknown parameter
     /// the statement overrides.
@@ -51,6 +52,7 @@ impl AuthoredConnectBody {
         source_package: String,
         continuous: String,
         discrete: String,
+        parameters: Box<[rspice_veriloga::connect::ConnectParameter]>,
         statement: rspice_veriloga::source::Span,
         wreal_resolution: rspice_veriloga::canonical_ir::digital::DigitalRealResolution,
         limexp: rspice_veriloga::LimexpMode,
@@ -63,6 +65,7 @@ impl AuthoredConnectBody {
             source_package,
             continuous,
             discrete,
+            parameters,
             statement,
             wreal_resolution,
             limexp,
@@ -126,10 +129,10 @@ pub(super) fn materialize(
         )
     };
     if body.compiled.get().is_none() {
-        let parameters: Vec<_> = selected
+        let parameters: Vec<_> = body
             .parameters
             .iter()
-            .map(|(name, value)| (name.as_str(), *value))
+            .map(|parameter| (parameter.name.as_str(), parameter.specialization()))
             .collect();
         // The body compiles with the deck's options, so its plain `wreal`
         // ports resolve as the deck's own modules' do.
@@ -141,7 +144,7 @@ pub(super) fn materialize(
                 ..super::veriloga_cache::DeckHdl::resolving_wreal(body.wreal_resolution)
             }),
         )
-        .compile_connect_runtime_with_configuration(
+        .compile_connect_runtime_with_typed_parameters(
             &body.source_package,
             &body.source,
             &selected.name,
@@ -256,18 +259,20 @@ pub(super) fn materialize(
     if let Some(first) = record.supply_ports.first() {
         record.supply = Some(first.clone());
     }
-    record.parameters = selected
+    record.parameters = body
         .parameters
         .iter()
-        .map(|(name, value)| {
-            crate::circuit::ConverterParameter::new(
-                name,
-                *value,
+        .map(|parameter| {
+            let mut result = crate::circuit::ConverterParameter::new(
+                &parameter.name,
+                parameter.value,
                 "",
                 None,
                 crate::circuit::ConverterSource::ConnectStatement,
                 false,
-            )
+            );
+            result.integral_literal = parameter.integral_literal();
+            result
         })
         .collect();
     let element = crate::netlist::Element {
@@ -296,7 +301,22 @@ pub(super) fn materialize(
         &authored_nets,
         thermal_voltage_per_kelvin,
         abort,
-    )? {
+    )
+    .map_err(|mut error| {
+        // Range checks run when constructing the instance. Preserve any
+        // narrower diagnostic, otherwise identify the selecting statement.
+        if let SimulationError::Elaboration(ref mut refusal) = error
+            && refusal.span.as_ref().is_none_or(|s| s.line == 0)
+            && let Some((file, line, _)) = super::connect_modules::original_coordinates(
+                std::path::Path::new(&body.source_package),
+                &body.source,
+            )
+            .and_then(|origin| origin.locate(body.statement.start as usize))
+        {
+            refusal.span = Some(crate::netlist::NetlistSourceLocation::in_file(file, line));
+        }
+        error
+    })? {
         return Err(refusal(
             "selected connect body has no executable discrete port".into(),
         ));

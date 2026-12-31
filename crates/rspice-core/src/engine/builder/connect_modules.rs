@@ -69,7 +69,7 @@ use supply_ports::{DeclaredSupplyPort, SupplyPortBinding};
 /// A refusal about one boundary is different: the boundary is one instance's
 /// port, and the rules that cannot settle it are refused by that instance, as
 /// a port that would bring a second event domain onto a node is. Those name
-/// it (see [`connect_error`] and [`check_execution`]).
+/// it (see [`select_for_boundary`] and [`check_execution`]).
 fn connect_refusal(detail: impl Into<String>) -> ElaborationError {
     ElaborationError::new(ElaborationErrorKind::ConnectRule, detail)
 }
@@ -324,6 +324,25 @@ fn boundary_value_kind(kind: super::XspiceAutoBridgeKind) -> ConnectValueKind {
     }
 }
 
+fn check_omitted_parameters(
+    table: &ConnectRuleTable,
+    rule: &rspice_veriloga::connect::InsertionRule,
+    signature: Option<BuiltinSignature>,
+) -> Result<(), rspice_veriloga::connect::ConnectError> {
+    table.validate_omitted_parameters(rule, |name| {
+        signature.is_some_and(|signature| {
+            matches!(
+                parameters::check_statement_names(
+                    &rule.connect_module,
+                    signature,
+                    &[(name.to_owned(), 0.0)]
+                ),
+                Some(Ok(()))
+            )
+        })
+    })
+}
+
 /// Select the connect module for one boundary node.
 ///
 /// `node_label` is the deck's own name for the node, which becomes section
@@ -332,15 +351,15 @@ fn boundary_value_kind(kind: super::XspiceAutoBridgeKind) -> ConnectValueKind {
 /// [`EVENT_DISCIPLINE`] for an XSPICE event port, which declares none. A
 /// connect statement applies only to the disciplines it names, so the
 /// port's own discipline is the one that selects.
-pub(super) fn select_for_boundary(
-    table: &ConnectRuleTable,
-    db: &DisciplineDb,
+fn select_for_boundary(
+    (table, db): (&ConnectRuleTable, &DisciplineDb),
+    design: Option<&DesignConnectRules>,
     kind: super::XspiceAutoBridgeKind,
     node_label: &str,
     instance_name: &str,
     port_name: &str,
     discipline: &str,
-) -> Result<Option<PlannedConnectModule>, SimulationError> {
+) -> Result<Option<(PlannedConnectModule, usize)>, SimulationError> {
     let discipline = event_side_discipline(db, discipline, None);
     let (port_direction, expected) = boundary_direction(kind);
     let value_kind = boundary_value_kind(kind);
@@ -372,10 +391,20 @@ pub(super) fn select_for_boundary(
             )),
     );
 
-    let resolved = resolve_disciplines(&signal, table, db, None, ResolutionMode::Basic)
-        .map_err(|error| connect_error(node_label, instance_name, port_name, &error))?;
-    let plan = plan_connect_modules(&signal, &resolved, table, db)
-        .map_err(|error| connect_error(node_label, instance_name, port_name, &error))?;
+    let refuse = |error: rspice_veriloga::connect::ConnectError| {
+        let mut refusal = connect_refusal(format!(
+            "node '{node_label}' is a mixed-discipline connection at port '{port_name}' of \
+             instance '{instance_name}' and its connect rules do not settle it: {error}"
+        ))
+        .instance(instance_name);
+        if let (Some(design), Some(span)) = (design, error.span()) {
+            refusal.span = design.statement_origin(span.start as usize);
+        }
+        SimulationError::from(refusal)
+    };
+    let resolved =
+        resolve_disciplines(&signal, table, db, None, ResolutionMode::Basic).map_err(refuse)?;
+    let plan = plan_connect_modules(&signal, &resolved, table, db).map_err(refuse)?;
 
     let Some(insertion) = plan.insertions.into_iter().next() else {
         return Ok(None);
@@ -395,48 +424,46 @@ pub(super) fn select_for_boundary(
         .into());
     }
 
-    let rule = table
-        .select_typed(DECK_DISCIPLINE, discipline, expected, Some(value_kind))
-        .map_err(|error| connect_error(node_label, instance_name, port_name, &error))?;
+    // The planner has already selected a particular statement. Reuse it
+    // for specialization, reporting and the instance cache.
+    let rule = &table.insertions()[insertion.rule_index];
+    check_omitted_parameters(
+        table,
+        rule,
+        design.and_then(|design| {
+            design
+                .builtin_delegations
+                .get(rule.connect_module.as_str())
+                .copied()
+        }),
+    )
+    .map_err(refuse)?;
     let parameters = rule
-        .numeric_parameters()
-        .map_err(|error| connect_error(node_label, instance_name, port_name, &error))?
-        .into_iter()
-        .map(|(name, value)| (name.to_string(), value))
+        .bound_parameters()
+        .map_err(refuse)?
+        .iter()
+        .map(|p| (p.name.to_string(), p.value))
         .collect();
 
-    Ok(Some(PlannedConnectModule {
-        name: insertion.connect_module.to_string(),
-        instance: insertion.instance,
-        parameters,
-        supply_net: rule.supply_net().map(ToString::to_string),
-        execution: None,
-        block: table
-            .blocks()
-            .first()
-            .map(|block| block.name.to_string())
-            .unwrap_or_default(),
-        location: None,
-        supply_ports: DeclaredSupplyPort::of_rule(rule),
-        supply_bindings: Vec::new(),
-        merged: rule.mode == rspice_veriloga::ast::ConnectMode::Merged,
-    }))
-}
-
-/// The connect rules cannot settle the boundary `instance_name`'s port makes
-/// at `node_label`.
-fn connect_error(
-    node_label: &str,
-    instance_name: &str,
-    port_name: &str,
-    error: &rspice_veriloga::connect::ConnectError,
-) -> SimulationError {
-    connect_refusal(format!(
-        "node '{node_label}' is a mixed-discipline connection at port '{port_name}' of \
-         instance '{instance_name}' and its connect rules do not settle it: {error}"
-    ))
-    .instance(instance_name)
-    .into()
+    Ok(Some((
+        PlannedConnectModule {
+            name: insertion.connect_module.to_string(),
+            instance: insertion.instance,
+            parameters,
+            supply_net: rule.supply_net().map(ToString::to_string),
+            execution: None,
+            block: table
+                .blocks()
+                .first()
+                .map(|block| block.name.to_string())
+                .unwrap_or_default(),
+            location: None,
+            supply_ports: DeclaredSupplyPort::of_rule(rule),
+            supply_bindings: Vec::new(),
+            merged: rule.mode == rspice_veriloga::ast::ConnectMode::Merged,
+        },
+        insertion.rule_index,
+    )))
 }
 
 /// The built-in converter's law for one boundary: every parameter, checked,
@@ -696,7 +723,7 @@ pub(super) struct DesignConnectRules {
     configuration: std::sync::OnceLock<std::sync::Arc<rspice_veriloga::ConnectionConfiguration>>,
     executions: std::cell::RefCell<
         std::collections::HashMap<
-            String,
+            usize,
             std::sync::Arc<super::connect_execution::ConnectExecution>,
         >,
     >,
@@ -860,8 +887,11 @@ impl DesignConnectRules {
                 let signature = specification
                     .builtin_delegations
                     .get(rule.connect_module.as_str())
-                    .copied()
-                    .unwrap_or(BuiltinSignature::Full);
+                    .copied();
+                check_omitted_parameters(&table, rule, signature).map_err(|error| {
+                    refusal(error.span().map(|s| s.start as usize), error.to_string())
+                })?;
+                let signature = signature.unwrap_or(BuiltinSignature::Full);
                 if let Some(Err(message)) =
                     parameters::check_statement_names(&rule.connect_module, signature, &parameters)
                 {
@@ -882,6 +912,16 @@ impl DesignConnectRules {
             .iter()
             .find(|block| block.path == path)
             .map(|block| block.origin_of(Some(offset)).to_string())
+    }
+
+    fn statement_origin(&self, offset: usize) -> Option<crate::netlist::NetlistSourceLocation> {
+        let path = self.declared_in.as_deref()?;
+        if let Some(block) = self.deck_blocks.iter().find(|block| block.path == path) {
+            return Some(block.origin_of(Some(offset)));
+        }
+        let (file, line, _) =
+            original_coordinates(path, self.source.as_deref()?)?.locate(offset)?;
+        Some(crate::netlist::NetlistSourceLocation::in_file(file, line))
     }
 
     fn source_is_selected(&self, path: &std::path::Path) -> bool {
@@ -1143,10 +1183,9 @@ impl DesignConnectRules {
         let Some((table, db)) = self.selected() else {
             return Ok(None);
         };
-        let discipline = event_side_discipline(db, discipline, None);
-        let Some(mut selected) = select_for_boundary(
-            table,
-            db,
+        let Some((mut selected, index)) = select_for_boundary(
+            (table, db),
+            Some(self),
             kind,
             node_label,
             instance_name,
@@ -1176,40 +1215,21 @@ impl DesignConnectRules {
             .module("rbidir")
             .into());
         }
-        let rule = table
-            .select_typed(
-                DECK_DISCIPLINE,
-                discipline,
-                boundary_direction(kind).1,
-                Some(boundary_value_kind(kind)),
-            )
-            .map_err(|error| connect_error(node_label, instance_name, port_name, &error))?;
+        let rule = &table.insertions()[index];
         selected.location = self
             .locations
             .borrow_mut()
-            .entry(rule.span.start as usize)
+            .entry(index)
             .or_insert_with(|| {
-                let path = self.declared_in.as_deref()?;
-                if let Some(location) = self.deck_location(path, rule.span.start as usize) {
-                    return Some(location);
-                }
-                let (file, line, _) = original_coordinates(path, self.source.as_deref()?)?
-                    .locate(rule.span.start as usize)?;
-                Some(format!("{file}:{line}"))
+                self.statement_origin(rule.span.start as usize)
+                    .map(|p| p.to_string())
             })
             .clone();
-        let key = format!(
-            "{}:{:?}",
-            selected.name,
-            selected
-                .parameters
-                .iter()
-                .map(|(name, value)| (name, value.to_bits()))
-                .collect::<Vec<_>>()
-        );
+        // This immutable block's statement index identifies its typed
+        // arguments, including distinct values with equal f64 projections.
         let configuration = self.configuration()?.expect("selected configuration");
         let mut executions = self.executions.borrow_mut();
-        let execution = executions.entry(key).or_insert_with(|| {
+        let execution = executions.entry(index).or_insert_with(|| {
             std::sync::Arc::new(
                 if let Some(signature) = self.builtin_delegations.get(&selected.name).filter(|_| {
                     expected_library_module(delegated_kind(&selected.name, kind))
@@ -1228,6 +1248,9 @@ impl DesignConnectRules {
                                 .into_owned(),
                             rule.continuous.name.to_string(),
                             rule.discrete.name.to_string(),
+                            rule.bound_parameters()
+                                .expect("validated during selection")
+                                .into(),
                             rule.span,
                             self.wreal_resolution,
                             self.limexp,
