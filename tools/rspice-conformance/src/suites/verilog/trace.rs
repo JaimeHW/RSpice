@@ -11,10 +11,9 @@
 //!
 //! # Strict where it counts, tolerant only outside the markers
 //!
-//! Anything a tool prints before the header is preamble, and anything after
-//! the end marker is epilogue (Verilator's `Verilog $finish` line); both are
-//! kept for diagnostics but not compared: banners are not something two
-//! different simulators can be asked to agree on. A trace whose end marker
+//! Tool banners are retained for diagnostics. A second trace, a misplaced
+//! observation or a failing assertion outside the markers still invalidates
+//! the run, even if its exit status was zero. A trace whose end marker
 //! never arrived is a run that stopped early and is an error. Between the
 //! markers the parser is exact.
 //! A non-empty line that is not a row is an error, not something to skip — the
@@ -67,6 +66,8 @@ pub struct Trace {
 /// Why a trace could not be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TraceError {
+    /// Both tools might emit the same wrong subset of a stimulus.
+    Schema(String),
     /// The header never appeared — usually the simulator failed before the
     /// first `$write` and its output is entirely diagnostics.
     MissingHeader { output: String },
@@ -94,6 +95,7 @@ pub enum TraceError {
 impl fmt::Display for TraceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Schema(message) => f.write_str(message),
             Self::MissingHeader { output } => write!(
                 f,
                 "no '{TRACE_HEADER}' line in the output; the run produced:\n{}",
@@ -121,6 +123,64 @@ impl fmt::Display for TraceError {
 }
 
 impl std::error::Error for TraceError {}
+
+// The bench samples an invariant list of sized %b values. Check the schema
+// once on the first row and use that order for every subsequent vector.
+fn validate_rows(rows: &[TraceRow], first_line: usize) -> Result<(), TraceError> {
+    let first = rows.first().ok_or(TraceError::Empty)?;
+    if first.values.is_empty() || first.ports().len() != first.values.len() {
+        return Err(TraceError::Schema(format!(
+            "line {first_line}: missing or duplicate port"
+        )));
+    }
+    for (index, row) in rows.iter().enumerate() {
+        let line = first_line + index;
+        if row.step != index as u64 {
+            return Err(TraceError::OutOfOrder {
+                line,
+                expected: index as u64,
+                found: row.step,
+            });
+        }
+        if row.values.len() != first.values.len() {
+            return Err(TraceError::Schema(format!(
+                "step {index}: expected {} ports, found {}",
+                first.values.len(),
+                row.values.len()
+            )));
+        }
+        for ((port, value), (name, sample)) in row.values.iter().zip(&first.values) {
+            if port.is_empty() || port != name || value.len() != sample.len() {
+                return Err(TraceError::Schema(format!(
+                    "step {index}: expected {name}[{} bits], found {port}[{} bits]",
+                    sample.len(),
+                    value.len()
+                )));
+            }
+            if value.is_empty()
+                || !value
+                    .bytes()
+                    .all(|b| matches!(b, b'0' | b'1' | b'x' | b'X' | b'z' | b'Z'))
+            {
+                return Err(TraceError::Schema(format!(
+                    "step {index}: invalid four-state value '{value}' on {port}"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn failure_line(text: &str) -> Option<&str> {
+    text.lines().find(|line| {
+        line.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .any(|word| {
+                ["fail", "failed", "fatal", "error"]
+                    .iter()
+                    .any(|token| word.eq_ignore_ascii_case(token))
+            })
+    })
+}
 
 /// Parse the stdout of one simulation run.
 pub fn parse_trace(output: &str) -> Result<Trace, TraceError> {
@@ -197,12 +257,22 @@ pub fn parse_trace(output: &str) -> Result<Trace, TraceError> {
         rows.push(TraceRow { step, values });
     }
 
-    if rows.is_empty() {
-        return Err(TraceError::Empty);
-    }
+    validate_rows(&rows, header_index + 2)?;
     let Some(epilogue) = epilogue else {
         return Err(TraceError::MissingEnd { rows: rows.len() });
     };
+    for outside in [&preamble, &epilogue] {
+        for text in outside.lines().map(str::trim) {
+            if text.starts_with('@')
+                || text.starts_with("# RSPICE-VERILOG-TRACE")
+                || failure_line(text).is_some()
+            {
+                return Err(TraceError::Schema(format!(
+                    "unexpected text outside trace: {text}"
+                )));
+            }
+        }
+    }
     Ok(Trace {
         rows,
         preamble,
@@ -213,6 +283,11 @@ pub fn parse_trace(output: &str) -> Result<Trace, TraceError> {
 /// One way in which two traces differ.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Divergence {
+    /// A caller constructed a trace without the parser.
+    Invalid {
+        side: &'static str,
+        error: TraceError,
+    },
     /// Different numbers of observations. Reported on its own because every
     /// per-row difference after the shorter trace ends would be noise.
     RowCount { left: usize, right: usize },
@@ -234,6 +309,7 @@ pub enum Divergence {
 impl fmt::Display for Divergence {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Invalid { side, error } => write!(f, "invalid {side} trace: {error}"),
             Self::RowCount { left, right } => {
                 write!(f, "row count: {left} versus {right}")
             }
@@ -270,6 +346,11 @@ pub const MAX_REPORTED_DIVERGENCES: usize = 10;
 /// empty result means the two runs agree exactly.
 pub fn compare_traces(left: &Trace, right: &Trace) -> Vec<Divergence> {
     let mut divergences = Vec::new();
+    for (side, trace) in [("left", left), ("right", right)] {
+        if let Err(error) = validate_rows(&trace.rows, 1) {
+            return vec![Divergence::Invalid { side, error }];
+        }
+    }
     if left.rows.len() != right.rows.len() {
         divergences.push(Divergence::RowCount {
             left: left.rows.len(),
@@ -277,37 +358,50 @@ pub fn compare_traces(left: &Trace, right: &Trace) -> Vec<Divergence> {
         });
     }
 
+    let left_ports = left.rows[0].ports();
+    let right_ports = right.rows[0].ports();
+    if left_ports != right_ports {
+        divergences.push(Divergence::PortSet {
+            step: 0,
+            only_left: left_ports
+                .difference(&right_ports)
+                .map(|port| (*port).to_string())
+                .collect(),
+            only_right: right_ports
+                .difference(&left_ports)
+                .map(|port| (*port).to_string())
+                .collect(),
+        });
+        return divergences;
+    }
+    // Resolve any permutation once, rather than building two sets and
+    // searching by name on every sampled vector.
+    let positions = left.rows[0]
+        .values
+        .iter()
+        .map(|(port, _)| {
+            right.rows[0]
+                .values
+                .iter()
+                .position(|(name, _)| port == name)
+                .expect("same ports")
+        })
+        .collect::<Vec<_>>();
     for (left_row, right_row) in left.rows.iter().zip(&right.rows) {
         if divergences.len() >= MAX_REPORTED_DIVERGENCES {
             break;
         }
-        let left_ports = left_row.ports();
-        let right_ports = right_row.ports();
-        if left_ports != right_ports {
-            divergences.push(Divergence::PortSet {
-                step: left_row.step,
-                only_left: left_ports
-                    .difference(&right_ports)
-                    .map(|port| (*port).to_string())
-                    .collect(),
-                only_right: right_ports
-                    .difference(&left_ports)
-                    .map(|port| (*port).to_string())
-                    .collect(),
-            });
-            continue;
-        }
-        for (port, left_value) in &left_row.values {
+        for ((port, left_value), &position) in left_row.values.iter().zip(&positions) {
             if divergences.len() >= MAX_REPORTED_DIVERGENCES {
                 break;
             }
-            let right_value = right_row.value(port).unwrap_or_default();
+            let right_value = &right_row.values[position].1;
             if left_value != right_value {
                 divergences.push(Divergence::Value {
                     step: left_row.step,
                     port: port.clone(),
                     left: left_value.clone(),
-                    right: right_value.to_string(),
+                    right: right_value.clone(),
                 });
             }
         }
@@ -492,6 +586,47 @@ mod tests {
 
         let same = parse_trace(&ended("@0 y=x\n")).expect("parses");
         assert!(compare_traces(&left, &same).is_empty());
+    }
+
+    #[test]
+    fn invalid_observations_are_rejected_even_in_two_identical_runs() {
+        for rows in [
+            "@0 y=1 y=0\n",
+            "@0 y=invalid\n",
+            "@0 y=11\n@1 y=1\n",
+            "@0 y=1 z=x\n@1 y=1\n",
+            "@0 y=0\n@1 y=1 w=0\n",
+            "@0 y=0\n@1 z=0\n",
+            "@0 y=0\n@0 y=1\n",
+        ] {
+            assert!(parse_trace(&ended(rows)).is_err(), "{rows}");
+        }
+        for extra in ["@2 y=0", "FATAL: assertion failed", TRACE_END, TRACE_HEADER] {
+            assert!(parse_trace(&format!("{GOOD}{extra}\n")).is_err(), "{extra}");
+        }
+    }
+
+    #[test]
+    fn port_order_can_differ_between_tools_but_must_be_stable_for_each() {
+        let left = parse_trace(&ended("@0 a=xx b=z\n@1 a=10 b=1\n")).unwrap();
+        let right = parse_trace(&ended("@0 b=z a=xx\n@1 b=1 a=10\n")).unwrap();
+        assert!(compare_traces(&left, &right).is_empty());
+        assert!(compare_traces(&right, &left).is_empty());
+        assert!(parse_trace(&ended("@0 a=xx b=z\n@1 b=1 a=10\n")).is_err());
+    }
+
+    #[test]
+    fn hand_built_traces_cannot_hide_duplicate_values_in_either_order() {
+        let good = parse_trace(&ended("@0 y=1xz0\n")).expect("valid four-state value");
+        let mut duplicate = good.clone();
+        duplicate.rows[0].values.push(("y".into(), "0000".into()));
+        for (left, right) in [
+            (&good, &duplicate),
+            (&duplicate, &good),
+            (&duplicate, &duplicate),
+        ] {
+            assert!(!compare_traces(left, right).is_empty());
+        }
     }
 
     #[test]

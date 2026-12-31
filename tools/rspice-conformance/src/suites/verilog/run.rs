@@ -45,7 +45,7 @@ use super::oracle::{
     scratch_dir,
 };
 use super::testbench;
-use super::trace::{Divergence, Trace, TraceError, compare_traces, parse_trace};
+use super::trace::{Divergence, Trace, TraceError, compare_traces, failure_line, parse_trace};
 
 /// Default ceiling for one compile or one simulation.
 ///
@@ -255,10 +255,7 @@ fn run_rspice(case: &Case) -> Result<RunOutcome, RunError> {
     }
     text.push_str(testbench::TRACE_END);
     text.push('\n');
-    let trace = parse_trace(&text).map_err(|error| RunError::Trace {
-        engine: VerilogEngine::Rspice,
-        error,
-    })?;
+    let trace = checked_trace(case, VerilogEngine::Rspice, &text)?;
 
     Ok(RunOutcome {
         engine: VerilogEngine::Rspice,
@@ -417,8 +414,14 @@ fn outcome(
     compiled: &ProcessOutcome,
     simulated: &ProcessOutcome,
 ) -> Result<RunOutcome, RunError> {
-    let trace =
-        parse_trace(&simulated.stdout).map_err(|error| RunError::Trace { engine, error })?;
+    if let Some(line) = failure_line(&simulated.stderr) {
+        return Err(RunError::Simulate {
+            engine,
+            command: case.name.clone(),
+            detail: line.to_owned(),
+        });
+    }
+    let trace = checked_trace(case, engine, &simulated.stdout)?;
     Ok(RunOutcome {
         engine,
         case: case.name.clone(),
@@ -426,6 +429,32 @@ fn outcome(
         compile_ms: compiled.duration_ms,
         simulate_ms: simulated.duration_ms,
     })
+}
+
+fn checked_trace(case: &Case, engine: VerilogEngine, text: &str) -> Result<Trace, RunError> {
+    let trace = parse_trace(text).map_err(|error| RunError::Trace { engine, error })?;
+    let expected = case.stimulus.vectors.len();
+    let ports = case.stimulus.observed_outputs();
+    // The parser checks every row against the first, but even the first
+    // might have the wrong width or omit a signal on both simulators.
+    let observed = &trace.rows[0].values;
+    if trace.rows.len() != expected
+        || observed.len() != ports.len()
+        || observed
+            .iter()
+            .zip(&ports)
+            .any(|((name, value), port)| *name != port.name || value.len() != port.width as usize)
+    {
+        return Err(RunError::Trace {
+            engine,
+            error: TraceError::Schema(format!(
+                "{}: expected {expected} rows with {ports:?}, got {} rows starting with {observed:?}",
+                case.name,
+                trace.rows.len()
+            )),
+        });
+    }
+    Ok(trace)
 }
 
 fn program<'a>(
@@ -504,6 +533,29 @@ mod tests {
     fn any_case() -> Case {
         let corpus = Corpus::load(&corpus_dir()).expect("the vendored corpus loads");
         corpus.case("c17").expect("c17 is in the corpus").clone()
+    }
+
+    #[test]
+    fn even_a_well_formed_trace_must_cover_the_declared_observations() {
+        let mut case = any_case();
+        case.stimulus.vectors.truncate(1);
+        let check = |observations: &str| {
+            let output = format!(
+                "{}\n{observations}\n{}",
+                testbench::TRACE_HEADER,
+                testbench::TRACE_END
+            );
+            checked_trace(&case, VerilogEngine::Icarus, &output)
+        };
+        check("@0 N22=x N23=z").expect("valid sized values");
+        for bad in [
+            "@0 N22=0",
+            "@0 N22=00 N23=1",
+            "@0 N22=0 N24=1",
+            "@0 N22=0 N23=1\n@1 N22=0 N23=1",
+        ] {
+            assert!(matches!(check(bad), Err(RunError::Trace { .. })), "{bad}");
+        }
     }
 
     /// The arm runs, needs no toolchain, and leaves no debris.
