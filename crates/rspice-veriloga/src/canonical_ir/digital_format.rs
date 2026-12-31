@@ -95,6 +95,18 @@ pub fn format_with_real_mode(
     context: &FormatContext<'_>,
     strict_real_format: bool,
 ) -> String {
+    format_with_notices(arguments, context, strict_real_format, None)
+}
+
+/// Preserve the spelling of a malformed conversion for a host diagnostic
+/// without re-parsing valid formats or their evaluated arguments.
+#[doc(hidden)]
+pub fn format_with_notices(
+    arguments: &[FormatArgument<'_>],
+    context: &FormatContext<'_>,
+    strict_real_format: bool,
+    mut notices: Option<&mut Vec<String>>,
+) -> String {
     let mut out = String::new();
     let mut next = 0;
     while next < arguments.len() {
@@ -102,7 +114,14 @@ pub fn format_with_real_mode(
         next += 1;
         match argument {
             FormatArgument::Literal(text) => {
-                next = interpret(text, arguments, next, &mut out, context);
+                next = interpret(
+                    text,
+                    arguments,
+                    next,
+                    &mut out,
+                    context,
+                    notices.as_deref_mut(),
+                );
             }
             FormatArgument::Text(text) => out.push_str(text),
             FormatArgument::Empty => out.push(' '),
@@ -227,6 +246,7 @@ fn interpret(
     mut next: usize,
     out: &mut String,
     context: &FormatContext<'_>,
+    mut notices: Option<&mut Vec<String>>,
 ) -> usize {
     let mut characters = text.char_indices().peekable();
     while let Some((start, character)) = characters.next() {
@@ -269,6 +289,11 @@ fn interpret(
         }
         let Some((end, conversion)) = characters.next() else {
             // A trailing `%` has nothing to convert; print it as written.
+            if let Some(notices) = notices
+                && &text[start..] == "%"
+            {
+                notices.push("trailing % in format string".into());
+            }
             out.push_str(&text[start..]);
             break;
         };
@@ -302,6 +327,12 @@ fn interpret(
                     // Verilog does, the specification prints as written, in
                     // angle brackets that mark it as unconsumed.
                     None => {
+                        if let Some(notices) = notices.as_deref_mut() {
+                            notices.push(format!(
+                                "missing argument for {}",
+                                &text[start..end + conversion.len_utf8()]
+                            ));
+                        }
                         out.push('<');
                         out.push_str(&text[start..end + conversion.len_utf8()]);
                         out.push('>');

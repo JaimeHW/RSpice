@@ -984,6 +984,18 @@ impl HdlEffects {
         (radix, store): (DigitalRadix, &DigitalSignalStore),
         leading: Option<&str>,
     ) -> Result<String, DigitalEvalError> {
+        self.format_checked(plan, site, args, first, (radix, store), (leading, None))
+    }
+
+    fn format_checked(
+        &self,
+        plan: &CanonicalDigitalPlan,
+        site: &DigitalSystemCall,
+        args: &[DigitalScalar],
+        first: usize,
+        (radix, store): (DigitalRadix, &DigitalSignalStore),
+        (leading, notices): (Option<&str>, Option<&mut Vec<String>>),
+    ) -> Result<String, DigitalEvalError> {
         // The `%v` text of each whole-net operand, read now: a strength is
         // the net's, not the value the operand evaluated to.
         let strengths: Vec<(u32, String)> = site
@@ -1079,10 +1091,11 @@ impl HdlEffects {
                 _ => FormatArgument::Empty,
             });
         }
-        Ok(format::format_with_real_mode(
+        Ok(format::format_with_notices(
             &arguments,
             &context,
             self.config.strict_real_format,
+            notices,
         ))
     }
 
@@ -1110,7 +1123,13 @@ impl HdlEffects {
         let mut outcome = DigitalTaskOutcome::CONTINUE;
         match site.kind {
             DigitalSystemCallKind::Display(radix) | DigitalSystemCallKind::Write(radix) => {
-                let mut text = self.format(plan, site, args, 0, (radix, store))?;
+                let mut notices = Vec::new();
+                let collect = self.config.icarus_compatibility.then_some(&mut notices);
+                let mut text =
+                    self.format_checked(plan, site, args, 0, (radix, store), (None, collect))?;
+                for notice in notices {
+                    self.warn(plan, site, clock, &notice);
+                }
                 if matches!(site.kind, DigitalSystemCallKind::Display(_)) {
                     text.push('\n');
                 }

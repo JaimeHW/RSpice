@@ -517,6 +517,46 @@ endmodule
 }
 
 #[test]
+fn format_notices_are_ordered_with_the_affected_displays() {
+    let source = r#"module t;
+    initial begin
+        $display("ok %%");
+        $display("%0d %d", 3);
+        $display("tail %");
+    end
+endmodule"#;
+    for icarus_extensions in [false, true] {
+        let report = testbench(
+            &[("tb.v", source)],
+            &HdlTestbenchOptions {
+                icarus_extensions,
+                ..Default::default()
+            },
+        );
+        assert_eq!(stdout(&report), "ok %\n3 <%d>\ntail %\n");
+        if icarus_extensions {
+            let order: Vec<_> = report
+                .records
+                .iter()
+                .map(|r| (r.origin.line, r.text.as_str()))
+                .collect();
+            assert_eq!(
+                order,
+                [
+                    (3, "ok %\n"),
+                    (4, "$display: missing argument for %d"),
+                    (4, "3 <%d>\n"),
+                    (5, "$display: trailing % in format string"),
+                    (5, "tail %\n")
+                ]
+            );
+        } else {
+            assert!(warnings(&report).is_empty());
+        }
+    }
+}
+
+#[test]
 fn short_binary_scan_reports_only_partial_fields_in_compatibility_mode() {
     let source = r#"module t;
   reg [63:0] data;
