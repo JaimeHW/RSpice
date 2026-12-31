@@ -506,6 +506,16 @@ pub fn parse_vcd_bytes_with_limits(
     bytes: &[u8],
     resource_limits: ResourceLimits,
 ) -> Result<VcdDocument, VcdError> {
+    parse_vcd_bytes_with_end_tick(bytes, resource_limits).map(|(document, _)| document)
+}
+
+/// Parse a VCD snapshot and retain the last time stamp, including a final
+/// time stamp without any changes. A dump with no time stamps starts and
+/// ends at tick zero.
+pub fn parse_vcd_bytes_with_end_tick(
+    bytes: &[u8],
+    resource_limits: ResourceLimits,
+) -> Result<(VcdDocument, u64), VcdError> {
     ResourceLimitError::ensure(
         ResourceKind::ExternalDataBytes,
         bytes.len(),
@@ -716,7 +726,7 @@ impl ReaderState {
     }
 }
 
-fn parse_vcd_text(text: &str, limits: ResourceLimits) -> Result<VcdDocument, VcdError> {
+fn parse_vcd_text(text: &str, limits: ResourceLimits) -> Result<(VcdDocument, u64), VcdError> {
     let mut tokens = Tokens::new(text);
     let mut date = String::new();
     let mut version = String::new();
@@ -868,7 +878,7 @@ fn parse_vcd_text(text: &str, limits: ResourceLimits) -> Result<VcdDocument, Vcd
         dump_off,
     };
     document.validate_words()?;
-    Ok(document)
+    Ok((document, tick))
 }
 
 fn declare_variable(
@@ -1628,6 +1638,23 @@ mod tests {
         )
         .expect_err("alias kind");
         assert!(kind.to_string().contains("changes the kind"), "{kind}");
+    }
+
+    #[test]
+    fn end_tick_includes_idle_time_and_ignores_comments_and_identifier_codes() {
+        let source = "$timescale 1ns $end $var wire 2 #99 bus $end $enddefinitions $end \
+                      $dumpvars b00 #99 $end";
+        for (suffix, end) in [
+            ("", 0),
+            (" #2 b01 #99", 2),
+            (" #2 b01 #99 #29 $comment ended at #88 $end", 29),
+        ] {
+            let input = format!("{source}{suffix}");
+            let (document, tick) =
+                parse_vcd_bytes_with_end_tick(input.as_bytes(), Default::default()).unwrap();
+            assert_eq!(tick, end);
+            assert_eq!(document, parse(&input).unwrap());
+        }
     }
 
     #[test]
