@@ -139,6 +139,20 @@ endmodule"#;
     let args = ["--top", "tb", "checks.sv"];
     fs::write(&file, src).unwrap();
     let fail = summary(&dir, &args, 3);
+    let checks = fail["properties"].as_array().unwrap();
+    assert_eq!(checks.len(), 1);
+    let check = &checks[0];
+    assert_eq!(check["kind"], "concurrent");
+    assert_eq!(check["label"], "grant");
+    assert_eq!(check["scope"], "tb.receiver");
+    assert_eq!(check["edge"], "posedge");
+    assert_eq!(check["file"], "checks.sv");
+    assert_eq!(check["line"], 3);
+    assert_eq!(check["samples"], 2);
+    assert_eq!(check["vacuous"], 1);
+    assert_eq!(check["attempts"], 1);
+    assert_eq!(check["failed"], 1);
+    assert_eq!(check["pending"], 0);
     let issues = fail["hdl_diagnostics"].as_array().unwrap();
     assert_eq!(issues.len(), 1, "{fail}");
     let issue = &issues[0];
@@ -164,7 +178,13 @@ endmodule"#;
     )
     .unwrap();
     let pass = summary(&dir, &args, 0);
+    assert_eq!(pass["properties"][0]["passed"], 1);
+    assert_eq!(pass["properties"][0]["failed"], 0);
     assert_eq!(pass["hdl_diagnostics"], serde_json::json!([]));
+    fs::write(&file, src.replace("clk=1;", "clk=0;")).unwrap();
+    let idle = summary(&dir, &args, 0);
+    assert_eq!(idle["properties"][0]["samples"], 0);
+    assert_eq!(idle["properties"][0]["attempts"], 0);
 }
 
 #[test]
@@ -179,6 +199,10 @@ fn immediate_assertion_severity_controls_exit_status_at_the_source_site() {
     assert_eq!(doc["end_tick"], 3);
     assert_eq!(doc["hdl_diagnostics"][0]["file"], "checks.sv");
     assert_eq!(doc["hdl_diagnostics"][0]["line"], 4);
+    assert_eq!(doc["properties"][0]["kind"], "immediate");
+    assert_eq!(doc["properties"][0]["line"], 4);
+    assert_eq!(doc["properties"][0]["attempts"], 1);
+    assert_eq!(doc["properties"][0]["failed"], 1);
     assert_eq!(doc["hdl_output"]["diagnostics"]["errors"], 1);
     fs::write(
         dir.join("checks.sv"),
@@ -187,6 +211,8 @@ fn immediate_assertion_severity_controls_exit_status_at_the_source_site() {
     .unwrap();
     let doc = summary(&dir, &["--top", "tb", "checks.sv"], 0);
     assert_eq!(doc["hdl_output"]["diagnostics"]["warnings"], 1);
+    assert_eq!(doc["properties"][0]["kind"], "assume");
+    assert_eq!(doc["properties"][0]["failed"], 1);
 }
 
 #[test]

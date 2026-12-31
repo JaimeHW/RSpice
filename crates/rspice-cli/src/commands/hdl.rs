@@ -383,7 +383,7 @@ fn summary(
         HdlTestbenchEnd::Quiescent => "quiescent",
         HdlTestbenchEnd::TickCeiling => "end_time",
     });
-    crate::observability::envelope(
+    let mut summary = crate::observability::envelope(
         "rspice.hdl.summary",
         serde_json::json!({
             "top":args.top,
@@ -406,5 +406,9 @@ fn summary(
             "hdl_output":output.stats(),"omitted_hdl":report.checks.omitted_hdl,
             "hdl_diagnostics":report.checks.hdl.iter().filter_map(|(source,record)|crate::checks::hdl_json(&report.name,source,record)).collect::<Vec<_>>(),
         }),
-    )
+    );
+    if let Some(run) = completed.filter(|run| !run.properties.is_empty()) {
+        summary["properties"] = serde_json::json!(run.properties);
+    }
+    summary
 }
