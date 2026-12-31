@@ -193,6 +193,23 @@ fn filter_count_preserves_the_search_field_and_view_button_spacing() {
 }
 
 #[test]
+fn view_options_toggle_literal_brackets_without_moving_the_menu() {
+    let mut host = hierarchical_run();
+    host.workbench.set_navigator_filter("data[3]");
+    let mut browser = Browser::new(host);
+    browser.frame(Vec::new());
+    let nodes = browser.frame(Vec::new());
+    let menu = find(&nodes, "View options").unwrap().rect;
+    for expected in ["\"data[3]\"", "data[3]"] {
+        let popup = browser.click(menu.center());
+        let toggle = find(&popup, "Match exact name").unwrap();
+        let nodes = browser.click(toggle.rect.center());
+        assert_eq!(browser.host.workbench.navigator_filter(), expected);
+        assert_eq!(find(&nodes, "View options").unwrap().rect, menu);
+    }
+}
+
+#[test]
 fn a_glob_opens_the_branches_that_match_and_counts_them() {
     let mut host = hierarchical_run();
     host.workbench.set_navigator_filter("x1.*");

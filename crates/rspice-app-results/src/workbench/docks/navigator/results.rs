@@ -1741,7 +1741,7 @@ fn results_browser_toolbar(
                 }),
         );
         const QUERY_HELP: &str = "Text finds a word anywhere. A pattern with * ? or [a-z] \
-                                  matches whole hierarchical names, case-blind: x1.* or V(*out)";
+                                  matches whole names regardless of case. Quote an exact name like \"data[3]\" to match case and brackets.";
         ui.ctx().accesskit_node_builder(response.id, |node| {
             node.set_label(placeholder);
             node.set_description(QUERY_HELP);
@@ -1778,7 +1778,11 @@ fn results_browser_toolbar(
         }
         if signals.is_some() {
             ui.add_space(BROWSER_GUTTER);
-            results_browser_view_menu(ui, facets);
+            results_browser_view_menu(
+                ui,
+                facets,
+                state.workbench.navigator_trees.filter_mut(workspace),
+            );
         }
     });
     if let Some((ticked, folds)) = signals {
@@ -2078,7 +2082,7 @@ fn results_browser_order_id() -> egui::Id {
 /// The view menu, square at the query's end: the order the signals read in
 /// and whether they read as a tree or as a flat list. Recent lists what was
 /// used most recently first, so the orders wait while it is in force.
-fn results_browser_view_menu(ui: &mut Ui, facets: BrowserFacets) {
+fn results_browser_view_menu(ui: &mut Ui, facets: BrowserFacets, filter: &mut String) {
     let t = Tokens::get(ui.ctx());
     let side = t.metrics.ctl_h;
     let recent = facets.scope == ResultsBrowserScope::Recent;
@@ -2097,6 +2101,24 @@ fn results_browser_view_menu(ui: &mut Ui, facets: BrowserFacets) {
                 egui::Button::new("").min_size(egui::vec2(side, side)),
             )
             .ui(ui, |ui| {
+                let text = filter.trim();
+                let quoted = BrowserQuery::quoted(text);
+                let mut exact = quoted.is_some();
+                let toggle = ui.add_enabled(
+                    !text.is_empty(),
+                    egui::Checkbox::new(&mut exact, "Match exact name"),
+                );
+                if toggle.changed() {
+                    *filter = match quoted {
+                        Some(path) => path.to_owned(),
+                        None => format!("\"{text}\""),
+                    };
+                    ui.close();
+                }
+                toggle
+                    .on_hover_text("Quote the name to match case and literal brackets.")
+                    .on_disabled_hover_text("Enter a signal name first.");
+                ui.separator();
                 heading(ui, "Sort by");
                 ui.add_enabled_ui(!recent, |ui| {
                     for candidate in ResultsBrowserOrder::ALL {

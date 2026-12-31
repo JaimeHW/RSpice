@@ -30,13 +30,21 @@ pub(super) enum BrowserQuery {
     /// Lowercased text to find anywhere.
     Text(String),
     Glob(Glob),
+    /// Case-sensitive, complete path. Brackets are part of HDL names.
+    Exact(String),
 }
 
 impl BrowserQuery {
+    pub(super) fn quoted(raw: &str) -> Option<&str> {
+        raw.strip_prefix('"')?.strip_suffix('"')
+    }
+
     pub(super) fn parse(raw: &str) -> Self {
         let raw = raw.trim();
         if raw.is_empty() {
             Self::Empty
+        } else if let Some(name) = Self::quoted(raw) {
+            Self::Exact(name.to_owned())
         } else if raw.contains(['*', '?', '[']) {
             Self::Glob(Glob::parse(raw))
         } else {
@@ -54,7 +62,7 @@ impl BrowserQuery {
         match self {
             Self::Empty => true,
             Self::Text(text) => word.to_lowercase().contains(text.as_str()),
-            Self::Glob(_) => false,
+            Self::Glob(_) | Self::Exact(_) => false,
         }
     }
 
@@ -66,6 +74,7 @@ impl BrowserQuery {
         match self {
             Self::Empty => true,
             Self::Text(text) => name.to_lowercase().contains(text.as_str()),
+            Self::Exact(text) => text == name || text == hierarchical_path(name),
             Self::Glob(glob) => {
                 glob.matches(name) || {
                     let path = hierarchical_path(name);

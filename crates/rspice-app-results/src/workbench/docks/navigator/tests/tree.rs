@@ -77,6 +77,25 @@ fn a_generated_node_is_named_by_a_segment_the_engine_prefixes() {
 }
 
 #[test]
+fn exact_signal_filter_treats_brackets_as_name_characters() {
+    for name in ["data[3]", "u.g[2].data[3:0]", "u.mem[7]", r"\a?b*", "X[3]"] {
+        let full = format!("D({name})");
+        for raw in [name, &full] {
+            let query = BrowserQuery::parse(&format!("\"{raw}\""));
+            assert!(query.matches_name(&full));
+            assert!(!query.matches_word(name));
+            assert!(!query.matches_name(&format!("D(top.{name})")));
+        }
+    }
+    let bit = BrowserQuery::parse(" \"data[3]\" ");
+    assert!(!bit.matches_name("D(data3)"));
+    assert!(!bit.matches_name("D(DATA[3])"));
+    assert!(bit.matches_name("D(data[3])"));
+    assert!(BrowserQuery::parse("data[3]").matches_name("D(data3)"));
+    assert!(!BrowserQuery::parse("\"V(out)\"").matches_name("I(out)"));
+}
+
+#[test]
 fn a_glob_matches_whole_names_without_regard_to_case() {
     let glob = |pattern: &str| BrowserQuery::parse(pattern);
     assert!(matches!(glob("x1.*"), BrowserQuery::Glob(_)));
