@@ -637,7 +637,11 @@ pub(crate) fn specialize(module: &mut Module) -> Result<(), SemanticError> {
             .flatten()
     };
     for port in &mut module.port_declarations {
-        if let Some(bounds) = port.names.first().and_then(range) {
+        // A separate non-ANSI direction retains its authored range for
+        // comparison with the record declaration. Storage is sized below.
+        if port.net_type.is_some()
+            && let Some(bounds) = port.names.first().and_then(range)
+        {
             port.range = Some(bounds);
         }
     }

@@ -32,6 +32,8 @@ enum Redeclared {
     /// An `integer` or a `time`, the keyword named, which declares no range
     /// of its own.
     Unranged(&'static str),
+    /// A typedef supplies its own shape, including any packed dimensions.
+    Named(SmolStr),
 }
 
 impl SemanticAnalyzer {
@@ -72,23 +74,29 @@ impl SemanticAnalyzer {
                 };
                 let declared = match redeclared {
                     Redeclared::Range(range) if range == port_range => continue,
-                    Redeclared::Unranged(_) if port_range.is_none() => continue,
+                    Redeclared::Unranged(_) | Redeclared::Named(_) if port_range.is_none() => {
+                        continue;
+                    }
+                    Redeclared::Named(ty) => {
+                        format!("with type `{ty}`, which supplies its own packed dimensions")
+                    }
                     Redeclared::Range(range) => Self::range_phrase(range),
                     Redeclared::Unranged(keyword) => {
-                        let article = if keyword == "integer" { "an" } else { "a" };
+                        let article = if keyword.starts_with('i') { "an" } else { "a" };
                         format!("as {article} `{keyword}`, which has no range")
                     }
                 };
-                self.record_error_at(
-                    SemanticErrorKind::PortRangeMismatch {
-                        name: name.clone(),
-                        ranges: format!(
-                            "{} and redeclared {declared}",
-                            Self::range_phrase(port_range)
-                        ),
-                    },
-                    span,
-                );
+                let mismatch = || SemanticErrorKind::PortRangeMismatch {
+                    name: name.clone(),
+                    ranges: format!(
+                        "{} and redeclared {declared}",
+                        Self::range_phrase(port_range)
+                    ),
+                };
+                if module.language == SourceLanguage::SystemVerilog {
+                    self.record_error_at(mismatch(), declaration.span);
+                }
+                self.record_error_at(mismatch(), span);
             }
         }
     }
@@ -118,30 +126,46 @@ impl SemanticAnalyzer {
     /// the span of the name in it. A real net or variable has no range to
     /// compare and is left to the rules of its own type.
     fn port_redeclaration(&self, module: &Module, name: &SmolStr) -> Option<(Redeclared, Span)> {
+        let shape = |range: Option<&VectorRange>, integral: Option<SvIntegralType>| {
+            if let Some(types) = module.sv_types.as_deref()
+                && let Some(ty) = types.objects.get(name)
+            {
+                return Some(Redeclared::Named(ty.clone()));
+            }
+            if let Some(atom) = integral.filter(|ty| ty.atom_width().is_some()) {
+                return Some(Redeclared::Unranged(atom.keyword()));
+            }
+            // An integer or time keyword is represented by a fixed range
+            // at the keyword itself. A source range includes its brackets,
+            // so its span differs from the span of the first bound.
+            if let Some(range) = range
+                && range.span == range.msb.span()
+                && let Expression::Number(msb) = &range.msb
+            {
+                match msb.value {
+                    31.0 => return Some(Redeclared::Unranged("integer")),
+                    63.0 => return Some(Redeclared::Unranged("time")),
+                    _ => {}
+                }
+            }
+            Some(Redeclared::Range(self.constant_bounds(range)?))
+        };
         for net in module.digital_nets.iter().filter(|net| !net.kind.is_real()) {
             if let Some(item) = net.items.iter().find(|item| item.name == *name) {
-                return Some((
-                    Redeclared::Range(self.constant_bounds(net.range.as_ref())?),
-                    item.span,
-                ));
+                return Some((shape(net.range.as_ref(), None)?, item.span));
             }
         }
         for variable in &module.digital_variables {
             let Some(item) = variable.items.iter().find(|item| item.name == *name) else {
                 continue;
             };
-            // The parser reads `time t;` as a `reg [63:0]` whose range it
-            // writes at the keyword; an authored range stands after `reg`.
-            let time = variable
-                .range
-                .as_ref()
-                .is_some_and(|range| range.span.start == variable.span.start);
             return match variable.kind {
-                DigitalVariableKind::Reg if time => Some((Redeclared::Unranged("time"), item.span)),
-                DigitalVariableKind::Reg | DigitalVariableKind::Integral(_) => Some((
-                    Redeclared::Range(self.constant_bounds(variable.range.as_ref())?),
-                    item.span,
-                )),
+                DigitalVariableKind::Reg => {
+                    Some((shape(variable.range.as_ref(), None)?, item.span))
+                }
+                DigitalVariableKind::Integral(ty) => {
+                    Some((shape(variable.range.as_ref(), Some(ty))?, item.span))
+                }
                 DigitalVariableKind::Integer => Some((Redeclared::Unranged("integer"), item.span)),
                 DigitalVariableKind::Real | DigitalVariableKind::Event => None,
             };

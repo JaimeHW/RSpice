@@ -59,6 +59,96 @@ fn non_ansi_port_signing_is_per_name_and_independent_of_declaration_order() {
 }
 
 #[test]
+fn split_port_ranges_are_distinct_from_nominal_and_atom_storage_widths() {
+    for (declarations, ty, width) in [
+        ("", "byte", 8),
+        ("", "shortint", 16),
+        ("", "int", 32),
+        ("", "longint", 64),
+        ("", "integer unsigned", 32),
+        ("", "time signed", 64),
+        ("", "wire integer", 32),
+        (
+            "typedef enum integer {IDLE,SEND} mode_t; typedef mode_t alias_t;",
+            "alias_t",
+            32,
+        ),
+        (
+            "typedef logic [7:0] byte_t; typedef byte_t [3:0] word_t;",
+            "word_t",
+            32,
+        ),
+        (
+            "typedef struct packed {logic [31:0] data; logic [7:0] flags;} packed_t;",
+            "packed_t",
+            40,
+        ),
+    ] {
+        for first in [false, true] {
+            let source = |range: &str| {
+                let port = format!("output {range} q;");
+                let data = format!("{ty} q;");
+                let (a, b) = if first { (port, data) } else { (data, port) };
+                format!("{declarations}\nmodule top(q);\n{a}\n{b}\nendmodule")
+            };
+            let legal = source("");
+            let plan = compile(&legal).unwrap_or_else(|e| panic!("{legal}: {e}"));
+            assert_eq!(signal(&plan, "q").width, width, "{legal}");
+            for bits in [width, width + 1] {
+                let invalid = source(&format!("[{}:0]", bits - 1));
+                let compiler = VerilogACompiler::default();
+                let unit = compiler
+                    .prepare_testbench_roots(
+                        &[("pair.sv".into(), invalid.clone())],
+                        SourceLanguage::SystemVerilog,
+                        None,
+                    )
+                    .unwrap();
+                let err = unit
+                    .compile(Some("top"))
+                    .err()
+                    .unwrap_or_else(|| panic!("accepted {invalid}"));
+                let CompileError::Multiple(errors) = err else {
+                    panic!("{invalid}: {err}")
+                };
+                let mut lines = Vec::new();
+                for error in &errors {
+                    let CompileError::Semantic(error) = error else {
+                        panic!("{invalid}: {error}")
+                    };
+                    assert!(
+                        error.to_string().contains("Port 'q'")
+                            && error.to_string().contains("range"),
+                        "{invalid}: {error}"
+                    );
+                    lines.push(unit.origin(error.span.start as usize).unwrap().1);
+                }
+                lines.sort();
+                assert_eq!(lines, [3, 4], "{invalid}");
+            }
+        }
+    }
+}
+
+#[test]
+fn split_vector_ports_compare_elaborated_bounds_not_only_widths() {
+    for (decl, valid) in [
+        ("wire [3:0] q;", true),
+        ("reg [N-1:0] q;", true),
+        ("reg [0:3] q;", false),
+        ("logic [N:1] q;", false),
+    ] {
+        let source = format!("module top #(parameter N=4)(q); output [N-1:0] q; {decl} endmodule");
+        if valid {
+            assert_eq!(signal(&compile(&source).unwrap(), "q").width, 4);
+        } else {
+            let err = compile(&source).unwrap_err().to_string();
+            assert!(err.contains("range"), "{source}: {err}");
+        }
+    }
+}
+
+#[test]
 fn input_defaults_require_sv_ansi_constants_and_never_hide_bad_connections() {
     for src in [
         "module leaf(input logic d=q); logic q; endmodule module top; leaf u(1'b1); endmodule",
